@@ -1,0 +1,353 @@
+use crate::{
+    error::{Error, ErrorKind, Result},
+    value::{Arg, Callable, Value, ValueMap},
+};
+use serde_json::Value as Json;
+use std::{cmp::Ordering, rc::Rc};
+
+pub(super) type Row<'a> = (Value<'a>, Value<'a>);
+
+pub(super) fn error(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::Render, message, None)
+}
+
+pub(super) fn normalized<'a>(value: &Value<'a>) -> Value<'a> {
+    value.scalar()
+}
+
+pub(super) fn is_null(value: &Value<'_>) -> bool {
+    value.is_null()
+}
+
+pub(super) fn is_map(value: &Value<'_>) -> bool {
+    matches!(value, Value::Map(_) | Value::Json(Json::Object(_)))
+}
+
+pub(super) fn is_list(value: &Value<'_>) -> bool {
+    matches!(value, Value::List(_) | Value::Json(Json::Array(_)))
+}
+
+pub(super) fn is_collection(value: &Value<'_>) -> bool {
+    is_list(value) || is_map(value)
+}
+
+pub(super) fn size(value: &Value<'_>) -> usize {
+    match value {
+        Value::List(items) => items.len(),
+        Value::Map(items) => items.len(),
+        Value::Json(Json::Array(items)) => items.len(),
+        Value::Json(Json::Object(items)) => items.len(),
+        _ => 0,
+    }
+}
+
+pub(super) fn index<'a>(n: usize) -> Value<'a> {
+    Value::Int(n as i64)
+}
+
+pub(super) fn rows<'a>(value: &Value<'a>) -> Result<Vec<Row<'a>>> {
+    if !is_collection(value) {
+        return Err(error("expected a list or map"));
+    }
+    let mut entries = value.entries(usize::MAX)?;
+    for (_, value) in &mut entries {
+        if matches!(value, Value::Json(_)) {
+            *value = value.scalar();
+        }
+    }
+    Ok(entries)
+}
+
+pub(super) fn values<'a>(value: &Value<'a>) -> Result<Vec<Value<'a>>> {
+    Ok(rows(value)?.into_iter().map(|(_, v)| v).collect())
+}
+
+pub(super) fn collection<'a>(keyed: bool, rows: impl IntoIterator<Item = Row<'a>>) -> Value<'a> {
+    if keyed {
+        Value::Map(
+            rows.into_iter()
+                .map(|(k, v)| {
+                    // Row keys originate from a collection or were validated before insertion.
+                    let k = match k {
+                        Value::Str(k) => k.into_owned(),
+                        Value::Int(k) => k.to_string(),
+                        _ => unreachable!("collection row keys are strings or integers"),
+                    };
+                    (k, v)
+                })
+                .collect(),
+        )
+    } else {
+        Value::List(rows.into_iter().map(|(_, value)| value).collect())
+    }
+}
+
+pub(super) fn key(value: &Value<'_>) -> Result<String> {
+    match normalized(value) {
+        Value::Str(s) => Ok(s.into_owned()),
+        Value::Int(n) => Ok(n.to_string()),
+        _ => Err(error("collection keys must be strings or integers")),
+    }
+}
+
+pub(super) fn keys(value: &Value<'_>) -> Result<Vec<String>> {
+    if is_collection(value) {
+        values(value)?.iter().map(key).collect()
+    } else {
+        Ok(vec![key(value)?])
+    }
+}
+
+pub(super) fn integer(value: &Value<'_>) -> Result<i64> {
+    match normalized(value) {
+        Value::Int(n) => Ok(n),
+        _ => Err(error("expected an integer")),
+    }
+}
+
+pub(super) fn string<'a>(value: &Value<'a>) -> Result<std::borrow::Cow<'a, str>> {
+    match normalized(value) {
+        Value::Str(s) => Ok(s),
+        _ => Err(error("expected a string")),
+    }
+}
+
+pub(super) fn boolean(value: &Value<'_>) -> Result<bool> {
+    match normalized(value) {
+        Value::Bool(b) => Ok(b),
+        _ => Err(error("collection predicates must return a bool")),
+    }
+}
+
+pub(super) fn signed_offset(len: usize, offset: i64) -> usize {
+    if offset < 0 {
+        len.saturating_sub(magnitude(offset))
+    } else {
+        len.min(magnitude(offset))
+    }
+}
+
+pub(super) fn magnitude(n: i64) -> usize {
+    usize::try_from(n.unsigned_abs()).unwrap_or(usize::MAX)
+}
+
+pub(super) fn get_key<'a>(value: &Value<'a>, key: &str) -> Option<Value<'a>> {
+    let list_index = || key.parse::<usize>().ok().filter(|n| n.to_string() == key);
+    match value {
+        Value::List(items) => items.get(list_index()?).cloned(),
+        Value::Json(Json::Array(items)) => items
+            .get(list_index()?)
+            .map(|v| normalized(&Value::Json(v))),
+        _ => value.field(key).map(|v| normalized(&v)),
+    }
+}
+
+/// Laravel's data_get descends each path segment and does not prefer a literal dotted key.
+pub(super) fn data_get<'a>(value: &Value<'a>, path: &str) -> Option<Value<'a>> {
+    fn descend<'a>(value: &Value<'a>, path: &[&str]) -> Option<Value<'a>> {
+        let mut current = value.clone();
+        for (i, segment) in path.iter().enumerate() {
+            current = match *segment {
+                "*" => {
+                    let rest = &path[i + 1..];
+                    let hits = values(&current)
+                        .ok()?
+                        .into_iter()
+                        .map(|v| descend(&v, rest).unwrap_or(Value::Null));
+                    let found = if rest.contains(&"*") {
+                        hits.flat_map(|v| values(&v).unwrap_or_default()).collect()
+                    } else {
+                        hits.collect()
+                    };
+                    return Some(Value::List(found));
+                }
+                "{first}" => rows(&current).ok()?.into_iter().next()?.1,
+                "{last}" => rows(&current).ok()?.into_iter().next_back()?.1,
+                "\\*" | "\\{first}" | "\\{last}" => get_key(&current, &segment[1..])?,
+                segment => get_key(&current, segment)?,
+            };
+        }
+        Some(current.scalar())
+    }
+    descend(value, &path.split('.').collect::<Vec<_>>())
+}
+
+pub(super) fn get_path<'a>(value: &Value<'a>, path: &str) -> Option<Value<'a>> {
+    get_key(value, path).or_else(|| {
+        let (first, rest) = path.split_once('.')?;
+        let mut current = get_key(value, first)?;
+        for segment in rest.split('.') {
+            current = get_key(&current, segment)?;
+        }
+        Some(current)
+    })
+}
+
+pub(super) fn equal<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
+    if is_map(a) && is_map(b) {
+        return size(a) == size(b)
+            && rows(a).is_ok_and(|rows| {
+                rows.into_iter().all(|(k, v)| {
+                    key(&k)
+                        .ok()
+                        .and_then(|k| get_key(b, &k))
+                        .is_some_and(|other| equal(&v, &other))
+                })
+            });
+    }
+    if is_list(a) && is_list(b) {
+        return size(a) == size(b)
+            && values(a).is_ok_and(|a| {
+                values(b).is_ok_and(|b| a.iter().zip(&b).all(|(a, b)| equal(a, b)))
+            });
+    }
+    match (normalized(a), normalized(b)) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => a == b,
+        (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(&a, &b),
+        _ => false,
+    }
+}
+
+pub(super) fn compare<'a>(a: &Value<'a>, b: &Value<'a>) -> Result<Ordering> {
+    match (normalized(a), normalized(b)) {
+        (Value::Null, Value::Null) => Ok(Ordering::Equal),
+        (Value::Int(a), Value::Int(b)) => Ok(a.cmp(&b)),
+        (Value::Float(a), Value::Float(b)) => {
+            a.partial_cmp(&b).ok_or_else(|| error("cannot order NaN"))
+        }
+        (Value::Bool(a), Value::Bool(b)) => Ok(a.cmp(&b)),
+        (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => Ok(a.cmp(&b)),
+        (a, b) if is_list(&a) && is_list(&b) => {
+            let a = values(&a)?;
+            let b = values(&b)?;
+            for (a, b) in a.iter().zip(&b) {
+                let order = compare(a, b)?;
+                if order != Ordering::Equal {
+                    return Ok(order);
+                }
+            }
+            Ok(a.len().cmp(&b.len()))
+        }
+        _ => Err(error(
+            "collection ordering requires values of the same ordered type",
+        )),
+    }
+}
+
+pub(super) struct Args<'a, 'c>(pub(super) Vec<Arg<'a, 'c>>);
+
+impl<'a, 'c> Args<'a, 'c> {
+    pub(super) fn count(&self, name: &str, min: usize, max: usize) -> Result<()> {
+        if (min..=max).contains(&self.0.len()) {
+            Ok(())
+        } else {
+            Err(error(format!(
+                "{name} expects {min}..={max} arguments, got {}",
+                self.0.len()
+            )))
+        }
+    }
+
+    pub(super) fn value(&self, i: usize) -> Result<Value<'a>> {
+        match self.0.get(i) {
+            Some(Arg::Value(v)) => Ok(normalized(v)),
+            Some(Arg::Closure(_)) => Err(error("expected a value, received a closure")),
+            None => Ok(Value::Null),
+        }
+    }
+
+    pub(super) fn int(&self, i: usize, default: i64) -> Result<i64> {
+        let value = self.value(i)?;
+        if is_null(&value) {
+            Ok(default)
+        } else {
+            integer(&value)
+        }
+    }
+
+    pub(super) fn bool(&self, i: usize, default: bool) -> Result<bool> {
+        let value = self.value(i)?;
+        if is_null(&value) {
+            Ok(default)
+        } else {
+            boolean(&value)
+        }
+    }
+
+    pub(super) fn closure(&mut self, i: usize) -> Result<&mut dyn Callable<'a>> {
+        match self.0.get_mut(i) {
+            Some(Arg::Closure(call)) => Ok(&mut **call),
+            _ => Err(error("expected a closure argument")),
+        }
+    }
+
+    pub(super) fn has_closure(&self, i: usize) -> bool {
+        matches!(self.0.get(i), Some(Arg::Closure(_)))
+    }
+
+    pub(super) fn call(&mut self, i: usize, args: &[Value<'a>]) -> Result<Value<'a>> {
+        self.closure(i)?.call(args)
+    }
+
+    pub(super) fn default(&mut self, i: usize) -> Result<Value<'a>> {
+        if self.has_closure(i) {
+            self.call(i, &[])
+        } else {
+            self.value(i)
+        }
+    }
+
+    pub(super) fn selector(&mut self, i: usize, (k, v): &Row<'a>) -> Result<Value<'a>> {
+        if self.has_closure(i) {
+            return self.call(i, &[v.clone(), k.clone()]);
+        }
+        let selector = self.value(i)?;
+        if is_null(&selector) {
+            Ok(normalized(v))
+        } else {
+            Ok(data_get(v, &key(&selector)?).unwrap_or(Value::Null))
+        }
+    }
+}
+
+pub(super) fn json(value: &Value<'_>) -> Result<Json> {
+    match value {
+        Value::Json(v) => Ok((*v).clone()),
+        Value::Null => Ok(Json::Null),
+        Value::Bool(v) => Ok(Json::Bool(*v)),
+        Value::Int(v) => Ok(Json::from(*v)),
+        Value::Float(v) => serde_json::Number::from_f64(*v)
+            .map(Json::Number)
+            .ok_or_else(|| error("cannot encode non-finite float")),
+        Value::Str(v) | Value::Html(v) => Ok(Json::String(v.to_string())),
+        Value::List(v) => Ok(Json::Array(v.iter().map(json).collect::<Result<_>>()?)),
+        Value::Map(v) => Ok(Json::Object(
+            v.iter()
+                .map(|(k, v)| Ok((k.clone(), json(v)?)))
+                .collect::<Result<_>>()?,
+        )),
+        Value::Object(_) => Err(error("cannot serialize a render object as collection data")),
+    }
+}
+
+pub(super) fn from_json<'a>(value: Json) -> Value<'a> {
+    match value {
+        Json::Null => Value::Null,
+        Json::Bool(v) => Value::Bool(v),
+        Json::Number(v) => v
+            .as_i64()
+            .map(Value::Int)
+            .unwrap_or_else(|| Value::Float(v.as_f64().unwrap_or_default())),
+        Json::String(v) => Value::string(v),
+        Json::Array(v) => Value::List(v.into_iter().map(from_json).collect()),
+        Json::Object(v) => Value::Map(v.into_iter().map(|(k, v)| (k, from_json(v))).collect()),
+    }
+}
+
+pub(super) fn map<'a>() -> ValueMap<'a> {
+    ValueMap::new()
+}
