@@ -52,3 +52,16 @@ reason.
   through `Rc`. WP07 owns object dispatch and evaluation. Group directives by typed operation
   and expose conditional branches, loop patterns, sections, and slot/tag attributes directly in
   the AST so the compiler and checker can share one representation.
+- **2026-12-04, WP15.** The framework's paginator JSON has no page parameter name, appended query
+  values, or window size. Numbered links replace the final value in `first_page_url` and preserve
+  its encoded parameter and URL bytes. The view adapter starts with Laravel's window width of
+  three and recomputes `UrlWindow` when `on_each_side` sets a width. It ignores the serialized
+  window. Numbered range generation is lazy, so a renderer can apply its iteration limits.
+- **2026-12-04, WP15.** Simple pagination has no total or last page number. Cursor pagination has
+  no page numbers, item offsets, or numbered links. Cursor navigation uses the serialized next
+  and previous URLs. An empty cursor page with both URLs absent can come from several cursor
+  states, so the adapter treats it as a single page. `links()` exposes a view and data for the
+  renderer to resolve, allowing overrides under `vendor/pagination`.
+- **2026-12-04, WP15.** Laravel 13.39 defaults to the Tailwind views and ships the older Bootstrap 3
+  markup under `bootstrap-3` and `simple-bootstrap-3`. The oxblade bundles named `default` and
+  `simple-default` use those Bootstrap 3 sources.
