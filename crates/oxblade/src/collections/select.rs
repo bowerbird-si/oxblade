@@ -1,0 +1,314 @@
+use super::support::*;
+use crate::{error::Result, value::Value};
+
+pub(super) fn relation<'a>(a: &Value<'a>, operator: &str, b: &Value<'a>) -> Result<bool> {
+    Ok(match operator {
+        "=" | "==" | "===" => equal(a, b),
+        "!=" | "!==" | "<>" => !equal(a, b),
+        "<" => compare(a, b)?.is_lt(),
+        ">" => compare(a, b)?.is_gt(),
+        "<=" => compare(a, b)?.is_le(),
+        ">=" => compare(a, b)?.is_ge(),
+        _ => {
+            return Err(error(format!(
+                "unknown collection comparison operator {operator:?}"
+            )));
+        }
+    })
+}
+
+pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) -> Result<bool> {
+    let (key_value, value) = row;
+    let n = args.0.len();
+    let call =
+        |args: &mut Args<'a, '_>| boolean(&args.call(0, &[value.clone(), key_value.clone()])?);
+
+    match name {
+        "filter" | "where_by" => {
+            if !args.has_closure(0) {
+                Ok(!is_null(value))
+            } else {
+                call(args)
+            }
+        }
+        "reject" => {
+            if args.has_closure(0) {
+                Ok(!call(args)?)
+            } else if n == 0 {
+                Ok(!equal(value, &Value::Bool(true)))
+            } else {
+                Ok(!equal(value, &args.value(0)?))
+            }
+        }
+        "first" | "last" | "contains_one_item" | "contains_many_items" => {
+            if is_null(&args.value(0).unwrap_or(Value::Bool(false))) {
+                Ok(true)
+            } else {
+                call(args)
+            }
+        }
+        "where_null" | "where_not_null" => {
+            Ok(is_null(&args.selector(0, row)?) == (name == "where_null"))
+        }
+        "where_in" | "where_in_strict" | "where_not_in" | "where_not_in_strict" => {
+            args.bool(2, true)?;
+            let target = args.selector(0, row)?;
+            let present = values(&args.value(1)?)?.iter().any(|v| equal(v, &target));
+            Ok(present != name.starts_with("where_not"))
+        }
+        "where_between" | "where_not_between" => {
+            let target = args.selector(0, row)?;
+            let bounds = values(&args.value(1)?)?;
+            let [lower, upper] = bounds.as_slice() else {
+                return Err(error("where_between expects exactly two bounds"));
+            };
+            let inside = compare(&target, lower)?.is_ge() && compare(&target, upper)?.is_le();
+            Ok(inside == (name == "where_between"))
+        }
+        "where_instance_of" => Ok(type_matches(value, &keys(&args.value(0)?)?, true)),
+        "search" | "before" | "after" | "take_until" | "take_while" | "skip_until"
+        | "skip_while" => {
+            args.bool(1, true)?;
+            if args.has_closure(0) {
+                call(args)
+            } else {
+                Ok(equal(value, &args.value(0)?))
+            }
+        }
+        "contains" | "contains_strict" | "some" | "doesnt_contain" | "doesnt_contain_strict"
+            if n == 1 =>
+        {
+            if args.has_closure(0) {
+                call(args)
+            } else {
+                Ok(equal(value, &args.value(0)?))
+            }
+        }
+        _ if n == 0 => Ok(true),
+        _ if args.has_closure(0) && n == 1 => call(args),
+        _ if n == 1 => boolean(&args.selector(0, row)?),
+        _ => {
+            let left = args.selector(0, row)?;
+            if n == 2 {
+                relation(&left, "==", &args.value(1)?)
+            } else {
+                relation(&left, &string(&args.value(1)?)?, &args.value(2)?)
+            }
+        }
+    }
+}
+
+fn type_matches(value: &Value<'_>, allowed: &[String], object_only: bool) -> bool {
+    let kind = match normalized(value) {
+        Value::Object(object) => object.type_name(),
+        _ if object_only => return false,
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Int(_) => "int",
+        Value::Float(_) => "float",
+        Value::Str(_) => "string",
+        Value::Html(_) => "html",
+        v if is_list(&v) => "list",
+        v if is_map(&v) => "map",
+        _ => "json",
+    };
+    allowed.iter().any(|t| {
+        t == kind
+            || match kind {
+                "list" | "map" => t == "array",
+                "int" => t == "i64",
+                "float" => t == "f64",
+                "null" => t == "None",
+                _ => false,
+            }
+    })
+}
+
+fn set_op<'a>(
+    name: &str,
+    keyed: bool,
+    input: Vec<Row<'a>>,
+    args: &mut Args<'a, '_>,
+) -> Result<Value<'a>> {
+    let other = rows(&args.value(0)?)?;
+    if name.ends_with("_using") {
+        args.closure(1)?;
+    }
+    let include = name.starts_with("intersect") || name == "only_values";
+    let mut out = Vec::new();
+    if matches!(name, "only_values" | "except_values") {
+        args.bool(1, true)?;
+    }
+    for (k, v) in input {
+        let mut found = false;
+        for (ok, ov) in &other {
+            let hit = match name {
+                "diff_keys" | "intersect_by_keys" => equal(&k, ok),
+                "diff_keys_using" => same_using(args, &k, ok)?,
+                "diff_assoc" | "intersect_assoc" => equal(&k, ok) && equal(&v, ov),
+                "diff_assoc_using" | "intersect_assoc_using" => {
+                    equal(&v, ov) && same_using(args, &k, ok)?
+                }
+                "diff_using" | "intersect_using" => same_using(args, &v, ov)?,
+                _ => equal(&v, ov),
+            };
+            if hit {
+                found = true;
+                break;
+            }
+        }
+        if found == include {
+            out.push((k, v));
+        }
+    }
+    Ok(collection(keyed, out))
+}
+
+fn same_using<'a>(args: &mut Args<'a, '_>, a: &Value<'a>, b: &Value<'a>) -> Result<bool> {
+    Ok(integer(&args.call(1, &[a.clone(), b.clone()])?)? == 0)
+}
+
+pub(super) fn run<'a>(
+    name: &str,
+    receiver: &Value<'a>,
+    args: &mut Args<'a, '_>,
+) -> Result<Value<'a>> {
+    let len = size(receiver);
+    match name {
+        "len" => return Ok(index(len)),
+        "is_empty" => return Ok(Value::Bool(len == 0)),
+        "is_not_empty" => return Ok(Value::Bool(len != 0)),
+        "where_by" | "percentage" => {
+            args.closure(0)?;
+        }
+        "filter" | "first" | "last" | "contains_one_item" | "contains_many_items"
+            if !args.has_closure(0) && !is_null(&args.value(0)?) =>
+        {
+            return Err(error("expected a collection predicate closure"));
+        }
+        _ => {}
+    }
+    let mut input = rows(receiver)?;
+    let keyed = is_map(receiver);
+    match name {
+        "ensure" => {
+            let types = keys(&args.value(0)?)?;
+            for (k, v) in &input {
+                if !type_matches(v, &types, false) {
+                    return Err(error(format!(
+                        "expected one of {} at key {}",
+                        types.join(", "),
+                        key(k)?
+                    )));
+                }
+            }
+            return Ok(receiver.clone());
+        }
+        "first" | "last" | "first_where" | "first_or_fail" => {
+            if name == "last" {
+                input.reverse();
+            }
+            for row in input {
+                if matches(name, args, &row)? {
+                    return Ok(row.1);
+                }
+            }
+            return match name {
+                "first_or_fail" => Err(error("collection contains no matching item")),
+                "first" | "last" => args.default(1),
+                _ => Ok(Value::Null),
+            };
+        }
+        "after" | "before" | "search" => {
+            for (i, row) in input.iter().enumerate() {
+                if matches(name, args, row)? {
+                    return Ok(match name {
+                        "search" => row.0.clone(),
+                        "after" => input.get(i + 1).map_or(Value::Null, |row| row.1.clone()),
+                        _ => i.checked_sub(1).map_or(Value::Null, |i| input[i].1.clone()),
+                    });
+                }
+            }
+            return Ok(Value::Null);
+        }
+        "every"
+        | "some"
+        | "contains"
+        | "contains_strict"
+        | "doesnt_contain"
+        | "doesnt_contain_strict" => {
+            let every = name == "every";
+            let negate = name.starts_with("doesnt");
+            for row in &input {
+                if matches(name, args, row)? != every {
+                    return Ok(Value::Bool(!every != negate));
+                }
+            }
+            return Ok(Value::Bool(every != negate));
+        }
+        "sole" | "has_sole" | "has_many" | "contains_one_item" | "contains_many_items" => {
+            let mut found = None;
+            let many = matches!(name, "has_many" | "contains_many_items");
+            for row in input {
+                if matches(name, args, &row)? && found.replace(row.1).is_some() {
+                    return if name == "sole" {
+                        Err(error("collection contains more than one matching item"))
+                    } else {
+                        Ok(Value::Bool(many))
+                    };
+                }
+            }
+            return if name == "sole" {
+                found.ok_or_else(|| error("collection contains no matching item"))
+            } else {
+                Ok(Value::Bool(!many && found.is_some()))
+            };
+        }
+        "percentage" => {
+            let precision = args.int(1, 2)?.clamp(-308, 308) as i32;
+            if len == 0 {
+                return Ok(Value::Null);
+            }
+            let mut passed = 0;
+            for (k, v) in input {
+                if boolean(&args.call(0, &[v, k])?)? {
+                    passed += 1;
+                }
+            }
+            let percent = 100.0 * f64::from(passed) / len as f64;
+            let scale = 10_f64.powi(precision);
+            return Ok(Value::Float(if (percent * scale).is_finite() {
+                (percent * scale).round() / scale
+            } else {
+                percent
+            }));
+        }
+        "partition" => {
+            let mut passed = Vec::new();
+            let mut failed = Vec::new();
+            for row in input {
+                if matches(name, args, &row)? {
+                    passed.push(row);
+                } else {
+                    failed.push(row);
+                }
+            }
+            return Ok(Value::List(vec![
+                collection(keyed, passed),
+                collection(keyed, failed),
+            ]));
+        }
+        n if n.starts_with("diff") || n.starts_with("intersect") || n.ends_with("_values") => {
+            return set_op(name, keyed, input, args);
+        }
+        _ => {}
+    }
+
+    let mut selected = Vec::new();
+    for row in input {
+        if matches(name, args, &row)? {
+            selected.push(row);
+        }
+    }
+    Ok(collection(keyed, selected))
+}

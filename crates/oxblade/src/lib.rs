@@ -33,6 +33,8 @@ extern crate self as oxblade;
 pub use shape::{Html, Shape, Shared, Text, View, view};
 #[cfg(feature = "dev-wp12")]
 pub mod check;
+#[cfg(feature = "dev-wp08")]
+pub mod collections;
 #[cfg(feature = "dev-wp09")]
 pub mod compile;
 #[cfg(feature = "dev-wp09")]

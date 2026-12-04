@@ -10,6 +10,64 @@ pub type ValueMap<'a> = IndexMap<String, Value<'a>>;
 pub trait Object<'a>: Debug {
     /// Stable engine type name used in diagnostics and dispatch.
     fn type_name(&self) -> &'static str;
+
+    /// Exposes a static object for native downcasting when supported.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
+    /// Reads an exposed named field.
+    fn field(&self, _name: &str) -> Option<Value<'a>> {
+        None
+    }
+
+    /// Calls an exposed method.
+    fn method(
+        &self,
+        _name: &str,
+        _args: Vec<Arg<'a, '_>>,
+    ) -> Option<crate::error::Result<Value<'a>>> {
+        None
+    }
+
+    /// Calls a callable object, if applicable.
+    fn call(&self, _args: &[Value<'a>]) -> Option<crate::error::Result<Value<'a>>> {
+        None
+    }
+
+    /// Indicates whether this object can be passed as a closure.
+    fn is_callable(&self) -> bool {
+        false
+    }
+
+    /// Returns the printable representation, if supported.
+    fn display(&self) -> crate::error::Result<String> {
+        Err(crate::error::Error::new(
+            crate::error::ErrorKind::Render,
+            format!("{} cannot be printed", self.type_name()),
+            None,
+        ))
+    }
+
+    /// Indicates that the object's printable representation is trusted HTML.
+    fn is_trusted_html(&self) -> bool {
+        false
+    }
+
+    /// Expands an iterable object up to the supplied element limit.
+    fn entries(&self, _limit: usize) -> crate::error::Result<Vec<(Value<'a>, Value<'a>)>> {
+        Err(crate::error::Error::new(
+            crate::error::ErrorKind::Render,
+            format!("cannot iterate {}", self.type_name()),
+            None,
+        ))
+    }
+
+    /// Borrows the object's JSON representation.
+    #[cfg(feature = "dev-wp03")]
+    fn json_kind(&self) -> crate::encode::JsonKind<'_> {
+        crate::encode::JsonKind::Null
+    }
 }
 
 /// A value in one render. JSON inputs and strings may borrow the caller's data.
@@ -51,5 +109,181 @@ impl<'a> Value<'a> {
     /// Wraps an engine object for shared ownership during the render.
     pub fn object(object: impl Object<'a> + 'a) -> Self {
         Self::Object(Rc::new(object))
+    }
+}
+
+/// A render-local callable accepted by library functions and methods.
+pub trait Callable<'a> {
+    /// Invokes this callable with positional values.
+    fn call(&mut self, args: &[Value<'a>]) -> crate::error::Result<Value<'a>>;
+}
+
+/// One operand supplied to library dispatch.
+pub enum Arg<'a, 'c> {
+    /// An ordinary runtime value.
+    Value(Value<'a>),
+    /// A callable borrowed for the duration of dispatch.
+    Closure(&'c mut dyn Callable<'a>),
+}
+
+impl<'a> Value<'a> {
+    /// Borrows JSON scalars in their native runtime representation.
+    pub fn scalar(&self) -> Self {
+        match self {
+            Self::Json(serde_json::Value::Null) => Self::Null,
+            Self::Json(serde_json::Value::Bool(value)) => Self::Bool(*value),
+            Self::Json(serde_json::Value::Number(value)) => value.as_i64().map_or_else(
+                || Self::Float(value.as_f64().unwrap_or(f64::INFINITY)),
+                Self::Int,
+            ),
+            Self::Json(serde_json::Value::String(value)) => Self::string(value.as_str()),
+            value => value.clone(),
+        }
+    }
+
+    /// Reports the runtime type used by diagnostics.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Null | Self::Json(serde_json::Value::Null) => "None",
+            Self::Bool(_) | Self::Json(serde_json::Value::Bool(_)) => "bool",
+            Self::Int(_) => "i64",
+            Self::Float(_) => "f64",
+            Self::Str(_) | Self::Json(serde_json::Value::String(_)) => "string",
+            Self::Html(_) => "HTML",
+            Self::List(_) | Self::Json(serde_json::Value::Array(_)) => "list",
+            Self::Map(_) | Self::Json(serde_json::Value::Object(_)) => "map",
+            Self::Object(object) => object.type_name(),
+            Self::Json(serde_json::Value::Number(number)) if number.is_i64() => "i64",
+            Self::Json(serde_json::Value::Number(_)) => "f64",
+        }
+    }
+
+    /// Returns whether this value represents an absent value.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null | Self::Json(serde_json::Value::Null))
+    }
+
+    /// Returns a string slice only for plain strings.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(value) => Some(value),
+            Self::Json(value) => value.as_str(),
+            _ => None,
+        }
+    }
+
+    /// Looks up a named field while preserving borrowed JSON.
+    pub fn field(&self, name: &str) -> Option<Self> {
+        match self {
+            Self::Map(fields) => fields.get(name).cloned(),
+            Self::Json(serde_json::Value::Object(fields)) => fields.get(name).map(Self::Json),
+            Self::Object(object) => object.field(name),
+            _ => None,
+        }
+    }
+
+    /// Formats a scalar or printable object without escaping it.
+    pub fn display(&self) -> crate::error::Result<String> {
+        Ok(match self {
+            Self::Str(value) | Self::Html(value) => value.to_string(),
+            Self::Bool(value) => value.to_string(),
+            Self::Int(value) => value.to_string(),
+            Self::Float(value) => value.to_string(),
+            Self::Null => String::new(),
+            Self::Json(value) if !value.is_array() && !value.is_object() => {
+                return self.scalar().display();
+            }
+            Self::Object(object) => return object.display(),
+            _ => {
+                return Err(crate::error::Error::new(
+                    crate::error::ErrorKind::Render,
+                    format!("{} cannot be printed", self.type_name()),
+                    None,
+                ));
+            }
+        })
+    }
+
+    /// Returns whether echoing the value bypasses escaping.
+    pub fn is_trusted_html(&self) -> bool {
+        match self {
+            Self::Html(_) => true,
+            Self::Object(object) => object.is_trusted_html(),
+            _ => false,
+        }
+    }
+
+    /// Iterates a list, map or iterable object as key-value pairs.
+    pub fn entries(&self, limit: usize) -> crate::error::Result<Vec<(Self, Self)>> {
+        let size = match self {
+            Self::List(values) => values.len(),
+            Self::Map(values) => values.len(),
+            Self::Json(serde_json::Value::Array(values)) => values.len(),
+            Self::Json(serde_json::Value::Object(values)) => values.len(),
+            Self::Object(object) => return object.entries(limit),
+            _ => {
+                return Err(crate::error::Error::new(
+                    crate::error::ErrorKind::Render,
+                    format!("cannot iterate {}", self.type_name()),
+                    None,
+                ));
+            }
+        };
+        if size > limit {
+            return Err(expansion_error());
+        }
+        let indexed = |(index, value)| (Self::Int(index as i64), value);
+        Ok(match self {
+            Self::List(values) => values.iter().cloned().enumerate().map(indexed).collect(),
+            Self::Map(values) => values
+                .iter()
+                .map(|(key, value)| (Self::string(key.clone()), value.clone()))
+                .collect(),
+            Self::Json(serde_json::Value::Array(values)) => values
+                .iter()
+                .map(Self::Json)
+                .enumerate()
+                .map(indexed)
+                .collect(),
+            Self::Json(serde_json::Value::Object(values)) => values
+                .iter()
+                .map(|(key, value)| (Self::string(key.as_str()), Self::Json(value)))
+                .collect(),
+            _ => Vec::new(),
+        })
+    }
+}
+
+pub(crate) fn expansion_error() -> crate::error::Error {
+    crate::error::Error::new(
+        crate::error::ErrorKind::Limit,
+        "collection expansion limit exceeded",
+        None,
+    )
+}
+
+#[cfg(feature = "dev-wp03")]
+impl crate::encode::JsonValue for Value<'_> {
+    fn json_kind(&self) -> crate::encode::JsonKind<'_> {
+        use crate::encode::{ArrayKey, JsonKind, JsonValue};
+        match self {
+            Self::Null => JsonKind::Null,
+            Self::Bool(value) => JsonKind::Bool(*value),
+            Self::Int(value) => JsonKind::Integer(*value),
+            Self::Float(value) => JsonKind::Float(*value),
+            Self::Str(value) | Self::Html(value) => JsonKind::String(value.as_bytes()),
+            Self::Json(value) => value.json_kind(),
+            Self::List(values) => {
+                JsonKind::Array(Box::new(values.iter().zip(0..).map(|(value, index)| {
+                    (ArrayKey::Integer(index), value as &dyn JsonValue)
+                })))
+            }
+            Self::Map(values) => {
+                JsonKind::Array(Box::new(values.iter().map(|(key, value)| {
+                    (ArrayKey::from(key.as_str()), value as &dyn JsonValue)
+                })))
+            }
+            Self::Object(object) => object.json_kind(),
+        }
     }
 }
