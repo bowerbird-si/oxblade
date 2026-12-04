@@ -1,0 +1,1 @@
+@json($value, JSON_THROW_ON_ERROR, 1)

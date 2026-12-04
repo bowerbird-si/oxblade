@@ -1,0 +1,8 @@
+{
+  "city": {
+    "$object": {
+      "name": "Porto",
+      "rent": 1100
+    }
+  }
+}

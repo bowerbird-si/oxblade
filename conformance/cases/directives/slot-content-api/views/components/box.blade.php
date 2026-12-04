@@ -1,0 +1,1 @@
+{{ $slot->hasActualContent() ? "actual" : "no actual" }}|{{ $slot->isEmpty() ? "empty" : "nonempty" }}

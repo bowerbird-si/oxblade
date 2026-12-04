@@ -1,0 +1,1 @@
+@can('write') write @elsecan('read') read @else denied @endcan

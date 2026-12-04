@@ -1,0 +1,1 @@
+<x-fixture::chip>Text</x-fixture::chip>

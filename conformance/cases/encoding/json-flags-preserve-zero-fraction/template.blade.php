@@ -1,0 +1,1 @@
+@json($value, JSON_PRESERVE_ZERO_FRACTION, 64)

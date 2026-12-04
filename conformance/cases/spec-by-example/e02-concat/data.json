@@ -1,0 +1,11 @@
+{
+  "city": {
+    "$object": {
+      "slug": "lisbon",
+      "name": "Lisbon",
+      "country": "Portugal",
+      "rank": 3
+    }
+  },
+  "total": 412
+}

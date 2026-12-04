@@ -1,0 +1,1 @@
+<x-field @class(['highlight']) @style(['color: red']) />

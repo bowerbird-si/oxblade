@@ -1,0 +1,18 @@
+<form method="POST" action="/settings" class="settings">
+    <input type="hidden" name="_token" value="csrf-token-for-docs" autocomplete="off">    <input type="hidden" name="_method" value="PUT">    <article class="card">
+        <h3>Profile</h3>    <div class="card-body"><label class="field">Display name
+    <input type="text" name="name" value="Ana &amp; Co" required="required">
+    <abbr title="required">*</abbr></label>
+        <p class="error">The name has already been taken.</p>        <label class="field">Website
+    <input type="url" name="website" value="https://ana.dev">
+    </label></div>
+    <footer><label><input type="checkbox" name="public" checked> Public profile</label></footer></article>
+    <article class="card">
+        <h3>Home base</h3>    <div class="card-body"><select name="city">
+                            <option value="lisbon" >Lisbon</option>
+                            <option value="porto" selected>Porto</option>
+                    </select>
+        <p>2 saved cities</p></div>
+    </article>
+    <button type="submit" class="btn btn-primary" disabled="disabled">Save</button>
+</form>

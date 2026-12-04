@@ -1,0 +1,22 @@
+{
+    "name": "bowerbird-si/oxblade-conformance",
+    "description": "Pinned Laravel Blade oracle for oxblade",
+    "type": "project",
+    "license": "MIT OR Apache-2.0",
+    "require": {
+        "php": "^8.4",
+        "ext-intl": "*",
+        "laravel/framework": "13.39.0"
+    },
+    "config": {
+        "platform": {
+            "php": "8.4.0"
+        },
+        "sort-packages": true
+    },
+    "autoload": {
+        "psr-4": {
+            "OxbladeOracle\\": "app/"
+        }
+    }
+}
