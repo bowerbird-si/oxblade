@@ -158,3 +158,138 @@ async fn pagination_subviews_share_the_outer_render_iteration_budget() {
     })
     .await;
 }
+
+#[test]
+fn checked_paginator_methods_render_with_the_declared_types() {
+    use oxblade::{
+        check::{Checker, Scope},
+        engine::Environment,
+        error::Result,
+        loader::MemoryLoader,
+        shape::{TypeDesc, TypeRegistry},
+        span::SourceMap,
+        value::ValueMap,
+    };
+    use oxblade_laravel::pagination::{PaginationRuntime, template_value};
+
+    struct Links;
+
+    impl<'a> PaginationRuntime<'a> for Links {
+        fn render_links(&self, name: &str, data: ValueMap<'a>) -> Result<String> {
+            let tag = data.get("tag").and_then(oxblade::value::Value::as_str);
+            Ok(format!("<{name}>{}</{name}>", tag.unwrap_or_default()))
+        }
+    }
+
+    let numbered = json!({
+        "path": "/places", "first_page_url": "/places?page=1",
+        "prev_page_url": "/places?page=1", "next_page_url": "/places?page=3",
+        "current_page": 2, "per_page": 2, "last_page": 4, "total": 8,
+        "from": 3, "to": 4, "data": [3, 4]
+    });
+    let cursor = json!({
+        "path": "/places", "per_page": 2, "prev_cursor": null, "next_cursor": null,
+        "prev_page_url": null, "next_page_url": null, "data": []
+    });
+    let mut simple = numbered.clone();
+    simple.as_object_mut().unwrap().remove("total");
+    simple.as_object_mut().unwrap().remove("last_page");
+
+    let cases = [
+        (&numbered, "{{ p.len() }}", "2"),
+        (
+            &numbered,
+            "@let(urls = p.get_url_range(2, 1))@if (isset(urls)){{ urls[1] ?? 'absent' }}|{{ urls[3] ?? 'absent' }}@endif",
+            "/places?page=1|absent",
+        ),
+        (
+            &numbered,
+            concat!(
+                "{{ p.count() }}|@bool(p.is_empty())|@bool(p.is_not_empty())|",
+                "{{ p.total() }}|{{ p.per_page() }}|{{ p.current_page() }}|{{ p.last_page() }}|",
+                "{{ p.first_item() }}|{{ p.last_item() }}|",
+                "@bool(p.has_pages())|@bool(p.has_more_pages())|@bool(p.on_first_page())|@bool(p.on_last_page())|",
+                "{{ p.previous_page_url() }}|{{ p.next_page_url() }}|{{ p.url(2) }}|",
+                "@foreach (item in p.items()){{ item + 1 }}@endforeach",
+            ),
+            "2|false|true|8|2|2|4|3|4|true|true|false|false|/places?page=1|/places?page=3|/places?page=2|45",
+        ),
+        (
+            &numbered,
+            concat!(
+                "{{ p.appends({q:'x'}).fragment('top').url(2) }}|",
+                "{{ p.appends(['x']).url(2) }}|{{ p.appends('q', 'x').url(2) }}|",
+                "{{ p.appends('q').url(2) }}|{{ p.appends(None).url(2) }}|",
+                "{{ p.fragment('top').fragment() }}|{{ p.fragment(None) ?? 'none' }}|",
+                "@let(urls = p.get_url_range(1, 2))@if (isset(urls))",
+                "@foreach ((page, url) in urls){{ page }}:{{ url }}|@endforeach\n",
+                "@endif\n",
+                "{{ p.on_each_side(1).links() }}|{{ p.links('custom') }}|{{ p.links('custom', {tag:'test'}) }}",
+            ),
+            concat!(
+                "/places?q=x&amp;page=2#top|/places?0=x&amp;page=2|/places?q=x&amp;page=2|",
+                "/places?page=2|/places?page=2|top|none|",
+                "1:/places?page=1|2:/places?page=2|",
+                "<pagination::tailwind></pagination::tailwind>|<custom></custom>|<custom>test</custom>",
+            ),
+        ),
+        (
+            &simple,
+            "{{ p.total() ?? 0 }}|{{ p.last_page() ?? 0 }}|{{ p.current_page() }}",
+            "0|0|2",
+        ),
+        (
+            &cursor,
+            "{{ p.current_page() ?? 0 }}|{{ p.url(2) ?? 'absent' }}|@let(urls = p.get_url_range(1, 2))@bool(isset(urls))",
+            "0|absent|false",
+        ),
+    ];
+
+    let scope = Scope::from([("p".into(), TypeDesc::Ref("Page"))]);
+    let env = Environment::builder(MemoryLoader::new()).build();
+    let mut mismatches = Vec::new();
+    for (wire, source, expected) in cases {
+        let mut sources = SourceMap::new();
+        let parsed = env
+            .parse_source(&oxblade::loader::Source::new("page", source), &mut sources)
+            .unwrap();
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let types = TypeRegistry::default();
+        let mut checker = Checker::new(&types, &sources, &());
+        checker.paginators.insert("Page".into(), TypeDesc::Int);
+        let report = checker.check(&parsed.template, &scope);
+        if !report.diagnostics.is_empty() {
+            mismatches.push(format!("{source}: {:#?}", report.diagnostics));
+        }
+        let paginator = template_value(wire, &Links).unwrap();
+        let result = env.render_str(source, ValueMap::from([("p".into(), paginator)]));
+        if result.as_deref().ok() != Some(expected) {
+            mismatches.push(format!("{source}: expected {expected:?}; got {result:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+
+    for source in [
+        "{{ p.total() + 1 }}",
+        "{{ p.last_page() + 1 }}",
+        "{{ p.current_page() + 1 }}",
+        "{{ p.url(2).len() }}",
+    ] {
+        let mut sources = SourceMap::new();
+        let parsed = env
+            .parse_source(&oxblade::loader::Source::new("page", source), &mut sources)
+            .unwrap();
+        let types = TypeRegistry::default();
+        let mut checker = Checker::new(&types, &sources, &());
+        checker.paginators.insert("Page".into(), TypeDesc::Int);
+        let report = checker.check(&parsed.template, &scope);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.kind == oxblade::check::DiagnosticKind::Error),
+            "{source}: {:#?}",
+            report.diagnostics
+        );
+    }
+}

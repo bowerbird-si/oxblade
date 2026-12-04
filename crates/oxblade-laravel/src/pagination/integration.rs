@@ -124,7 +124,7 @@ impl<'a> Object<'a> for PaginatorObject<'a> {
         let view = &self.view;
         Some((|| {
             Ok(match (name, args.as_slice()) {
-                ("count", []) => number(view.count() as u64)?,
+                ("count" | "len", []) => number(view.count() as u64)?,
                 ("is_empty", []) => Value::Bool(view.count() == 0),
                 ("is_not_empty", []) => Value::Bool(view.count() != 0),
                 ("items", []) => Value::List(
@@ -320,6 +320,14 @@ struct NumberedEntries<'a>(Vec<(i64, Value<'a>)>);
 impl<'a> Object<'a> for NumberedEntries<'a> {
     fn type_name(&self) -> &'static str {
         "map"
+    }
+
+    fn field(&self, field: &str) -> Option<Value<'a>> {
+        let page = field.parse::<i64>().ok()?;
+        self.0
+            .iter()
+            .find(|(key, _)| *key == page)
+            .map(|(_, url)| url.clone())
     }
 
     fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {

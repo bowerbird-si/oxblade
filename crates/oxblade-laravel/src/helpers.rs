@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use laravel::{context::Context, view::Template};
 use oxblade::{
@@ -48,6 +48,7 @@ pub(crate) fn owned_json<'a>(value: Json) -> Value<'a> {
 
 fn encode_json(value: &Value<'_>) -> Result<Json> {
     if let Value::Json(value) = value {
+        crate::input::validate(value)?;
         return Ok((*value).clone());
     }
     let text =
@@ -74,11 +75,16 @@ pub(crate) fn register<'a>(
     let features = data_field(layers, "features").cloned().unwrap_or_default();
     let snapshot = data_field(layers, "abilities").cloned().unwrap_or_default();
     let ability_keys = Arc::clone(&engine.ability_keys);
-    let config: Arc<serde_json::Map<String, Json>> = Arc::new(
+    let config: Arc<BTreeMap<String, Result<Json>>> = Arc::new(
         engine
             .config
             .iter()
-            .map(|(name, read)| (name.clone(), read(template.config())))
+            .map(|(name, read)| {
+                (
+                    name.clone(),
+                    crate::input::check_owned(read(template.config())),
+                )
+            })
             .collect(),
     );
     let saved_input = template
@@ -148,8 +154,8 @@ pub(crate) fn register<'a>(
                 config
                     .get(key)
                     .cloned()
+                    .ok_or_else(|| fault("config key is not allowed"))?
                     .map(owned_json)
-                    .ok_or_else(|| fault("config key is not allowed"))
             }),
         )
         .helper(
@@ -160,12 +166,16 @@ pub(crate) fn register<'a>(
                     [path, default] => (string(path)?, default.clone()),
                     _ => return Err(fault("old expects a field and optional default")),
                 };
-                Ok(current_input
+                let value = current_input
                     .as_ref()
                     .and_then(|input| input_at(input, path))
-                    .or_else(|| saved_input.as_ref().and_then(|input| input_at(input, path)))
-                    .cloned()
-                    .map_or(default, owned_json))
+                    .or_else(|| saved_input.as_ref().and_then(|input| input_at(input, path)));
+                if let Some(value) = value {
+                    crate::input::validate(value)?;
+                    Ok(owned_json(value.clone()))
+                } else {
+                    Ok(default)
+                }
             }),
         )
         .helper(

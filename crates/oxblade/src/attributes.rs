@@ -57,6 +57,19 @@ impl From<String> for AttributeValue {
 }
 
 impl AttributeValue {
+    pub(crate) fn depth_within(&self, remaining: usize) -> bool {
+        match self {
+            Self::Array(values) => {
+                remaining > 0
+                    && values
+                        .values()
+                        .all(|value| value.depth_within(remaining - 1))
+            }
+            Self::Prepended(value) => remaining > 0 && value.depth_within(remaining - 1),
+            _ => true,
+        }
+    }
+
     fn php_string(&self) -> Result<Cow<'_, str>, AttributeError> {
         Ok(match self {
             Self::Text(text) | Self::Html(text) | Self::Stringable(text) => Cow::Borrowed(text),
@@ -135,6 +148,27 @@ pub struct AttributeBag {
 }
 
 impl AttributeBag {
+    pub(crate) fn check_data_depth(&mut self) -> crate::error::Result<()> {
+        if self
+            .attributes
+            .values()
+            .all(|value| value.depth_within(crate::value::MAX_OWNED_DATA_DEPTH))
+        {
+            return Ok(());
+        }
+        let mut pending = std::mem::take(&mut self.attributes)
+            .into_values()
+            .collect::<Vec<_>>();
+        while let Some(value) = pending.pop() {
+            match value {
+                AttributeValue::Array(values) => pending.extend(values.into_values()),
+                AttributeValue::Prepended(value) => pending.push(*value),
+                _ => {}
+            }
+        }
+        Err(crate::library::data_depth_error())
+    }
+
     /// Create a bag from raw attributes. Each value retains its current escaping.
     pub fn new(attributes: Attributes) -> Self {
         Self { attributes }

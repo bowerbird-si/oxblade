@@ -144,33 +144,52 @@ pub(super) fn get_key<'a>(value: &Value<'a>, key: &str) -> Option<Value<'a>> {
 }
 
 /// Laravel's data_get descends each path segment and does not prefer a literal dotted key.
-pub(super) fn data_get<'a>(value: &Value<'a>, path: &str) -> Option<Value<'a>> {
-    fn descend<'a>(value: &Value<'a>, path: &[&str]) -> Option<Value<'a>> {
+pub(super) fn data_get<'a>(
+    value: &Value<'a>,
+    path: &str,
+    depth: usize,
+) -> Result<Option<Value<'a>>> {
+    fn descend<'a>(value: &Value<'a>, path: &[&str], depth: usize) -> Result<Option<Value<'a>>> {
         let mut current = value.clone();
         for (i, segment) in path.iter().enumerate() {
-            current = match *segment {
+            let next = match *segment {
                 "*" => {
-                    let rest = &path[i + 1..];
-                    let hits = values(&current)
-                        .ok()?
-                        .into_iter()
-                        .map(|v| descend(&v, rest).unwrap_or(Value::Null));
-                    let found = if rest.contains(&"*") {
-                        hits.flat_map(|v| values(&v).unwrap_or_default()).collect()
-                    } else {
-                        hits.collect()
+                    let Ok(children) = values(&current) else {
+                        return Ok(None);
                     };
-                    return Some(Value::List(found));
+                    let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+                    let rest = &path[i + 1..];
+                    let flatten = rest.contains(&"*");
+                    let mut found = Vec::new();
+                    for child in children {
+                        let hit = descend(&child, rest, depth)?.unwrap_or(Value::Null);
+                        if flatten {
+                            found.extend(values(&hit).unwrap_or_default());
+                        } else {
+                            found.push(hit);
+                        }
+                    }
+                    return Ok(Some(Value::List(found)));
                 }
-                "{first}" => rows(&current).ok()?.into_iter().next()?.1,
-                "{last}" => rows(&current).ok()?.into_iter().next_back()?.1,
-                "\\*" | "\\{first}" | "\\{last}" => get_key(&current, &segment[1..])?,
-                segment => get_key(&current, segment)?,
+                "{first}" => rows(&current)
+                    .ok()
+                    .and_then(|rows| rows.into_iter().next())
+                    .map(|(_, item)| item),
+                "{last}" => rows(&current)
+                    .ok()
+                    .and_then(|rows| rows.into_iter().next_back())
+                    .map(|(_, item)| item),
+                "\\*" | "\\{first}" | "\\{last}" => get_key(&current, &segment[1..]),
+                segment => get_key(&current, segment),
             };
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            current = next;
         }
-        Some(current.scalar())
+        Ok(Some(current.scalar()))
     }
-    descend(value, &path.split('.').collect::<Vec<_>>())
+    descend(value, &path.split('.').collect::<Vec<_>>(), depth)
 }
 
 pub(super) fn get_path<'a>(value: &Value<'a>, path: &str) -> Option<Value<'a>> {
@@ -347,7 +366,7 @@ impl<'a, 'c> Args<'a, 'c> {
         if is_null(&selector) {
             Ok(normalized(v))
         } else {
-            Ok(data_get(v, &key(&selector)?).unwrap_or(Value::Null))
+            Ok(data_get(v, &key(&selector)?, self.1.data_depth())?.unwrap_or(Value::Null))
         }
     }
 }

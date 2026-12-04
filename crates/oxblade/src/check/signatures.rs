@@ -428,14 +428,14 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             _ => return None,
         },
         Paginator(item) => match name {
-            "total" | "last_page" | "current_page" | "per_page" | "count" | "len" => {
-                a(0, vec![], Int)
+            "per_page" | "count" | "len" => a(0, vec![], Int),
+            "total" | "last_page" | "current_page" | "first_item" | "last_item" => {
+                a(0, vec![], Int.optional())
             }
-            "first_item" | "last_item" => a(0, vec![], Int.optional()),
             "has_pages" | "has_more_pages" | "on_first_page" | "on_last_page" | "is_empty"
             | "is_not_empty" => a(0, vec![], Bool),
             "links" => a(0, vec![String, Ty::map(String, Any)], Html),
-            "url" => a(1, vec![Int], String),
+            "url" => a(1, vec![Int], String.optional()),
             "next_page_url" | "previous_page_url" => a(0, vec![], String.optional()),
             "get_url_range" => a(2, vec![Int, Int], Ty::map(Int, String).optional()),
             "appends" => a(

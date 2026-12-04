@@ -476,3 +476,107 @@ async fn both_pagination_cases_match_the_php_oracle() {
     })
     .await;
 }
+
+#[test]
+fn adapter_projections_bound_data_before_conversion() {
+    use std::error::Error as _;
+
+    use oxblade::{
+        engine::{Limits, Options},
+        error::ErrorKind,
+    };
+    use serde_json::Value as Json;
+
+    #[derive(Serialize)]
+    #[serde(transparent)]
+    struct Projection(Json);
+
+    impl Projection {
+        fn new(depth: usize) -> Self {
+            Self((0..depth).fold(Json::Bool(true), |child, _| Json::Array(vec![child])))
+        }
+    }
+
+    impl Drop for Projection {
+        fn drop(&mut self) {
+            let mut value = std::mem::take(&mut self.0);
+            while let Json::Array(mut values) = value {
+                value = values.pop().unwrap();
+            }
+        }
+    }
+
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let root = tempfile::tempdir().unwrap();
+            write(
+                root.path(),
+                "resources/views/page.blade.html",
+                "@inject(data: Projection)@json(data)",
+            );
+            write(
+                root.path(),
+                "resources/views/config-depth.blade.html",
+                "@json(config('test.nested'))",
+            );
+            for depth in [100, 100_000] {
+                let app = Application::configure()
+                    .for_testing(root.path())
+                    .with_services(move |services| {
+                        services.instance(depth);
+                    })
+                    .with_providers(move |providers| {
+                        providers.add(
+                            BladeServiceProvider::new(move |services| {
+                                BladeEngine::new()
+                                    .options(Options {
+                                        limits: Limits {
+                                            depth: 128,
+                                            ..Limits::default()
+                                        },
+                                        ..Options::default()
+                                    })
+                                    .inject(services, "Projection", |depth: &usize| {
+                                        Projection::new(*depth)
+                                    })
+                                    .allow_config("test.nested", move |_| {
+                                        std::mem::take(&mut Projection::new(depth).0)
+                                    })
+                            })
+                            .inject::<usize>("Projection"),
+                        );
+                    })
+                    .create();
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
+                for (name, message) in [
+                    ("config-depth", "adapter JSON data depth limit exceeded"),
+                    ("page", "view JSON data depth limit exceeded"),
+                ] {
+                    let result = runtime.block_on(app.scope(async || view(name, ()).render()));
+                    if depth == 100 {
+                        assert_eq!(
+                            result.unwrap().as_str(),
+                            Projection::new(depth).0.to_string(),
+                            "{name}"
+                        );
+                    } else {
+                        let error = result.unwrap_err();
+                        let template = error.downcast_ref::<TemplateError>().unwrap();
+                        let engine = template
+                            .source()
+                            .unwrap()
+                            .downcast_ref::<oxblade::error::Error>()
+                            .unwrap();
+                        assert_eq!(engine.kind, ErrorKind::Limit, "{name}");
+                        assert!(engine.message.starts_with(message), "{name}: {engine:?}");
+                    }
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

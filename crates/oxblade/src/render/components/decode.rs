@@ -1,89 +1,137 @@
 use serde::{
     Deserializer, Serialize,
+    de::Error as _,
     de::{
-        DeserializeOwned, Error as _, Visitor,
-        value::{Error, MapAccessDeserializer, MapDeserializer, SeqDeserializer, StrDeserializer},
+        DeserializeOwned, Visitor,
+        value::{MapAccessDeserializer, MapDeserializer, SeqDeserializer, StrDeserializer},
     },
 };
 
 use crate::{
-    error::Result,
+    data_json::{MAX_DEPTH, depth_within as json_depth_within},
+    error::{Error, ErrorKind, Result},
     library::fault,
     shape::TypeDesc,
     value::{Value, ValueMap},
 };
 
 pub(super) fn from_value<T: DeserializeOwned>(value: &Value<'_>) -> Result<T> {
-    if !within_depth(value, 128) {
-        return Err(crate::error::Error::new(
-            crate::error::ErrorKind::Limit,
-            "component or method input depth limit exceeded",
-            None,
-        ));
-    }
-    T::deserialize(Input(value))
-        .map_err(|error| fault(format!("invalid {}: {error}", std::any::type_name::<T>())))
-}
-
-fn within_depth(value: &Value<'_>, depth: usize) -> bool {
-    fn json(value: &serde_json::Value, depth: usize) -> bool {
-        match value {
-            serde_json::Value::Array(items) => {
-                depth > 0 && items.iter().all(|item| json(item, depth - 1))
-            }
-            serde_json::Value::Object(items) => {
-                depth > 0 && items.values().all(|item| json(item, depth - 1))
-            }
-            _ => true,
+    T::deserialize(Input(value, MAX_DEPTH)).map_err(|InputError(error)| {
+        if error.kind == ErrorKind::Limit {
+            error
+        } else {
+            fault(format!("invalid {}: {error}", std::any::type_name::<T>()))
         }
-    }
-    match value {
-        Value::Json(value) => json(value, depth),
-        Value::List(items) => depth > 0 && items.iter().all(|item| within_depth(item, depth - 1)),
-        Value::Map(items) => depth > 0 && items.values().all(|item| within_depth(item, depth - 1)),
-        _ => true,
+    })
+}
+
+#[derive(Debug)]
+struct InputError(Error);
+
+impl std::fmt::Display for InputError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(out)
     }
 }
 
-struct Input<'a, 'v>(&'a Value<'v>);
+impl std::error::Error for InputError {}
+
+impl serde::de::Error for InputError {
+    fn custom<T: std::fmt::Display>(message: T) -> Self {
+        Self(fault(message.to_string()))
+    }
+}
+
+fn depth_error() -> InputError {
+    InputError(Error::new(
+        ErrorKind::Limit,
+        "component or method input depth limit exceeded",
+        None,
+    ))
+}
+
+struct Input<'a, 'v>(&'a Value<'v>, usize);
+
+impl Input<'_, '_> {
+    fn descend(&self) -> std::result::Result<usize, InputError> {
+        self.1.checked_sub(1).ok_or_else(depth_error)
+    }
+
+    fn json(&self, value: &serde_json::Value) -> std::result::Result<(), InputError> {
+        if !json_depth_within(value, self.1) {
+            return Err(depth_error());
+        }
+        Ok(())
+    }
+}
+
+fn checked_entries<'a>(
+    object: &dyn crate::value::Object<'a>,
+) -> std::result::Result<Vec<(Value<'a>, Value<'a>)>, InputError> {
+    let entries = object.entries(100_000).map_err(InputError)?;
+    if entries.iter().all(|(key, value)| {
+        key.owned_depth_within(MAX_DEPTH) && value.owned_depth_within(MAX_DEPTH)
+    }) {
+        return Ok(entries);
+    }
+    for (key, value) in entries {
+        key.discard_deep_owned();
+        value.discard_deep_owned();
+    }
+    Err(depth_error())
+}
 
 impl<'de> Deserializer<'de> for Input<'_, 'de> {
-    type Error = Error;
+    type Error = InputError;
 
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, Error> {
+    fn deserialize_any<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, InputError> {
         match self.0 {
             Value::Null => visitor.visit_unit(),
             Value::Bool(value) => visitor.visit_bool(*value),
             Value::Int(value) => visitor.visit_i64(*value),
             Value::Float(value) => visitor.visit_f64(*value),
             Value::Str(value) | Value::Html(value) => visitor.visit_str(value),
-            Value::Json(value) => value.deserialize_any(visitor).map_err(Error::custom),
-            Value::List(values) => {
-                visitor.visit_seq(SeqDeserializer::new(values.iter().map(Input)))
+            Value::Json(value) => {
+                self.json(value)?;
+                value.deserialize_any(visitor).map_err(InputError::custom)
             }
-            Value::Map(values) => visitor.visit_map(MapDeserializer::new(
-                values
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), Input(value))),
-            )),
+            Value::List(values) => {
+                let remaining = self.descend()?;
+                visitor.visit_seq(SeqDeserializer::new(
+                    values.iter().map(|value| Input(value, remaining)),
+                ))
+            }
+            Value::Map(values) => {
+                let remaining = self.descend()?;
+                visitor.visit_map(MapDeserializer::new(
+                    values
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), Input(value, remaining))),
+                ))
+            }
             Value::Object(object) => match object.json_kind() {
                 crate::encode::JsonKind::String(value) => {
-                    visitor.visit_str(std::str::from_utf8(value).map_err(Error::custom)?)
+                    visitor.visit_str(std::str::from_utf8(value).map_err(InputError::custom)?)
                 }
                 crate::encode::JsonKind::Object(_) => {
-                    let entries = object.entries(100_000).map_err(Error::custom)?;
+                    let remaining = self.descend()?;
+                    let entries = checked_entries(object.as_ref())?;
                     let entries = entries
                         .iter()
-                        .map(|(key, value)| (Input(key), Input(value)));
+                        .map(|(key, value)| (Input(key, remaining), Input(value, remaining)));
                     visitor.visit_map(MapDeserializer::new(entries))
                 }
                 crate::encode::JsonKind::Array(_) => {
-                    let entries = object.entries(100_000).map_err(Error::custom)?;
+                    let remaining = self.descend()?;
+                    let entries = checked_entries(object.as_ref())?;
                     visitor.visit_seq(SeqDeserializer::new(
-                        entries.iter().map(|(_, value)| Input(value)),
+                        entries.iter().map(|(_, value)| Input(value, remaining)),
                     ))
                 }
-                _ => Err(Error::custom(format!(
+                _ => Err(InputError::custom(format!(
                     "cannot deserialize {}",
                     object.type_name()
                 ))),
@@ -94,11 +142,11 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
     fn deserialize_option<V: Visitor<'de>>(
         self,
         visitor: V,
-    ) -> std::result::Result<V::Value, Error> {
+    ) -> std::result::Result<V::Value, InputError> {
         if self.0.is_null() {
             visitor.visit_none()
         } else {
-            visitor.visit_some(self)
+            visitor.visit_some(Input(self.0, self.descend()?))
         }
     }
 
@@ -106,8 +154,8 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
         self,
         _: &'static str,
         visitor: V,
-    ) -> std::result::Result<V::Value, Error> {
-        visitor.visit_newtype_struct(self)
+    ) -> std::result::Result<V::Value, InputError> {
+        visitor.visit_newtype_struct(Input(self.0, self.descend()?))
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
@@ -115,21 +163,25 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
         name: &'static str,
         variants: &'static [&'static str],
         visitor: V,
-    ) -> std::result::Result<V::Value, Error> {
+    ) -> std::result::Result<V::Value, InputError> {
         if let Value::Json(value) = self.0 {
+            self.json(value)?;
             return value
                 .deserialize_enum(name, variants, visitor)
-                .map_err(Error::custom);
+                .map_err(InputError::custom);
         }
         match self.0 {
             Value::Str(value) => visitor.visit_enum(StrDeserializer::new(value)),
-            Value::Map(values) => MapAccessDeserializer::new(MapDeserializer::new(
-                values
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), Input(value))),
-            ))
-            .deserialize_enum(name, variants, visitor),
-            _ => Err(Error::custom(
+            Value::Map(values) => {
+                let remaining = self.descend()?;
+                MapAccessDeserializer::new(MapDeserializer::new(
+                    values
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), Input(value, remaining))),
+                ))
+                .deserialize_enum(name, variants, visitor)
+            }
+            _ => Err(InputError::custom(
                 "expected an enum name or externally tagged map",
             )),
         }
@@ -141,7 +193,7 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
     }
 }
 
-impl<'de> serde::de::IntoDeserializer<'de, Error> for Input<'_, 'de> {
+impl<'de> serde::de::IntoDeserializer<'de, InputError> for Input<'_, 'de> {
     type Deserializer = Self;
 
     fn into_deserializer(self) -> Self {
@@ -210,7 +262,7 @@ fn parse_bool(text: &str) -> Option<bool> {
 }
 
 pub(super) fn serialize_value<'a, T: Serialize>(value: T) -> Result<Value<'a>> {
-    let json = serde_json::to_value(value).map_err(|error| fault(error.to_string()))?;
+    let json = crate::data_json::serialize_model(&value, false)?.value;
     if std::any::type_name::<T>() == std::any::type_name::<crate::shape::Html>()
         && let serde_json::Value::String(text) = json
     {

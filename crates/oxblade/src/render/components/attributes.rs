@@ -185,10 +185,15 @@ impl<'a> Object<'a> for Bag {
                     bag.offset_unset(string(field)?);
                     self.with_bag(bag)
                 }
-                ("prepends", [Arg::Value(value)]) => Value::object(Prepend(
-                    self.0
-                        .prepends(self.1.converter().value(value, self.1.depth)?),
-                )),
+                ("prepends", [Arg::Value(value)]) => {
+                    let value = self
+                        .0
+                        .prepends(self.1.converter().value(value, self.1.depth)?);
+                    if !value.depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
+                        return Err(crate::library::data_depth_error());
+                    }
+                    Value::object(Prepend(value))
+                }
                 ("is_empty" | "is_not_empty", []) => {
                     let empty = self.html(&self.0)?.is_empty();
                     Value::Bool(empty == (name == "is_empty"))
@@ -413,6 +418,9 @@ impl AttributeConverter<'_> {
                     .as_any()
                     .and_then(|obj| obj.downcast_ref::<Prepend>())
                 {
+                    if !value.0.depth_within(depth) {
+                        return Err(crate::library::data_depth_error());
+                    }
                     value.0.clone()
                 } else if !object.is_trusted_html()
                     && matches!(object.json_kind(), JsonKind::Object(_) | JsonKind::Array(_))

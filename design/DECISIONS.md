@@ -124,3 +124,5 @@ reason.
   its internal compiler pipeline in rustdoc. See [WP29](decisions/wp29.md).
 - **2026-12-04, WP30.** Bound owned props, typed view data and translation matcher construction.
   Reconcile the paginator checker and fragment contract with the renderer. See [WP30](decisions/wp30.md).
+- **2026-12-04, WP31.** Bound component data and service projections before recursive conversion.
+  Align paginator method calls and page-key lookup with the checker. See [WP31](decisions/wp31.md).

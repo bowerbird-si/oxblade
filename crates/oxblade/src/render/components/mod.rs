@@ -274,7 +274,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             else {
                 return Ok((Buffer::default(), Flow::Normal));
             };
-            instance.with_attributes(&mut markup.bag)?;
+            let result = instance.with_attributes(&mut markup.bag);
+            markup.bag.check_data_depth()?;
+            result?;
             Some(instance)
         } else {
             None

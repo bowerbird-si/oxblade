@@ -1,5 +1,7 @@
 //! Bounded JSON serialization for core and adapter view data.
 
+mod key;
+
 use std::{collections::BTreeMap, fmt};
 
 use serde::ser::{
@@ -159,7 +161,7 @@ impl TreeSerializer {
     }
 }
 
-fn depth_within(value: &Value, remaining: usize) -> bool {
+pub(crate) fn depth_within(value: &Value, remaining: usize) -> bool {
     match value {
         Value::Array(values) => {
             remaining > 0
@@ -406,14 +408,7 @@ impl SerializeMap for Object {
     type Error = SerializeError;
 
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<()> {
-        // Let serde_json apply its own map key rules.
-        let mut map = serde_json::value::Serializer.serialize_map(Some(1))?;
-        map.serialize_key(key)?;
-        map.serialize_value(&())?;
-        let Value::Object(map) = SerializeMap::end(map)? else {
-            return Err(SerializeError::custom("expected a JSON object for map key"));
-        };
-        self.pending_key = map.into_iter().next().map(|(key, _)| key);
+        self.pending_key = Some(key.serialize(key::KeySerializer(self.child))?);
         Ok(())
     }
 

@@ -205,6 +205,10 @@ impl BladeEngine {
     ///
     /// Declare the service on the provider with the same name. The projection runs when the
     /// template requests the service and can expose only the fields intended for templates.
+    ///
+    /// The projection and any custom serialization code must use bounded stack space.
+    /// The returned value must be safe to drop even if serialization rejects it.
+    /// Return a stack-safe wrapper if the projected data needs custom disposal.
     pub fn inject<T: Send + Sync + 'static, V: Serialize>(
         mut self,
         services: InjectedServices,
@@ -215,9 +219,9 @@ impl BladeEngine {
             name.to_owned(),
             Arc::new(move |_| {
                 let service = helpers::framework(services.get::<T>(name))?;
-                let value = serde_json::to_value(project(&service))
-                    .map_err(|error| fault(error.to_string()))?;
-                Ok(owned_json(input::check_owned(value)?))
+                let projected = project(&service);
+                let tree = oxblade::data_json::serialize_model(&projected, false)?;
+                Ok(owned_json(tree.value))
             }),
         );
         self

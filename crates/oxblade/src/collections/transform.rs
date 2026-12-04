@@ -73,21 +73,24 @@ pub(super) fn run<'a>(
         "pluck" => {
             let path = key(&args.value(0)?)?;
             let key_path = args.value(1)?;
+            let depth = args.1.data_depth();
             if is_null(&key_path) {
                 Value::List(
                     input
                         .into_iter()
-                        .map(|(_, v)| data_get(&v, &path).unwrap_or(Value::Null))
-                        .collect(),
+                        .map(|(_, value)| {
+                            data_get(&value, &path, depth).map(|value| value.unwrap_or(Value::Null))
+                        })
+                        .collect::<Result<_>>()?,
                 )
             } else {
                 let key_path = key(&key_path)?;
                 let mut out = map();
                 for (_, v) in input {
-                    let item_key = data_get(&v, &key_path).unwrap_or(Value::Null);
+                    let item_key = data_get(&v, &key_path, depth)?.unwrap_or(Value::Null);
                     out.insert(
                         group_key(&item_key)?,
-                        data_get(&v, &path).unwrap_or(Value::Null),
+                        data_get(&v, &path, depth)?.unwrap_or(Value::Null),
                     );
                 }
                 Value::Map(out)
@@ -104,7 +107,12 @@ pub(super) fn run<'a>(
         "group_by" => {
             let preserve = args.bool(1, false)?;
             if !args.has_closure(0) && is_list(&args.value(0)?) {
-                group_paths(&input, &values(&args.value(0)?)?, keyed && preserve)?
+                group_paths(
+                    &input,
+                    &values(&args.value(0)?)?,
+                    keyed && preserve,
+                    args.1.data_depth(),
+                )?
             } else {
                 group(&input, keyed && preserve, |row| args.selector(0, row))?
             }
@@ -359,7 +367,12 @@ fn group_rows<'a>(
     Ok(groups)
 }
 
-fn group_paths<'a>(input: &[Row<'a>], paths: &[Value<'a>], keyed: bool) -> Result<Value<'a>> {
+fn group_paths<'a>(
+    input: &[Row<'a>],
+    paths: &[Value<'a>],
+    keyed: bool,
+    depth: usize,
+) -> Result<Value<'a>> {
     if paths.len() > 128 {
         return Err(error("group_by accepts up to 128 path levels"));
     }
@@ -369,12 +382,12 @@ fn group_paths<'a>(input: &[Row<'a>], paths: &[Value<'a>], keyed: bool) -> Resul
     let path = key(path)?;
     // Keep original keys across every level, compacting only at the leaves.
     let groups = group_rows(input, |row| {
-        Ok(data_get(&row.1, &path).unwrap_or(Value::Null))
+        data_get(&row.1, &path, depth).map(|value| value.unwrap_or(Value::Null))
     })?;
     Ok(Value::Map(
         groups
             .into_iter()
-            .map(|(k, rows)| Ok((k, group_paths(&rows, rest, keyed)?)))
+            .map(|(k, rows)| Ok((k, group_paths(&rows, rest, keyed, depth)?)))
             .collect::<Result<_>>()?,
     ))
 }

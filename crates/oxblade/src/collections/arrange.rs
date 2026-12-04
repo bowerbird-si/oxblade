@@ -428,16 +428,19 @@ fn sort<'a>(
                 )?,
                 Some([(path, descending)]) => sort_selected(
                     input,
-                    |row| Ok(data_get(&row.1, path).unwrap_or(Value::Null)),
+                    |row| data_get(&row.1, path, depth).map(|value| value.unwrap_or(Value::Null)),
                     |a, b| compare_direction(a, b, *descending, depth),
                 )?,
                 Some(selectors) => sort_selected(
                     input,
                     |row| {
-                        Ok(selectors
+                        selectors
                             .iter()
-                            .map(|(path, _)| data_get(&row.1, path).unwrap_or(Value::Null))
-                            .collect::<Vec<_>>())
+                            .map(|(path, _)| {
+                                data_get(&row.1, path, depth)
+                                    .map(|value| value.unwrap_or(Value::Null))
+                            })
+                            .collect::<Result<Vec<_>>>()
                     },
                     |a, b| {
                         for ((a, b), (_, descending)) in a.iter().zip(b).zip(selectors) {

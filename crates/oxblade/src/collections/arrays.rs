@@ -39,7 +39,11 @@ pub(super) fn run<'a>(
         }
         "value" => {
             let path = key(&args.value(0)?)?;
-            let found = rows(receiver)?.iter().find_map(|(_, v)| data_get(v, &path));
+            let depth = args.1.data_depth();
+            let found = rows(receiver)?
+                .iter()
+                .find_map(|(_, value)| data_get(value, &path, depth).transpose())
+                .transpose()?;
             match found {
                 Some(v) => v,
                 None => args.default(1)?,
