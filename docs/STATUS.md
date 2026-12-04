@@ -7,8 +7,8 @@ packages update their own row in their pull request.
 | --- | --- | --- | --- | --- |
 | WP01 | Foundation: contracts, lexer, expression and template parsers, whitespace | GIN-3079 | | in progress |
 | WP02 | Conformance harness: PHP oracle, case format, seed corpus, CI check, Rust runner | GIN-3080 | | done (Rust rendering waits for WP09) |
-| WP03 | Encoders: `e()`, `@json`, `@js` | GIN-3081 | | in progress |
-| WP04 | Attribute bag | GIN-3081 | | in progress |
+| WP03 | Encoders: `e()`, `@json`, `@js` | GIN-3081 | | done |
+| WP04 | Attribute bag | GIN-3081 | | done |
 | WP05 | `Shape` trait, descriptors, derives | GIN-3082 | | done |
 | WP06 | Migration CLI, first stage | GIN-3083 | | in progress |
 | WP07 | Evaluator and library core (operators, methods, `php::` bridge, `format`) | | WP01 | queued |
