@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/oxblade",
+    "crates/oxblade-macros",
+    "crates/oxblade-laravel",
+    "crates/oxblade-cli",
+    "crates/oxblade-mail",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/bowerbird-si/oxblade"
+authors = ["Bowerbird SI"]
+publish = false
+
+[workspace.dependencies]
+oxblade = { path = "crates/oxblade" }
+oxblade-macros = { path = "crates/oxblade-macros" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+insta = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
