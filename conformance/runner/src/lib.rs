@@ -1,5 +1,10 @@
 //! Loads and compares oxblade's Laravel-generated fixtures.
 
+#[cfg(feature = "render")]
+mod adapter;
+#[cfg(feature = "render")]
+pub use adapter::EnvironmentRenderer;
+
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -193,46 +198,87 @@ pub trait Renderer {
     fn render(&self, case: &Case) -> Result<Expected, String>;
 }
 
-/// Compare each render outcome and report all mismatches together.
+/// Counts successful, failing, and skipped comparisons.
 #[cfg(feature = "render")]
-pub fn check(cases: &[Case], renderer: &impl Renderer) -> Result<(), String> {
-    let mut failures = Vec::new();
+#[derive(Debug, Default)]
+pub struct Counts {
+    /// Cases matching the PHP oracle.
+    pub pass: usize,
+    /// Cases differing from the PHP oracle or failing to render.
+    pub fail: usize,
+    /// Cases excluded by the supplied filter.
+    pub skip: usize,
+}
+
+/// Comparison results grouped by the first part of the fixture ID.
+#[cfg(feature = "render")]
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Counts in stable group order.
+    pub groups: std::collections::BTreeMap<String, Counts>,
+    /// Diagnostics in fixture order.
+    pub failures: Vec<String>,
+}
+
+/// Compare each render outcome and count the results by fixture group.
+#[cfg(feature = "render")]
+pub fn report(cases: &[Case], renderer: &impl Renderer, filter: Option<&str>) -> Report {
+    let mut report = Report::default();
     for case in cases {
-        match renderer.render(case) {
-            Ok(actual) if actual == case.expected => {}
-            Ok(Expected::Html(actual)) => match &case.expected {
+        let group = case.id.split('/').next().unwrap_or(&case.id);
+        let counts = report.groups.entry(group.to_owned()).or_default();
+        if filter.is_some_and(|filter| filter != group && filter != case.id) {
+            counts.skip += 1;
+            continue;
+        }
+        let failure = match renderer.render(case) {
+            Ok(actual) if actual == case.expected => None,
+            Ok(Expected::Html(actual)) => Some(match &case.expected {
                 Expected::Html(expected) => {
                     let offset = actual
                         .iter()
                         .zip(expected)
                         .position(|(actual, expected)| actual != expected)
                         .unwrap_or(actual.len().min(expected.len()));
-                    failures.push(format!(
+                    format!(
                         "{}: byte {offset} differs (Laravel: {:?}, oxblade: {:?}; lengths: {} / {})",
                         case.id,
                         expected.get(offset),
                         actual.get(offset),
                         expected.len(),
                         actual.len(),
-                    ));
+                    )
                 }
-                Expected::Error(class) => failures.push(format!(
+                Expected::Error(class) => format!(
                     "{}: expected {class}, rendered {} bytes",
                     case.id,
                     actual.len()
-                )),
-            },
-            Ok(Expected::Error(class)) => failures.push(format!(
+                ),
+            }),
+            Ok(Expected::Error(class)) => Some(format!(
                 "{}: got {class}, expected {:?}",
                 case.id, case.expected
             )),
-            Err(error) => failures.push(format!("{}: {error}", case.id)),
+            Err(error) => Some(format!("{}: {error}", case.id)),
+        };
+        if let Some(failure) = failure {
+            counts.fail += 1;
+            report.failures.push(failure);
+        } else {
+            counts.pass += 1;
         }
     }
-    if failures.is_empty() {
+    report
+}
+
+/// Compare each render outcome and report all mismatches together.
+#[cfg(feature = "render")]
+pub fn check(cases: &[Case], renderer: &impl Renderer) -> Result<(), String> {
+    let report = report(cases, renderer, None);
+    if report.failures.is_empty() {
         Ok(())
     } else {
-        Err(failures.join("\n"))
+        Err(report.failures.join("\n"))
     }
 }
 

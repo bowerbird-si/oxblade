@@ -1,0 +1,503 @@
+use crate::{
+    ast::{Condition, ConditionKind, EchoKind, Expr, ExprKind, InlineKind, Literal},
+    error::Result,
+    eval::{Evaluator, csrf_field},
+    library::{self, boolean, fault, integer, key, string},
+    value::{Value, ValueMap},
+};
+
+use super::{Buffer, Flow, Layout, Loader, Renderer, Source, Span, ViewState};
+
+impl<'a, L: Loader> Renderer<'_, 'a, L> {
+    pub(super) fn condition(
+        &self,
+        condition: &Condition,
+        eval: &mut Evaluator<'a>,
+    ) -> Result<bool> {
+        use ConditionKind::*;
+        let first = condition.args.first();
+        Ok(match &condition.kind {
+            If | Unless => boolean(&eval.eval(required(first)?)?)? == (condition.kind == If),
+            Isset => {
+                for arg in &condition.args {
+                    if eval.optional(arg)?.is_null() {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            Empty => library::blank(&eval.optional(required(first)?)?),
+            Auth | Guest => {
+                if let Some(user) = &self.request.user {
+                    eval.bind("auth_user".into(), user.clone(), false);
+                    condition.kind == Auth
+                } else {
+                    condition.kind == Guest
+                }
+            }
+            Can | Cannot => {
+                let name = self.name_arg(first, eval)?;
+                self.request.abilities.get(&name).copied().unwrap_or(false)
+                    == (condition.kind == Can)
+            }
+            CanAny => {
+                let values = eval.eval(required(first)?)?;
+                let mut found = false;
+                for (_, value) in eval.entries(&values)? {
+                    found |= self
+                        .request
+                        .abilities
+                        .get(string(&value)?)
+                        .copied()
+                        .unwrap_or(false);
+                }
+                found
+            }
+            Env => {
+                let expected = eval.eval(required(first)?)?;
+                if let Some(expected) = expected.as_str() {
+                    self.request.environment == expected
+                } else {
+                    eval.entries(&expected)?
+                        .iter()
+                        .any(|(_, expected)| expected.as_str() == Some(&self.request.environment))
+                }
+            }
+            Production => self.request.environment == "production",
+            Session | Context => {
+                let key = self.name_arg(first, eval)?;
+                let fields = if condition.kind == Session {
+                    &self.request.session
+                } else {
+                    &self.request.context
+                };
+                if let Some(value) = fields.get(&key).filter(|value| !value.is_null()) {
+                    eval.bind("value".into(), value.clone(), false);
+                    true
+                } else {
+                    false
+                }
+            }
+            HasSection | SectionMissing => {
+                let exists =
+                    self.sections
+                        .get(&self.name_arg(first, eval)?)
+                        .is_some_and(|content| {
+                            !content.text.trim_matches(library::php_space).is_empty()
+                        });
+                exists == (condition.kind == HasSection)
+            }
+            HasStack => self.stacks.contains_key(&self.name_arg(first, eval)?),
+            Error => {
+                let field = self.name_arg(first, eval)?;
+                let bag = if let Some(expr) = condition.args.get(1) {
+                    self.name_arg(Some(expr), eval)?
+                } else {
+                    "default".to_owned()
+                };
+                if let Some(message) = super::errors::messages(&self.request.errors, &bag, &field)?
+                    .into_iter()
+                    .next()
+                {
+                    eval.bind("message".into(), message, false);
+                    true
+                } else {
+                    false
+                }
+            }
+            Custom { name, negated } => {
+                let helper = self
+                    .env
+                    .helpers
+                    .get(name)
+                    .ok_or_else(|| fault(format!("unknown condition `{name}`")))?;
+                boolean(&helper(&eval.arguments(&condition.args)?)?)? != *negated
+            }
+        })
+    }
+
+    pub(super) fn inline(
+        &mut self,
+        kind: &InlineKind,
+        args: &[Expr],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a>,
+        out: &mut Buffer,
+        span: Span,
+    ) -> Result<Flow> {
+        use InlineKind::*;
+        match kind {
+            Include | IncludeIf | IncludeWhen | IncludeUnless | IncludeFirst | IncludeIsolated
+            | Extends | ExtendsFirst => self.include(kind, args, eval, state, out, span)?,
+            Each => self.each(args, eval, out, span)?,
+            Custom(name) if self.env.aliases.contains_key(name) => {
+                self.include_alias(name, args, eval, out, span)?;
+            }
+            _ => return self.emit_inline(kind, args, eval, out),
+        }
+        Ok(Flow::Normal)
+    }
+
+    fn include_alias(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        eval: &mut Evaluator<'a>,
+        out: &mut Buffer,
+        span: Span,
+    ) -> Result<()> {
+        let view = self
+            .env
+            .aliases
+            .get(name)
+            .ok_or_else(|| fault("missing include alias"))?;
+        let source = self.env.loader.load(view)?;
+        let data = self.data_arg(args.first(), eval)?;
+        let rendered = self.view(source, eval.nested(data, false), Some(span), None)?;
+        self.append(out, rendered)
+    }
+
+    fn emit_inline(
+        &mut self,
+        kind: &InlineKind,
+        args: &[Expr],
+        eval: &mut Evaluator<'a>,
+        out: &mut Buffer,
+    ) -> Result<Flow> {
+        use InlineKind::*;
+        match kind {
+            Yield => {
+                let name = self.name_arg(args.first(), eval)?;
+                if let Some(section) = self.sections.get(&name) {
+                    self.write(out, &section.text.clone())?;
+                } else if let Some(default) = args.get(1) {
+                    self.write(out, &self.echo(EchoKind::Escaped, &eval.eval(default)?)?)?;
+                }
+            }
+            Parent => {
+                self.charge(1)?;
+                out.parents.push(out.text.len());
+            }
+            Stack => {
+                let name = self.name_arg(args.first(), eval)?;
+                if let Some(stack) = self.stacks.get(&name) {
+                    let bytes = stack
+                        .buffers()
+                        .map(|buffer| buffer.text.len())
+                        .sum::<usize>();
+                    self.charge(bytes)?;
+                    if let Some(stack) = self.stacks.get(&name) {
+                        for buffer in stack.buffers() {
+                            out.append(buffer.clone());
+                        }
+                    }
+                } else if let Some(default) = args.get(1) {
+                    self.write(out, &eval.eval(default)?.display()?)?;
+                }
+            }
+            Class | Style => self.write(
+                out,
+                &css_attribute(eval, required(args.first())?, *kind == Class, true)?,
+            )?,
+            Checked | Selected | Disabled | Readonly | Required => {
+                if boolean(&eval.eval(required(args.first())?)?)? {
+                    self.write(
+                        out,
+                        match kind {
+                            Checked => "checked",
+                            Selected => "selected",
+                            Disabled => "disabled",
+                            Readonly => "readonly",
+                            _ => "required",
+                        },
+                    )?;
+                }
+            }
+            Bool => self.write(
+                out,
+                if boolean(&eval.eval(required(args.first())?)?)? {
+                    "true"
+                } else {
+                    "false"
+                },
+            )?,
+            Json | Js => {
+                let values = eval.encoding_arguments(args)?;
+                self.write(
+                    out,
+                    &library::encode(if *kind == Js { "js" } else { "json" }, &values)?,
+                )?;
+            }
+            Csrf => {
+                let token = self
+                    .request
+                    .session
+                    .get("_token")
+                    .filter(|value| !value.is_null())
+                    .ok_or_else(|| fault("CSRF requires a session token"))?;
+                self.write(out, &csrf_field(string(token)?))?;
+            }
+            Method => {
+                let method = self.name_arg(args.first(), eval)?;
+                self.write(
+                    out,
+                    &format!(
+                        "<input type=\"hidden\" name=\"_method\" value=\"{}\">",
+                        crate::encode::e(&method)
+                    ),
+                )?;
+            }
+            Unset => {
+                for arg in args {
+                    let ExprKind::Path(path) = &arg.kind else {
+                        return Err(fault("@unset requires binding names"));
+                    };
+                    if let [name] = path.as_slice() {
+                        eval.unset(name);
+                    } else {
+                        return Err(fault("@unset requires a local name"));
+                    }
+                }
+            }
+            Break | Continue => {
+                let depth = if let Some(expr) = args.first() {
+                    let value = eval.eval(expr)?;
+                    match value.scalar() {
+                        Value::Bool(false) => return Ok(Flow::Normal),
+                        Value::Bool(true) => 1,
+                        _ => usize::try_from(integer(&value)?)
+                            .ok()
+                            .filter(|depth| *depth > 0)
+                            .ok_or_else(|| fault("break or continue depth must be positive"))?,
+                    }
+                } else {
+                    1
+                };
+                return Ok(if *kind == Break {
+                    Flow::Break(depth)
+                } else {
+                    Flow::Continue(depth)
+                });
+            }
+            Lang | Choice | Vite | ViteReactRefresh | Custom(_) => {
+                let name = match kind {
+                    Lang => "__",
+                    Choice => "trans_choice",
+                    Vite => "vite",
+                    ViteReactRefresh => "vite_react_refresh",
+                    Custom(name) => name,
+                    _ => return Err(fault("invalid directive")),
+                };
+                let values = eval.arguments(args)?;
+                let helper = self
+                    .env
+                    .helpers
+                    .get(name)
+                    .ok_or_else(|| fault(format!("directive requires helper `{name}`")))?;
+                let value = helper(&values)?;
+                self.write(out, &value.display()?)?;
+            }
+            _ => return Err(fault(format!("unsupported directive {kind:?}"))),
+        }
+        Ok(Flow::Normal)
+    }
+
+    fn include(
+        &mut self,
+        kind: &InlineKind,
+        args: &[Expr],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a>,
+        out: &mut Buffer,
+        span: Span,
+    ) -> Result<()> {
+        use InlineKind::*;
+        let args = if matches!(kind, IncludeWhen | IncludeUnless) {
+            let [test, rest @ ..] = args else {
+                return Err(fault("missing include condition"));
+            };
+            if boolean(&eval.eval(test)?)? != (*kind == IncludeWhen) {
+                return Ok(());
+            }
+            rest
+        } else {
+            args
+        };
+        let name = required(args.first())?;
+        if matches!(kind, Extends | ExtendsFirst) {
+            state.layouts.push(Layout {
+                name: name.clone(),
+                data: args.get(1).cloned(),
+                first: *kind == ExtendsFirst,
+                span,
+            });
+            return Ok(());
+        }
+        let name = eval.eval(name)?;
+        let source = match kind {
+            IncludeFirst => self.required_first_view(&name, eval)?,
+            IncludeIf => {
+                let Some(source) = self.env.loader.find(string(&name)?)? else {
+                    return Ok(());
+                };
+                source
+            }
+            _ => self.env.loader.load(string(&name)?)?,
+        };
+        let data = self.data_arg(args.get(1), eval)?;
+        let rendered = self.view(
+            source,
+            eval.nested(data, *kind == IncludeIsolated),
+            Some(span),
+            None,
+        )?;
+        self.append(out, rendered)
+    }
+
+    pub(super) fn layout(&mut self, layout: Layout, eval: &mut Evaluator<'a>) -> Result<Buffer> {
+        let span = layout.span;
+        (|| {
+            let name = eval.eval(&layout.name)?;
+            let source = if layout.first {
+                self.required_first_view(&name, eval)?
+            } else {
+                self.env.loader.load(string(&name)?)?
+            };
+            let data = self.data_arg(layout.data.as_ref(), eval)?;
+            self.view(source, eval.nested(data, false), Some(span), None)
+        })()
+        .map_err(|error| crate::eval::at(error, span))
+    }
+
+    fn required_first_view(&self, value: &Value<'a>, eval: &Evaluator<'a>) -> Result<Source> {
+        let names = eval
+            .entries(value)?
+            .into_iter()
+            .map(|(_, value)| string(&value).map(str::to_owned))
+            .collect::<Result<Vec<_>>>()?;
+        self.first_view(&names)?
+            .ok_or_else(|| fault(format!("no view found from {}", names.join(", "))))
+    }
+
+    fn each(
+        &mut self,
+        args: &[Expr],
+        eval: &mut Evaluator<'a>,
+        out: &mut Buffer,
+        span: Span,
+    ) -> Result<()> {
+        let [view, items, item, rest @ ..] = args else {
+            return Err(fault("@each requires a view, items and a binding name"));
+        };
+        let view = self.name_arg(Some(view), eval)?;
+        let item = self.name_arg(Some(item), eval)?;
+        let items = eval.eval(items)?;
+        let entries = eval.entries(&items)?;
+        if entries.is_empty() {
+            if let Some(fallback) = rest.first() {
+                let name = self.name_arg(Some(fallback), eval)?;
+                if let Some(raw) = name.strip_prefix("raw|") {
+                    if !matches!(fallback.kind, ExprKind::Literal(Literal::String(_))) {
+                        return Err(fault("raw @each fallback must be a template literal"));
+                    }
+                    self.write(out, raw)?;
+                } else {
+                    let source = self.env.loader.load(&name)?;
+                    let rendered =
+                        self.view(source, eval.nested(ValueMap::new(), true), Some(span), None)?;
+                    self.append(out, rendered)?;
+                }
+            }
+        } else {
+            let source = self.env.loader.load(&view)?;
+            for (key, value) in entries {
+                eval.charge_iteration()?;
+                let data = [("key".to_owned(), key), (item.clone(), value)]
+                    .into_iter()
+                    .collect();
+                let rendered =
+                    self.view(source.clone(), eval.nested(data, true), Some(span), None)?;
+                self.append(out, rendered)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn first_view(&self, names: &[String]) -> Result<Option<Source>> {
+        for name in names {
+            if let Some(source) = self.env.loader.find(name)? {
+                return Ok(Some(source));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn name_arg(&self, expr: Option<&Expr>, eval: &mut Evaluator<'a>) -> Result<String> {
+        let value = eval.eval(required(expr)?)?;
+        Ok(string(&value)?.to_owned())
+    }
+
+    fn data_arg(&self, expr: Option<&Expr>, eval: &mut Evaluator<'a>) -> Result<ValueMap<'a>> {
+        let Some(expr) = expr else {
+            return Ok(ValueMap::new());
+        };
+        let value = eval.eval(expr)?;
+        if value.type_name() != "map" {
+            return Err(fault("view data must be a map"));
+        }
+        eval.entries(&value)?
+            .into_iter()
+            .map(|(field, value)| Ok((key(&field)?, value)))
+            .collect()
+    }
+}
+
+fn required(expr: Option<&Expr>) -> Result<&Expr> {
+    expr.ok_or_else(|| fault("missing directive argument"))
+}
+
+pub(super) fn css_attribute(
+    eval: &mut Evaluator<'_>,
+    expr: &Expr,
+    class: bool,
+    wrapper: bool,
+) -> Result<String> {
+    let value = eval.eval(expr)?;
+    let pieces = css_value(&value, class)?;
+    if wrapper {
+        Ok(format!(
+            "{}=\"{}\"",
+            if class { "class" } else { "style" },
+            crate::encode::e(&pieces)
+        ))
+    } else {
+        Ok(pieces)
+    }
+}
+
+pub(super) fn css_value(value: &Value<'_>, class: bool) -> Result<String> {
+    let entries = if value.as_str().is_some() {
+        vec![(Value::Int(0), value.clone())]
+    } else {
+        value.entries(100_000)?
+    };
+    let mut css = Vec::new();
+    for (field, value) in &entries {
+        let text = if let Some(field) = field.as_str() {
+            if !boolean(value)? {
+                continue;
+            }
+            field
+        } else if !value.is_null() {
+            string(value)?
+        } else {
+            continue;
+        };
+        css.push(if class {
+            text.to_owned()
+        } else {
+            format!("{};", text.trim_end_matches(';'))
+        });
+    }
+    Ok(css.join(" "))
+}

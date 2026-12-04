@@ -1,0 +1,221 @@
+use super::render_error;
+use crate::error::Result;
+use crate::value::{Arg, Value};
+use laravel_rust_format_core::PhpNumber;
+use serde_json::Value as Json;
+
+#[derive(Clone, Copy)]
+pub(super) struct Args<'s, 'a, 'c> {
+    name: &'s str,
+    values: &'s [Arg<'a, 'c>],
+    offset: usize,
+}
+
+impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
+    pub(super) fn new(name: &'s str, values: &'s [Arg<'a, 'c>]) -> Self {
+        Self {
+            name,
+            values,
+            offset: 0,
+        }
+    }
+
+    pub(super) fn skip(self, count: usize) -> Self {
+        Self {
+            values: &self.values[count.min(self.values.len())..],
+            offset: self.offset + count,
+            ..self
+        }
+    }
+
+    pub(super) fn len(self) -> usize {
+        self.values.len()
+    }
+
+    pub(super) fn check(self, min: usize, max: usize) -> Result<()> {
+        if (min..=max).contains(&self.len()) {
+            return Ok(());
+        }
+        let min = min + self.offset;
+        let max = max.saturating_add(self.offset);
+        let expected = match max {
+            max if min == max => min.to_string(),
+            usize::MAX => format!("at least {min}"),
+            _ => format!("{min} to {max}"),
+        };
+        Err(render_error(format!(
+            "{} expects {expected} arguments, got {}",
+            self.name,
+            self.len() + self.offset
+        )))
+    }
+
+    pub(super) fn value(self, index: usize) -> Result<&'s Value<'a>> {
+        match self.values.get(index) {
+            Some(Arg::Value(value)) => Ok(value),
+            _ => Err(self.invalid(index, "a value")),
+        }
+    }
+
+    pub(super) fn invalid(self, index: usize, expected: &str) -> crate::error::Error {
+        render_error(format!(
+            "{} argument {} must be {expected}",
+            self.name,
+            self.offset + index + 1
+        ))
+    }
+
+    pub(super) fn str(self, index: usize) -> Result<&'s str> {
+        string(self.value(index)?).ok_or_else(|| self.invalid(index, "a string"))
+    }
+
+    pub(super) fn str_or(self, index: usize, default: &'s str) -> Result<&'s str> {
+        if index < self.len() {
+            self.str(index)
+        } else {
+            Ok(default)
+        }
+    }
+
+    pub(super) fn number(self, index: usize) -> Result<PhpNumber> {
+        match self.value(index)? {
+            Value::Int(value) => Ok(PhpNumber::Int(*value)),
+            Value::Float(value) => Ok(PhpNumber::Float(*value)),
+            Value::Json(Json::Number(value)) => {
+                if let Some(value) = value.as_i64() {
+                    return Ok(PhpNumber::Int(value));
+                }
+                value
+                    .as_f64()
+                    .map(PhpNumber::Float)
+                    .ok_or_else(|| self.invalid(index, "a number"))
+            }
+            _ => Err(self.invalid(index, "a number")),
+        }
+    }
+
+    pub(super) fn number_or(self, index: usize, default: i64) -> Result<PhpNumber> {
+        if index < self.len() {
+            self.number(index)
+        } else {
+            Ok(default.into())
+        }
+    }
+
+    pub(super) fn int(self, index: usize) -> Result<i64> {
+        match self.value(index)? {
+            Value::Int(value) => Ok(*value),
+            Value::Json(Json::Number(value)) => value
+                .as_i64()
+                .ok_or_else(|| self.invalid(index, "an integer")),
+            _ => Err(self.invalid(index, "an integer")),
+        }
+    }
+
+    pub(super) fn int_or(self, index: usize, default: i64) -> Result<i64> {
+        Ok(self.opt_int(index)?.unwrap_or(default))
+    }
+
+    pub(super) fn opt_int(self, index: usize) -> Result<Option<i64>> {
+        if self.is_null(index) {
+            Ok(None)
+        } else {
+            self.int(index).map(Some)
+        }
+    }
+
+    pub(super) fn opt_str(self, index: usize) -> Result<Option<&'s str>> {
+        if self.is_null(index) {
+            Ok(None)
+        } else {
+            self.str(index).map(Some)
+        }
+    }
+
+    pub(super) fn is_null(self, index: usize) -> bool {
+        matches!(
+            self.values.get(index),
+            None | Some(Arg::Value(Value::Null | Value::Json(Json::Null)))
+        )
+    }
+
+    pub(super) fn bool_or(self, index: usize, default: bool) -> Result<bool> {
+        match self.values.get(index) {
+            None => Ok(default),
+            Some(Arg::Value(Value::Bool(value) | Value::Json(Json::Bool(value)))) => Ok(*value),
+            _ => Err(self.invalid(index, "a boolean")),
+        }
+    }
+
+    pub(super) fn strings(self, index: usize) -> Result<Vec<&'s str>> {
+        self.optional_strings(index)?
+            .into_iter()
+            .map(|value| value.ok_or_else(|| self.invalid(index, "a list of strings")))
+            .collect()
+    }
+
+    pub(super) fn optional_strings(self, index: usize) -> Result<Vec<Option<&'s str>>> {
+        let invalid = || self.invalid(index, "a list of strings or nulls");
+        match self.value(index)? {
+            Value::List(values) => values
+                .iter()
+                .map(|value| match value {
+                    Value::Null | Value::Json(Json::Null) => Ok(None),
+                    _ => string(value).map(Some).ok_or_else(invalid),
+                })
+                .collect(),
+            Value::Json(Json::Array(values)) => values
+                .iter()
+                .map(|value| match value {
+                    Json::Null => Ok(None),
+                    Json::String(text) => Ok(Some(text.as_str())),
+                    _ => Err(invalid()),
+                })
+                .collect(),
+            _ => Err(invalid()),
+        }
+    }
+
+    pub(super) fn string_map(self, index: usize) -> Result<Vec<(&'s str, &'s str)>> {
+        let invalid = || self.invalid(index, "a map of strings");
+        match self.value(index)? {
+            Value::Map(values) => values
+                .iter()
+                .map(|(key, value)| {
+                    string(value)
+                        .map(|value| (key.as_str(), value))
+                        .ok_or_else(invalid)
+                })
+                .collect(),
+            Value::Json(Json::Object(values)) => values
+                .iter()
+                .map(|(key, value)| {
+                    value
+                        .as_str()
+                        .map(|value| (key.as_str(), value))
+                        .ok_or_else(invalid)
+                })
+                .collect(),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+pub(super) fn string<'s>(value: &'s Value<'_>) -> Option<&'s str> {
+    match value {
+        Value::Str(value) | Value::Html(value) => Some(value),
+        Value::Json(Json::String(value)) => Some(value),
+        _ => None,
+    }
+}
+
+pub(super) fn formatted<'a>(value: String) -> Result<Value<'a>> {
+    Ok(Value::string(value))
+}
+
+pub(super) fn from_number<'a>(value: PhpNumber) -> Value<'a> {
+    match value {
+        PhpNumber::Int(value) => Value::Int(value),
+        PhpNumber::Float(value) => Value::Float(value),
+    }
+}
