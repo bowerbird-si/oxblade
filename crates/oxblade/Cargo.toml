@@ -9,6 +9,17 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+dev-wp01 = []
+dev-wp03 = []
+dev-wp04 = []
+dev-wp05 = []
+dev-wp07 = []
+dev-wp09 = []
+dev-wp12 = []
+dev-wp13 = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
