@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp11")]
-
 use std::{fs, path::Path};
 
 use laravel::{

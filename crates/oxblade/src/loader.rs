@@ -35,7 +35,6 @@ pub trait Loader {
     ///
     /// The callback uses the environment's directives. Cache entries must be scoped to a
     /// configuration whose compilation rules agree.
-    #[cfg(feature = "dev-wp09")]
     fn compile(
         &self,
         _source: &Source,
@@ -46,7 +45,6 @@ pub trait Loader {
     }
 
     /// Observes a render failure while the render's source map is still available.
-    #[cfg(feature = "dev-wp09")]
     fn diagnose(&self, _error: &crate::error::Error, _sources: &crate::span::SourceMap) {}
 
     /// Searches the loader's anonymous component views.

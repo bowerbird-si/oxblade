@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp05")]
-
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 

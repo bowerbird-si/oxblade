@@ -8,13 +8,13 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-render = ["dep:oxblade", "dep:oxblade-laravel", "dep:jiff"]
+render = ["dep:oxblade", "dep:oxblade-laravel", "dep:jiff", "dep:serde"]
 
 [dependencies]
-oxblade-laravel = { path = "../../crates/oxblade-laravel", optional = true, features = ["dev-wp15"] }
-oxblade = { workspace = true, optional = true, features = ["dev-wp09", "dev-wp08", "dev-wpfmt"] }
+oxblade-laravel = { path = "../../crates/oxblade-laravel", optional = true }
+oxblade = { workspace = true, optional = true }
 jiff = { version = "1", optional = true }
-serde.workspace = true
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [lints]

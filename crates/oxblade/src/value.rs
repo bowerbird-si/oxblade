@@ -76,7 +76,6 @@ pub trait Object<'a>: Debug {
     }
 
     /// Borrows the object's JSON representation.
-    #[cfg(feature = "dev-wp03")]
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {
         crate::encode::JsonKind::Null
     }
@@ -124,7 +123,6 @@ impl<'a> Value<'a> {
     }
 }
 
-#[cfg(feature = "dev-wp07")]
 pub(crate) fn owned_data_depth_error() -> crate::error::Error {
     crate::error::Error::new(
         crate::error::ErrorKind::Limit,
@@ -133,7 +131,6 @@ pub(crate) fn owned_data_depth_error() -> crate::error::Error {
     )
 }
 
-#[cfg(feature = "dev-wp07")]
 impl Value<'_> {
     pub(crate) fn owned_depth_within(&self, remaining: usize) -> bool {
         match self {
@@ -165,14 +162,11 @@ impl Value<'_> {
     }
 }
 
-#[cfg(feature = "dev-wp07")]
 pub(crate) const MAX_OWNED_DATA_DEPTH: usize = 128;
 
-#[cfg(feature = "dev-wp07")]
 #[derive(Debug)]
 struct RejectedOwnedData;
 
-#[cfg(feature = "dev-wp07")]
 impl Object<'_> for RejectedOwnedData {
     fn type_name(&self) -> &'static str {
         "rejected owned render data"
@@ -187,7 +181,6 @@ impl Object<'_> for RejectedOwnedData {
     }
 }
 
-#[cfg(feature = "dev-wp07")]
 impl<'a> Value<'a> {
     pub(crate) fn is_rejected_owned_data(&self) -> bool {
         matches!(self, Self::Object(object) if object.as_any().is_some_and(|object| object.is::<RejectedOwnedData>()))
@@ -199,7 +192,6 @@ impl<'a> Value<'a> {
         }
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn clone_with_depth_bound(&self) -> Self {
         if self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
             self.clone()
@@ -209,12 +201,10 @@ impl<'a> Value<'a> {
     }
 }
 
-#[cfg(feature = "dev-wp07")]
 pub(crate) fn bound_owned_layer(layer: &mut ValueMap<'_>) {
     layer.values_mut().for_each(Value::reject_if_too_deep);
 }
 
-#[cfg(feature = "dev-wp09")]
 pub(crate) fn bounded_owned_layers<'a>(
     layers: impl IntoIterator<Item = ValueMap<'a>>,
 ) -> impl Iterator<Item = ValueMap<'a>> {
@@ -389,7 +379,6 @@ pub(crate) fn expansion_error() -> crate::error::Error {
     )
 }
 
-#[cfg(feature = "dev-wp03")]
 impl crate::encode::JsonValue for Value<'_> {
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {
         use crate::encode::{ArrayKey, JsonKind, JsonValue};

@@ -49,7 +49,6 @@ fn escape_parts<E>(
     write(rest)
 }
 
-#[cfg(feature = "dev-wp09")]
 impl crate::value::Value<'_> {
     pub(crate) fn write_text(
         &self,

@@ -8,7 +8,6 @@
 //!   so data can change nothing but the text it stands for;
 //! - by decoding: `@json` and `@js` output must decode back to the input and must not contain anything that
 //!   can close a `<script>` block or an attribute.
-#![cfg(feature = "dev-wp09")]
 
 use oxblade::{
     engine::Environment,
@@ -448,7 +447,6 @@ fn an_html_echo_inside_a_javascript_attribute_is_only_html_safe() {
     );
 }
 
-#[cfg(feature = "dev-wp12")]
 #[test]
 fn the_checker_warns_about_an_echo_inside_a_javascript_attribute() {
     use oxblade::{

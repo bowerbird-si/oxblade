@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wpfmt")]
-
 use oxblade::formatting::{function, function_with_clock, method, property};
 use oxblade::value::{Arg, Value};
 
@@ -712,7 +710,6 @@ fn strict_transliteration_accepts_a_callable() {
     );
 }
 
-#[cfg(feature = "dev-wp09")]
 #[test]
 fn render_uses_formatting_and_the_configured_clock() {
     use oxblade::engine::Environment;
@@ -765,7 +762,6 @@ fn oversized_repeat_is_a_core_error() {
     assert!(error.message.contains("too large"), "{error}");
 }
 
-#[cfg(feature = "dev-wp09")]
 #[test]
 fn formatting_errors_include_the_call_span() {
     use oxblade::engine::Environment;

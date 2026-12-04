@@ -10,17 +10,15 @@ authors.workspace = true
 publish.workspace = true
 
 [features]
-dev-wp11 = ["dep:laravel-rust", "dep:serde", "dep:serde_json", "dev-wp15", "oxblade/dev-wp09", "oxblade/dev-wp12", "oxblade/dev-wpfmt"]
-mail = ["dev-wp11", "dep:oxblade-mail"]
-route-named = ["dev-wp11"]
-dev-wp15 = ["dep:serde_json", "oxblade/dev-wp01", "oxblade/dev-wp03"]
+mail = ["dep:oxblade-mail"]
+route-named = []
 
 [dependencies]
-laravel-rust = { version = "0.2", default-features = false, optional = true }
-serde = { workspace = true, optional = true }
+laravel-rust = { version = "0.2", default-features = false }
+serde.workspace = true
 oxblade.workspace = true
 oxblade-mail = { path = "../oxblade-mail", optional = true }
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

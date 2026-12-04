@@ -27,7 +27,6 @@ impl DirectiveTable {
         Self::default()
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn disable_component_tags(&mut self) {
         self.component_tags_disabled = true;
     }
@@ -42,12 +41,10 @@ impl DirectiveTable {
         self.conditions.insert(name.to_owned());
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn register_exact_directive(&mut self, name: &str, consumes_newline: bool) {
         self.register_directive(name, consumes_newline);
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn register_exact_condition(&mut self, name: &str) {
         self.register_condition(name);
     }

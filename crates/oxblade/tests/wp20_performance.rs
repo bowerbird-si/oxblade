@@ -1,7 +1,5 @@
 //! Regression tests for cached compilation, borrowed frames and stack limits.
 
-#![cfg(feature = "dev-wp09")]
-
 use std::{
     collections::HashMap,
     sync::{

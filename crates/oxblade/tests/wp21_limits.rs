@@ -1,5 +1,3 @@
-#![cfg(all(feature = "dev-wp09", feature = "dev-wp08", feature = "dev-wpfmt"))]
-
 use oxblade::{
     engine::{Environment, Limits, Options},
     error::{ErrorKind, Result},

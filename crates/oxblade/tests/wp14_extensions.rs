@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp09")]
-
 use oxblade::{
     Shape, View,
     engine::{Environment, Limits, Options, RequestContext},
@@ -294,7 +292,6 @@ fn view_helpers_share_the_environment_and_compile_all_reports_each_error() {
     assert_eq!(errors[1].chain[0].name, "missing");
 }
 
-#[cfg(feature = "dev-wp12")]
 #[test]
 fn checks_generated_directive_body_conditions_and_composer_shapes() {
     use oxblade::{check::Checker, shape::TypeRegistry, span::SourceMap};

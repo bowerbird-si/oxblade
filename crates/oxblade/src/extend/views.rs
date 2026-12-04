@@ -184,7 +184,6 @@ impl<L: Loader> Environment<L> {
     }
 
     /// Adds the environment's custom condition signatures to a checker.
-    #[cfg(feature = "dev-wp12")]
     pub fn configure_checker(&self, checker: &mut crate::check::Checker<'_>) {
         use crate::{check::Signature, shape::TypeDesc};
 
@@ -214,7 +213,6 @@ impl<L: Loader> Environment<L> {
     }
 
     /// Returns shapes added by view callbacks in the order they are applied.
-    #[cfg(feature = "dev-wp12")]
     pub fn view_shapes(
         &self,
         view: &str,

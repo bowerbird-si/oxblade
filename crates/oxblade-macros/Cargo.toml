@@ -20,7 +20,7 @@ serde_derive_internals = "0.29.1"
 syn = { version = "2", features = ["full", "visit"] }
 
 [dev-dependencies]
-oxblade = { workspace = true, features = ["dev-wp05"] }
+oxblade.workspace = true
 trybuild = "1"
 
 [lints]

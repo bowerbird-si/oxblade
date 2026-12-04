@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp15")]
-
 use oxblade::{lexer::DirectiveTable, parser::parse, span::FileId};
 use oxblade_laravel::pagination::{PageElement, PaginatorKind, PaginatorView, builtin_view};
 use serde_json::{Value, json};

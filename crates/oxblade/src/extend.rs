@@ -74,7 +74,6 @@ impl<'r, 'a> DirectiveArgs<'r, 'a> {
     }
 
     /// Reads a date accepted by the engine's formatting bridge.
-    #[cfg(feature = "dev-wpfmt")]
     pub fn date(&self, index: usize) -> Result<&'r Value<'a>> {
         self.get(index)
     }
@@ -131,7 +130,6 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     }
 
     /// Formats a date with the engine's PHP-compatible date formatting helper.
-    #[cfg(feature = "dev-wpfmt")]
     pub fn format_date(&self, date: &Value<'a>, format: &str) -> Result<String> {
         let date = self.call("date", vec![date.clone()])?;
         crate::formatting::method(

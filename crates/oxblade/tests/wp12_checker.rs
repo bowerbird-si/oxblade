@@ -1,4 +1,3 @@
-#![cfg(feature = "dev-wp12")]
 #![allow(dead_code)]
 
 use oxblade::ast::Template;

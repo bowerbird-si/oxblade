@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp03")]
-
 use oxblade::encode::{
     ArrayKey, Entries, JsonFlags, JsonKind, JsonValue, e, e_with_double_encode, escape_html_bytes,
     js, json,

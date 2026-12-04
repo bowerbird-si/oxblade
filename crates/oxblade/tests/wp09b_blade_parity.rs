@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp09")]
-
 use std::sync::Arc;
 
 use oxblade::{

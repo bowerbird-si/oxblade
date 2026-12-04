@@ -11,31 +11,21 @@ publish.workspace = true
 
 [features]
 default = []
-dev-wp01 = []
-dev-wp03 = []
-dev-wp04 = ["dev-wp03"]
-dev-wp05 = ["dep:oxblade-macros", "dep:inventory"]
-jiff = ["dev-wp05", "dep:jiff"]
-ulid = ["dev-wp05", "dep:ulid"]
-rust_decimal = ["dev-wp05", "dep:rust_decimal"]
-uuid = ["dev-wp05", "dep:uuid"]
-laravel-rust = ["dev-wp05"]
-dev-wp07 = ["dev-wp01", "dev-wp03", "dev-wp04", "dev-wp05"]
-dev-wp08 = ["dev-wp01"]
-dev-wpfmt = ["dev-wp01", "dep:jiff", "dep:laravel-rust-format-core"]
-carbon-locale-all = ["dev-wpfmt", "laravel-rust-format-core/carbon-locale-all"]
-dev-wp09 = ["dev-wp07"]
-dev-wp12 = ["dev-wp01", "dev-wp05"]
-dev-wp13 = ["dev-wp01", "dep:laravel-rust-format-core"]
+jiff = ["jiff/serde"]
+ulid = ["dep:ulid"]
+rust_decimal = ["dep:rust_decimal"]
+uuid = ["dep:uuid"]
+laravel-rust = []
+carbon-locale-all = ["laravel-rust-format-core/carbon-locale-all"]
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
-oxblade-macros = { workspace = true, optional = true }
-laravel-rust-format-core = { git = "https://github.com/bowerbird-si/laravel-rust-format", rev = "0e1eaecd7b59f2a90cba3589518ed653161ec7f4", default-features = true, optional = true }
-inventory = { version = "0.3", optional = true }
-jiff = { version = "1", features = ["serde"], optional = true }
+oxblade-macros.workspace = true
+laravel-rust-format-core = { git = "https://github.com/bowerbird-si/laravel-rust-format", rev = "0e1eaecd7b59f2a90cba3589518ed653161ec7f4", default-features = true }
+inventory = "0.3"
+jiff = "1"
 ulid = { version = "1", features = ["serde"], optional = true }
 rust_decimal = { version = "1", optional = true }
 uuid = { version = "1", features = ["serde"], optional = true }

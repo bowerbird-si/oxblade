@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp01")]
-
 use oxblade::{lexer::DirectiveTable, parser::parse, span::FileId};
 
 struct Fence<'a> {

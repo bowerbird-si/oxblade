@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp11")]
-
 use laravel::auth::{Authorizable, policy};
 use laravel::url::RouteParam;
 use oxblade_laravel::{Abilities, ability};

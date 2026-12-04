@@ -139,7 +139,6 @@ pub struct Environment<L> {
     pub(crate) anonymous_component_namespaces: indexmap::IndexMap<String, String>,
     pub(crate) component_services: ComponentServices,
     methods: Arc<Vec<MethodRegistration>>,
-    #[cfg(feature = "dev-wpfmt")]
     pub(crate) clock: Option<crate::eval::Clock>,
 }
 
@@ -162,7 +161,6 @@ impl<L: Loader> Environment<L> {
             anonymous_component_namespaces: Default::default(),
             component_services: Default::default(),
             methods: Arc::default(),
-            #[cfg(feature = "dev-wpfmt")]
             clock: None,
         })
     }
@@ -212,7 +210,6 @@ impl<L: Loader> Environment<L> {
             session: request.session.clone(),
             old_input: request.old_input.clone(),
             context: request.context.clone(),
-            #[cfg(feature = "dev-wpfmt")]
             clock: self.clock.clone(),
         };
         Evaluator::configured(
@@ -378,7 +375,6 @@ impl<L: Loader> EnvironmentBuilder<L> {
     }
 
     /// Uses an application-supplied clock for date helpers.
-    #[cfg(feature = "dev-wpfmt")]
     pub fn clock(mut self, clock: crate::eval::Clock) -> Self {
         self.0.clock = Some(clock);
         self

@@ -25,7 +25,6 @@ impl Default for CallLimits {
 }
 
 impl CallLimits {
-    #[cfg(any(feature = "dev-wp08", feature = "dev-wpfmt"))]
     pub(crate) fn check_bytes(self, bytes: Option<usize>) -> Result<()> {
         if bytes.is_none_or(|bytes| bytes > self.output) {
             return Err(Error::new(
@@ -37,13 +36,11 @@ impl CallLimits {
         Ok(())
     }
 
-    #[cfg(any(feature = "dev-wp08", feature = "dev-wpfmt"))]
     pub(crate) fn data_depth(self) -> usize {
         self.depth.min(64)
     }
 }
 
-#[cfg(any(feature = "dev-wp08", feature = "dev-wpfmt"))]
 pub(crate) fn data_depth_error() -> Error {
     Error::new(
         ErrorKind::Limit,
@@ -157,7 +154,7 @@ fn reborrow<'a, 'c>(args: &'c mut [Arg<'a, '_>]) -> Vec<Arg<'a, 'c>> {
         .collect()
 }
 
-/// Dispatches a built-in function, then an enabled library extension.
+/// Dispatches a built-in function, then the collection and formatting libraries.
 pub fn function<'a>(path: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
     function_with_limits(path, args, CallLimits::default())
 }
@@ -167,16 +164,9 @@ pub(crate) fn function_with_limits<'a>(
     args: Vec<Arg<'a, '_>>,
     limits: CallLimits,
 ) -> Option<Result<Value<'a>>> {
-    dispatch_function(
-        path,
-        args,
-        limits,
-        #[cfg(feature = "dev-wpfmt")]
-        None,
-    )
+    dispatch_function(path, args, limits, None)
 }
 
-#[cfg(feature = "dev-wpfmt")]
 pub(crate) fn function_with_clock_and_limits<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
@@ -190,39 +180,26 @@ fn dispatch_function<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
     limits: CallLimits,
-    #[cfg(feature = "dev-wpfmt")] clock: Option<&dyn Fn() -> jiff::ZonedDateTime>,
+    clock: Option<&dyn Fn() -> jiff::ZonedDateTime>,
 ) -> Option<Result<Value<'a>>> {
-    #[cfg(feature = "dev-wpfmt")]
     let path = if path == "sprintf" {
         "php::sprintf"
     } else {
         path
     };
-    #[cfg(feature = "dev-wpfmt")]
     if path == "php::array_filter" && args.len() == 2 {
         return Some(filter_php(args));
     }
     if let Some(result) = builtin_function(path, &args) {
         return Some(result);
     }
-    #[cfg(feature = "dev-wp08")]
-    let args = {
-        let mut args = args;
-        if let Some(result) =
-            crate::collections::function_with_limits(path, reborrow(&mut args), limits)
-        {
-            return Some(result);
-        }
-        args
-    };
-    #[cfg(feature = "dev-wpfmt")]
-    return crate::formatting::call(path, args, clock, limits);
-    #[cfg(not(feature = "dev-wpfmt"))]
+    let mut args = args;
+    if let Some(result) =
+        crate::collections::function_with_limits(path, reborrow(&mut args), limits)
     {
-        let _ = limits;
-        drop(args);
-        None
+        return Some(result);
     }
+    crate::formatting::call(path, args, clock, limits)
 }
 
 fn builtin_function<'a>(path: &str, args: &[Arg<'a, '_>]) -> Option<Result<Value<'a>>> {
@@ -267,7 +244,7 @@ fn values<'a>(args: &[Arg<'a, '_>]) -> Result<Vec<Value<'a>>> {
         .collect()
 }
 
-/// Dispatches a receiver's built-in methods, then an enabled library extension.
+/// Dispatches a receiver's built-in methods, then the collection and formatting libraries.
 pub fn method<'a>(
     name: &str,
     receiver: &Value<'a>,
@@ -331,24 +308,13 @@ fn native_method<'a>(
     {
         return Some(result);
     }
-    #[cfg(feature = "dev-wp08")]
+    let mut args = args;
+    if let Some(result) =
+        crate::collections::method_with_limits(name, receiver, reborrow(&mut args), limits)
     {
-        let mut args = args;
-        if let Some(result) =
-            crate::collections::method_with_limits(name, receiver, reborrow(&mut args), limits)
-        {
-            return Some(result);
-        }
-        #[cfg(feature = "dev-wpfmt")]
-        return crate::formatting::method_with_limits(name, receiver, args, limits);
+        return Some(result);
     }
-    #[cfg(all(feature = "dev-wpfmt", not(feature = "dev-wp08")))]
-    return crate::formatting::method_with_limits(name, receiver, args, limits);
-    #[cfg(not(feature = "dev-wpfmt"))]
-    {
-        let _ = limits;
-        None
-    }
+    crate::formatting::method_with_limits(name, receiver, args, limits)
 }
 
 fn string_method<'a>(name: &str, text: &str, args: &[Arg<'a, '_>]) -> Option<Result<Value<'a>>> {
@@ -509,35 +475,11 @@ fn container_method<'a>(
 
 fn safe_nl2br<'a>(value: &Value<'_>) -> Result<Value<'a>> {
     let escaped = e(string(value)?);
-    #[cfg(feature = "dev-wpfmt")]
-    return crate::formatting::function("php::nl2br", vec![Arg::Value(Value::string(escaped))])
+    crate::formatting::function("php::nl2br", vec![Arg::Value(Value::string(escaped))])
         .ok_or_else(|| fault("nl2br is unavailable"))?
-        .and_then(|output| output.display().map(Value::html));
-    #[cfg(not(feature = "dev-wpfmt"))]
-    Ok(Value::html(nl2br(&escaped)))
+        .and_then(|output| output.display().map(Value::html))
 }
 
-#[cfg(not(feature = "dev-wpfmt"))]
-fn nl2br(text: &str) -> String {
-    let mut output = String::new();
-    let mut rest = text;
-    while let Some(index) = rest.find(['\r', '\n']) {
-        output.push_str(&rest[..index]);
-        output.push_str("<br />");
-        let newline = &rest[index..];
-        let width = if newline.starts_with("\r\n") || newline.starts_with("\n\r") {
-            2
-        } else {
-            1
-        };
-        output.push_str(&newline[..width]);
-        rest = &newline[width..];
-    }
-    output.push_str(rest);
-    output
-}
-
-#[cfg(feature = "dev-wpfmt")]
 fn filter_php<'a>(mut args: Vec<Arg<'a, '_>>) -> Result<Value<'a>> {
     let [Arg::Value(input), Arg::Closure(callback)] = args.as_mut_slice() else {
         return Err(fault("php::array_filter expects a collection and closure"));

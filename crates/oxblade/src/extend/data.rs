@@ -36,7 +36,6 @@ type ViewCallback =
 
 pub(crate) struct ViewEvent {
     pub(crate) pattern: String,
-    #[cfg(feature = "dev-wp12")]
     pub(crate) describe: fn(&mut TypeRegistry) -> TypeDesc,
     run: Arc<ViewCallback>,
 }
@@ -56,7 +55,6 @@ impl ViewEvent {
             .into_iter()
             .map(|pattern| Self {
                 pattern: normalize(pattern.as_ref()),
-                #[cfg(feature = "dev-wp12")]
                 describe: T::serialize_shape,
                 run: run.clone(),
             })

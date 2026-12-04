@@ -70,7 +70,6 @@ impl SourceMap {
         Self::default()
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn next_file_id(&self) -> Option<FileId> {
         u32::try_from(self.files.len()).ok().map(FileId)
     }

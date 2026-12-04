@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-oxblade = { path = "../crates/oxblade", features = ["dev-wp09", "dev-wp08", "dev-wpfmt", "dev-wp12", "dev-wp13"] }
+oxblade = { path = "../crates/oxblade" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp11")]
-
 use laravel::{Application, config::Env};
 use oxblade_laravel::{RouteArguments, asset, route_is, routes, url};
 use serde_json::json;

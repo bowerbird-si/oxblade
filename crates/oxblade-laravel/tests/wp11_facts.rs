@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp11")]
-
 use laravel::Application;
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};

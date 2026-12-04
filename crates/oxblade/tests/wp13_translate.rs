@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp13")]
-
 //! Compares the translator with Laravel 13 on the fixtures of `conformance/translate/`. Its
 //! `generate.php` records them with PHP 8.4 and Laravel's own `Translator` and `MessageSelector`.
 

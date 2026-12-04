@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp01")]
-
 use oxblade::{
     ast::{
         BinaryOp, ComponentAttrKind, ConditionKind, DirectiveName as D, Expr, ExprKind, Node,

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp11")]
-
 use laravel::Application;
 use laravel::testing::MakesHttpRequests;
 use laravel::view::{Engine, Html, Template, View};

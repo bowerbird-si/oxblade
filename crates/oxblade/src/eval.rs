@@ -1,12 +1,9 @@
 //! Runtime evaluation of the template expression and statement AST.
 
-#[cfg(feature = "dev-wp09")]
 mod imports;
-#[cfg(feature = "dev-wp09")]
 mod loop_state;
 mod operators;
 mod range;
-#[cfg(feature = "dev-wp09")]
 pub(crate) use loop_state::LoopState;
 mod statements;
 
@@ -24,10 +21,7 @@ use crate::{
 use operators::{binary, cast};
 use range::Range;
 
-#[cfg(feature = "dev-wp09")]
 pub(crate) use operators::equal;
-#[cfg(not(feature = "dev-wp09"))]
-use operators::equal;
 
 #[derive(Clone, Debug)]
 struct Binding<'a> {
@@ -38,15 +32,11 @@ struct Binding<'a> {
 #[derive(Clone, Default)]
 struct Scope<'a> {
     bindings: indexmap::IndexMap<String, Option<Binding<'a>>>,
-    #[cfg(feature = "dev-wp09")]
     loop_state: Option<LoopState<'a>>,
-    #[cfg(feature = "dev-wp09")]
     data: ValueMap<'a>,
-    #[cfg(feature = "dev-wp09")]
     props: Option<Rc<ValueMap<'a>>>,
 }
 
-#[cfg(feature = "dev-wp09")]
 impl<'a> Scope<'a> {
     fn view_value(&self, name: &str) -> Option<&Value<'a>> {
         self.data
@@ -55,7 +45,6 @@ impl<'a> Scope<'a> {
     }
 }
 
-#[cfg(feature = "dev-wp09")]
 #[derive(Clone)]
 struct Undo<'a> {
     scope: usize,
@@ -67,22 +56,17 @@ struct Undo<'a> {
 pub type Helper = Arc<dyn for<'a> Fn(&[Value<'a>]) -> Result<Value<'a>> + Send + Sync>;
 
 /// A shared clock used by date and number formatting helpers.
-#[cfg(feature = "dev-wpfmt")]
 pub type Clock = Arc<dyn Fn() -> jiff::ZonedDateTime + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub(crate) struct Services<'a> {
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
-    #[cfg(feature = "dev-wp09")]
     pub(crate) methods: Arc<Vec<crate::render::components::MethodRegistration>>,
-    #[cfg(feature = "dev-wp09")]
     pub(crate) errors: Option<ValueMap<'a>>,
-    #[cfg(feature = "dev-wp09")]
     pub(crate) user: Option<Value<'a>>,
     pub(crate) session: ValueMap<'a>,
     pub(crate) old_input: ValueMap<'a>,
     pub(crate) context: ValueMap<'a>,
-    #[cfg(feature = "dev-wpfmt")]
     pub(crate) clock: Option<Clock>,
 }
 
@@ -98,22 +82,16 @@ enum CodeFlow {
 #[derive(Clone)]
 pub struct Evaluator<'a> {
     layers: Vec<ValueMap<'a>>,
-    #[cfg(feature = "dev-wp09")]
     shared_layers: Option<usize>,
-    #[cfg(feature = "dev-wp09")]
     facts_visible: bool,
     scopes: Vec<Scope<'a>>,
     spare_scopes: Vec<Scope<'a>>,
     scope_start: usize,
     layer_count: usize,
-    #[cfg(feature = "dev-wp09")]
     view_start: usize,
-    #[cfg(feature = "dev-wp09")]
     undo: Vec<Undo<'a>>,
-    #[cfg(feature = "dev-wp09")]
     undo_start: usize,
     services: Services<'a>,
-    #[cfg(feature = "dev-wp09")]
     method_cache: Rc<crate::render::components::MethodCache<'a>>,
     aliases: indexmap::IndexMap<String, String>,
     iterations: Rc<Cell<usize>>,
@@ -149,21 +127,15 @@ impl<'a> Evaluator<'a> {
         Self {
             layer_count: layers.len(),
             layers,
-            #[cfg(feature = "dev-wp09")]
             shared_layers: None,
-            #[cfg(feature = "dev-wp09")]
             facts_visible: true,
             scopes: vec![Default::default()],
             spare_scopes: Vec::new(),
             scope_start: 0,
-            #[cfg(feature = "dev-wp09")]
             view_start: 0,
-            #[cfg(feature = "dev-wp09")]
             undo: Vec::new(),
-            #[cfg(feature = "dev-wp09")]
             undo_start: 0,
             services,
-            #[cfg(feature = "dev-wp09")]
             method_cache: Rc::default(),
             iterations: Rc::new(Cell::new(iterations)),
             depth: Rc::new(Cell::new(0)),
@@ -175,13 +147,11 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn retain_shared_layers(mut self, count: Option<usize>) -> Self {
         self.shared_layers = count;
         self
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn with_view<T>(
         &mut self,
         data: ValueMap<'a>,
@@ -191,7 +161,6 @@ impl<'a> Evaluator<'a> {
         self.with_view_data(data, None, isolated, run)
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn with_component_view<T>(
         &mut self,
         data: ValueMap<'a>,
@@ -201,7 +170,6 @@ impl<'a> Evaluator<'a> {
         self.with_view_data(data, Some(props), true, run)
     }
 
-    #[cfg(feature = "dev-wp09")]
     fn with_view_data<T>(
         &mut self,
         data: ValueMap<'a>,
@@ -248,7 +216,6 @@ impl<'a> Evaluator<'a> {
         result
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn import(&mut self, tree: &str) {
         use self::imports::register;
         register(tree, "", &mut self.aliases);
@@ -279,11 +246,9 @@ impl<'a> Evaluator<'a> {
             if let Some(binding) = scope.bindings.get(name) {
                 return binding.as_ref().map(|binding| binding.value.clone());
             }
-            #[cfg(feature = "dev-wp09")]
             if let Some(value) = scope.view_value(name) {
                 return Some(value.clone());
             }
-            #[cfg(feature = "dev-wp09")]
             if name == "loop"
                 && let Some(state) = &scope.loop_state
             {
@@ -295,7 +260,6 @@ impl<'a> Evaluator<'a> {
             .rev()
             .find_map(|layer| layer.get(name))
             .cloned();
-        #[cfg(feature = "dev-wp09")]
         if value.is_none() && self.facts_visible {
             return match name {
                 "user" => self.services.user.clone(),
@@ -318,21 +282,18 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn unset(&mut self, name: &str) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.bindings.insert(name.to_owned(), None);
         }
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn bind_loop(&mut self, state: LoopState<'a>) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.loop_state = Some(state);
         }
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn inherited_loop(&self) -> LoopState<'a> {
         if let Some(state) = self.local_loop() {
             return state.child();
@@ -340,7 +301,6 @@ impl<'a> Evaluator<'a> {
         LoopState::from_parent(self.lookup("loop").unwrap_or(Value::Null))
     }
 
-    #[cfg(feature = "dev-wp09")]
     fn local_loop(&self) -> Option<&LoopState<'a>> {
         for scope in self.scopes[self.scope_start..].iter().rev() {
             if scope.bindings.contains_key("loop") || scope.view_value("loop").is_some() {
@@ -353,7 +313,6 @@ impl<'a> Evaluator<'a> {
         None
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn with_component_binding<T>(
         &mut self,
         component: Option<Value<'a>>,
@@ -382,12 +341,10 @@ impl<'a> Evaluator<'a> {
         result
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn has_registered_methods(&self) -> bool {
         !self.services.methods.is_empty()
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn typed_receiver(&self, name: &str, value: Value<'a>) -> Result<Value<'a>> {
         if value.is_null() || matches!(value, Value::Object(_)) {
             return Ok(value);
@@ -406,7 +363,6 @@ impl<'a> Evaluator<'a> {
         (method.wrap)(value)
     }
 
-    #[cfg(feature = "dev-wp09")]
     fn registered_method(
         &self,
         receiver: &Value<'a>,
@@ -447,12 +403,9 @@ impl<'a> Evaluator<'a> {
         let result = run(self);
         if let Some(mut scope) = self.scopes.pop() {
             scope.bindings.clear();
-            #[cfg(feature = "dev-wp09")]
-            {
-                scope.loop_state = None;
-                scope.data = ValueMap::new();
-                scope.props = None;
-            }
+            scope.loop_state = None;
+            scope.data = ValueMap::new();
+            scope.props = None;
             self.spare_scopes.push(scope);
         }
         result
@@ -544,7 +497,6 @@ impl<'a> Evaluator<'a> {
         check_value(value, self.expansion, self.value_bytes)
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn check_expansion(&self, count: usize) -> Result<()> {
         if count > self.expansion {
             return Err(expansion_error());
@@ -560,7 +512,6 @@ impl<'a> Evaluator<'a> {
         if nullable && receiver.is_null() {
             return Ok(Value::Null);
         }
-        #[cfg(feature = "dev-wpfmt")]
         if let Some(result) = crate::formatting::property(name, receiver) {
             return result;
         }
@@ -590,7 +541,6 @@ impl<'a> Evaluator<'a> {
         )))
     }
 
-    #[cfg(feature = "dev-wp09")]
     pub(crate) fn has_alias(&self, name: &str) -> bool {
         self.aliases.contains_key(name)
     }
@@ -635,7 +585,6 @@ impl<'a> Evaluator<'a> {
                 name,
                 optional,
             } => {
-                #[cfg(feature = "dev-wp09")]
                 if let ExprKind::Path(path) = &receiver.kind
                     && matches!(path.as_slice(), [name] if name == "loop")
                     && !self.aliases.contains_key("loop")
@@ -702,15 +651,7 @@ impl<'a> Evaluator<'a> {
                     operands.borrow(&mut operands.closures()),
                     self.call_limits(),
                 )
-                .unwrap_or_else(|| {
-                    #[cfg(feature = "dev-wp09")]
-                    return self.registered_method(&value, name, &operands.0);
-                    #[cfg(not(feature = "dev-wp09"))]
-                    Err(fault(format!(
-                        "unknown method `{name}` on {}",
-                        value.type_name()
-                    )))
-                })
+                .unwrap_or_else(|| self.registered_method(&value, name, &operands.0))
             }
             ExprKind::Try(value) => {
                 let value = self.eval(value)?;
@@ -909,14 +850,11 @@ impl<'a> Evaluator<'a> {
         let operands = Operands(values);
         let mut closures = operands.closures();
         let args = operands.borrow(&mut closures);
-        #[cfg(feature = "dev-wpfmt")]
         let result = if let Some(clock) = &self.services.clock {
             library::function_with_clock_and_limits(name, args, clock.as_ref(), self.call_limits())
         } else {
             library::function_with_limits(name, args, self.call_limits())
         };
-        #[cfg(not(feature = "dev-wpfmt"))]
-        let result = library::function_with_limits(name, args, self.call_limits());
         if let Some(result) = result {
             return result;
         }

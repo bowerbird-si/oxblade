@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp09")]
-
 use oxblade::{
     engine::{Environment, Limits, Options, RequestContext},
     error::{ErrorKind, Result},

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp07")]
-
 use oxblade::{
     error::ErrorKind,
     eval::Evaluator,
@@ -84,7 +82,6 @@ fn mutable_bindings_copy_view_values_and_closures_capture_by_value() {
     );
 }
 
-#[cfg(feature = "dev-wp08")]
 #[test]
 fn collection_mutators_replace_only_mutable_bindings() {
     let mut eval = Evaluator::new([]);

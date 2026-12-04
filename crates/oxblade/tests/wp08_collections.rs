@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp08")]
-
 use oxblade::{
     collections::{function, method},
     error::{Error, ErrorKind, Result},
@@ -364,7 +362,6 @@ fn callback_errors_and_missing_dispatch() {
     assert!(function("arr::nonsense", vec![]).is_none());
 }
 
-#[cfg(feature = "dev-wp07")]
 #[test]
 fn evaluates_collection_calls_through_the_template_expression_library() {
     use oxblade::{

@@ -1,5 +1,3 @@
-#![cfg(feature = "dev-wp04")]
-
 use oxblade::{
     attributes::{AttributeBag, AttributeError, AttributeValue, Attributes, CssEntry},
     encode::{e, json as encode_json},

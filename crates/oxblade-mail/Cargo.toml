@@ -19,7 +19,7 @@ indexmap.workspace = true
 regex = "1"
 
 [dev-dependencies]
-oxblade = { workspace = true, features = ["dev-wp01"] }
+oxblade.workspace = true
 serde_json.workspace = true
 
 [lints]

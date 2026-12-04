@@ -104,12 +104,10 @@ impl<'a> Evaluator<'a> {
         let (name, keys) = self.place(receiver)?;
         let args = self.arguments(args)?;
         let limit = self.expansion;
-        #[cfg(feature = "dev-wp08")]
         let call_limits = self.call_limits();
         let mut result = Value::Null;
         self.update(&name, &keys, |old| {
             let old = old.ok_or_else(|| fault("mutation target does not exist"))?;
-            #[cfg(feature = "dev-wp08")]
             if !matches!(method, "insert" | "retain") {
                 let operands = super::Operands(args.clone());
                 let mut callbacks = operands.closures();
@@ -252,7 +250,6 @@ impl<'a> Evaluator<'a> {
             .rev()
             .find_map(|(index, scope)| {
                 let binding = scope.bindings.get_index_of(name);
-                #[cfg(feature = "dev-wp09")]
                 let binding = binding.or_else(|| {
                     (scope.view_value(name).is_some()
                         || name == "loop" && scope.loop_state.is_some())
@@ -271,7 +268,6 @@ impl<'a> Evaluator<'a> {
             .ok_or_else(missing)?;
         let updated = replace(Some(&binding.value), keys, self.expansion, change)?;
         let previous = std::mem::replace(&mut binding.value, updated);
-        #[cfg(feature = "dev-wp09")]
         if scope < self.view_start
             && !self.undo[self.undo_start..]
                 .iter()
@@ -283,8 +279,6 @@ impl<'a> Evaluator<'a> {
                 value: previous,
             });
         }
-        #[cfg(not(feature = "dev-wp09"))]
-        drop(previous);
         Ok(())
     }
 }
@@ -344,21 +338,24 @@ fn replace<'a>(
 }
 
 pub(super) fn is_mutator(name: &str) -> bool {
-    matches!(name, "push" | "prepend" | "insert" | "retain" | "pop")
-        || cfg!(feature = "dev-wp08")
-            && matches!(
-                name,
-                "add"
-                    | "unshift"
-                    | "shift"
-                    | "splice"
-                    | "put"
-                    | "set"
-                    | "get_or_put"
-                    | "forget"
-                    | "pull"
-                    | "transform"
-                    | "offset_set"
-                    | "offset_unset"
-            )
+    matches!(
+        name,
+        "push"
+            | "prepend"
+            | "insert"
+            | "retain"
+            | "pop"
+            | "add"
+            | "unshift"
+            | "shift"
+            | "splice"
+            | "put"
+            | "set"
+            | "get_or_put"
+            | "forget"
+            | "pull"
+            | "transform"
+            | "offset_set"
+            | "offset_unset"
+    )
 }

@@ -32,8 +32,9 @@ Read these before any change:
 ## Code
 
 - Rust edition 2024, MSRV 1.99. `unsafe` is forbidden.
-- `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` must
-  pass before a pull request. Doc comments on every public item; doctests where they help.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+  `cargo test --workspace` must pass before a pull request. Run Clippy and tests with `--all-features`
+  too. Doc comments on every public item; doctests where they help.
 - Rendering never panics: every failure is an `oxblade::Error` with a span (file, line, column) and the
   chain of views and components that led there.
 - Keep modules inside their owner's paths (see `docs/ARCHITECTURE.md`). To change a shared contract
