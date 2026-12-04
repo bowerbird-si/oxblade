@@ -1,11 +1,15 @@
 //! The oxblade PHP Blade migration command.
 
+mod analysis;
 mod calls;
+mod diff;
+mod merge;
 mod migration;
 mod php;
 mod reader;
 mod report;
 mod statements;
+mod work;
 
 use std::{
     error::Error,
@@ -37,12 +41,15 @@ enum Command {
     Migrate {
         /// PHP Blade input file or root directory.
         src: PathBuf,
-        /// Destination directory for the .blade.html files.
+        /// Destination for the .blade.html files and initial .blade.rs skeletons.
         #[arg(long)]
         out: PathBuf,
         /// TOML mappings file. Defaults to oxblade-migrate.toml when present.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Replay changes from two Git commits on already-migrated templates.
+        #[arg(long, value_name = "OLD..NEW")]
+        diff: Option<String>,
         /// Write the JSON report to this path.
         #[arg(long)]
         report: Option<PathBuf>,
@@ -76,8 +83,26 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             src,
             out,
             config,
+            diff,
             report,
         } => {
+            let mut summary = Report::default();
+            if let Some(revisions) = diff {
+                let conflicts = diff::replay(
+                    &revisions,
+                    &src,
+                    &out,
+                    config.as_deref(),
+                    report.as_ref().map(|_| &mut summary),
+                )?;
+                if let Some(path) = report {
+                    write(&path, &serde_json::to_vec_pretty(&summary)?)?;
+                }
+                if conflicts != 0 {
+                    return Err(format!("{conflicts} view(s) with conflicts").into());
+                }
+                return Ok(());
+            }
             let config = match config {
                 Some(path) => load_config(&path)?,
                 None if Path::new("oxblade-migrate.toml").exists() => {
@@ -98,7 +123,11 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     }
                 }
             }
-            let mut summary = Report::default();
+            let sources = if report.is_some() {
+                work::Sources::project(&src)?
+            } else {
+                work::Sources::default()
+            };
             let root = src.is_dir().then_some(src.as_path());
             for file in files {
                 let relative = match root {
@@ -107,7 +136,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 };
                 let input = String::from_utf8(read(&file)?)
                     .map_err(|error| format!("{}: {error}", file.display()))?;
-                let (output, result, methods) =
+                let (output, result, calls) =
                     migration::migrate(&input, &relative.to_string_lossy(), &config);
                 let destination = out.join(relative).with_extension("html");
                 if destination.exists()
@@ -116,7 +145,11 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     return Err(format!("refusing to overwrite input {}", file.display()).into());
                 }
                 write(&destination, output.as_bytes())?;
-                summary.add(result, methods);
+                let skeleton = destination.with_extension("rs");
+                if !skeleton.exists() {
+                    write(&skeleton, result.skeleton.as_bytes())?;
+                }
+                summary.add(result, calls, &sources, &config);
             }
             if let Some(path) = report {
                 write(&path, &serde_json::to_vec_pretty(&summary)?)?;
@@ -154,6 +187,9 @@ fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
             io::ErrorKind::InvalidInput,
             format!("output is not a regular file: {}", path.display()),
         ));
+    }
+    if fs::read(path).is_ok_and(|current| current == contents) {
+        return Ok(());
     }
     fs::write(path, contents)
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))

@@ -93,7 +93,7 @@ expression: snapshot
 === 15.0 for, while, break and continue ===
 @for (i in (0..10).step_by(2))<b>{{ i }}</b>@endfor
 @let(mut n = 1)
-@while (n < 100)<i>{{ n }}</i>@code n *= 3; @endcode@endwhile
+@while (n < 100)<i>{{ n }}</i>@code(n *= 3)@endwhile
 @foreach (id in ids)
 @continue(id == 2)
 @break(id > 4)
@@ -131,7 +131,7 @@ expression: snapshot
 
 === 23.0 Closures ===
 <p>{{ php::array_map(|c| php::strtoupper(c), codes).join(', ') }}</p>
-<p>{{ prices.map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).implode(' / ') }}</p>
+<p>{{ prices.map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).join(' / ') }}</p>
 
 === 24.0 PHP functions you meet in views ===
 <p>{{ if php::in_array('pt', codes) { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ php::ucfirst(word) }} · {{ php::str_replace('-', ' ', slug) }} · {{ php::trim(padded) }} · {{ if slug.contains('visa') { 'visa' } else { '' } }}</p>
@@ -146,7 +146,7 @@ expression: snapshot
 @foreach ((country, group) in cities.group_by('country'))
 <h4>{{ country }} ({{ group.len() }})</h4>
 @endforeach
-<p>{{ cities.key_by('slug').keys().implode(', ') }}</p>
+<p>{{ cities.key_by('slug').keys().join(', ') }}</p>
 <p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
 
 === 27.0 Aggregates ===
@@ -165,7 +165,7 @@ expression: snapshot
 <p>{{ cities.first().name }} · {{ cities.first_where('slug', 'porto').name }} · {{ if cities.contains('slug', 'faro') { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
 
 === 31.0 unique, take, skip, reverse ===
-<p>{{ tags.unique().implode(', ') }} · {{ tags.take(2).implode(', ') }} · {{ tags.skip(3).implode(', ') }} · {{ tags.reverse().implode(', ') }}</p>
+<p>{{ tags.unique().join(', ') }} · {{ tags.take(2).join(', ') }} · {{ tags.skip(3).join(', ') }} · {{ tags.rev().join(', ') }}</p>
 
 === 32.0 Str helpers ===
 <p>{{ str::limit(title, 30) }} · {{ str::words(title, 4) }} · {{ str::slug(title) }} · {{ str::title(lower) }} · {{ str::headline('cost_of_living') }} · {{ str::plural('city', n) }}</p>

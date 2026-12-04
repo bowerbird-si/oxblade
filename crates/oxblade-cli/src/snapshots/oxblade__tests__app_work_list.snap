@@ -1,0 +1,128 @@
+---
+source: crates/oxblade-cli/src/tests.rs
+expression: report.markdown()
+---
+# oxblade migration
+
+1 files, 13 converted, 4 pending.
+
+| Kind | Pending |
+| --- | ---: |
+| io | 1 |
+| php-raw | 1 |
+| static-call | 2 |
+
+| File | Converted | Pending | Warnings |
+| --- | ---: | ---: | ---: |
+| cities/show.blade.php | 13 | 4 | 12 |
+
+## cities/show.blade.php
+
+Line 1 · **static-call** · map the PHP import to a Rust path
+
+    @use('App\Support\Badge', 'Badge')
+
+Line 3 · **io** · move I/O or PHP output to the view model
+
+    $recentCities = \App\Models\City::latest()->get();
+
+Line 8 · **static-call** · PHP class or static call needs an app mapping
+
+    {{ Badge::label($city->scoreFor('safety')) }}
+
+Line 18 · **php-raw** · object construction belongs in a helper or view model
+
+    {{ new \App\Support\Badge($score) }}
+
+- Line 2 · Unknown type for score; retained PHP numeric conversion.
+- Line 2 · Verify numeric operands and integer precision for $score + 1.
+- Line 7 · Unknown type for show_badge; retained PHP truthiness.
+- Line 11 · Verify PHP echo formatting if the value is a bool or float.
+- Line 14 · Verify PHP echo formatting if the value is a bool or float.
+- Line 16 · Unknown type for score; retained PHP numeric conversion.
+- Line 16 · Verify numeric operands and integer precision for $score + 2.
+- Line 16 · Unknown type for rate; retained PHP numeric conversion.
+- Line 16 · Verify numeric operands and integer precision for $rate * 2.5.
+- Line 16 · Verify PHP echo formatting if the value is a bool or float.
+- Line 17 · Verify PHP echo formatting if the value is a bool or float.
+- Line 17 · Verify PHP echo formatting if the value is a bool or float.
+
+## App methods and classes to port
+
+### app\models\city::count
+
+Rust function: `count`
+
+Definition in app/Models/City.php, line 6
+
+    public function count() { return 9; }
+
+cities/show.blade.php · line 11
+
+    $city->count()
+
+### app\models\city::latest
+
+Rust function: `latest`
+
+cities/show.blade.php · line 3
+
+    \App\Models\City::latest()
+
+### app\models\city::scorefor
+
+Rust function: `score_for`
+
+Definition in app/Models/City.php, line 3
+
+    public function scoreFor($factor) {
+         return $this->scores[$factor];
+     }
+
+cities/show.blade.php · line 8
+
+    $city->scoreFor('safety')
+
+cities/show.blade.php · line 11
+
+    $city->scoreFor('walkability')
+
+cities/show.blade.php · line 17
+
+    $city->scoreFor('traffic')
+
+### app\models\person::scorefor
+
+Rust function: `score_for`
+
+Definition in app/Models/Person.php, line 2
+
+    public function scoreFor($factor) { return 0; }
+
+cities/show.blade.php · line 17
+
+    $person->scoreFor('traffic')
+
+### app\support\badge::__construct
+
+Rust function: `new_badge`
+
+Definition in app/Support/Badge.php, line 4
+
+    public function __construct($score) {}
+
+cities/show.blade.php · line 18
+
+    new \App\Support\Badge($score)
+
+### app\support\badge::label
+
+Rust function: `badge_label`
+
+Definition in app/Support/Badge.php, line 3
+
+    public static function label($score) { return (string) $score; }
+
+cities/show.blade.php · line 8
+
+    Badge::label($city->scoreFor('safety'))

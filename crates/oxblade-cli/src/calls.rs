@@ -233,19 +233,19 @@ impl Translator<'_> {
         }
         let receiver = self.expr(object)?;
         let normal = name(original);
-        let args = if receiver.ty == Ty::Attributes && matches!(normal.as_str(), "class" | "style")
-        {
-            match list.arguments.as_slice() {
-                [Argument::Positional(p)] => match p.value {
-                    Expression::Array(a) => vec![self.array(a.elements.iter(), true)?],
-                    Expression::LegacyArray(a) => vec![self.array(a.elements.iter(), true)?],
+        let mut args =
+            if receiver.ty == Ty::Attributes && matches!(normal.as_str(), "class" | "style") {
+                match list.arguments.as_slice() {
+                    [Argument::Positional(p)] => match p.value {
+                        Expression::Array(a) => vec![self.array(a.elements.iter(), true)?],
+                        Expression::LegacyArray(a) => vec![self.array(a.elements.iter(), true)?],
+                        _ => self.arguments(list)?,
+                    },
                     _ => self.arguments(list)?,
-                },
-                _ => self.arguments(list)?,
-            }
-        } else {
-            self.arguments(list)?
-        };
+                }
+            } else {
+                self.arguments(list)?
+            };
         if matches!(
             normal.as_str(),
             "save"
@@ -277,7 +277,9 @@ impl Translator<'_> {
         }
         let (method, negated) = match normal.as_str() {
             "count" => ("len", false),
-            "is_not_empty" if !matches!(receiver.ty, Ty::Html | Ty::Attributes) => {
+            "reverse" => ("rev", false),
+            "implode" => ("join", false),
+            "is_not_empty" if arrow == "." && !matches!(receiver.ty, Ty::Html | Ty::Attributes) => {
                 ("is_empty", true)
             }
             "to_iso8601_string" | "to_iso_8601_string" => ("to_iso_string", false),
@@ -325,11 +327,15 @@ impl Translator<'_> {
             _ if receiver.ty == Ty::String => Ty::String,
             _ => Ty::Unknown,
         };
-        if !is_builtin_method(method) && receiver.ty == Ty::Unknown {
-            let example = format!("{raw}{arrow}{original}{}", self.raw(list));
-            self.methods.entry(original.into()).or_insert(example);
-        }
-        let receiver = if matches!(
+        let receiver = if normal == "implode" && args.len() == 2 {
+            let field = args.remove(0);
+            let projection = if field.code.starts_with('|') {
+                "map"
+            } else {
+                "pluck"
+            };
+            format!("{}{arrow}{projection}({})", receiver.wrap(90), field.code)
+        } else if matches!(
             method,
             "format"
                 | "translated_format"
@@ -344,6 +350,9 @@ impl Translator<'_> {
         } else {
             receiver.wrap(90)
         };
+        if normal == "implode" && args.is_empty() {
+            args.push(Value::new("''", Ty::String));
+        }
         let prefix = if negated { "!" } else { "" };
         Ok(self
             .typed(
@@ -459,8 +468,8 @@ impl Translator<'_> {
             ("range", [start, end]) if ascending_literals(start, end) => {
                 return Ok(Value::new(format!("{}..={}", start.code, end.code), Ty::List).at(15));
             }
-            ("array_reverse", [range]) if range.ty == Ty::List && range.code.contains("..=") => {
-                return Ok(method_value(range, "rev", &[], Ty::List));
+            ("array_reverse", [list]) if list.ty == Ty::List => {
+                return Ok(method_value(list, "rev", &[], Ty::List));
             }
             ("intdiv", [left, right]) if left.ty == Ty::Int && right.ty == Ty::Int => {
                 return Ok(
@@ -600,7 +609,7 @@ pub(crate) fn join(args: &[Value]) -> String {
         .join(", ")
 }
 
-fn is_builtin_method(method: &str) -> bool {
+pub(crate) fn is_builtin_method(method: &str) -> bool {
     matches!(
         method,
         "map"
@@ -644,6 +653,10 @@ fn is_builtin_method(method: &str) -> bool {
             | "values"
             | "keys"
             | "reverse"
+            | "rev"
+            | "count"
+            | "to_iso8601_string"
+            | "to_iso_8601_string"
             | "all"
             | "len"
             | "is_empty"
@@ -689,6 +702,44 @@ fn is_builtin_method(method: &str) -> bool {
             | "url"
             | "per_page"
             | "to_json"
+            | "count_by"
+            | "where_null"
+            | "where_not_null"
+            | "sort_desc"
+            | "sort_keys"
+            | "flatten"
+            | "collapse"
+            | "concat"
+            | "reduce"
+            | "when"
+            | "unless"
+            | "every"
+            | "chunk_while"
+            | "duplicates"
+            | "pull"
+            | "forget"
+            | "replace"
+            | "items"
+            | "appends"
+            | "with_query_string"
+            | "path"
+            | "limit"
+            | "ucfirst"
+            | "starts_with"
+            | "ends_with"
+            | "to_lowercase"
+            | "to_uppercase"
+            | "add_month"
+            | "add_months"
+            | "add_week"
+            | "add_weeks"
+            | "sub_month"
+            | "sub_months"
+            | "sub_week"
+            | "sub_weeks"
+            | "year"
+            | "month"
+            | "day"
     )
 }
 

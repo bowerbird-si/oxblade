@@ -9,6 +9,7 @@ use mago_span::HasSpan;
 use mago_syntax::cst::*;
 
 use crate::{
+    analysis::{CallSite, Fragment},
     calls::{fallback_expr, join},
     php::{
         Config, Issue, Result, Translator, Ty, UNSUPPORTED, Value, direct, identifier,
@@ -23,7 +24,7 @@ pub(crate) fn migrate(
     source: &str,
     path: &str,
     config: &Config,
-) -> (String, FileReport, BTreeMap<String, String>) {
+) -> (String, FileReport, Vec<CallSite>) {
     let mut migration = Migration {
         source,
         line_starts: source
@@ -40,7 +41,10 @@ pub(crate) fn migrate(
     };
     migration.translator.mutable = mutable_bindings(source);
     let output = migration.fragment(source, 0);
-    (output, migration.report, migration.translator.methods)
+    let mut findings = std::mem::take(&mut migration.translator.findings);
+    let calls = std::mem::take(&mut findings.calls);
+    migration.report.skeleton = findings.skeleton(path, &migration.report.todos, config);
+    (output, migration.report, calls)
 }
 
 struct Migration<'a> {
@@ -114,7 +118,24 @@ impl Migration<'_> {
                 );
             }
             Kind::RawPhp => {
-                let _ = parse(raw, |_| Ok(()));
+                let line = self.line(offset);
+                let source = format!(
+                    "<?php
+?>{raw}"
+                );
+                let _ = parse(&source, |statements| {
+                    Fragment {
+                        source: &source,
+                        line,
+                        directive: "",
+                    }
+                    .scan(
+                        statements,
+                        &self.translator.declared,
+                        &mut self.translator.findings,
+                    );
+                    Ok(())
+                });
                 Err(Issue("php-raw", "literal PHP tags require a manual port"))
             }
             Kind::Incomplete => Err(Issue("php-raw", "unclosed Blade construct")),
@@ -124,6 +145,7 @@ impl Migration<'_> {
                 raw: raw_echo,
             } => {
                 let arg = &raw[body.clone()];
+                self.translator.line = self.line(offset + body.start);
                 let expression = expression(&mut self.translator, arg, |t, e| t.expr(e));
                 expression.map(|value| {
                     let is_map = value.code.starts_with('{');
@@ -169,7 +191,11 @@ impl Migration<'_> {
                         self.scope_boundary(&lower);
                     }
                     let previous = self.translator.scope();
+                    self.translator.line = self.line(offset + args.start);
                     let result = directive(&mut self.translator, &lower, &raw[args.clone()]);
+                    if lower == "error" {
+                        self.translator.declared.insert("message".into());
+                    }
                     if let Some(group) = scope_group(&lower) {
                         self.scopes.push((group, previous));
                     }
@@ -263,8 +289,14 @@ impl Migration<'_> {
             }
             let key = &raw[pos..key_end];
             if let Some(shorthand) = key.strip_prefix(":$") {
+                let field = name(shorthand);
+                if !self.translator.declared.contains(&field) {
+                    self.translator
+                        .findings
+                        .read(field.clone(), Ty::Unknown, false);
+                }
                 output.push_str(":$");
-                output.push_str(&name(shorthand));
+                output.push_str(&field);
                 self.report.converted += 1;
             } else {
                 output.push_str(key);
@@ -294,6 +326,7 @@ impl Migration<'_> {
             let value = &raw[start..end];
             output.push(quote);
             if key.starts_with(':') && !key.starts_with("::") {
+                self.translator.line = self.line(offset + start);
                 let result = expression(&mut self.translator, value, |t, e| t.expr(e));
                 match result {
                     Ok(v) if !v.code.contains(quote) => {
@@ -331,6 +364,7 @@ impl Migration<'_> {
         let lower = name.to_ascii_lowercase();
         let group = match lower.as_str() {
             "elseif" | "else" | "endif" | "endunless" => "conditional",
+            "enderror" => "error",
             "endforeach" | "endforelse" | "endfor" | "endwhile" | "empty" => "loop",
             _ => return,
         };
@@ -348,7 +382,19 @@ impl Migration<'_> {
         let wrapped = format!("<?php\n{body}\n?>");
         let state = self.translator.scope();
         let mut issues = Vec::new();
+        let body_start = original.find(body).unwrap_or(0);
+        let line = self.line(offset + body_start);
         let result = parse(&wrapped, |statements| {
+            Fragment {
+                source: &wrapped,
+                line,
+                directive: "",
+            }
+            .scan(
+                statements,
+                &self.translator.declared,
+                &mut self.translator.findings,
+            );
             let mut translator = Translator {
                 source: &wrapped,
                 ..Translator::new(self.translator.config)
@@ -397,7 +443,6 @@ impl Migration<'_> {
                 }
             }
             self.translator.warnings.extend(translator.warnings);
-            self.translator.methods.extend(translator.methods);
             if !issues.is_empty() {
                 return Ok(String::new());
             }
@@ -420,7 +465,12 @@ impl Migration<'_> {
             if let Some(binding) = line.strip_prefix("let ") {
                 Ok(format!("{imports}@let({})", binding.trim_end_matches(';')))
             } else {
-                Ok(format!("{imports}@code {line} @endcode"))
+                if original.starts_with("@php(") || original[..body_start].trim_end().ends_with('(')
+                {
+                    Ok(format!("{imports}@code({})", line.trim_end_matches(';')))
+                } else {
+                    Ok(format!("{imports}@code {line} @endcode"))
+                }
             }
         });
         if let Err(issue) = &result {
@@ -428,7 +478,6 @@ impl Migration<'_> {
             return marker(original, issue);
         }
         if !issues.is_empty() {
-            let body_start = original.find(body).unwrap_or(0);
             for (start, raw, issue) in &issues {
                 self.issue(offset + body_start + start, raw, issue);
             }
@@ -481,7 +530,11 @@ impl Migration<'_> {
                     }
                     "case" if depth == 1 => {
                         if let Some(args) = args {
-                            cases.push((offset + token.start, &token.raw[args.clone()]));
+                            cases.push((
+                                offset + token.start,
+                                args.start,
+                                &token.raw[args.clone()],
+                            ));
                         }
                     }
                     _ => {}
@@ -494,11 +547,13 @@ impl Migration<'_> {
             if end.is_none() {
                 return Err(Issue("php-raw", "unclosed switch"));
             }
+            self.translator.line = self.line(position + args.start);
             let value = expression(&mut self.translator, &opening.raw[args.clone()], |t, e| {
                 t.expr(e)
             })?;
             let mut operands = Vec::new();
-            for (_, raw) in &cases {
+            for (position, arg_start, raw) in &cases {
+                self.translator.line = self.line(position + arg_start);
                 operands.push(expression(&mut self.translator, raw, |t, e| t.expr(e))?);
             }
             if operands
@@ -522,7 +577,7 @@ impl Migration<'_> {
             } else {
                 discriminant.push_str("{ -1 }");
             }
-            for (i, (pos, _)) in cases.iter().enumerate() {
+            for (i, (pos, _, _)) in cases.iter().enumerate() {
                 self.case_numbers.insert(*pos, i);
             }
             Ok((
@@ -560,7 +615,7 @@ fn expression<T>(
     run: impl FnOnce(&mut Translator<'_>, &Expression<'_>) -> Result<T>,
 ) -> Result<T> {
     let source = format!("<?php\n({raw}\n);");
-    with_php(translator, &source, |t, stmts| {
+    with_php(translator, &source, "", |t, stmts| {
         let [Statement::OpeningTag(_), Statement::Expression(stmt)] = stmts else {
             return Err(UNSUPPORTED);
         };
@@ -574,6 +629,7 @@ fn expression<T>(
 fn with_php<T>(
     translator: &mut Translator<'_>,
     source: &str,
+    directive: &str,
     run: impl FnOnce(&mut Translator<'_>, &[Statement<'_>]) -> Result<T>,
 ) -> Result<T> {
     let mut local = Translator {
@@ -583,14 +639,21 @@ fn with_php<T>(
     local.restore(translator.scope());
     local.mutable = translator.mutable.clone();
     local.aliases = translator.aliases.clone();
-    let result = parse(source, |stmts| run(&mut local, stmts));
+    let result = parse(source, |stmts| {
+        Fragment {
+            source,
+            line: translator.line,
+            directive,
+        }
+        .scan(stmts, &translator.declared, &mut translator.findings);
+        run(&mut local, stmts)
+    });
     if result.is_ok() {
         translator.variables = local.variables;
         translator.declared = local.declared;
         translator.aliases = local.aliases;
     }
     translator.warnings.extend(local.warnings);
-    translator.methods.extend(local.methods);
     result
 }
 
@@ -599,7 +662,7 @@ fn directive(translator: &mut Translator<'_>, directive: &str, raw: &str) -> Res
         "foreach" | "forelse" | "for" => {
             let keyword = if directive == "for" { "for" } else { "foreach" };
             let source = format!("<?php\n{keyword} ({raw}\n) {{}}");
-            with_php(translator, &source, |t, stmts| match stmts {
+            with_php(translator, &source, directive, |t, stmts| match stmts {
                 [Statement::OpeningTag(_), Statement::Foreach(node)] => t.foreach(node),
                 [Statement::OpeningTag(_), Statement::For(node)] => t.for_range(node),
                 _ => Err(UNSUPPORTED),
@@ -607,7 +670,7 @@ fn directive(translator: &mut Translator<'_>, directive: &str, raw: &str) -> Res
         }
         "unset" => {
             let source = format!("<?php\nunset({raw}\n);");
-            with_php(translator, &source, |t, stmts| {
+            with_php(translator, &source, directive, |t, stmts| {
                 let [Statement::OpeningTag(_), Statement::Unset(unset)] = stmts else {
                     return Err(UNSUPPORTED);
                 };
@@ -625,7 +688,7 @@ fn directive(translator: &mut Translator<'_>, directive: &str, raw: &str) -> Res
         }
         _ => {
             let source = format!("<?php\n{SYNTHETIC}({raw}\n);");
-            with_php(translator, &source, |t, stmts| {
+            with_php(translator, &source, directive, |t, stmts| {
                 let [Statement::OpeningTag(_), Statement::Expression(stmt)] = stmts else {
                     return Err(UNSUPPORTED);
                 };
@@ -735,6 +798,7 @@ fn directive_args(
                 "static-call",
                 "map the injected PHP class to a Rust type",
             ))?;
+            t.declared.insert(name(binding));
             Ok(format!("{}: {path}", name(binding)))
         }
         _ => Ok(join(&t.arguments(args)?)),
@@ -915,6 +979,7 @@ fn fallback_expr_in_attribute(raw: &str, outer_quote: char, inner_quote: char) -
 fn scope_group(directive: &str) -> Option<&'static str> {
     match directive {
         "if" | "unless" => Some("conditional"),
+        "error" => Some("error"),
         "for" | "foreach" | "forelse" | "while" => Some("loop"),
         _ => None,
     }

@@ -1,0 +1,22 @@
+---
+source: crates/oxblade-cli/src/diff.rs
+expression: output
+---
+<<<<<<< oxblade (base..next)
+rust title
+||||||| PHP before base (translated)
+title
+=======
+php title
+>>>>>>> PHP after next (translated)
+a
+b
+c
+d
+<<<<<<< oxblade (base..next)
+rust caption
+||||||| PHP before base (translated)
+caption
+=======
+php caption
+>>>>>>> PHP after next (translated)

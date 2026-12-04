@@ -103,6 +103,7 @@ impl Translator<'_> {
         };
         let variable = name(variable);
         self.variables.insert(variable.clone(), Ty::Int);
+        self.declared.insert(variable.clone());
         Ok(format!("{variable} in {range}"))
     }
 
@@ -111,6 +112,7 @@ impl Translator<'_> {
             Expression::Variable(Variable::Direct(v)) => {
                 let n = name(bytes(v.name)?);
                 self.variables.insert(n.clone(), Ty::Unknown);
+                self.declared.insert(n.clone());
                 Ok(n)
             }
             Expression::Array(a) => self.pattern_list(a.elements.iter()),

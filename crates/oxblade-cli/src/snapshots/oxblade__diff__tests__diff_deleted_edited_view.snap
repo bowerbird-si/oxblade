@@ -1,0 +1,10 @@
+---
+source: crates/oxblade-cli/src/diff.rs
+expression: output.unwrap()
+---
+<<<<<<< oxblade (base..next)
+edited
+||||||| PHP before base (translated)
+old
+=======
+>>>>>>> PHP after next (translated)

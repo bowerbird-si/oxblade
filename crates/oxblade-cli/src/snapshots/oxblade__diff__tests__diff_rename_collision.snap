@@ -1,0 +1,10 @@
+---
+source: crates/oxblade-cli/src/diff.rs
+expression: "fs::read_to_string(to)?"
+---
+<<<<<<< oxblade (base..next)
+unrelated destination
+||||||| PHP before base (translated)
+=======
+migrated old file
+>>>>>>> PHP after next (translated)
