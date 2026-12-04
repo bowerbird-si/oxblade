@@ -394,7 +394,6 @@ impl AttributeConverter<'_> {
             value,
             Value::List(_)
                 | Value::Map(_)
-                | Value::IntMap(_)
                 | Value::Json(serde_json::Value::Object(_) | serde_json::Value::Array(_))
         ) {
             return Ok(AttributeValue::Array(

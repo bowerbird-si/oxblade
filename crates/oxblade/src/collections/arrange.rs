@@ -80,11 +80,12 @@ pub(super) fn run<'a>(
     args: &mut Args<'a, '_>,
 ) -> Result<Value<'a>> {
     let mut input = rows(receiver)?;
+    let keyed = is_map(receiver);
     let len = input.len();
     let limits = args.1;
 
     Ok(match name {
-        "rev" => collect_like(receiver, input.into_iter().rev())?,
+        "rev" => collection(keyed, input.into_iter().rev()),
         n if n.starts_with("sort") => sort(name, receiver, input, args)?,
         "unique" | "unique_strict" | "duplicates" | "duplicates_strict" => {
             args.bool(1, true)?;
@@ -101,7 +102,7 @@ pub(super) fn run<'a>(
                     out.push(if duplicates { (row.0, item) } else { row });
                 }
             }
-            collect_like(receiver, out)?
+            collection(keyed, out)
         }
         "take" | "skip" | "slice" | "for_page" => {
             let n = args.int(0, 0)?;
@@ -125,7 +126,7 @@ pub(super) fn run<'a>(
                     },
                 ),
             };
-            collect_like(receiver, input.drain(range))?
+            collection(keyed, input.drain(range))
         }
         "take_until" | "take_while" | "skip_until" | "skip_while" => {
             let until = name.ends_with("until");
@@ -137,9 +138,9 @@ pub(super) fn run<'a>(
                 }
             }
             if name.starts_with("take") {
-                collect_like(receiver, input.drain(..boundary))?
+                collection(keyed, input.drain(..boundary))
             } else {
-                collect_like(receiver, input.drain(boundary..))?
+                collection(keyed, input.drain(boundary..))
             }
         }
         "nth" => {
@@ -161,9 +162,12 @@ pub(super) fn run<'a>(
                 let step = positive(args.int(1, 1)?, "step")?;
                 if size <= len {
                     expansion((len - size) / step + 1, size)?;
-                    for window in input.windows(size).step_by(step) {
-                        result.push(collect_like(receiver, window.iter().cloned())?);
-                    }
+                    result.extend(
+                        input
+                            .windows(size)
+                            .step_by(step)
+                            .map(|w| collection(keyed, w.iter().cloned())),
+                    );
                 }
             } else {
                 let size = if name == "split_in" {
@@ -172,13 +176,11 @@ pub(super) fn run<'a>(
                     size
                 };
                 let preserve = name != "chunk" || args.bool(1, true)?;
-                for chunk in input.chunks(size) {
-                    result.push(if preserve {
-                        collect_like(receiver, chunk.iter().cloned())?
-                    } else {
-                        collection(false, chunk.iter().cloned())
-                    });
-                }
+                result.extend(
+                    input
+                        .chunks(size)
+                        .map(|c| collection(keyed && preserve, c.iter().cloned())),
+                );
             }
             Value::List(result)
         }
@@ -188,13 +190,8 @@ pub(super) fn run<'a>(
             let mut input = input.into_iter();
             Value::List(
                 (0..groups.min(len))
-                    .map(|i| {
-                        collect_like(
-                            receiver,
-                            input.by_ref().take(size + usize::from(i < larger)),
-                        )
-                    })
-                    .collect::<Result<_>>()?,
+                    .map(|i| collection(keyed, input.by_ref().take(size + usize::from(i < larger))))
+                    .collect(),
             )
         }
         "chunk_by" | "chunk_while" => {
@@ -214,18 +211,18 @@ pub(super) fn run<'a>(
                     let same = if name == "chunk_by" {
                         equal(&selected, &previous, limits.data_depth())?
                     } else {
-                        let group = collect_like(receiver, chunk.iter().cloned())?;
+                        let group = collection(keyed, chunk.iter().cloned());
                         boolean(&args.call(0, &[row.1.clone(), row.0.clone(), group])?)?
                     };
                     if !same {
-                        result.push(collect_like(receiver, std::mem::take(&mut chunk))?);
+                        result.push(collection(keyed, std::mem::take(&mut chunk)));
                     }
                 }
                 previous = selected;
                 chunk.push(row);
             }
             if !chunk.is_empty() {
-                result.push(collect_like(receiver, chunk)?);
+                result.push(collection(keyed, chunk));
             }
             Value::List(result)
         }
@@ -411,6 +408,7 @@ fn sort<'a>(
     mut input: Vec<Row<'a>>,
     args: &mut Args<'a, '_>,
 ) -> Result<Value<'a>> {
+    let keyed = is_map(receiver);
     let descending = name.ends_with("_desc");
     let depth = args.1.data_depth();
     match name {
@@ -483,7 +481,7 @@ fn sort<'a>(
             })?;
         }
     }
-    collect_like(receiver, input)
+    Ok(collection(keyed, input))
 }
 
 fn sort_selected<'a, K>(
@@ -523,7 +521,7 @@ fn recursive_sort<'a>(receiver: &Value<'a>, descending: bool, depth: usize) -> R
         let (a, b) = if keyed { (ak, bk) } else { (av, bv) };
         compare_direction(a, b, descending, depth)
     })?;
-    collect_like(receiver, input)
+    Ok(collection(keyed, input))
 }
 
 fn sort_selectors(value: &Value<'_>, descending: bool) -> Result<Vec<(String, bool)>> {

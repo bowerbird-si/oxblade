@@ -112,14 +112,6 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
                         .map(|(key, value)| (key.as_str(), Input(value, remaining))),
                 ))
             }
-            Value::IntMap(values) => {
-                let remaining = self.descend()?;
-                visitor.visit_map(MapDeserializer::new(
-                    values
-                        .iter()
-                        .map(|(key, value)| (*key, Input(value, remaining))),
-                ))
-            }
             Value::Object(object) => match object.json_kind() {
                 crate::encode::JsonKind::String(value) => {
                     visitor.visit_str(std::str::from_utf8(value).map_err(InputError::custom)?)

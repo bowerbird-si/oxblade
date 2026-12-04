@@ -4,10 +4,11 @@ use oxblade::{
     engine::{Environment, Limits, Options},
     error::ErrorKind,
     loader::MemoryLoader,
-    value::{Value, ValueMap},
+    value::{Object, Value, ValueMap},
 };
 use serde::Serialize;
 use serde_json::{Value as Json, json};
+use std::cell::Cell;
 
 #[derive(Serialize, oxblade::Shape, oxblade::View)]
 #[view("depth")]
@@ -65,18 +66,54 @@ fn public_owned_props_and_view_data_reject_excessive_depth_before_early_returns(
                     .unwrap();
                 assert!(matches!(&parent["value"], Value::Html(text) if text == "ok"));
             }
-            let value = (0..100_000).fold(Value::Bool(true), |child, _| {
-                Value::IntMap(std::rc::Rc::new([(0, child)].into()))
-            });
-            let props = ValueMap::from([("value".into(), value)]);
-            assert_eq!(
-                env.render_component("depth", props).unwrap_err().kind,
-                ErrorKind::Limit
-            );
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn owned_depth_validation_leaves_shared_objects_opaque() {
+    #[derive(Debug)]
+    struct Shared<'a> {
+        inner: Value<'a>,
+        reads: &'a Cell<usize>,
+    }
+
+    impl<'a> Object<'a> for Shared<'a> {
+        fn type_name(&self) -> &'static str {
+            "shared test value"
+        }
+
+        fn underlying(&self) -> Option<&Value<'a>> {
+            self.reads.set(self.reads.get() + 1);
+            Some(&self.inner)
+        }
+    }
+
+    let json = json_at_depth(12, true);
+    let reads = Cell::new(0);
+    let shared = (0..12).fold(Value::Null, |child, _| {
+        Value::object(Shared {
+            inner: Value::List(vec![child.clone(), child]),
+            reads: &reads,
+        })
+    });
+    let data = ValueMap::from([
+        (
+            "list".into(),
+            Value::List(vec![shared.clone(), Value::Json(&json)]),
+        ),
+        (
+            "map".into(),
+            Value::Map(ValueMap::from([("child".into(), shared)])),
+        ),
+        ("borrowed".into(), Value::Json(&json)),
+    ]);
+
+    let env = Environment::builder(MemoryLoader::new()).build();
+    assert_eq!(env.render_when(false, "unused", data).unwrap(), "");
+    assert_eq!(reads.get(), 0);
 }
 
 #[test]

@@ -98,3 +98,96 @@ fn checks_typed_paginator_url_operations() {
     let report = checker.check(&parsed.template, &scope);
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
 }
+
+#[test]
+fn integer_selectors_produce_string_keys() {
+    let env = oxblade::engine::Environment::builder(oxblade::loader::MemoryLoader::new()).build();
+    let mut failures = Vec::new();
+    for (expression, sorted) in [
+        (
+            "[10,2,10].group_by(|n| n)",
+            "[&quot;10&quot;,&quot;2&quot;]",
+        ),
+        ("[10,2].key_by(|n| n)", "[&quot;10&quot;,&quot;2&quot;]"),
+    ] {
+        let source = format!("{{{{ {expression}.sort_keys().keys().to_json() }}}}");
+        assert_eq!(env.render_str(&source, Default::default()).unwrap(), sorted);
+        assert!(collection_errors(&source).is_empty(), "{source}");
+
+        let source = format!("@foreach ((k, v) in {expression}){{{{ k + 1 }}}}@endforeach");
+        let errors = collection_errors(&source);
+        if !errors.iter().any(|error| error.message.contains("String")) {
+            failures.push(format!("{source}: {errors:?}"));
+        }
+        let error = env.render_str(&source, Default::default()).unwrap_err();
+        assert!(error.message.contains("string and i64"), "{error}");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn map_chunks_check_against_their_runtime_keys() {
+    fn case(flag: &str, body: &str) -> String {
+        format!("@foreach (part in {{a:5,b:6}}.chunk(2{flag})){body}@endforeach")
+    }
+
+    let env = oxblade::engine::Environment::builder(oxblade::loader::MemoryLoader::new()).build();
+    let mut failures = Vec::new();
+    for (flag, body, expected) in [
+        (
+            ",false",
+            "{{ part.get('a') ?? 99 }}",
+            Err("expected integer, got string"),
+        ),
+        (",false", "{{ part.get(0) }}", Ok("5")),
+        (",preserve_keys: false", "{{ part.get(0) }}", Ok("5")),
+        (
+            ",false",
+            "@foreach ((key, value) in part){{ key.to_uppercase() }}@endforeach\n",
+            Err("on i64"),
+        ),
+        ("", "{{ part.get('a') }}", Ok("5")),
+        (",true", "{{ part.get('b') }}", Ok("6")),
+        (
+            ",keep",
+            "{{ part.values().get(0) }}@foreach ((key, value) in part){{ key }}={{ value }};@endforeach\n",
+            Ok("5a=5;b=6;"),
+        ),
+    ] {
+        let source = case(flag, body);
+        let errors = collection_errors(&source);
+        if errors.is_empty() != expected.is_ok() {
+            failures.push(format!("{source}: {errors:?}"));
+        }
+        for keep in [true, false] {
+            let data = [("keep".into(), oxblade::value::Value::Bool(keep))].into();
+            let rendered = env.render_str(&source, data);
+            match expected {
+                Ok(_) if flag == ",keep" && !keep => assert_eq!(rendered.unwrap(), "50=5;1=6;"),
+                Ok(html) => assert_eq!(rendered.unwrap(), html, "{source}"),
+                Err(message) => {
+                    let error = rendered.unwrap_err();
+                    assert!(error.message.contains(message), "{error}");
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn collection_errors(source: &str) -> Vec<oxblade::check::Diagnostic> {
+    let mut sources = SourceMap::new();
+    let file = sources.add("page", source).unwrap();
+    let parsed = parse(file, source, &DirectiveTable::new());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let types = TypeRegistry::default();
+    Checker::new(&types, &sources, &())
+        .check(
+            &parsed.template,
+            &Scope::from([("keep".into(), oxblade::shape::TypeDesc::Bool)]),
+        )
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.kind == DiagnosticKind::Error)
+        .collect()
+}

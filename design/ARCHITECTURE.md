@@ -55,7 +55,7 @@ crate root.
 | `span` | `Span { file: FileId, start: u32, end: u32 }`, `SourceMap` for line and column |
 | `error` | `Error` (kind, message, span, help, chain of views and components), `Result<T>` |
 | `ast` | `Template`, `Node`, `Expr`, `Stmt`, `Pattern`, `ComponentAttr`, `DirectiveName` |
-| `value` | `Value<'a>`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Html` (trusted), borrowed `Json(&'a serde_json::Value)`, `List`, ordered `Map` (string keys) and `IntMap` (integer keys), `Object(Rc<dyn Object<'a>>)` for engine objects (loop, slot, attribute bag, date, paginator, errors, closure) |
+| `value` | `Value<'a>`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Html` (trusted), borrowed `Json(&'a serde_json::Value)`, `List`, `Map` (ordered), `Object(Rc<dyn Object<'a>>)` for engine objects (loop, slot, attribute bag, date, paginator, errors, closure) |
 | `loader` | `trait Loader { fn load(&self, name: &str) -> Result<Source>; }` with namespaces, index components and anonymous component paths |
 | `engine` | `Environment` builder and `render(name, data) -> Result<String>` |
 
@@ -81,8 +81,8 @@ crate root.
 - Spans are half-open UTF-8 byte ranges. Template parsing returns a partial tree plus ordered diagnostics, so `check` can report every error in a file.
 - Directive and component operations are typed; custom inline directives keep their original argument span for template directives.
 - `Value<'a>` borrows JSON nodes, uses `Cow<str>` for plain strings and trusted HTML, keeps lists in vectors and maps in insertion-ordered maps, and holds render-local objects behind `Rc`.
-- Paginator URL ranges use `IntMap`, which retains integer keys during iteration and shares its
-  ordered entries through `Rc`. Both map variants use the collection dispatcher and owned-data bounds.
+- The Laravel adapter represents numbered pagination entries as render objects. The checker
+  tracks the URL range's integer keys and string values without treating it as an ordinary map.
 - Objects may implement `display_text()` to borrow their existing printable text. The borrowed text must agree
   with `display()`. The default leaves formatting to `display()`. The loop's internal typed state is exposed
   through its existing ordered map when a template consumes the complete value.

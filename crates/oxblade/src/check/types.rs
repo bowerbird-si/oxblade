@@ -32,6 +32,7 @@ pub(super) enum Ty {
     Attributes,
     Errors,
     Paginator(Box<Ty>),
+    PageUrls,
     Service(String),
 }
 
@@ -82,6 +83,16 @@ impl Ty {
 
     pub(super) fn map(key: Self, value: Self) -> Self {
         Self::Map(Box::new(key), Box::new(value))
+    }
+
+    pub(super) fn list_or_map(&self) -> Option<(Self, Self)> {
+        if let Self::Union(types) = self
+            && let [Self::List(list_item, _), Self::Map(key, map_item)] = types.as_slice()
+            && list_item == map_item
+        {
+            return Some((union(Self::Int, *key.clone()), *list_item.clone()));
+        }
+        None
     }
 
     pub(super) fn optional(self) -> Self {

@@ -204,8 +204,8 @@ fn checked_paginator_methods_render_with_the_declared_types() {
         ),
         (
             &numbered,
-            "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.get(1) ?? 'absent' }}|{{ urls.get(3, 'fallback') }}@endif",
-            "/places?page=1|fallback",
+            "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.get(1) ?? 'absent' }}|{{ urls.get(3, 'fallback') }}|{{ urls.get(3, 0) }}|{{ urls.get(3) ?? 'absent' }}@endif",
+            "/places?page=1|fallback|0|absent",
         ),
         (
             &numbered,
@@ -221,21 +221,12 @@ fn checked_paginator_methods_render_with_the_declared_types() {
             &numbered,
             concat!(
                 "@let(urls = p.get_url_range(2, 1))@if (isset(urls))",
+                "{{ urls.get(2) ?? 'absent' }}|",
                 "{{ (urls.keys()[0] ?? 0) + 10 }}|{{ urls.values().join(',') }}|",
                 "@foreach ((page, url) in urls){{ page + 10 }}:{{ url }};@endforeach\n",
                 "@endif",
             ),
-            "12|/places?page=2,/places?page=1|12:/places?page=2;11:/places?page=1;",
-        ),
-        (
-            &numbered,
-            concat!(
-                "@let(urls = p.get_url_range(2, 1))@if (isset(urls))",
-                "{{ (urls.only([1]).keys()[0] ?? 0) + 10 }}|{{ (urls.rev().keys()[0] ?? 0) + 10 }}|",
-                "{{ urls.map(|url, page| page + 20).get(2) ?? 0 }}|",
-                "{{ urls.to_json() }}@endif",
-            ),
-            "11|11|22|{&quot;2&quot;:&quot;/places?page=2&quot;,&quot;1&quot;:&quot;/places?page=1&quot;}",
+            "/places?page=2|12|/places?page=2,/places?page=1|12:/places?page=2;11:/places?page=1;",
         ),
         (
             &numbered,
@@ -311,6 +302,12 @@ fn checked_paginator_methods_render_with_the_declared_types() {
         "{{ p.url(2).len() }}",
         "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.reverse().len() }}@endif",
         "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.implode(',') }}@endif",
+        "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.only([1]).len() }}@endif",
+        "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.rev().len() }}@endif",
+        "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.map(|url| url).len() }}@endif",
+        "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.to_json() }}@endif",
+        "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls['1'] ?? 'absent' }}@endif",
+        "@let(urls = p.get_url_range(1, 2))@if (isset(urls)){{ urls.get('1') }}@endif",
     ] {
         let mut sources = SourceMap::new();
         let parsed = env

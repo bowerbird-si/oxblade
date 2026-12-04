@@ -532,12 +532,6 @@ fn rebind<'a>(value: Value<'static>) -> Result<Value<'a>> {
                 .map(|(key, value)| Ok((key, rebind(value)?)))
                 .collect::<Result<_>>()?,
         ),
-        Value::IntMap(fields) => Value::IntMap(std::rc::Rc::new(
-            fields
-                .iter()
-                .map(|(key, value)| Ok((*key, rebind(value.clone())?)))
-                .collect::<Result<_>>()?,
-        )),
         Value::Json(value) => Value::Json(value),
         Value::Object(_) => return Err(fault("helper returned an unexpected engine object")),
     })

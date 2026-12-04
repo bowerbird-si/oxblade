@@ -587,7 +587,6 @@ fn blade_empty(value: &Value<'_>) -> bool {
     match value {
         Value::List(items) => items.is_empty(),
         Value::Map(items) => items.is_empty(),
-        Value::IntMap(items) => items.is_empty(),
         Value::Json(serde_json::Value::Array(items)) => items.is_empty(),
         Value::Json(serde_json::Value::Object(items)) => items.is_empty(),
         value => match value.scalar() {

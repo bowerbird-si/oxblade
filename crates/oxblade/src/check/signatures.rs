@@ -1,7 +1,7 @@
 use super::expressions::{operand, string};
 use super::types::{Environment, Ty, union};
 use super::{Placeholder, Run, Signature};
-use crate::ast::{CallArgs, Expr, ExprKind};
+use crate::ast::{CallArgs, Expr, ExprKind, Literal};
 use crate::shape::TypeDesc;
 use crate::span::Span;
 use std::collections::BTreeSet;
@@ -437,7 +437,7 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             "links" => a(0, vec![String, Ty::map(String, Any)], Html),
             "url" => a(1, vec![Int], String.optional()),
             "next_page_url" | "previous_page_url" => a(0, vec![], String.optional()),
-            "get_url_range" => a(2, vec![Int, Int], Ty::map(Int, String).optional()),
+            "get_url_range" => a(2, vec![Int, Int], PageUrls.optional()),
             "appends" => a(
                 1,
                 vec![
@@ -451,6 +451,25 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             "items" => a(0, vec![], Ty::list(*item.clone())),
             _ => return None,
         },
+        PageUrls => match name {
+            "len" => a(0, vec![], Int),
+            "get" => a(1, vec![Int, Any], String.optional()),
+            "contains_key" => a(1, vec![Int], Bool),
+            "is_empty" | "is_not_empty" => a(0, vec![], Bool),
+            "keys" => a(0, vec![], Ty::list(Int)),
+            "values" => a(0, vec![], Ty::list(String)),
+            _ => return None,
+        },
+        Union(_) => {
+            let (key, item) = receiver.list_or_map()?;
+            match name {
+                "len" => a(0, vec![], Int),
+                "is_empty" | "is_not_empty" => a(0, vec![], Bool),
+                "keys" => a(0, vec![], Ty::list(key)),
+                "values" => a(0, vec![], Ty::list(item)),
+                _ => return None,
+            }
+        }
         _ => return None,
     })
 }
@@ -829,6 +848,16 @@ impl Run<'_, '_> {
             if resolved == Ty::Date && name == "locale" && values.is_empty() {
                 sig.returns = Ty::String;
             }
+            if resolved == Ty::PageUrls
+                && name == "get"
+                && let Some(default) = actual.get(1)
+            {
+                sig.returns = if self.potentially_missing(default) {
+                    union(Ty::String, self.present_type(default.clone())).optional()
+                } else {
+                    union(Ty::String, default.clone())
+                };
+            }
             if matches!(resolved, Ty::Paginator(_)) && name == "fragment" {
                 sig.returns = match actual.first().map(|value| self.resolve(value)) {
                     None | Some(Ty::Null) => sig.returns,
@@ -1054,7 +1083,7 @@ impl Run<'_, '_> {
                 } else {
                     item.clone()
                 };
-                Ty::map(selected, value)
+                Ty::map(String, value)
             }
             Output::Pluck => outputs.get(1).map_or_else(
                 || Ty::list(selected.clone()),
@@ -1076,6 +1105,14 @@ impl Run<'_, '_> {
                 }
             }
             Output::Selected => selected,
+            Output::Chunk if name == "chunk" && collection.keyed => {
+                let part = match args.get(1).map(|arg| &operand(arg).kind) {
+                    None | Some(ExprKind::Literal(Literal::Bool(true))) => preserved,
+                    Some(ExprKind::Literal(Literal::Bool(false))) => Ty::list(item.clone()),
+                    Some(_) => union(Ty::list(item.clone()), preserved),
+                };
+                Ty::list(part)
+            }
             Output::Chunk => Ty::list(preserved),
             Output::Partition => Tuple(vec![preserved.clone(), preserved]),
             Output::Numeric | Output::Average => {

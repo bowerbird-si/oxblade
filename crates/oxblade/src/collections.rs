@@ -16,8 +16,8 @@
 //! `len`, `rev` and `join` replace Laravel's `count`, `reverse` and `implode`. Join uses Rust's
 //! display formatting. The collection JSON methods use standard JSON escaping, and PHP-specific
 //! JSON and sort flags are outside native dispatch. Collection constructors
-//! produce lists and maps directly. `range` uses integer endpoints and steps. String-keyed maps
-//! store integer keys in decimal form. Integer-keyed maps retain the numbers during iteration.
+//! produce lists and maps directly. `range` uses integer endpoints and steps. Map keys are
+//! strings, and integer keys emitted into maps use their decimal spelling.
 //!
 //! In-place methods return the replacement collection. For operations that return an extracted
 //! item in PHP (`pull`, `pop`, `shift`, `splice`, `get_or_put`), use lookup before the update
@@ -61,6 +61,7 @@ pub(crate) fn method_with_limits<'a>(
     if !is_collection(receiver) {
         return None;
     }
+
     let mut args = Args(args, limits);
     macro_rules! dispatch {
         ($($group:ident { $($method:literal : $min:literal $(, $max:expr)?;)* })*) => {

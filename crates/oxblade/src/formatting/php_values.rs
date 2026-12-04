@@ -96,17 +96,6 @@ impl<'s> PhpView<'s> {
                         .collect::<Result<_>>()?,
                 )
             }
-            Value::IntMap(values) => {
-                let remaining = child_depth()?;
-                Self::Array(
-                    values
-                        .iter()
-                        .map(|(key, value)| {
-                            Ok((PhpKeyRef::Int(*key), Self::bounded(value, remaining)?))
-                        })
-                        .collect::<Result<_>>()?,
-                )
-            }
             Value::Json(value) => Self::from_json(value, remaining)?,
             Value::Object(object) => {
                 return Err(render_error(format!(

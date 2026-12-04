@@ -128,3 +128,5 @@ reason.
   Align paginator method calls and page-key lookup with the checker. See [WP31](decisions/wp31.md).
 - **2026-12-04, WP32.** Send numbered pagination maps through the collection dispatcher and bound
   typed input to the adapter's first-view helper. See [WP32](decisions/wp32.md).
+- **2026-12-04, WP33.** Keep integer page keys in an adapter object, and align checked collection
+  keys and map chunks with their runtime types. See [WP33](decisions/wp33.md).

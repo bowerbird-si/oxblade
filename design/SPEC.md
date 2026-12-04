@@ -1043,6 +1043,20 @@ where a migrated template relies on that, the CLI hoists the `let` to the enclos
 | App type | its `#[oxblade::methods]` ([by example](#methods-on-your-own-types)) |
 | Loop | fields, not methods: see [loops](#loops) |
 
+**Collection keys in 0.1.** Integer selector results from `group_by` and `key_by` become
+decimal string keys. Laravel keeps those keys as integers. Oxblade's `sort_keys()` orders
+them as text, so `'10'` sorts before `'2'`.
+
+On a map, `chunk(n)` and `chunk(n, true)` preserve map keys. `chunk(n, false)` yields
+lists indexed from zero. When the flag is dynamic, a chunk can be either shape. Iterate
+over its entries or call `values()` to work with a list in either case.
+
+On a numbered paginator, `get_url_range(start, end)` returns a page URL range with
+integer page keys. It supports indexing, `get(page[, default])`, `contains_key(page)`,
+`is_empty()`, `is_not_empty()`, `len()`, `keys()`, `values()` and iteration. Keys,
+values and iteration follow the requested order, including descending ranges. On a
+cursor paginator the method returns `None`.
+
 ### Missing values, `None` and conditions
 
 - **A missing key is an error**: an undefined variable, a field that doesn't exist, an index out of range.

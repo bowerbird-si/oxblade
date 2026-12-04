@@ -445,15 +445,9 @@ impl Run<'_, '_> {
                 (Some(items), Some(len), Ty::Infer, false)
             }
             Ty::List(element, length) => (None, length, *element, false),
-            Ty::Map(k, v) => {
-                self.require(key, &k, expr.span, "index-key");
-                if !self.fits(key, &k) {
-                    return Ty::Error;
-                }
-                if !guarded {
-                    self.unchecked("map-key", expr.span, "the map key may be absent at runtime");
-                }
-                return if guarded { v.optional() } else { *v };
+            Ty::Map(k, v) => return self.map_index(key, &k, *v, expr.span, guarded),
+            Ty::PageUrls => {
+                return self.map_index(key, &Ty::Int, Ty::String, expr.span, guarded);
             }
             Ty::Record(_) | Ty::Nominal(TypeDesc::Struct(_) | TypeDesc::Enum(_), _) => {
                 self.require(key, &Ty::String, expr.span, "index-key");
@@ -531,6 +525,17 @@ impl Run<'_, '_> {
             return if guarded { value.optional() } else { value };
         }
         Ty::Error
+    }
+
+    fn map_index(&mut self, key: &Ty, expected: &Ty, item: Ty, span: Span, guarded: bool) -> Ty {
+        self.require(key, expected, span, "index-key");
+        if !self.fits(key, expected) {
+            return Ty::Error;
+        }
+        if !guarded {
+            self.unchecked("map-key", span, "the map key may be absent at runtime");
+        }
+        if guarded { item.optional() } else { item }
     }
 
     fn binary(
@@ -693,6 +698,7 @@ impl Run<'_, '_> {
     pub(super) fn iterable(&mut self, ty: &Ty, span: Span) -> (Ty, Ty) {
         match self.resolve(ty) {
             Ty::List(element, _) | Ty::Paginator(element) => (Ty::Int, *element),
+            Ty::PageUrls => (Ty::Int, Ty::String),
             Ty::ListLiteral(items) | Ty::Tuple(items) => (
                 Ty::Int,
                 items.into_iter().reduce(union).unwrap_or(Ty::Infer),
@@ -704,7 +710,10 @@ impl Run<'_, '_> {
             ),
             Ty::Range => (Ty::Int, Ty::Int),
             ty if ty.unknown() => (ty.clone(), ty),
-            _ => {
+            other => {
+                if let Some(types) = other.list_or_map() {
+                    return types;
+                }
                 self.error(
                     "not-iterable",
                     span,

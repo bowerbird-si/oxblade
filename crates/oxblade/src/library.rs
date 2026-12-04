@@ -93,7 +93,6 @@ pub(crate) fn blank(value: &Value<'_>) -> bool {
         Value::Json(serde_json::Value::String(text)) => text.trim_matches(php_space).is_empty(),
         Value::List(items) => items.is_empty(),
         Value::Map(items) => items.is_empty(),
-        Value::IntMap(items) => items.is_empty(),
         Value::Json(serde_json::Value::Array(items)) => items.is_empty(),
         Value::Json(serde_json::Value::Object(items)) => items.is_empty(),
         _ => false,
@@ -475,7 +474,6 @@ fn container_method<'a>(
     let len = match receiver {
         Value::List(values) => values.len(),
         Value::Map(values) => values.len(),
-        Value::IntMap(values) => values.len(),
         Value::Json(serde_json::Value::Array(values)) => values.len(),
         Value::Json(serde_json::Value::Object(values)) => values.len(),
         _ => return None,

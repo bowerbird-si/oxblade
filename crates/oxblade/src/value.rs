@@ -102,8 +102,6 @@ pub enum Value<'a> {
     List(Vec<Value<'a>>),
     /// An insertion-ordered map.
     Map(ValueMap<'a>),
-    /// An insertion-ordered map with integer keys.
-    IntMap(Rc<IndexMap<i64, Value<'a>>>),
     /// A render-local engine object.
     Object(Rc<dyn Object<'a> + 'a>),
 }
@@ -122,20 +120,6 @@ impl<'a> Value<'a> {
     /// Wraps an engine object for shared ownership during the render.
     pub fn object(object: impl Object<'a> + 'a) -> Self {
         Self::Object(Rc::new(object))
-    }
-
-    pub(crate) fn updated_map(&self, fields: ValueMap<'a>) -> Self {
-        if matches!(self, Self::IntMap(_))
-            && let Some(keys) = fields
-                .keys()
-                .map(|key| integer_map_key(key))
-                .collect::<Option<Vec<_>>>()
-        {
-            return Self::IntMap(Rc::new(
-                keys.into_iter().zip(fields.into_values()).collect(),
-            ));
-        }
-        Self::Map(fields)
     }
 }
 
@@ -162,12 +146,6 @@ impl Value<'_> {
                         .values()
                         .all(|value| value.owned_depth_within(remaining - 1))
             }
-            Self::IntMap(fields) => {
-                remaining > 0
-                    && fields
-                        .values()
-                        .all(|value| value.owned_depth_within(remaining - 1))
-            }
             _ => true,
         }
     }
@@ -178,11 +156,6 @@ impl Value<'_> {
             match value {
                 Self::List(items) => pending.extend(items),
                 Self::Map(fields) => pending.extend(fields.into_values()),
-                Self::IntMap(fields) => {
-                    if let Some(fields) = Rc::into_inner(fields) {
-                        pending.extend(fields.into_values());
-                    }
-                }
                 _ => {}
             }
         }
@@ -302,7 +275,7 @@ impl<'a> Value<'a> {
             Self::Str(_) | Self::Json(serde_json::Value::String(_)) => "string",
             Self::Html(_) => "HTML",
             Self::List(_) | Self::Json(serde_json::Value::Array(_)) => "list",
-            Self::Map(_) | Self::IntMap(_) | Self::Json(serde_json::Value::Object(_)) => "map",
+            Self::Map(_) | Self::Json(serde_json::Value::Object(_)) => "map",
             Self::Object(object) => object.type_name(),
             Self::Json(serde_json::Value::Number(number)) if number.is_i64() => "i64",
             Self::Json(serde_json::Value::Number(_)) => "f64",
@@ -331,7 +304,6 @@ impl<'a> Value<'a> {
     pub fn field(&self, name: &str) -> Option<Self> {
         match self {
             Self::Map(fields) => fields.get(name).cloned(),
-            Self::IntMap(fields) => fields.get(&integer_map_key(name)?).cloned(),
             Self::Json(serde_json::Value::Object(fields)) => fields.get(name).map(Self::Json),
             Self::Object(object) => object.field(name),
             _ => None,
@@ -374,7 +346,6 @@ impl<'a> Value<'a> {
         let size = match self {
             Self::List(values) => values.len(),
             Self::Map(values) => values.len(),
-            Self::IntMap(values) => values.len(),
             Self::Json(serde_json::Value::Array(values)) => values.len(),
             Self::Json(serde_json::Value::Object(values)) => values.len(),
             Self::Object(object) => return object.entries(limit),
@@ -396,10 +367,6 @@ impl<'a> Value<'a> {
                 .iter()
                 .map(|(key, value)| (Self::string(key.clone()), value.clone()))
                 .collect(),
-            Self::IntMap(values) => values
-                .iter()
-                .map(|(key, value)| (Self::Int(*key), value.clone()))
-                .collect(),
             Self::Json(serde_json::Value::Array(values)) => values
                 .iter()
                 .map(Self::Json)
@@ -413,10 +380,6 @@ impl<'a> Value<'a> {
             _ => Vec::new(),
         })
     }
-}
-
-pub(crate) fn integer_map_key(key: &str) -> Option<i64> {
-    key.parse::<i64>().ok().filter(|n| n.to_string() == key)
 }
 
 pub(crate) fn expansion_error() -> crate::error::Error {
@@ -447,11 +410,6 @@ impl crate::encode::JsonValue for Value<'_> {
                     (ArrayKey::from(key.as_str()), value as &dyn JsonValue)
                 })))
             }
-            Self::IntMap(values) => JsonKind::Array(Box::new(
-                values
-                    .iter()
-                    .map(|(key, value)| (ArrayKey::Integer(*key), value as &dyn JsonValue)),
-            )),
             Self::Object(object) => object.json_kind(),
         }
     }

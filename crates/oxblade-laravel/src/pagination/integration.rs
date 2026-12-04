@@ -1,11 +1,11 @@
 use oxblade::{
-    encode::{JsonKind, JsonValue},
+    encode::{ArrayKey, JsonKind, JsonValue},
     engine::Limits,
     error::{Error, ErrorKind, Result},
     value::{Arg, Object, Value, ValueMap},
 };
 use serde_json::Value as Json;
-use std::{fmt, rc::Rc};
+use std::fmt;
 
 use super::{InvalidPaginator, PageElement, PaginatorKind, PaginatorView, urls::QueryArgument};
 /// Connects paginator views to the environment rendering the surrounding template.
@@ -86,7 +86,10 @@ impl<'a> PaginatorObject<'a> {
                     )
                 })
                 .collect();
-            fields.insert("elements".to_owned(), Value::IntMap(Rc::new(elements)));
+            fields.insert(
+                "elements".to_owned(),
+                Value::object(NumberedEntries(elements)),
+            );
         }
         self.runtime.render_links(&name, fields).map(Value::html)
     }
@@ -307,6 +310,86 @@ fn page_entries<'a>(
             let page = i64::try_from(page).map_err(|_| fault("pagination page exceeds i64"))?;
             Ok((page, Value::string(url)))
         })
-        .collect::<Result<_>>()?;
-    Ok(Value::IntMap(Rc::new(entries)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Value::object(NumberedEntries(entries)))
+}
+
+// Page ranges are ordered in either direction and pagination window keys are ascending.
+#[derive(Debug)]
+struct NumberedEntries<'a>(Vec<(i64, Value<'a>)>);
+
+impl<'a> NumberedEntries<'a> {
+    fn lookup(&self, page: i64) -> Option<&Value<'a>> {
+        let descending = self.0.first()?.0 > self.0.last()?.0;
+        let index = self
+            .0
+            .binary_search_by(|(key, _)| {
+                if descending {
+                    page.cmp(key)
+                } else {
+                    key.cmp(&page)
+                }
+            })
+            .ok()?;
+        Some(&self.0[index].1)
+    }
+}
+
+impl<'a> Object<'a> for NumberedEntries<'a> {
+    fn type_name(&self) -> &'static str {
+        "map"
+    }
+
+    fn field(&self, field: &str) -> Option<Value<'a>> {
+        let page = field.parse::<i64>().ok()?;
+        if page.to_string() != field {
+            return None;
+        }
+        self.lookup(page).cloned()
+    }
+
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        match (name, args.as_slice()) {
+            ("len", []) => Some(number(self.0.len() as u64)),
+            ("is_empty", []) => Some(Ok(Value::Bool(self.0.is_empty()))),
+            ("is_not_empty", []) => Some(Ok(Value::Bool(!self.0.is_empty()))),
+            ("get", [Arg::Value(page)]) => {
+                Some(integer(page).map(|page| self.lookup(page).cloned().unwrap_or(Value::Null)))
+            }
+            ("get", [Arg::Value(page), Arg::Value(default)]) => {
+                Some(integer(page).map(|page| self.lookup(page).unwrap_or(default).clone()))
+            }
+            ("contains_key", [Arg::Value(page)]) => {
+                Some(integer(page).map(|page| Value::Bool(self.lookup(page).is_some())))
+            }
+            ("values", []) => Some(Ok(Value::List(
+                self.0.iter().map(|(_, value)| value.clone()).collect(),
+            ))),
+            ("keys", []) => Some(Ok(Value::List(
+                self.0.iter().map(|(key, _)| Value::Int(*key)).collect(),
+            ))),
+            _ => None,
+        }
+    }
+
+    fn entries(&self, limit: usize) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+        if self.0.len() > limit {
+            return Err(fault(
+                "pagination entries exceed the collection expansion limit",
+            ));
+        }
+        Ok(self
+            .0
+            .iter()
+            .map(|(key, value)| (Value::Int(*key), value.clone()))
+            .collect())
+    }
+
+    fn json_kind(&self) -> JsonKind<'_> {
+        JsonKind::Array(Box::new(
+            self.0
+                .iter()
+                .map(|(key, value)| (ArrayKey::Integer(*key), value as &dyn JsonValue)),
+        ))
+    }
 }

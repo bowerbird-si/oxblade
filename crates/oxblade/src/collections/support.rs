@@ -21,10 +21,7 @@ pub(super) fn is_null(value: &Value<'_>) -> bool {
 }
 
 pub(super) fn is_map(value: &Value<'_>) -> bool {
-    matches!(
-        value,
-        Value::Map(_) | Value::IntMap(_) | Value::Json(Json::Object(_))
-    )
+    matches!(value, Value::Map(_) | Value::Json(Json::Object(_)))
 }
 
 pub(super) fn is_list(value: &Value<'_>) -> bool {
@@ -39,7 +36,6 @@ pub(super) fn size(value: &Value<'_>) -> usize {
     match value {
         Value::List(items) => items.len(),
         Value::Map(items) => items.len(),
-        Value::IntMap(items) => items.len(),
         Value::Json(Json::Array(items)) => items.len(),
         Value::Json(Json::Object(items)) => items.len(),
         _ => 0,
@@ -65,20 +61,6 @@ pub(super) fn rows<'a>(value: &Value<'a>) -> Result<Vec<Row<'a>>> {
 
 pub(super) fn values<'a>(value: &Value<'a>) -> Result<Vec<Value<'a>>> {
     Ok(rows(value)?.into_iter().map(|(_, v)| v).collect())
-}
-
-pub(super) fn collect_like<'a>(
-    receiver: &Value<'_>,
-    rows: impl IntoIterator<Item = Row<'a>>,
-) -> Result<Value<'a>> {
-    if matches!(receiver, Value::IntMap(_)) {
-        let entries = rows
-            .into_iter()
-            .map(|(key, value)| Ok((integer(&key)?, value)))
-            .collect::<Result<_>>()?;
-        return Ok(Value::IntMap(Rc::new(entries)));
-    }
-    Ok(collection(is_map(receiver), rows))
 }
 
 pub(super) fn collection<'a>(keyed: bool, rows: impl IntoIterator<Item = Row<'a>>) -> Value<'a> {
@@ -429,14 +411,6 @@ pub(super) fn json(value: &Value<'_>, depth: usize) -> Result<Json> {
             Ok(Json::Object(
                 v.iter()
                     .map(|(k, v)| Ok((k.clone(), json(v, depth)?)))
-                    .collect::<Result<_>>()?,
-            ))
-        }
-        Value::IntMap(v) => {
-            let depth = child_depth()?;
-            Ok(Json::Object(
-                v.iter()
-                    .map(|(k, v)| Ok((k.to_string(), json(v, depth)?)))
                     .collect::<Result<_>>()?,
             ))
         }
