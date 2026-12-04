@@ -26,14 +26,14 @@ dev-wpfmt = ["dev-wp01", "dep:jiff", "dep:laravel-rust-format-core"]
 carbon-locale-all = ["dev-wpfmt", "laravel-rust-format-core/carbon-locale-all"]
 dev-wp09 = ["dev-wp07"]
 dev-wp12 = ["dev-wp01", "dev-wp05"]
-dev-wp13 = []
+dev-wp13 = ["dev-wp01", "dep:laravel-rust-format-core"]
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
 oxblade-macros = { workspace = true, optional = true }
-laravel-rust-format-core = { git = "https://github.com/bowerbird-si/laravel-rust-format", rev = "557cb5a831799612a702619d861612995dff3d5a", default-features = true, optional = true }
+laravel-rust-format-core = { git = "https://github.com/bowerbird-si/laravel-rust-format", rev = "0e1eaecd7b59f2a90cba3589518ed653161ec7f4", default-features = true, optional = true }
 inventory = { version = "0.3", optional = true }
 jiff = { version = "1", features = ["serde"], optional = true }
 ulid = { version = "1", features = ["serde"], optional = true }

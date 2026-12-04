@@ -48,3 +48,4 @@ jobs:
           coverage: none
       - run: composer install --working-dir=conformance/php --no-interaction --no-progress --prefer-dist
       - run: conformance/generate.sh --check
+      - run: php conformance/translate/generate.php --check

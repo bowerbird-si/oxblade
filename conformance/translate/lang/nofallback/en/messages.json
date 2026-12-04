@@ -1,0 +1,5 @@
+{
+    "welcome": "Hello :name",
+    "plain": "one|many",
+    "many": "a|b|c|d|e|f|g"
+}

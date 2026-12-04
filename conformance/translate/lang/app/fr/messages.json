@@ -1,0 +1,5 @@
+{
+    "welcome": "Bonjour :name",
+    "item": "{0} aucun|{1} élément|[2,*] éléments",
+    "pipe": "a|b|c|d|e|f|g"
+}

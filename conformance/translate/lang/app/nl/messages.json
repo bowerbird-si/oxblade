@@ -1,0 +1,6 @@
+{
+    "welcome": "Hallo :name",
+    "apples": "{0} geen appel|{1} één appel|[2,*] :count appels",
+    "plain": "appel|appels",
+    "pipe": "a|b|c|d|e|f|g"
+}

@@ -1,0 +1,1036 @@
+{"set":"app","op":"get","key":"messages.welcome","replace":{"name":"Ana"},"locale":null,"expected":"JSON messages.welcome Ana"}
+{"set":"app","op":"get","key":"messages.welcome","replace":{"name":"Ana"},"locale":"nl","expected":"Hallo Ana"}
+{"set":"app","op":"get","key":"messages.welcome","replace":{"name":"Ana"},"locale":"fr","expected":"Bonjour Ana"}
+{"set":"app","op":"get","key":"messages.welcome","replace":{"name":"Ana"},"locale":"de","expected":"DE JSON Ana"}
+{"set":"app","op":"get","key":"messages.welcome","locale":"nl","expected":"Hallo :name"}
+{"set":"app","op":"get","key":"messages.welcome","locale":"NL","expected":"Hello :name"}
+{"set":"app","op":"get","key":"messages.welcome","locale":"nl ","expected":"Hello :name"}
+{"set":"app","op":"get","key":"messages.welcome","locale":"ru","expected":"Hello :name"}
+{"set":"app","op":"get","key":"messages.welcome","replace":{"name":"X"},"locale":"","expected":"JSON messages.welcome X"}
+{"set":"app","op":"get","key":"messages.welcome","replace":{"name":"X"},"locale":"0","expected":"JSON messages.welcome X"}
+{"set":"app","op":"get","key":"messages.welcome","replace":{"name":"X"},"locale":" nl","expected":"Hello X"}
+{"set":"app","op":"get","key":"messages.farewell","replace":{"name":"ana"},"locale":null,"expected":"Goodbye ana, Ana, ANA"}
+{"set":"app","op":"get","key":"messages.farewell","replace":{"Name":"bob"},"locale":null,"expected":"Goodbye :name, bob, BOB"}
+{"set":"app","op":"get","key":"messages.farewell","replace":{"NAME":"x"},"locale":null,"expected":"Goodbye :name, :Name, x"}
+{"set":"app","op":"get","key":"messages.farewell","replace":{"name":"bob","NAME":"x"},"locale":null,"expected":"Goodbye bob, Bob, x"}
+{"set":"app","op":"get","key":"messages.farewell","replace":{"name":"ana","Name":"Bob"},"locale":null,"expected":"Goodbye ana, Bob, BOB"}
+{"set":"app","op":"get","key":"messages.farewell","replace":{"name":"ßabc"},"locale":null,"expected":"Goodbye ßabc, Ssabc, SSABC"}
+{"set":"app","op":"get","key":"messages.farewell","replace":{"name":"Straße ﬁ ŉđ ǆe"},"locale":null,"expected":"Goodbye Straße ﬁ ŉđ ǆe, Straße ﬁ ŉđ ǆe, STRASSE FI ʼNĐ ǄE"}
+{"set":"app","op":"get","key":"messages.only_en","locale":"nl","expected":"English"}
+{"set":"app","op":"get","key":"messages.only_en","locale":"fr","expected":"English"}
+{"set":"app","op":"get","key":"messages.only_en","locale":"de","expected":"English"}
+{"set":"app","op":"get","key":"messages.nested.deep.key","replace":{"name":"Bo"},"locale":null,"expected":"Deep Bo"}
+{"set":"app","op":"get","key":"messages.nested.deep.key","locale":"nl","expected":"Deep :name"}
+{"set":"app","op":"get","key":"messages.a.b","locale":null,"expected":"literal a.b"}
+{"set":"app","op":"get","key":"messages.a.b","locale":"nl","expected":"literal a.b"}
+{"set":"app","op":"get","key":"messages.list.0","locale":null,"expected":"zero"}
+{"set":"app","op":"get","key":"messages.list.1","locale":null,"expected":"one"}
+{"set":"app","op":"get","key":"messages.list.01","locale":null,"expected":"messages.list.01"}
+{"set":"app","op":"get","key":"messages.list.-1","locale":null,"expected":"messages.list.-1"}
+{"set":"app","op":"get","key":"messages.list.2","locale":null,"expected":"messages.list.2"}
+{"set":"app","op":"get","key":"messages.list.0.x","locale":null,"expected":"messages.list.0.x"}
+{"set":"app","op":"get","key":"list.0","locale":null,"expected":"zero"}
+{"set":"app","op":"get","key":"list.1","locale":null,"expected":"one"}
+{"set":"app","op":"get","key":"list.01","locale":null,"expected":"list.01"}
+{"set":"app","op":"get","key":"list.2.nested","locale":null,"expected":"x"}
+{"set":"app","op":"get","key":"list.3","locale":null,"expected":"list.3"}
+{"set":"app","op":"get","key":"list.0","locale":"nl","expected":"zero"}
+{"set":"app","op":"get","key":"messages.count","locale":null,"expected":"messages.count"}
+{"set":"app","op":"get","key":"messages.flag","locale":null,"expected":"messages.flag"}
+{"set":"app","op":"get","key":"messages.none","locale":null,"expected":"messages.none"}
+{"set":"app","op":"get","key":"messages.count","replace":{"x":"y"},"locale":null,"expected":"messages.count"}
+{"set":"app","op":"get","key":"messages.pipe","locale":null,"expected":"a|b|c|d|e|f|g"}
+{"set":"app","op":"get","key":"messages.spaced","locale":null,"expected":"{0}  none \t| {1}\n one |[2,*]  many "}
+{"set":"app","op":"get","key":"messages.counts","locale":null,"expected":":count :Count :COUNT"}
+{"set":"app","op":"get","key":"messages.plain","locale":null,"expected":"apple|apples"}
+{"set":"app","op":"get","key":"messages.plain","locale":"nl","expected":"appel|appels"}
+{"set":"app","op":"get","key":"messages.","locale":null,"expected":"empty key"}
+{"set":"app","op":"get","key":"messages..welcome","locale":null,"expected":"messages..welcome"}
+{"set":"app","op":"get","key":"messages.welcome.","locale":null,"expected":"messages.welcome."}
+{"set":"app","op":"get","key":".welcome","locale":null,"expected":".welcome"}
+{"set":"app","op":"get","key":"MESSAGES.welcome","locale":null,"expected":"MESSAGES.welcome"}
+{"set":"app","op":"get","key":"Messages.WELCOME","locale":null,"expected":"Messages.WELCOME"}
+{"set":"app","op":"get","key":"messages .welcome","locale":null,"expected":"messages .welcome"}
+{"set":"app","op":"get","key":"messages.welcome ","locale":null,"expected":"messages.welcome "}
+{"set":"app","op":"get","key":" messages.welcome","locale":null,"expected":" messages.welcome"}
+{"set":"app","op":"get","key":"en/messages.welcome","locale":null,"expected":"en/messages.welcome"}
+{"set":"app","op":"get","key":"../messages.welcome","locale":null,"expected":"../messages.welcome"}
+{"set":"app","op":"get","key":"mes\\sages.welcome","locale":null,"expected":"mes\\sages.welcome"}
+{"set":"app","op":"get","key":"messages\u0000welcome","locale":null,"expected":"messages\u0000welcome"}
+{"set":"app","op":"get","key":"","locale":null,"expected":""}
+{"set":"app","op":"get","key":".","locale":null,"expected":"."}
+{"set":"app","op":"get","key":"..","locale":null,"expected":".."}
+{"set":"app","op":"get","key":"...","locale":null,"expected":"..."}
+{"set":"app","op":"get","key":"*.*","locale":null,"expected":"*.*"}
+{"set":"app","op":"get","key":"*::messages.welcome","replace":{"name":"Ana"},"locale":null,"expected":"Hello Ana"}
+{"set":"app","op":"get","key":"*::*.welcome","locale":null,"expected":"*::*.welcome"}
+{"set":"app","op":"get","key":"*.messages.welcome","locale":null,"expected":"JSON messages.welcome :name"}
+{"set":"app","op":"get","key":"*.welcome","locale":null,"expected":"*.welcome"}
+{"set":"app","op":"get","key":"*.empty","locale":null,"expected":""}
+{"set":"app","op":"get","key":"*.nothing","locale":null,"expected":"*.nothing"}
+{"set":"app","op":"get","key":"ns::messages.welcome","locale":null,"expected":"ns::messages.welcome"}
+{"set":"app","op":"get","key":"*::ns::messages.welcome","locale":null,"expected":"*::ns::messages.welcome"}
+{"set":"app","op":"get","key":"messages.welcome::x","locale":null,"expected":"messages.welcome::x"}
+{"set":"app","op":"get","key":"a::b::c.d","locale":null,"expected":"a::b::c.d"}
+{"set":"app","op":"get","key":"\u0000","locale":null,"expected":"\u0000"}
+{"set":"app","op":"get","key":":name","replace":{"name":"x"},"locale":null,"expected":"X/X/x"}
+{"set":"app","op":"get","key":"welcome","locale":null,"expected":"welcome"}
+{"set":"app","op":"get","key":"vendor","locale":null,"expected":"vendor"}
+{"set":"app","op":"get","key":"auth/passwords.reset","replace":{"name":"Bo"},"locale":null,"expected":"auth/passwords.reset"}
+{"set":"app","op":"get","key":"auth/passwords.reset","locale":"nl","expected":"Reset :name"}
+{"set":"app","op":"get","key":"auth/passwords.reset","locale":"fr","expected":"auth/passwords.reset"}
+{"set":"app","op":"get","key":"auth/passwords.missing","locale":null,"expected":"auth/passwords.missing"}
+{"set":"app","op":"get","key":"pkg/en/messages.welcome","locale":null,"expected":"pkg/en/messages.welcome"}
+{"set":"app","op":"get","key":"pkg/en.messages.welcome","locale":null,"expected":"pkg/en.messages.welcome"}
+{"set":"app","op":"get","key":"Welcome back, :name","replace":{"name":"Ana"},"locale":null,"expected":"Welcome back, Ana"}
+{"set":"app","op":"get","key":"Welcome back, :name","replace":{"name":"ßabc","Name":"Bob"},"locale":null,"expected":"Welcome back, ßabc"}
+{"set":"app","op":"get","key":"Welcome back, :name","locale":"nl","expected":"Welcome back, :name"}
+{"set":"app","op":"get","key":"Welcome back, :name","locale":"fr","expected":"Welcome back, :name"}
+{"set":"app","op":"get","key":"missing :name","replace":{"name":"ana"},"locale":null,"expected":"missing ana"}
+{"set":"app","op":"get","key":"Missing, :Name","replace":{"name":"ana"},"locale":null,"expected":"Missing, Ana"}
+{"set":"app","op":"get","key":"missing","replace":{"name":"x","Name":"y"},"locale":null,"expected":"missing"}
+{"set":"app","op":"get","key":" :name","replace":{"name":"x"},"locale":null,"expected":" x"}
+{"set":"app","op":"get","key":"empty","locale":null,"expected":"empty"}
+{"set":"app","op":"get","key":"empty","replace":{"x":"y"},"locale":null,"expected":"empty"}
+{"set":"app","op":"get","key":"empty","locale":"nl","expected":"empty"}
+{"set":"app","op":"get","key":"zero","locale":null,"expected":"zero"}
+{"set":"app","op":"get","key":"number","locale":null,"expected":"5"}
+{"set":"app","op":"get","key":"number","replace":{"x":"y"},"locale":null,"expected":"5"}
+{"set":"app","op":"get","key":"real","locale":null,"expected":"1.5"}
+{"set":"app","op":"get","key":"real","replace":{"x":"y"},"locale":null,"expected":"1.5"}
+{"set":"app","op":"get","key":"whole","locale":null,"expected":"5"}
+{"set":"app","op":"get","key":"yes","locale":null,"expected":"1"}
+{"set":"app","op":"get","key":"yes","replace":{"x":"y"},"locale":null,"expected":"1"}
+{"set":"app","op":"get","key":"no","locale":null,"expected":"no"}
+{"set":"app","op":"get","key":"nothing","locale":null,"expected":"nothing"}
+{"set":"app","op":"get","key":"nothing","locale":"nl","expected":"nothing"}
+{"set":"app","op":"get","key":"list","locale":null,"expected":"list"}
+{"set":"app","op":"get","key":"object","locale":null,"expected":"object"}
+{"set":"app","op":"get","key":"table","locale":"nl","expected":"table"}
+{"set":"app","op":"get","key":"same","locale":null,"expected":"same"}
+{"set":"app","op":"get","key":"big","locale":null,"expected":"9.2233720368548E+18"}
+{"set":"app","op":"get","key":"big","replace":{"x":"y"},"locale":null,"expected":"9.2233720368548E+18"}
+{"set":"app","op":"get","key":"small","locale":null,"expected":"1.0E-7"}
+{"set":"app","op":"get","key":"Hello :name|Hi :name","replace":{"name":"x"},"locale":null,"expected":"Hello :count x|Hi :count x"}
+{"set":"app","op":"get","key":"apples","replace":{"x":"y"},"locale":null,"expected":"{0} no apples|{1} one apple|[2,*] :count apples"}
+{"set":"app","op":"get","key":"Ünïcödé :Name","replace":{"name":"jörg"},"locale":null,"expected":"Ünïcödé Jörg"}
+{"set":"app","op":"get","key":":name","replace":{"name":"ana"},"locale":null,"expected":"Ana/ANA/ana"}
+{"set":"app","op":"get","key":":name","replace":{"name":"ana"},"locale":"nl","expected":"ana"}
+{"set":"app","op":"get","key":"messages.array","locale":null,"expected":"JSON messages.array"}
+{"set":"app","op":"get","key":"messages.array","locale":"nl","expected":"messages.array"}
+{"set":"app","op":"has","key":"messages.welcome","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.welcome","locale":"nl","expected":true}
+{"set":"app","op":"has","key":"messages.welcome","locale":"fr","expected":true}
+{"set":"app","op":"has","key":"messages.welcome","locale":"de","expected":true}
+{"set":"app","op":"has","key":"messages.welcome","locale":"ru","expected":true}
+{"set":"app","op":"has","key":"messages.only_en","locale":"nl","expected":true}
+{"set":"app","op":"has","key":"messages.only_en","locale":"fr","expected":true}
+{"set":"app","op":"has","key":"messages.farewell","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.nested.deep.key","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.a.b","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.list.0","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.list.01","locale":null,"expected":false}
+{"set":"app","op":"has","key":"messages.count","locale":null,"expected":false}
+{"set":"app","op":"has","key":"messages.flag","locale":null,"expected":false}
+{"set":"app","op":"has","key":"messages.none","locale":null,"expected":false}
+{"set":"app","op":"has","key":"messages.table","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.pipe","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.spaced","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages..welcome","locale":null,"expected":false}
+{"set":"app","op":"has","key":"MESSAGES.welcome","locale":null,"expected":false}
+{"set":"app","op":"has","key":"en/messages.welcome","locale":null,"expected":false}
+{"set":"app","op":"has","key":"../messages.welcome","locale":null,"expected":false}
+{"set":"app","op":"has","key":"messages\u0000welcome","locale":null,"expected":false}
+{"set":"app","op":"has","key":"","locale":null,"expected":false}
+{"set":"app","op":"has","key":".","locale":null,"expected":false}
+{"set":"app","op":"has","key":"..","locale":null,"expected":false}
+{"set":"app","op":"has","key":"*.*","locale":null,"expected":false}
+{"set":"app","op":"has","key":"*::messages.welcome","locale":null,"expected":true}
+{"set":"app","op":"has","key":"*.messages.welcome","locale":null,"expected":true}
+{"set":"app","op":"has","key":"*.welcome","locale":null,"expected":false}
+{"set":"app","op":"has","key":"*.empty","locale":null,"expected":true}
+{"set":"app","op":"has","key":"*.nothing","locale":null,"expected":false}
+{"set":"app","op":"has","key":"ns::messages.welcome","locale":null,"expected":false}
+{"set":"app","op":"has","key":"\u0000","locale":null,"expected":false}
+{"set":"app","op":"has","key":"welcome","locale":null,"expected":false}
+{"set":"app","op":"has","key":"messages","locale":null,"expected":true}
+{"set":"app","op":"has","key":"list.0","locale":null,"expected":true}
+{"set":"app","op":"has","key":"list.2","locale":null,"expected":true}
+{"set":"app","op":"has","key":"list.3","locale":null,"expected":false}
+{"set":"app","op":"has","key":"list","locale":null,"expected":true}
+{"set":"app","op":"has","key":"auth/passwords.reset","locale":null,"expected":false}
+{"set":"app","op":"has","key":"auth/passwords","locale":"nl","expected":true}
+{"set":"app","op":"has","key":"auth/passwords","locale":"fr","expected":false}
+{"set":"app","op":"has","key":"auth/passwords.missing","locale":null,"expected":false}
+{"set":"app","op":"has","key":"auth/passwords.missing","locale":"nl","expected":false}
+{"set":"app","op":"has","key":"Welcome back, :name","locale":null,"expected":true}
+{"set":"app","op":"has","key":"Welcome back, :name","locale":"nl","expected":false}
+{"set":"app","op":"has","key":"Welcome back, :name","locale":"fr","expected":false}
+{"set":"app","op":"has","key":"missing :name","locale":null,"expected":false}
+{"set":"app","op":"has","key":"empty","locale":null,"expected":true}
+{"set":"app","op":"has","key":"zero","locale":null,"expected":true}
+{"set":"app","op":"has","key":"number","locale":null,"expected":true}
+{"set":"app","op":"has","key":"real","locale":null,"expected":true}
+{"set":"app","op":"has","key":"whole","locale":null,"expected":true}
+{"set":"app","op":"has","key":"yes","locale":null,"expected":true}
+{"set":"app","op":"has","key":"no","locale":null,"expected":true}
+{"set":"app","op":"has","key":"nothing","locale":null,"expected":false}
+{"set":"app","op":"has","key":"list","locale":null,"expected":true}
+{"set":"app","op":"has","key":"object","locale":null,"expected":true}
+{"set":"app","op":"has","key":"table","locale":null,"expected":true}
+{"set":"app","op":"has","key":"same","locale":null,"expected":true}
+{"set":"app","op":"has","key":"big","locale":null,"expected":true}
+{"set":"app","op":"has","key":"small","locale":null,"expected":true}
+{"set":"app","op":"has","key":"apples","locale":null,"expected":true}
+{"set":"app","op":"has","key":"messages.array","locale":null,"expected":true}
+{"set":"app","op":"has_for_locale","key":"messages.welcome","locale":"nl","expected":true}
+{"set":"app","op":"has_for_locale","key":"messages.welcome","locale":"fr","expected":true}
+{"set":"app","op":"has_for_locale","key":"messages.only_en","locale":"nl","expected":false}
+{"set":"app","op":"has_for_locale","key":"messages.table","locale":"nl","expected":false}
+{"set":"app","op":"has_for_locale","key":"messages","locale":"nl","expected":true}
+{"set":"app","op":"has_for_locale","key":"empty","locale":null,"expected":true}
+{"set":"app","op":"has_for_locale","key":"empty","locale":"nl","expected":false}
+{"set":"app","op":"has_for_locale","key":"nothing","locale":null,"expected":false}
+{"set":"app","op":"has_for_locale","key":"same","locale":null,"expected":true}
+{"set":"app","op":"has_for_locale","key":"list","locale":null,"expected":true}
+{"set":"app","op":"has_for_locale","key":"apples","locale":"nl","expected":false}
+{"set":"app","op":"has_for_locale","key":"apples","locale":"fr","expected":false}
+{"set":"app","op":"has_for_locale","key":"Welcome back, :name","locale":"nl","expected":false}
+{"set":"app","op":"has_for_locale","key":"messages.welcome","locale":"de","expected":true}
+{"set":"app","op":"choice","key":"messages.apples","number":0,"locale":null,"expected":"none"}
+{"set":"app","op":"choice","key":"messages.plain","number":0,"locale":null,"expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":0,"locale":"nl","expected":"geen appel"}
+{"set":"app","op":"choice","key":"messages.plain","number":0,"locale":"nl","expected":"appels"}
+{"set":"app","op":"choice","key":"messages.apples","number":0,"locale":"fr","expected":"none"}
+{"set":"app","op":"choice","key":"messages.plain","number":0,"locale":"fr","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":0,"locale":"ru","expected":"нет"}
+{"set":"app","op":"choice","key":"messages.plain","number":0,"locale":"ru","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":0,"locale":"de","expected":"none"}
+{"set":"app","op":"choice","key":"messages.plain","number":0,"locale":"de","expected":"apples"}
+{"set":"app","op":"choice","key":"apples","number":0,"locale":null,"expected":"no apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":1,"locale":null,"expected":"one"}
+{"set":"app","op":"choice","key":"messages.plain","number":1,"locale":null,"expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":1,"locale":"nl","expected":"één appel"}
+{"set":"app","op":"choice","key":"messages.plain","number":1,"locale":"nl","expected":"appel"}
+{"set":"app","op":"choice","key":"messages.apples","number":1,"locale":"fr","expected":"one"}
+{"set":"app","op":"choice","key":"messages.plain","number":1,"locale":"fr","expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":1,"locale":"ru","expected":"яблоко"}
+{"set":"app","op":"choice","key":"messages.plain","number":1,"locale":"ru","expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":1,"locale":"de","expected":"one"}
+{"set":"app","op":"choice","key":"messages.plain","number":1,"locale":"de","expected":"apple"}
+{"set":"app","op":"choice","key":"apples","number":1,"locale":null,"expected":"one apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":2,"locale":null,"expected":"2 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":2,"locale":null,"expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":2,"locale":"nl","expected":"2 appels"}
+{"set":"app","op":"choice","key":"messages.plain","number":2,"locale":"nl","expected":"appels"}
+{"set":"app","op":"choice","key":"messages.apples","number":2,"locale":"fr","expected":"2 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":2,"locale":"fr","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":2,"locale":"ru","expected":"2 яблок"}
+{"set":"app","op":"choice","key":"messages.plain","number":2,"locale":"ru","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":2,"locale":"de","expected":"2 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":2,"locale":"de","expected":"apples"}
+{"set":"app","op":"choice","key":"apples","number":2,"locale":null,"expected":"2 apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":3,"locale":null,"expected":"3 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":3,"locale":null,"expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":3,"locale":"nl","expected":"3 appels"}
+{"set":"app","op":"choice","key":"messages.plain","number":3,"locale":"nl","expected":"appels"}
+{"set":"app","op":"choice","key":"messages.apples","number":3,"locale":"fr","expected":"3 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":3,"locale":"fr","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":3,"locale":"ru","expected":"3 яблок"}
+{"set":"app","op":"choice","key":"messages.plain","number":3,"locale":"ru","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":3,"locale":"de","expected":"3 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":3,"locale":"de","expected":"apples"}
+{"set":"app","op":"choice","key":"apples","number":3,"locale":null,"expected":"3 apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":5,"locale":null,"expected":"5 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":5,"locale":null,"expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":5,"locale":"nl","expected":"5 appels"}
+{"set":"app","op":"choice","key":"messages.plain","number":5,"locale":"nl","expected":"appels"}
+{"set":"app","op":"choice","key":"messages.apples","number":5,"locale":"fr","expected":"5 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":5,"locale":"fr","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":5,"locale":"ru","expected":"5 яблок"}
+{"set":"app","op":"choice","key":"messages.plain","number":5,"locale":"ru","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":5,"locale":"de","expected":"5 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":5,"locale":"de","expected":"apples"}
+{"set":"app","op":"choice","key":"apples","number":5,"locale":null,"expected":"5 apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":14,"locale":null,"expected":"14 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":14,"locale":null,"expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":14,"locale":"nl","expected":"14 appels"}
+{"set":"app","op":"choice","key":"messages.plain","number":14,"locale":"nl","expected":"appels"}
+{"set":"app","op":"choice","key":"messages.apples","number":14,"locale":"fr","expected":"14 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":14,"locale":"fr","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":14,"locale":"ru","expected":"14 яблок"}
+{"set":"app","op":"choice","key":"messages.plain","number":14,"locale":"ru","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":14,"locale":"de","expected":"14 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":14,"locale":"de","expected":"apples"}
+{"set":"app","op":"choice","key":"apples","number":14,"locale":null,"expected":"14 apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":1.0,"locale":null,"expected":"one"}
+{"set":"app","op":"choice","key":"messages.plain","number":1.0,"locale":null,"expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":1.0,"locale":"nl","expected":"één appel"}
+{"set":"app","op":"choice","key":"messages.plain","number":1.0,"locale":"nl","expected":"appel"}
+{"set":"app","op":"choice","key":"messages.apples","number":1.0,"locale":"fr","expected":"one"}
+{"set":"app","op":"choice","key":"messages.plain","number":1.0,"locale":"fr","expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":1.0,"locale":"ru","expected":"яблоко"}
+{"set":"app","op":"choice","key":"messages.plain","number":1.0,"locale":"ru","expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":1.0,"locale":"de","expected":"one"}
+{"set":"app","op":"choice","key":"messages.plain","number":1.0,"locale":"de","expected":"apple"}
+{"set":"app","op":"choice","key":"apples","number":1.0,"locale":null,"expected":"one apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":2.5,"locale":null,"expected":"2.5 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":2.5,"locale":null,"expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":2.5,"locale":"nl","expected":"2.5 appels"}
+{"set":"app","op":"choice","key":"messages.plain","number":2.5,"locale":"nl","expected":"appels"}
+{"set":"app","op":"choice","key":"messages.apples","number":2.5,"locale":"fr","expected":"2.5 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":2.5,"locale":"fr","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":2.5,"locale":"ru","expected":"2.5 яблок"}
+{"set":"app","op":"choice","key":"messages.plain","number":2.5,"locale":"ru","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":2.5,"locale":"de","expected":"2.5 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":2.5,"locale":"de","expected":"apples"}
+{"set":"app","op":"choice","key":"apples","number":2.5,"locale":null,"expected":"2.5 apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":-1,"locale":null,"expected":" none"}
+{"set":"app","op":"choice","key":"messages.plain","number":-1,"locale":null,"expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":-1,"locale":"nl","expected":" geen appel"}
+{"set":"app","op":"choice","key":"messages.plain","number":-1,"locale":"nl","expected":"appel"}
+{"set":"app","op":"choice","key":"messages.apples","number":-1,"locale":"fr","expected":" none"}
+{"set":"app","op":"choice","key":"messages.plain","number":-1,"locale":"fr","expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":-1,"locale":"ru","expected":" нет"}
+{"set":"app","op":"choice","key":"messages.plain","number":-1,"locale":"ru","expected":"apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":-1,"locale":"de","expected":" none"}
+{"set":"app","op":"choice","key":"messages.plain","number":-1,"locale":"de","expected":"apple"}
+{"set":"app","op":"choice","key":"apples","number":-1,"locale":null,"expected":" no apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":-3,"locale":null,"expected":" one"}
+{"set":"app","op":"choice","key":"messages.plain","number":-3,"locale":null,"expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":-3,"locale":"nl","expected":" één appel"}
+{"set":"app","op":"choice","key":"messages.plain","number":-3,"locale":"nl","expected":"appels"}
+{"set":"app","op":"choice","key":"messages.apples","number":-3,"locale":"fr","expected":" one"}
+{"set":"app","op":"choice","key":"messages.plain","number":-3,"locale":"fr","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":-3,"locale":"ru","expected":" яблоко"}
+{"set":"app","op":"choice","key":"messages.plain","number":-3,"locale":"ru","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":-3,"locale":"de","expected":" one"}
+{"set":"app","op":"choice","key":"messages.plain","number":-3,"locale":"de","expected":"apples"}
+{"set":"app","op":"choice","key":"apples","number":-3,"locale":null,"expected":" one apple"}
+{"set":"app","op":"choice","key":"messages.apples","number":21,"locale":null,"expected":"21 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":21,"locale":null,"expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":21,"locale":"nl","expected":"21 appels"}
+{"set":"app","op":"choice","key":"messages.plain","number":21,"locale":"nl","expected":"appels"}
+{"set":"app","op":"choice","key":"messages.apples","number":21,"locale":"fr","expected":"21 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":21,"locale":"fr","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":21,"locale":"ru","expected":"21 яблок"}
+{"set":"app","op":"choice","key":"messages.plain","number":21,"locale":"ru","expected":"apples"}
+{"set":"app","op":"choice","key":"messages.apples","number":21,"locale":"de","expected":"21 many"}
+{"set":"app","op":"choice","key":"messages.plain","number":21,"locale":"de","expected":"apples"}
+{"set":"app","op":"choice","key":"apples","number":21,"locale":null,"expected":"21 apples"}
+{"set":"app","op":"choice","key":"messages.spaced","number":0,"locale":null,"expected":"none"}
+{"set":"app","op":"choice","key":"messages.pipe","number":0,"locale":"ar","expected":"b"}
+{"set":"app","op":"choice","key":"messages.spaced","number":1,"locale":null,"expected":"  none \t"}
+{"set":"app","op":"choice","key":"messages.pipe","number":1,"locale":"ar","expected":"a"}
+{"set":"app","op":"choice","key":"messages.spaced","number":2,"locale":null,"expected":"many"}
+{"set":"app","op":"choice","key":"messages.pipe","number":2,"locale":"ar","expected":"b"}
+{"set":"app","op":"choice","key":"messages.spaced","number":3,"locale":null,"expected":"many"}
+{"set":"app","op":"choice","key":"messages.pipe","number":3,"locale":"ar","expected":"b"}
+{"set":"app","op":"choice","key":"messages.spaced","number":5,"locale":null,"expected":"many"}
+{"set":"app","op":"choice","key":"messages.pipe","number":5,"locale":"ar","expected":"b"}
+{"set":"app","op":"choice","key":"messages.counts","number":3,"locale":null,"expected":"3 3 3"}
+{"set":"app","op":"choice","key":"messages.counts","number":1,"locale":null,"expected":"1 1 1"}
+{"set":"app","op":"choice","key":"messages.counts","number":0,"locale":null,"expected":"0 0 0"}
+{"set":"app","op":"choice","key":"messages.counts","number":2.5,"locale":null,"expected":"2.5 2.5 2.5"}
+{"set":"app","op":"choice","key":"messages.counts","number":-2,"locale":null,"expected":"-2 -2 -2"}
+{"set":"app","op":"choice","key":"messages.counts","number":1000000000000000.0,"locale":null,"expected":"1.0E+15 1.0E+15 1.0E+15"}
+{"set":"app","op":"choice","key":"messages.counts","number":1.0e-7,"locale":null,"expected":"1.0E-7 1.0E-7 1.0E-7"}
+{"set":"app","op":"choice","key":"messages.counts","number":0.30000000000000004,"locale":null,"expected":"0.3 0.3 0.3"}
+{"set":"app","op":"choice","key":"messages.counts","number":123456789.12345679,"locale":null,"expected":"123456789.12346 123456789.12346 123456789.12346"}
+{"set":"app","op":"choice","key":"messages.counts","number":100.0,"locale":null,"expected":"100 100 100"}
+{"set":"app","op":"choice","key":"messages.counts","number":7.0,"locale":null,"expected":"7 7 7"}
+{"set":"app","op":"choice","key":"messages.counts","number":9007199254740993,"locale":null,"expected":"9007199254740993 9007199254740993 9007199254740993"}
+{"set":"app","op":"choice","key":"messages.counts","replace":{"0":"count","1":"X"},"number":3,"locale":null,"expected":"3 3 3"}
+{"set":"app","op":"choice","key":"messages.counts","replace":{"0":"Count","1":"X"},"number":3,"locale":null,"expected":"3 3 3"}
+{"set":"app","op":"choice","key":"messages.counts","replace":{"0":"COUNT","1":"X"},"number":3,"locale":null,"expected":"3 3 3"}
+{"set":"app","op":"choice","key":"messages.counts","replace":{"0":"count","1":"X","2":"Count","3":"Y"},"number":3,"locale":null,"expected":"3 3 3"}
+{"set":"app","op":"choice","key":"messages.counts","replace":{"0":"other","1":"X","2":"count","3":"Y"},"number":3,"locale":null,"expected":"3 3 3"}
+{"set":"app","op":"choice","key":"messages.farewell","replace":{"name":"ana"},"number":1,"locale":null,"expected":"Goodbye ana, Ana, ANA"}
+{"set":"app","op":"choice","key":"messages.farewell","replace":{"name":"ana","count":"two"},"number":2,"locale":null,"expected":"Goodbye ana, Ana, ANA"}
+{"set":"app","op":"choice","key":"messages.welcome","replace":{"name":"ana"},"number":2,"locale":null,"expected":"JSON messages.welcome ana"}
+{"set":"app","op":"choice","key":"Welcome back, :name|Hi :name","replace":{"name":"ana"},"number":2,"locale":null,"expected":"Hi ana"}
+{"set":"app","op":"choice","key":"Welcome back, :name|Hi :name","replace":{"name":"ana"},"number":1,"locale":null,"expected":"Welcome back, ana"}
+{"set":"app","op":"choice","key":"messages.a.b","number":1,"locale":null,"expected":"literal a.b"}
+{"set":"app","op":"choice","key":"auth/passwords.reset","replace":{"name":"Bo"},"number":5,"locale":null,"expected":"auth/passwords.reset"}
+{"set":"app","op":"choice","key":"missing key|{1} second|[2,*] third","number":1,"locale":null,"expected":"second"}
+{"set":"app","op":"choice","key":"missing key|{1} second|[2,*] third","number":2,"locale":null,"expected":"third"}
+{"set":"app","op":"choice","key":"missing key|{1} second|[2,*] third","number":3,"locale":null,"expected":"third"}
+{"set":"app","op":"choice","key":"missing key|{1} second|[2,*] third","replace":{"count":"5"},"number":3,"locale":null,"expected":"third"}
+{"set":"app","op":"choice","key":"missing key|{1} second|[2,*] third","number":2,"locale":"ru","expected":"third"}
+{"set":"app","op":"choice","key":"no key :count|{1} other|[2,*] many :count","number":21,"locale":"ru","expected":"many 21"}
+{"set":"app","op":"choice","key":"messages.missing|other","number":21,"locale":"ru","expected":"other"}
+{"set":"app","op":"choice","key":"messages.missing|other","number":21,"locale":"nl","expected":"other"}
+{"set":"app","op":"choice","key":"empty","number":1,"locale":null,"expected":"empty"}
+{"set":"app","op":"choice","key":"number","number":1,"locale":null,"expected":"5"}
+{"set":"app","op":"choice","key":"nothing","number":1,"locale":null,"expected":"nothing"}
+{"set":"app","op":"choice","key":"same","number":1,"locale":null,"expected":"same"}
+{"set":"app","op":"choice","key":"vendor","number":1,"locale":null,"expected":"vendor"}
+{"set":"app","op":"choice","key":"ns::messages.welcome","number":1,"locale":null,"expected":"ns::messages.welcome"}
+{"set":"app","op":"choice","key":"","number":1,"locale":null,"expected":""}
+{"set":"app","op":"choice","key":"","number":21,"locale":"ru","expected":""}
+{"set":"app","op":"choice","key":"messages.pipe","number":100,"locale":"ar","expected":"b"}
+{"set":"app","op":"choice","key":"messages.pipe","replace":{"count":"X"},"number":2,"locale":"ru","expected":"b"}
+{"set":"app","op":"choice","key":"messages.pipe","number":21.5,"locale":"ru","expected":"a"}
+{"set":"fallback","op":"get","key":"Only English","locale":null,"expected":"Only English"}
+{"set":"fallback","op":"has","key":"Only English","locale":null,"expected":false}
+{"set":"fallback","op":"get","key":"Only English","locale":"en","expected":"English JSON"}
+{"set":"fallback","op":"has","key":"Only English","locale":"en","expected":true}
+{"set":"fallback","op":"get","key":"Only English","locale":"fr","expected":"Only English"}
+{"set":"fallback","op":"has","key":"Only English","locale":"fr","expected":false}
+{"set":"fallback","op":"get","key":"messages.welcome","locale":null,"expected":"Hallo :name"}
+{"set":"fallback","op":"has","key":"messages.welcome","locale":null,"expected":true}
+{"set":"fallback","op":"get","key":"messages.welcome","replace":{"name":"Ana"},"locale":null,"expected":"Hallo Ana"}
+{"set":"fallback","op":"has","key":"messages.welcome","locale":null,"expected":true}
+{"set":"fallback","op":"get","key":"messages.welcome","replace":{"name":"Ana"},"locale":"en","expected":"EN JSON Ana"}
+{"set":"fallback","op":"has","key":"messages.welcome","locale":"en","expected":true}
+{"set":"fallback","op":"get","key":"messages.welcome","locale":"fr","expected":"FR JSON"}
+{"set":"fallback","op":"has","key":"messages.welcome","locale":"fr","expected":true}
+{"set":"fallback","op":"get","key":"messages.english","locale":null,"expected":"English"}
+{"set":"fallback","op":"has","key":"messages.english","locale":null,"expected":true}
+{"set":"fallback","op":"get","key":"messages.english","locale":"fr","expected":"English"}
+{"set":"fallback","op":"has","key":"messages.english","locale":"fr","expected":true}
+{"set":"fallback","op":"get","key":"messages.only_nl","locale":null,"expected":"Nederlands :name"}
+{"set":"fallback","op":"has","key":"messages.only_nl","locale":null,"expected":true}
+{"set":"fallback","op":"get","key":"messages.only_nl","locale":"en","expected":"messages.only_nl"}
+{"set":"fallback","op":"has","key":"messages.only_nl","locale":"en","expected":false}
+{"set":"fallback","op":"get","key":"missing :name","replace":{"name":"x"},"locale":null,"expected":"missing x"}
+{"set":"fallback","op":"has","key":"missing :name","locale":null,"expected":false}
+{"set":"fallback","op":"get","key":"missing :name","replace":{"name":"x"},"locale":"en","expected":"missing x"}
+{"set":"fallback","op":"has","key":"missing :name","locale":"en","expected":false}
+{"set":"fallback","op":"has_for_locale","key":"messages.welcome","locale":"fr","expected":true}
+{"set":"fallback","op":"has_for_locale","key":"messages.welcome","locale":"en","expected":true}
+{"set":"fallback","op":"has_for_locale","key":"messages.english","locale":"fr","expected":false}
+{"set":"fallback","op":"has_for_locale","key":"messages.only_nl","locale":"en","expected":false}
+{"set":"fallback","op":"has_for_locale","key":"Only English","locale":null,"expected":false}
+{"set":"fallback","op":"has_for_locale","key":"messages.welcome","locale":null,"expected":true}
+{"set":"fallback","op":"choice","key":"messages.plums","number":1,"locale":null,"expected":"one"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":2,"locale":null,"expected":"many"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":21,"locale":null,"expected":"many"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":1,"locale":"en","expected":"one"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":21,"locale":"en","expected":"many"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":21,"locale":"fr","expected":"many"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":21,"locale":"ru","expected":"many"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":21,"locale":"de","expected":"many"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":1,"locale":"ru","expected":"one"}
+{"set":"fallback","op":"choice","key":"messages.plums","number":2,"locale":"ru","expected":"many"}
+{"set":"fallback","op":"choice","key":"fr.item","number":1,"locale":null,"expected":"fr.item"}
+{"set":"fallback","op":"choice","key":"fr.item","number":21,"locale":null,"expected":"fr.item"}
+{"set":"fallback","op":"choice","key":"fr.item","number":21,"locale":"fr","expected":"fr.item"}
+{"set":"fallback","op":"choice","key":"fr.item","number":21,"locale":"ru","expected":"fr.item"}
+{"set":"fallback","op":"choice","key":"fr.item","number":21,"locale":"en","expected":"fr.item"}
+{"set":"fallback","op":"choice","key":"fr.item","number":2,"locale":"fr","expected":"fr.item"}
+{"set":"fallback","op":"choice","key":"fr.item","number":0,"locale":"fr","expected":"fr.item"}
+{"set":"fallback","op":"choice","key":"messages.pears","number":21,"locale":"ru","expected":"нет"}
+{"set":"fallback","op":"choice","key":"messages.pears","number":2,"locale":"ru","expected":"груша"}
+{"set":"fallback","op":"choice","key":"messages.pears","number":5,"locale":"ru","expected":"груш"}
+{"set":"fallback","op":"choice","key":"messages.pears","number":21,"locale":null,"expected":"messages.pears"}
+{"set":"fallback","op":"choice","key":"messages.pears","number":21,"locale":"en","expected":"messages.pears"}
+{"set":"fallback","op":"choice","key":"messages.pears","number":21,"locale":"fr","expected":"messages.pears"}
+{"set":"fallback","op":"choice","key":"messages.plain","number":0,"locale":null,"expected":"appels"}
+{"set":"fallback","op":"choice","key":"messages.plain","number":1,"locale":null,"expected":"appel"}
+{"set":"fallback","op":"choice","key":"messages.plain","number":2,"locale":null,"expected":"appels"}
+{"set":"fallback","op":"choice","key":"messages.plain","number":1,"locale":"en","expected":"messages.plain"}
+{"set":"fallback","op":"choice","key":"messages.plain","number":2,"locale":"en","expected":"messages.plain"}
+{"set":"nofallback","op":"get","key":"Welcome","locale":null,"expected":"Welcome JSON"}
+{"set":"nofallback","op":"has","key":"Welcome","locale":null,"expected":true}
+{"set":"nofallback","op":"get","key":"Welcome","locale":"fr","expected":"Welcome"}
+{"set":"nofallback","op":"has","key":"Welcome","locale":"fr","expected":false}
+{"set":"nofallback","op":"get","key":"messages.welcome","locale":null,"expected":"Hello :name"}
+{"set":"nofallback","op":"has","key":"messages.welcome","locale":null,"expected":true}
+{"set":"nofallback","op":"get","key":"messages.welcome","locale":"fr","expected":"messages.welcome"}
+{"set":"nofallback","op":"has","key":"messages.welcome","locale":"fr","expected":false}
+{"set":"nofallback","op":"get","key":"missing","locale":null,"expected":"missing"}
+{"set":"nofallback","op":"has","key":"missing","locale":null,"expected":false}
+{"set":"nofallback","op":"get","key":"Welcome","locale":"0","expected":"Welcome JSON"}
+{"set":"nofallback","op":"has","key":"Welcome","locale":"0","expected":true}
+{"set":"nofallback","op":"choice","key":"messages.many","number":1,"locale":null,"expected":"a"}
+{"set":"nofallback","op":"choice","key":"messages.many","number":21,"locale":null,"expected":"b"}
+{"set":"nofallback","op":"choice","key":"messages.many","number":21,"locale":"ru","expected":"a"}
+{"set":"nofallback","op":"choice","key":"messages.many","number":5,"locale":"ru","expected":"a"}
+{"set":"nofallback","op":"choice","key":"messages.many","number":1,"locale":"fr","expected":"a"}
+{"set":"nofallback","op":"choice","key":"messages.many","number":100,"locale":"ar","expected":"a"}
+{"set":"nofallback","op":"choice","key":"messages.many","number":21,"locale":"ar","expected":"a"}
+{"set":"nofallback","op":"choice","key":"messages.plain","number":1,"locale":null,"expected":"one"}
+{"set":"nofallback","op":"choice","key":"missing|plural","number":1,"locale":null,"expected":"missing"}
+{"set":"nofallback","op":"choice","key":"messages.plain","number":21,"locale":null,"expected":"many"}
+{"set":"nofallback","op":"choice","key":"missing|plural","number":21,"locale":null,"expected":"missing"}
+{"set":"nofallback","op":"choice","key":"messages.plain","number":21,"locale":"ru","expected":"one"}
+{"set":"nofallback","op":"choice","key":"missing|plural","number":21,"locale":"ru","expected":"missing"}
+{"set":"list","op":"get","key":"0","locale":null,"expected":"zero"}
+{"set":"list","op":"has","key":"0","locale":null,"expected":true}
+{"set":"list","op":"get","key":"1","locale":null,"expected":"one"}
+{"set":"list","op":"has","key":"1","locale":null,"expected":true}
+{"set":"list","op":"get","key":"00","locale":null,"expected":"00"}
+{"set":"list","op":"has","key":"00","locale":null,"expected":false}
+{"set":"list","op":"get","key":"01","locale":null,"expected":"01"}
+{"set":"list","op":"has","key":"01","locale":null,"expected":false}
+{"set":"list","op":"get","key":"-1","locale":null,"expected":"-1"}
+{"set":"list","op":"has","key":"-1","locale":null,"expected":false}
+{"set":"list","op":"get","key":"2","locale":null,"expected":"2"}
+{"set":"list","op":"has","key":"2","locale":null,"expected":false}
+{"set":"list","op":"get","key":"0.0","locale":null,"expected":"0.0"}
+{"set":"list","op":"has","key":"0.0","locale":null,"expected":false}
+{"set":"list","op":"get","key":"x","locale":null,"expected":"x"}
+{"set":"list","op":"has","key":"x","locale":null,"expected":false}
+{"set":"list","op":"get","key":"0","locale":"en","expected":"0"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"ana"},"locale":null,"expected":"x ana"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"ana"},"locale":null,"expected":"x Ana"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ana"},"locale":null,"expected":"x ANA"}
+{"set":"replace","op":"get","key":"lines.all","replace":{"name":"ana"},"locale":null,"expected":"x ana Ana ANA"}
+{"set":"replace","op":"get","key":"lines.all","replace":{"Name":"Bob"},"locale":null,"expected":"x :name Bob BOB"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"Name":"Bob"},"locale":null,"expected":"x BOB"}
+{"set":"replace","op":"get","key":"lines.collide","replace":{"name":"ana","Name":"Bob"},"locale":null,"expected":"x Bob ana"}
+{"set":"replace","op":"get","key":"lines.collide","replace":{"Name":"Bob","name":"ana"},"locale":null,"expected":"x Ana ana"}
+{"set":"replace","op":"get","key":"lines.collide","replace":{"name":"bob","NAME":"x"},"locale":null,"expected":"x Bob bob"}
+{"set":"replace","op":"get","key":"lines.suffix","replace":{"name":"ana"},"locale":null,"expected":"x anay"}
+{"set":"replace","op":"get","key":"lines.na","replace":{"name":"ana","na":"NA"},"locale":null,"expected":"x NA"}
+{"set":"replace","op":"get","key":"lines.na","replace":{"na":"ana","name":"N"},"locale":null,"expected":"x ana"}
+{"set":"replace","op":"get","key":"lines.chain","replace":{"name":":na","na":"X"},"locale":null,"expected":":na"}
+{"set":"replace","op":"get","key":"lines.chain","replace":{"name":":name"},"locale":null,"expected":":name"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"ana","nam":"NAM"},"locale":null,"expected":"x ana"}
+{"set":"replace","op":"get","key":"lines.n","replace":{"n":""},"locale":null,"expected":"x "}
+{"set":"replace","op":"get","key":"lines.n","replace":{"n":"0"},"locale":null,"expected":"x 0"}
+{"set":"replace","op":"get","key":"lines.n","replace":{"n":"5"},"locale":null,"expected":"x 5"}
+{"set":"replace","op":"get","key":"lines.n","replace":{"n":"2.5"},"locale":null,"expected":"x 2.5"}
+{"set":"replace","op":"get","key":"lines.n","replace":{"n":"1"},"locale":null,"expected":"x 1"}
+{"set":"replace","op":"get","key":"lines.count","replace":{"count":"14"},"locale":null,"expected":"x 14"}
+{"set":"replace","op":"get","key":"lines.twice","replace":{"name":"a"},"locale":null,"expected":"a a"}
+{"set":"replace","op":"get","key":"lines.one","replace":{"1":"one"},"locale":null,"expected":"one"}
+{"set":"replace","op":"get","key":"lines.one","replace":{"1":"one","name":"x"},"locale":null,"expected":"one"}
+{"set":"replace","op":"get","key":"lines.eacute","replace":{"name":"élan"},"locale":null,"expected":"é élan"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"ana","me":"<b>x</b>"},"locale":null,"expected":"x ana"}
+{"set":"replace","op":"get","key":"lines.name","locale":null,"expected":"x :name"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"":"x"},"locale":null,"expected":"x xname"}
+{"set":"replace","op":"get","key":"lines.blocks","replace":{"name":"N"},"locale":null,"expected":"<name>inner</name> N"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"ana","Name":"BO","NAME":"X"},"locale":null,"expected":"x ana"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ana","nam":"e"},"locale":null,"expected":"x ANA"}
+{"set":"replace","op":"get","key":"lines.upper-only","replace":{"name":"ana"},"locale":null,"expected":"x ANA"}
+{"set":"replace","op":"get","key":"lines.colon","replace":{"name":"n","e":"E"},"locale":null,"expected":"a: n"}
+{"set":"replace","op":"get","key":"lines.ab","replace":{"a":"A","ab":"AB"},"locale":null,"expected":"x AB"}
+{"set":"replace","op":"get","key":"lines.a","replace":{"a":"A","ab":"AB"},"locale":null,"expected":"x A"}
+{"set":"replace","op":"get","key":"lines.abc","replace":{"abc":"C","ab":"AB","a":"A"},"locale":null,"expected":"x C"}
+{"set":"replace","op":"get","key":"lines.namename","replace":{"name":"n","e":"E"},"locale":null,"expected":"x nn"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":""},"locale":null,"expected":"x "}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"a\u0000b"},"locale":null,"expected":"x a\u0000b"}
+{"set":"replace","op":"get","key":"lines.nul","replace":{"name":"c\u0000d"},"locale":null,"expected":"x\u0000c\u0000d"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"n"},"locale":null,"expected":"x n"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"ünïcödé ß"},"locale":null,"expected":"x ünïcödé ß"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ünïcödé ıi ᾈ"},"locale":null,"expected":"x ÜNÏCÖDÉ II ἈΙ"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"ŉđ ﬀ ǅe"},"locale":null,"expected":"x ʼNđ ﬀ ǅe"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"đ"},"locale":null,"expected":"x Đ"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"ǆe"},"locale":null,"expected":"x ǅe"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ǆe"},"locale":null,"expected":"x ǄE"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ǅe"},"locale":null,"expected":"x ǄE"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ǌa ŉ ǰ"},"locale":null,"expected":"x ǊA ʼN J̌"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ß"},"locale":null,"expected":"x SS"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"ß x"},"locale":null,"expected":"x Ss x"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"i"},"locale":null,"expected":"x I"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ı"},"locale":null,"expected":"x I"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"İ"},"locale":null,"expected":"x İ"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ς"},"locale":null,"expected":"x Σ"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ΐ"},"locale":null,"expected":"x Ϊ́"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ǰ"},"locale":null,"expected":"x J̌"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ᾈ"},"locale":null,"expected":"x ἈΙ"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ﬓ"},"locale":null,"expected":"x ՄՆ"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"ana\n"},"locale":null,"expected":"x ana\n"}
+{"set":"replace","op":"get","key":"lines.newline","replace":{"name":"ana"},"locale":null,"expected":"x ana\n"}
+{"set":"replace","op":"get","key":"lines.emoji","replace":{"name":"😀 🇳🇱"},"locale":null,"expected":"x 😀 🇳🇱"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"😀 é"},"locale":null,"expected":"x 😀 É"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"ǆ aß"},"locale":null,"expected":"x Ǆ ASS"}
+{"set":"replace","op":"get","key":"lines.count-count","replace":{"count":"a"},"locale":null,"expected":"x A a A"}
+{"set":"replace","op":"get","key":"lines.count-count","replace":{"Count":"b"},"locale":null,"expected":"x b :count B"}
+{"set":"replace","op":"get","key":"lines.count-count","replace":{"COUNT":"c"},"locale":null,"expected":"x :Count :count c"}
+{"set":"replace","op":"get","key":"lines.count-count","replace":{"name":"x"},"locale":null,"expected":"x :Count :count :COUNT"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"amy"},"locale":null,"expected":"x amy"}
+{"set":"replace","op":"get","key":"lines.collide","replace":{"count":"c","Count":"b"},"locale":null,"expected":"x :Name :name"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"d","NAME":"b","Name":"c"},"locale":null,"expected":"x C"}
+{"set":"replace","op":"get","key":"lines.sharp-s","replace":{"ßname":"x"},"locale":null,"expected":"x X X x"}
+{"set":"replace","op":"get","key":"lines.sharp-s","replace":{"ssname":"x"},"locale":null,"expected":"x X X :ßname"}
+{"set":"replace","op":"get","key":"lines.sharp-s","replace":{"SSNAME":"x"},"locale":null,"expected":"x :Ssname x :ßname"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"ß":"x"},"locale":null,"expected":"x :name"}
+{"set":"replace","op":"get","key":"lines.dots","replace":{"":"x"},"locale":null,"expected":"xx"}
+{"set":"replace","op":"get","key":"lines.dots","replace":{":":"x"},"locale":null,"expected":"x"}
+{"set":"replace","op":"get","key":"lines.empty","replace":{"x":""},"locale":null,"expected":""}
+{"set":"replace","op":"get","key":"lines.zero","replace":{"x":"0"},"locale":null,"expected":"0"}
+{"set":"replace","op":"get","key":"lines.colons","replace":{"a":"A"},"locale":null,"expected":"a:b:c"}
+{"set":"replace","op":"get","key":"lines.colons","replace":{"a:":"X"},"locale":null,"expected":"a:b:c"}
+{"set":"replace","op":"get","key":"lines.name","replace":{"name":"x","Name":"y","NAME":"z"},"locale":null,"expected":"x x"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"ǆx"},"locale":null,"expected":"x ǅx"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"ŉ"},"locale":null,"expected":"x ʼN"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"ﬁ"},"locale":null,"expected":"x Fi"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"İ"},"locale":null,"expected":"x İ"}
+{"set":"replace","op":"get","key":"lines.ucfirst","replace":{"name":"I"},"locale":null,"expected":"x I"}
+{"set":"replace","op":"get","key":"lines.na","replace":{"na":"x","name":"y"},"locale":null,"expected":"x x"}
+{"set":"replace","op":"get","key":"lines.all","replace":{"name":"x","nam":"y"},"locale":null,"expected":"x x X X"}
+{"set":"replace","op":"get","key":"lines.all","replace":{"name":"x","am":"y"},"locale":null,"expected":"x x X X"}
+{"set":"replace","op":"get","key":"lines.all","replace":{"name":"x","me":"y"},"locale":null,"expected":"x x X X"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"x","nam":"y"},"locale":null,"expected":"x X"}
+{"set":"replace","op":"get","key":"lines.upper","replace":{"name":"x","AME":"y"},"locale":null,"expected":"x X"}
+{"set":"replace","op":"get","key":"missing :name|:Name|:NAME","replace":{"name":"x"},"locale":null,"expected":"missing x|X|X"}
+{"set":"replace","op":"get","key":"missing :count :Count","replace":{"count":"x"},"locale":null,"expected":"missing x X"}
+{"set":"replace","op":"get","key":":name","replace":{"name":"x"},"locale":null,"expected":"x"}
+{"set":"replace","op":"get","key":":Name :NAME","replace":{"Name":"x"},"locale":null,"expected":"x X"}
+{"set":"replace","op":"get","key":":","replace":{"":"x"},"locale":null,"expected":"x"}
+{"set":"replace","op":"get","key":" :name","replace":{"name":"x"},"locale":null,"expected":" x"}
+{"set":"replace","op":"get","key":":name:","replace":{"name":"x"},"locale":null,"expected":"x:"}
+{"set":"replace","op":"get","key":"::","replace":{"":"x"},"locale":null,"expected":"xx"}
+{"set":"replace","op":"get","key":":a::b","replace":{"a":"x","b":"y"},"locale":null,"expected":"x:y"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"az"},"locale":null,"expected":"Az AZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"a"},"locale":null,"expected":"A A"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"bz"},"locale":null,"expected":"Bz BZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"b"},"locale":null,"expected":"B B"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"cz"},"locale":null,"expected":"Cz CZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"c"},"locale":null,"expected":"C C"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"dz"},"locale":null,"expected":"Dz DZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"d"},"locale":null,"expected":"D D"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ez"},"locale":null,"expected":"Ez EZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"e"},"locale":null,"expected":"E E"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"fz"},"locale":null,"expected":"Fz FZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"f"},"locale":null,"expected":"F F"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"gz"},"locale":null,"expected":"Gz GZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"g"},"locale":null,"expected":"G G"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"hz"},"locale":null,"expected":"Hz HZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"h"},"locale":null,"expected":"H H"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"iz"},"locale":null,"expected":"Iz IZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"i"},"locale":null,"expected":"I I"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"jz"},"locale":null,"expected":"Jz JZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"j"},"locale":null,"expected":"J J"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"kz"},"locale":null,"expected":"Kz KZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"k"},"locale":null,"expected":"K K"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"lz"},"locale":null,"expected":"Lz LZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"l"},"locale":null,"expected":"L L"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"mz"},"locale":null,"expected":"Mz MZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"m"},"locale":null,"expected":"M M"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"nz"},"locale":null,"expected":"Nz NZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"n"},"locale":null,"expected":"N N"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"oz"},"locale":null,"expected":"Oz OZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"o"},"locale":null,"expected":"O O"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"pz"},"locale":null,"expected":"Pz PZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"p"},"locale":null,"expected":"P P"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"qz"},"locale":null,"expected":"Qz QZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"q"},"locale":null,"expected":"Q Q"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"rz"},"locale":null,"expected":"Rz RZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"r"},"locale":null,"expected":"R R"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"sz"},"locale":null,"expected":"Sz SZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"s"},"locale":null,"expected":"S S"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"tz"},"locale":null,"expected":"Tz TZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"t"},"locale":null,"expected":"T T"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"uz"},"locale":null,"expected":"Uz UZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"u"},"locale":null,"expected":"U U"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"vz"},"locale":null,"expected":"Vz VZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"v"},"locale":null,"expected":"V V"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"wz"},"locale":null,"expected":"Wz WZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"w"},"locale":null,"expected":"W W"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"xz"},"locale":null,"expected":"Xz XZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"x"},"locale":null,"expected":"X X"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"yz"},"locale":null,"expected":"Yz YZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"y"},"locale":null,"expected":"Y Y"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"zz"},"locale":null,"expected":"Zz ZZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"z"},"locale":null,"expected":"Z Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Az"},"locale":null,"expected":"Az AZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"A"},"locale":null,"expected":"A A"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Bz"},"locale":null,"expected":"Bz BZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"B"},"locale":null,"expected":"B B"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Cz"},"locale":null,"expected":"Cz CZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"C"},"locale":null,"expected":"C C"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Dz"},"locale":null,"expected":"Dz DZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"D"},"locale":null,"expected":"D D"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ez"},"locale":null,"expected":"Ez EZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"E"},"locale":null,"expected":"E E"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Fz"},"locale":null,"expected":"Fz FZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"F"},"locale":null,"expected":"F F"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Gz"},"locale":null,"expected":"Gz GZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"G"},"locale":null,"expected":"G G"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Hz"},"locale":null,"expected":"Hz HZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"H"},"locale":null,"expected":"H H"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Iz"},"locale":null,"expected":"Iz IZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"I"},"locale":null,"expected":"I I"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Jz"},"locale":null,"expected":"Jz JZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"J"},"locale":null,"expected":"J J"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Kz"},"locale":null,"expected":"Kz KZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"K"},"locale":null,"expected":"K K"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Lz"},"locale":null,"expected":"Lz LZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"L"},"locale":null,"expected":"L L"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Mz"},"locale":null,"expected":"Mz MZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"M"},"locale":null,"expected":"M M"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Nz"},"locale":null,"expected":"Nz NZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"N"},"locale":null,"expected":"N N"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Oz"},"locale":null,"expected":"Oz OZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"O"},"locale":null,"expected":"O O"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Pz"},"locale":null,"expected":"Pz PZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"P"},"locale":null,"expected":"P P"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Qz"},"locale":null,"expected":"Qz QZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Q"},"locale":null,"expected":"Q Q"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Rz"},"locale":null,"expected":"Rz RZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"R"},"locale":null,"expected":"R R"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Sz"},"locale":null,"expected":"Sz SZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"S"},"locale":null,"expected":"S S"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Tz"},"locale":null,"expected":"Tz TZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"T"},"locale":null,"expected":"T T"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Uz"},"locale":null,"expected":"Uz UZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"U"},"locale":null,"expected":"U U"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Vz"},"locale":null,"expected":"Vz VZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"V"},"locale":null,"expected":"V V"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Wz"},"locale":null,"expected":"Wz WZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"W"},"locale":null,"expected":"W W"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Xz"},"locale":null,"expected":"Xz XZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"X"},"locale":null,"expected":"X X"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Yz"},"locale":null,"expected":"Yz YZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Y"},"locale":null,"expected":"Y Y"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Zz"},"locale":null,"expected":"Zz ZZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Z"},"locale":null,"expected":"Z Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"0z"},"locale":null,"expected":"0z 0Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"0"},"locale":null,"expected":"0 0"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"1z"},"locale":null,"expected":"1z 1Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"1"},"locale":null,"expected":"1 1"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"2z"},"locale":null,"expected":"2z 2Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"2"},"locale":null,"expected":"2 2"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"3z"},"locale":null,"expected":"3z 3Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"3"},"locale":null,"expected":"3 3"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"4z"},"locale":null,"expected":"4z 4Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"4"},"locale":null,"expected":"4 4"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"5z"},"locale":null,"expected":"5z 5Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"5"},"locale":null,"expected":"5 5"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"6z"},"locale":null,"expected":"6z 6Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"6"},"locale":null,"expected":"6 6"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"7z"},"locale":null,"expected":"7z 7Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"7"},"locale":null,"expected":"7 7"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"8z"},"locale":null,"expected":"8z 8Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"8"},"locale":null,"expected":"8 8"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"9z"},"locale":null,"expected":"9z 9Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"9"},"locale":null,"expected":"9 9"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"éz"},"locale":null,"expected":"Éz ÉZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"é"},"locale":null,"expected":"É É"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ñz"},"locale":null,"expected":"Ñz ÑZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ñ"},"locale":null,"expected":"Ñ Ñ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"åz"},"locale":null,"expected":"Åz ÅZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"å"},"locale":null,"expected":"Å Å"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"αz"},"locale":null,"expected":"Αz ΑZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"α"},"locale":null,"expected":"Α Α"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"дz"},"locale":null,"expected":"Дz ДZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"д"},"locale":null,"expected":"Д Д"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"יz"},"locale":null,"expected":"יz יZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"י"},"locale":null,"expected":"י י"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"あz"},"locale":null,"expected":"あz あZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"あ"},"locale":null,"expected":"あ あ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ßz"},"locale":null,"expected":"Ssz SSZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ß"},"locale":null,"expected":"Ss SS"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ŉz"},"locale":null,"expected":"ʼNz ʼNZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ŉ"},"locale":null,"expected":"ʼN ʼN"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ǆz"},"locale":null,"expected":"ǅz ǄZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ǆ"},"locale":null,"expected":"ǅ Ǆ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǅz"},"locale":null,"expected":"ǅz ǄZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǅ"},"locale":null,"expected":"ǅ Ǆ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǆz"},"locale":null,"expected":"ǅz ǄZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǆ"},"locale":null,"expected":"ǅ Ǆ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ǉz"},"locale":null,"expected":"ǈz ǇZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ǉ"},"locale":null,"expected":"ǈ Ǉ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǈz"},"locale":null,"expected":"ǈz ǇZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǈ"},"locale":null,"expected":"ǈ Ǉ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǉz"},"locale":null,"expected":"ǈz ǇZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǉ"},"locale":null,"expected":"ǈ Ǉ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ǌz"},"locale":null,"expected":"ǋz ǊZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ǌ"},"locale":null,"expected":"ǋ Ǌ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǋz"},"locale":null,"expected":"ǋz ǊZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǋ"},"locale":null,"expected":"ǋ Ǌ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǌz"},"locale":null,"expected":"ǋz ǊZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǌ"},"locale":null,"expected":"ǋ Ǌ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǰz"},"locale":null,"expected":"J̌z J̌Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǰ"},"locale":null,"expected":"J̌ J̌"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ǳz"},"locale":null,"expected":"ǲz ǱZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"Ǳ"},"locale":null,"expected":"ǲ Ǳ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǲz"},"locale":null,"expected":"ǲz ǱZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǲ"},"locale":null,"expected":"ǲ Ǳ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǳz"},"locale":null,"expected":"ǲz ǱZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ǳ"},"locale":null,"expected":"ǲ Ǳ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ΐz"},"locale":null,"expected":"Ϊ́z Ϊ́Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ΐ"},"locale":null,"expected":"Ϊ́ Ϊ́"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ΰz"},"locale":null,"expected":"Ϋ́z Ϋ́Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ΰ"},"locale":null,"expected":"Ϋ́ Ϋ́"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ևz"},"locale":null,"expected":"Եւz ԵՒZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"և"},"locale":null,"expected":"Եւ ԵՒ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"აz"},"locale":null,"expected":"აz ᲐZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ა"},"locale":null,"expected":"ა Ა"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ბz"},"locale":null,"expected":"ბz ᲑZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ბ"},"locale":null,"expected":"ბ Ბ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"გz"},"locale":null,"expected":"გz ᲒZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"გ"},"locale":null,"expected":"გ Გ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"დz"},"locale":null,"expected":"დz ᲓZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"დ"},"locale":null,"expected":"დ Დ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ეz"},"locale":null,"expected":"ეz ᲔZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ე"},"locale":null,"expected":"ე Ე"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ვz"},"locale":null,"expected":"ვz ᲕZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ვ"},"locale":null,"expected":"ვ Ვ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ზz"},"locale":null,"expected":"ზz ᲖZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ზ"},"locale":null,"expected":"ზ Ზ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"თz"},"locale":null,"expected":"თz ᲗZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"თ"},"locale":null,"expected":"თ Თ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"იz"},"locale":null,"expected":"იz ᲘZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ი"},"locale":null,"expected":"ი Ი"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"კz"},"locale":null,"expected":"კz ᲙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"კ"},"locale":null,"expected":"კ Კ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ლz"},"locale":null,"expected":"ლz ᲚZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ლ"},"locale":null,"expected":"ლ Ლ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"მz"},"locale":null,"expected":"მz ᲛZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"მ"},"locale":null,"expected":"მ Მ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ნz"},"locale":null,"expected":"ნz ᲜZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ნ"},"locale":null,"expected":"ნ Ნ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ოz"},"locale":null,"expected":"ოz ᲝZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ო"},"locale":null,"expected":"ო Ო"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"პz"},"locale":null,"expected":"პz ᲞZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"პ"},"locale":null,"expected":"პ Პ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჟz"},"locale":null,"expected":"ჟz ᲟZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჟ"},"locale":null,"expected":"ჟ Ჟ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"რz"},"locale":null,"expected":"რz ᲠZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"რ"},"locale":null,"expected":"რ Რ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"სz"},"locale":null,"expected":"სz ᲡZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ს"},"locale":null,"expected":"ს Ს"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ტz"},"locale":null,"expected":"ტz ᲢZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ტ"},"locale":null,"expected":"ტ Ტ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"უz"},"locale":null,"expected":"უz ᲣZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"უ"},"locale":null,"expected":"უ Უ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ფz"},"locale":null,"expected":"ფz ᲤZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ფ"},"locale":null,"expected":"ფ Ფ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ქz"},"locale":null,"expected":"ქz ᲥZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ქ"},"locale":null,"expected":"ქ Ქ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ღz"},"locale":null,"expected":"ღz ᲦZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ღ"},"locale":null,"expected":"ღ Ღ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ყz"},"locale":null,"expected":"ყz ᲧZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ყ"},"locale":null,"expected":"ყ Ყ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"შz"},"locale":null,"expected":"შz ᲨZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"შ"},"locale":null,"expected":"შ Შ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჩz"},"locale":null,"expected":"ჩz ᲩZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჩ"},"locale":null,"expected":"ჩ Ჩ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ცz"},"locale":null,"expected":"ცz ᲪZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ც"},"locale":null,"expected":"ც Ც"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ძz"},"locale":null,"expected":"ძz ᲫZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ძ"},"locale":null,"expected":"ძ Ძ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"წz"},"locale":null,"expected":"წz ᲬZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"წ"},"locale":null,"expected":"წ Წ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჭz"},"locale":null,"expected":"ჭz ᲭZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჭ"},"locale":null,"expected":"ჭ Ჭ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ხz"},"locale":null,"expected":"ხz ᲮZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ხ"},"locale":null,"expected":"ხ Ხ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჯz"},"locale":null,"expected":"ჯz ᲯZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჯ"},"locale":null,"expected":"ჯ Ჯ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჰz"},"locale":null,"expected":"ჰz ᲰZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჰ"},"locale":null,"expected":"ჰ Ჰ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჱz"},"locale":null,"expected":"ჱz ᲱZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჱ"},"locale":null,"expected":"ჱ Ჱ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჲz"},"locale":null,"expected":"ჲz ᲲZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჲ"},"locale":null,"expected":"ჲ Ჲ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჳz"},"locale":null,"expected":"ჳz ᲳZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჳ"},"locale":null,"expected":"ჳ Ჳ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჴz"},"locale":null,"expected":"ჴz ᲴZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჴ"},"locale":null,"expected":"ჴ Ჴ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჵz"},"locale":null,"expected":"ჵz ᲵZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჵ"},"locale":null,"expected":"ჵ Ჵ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჶz"},"locale":null,"expected":"ჶz ᲶZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჶ"},"locale":null,"expected":"ჶ Ჶ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჷz"},"locale":null,"expected":"ჷz ᲷZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჷ"},"locale":null,"expected":"ჷ Ჷ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჸz"},"locale":null,"expected":"ჸz ᲸZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჸ"},"locale":null,"expected":"ჸ Ჸ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჹz"},"locale":null,"expected":"ჹz ᲹZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჹ"},"locale":null,"expected":"ჹ Ჹ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჺz"},"locale":null,"expected":"ჺz ᲺZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჺ"},"locale":null,"expected":"ჺ Ჺ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჽz"},"locale":null,"expected":"ჽz ᲽZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჽ"},"locale":null,"expected":"ჽ Ჽ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჾz"},"locale":null,"expected":"ჾz ᲾZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჾ"},"locale":null,"expected":"ჾ Ჾ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჿz"},"locale":null,"expected":"ჿz ᲿZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ჿ"},"locale":null,"expected":"ჿ Ჿ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẖz"},"locale":null,"expected":"H̱z H̱Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẖ"},"locale":null,"expected":"H̱ H̱"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẗz"},"locale":null,"expected":"T̈z T̈Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẗ"},"locale":null,"expected":"T̈ T̈"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẘz"},"locale":null,"expected":"W̊z W̊Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẘ"},"locale":null,"expected":"W̊ W̊"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẙz"},"locale":null,"expected":"Y̊z Y̊Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẙ"},"locale":null,"expected":"Y̊ Y̊"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẚz"},"locale":null,"expected":"Aʾz AʾZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ẚ"},"locale":null,"expected":"Aʾ Aʾ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ὐz"},"locale":null,"expected":"Υ̓z Υ̓Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ὐ"},"locale":null,"expected":"Υ̓ Υ̓"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ὒz"},"locale":null,"expected":"Υ̓̀z Υ̓̀Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ὒ"},"locale":null,"expected":"Υ̓̀ Υ̓̀"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ὔz"},"locale":null,"expected":"Υ̓́z Υ̓́Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ὔ"},"locale":null,"expected":"Υ̓́ Υ̓́"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ὖz"},"locale":null,"expected":"Υ̓͂z Υ̓͂Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ὖ"},"locale":null,"expected":"Υ̓͂ Υ̓͂"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾀz"},"locale":null,"expected":"ᾈz ἈΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾀ"},"locale":null,"expected":"ᾈ ἈΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾁz"},"locale":null,"expected":"ᾉz ἉΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾁ"},"locale":null,"expected":"ᾉ ἉΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾂz"},"locale":null,"expected":"ᾊz ἊΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾂ"},"locale":null,"expected":"ᾊ ἊΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾃz"},"locale":null,"expected":"ᾋz ἋΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾃ"},"locale":null,"expected":"ᾋ ἋΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾄz"},"locale":null,"expected":"ᾌz ἌΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾄ"},"locale":null,"expected":"ᾌ ἌΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾅz"},"locale":null,"expected":"ᾍz ἍΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾅ"},"locale":null,"expected":"ᾍ ἍΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾆz"},"locale":null,"expected":"ᾎz ἎΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾆ"},"locale":null,"expected":"ᾎ ἎΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾇz"},"locale":null,"expected":"ᾏz ἏΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾇ"},"locale":null,"expected":"ᾏ ἏΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾈz"},"locale":null,"expected":"ᾈz ἈΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾈ"},"locale":null,"expected":"ᾈ ἈΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾉz"},"locale":null,"expected":"ᾉz ἉΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾉ"},"locale":null,"expected":"ᾉ ἉΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾊz"},"locale":null,"expected":"ᾊz ἊΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾊ"},"locale":null,"expected":"ᾊ ἊΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾋz"},"locale":null,"expected":"ᾋz ἋΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾋ"},"locale":null,"expected":"ᾋ ἋΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾌz"},"locale":null,"expected":"ᾌz ἌΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾌ"},"locale":null,"expected":"ᾌ ἌΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾍz"},"locale":null,"expected":"ᾍz ἍΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾍ"},"locale":null,"expected":"ᾍ ἍΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾎz"},"locale":null,"expected":"ᾎz ἎΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾎ"},"locale":null,"expected":"ᾎ ἎΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾏz"},"locale":null,"expected":"ᾏz ἏΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾏ"},"locale":null,"expected":"ᾏ ἏΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾐz"},"locale":null,"expected":"ᾘz ἨΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾐ"},"locale":null,"expected":"ᾘ ἨΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾑz"},"locale":null,"expected":"ᾙz ἩΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾑ"},"locale":null,"expected":"ᾙ ἩΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾒz"},"locale":null,"expected":"ᾚz ἪΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾒ"},"locale":null,"expected":"ᾚ ἪΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾓz"},"locale":null,"expected":"ᾛz ἫΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾓ"},"locale":null,"expected":"ᾛ ἫΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾔz"},"locale":null,"expected":"ᾜz ἬΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾔ"},"locale":null,"expected":"ᾜ ἬΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾕz"},"locale":null,"expected":"ᾝz ἭΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾕ"},"locale":null,"expected":"ᾝ ἭΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾖz"},"locale":null,"expected":"ᾞz ἮΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾖ"},"locale":null,"expected":"ᾞ ἮΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾗz"},"locale":null,"expected":"ᾟz ἯΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾗ"},"locale":null,"expected":"ᾟ ἯΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾘz"},"locale":null,"expected":"ᾘz ἨΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾘ"},"locale":null,"expected":"ᾘ ἨΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾙz"},"locale":null,"expected":"ᾙz ἩΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾙ"},"locale":null,"expected":"ᾙ ἩΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾚz"},"locale":null,"expected":"ᾚz ἪΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾚ"},"locale":null,"expected":"ᾚ ἪΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾛz"},"locale":null,"expected":"ᾛz ἫΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾛ"},"locale":null,"expected":"ᾛ ἫΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾜz"},"locale":null,"expected":"ᾜz ἬΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾜ"},"locale":null,"expected":"ᾜ ἬΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾝz"},"locale":null,"expected":"ᾝz ἭΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾝ"},"locale":null,"expected":"ᾝ ἭΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾞz"},"locale":null,"expected":"ᾞz ἮΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾞ"},"locale":null,"expected":"ᾞ ἮΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾟz"},"locale":null,"expected":"ᾟz ἯΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾟ"},"locale":null,"expected":"ᾟ ἯΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾠz"},"locale":null,"expected":"ᾨz ὨΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾠ"},"locale":null,"expected":"ᾨ ὨΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾡz"},"locale":null,"expected":"ᾩz ὩΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾡ"},"locale":null,"expected":"ᾩ ὩΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾢz"},"locale":null,"expected":"ᾪz ὪΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾢ"},"locale":null,"expected":"ᾪ ὪΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾣz"},"locale":null,"expected":"ᾫz ὫΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾣ"},"locale":null,"expected":"ᾫ ὫΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾤz"},"locale":null,"expected":"ᾬz ὬΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾤ"},"locale":null,"expected":"ᾬ ὬΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾥz"},"locale":null,"expected":"ᾭz ὭΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾥ"},"locale":null,"expected":"ᾭ ὭΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾦz"},"locale":null,"expected":"ᾮz ὮΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾦ"},"locale":null,"expected":"ᾮ ὮΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾧz"},"locale":null,"expected":"ᾯz ὯΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾧ"},"locale":null,"expected":"ᾯ ὯΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾨz"},"locale":null,"expected":"ᾨz ὨΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾨ"},"locale":null,"expected":"ᾨ ὨΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾩz"},"locale":null,"expected":"ᾩz ὩΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾩ"},"locale":null,"expected":"ᾩ ὩΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾪz"},"locale":null,"expected":"ᾪz ὪΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾪ"},"locale":null,"expected":"ᾪ ὪΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾫz"},"locale":null,"expected":"ᾫz ὫΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾫ"},"locale":null,"expected":"ᾫ ὫΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾬz"},"locale":null,"expected":"ᾬz ὬΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾬ"},"locale":null,"expected":"ᾬ ὬΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾭz"},"locale":null,"expected":"ᾭz ὭΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾭ"},"locale":null,"expected":"ᾭ ὭΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾮz"},"locale":null,"expected":"ᾮz ὮΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾮ"},"locale":null,"expected":"ᾮ ὮΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾯz"},"locale":null,"expected":"ᾯz ὯΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾯ"},"locale":null,"expected":"ᾯ ὯΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾲz"},"locale":null,"expected":"Ὰͅz ᾺΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾲ"},"locale":null,"expected":"Ὰͅ ᾺΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾳz"},"locale":null,"expected":"ᾼz ΑΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾳ"},"locale":null,"expected":"ᾼ ΑΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾴz"},"locale":null,"expected":"Άͅz ΆΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾴ"},"locale":null,"expected":"Άͅ ΆΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾶz"},"locale":null,"expected":"Α͂z Α͂Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾶ"},"locale":null,"expected":"Α͂ Α͂"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾷz"},"locale":null,"expected":"ᾼ͂z Α͂ΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾷ"},"locale":null,"expected":"ᾼ͂ Α͂Ι"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾼz"},"locale":null,"expected":"ᾼz ΑΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ᾼ"},"locale":null,"expected":"ᾼ ΑΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῂz"},"locale":null,"expected":"Ὴͅz ῊΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῂ"},"locale":null,"expected":"Ὴͅ ῊΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῃz"},"locale":null,"expected":"ῌz ΗΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῃ"},"locale":null,"expected":"ῌ ΗΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῄz"},"locale":null,"expected":"Ήͅz ΉΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῄ"},"locale":null,"expected":"Ήͅ ΉΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῆz"},"locale":null,"expected":"Η͂z Η͂Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῆ"},"locale":null,"expected":"Η͂ Η͂"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῇz"},"locale":null,"expected":"ῌ͂z Η͂ΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῇ"},"locale":null,"expected":"ῌ͂ Η͂Ι"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῌz"},"locale":null,"expected":"ῌz ΗΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῌ"},"locale":null,"expected":"ῌ ΗΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῒz"},"locale":null,"expected":"Ϊ̀z Ϊ̀Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῒ"},"locale":null,"expected":"Ϊ̀ Ϊ̀"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ΐz"},"locale":null,"expected":"Ϊ́z Ϊ́Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ΐ"},"locale":null,"expected":"Ϊ́ Ϊ́"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῖz"},"locale":null,"expected":"Ι͂z Ι͂Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῖ"},"locale":null,"expected":"Ι͂ Ι͂"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῗz"},"locale":null,"expected":"Ϊ͂z Ϊ͂Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῗ"},"locale":null,"expected":"Ϊ͂ Ϊ͂"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῢz"},"locale":null,"expected":"Ϋ̀z Ϋ̀Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῢ"},"locale":null,"expected":"Ϋ̀ Ϋ̀"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ΰz"},"locale":null,"expected":"Ϋ́z Ϋ́Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ΰ"},"locale":null,"expected":"Ϋ́ Ϋ́"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῤz"},"locale":null,"expected":"Ρ̓z Ρ̓Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῤ"},"locale":null,"expected":"Ρ̓ Ρ̓"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῦz"},"locale":null,"expected":"Υ͂z Υ͂Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῦ"},"locale":null,"expected":"Υ͂ Υ͂"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῧz"},"locale":null,"expected":"Ϋ͂z Ϋ͂Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῧ"},"locale":null,"expected":"Ϋ͂ Ϋ͂"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῲz"},"locale":null,"expected":"Ὼͅz ῺΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῲ"},"locale":null,"expected":"Ὼͅ ῺΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῳz"},"locale":null,"expected":"ῼz ΩΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῳ"},"locale":null,"expected":"ῼ ΩΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῴz"},"locale":null,"expected":"Ώͅz ΏΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῴ"},"locale":null,"expected":"Ώͅ ΏΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῶz"},"locale":null,"expected":"Ω͂z Ω͂Z"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῶ"},"locale":null,"expected":"Ω͂ Ω͂"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῷz"},"locale":null,"expected":"ῼ͂z Ω͂ΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῷ"},"locale":null,"expected":"ῼ͂ Ω͂Ι"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῼz"},"locale":null,"expected":"ῼz ΩΙZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ῼ"},"locale":null,"expected":"ῼ ΩΙ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬀz"},"locale":null,"expected":"Ffz FFZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬀ"},"locale":null,"expected":"Ff FF"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬁz"},"locale":null,"expected":"Fiz FIZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬁ"},"locale":null,"expected":"Fi FI"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬂz"},"locale":null,"expected":"Flz FLZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬂ"},"locale":null,"expected":"Fl FL"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬃz"},"locale":null,"expected":"Ffiz FFIZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬃ"},"locale":null,"expected":"Ffi FFI"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬄz"},"locale":null,"expected":"Fflz FFLZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬄ"},"locale":null,"expected":"Ffl FFL"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬅz"},"locale":null,"expected":"Stz STZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬅ"},"locale":null,"expected":"St ST"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬆz"},"locale":null,"expected":"Stz STZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬆ"},"locale":null,"expected":"St ST"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬓz"},"locale":null,"expected":"Մնz ՄՆZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬓ"},"locale":null,"expected":"Մն ՄՆ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬔz"},"locale":null,"expected":"Մեz ՄԵZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬔ"},"locale":null,"expected":"Մե ՄԵ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬕz"},"locale":null,"expected":"Միz ՄԻZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬕ"},"locale":null,"expected":"Մի ՄԻ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬖz"},"locale":null,"expected":"Վնz ՎՆZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬖ"},"locale":null,"expected":"Վն ՎՆ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬗz"},"locale":null,"expected":"Մխz ՄԽZ"}
+{"set":"replace","op":"get","key":"lines.sweep","replace":{"name":"ﬗ"},"locale":null,"expected":"Մխ ՄԽ"}

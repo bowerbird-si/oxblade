@@ -1,0 +1,25 @@
+{
+    "Welcome back, :name": "Welcome back, :name",
+    "messages.welcome": "JSON messages.welcome :name",
+    "messages.array": "JSON messages.array",
+    "empty": "",
+    "zero": "0",
+    "number": 5,
+    "real": 1.5,
+    "whole": 5.0,
+    "yes": true,
+    "no": false,
+    "nothing": null,
+    "list": [],
+    "object": {},
+    "table": {
+        "a": 1
+    },
+    "same": "same",
+    "big": 9.223372036854776e+18,
+    "small": 1.0e-7,
+    "Hello :name|Hi :name": "Hello :count :name|Hi :count :name",
+    "apples": "{0} no apples|{1} one apple|[2,*] :count apples",
+    "Ünïcödé :Name": "Ünïcödé :Name",
+    ":name": ":Name/:NAME/:name"
+}

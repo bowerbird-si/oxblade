@@ -1,0 +1,30 @@
+{
+    "welcome": "Hello :name",
+    "farewell": "Goodbye :name, :Name, :NAME",
+    "only_en": "English",
+    "count": 7,
+    "flag": true,
+    "none": [],
+    "table": {
+        "a": "x"
+    },
+    "nested": {
+        "deep": {
+            "key": "Deep :name"
+        }
+    },
+    "a.b": "literal a.b",
+    "a": {
+        "b": "nested a.b"
+    },
+    "list": [
+        "zero",
+        "one"
+    ],
+    "apples": "{0} none|{1} one|[2,*] :count many",
+    "plain": "apple|apples",
+    "spaced": "{0}  none \t| {1}\n one |[2,*]  many ",
+    "counts": ":count :Count :COUNT",
+    "pipe": "a|b|c|d|e|f|g",
+    "": "empty key"
+}

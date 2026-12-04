@@ -1,0 +1,20 @@
+{
+    "app": {
+        "locale": "en",
+        "fallback": "en"
+    },
+    "fallback": {
+        "locale": "nl",
+        "fallback": "en"
+    },
+    "nofallback": {
+        "locale": "en"
+    },
+    "list": {
+        "locale": "list"
+    },
+    "replace": {
+        "locale": "en",
+        "fallback": "en"
+    }
+}

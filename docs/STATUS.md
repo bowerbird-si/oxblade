@@ -17,7 +17,7 @@ packages update their own row in their pull request.
 | WP10 | Components, slots, `@aware`, class components | GIN-4506 | WP09, WP04 | done |
 | WP11 | Laravel adapter (Engine, helpers, routes, abilities, trust transport, hot reload) | GIN-2934 | WP09 | done (WP11a foundations, WP11b Engine wiring via GIN-4506) |
 | WP12 | `check` | GIN-2936 | WP05, WP09 | done (checker; `blade:check` command wired in WP11b) |
-| WP13 | Translations | GIN-3070 | WP09 | in progress (GLM) |
+| WP13 | Translations | GIN-3070 | WP09 | done: `Translator`, `JsonTranslator`, replacements and Laravel plural rules (280 locales), 4,523 Laravel fixture records; template helpers not wired yet |
 | WP14 | Extension points (directives, conditions, composers, precompilers, stringable) | GIN-3074 | WP09 | done (GIN-4506) |
 | WP15 | Pagination views | GIN-3070 | WP11 | done (HTML matches Laravel in conformance) |
 | WP16 | Mail Markdown components | GIN-3071 | WP11 | pipeline and engine wiring done; larger corpus left |

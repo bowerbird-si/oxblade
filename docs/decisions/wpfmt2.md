@@ -1,7 +1,9 @@
 # WPfmt2 formatting bridge
 
 - The bridge pins `laravel-rust-format-core` 0.1.0 at
-  `557cb5a831799612a702619d861612995dff3d5a`. Its default `markdown` and
+  `0e1eaecd7b59f2a90cba3589518ed653161ec7f4` (originally `557cb5a`; the
+  repository's history was rewritten, which changed only author and copyright
+  metadata). Its default `markdown` and
   `random` APIs are enabled with `dev-wpfmt`. The bridge already adapts
   oxblade values through `AsPhpValue`, including borrowed JSON, so the core's
   optional `serde_json` integration is unnecessary. The non-default oxblade
