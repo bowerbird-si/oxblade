@@ -1,0 +1,37 @@
+[package]
+name = "oxblade-benches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+profile = ["dep:pprof"]
+memory = ["dep:stats_alloc"]
+
+[dependencies]
+oxblade = { workspace = true, features = ["dev-wp09", "dev-wp08"] }
+stats_alloc = { version = "0.1.10", optional = true }
+
+[dev-dependencies]
+criterion = "0.8"
+minijinja = { version = "=2.24.0", features = ["loader", "json", "urlencode", "loop_controls", "preserve_order"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dependencies.pprof]
+version = "0.15"
+features = ["flamegraph"]
+optional = true
+
+[[bench]]
+name = "render"
+harness = false
+
+[[bench]]
+name = "corpus"
+harness = false
+
+[lints]
+workspace = true
