@@ -1,7 +1,7 @@
 <?php
 
 // Run with PHP 8.5. Pass an alternate Laravel 13 vendor/autoload.php as argv[1].
-require $argv[1] ?? '/home/ruttydm/.t3/worktrees/nomad/t3-beb08db0-4a85a18ed7f5fec1/vendor/autoload.php';
+require $argv[1] ?? __DIR__.'/../php/vendor/autoload.php';
 
 use Illuminate\Contracts\Support\CanBeEscapedWhenCastToString;
 use Illuminate\Support\HtmlString;

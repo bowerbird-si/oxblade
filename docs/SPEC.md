@@ -2,19 +2,17 @@
 
 Status: plan, 4 December 2026 (first version 3 December). Planning only: no engine code, no repository and no
 crate exist yet. Linear: GIN-2918 (the first plan) and GIN-3064 (full Blade parity), under "Package: Blade
-engine" in the project Laravel Rust Packages (P-GIN-20). The Nomad Watch rewrite it serves is
-the Nomad Watch rewrite plan (`docs/laravel-rust-rewrite.md` in the private Nomad repository) (epic GIN-2748).
+engine" in the project Laravel Rust Packages (P-GIN-20).
 
 Rust Blade is our own template engine for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust`
 0.2.0): **all of Laravel's Blade**, with Rust-style expressions instead of PHP. Every Blade feature has a Rust
 Blade equivalent, ported as it is where Rust allows and adjusted where Rust needs another form; the
-[parity matrix](#blade-parity) lists each one. It is the view layer of the Nomad Watch rewrite, and a public
-crate for anyone who moves a Laravel app to Rust. "Rust Blade" is the working title; the crate name is
+[parity matrix](#blade-parity) lists each one. It supports the migration of a production Laravel app and is designed
+for other migrations as a public crate. "Rust Blade" is the working title; the crate name is
 proposed under [name](#name) and needs the owner's approval.
 
-Every example below is real: the PHP Blade comes from Nomad's views (`resources/views`) or was written for this
-plan, and the expected HTML was rendered by Nomad's own Laravel 13 app on rz on 3 and 4 December 2026. Rust
-Blade must produce those bytes.
+The PHP Blade examples are adapted from production views or written for this plan. The Laravel 13
+oracle renders the checked-in fixtures. Rust Blade must produce the same bytes.
 
 ## Contents
 
@@ -45,8 +43,8 @@ Blade must produce those bytes.
 
 ## Summary
 
-- **All of Blade.** the owner's decision on 4 December 2026: Rust Blade supports everything Blade has, not only
-  what Nomad's views use. Every directive in Laravel 13's compiler (87, plus their `@end…` forms), every
+- **All of Blade.** The owner's decision on 4 December 2026: Rust Blade supports everything Blade has, not only
+  what the production views use. Every directive in Laravel 13's compiler (87, plus their `@end…` forms), every
   component feature, template inheritance, custom directives and conditions, `@inject`, `@use`, translations,
   authorization, view composers, pagination views and the mail Markdown components. Each is **Same** (Blade's
   syntax and bytes), **Adjusted** (ported with a Rust form, the reason written down), **Differs** (a
@@ -69,12 +67,12 @@ Blade must produce those bytes.
   types (`Serialize` + `oxblade::Shape` structs) in CI. Generating Rust code from templates (Askama-style) was
   rejected: every template edit would recompile the app.
 - **Where logic goes is a policy, not a limit.** A template can do what a Blade template does, short of PHP and
-  I/O. Nomad's rule stays: database work and page logic live in view models, tested in Rust; small
-  presentation logic may stay in the template as `@code`.
+  I/O. The production app keeps database work and tested page logic in view models. Small presentation
+  logic may stay in the template as `@code`.
 - **Trusted HTML by provenance, not by a marker in the data.** `{!! !!}` prints only values the app marked
   as HTML in Rust; the engine learns which values those are from the typed view model for that one render,
   so nothing in serialized data can claim to be trusted.
-- **`route()` doesn't wait for upstream.** Nomad keeps its PHP route names through an alias table that maps
+- **`route()` doesn't wait for upstream.** The app keeps its PHP route names through an alias table that maps
   each name to a handler and calls the framework's public, typed `laravel::url::route`. The upstream change
   makes `route("module::handler")` work without a table, as it does in MiniJinja, for everyone else: issue
   [laravel/rust-framework#784](https://github.com/laravel/rust-framework/issues/784) and its pull request
@@ -91,16 +89,16 @@ Blade must produce those bytes.
 - **Effort: 26 to 37.5 focused weeks** for the view stack: the engine 16.5 to 23.5 (including `check`, the
   collection library and the Laravel features), the migration CLI 4.5 to 6.5, the upstream pull request 0.5
   to 1, the rest of the formatting package and its `php` helpers 3 to 4.5 (`laravel-rust-format` already exists), and the mail
-  Markdown components 1.5 to 2. Full parity adds about 12 to 16.5 weeks to the Nomad-only plan (14 to 21).
+  Markdown components 1.5 to 2. Full parity adds about 12 to 16.5 weeks to the migration-only plan (14 to 21).
   About 10.5 to 14 of them come before the rewrite's P1: 6 to 8 weeks of calendar time with two streams.
   These are hypotheses until M0's measured sample, and the reviewers' range goes higher (Fable: 30 to 45).
-- **Full parity is a product decision.** Nomad uses few of the extra features (no `@extends`, `@component`,
+- **Full parity is a product decision.** The app uses few of the extra features (no `@extends`, `@component`,
   `@use`, `@inject`, `@aware` or `@fragment` today, 5 translation calls, 1 `@can`); they serve the public crate.
-  So the plan keeps them off Nomad's critical path, and Nomad doesn't count on them paying for themselves.
-- **The migration may get smaller.** Nomad's views make about 2,370 method calls (209 distinct names), 570 static
+  The plan keeps those features off the migration's critical path and assumes no savings from them.
+- **The migration may get smaller.** The production views make about 2,370 method calls (209 distinct names), 570 static
   calls (102 distinct) and hold 421 `@php` blocks. With the full language, call sites convert as they are; the
   work becomes one Rust function per distinct model method or app class (an estimated 150 to 250), plus the
-  few blocks that query the database (8 of the 293 multi-line ones). The Nomad-only plan expected 1,500 to
+  few blocks that query the database (8 of the 293 multi-line ones). The migration-only plan expected 1,500 to
   2,500 hand-edited sites. That may save 4 to 8 focused weeks in P1 to P3; M0 measures it before anyone counts
   on it.
 
@@ -127,7 +125,7 @@ Blade must produce those bytes.
 7. Fast: within 1.3 times MiniJinja's time on loops, includes and components (the M0 gate), aiming for
    parity. MiniJinja is a mature VM; beating it is a hope, not a promise.
 8. A drop-in `laravel::view::Engine` that runs beside MiniJinja.
-9. A migration CLI tested on Nomad's 490 views and on a public corpus of 879 Blade templates.
+9. A migration CLI tested on 490 production views and on a public corpus of 879 Blade templates.
 
 **Non-goals**
 
@@ -142,7 +140,7 @@ Blade must produce those bytes.
 
 ## Blade first, Laravel first, Rust first
 
-the owner, 4 December 2026: the engine should make porting from PHP Blade easy, but it is a Rust engine, and it
+The owner, 4 December 2026: the engine should make porting from PHP Blade easy, but it is a Rust engine, and it
 must not bend Rust towards PHP's oddities. So the plan separates three layers:
 
 | Layer | Follows | Examples |
@@ -162,68 +160,68 @@ That keeps both promises: a new template reads like Rust, and a migrated one ren
 
 ## A first look
 
-The embassies page for one country, `resources/views/embassies/country.blade.php`, shows the whole idea: the
+The library directory for one country, `resources/views/libraries/country.blade.php`, shows the whole idea: the
 page shape stays, the `@php` block moves to a view model, expressions become Rust.
 
 **PHP Blade (today, abridged)**
 
 ```blade
 <x-layouts.app :visible-heading="true">
-    <x-slot name="title">Embassies and Consulates in {{ $country->name }} - Addresses &amp; Phone Numbers</x-slot>
-    <x-slot name="description">{{ $hostedMissions->count() }} embassies and consulates in {{ $country->name }} from {{ $hostedGroups->count() }} countries, with addresses, phone numbers and services, plus local emergency numbers and missions that cover {{ $country->name }} from abroad.</x-slot>
+    <x-slot name="title">Libraries in {{ $country->name }} - Addresses &amp; Phone Numbers</x-slot>
+    <x-slot name="description">{{ $localBranches->count() }} libraries in {{ $country->name }} from {{ $localNetworks->count() }} networks, with addresses and opening hours, plus branches that serve {{ $country->name }} remotely.</x-slot>
 
     @php
-        $latestVerified = $hostedMissions->merge($responsibleMissions)->max('last_verified_at');
-        $summary = number_format($hostedMissions->count()).' '.Str::plural('mission', $hostedMissions->count()).' from '.number_format($hostedGroups->count()).' '.Str::plural('country', $hostedGroups->count());
-        if ($responsibleMissions->isNotEmpty()) {
-            $summary .= ', plus '.number_format($responsibleMissions->count()).' covering '.$country->name.' from abroad';
+        $latestVerified = $localBranches->merge($remoteBranches)->max('last_verified_at');
+        $summary = number_format($localBranches->count()).' '.Str::plural('branch', $localBranches->count()).' from '.number_format($localNetworks->count()).' '.Str::plural('network', $localNetworks->count());
+        if ($remoteBranches->isNotEmpty()) {
+            $summary .= ', plus '.number_format($remoteBranches->count()).' serving '.$country->name.' remotely';
         }
     @endphp
 
-    <x-ui.page-header :title="'Embassies and consulates in '.$country->name" :badge="$country->code" :subtitle="$summary.'.'" :crumbs="[['Embassies', route('embassies.index')], [$country->name, null]]">
+    <x-ui.page-header :title="'Libraries in '.$country->name" :badge="$country->code" :subtitle="$summary.'.'" :crumbs="[['Libraries', route('libraries.index')], [$country->name, null]]">
         @if ($latestVerified)
             <x-slot name="pills"><x-ui.pill icon="badge-check">Verified {{ \Illuminate\Support\Carbon::parse($latestVerified)->format('M Y') }}</x-ui.pill></x-slot>
         @endif
     </x-ui.page-header>
 
     <div class="ui-stack">
-        <x-embassies.emergency-strip :services="$emergencyServices" :country="$country" />
-        @if ($hostedGroups->isEmpty() && $responsibleMissions->isEmpty())
-            <x-ui.panel><x-ui.empty title="No missions mapped" icon="landmark">No embassies, consulates or regional missions have been mapped for {{ $country->name }} yet.</x-ui.empty></x-ui.panel>
+        <x-libraries.services :services="$libraryServices" :country="$country" />
+        @if ($localNetworks->isEmpty() && $remoteBranches->isEmpty())
+            <x-ui.panel><x-ui.empty title="No libraries listed" icon="landmark">No libraries or remote branches have been listed for {{ $country->name }} yet.</x-ui.empty></x-ui.panel>
         @else
-            <x-embassies.directory :country="$country" :groups="$hostedGroups" :responsible="$responsibleMissions" />
+            <x-libraries.directory :country="$country" :groups="$localNetworks" :remote="$remoteBranches" />
         @endif
     </div>
 
-    @if ($hostedMissions->isNotEmpty())
-        <x-structured-data :schema="\App\Domain\Mobility\Services\Embassy\MissionSchema::directory($country, $hostedGroups->flatMap(fn ($group) => $group['missions']))" />
+    @if ($localBranches->isNotEmpty())
+        <x-structured-data :schema="\App\Library\DirectorySchema::directory($country, $localNetworks->flatMap(fn ($group) => $group['branches']))" />
     @endif
 </x-layouts.app>
 ```
 
-**Rust Blade (`resources/views/embassies/country.blade.html`)**
+**Rust Blade (`resources/views/libraries/country.blade.html`)**
 
 ```blade
 <x-layouts.app :visible-heading="true">
-    <x-slot name="title">Embassies and Consulates in {{ country.name }} - Addresses &amp; Phone Numbers</x-slot>
-    <x-slot name="description">{{ hosted_missions.len() }} embassies and consulates in {{ country.name }} from {{ hosted_groups.len() }} countries, with addresses, phone numbers and services, plus local emergency numbers and missions that cover {{ country.name }} from abroad.</x-slot>
+    <x-slot name="title">Libraries in {{ country.name }} - Addresses &amp; Phone Numbers</x-slot>
+    <x-slot name="description">{{ local_branches.len() }} libraries in {{ country.name }} from {{ local_networks.len() }} networks, with addresses and opening hours, plus branches that serve {{ country.name }} remotely.</x-slot>
 
-    <x-ui.page-header :title="format('Embassies and consulates in {}', country.name)" :badge="country.code" :subtitle="format('{summary}.')" :crumbs="[['Embassies', route('embassies.index')], [country.name, None]]">
+    <x-ui.page-header :title="format('Libraries in {}', country.name)" :badge="country.code" :subtitle="format('{summary}.')" :crumbs="[['Libraries', route('libraries.index')], [country.name, None]]">
         @isset(latest_verified)
             <x-slot name="pills"><x-ui.pill icon="badge-check">Verified {{ date(latest_verified).format('M Y') }}</x-ui.pill></x-slot>
         @endisset
     </x-ui.page-header>
 
     <div class="ui-stack">
-        <x-embassies.emergency-strip :services="emergency_services" :country="country" />
-        @if (hosted_groups.is_empty() && responsible_missions.is_empty())
-            <x-ui.panel><x-ui.empty title="No missions mapped" icon="landmark">No embassies, consulates or regional missions have been mapped for {{ country.name }} yet.</x-ui.empty></x-ui.panel>
+        <x-libraries.services :services="library_services" :country="country" />
+        @if (local_networks.is_empty() && remote_branches.is_empty())
+            <x-ui.panel><x-ui.empty title="No libraries listed" icon="landmark">No libraries or remote branches have been listed for {{ country.name }} yet.</x-ui.empty></x-ui.panel>
         @else
-            <x-embassies.directory :country="country" :groups="hosted_groups" :responsible="responsible_missions" />
+            <x-libraries.directory :country="country" :groups="local_networks" :remote="remote_branches" />
         @endif
     </div>
 
-    @if (!hosted_missions.is_empty())
+    @if (!local_branches.is_empty())
         <x-structured-data :schema="schema" />
     @endif
 </x-layouts.app>
@@ -237,65 +235,65 @@ use laravel::view::View;
 use laravel_rust_format::core::{php::number_format, str};
 use serde::Serialize;
 
-/// The data `embassies.country` renders. `check` validates the template against these fields.
+/// The data `libraries.country` renders. `check` validates the template against these fields.
 #[derive(Serialize, oxblade::Shape, oxblade::View)]
-#[view("embassies.country")]
-pub struct EmbassyCountry {
+#[view("libraries.country")]
+pub struct LibraryCountry {
     pub country: CountryCard,
     pub summary: String,
     pub latest_verified: Option<jiff::civil::Date>,
-    pub hosted_missions: Vec<MissionCard>,
-    pub hosted_groups: Vec<MissionGroup>,
-    pub responsible_missions: Vec<MissionCard>,
-    pub emergency_services: Vec<EmergencyService>,
+    pub local_branches: Vec<BranchCard>,
+    pub local_networks: Vec<LibraryNetwork>,
+    pub remote_branches: Vec<BranchCard>,
+    pub library_services: Vec<LibraryService>,
     pub countries: Vec<CountryOption>,
     pub schema: serde_json::Value,
 }
 
-pub async fn country(country: Country, finder: EmbassyFinder) -> laravel::Result<View> {
+pub async fn country(country: Country, finder: LibraryFinder) -> laravel::Result<View> {
     let directory = finder.country_directory(&country).await?;
 
-    Ok(oxblade::view(EmbassyCountry {
+    Ok(oxblade::view(LibraryCountry {
         summary: summary(&country, &directory),
         latest_verified: directory.latest_verified(),
-        schema: mission_schema::directory(&country, &directory),
+        schema: directory_schema::directory(&country, &directory),
         country: country.into(),
-        hosted_missions: directory.hosted,
-        hosted_groups: directory.groups,
-        responsible_missions: directory.responsible,
-        emergency_services: directory.emergency_services,
+        local_branches: directory.local,
+        local_networks: directory.networks,
+        remote_branches: directory.remote,
+        library_services: directory.library_services,
         countries: CountryOption::all().await?,
     }))
 }
 
-/// "12 missions from 9 countries, plus 3 covering Portugal from abroad", with PHP's exact number format.
+/// "12 branches from 9 networks, plus 3 serving Portugal remotely", with PHP's exact number format.
 fn summary(country: &Country, directory: &Directory) -> String {
-    let (hosted, groups) = (directory.hosted.len(), directory.groups.len());
+    let (hosted, groups) = (directory.local.len(), directory.networks.len());
     let mut summary = format!(
         "{} {} from {} {}",
         number_format(hosted, 0),
-        str::plural("mission", hosted),
+        str::plural("branch", hosted),
         number_format(groups, 0),
-        str::plural("country", groups),
+        str::plural("network", groups),
     );
-    if !directory.responsible.is_empty() {
-        summary += &format!(", plus {} covering {} from abroad", number_format(directory.responsible.len(), 0), country.name);
+    if !directory.remote.is_empty() {
+        summary += &format!(", plus {} serving {} remotely", number_format(directory.remote.len(), 0), country.name);
     }
     summary
 }
 ```
 
-The `summary` logic now has a unit test of its own (`1 mission from 1 country.` is what PHP renders for one
+The `summary` logic now has a unit test of its own (`1 branch from 1 network.` is what PHP renders for one
 of each), and `check` fails the build if the template reads a field the struct doesn't have. With full
 parity the `@php` block could also stay in the template as a `@code` block ([by example](#php-becomes-code));
-Nomad moves it because it is page logic worth a test.
+The handler moves it into the view model so it can be tested independently.
 
 ## Rust Blade by example
 
 Representative pairs: PHP Blade first, Rust Blade second, then the HTML both produce. The outputs were rendered
-by Nomad's Laravel 13 app on rz on 4 December 2026 (clock frozen at 2026-12-04 10:00); examples without output
-need app classes or a request, and get conformance cases in M0. The [syntax](#syntax) section has more,
-from Nomad's own components, and [EXAMPLES.md](EXAMPLES.md) has 63 more, short and long.
+by Laravel 13 with the clock frozen at 2026-12-04 10:00. Examples without output need app classes or a
+request and get conformance cases in M0. [Syntax](#syntax) includes examples adapted from production
+components. [EXAMPLES.md](EXAMPLES.md) has 63 more.
 
 ### Arithmetic
 
@@ -328,15 +326,15 @@ for PHP's behaviour by name, `php::echo(..)`. `**` is `pow`, here `2.pow(10)`.
 ### Strings
 
 ```blade
-<a href="{{ '/cities/'.$city->slug }}" title="{{ $city->name.', '.$city->country }}">{{ $city->name }} ({{ $city->rank.'/'.$total }})</a>
+<a href="{{ '/places/'.$city->slug }}" title="{{ $city->name.', '.$city->country }}">{{ $city->name }} ({{ $city->rank.'/'.$total }})</a>
 ```
 
 ```blade
-<a href="{{ '/cities/' + city.slug }}" title="{{ city.name + ', ' + city.country }}">{{ city.name }} ({{ format('{}/{}', city.rank, total) }})</a>
+<a href="{{ '/places/' + city.slug }}" title="{{ city.name + ', ' + city.country }}">{{ city.name }} ({{ format('{}/{}', city.rank, total) }})</a>
 ```
 
 ```html
-<a href="/cities/lisbon" title="Lisbon, Portugal">Lisbon (3/412)</a>
+<a href="/places/lisbon" title="Lisbon, Portugal">Lisbon (3/412)</a>
 ```
 
 `+` joins two strings, as Rust's `String + &str` does. A number on either side is an error, as in Rust
@@ -444,7 +442,7 @@ with `let mut` to change. `@code(n -= 1)` is the one-statement form, `@let(x = �
 ```
 
 ```html
-<p>The best cities for remo... · Digital Nomad Visa · Lisbon · PT · 007.7</p>
+<p>The best parks for weeke... · Public Library Card · Lisbon · PT · 007.7</p>
 <p>20 Nov 2026 · 2 weeks ago · 2026</p>
 ```
 
@@ -519,7 +517,7 @@ The layout, `demo-layout.blade.php` (the Rust file is the same):
 
 ```blade
 <html>
-<title>@yield('title', 'Nomad')</title>
+<title>@yield('title', 'Demo Site')</title>
 <body>
     @section('sidebar')
         <p>Main sidebar</p>
@@ -712,7 +710,7 @@ Rust Blade differs only in `@pushIf(maps, 'scripts')`. Both render:
 ### Forms and attribute directives
 
 ```blade
-<form method="POST" action="/cities/lisbon/reviews">
+<form method="POST" action="/places/lisbon/feedback">
     @method('PUT')
     <input name="email" value="{{ $email }}" @class(['input', 'is-invalid' => $errors->has('email')]) @required(true) @readonly($locked)>
     @error('email')<p class="error">{{ $message }}</p>@enderror
@@ -723,7 +721,7 @@ Rust Blade differs only in `@pushIf(maps, 'scripts')`. Both render:
 ```
 
 ```blade
-<form method="POST" action="/cities/lisbon/reviews">
+<form method="POST" action="/places/lisbon/feedback">
     @method('PUT')
     <input name="email" value="{{ email }}" @class(['input', 'is-invalid' => errors.has('email')]) @required(true) @readonly(locked)>
     @error('email')<p class="error">{{ message }}</p>@enderror
@@ -734,7 +732,7 @@ Rust Blade differs only in `@pushIf(maps, 'scripts')`. Both render:
 ```
 
 ```html
-<form method="POST" action="/cities/lisbon/reviews">
+<form method="POST" action="/places/lisbon/feedback">
     <input type="hidden" name="_method" value="PUT">    <input name="email" value="ana@" class="input is-invalid" required >
     <p class="error">The email field must be a valid email address.</p>    <select name="months"><option >1</option><option selected>3</option><option >6</option></select>
     <button  style="cursor: pointer;">Send</button>
@@ -790,17 +788,17 @@ Rust Blade differs only in `@money(price)`, `@weekend(day)` and `@unlessweekend(
 ### Auth, abilities, environment, session and context
 
 ```blade
-@auth<a href="/me">Account</a>@else<a href="/login">Sign in</a>@endauth
-@can('update', $review)<a href="{{ route('reviews.edit', $review) }}">Edit</a>@endcan
-@production<script defer src="/e.js"></script>@endproduction
+@auth<a href="/profile">Account</a>@else<a href="/login">Sign in</a>@endauth
+@can('update', $review)<a href="{{ route('feedback.edit', $review) }}">Edit</a>@endcan
+@production<script defer src="/js/site.js"></script>@endproduction
 @session('status')<p class="flash">{{ $value }}</p>@endsession
 @context('tenant')<meta name="tenant" content="{{ $value }}">@endcontext
 ```
 
 ```blade
-@auth<a href="/me">Account</a>@else<a href="/login">Sign in</a>@endauth
-@can('update', review)<a href="{{ route('reviews.edit', review) }}">Edit</a>@endcan
-@production<script defer src="/e.js"></script>@endproduction
+@auth<a href="/profile">Account</a>@else<a href="/login">Sign in</a>@endauth
+@can('update', review)<a href="{{ route('feedback.edit', review) }}">Edit</a>@endcan
+@production<script defer src="/js/site.js"></script>@endproduction
 @session('status')<p class="flash">{{ value }}</p>@endsession
 @context('tenant')<meta name="tenant" content="{{ value }}">@endcontext
 ```
@@ -870,8 +868,8 @@ model gets the field.
 
 | | PHP Blade | Rust Blade |
 | --- | --- | --- |
-| File | `resources/views/cities/show.blade.php` | `resources/views/cities/show.blade.html` |
-| Rendering | `view('cities.show', $data)` | `view("cities.show", data)` or `oxblade::view(model)` |
+| File | `resources/views/places/show.blade.php` | `resources/views/places/show.blade.html` |
+| Rendering | `view('places.show', $data)` | `view("places.show", data)` or `oxblade::view(model)` |
 | Component | `resources/views/components/ui/panel.blade.php` | `resources/views/components/ui/panel.blade.html` |
 | Package view | `billing::invoice` | `billing::invoice` (the framework's namespaces) |
 
@@ -930,7 +928,7 @@ Rules for printing:
 | What | PHP Blade | Rust Blade |
 | --- | --- | --- |
 | Variable | `$title` | `title` |
-| camelCase variable | `$hostedMissions` | `hosted_missions` (the CLI renames; view models are snake_case) |
+| camelCase variable | `$localBranches` | `local_branches` (the CLI renames; view models are snake_case) |
 | Field | `$city->name`, `$city['name']` | `city.name`, `city['name']` |
 | Index | `$crumb[0]` | `crumb[0]` (lists and tuples alike) |
 | Optional chain | `$city?->country?->name` | `city?.country?.name` |
@@ -1001,7 +999,7 @@ an echo as an expression: string literals, `{ }` blocks of `if` expressions and 
 them.
 
 **Why `'…'` strings too.** Expressions often sit inside double-quoted attributes, as in
-`:title="'Embassies in ' + country.name"`. Rust has no single-quoted strings, but HTML forces the choice, and
+`:title="'Libraries in ' + country.name"`. Rust has no single-quoted strings, but HTML forces the choice, and
 keeping PHP's quotes keeps the diff small.
 
 **`format`** is string interpolation with Rust's placeholder syntax: `{}` positional, `{name}` for a
@@ -1069,7 +1067,7 @@ PHP-exact formatting; the app registers its own.
 | Encoding | `json(v)` (as `@json`), `js(v)` (as `@js`) |
 | App | anything registered with `#[oxblade::helper]`, such as `icon_tint(icon)`, `flag_url(code)` |
 
-**Formatting must match PHP byte for byte.** Nomad's views call `number_format` 777 times, and Rust's
+**Formatting must match PHP byte for byte.** The production views call `number_format` 777 times, and Rust's
 rounding is not PHP's: PHP rounds half away from zero after a pre-rounding step, Rust's `format!` rounds the
 binary value. PHP Blade:
 
@@ -1203,7 +1201,7 @@ Both render:
 
 ```html
 <nav class="ui-crumbs" aria-label="Breadcrumb">
-                        <a href="https://nomad.watch/embassies">Embassies</a><span aria-hidden="true">/</span>
+                        <a href="https://example.test/libraries">Libraries</a><span aria-hidden="true">/</span>
                                 <span  aria-current="page" >Portugal</span>
             </nav>
 <ol>
@@ -1227,7 +1225,7 @@ Both render:
 ### Local values: `@let` and `@code`
 
 `@let(tag = if filled(href) { 'a' } else { 'div' })` binds a value for the rest of the template or block.
-It replaces the one-line `@php $x = …; @endphp` blocks, about a third of Nomad's 421. Longer blocks become
+It replaces the one-line `@php $x = …; @endphp` blocks, about a third of the 421 in the production views. Longer blocks become
 `@code` ([by example](#php-becomes-code)) or, for page logic worth a test, view-model fields
 ([where logic should go](#where-logic-should-go)).
 
@@ -1323,12 +1321,12 @@ Rust Blade:
 The call site is the same in both:
 
 ```blade
-<x-ui.kpi label="Top hub" value="Lisbon" sub="54 / 100 · Portugal" href="/cities/lisbon" />
+<x-ui.kpi label="Top hub" value="Lisbon" sub="54 / 100 · Portugal" href="/places/lisbon" />
 <x-ui.kpi label="Top income tax" value="47%" tone="warn" />
 ```
 
 ```html
-<a class="ui-kpi"  href="/cities/lisbon" >
+<a class="ui-kpi"  href="/places/lisbon" >
     <span class="ui-kpi-label">Top hub</span>
     <b class="ui-kpi-value">Lisbon</b>
 ····
@@ -1357,14 +1355,14 @@ The call site is the same in both:
   attributes.
 - **One deliberate difference: no double escaping.** A literal attribute with an echo on a component
   (`<x-ui.panel title="{{ $q }}">`) is escaped on entry, and the component's `{{ $title }}` escapes it again,
-  so `Tom & Jerry` shows as `Tom &amp;amp; Jerry`. Nomad has 35 such attributes (counted on 4 December
+  so `Tom & Jerry` shows as `Tom &amp;amp; Jerry`. The production app has 35 such attributes (counted on 4 December
   2026; the first round's estimate of 84 counted more than component tags). Rust Blade escapes once. To keep parity, those attributes become bound ones (`:title="$q"`) in
   PHP on `main` first, a small pull request that also fixes the live site; then both apps print the same
   bytes.
 
 ### Named slots and slot attributes
 
-`components/ui/panel.blade.php` is Nomad's best example: optional `actions` and `footer` slots, attributes on
+`components/ui/panel.blade.php` is one example: optional `actions` and `footer` slots, attributes on
 the footer slot, a static call and `@class`. The diff from PHP to Rust Blade is one line per changed line,
 never a change of shape:
 
@@ -1426,7 +1424,7 @@ Slot rules:
   does the same, and the order matters: a `@push` or `@once` inside slot content runs before the component's
   own pushes.
 - `slot` is the default slot; a named slot is a variable with its name in snake_case, from kebab-case or
-  camelCase (`<x-slot:left-sidebar>` and Nomad's `<x-slot name="leftSidebar">`, 22 of them, both become
+  camelCase (`<x-slot:left-sidebar>` and the app's `<x-slot name="leftSidebar">`, 22 of them, both become
   `left_sidebar`; `pageHeader`, 24 of them, becomes `page_header`).
 - Slots are captured at run time on a stack, as PHP's output buffers are, so a slot declared inside `@if` or
   `@foreach` works.
@@ -1436,8 +1434,8 @@ Slot rules:
   `footer.has_actual_content()` (which ignores comments and whitespace) work as Blade's `isEmpty()` and
   `hasActualContent()`.
 - `footer.attributes` is the slot's own attribute bag.
-- Named and default slot content runs **in source order**, including a slot declared inside `@if` (Nomad's
-  embassies page does that for `pills`).
+- Named and default slot content runs **in source order**, including a slot declared inside `@if` (the app's
+  library directory does that for `pills`).
 - Before a component's children run, its incoming data is installed, so a child's `@aware` sees values
   passed explicitly; an explicit `None` is kept apart from an absent prop, and the nearest rendering component
   wins.
@@ -1449,8 +1447,8 @@ The page header shows slots, nested components and a list prop together. The cal
 `ui-concept.blade.php` changes only inside the bound attribute:
 
 ```diff
--<x-ui.page-header title="Meridian components" subtitle="Every building block." :crumbs="[['Home', route('home')], ['Design system', null]]">
-+<x-ui.page-header title="Meridian components" subtitle="Every building block." :crumbs="[['Home', route('home')], ['Design system', None]]">
+-<x-ui.page-header title="UI components" subtitle="Every building block." :crumbs="[['Home', route('home')], ['Design system', null]]">
++<x-ui.page-header title="UI components" subtitle="Every building block." :crumbs="[['Home', route('home')], ['Design system', None]]">
      <x-slot name="pills"><x-ui.pill tone="acc">Light &amp; dark</x-ui.pill></x-slot>
  </x-ui.page-header>
 ```
@@ -1458,15 +1456,15 @@ The page header shows slots, nested components and a list prop together. The cal
 ```html
 <header class="ui-page-header">
                 <nav class="ui-crumbs" aria-label="Breadcrumb">
-                                                <a href="https://nomad.watch">Home</a><span aria-hidden="true">/</span>
+                                                <a href="https://example.test">Home</a><span aria-hidden="true">/</span>
                                                                 <span  aria-current="page" >Design system</span>
                                     </nav>
-                <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://nomad.watch"},{"@type":"ListItem","position":2,"name":"Design system"}]}</script>
+                <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://example.test"},{"@type":"ListItem","position":2,"name":"Design system"}]}</script>
         <div class="ui-page-header-row">
         <div class="ui-page-header-main">
             <div class="ui-page-title">
                                                 <div class="ui-page-title-text">
-                    <h1>Meridian components</h1>
+                    <h1>UI components</h1>
                     <div class="ui-pills"><span class="ui-pill tone-acc">Light &amp; dark</span></div>                </div>
             </div>
             <p class="ui-page-sub">Every building block.</p>        </div>
@@ -1477,8 +1475,8 @@ The page header shows slots, nested components and a list prop together. The cal
 ### `@aware`
 
 `@aware(tone = 'neutral')` in a child component reads `tone` from the nearest parent component that was
-passed it, else the default. Blade's rule that a parent's `@props` default is not visible is kept. Nomad's
-views don't use `@aware` today; it is in the engine for the community and for Nomad's later components.
+passed it, else the default. Blade's rule that a parent's `@props` default is not visible is kept. The production app's
+views currently have no `@aware` calls. The engine includes it for public parity and future app components.
 
 ### Stacks and `@once`
 
@@ -1486,28 +1484,28 @@ PHP Blade (the pattern of `components/ui/country-select.blade.php` and the app l
 
 ```blade
 <main>
-    @pushOnce('scripts', 'wave-d-js')
-        <script src="/js/meridian/wave-d.js" defer></script>
+    @pushOnce('scripts', 'panel-js')
+        <script src="/js/components/panel.js" defer></script>
     @endPushOnce
-    @pushOnce('scripts', 'wave-d-js')
-        <script src="/js/meridian/wave-d.js" defer></script>
+    @pushOnce('scripts', 'panel-js')
+        <script src="/js/components/panel.js" defer></script>
     @endPushOnce
     @push('scripts')
         <script>window.page = 'taxes';</script>
     @endpush
     <p>Content</p>
 </main>
-<div id="mw-page-scripts" hidden>@stack('scripts')</div>
+<div id="page-scripts" hidden>@stack('scripts')</div>
 ```
 
-Rust Blade is identical (in Nomad's real component the `src` becomes `{{ asset('js/meridian/wave-d.js') }}`).
+Rust Blade is identical (in the production component the `src` becomes `{{ asset('js/components/panel.js') }}`).
 Both render:
 
 ```html
 <main>
                 <p>Content</p>
 </main>
-<div id="mw-page-scripts" hidden>        <script src="/js/meridian/wave-d.js" defer></script>
+<div id="page-scripts" hidden>        <script src="/js/components/panel.js" defer></script>
             <script>window.page = 'taxes';</script>
     </div>
 ```
@@ -1523,7 +1521,7 @@ Both render:
 
 ### Layouts
 
-Nomad's layouts are components (`<x-layouts.app>`, `<x-layouts.auth>`, `<x-layouts.dashboard>`) with named
+The production app's layouts are components (`<x-layouts.app>`, `<x-layouts.auth>`, `<x-layouts.dashboard>`) with named
 slots for `title`, `description`, `page_header` and `left_sidebar`, so they need nothing beyond components.
 The app layout's `@php` block becomes request facts shared once, plus values the layout computes from its
 own props and slots (see [where logic should go](#where-logic-should-go)). The rail test ports
@@ -1581,7 +1579,7 @@ Ok(view("users.index", data! { users }).fragment_if(partial, "results"))
 
 `@csrf` and `csrf_token()` read the token from `Template::session()`, never from the request in the
 background: a mail rendered during a web request has no session and must not pick up the visitor's token.
-Nomad's edge-cached pages render the guest shell and fill the logout form's token on the client
+The production app's edge-cached pages render the guest shell and fill the logout form's token on the client
 (`data-csrf`); that keeps working, because `@csrf` on a page without a session is a render error rather than
 an empty token, and the shell doesn't use it.
 
@@ -1590,27 +1588,27 @@ an empty token, and the shell doesn't use it.
 PHP Blade:
 
 ```blade
-<a href="{{ route('embassies.index') }}">Embassies</a>
-<a href="{{ route('embassies.country', 'portugal') }}">Portugal</a>
-<a href="{{ route('cities.show', ['country' => 'portugal', 'city' => 'lisbon', 'tab' => 'costs']) }}">Lisbon</a>
+<a href="{{ route('libraries.index') }}">Libraries</a>
+<a href="{{ route('libraries.country', 'portugal') }}">Portugal</a>
+<a href="{{ route('places.show', ['country' => 'portugal', 'city' => 'lisbon', 'tab' => 'costs']) }}">Lisbon</a>
 ```
 
 Rust Blade:
 
 ```blade
-<a href="{{ route('embassies.index') }}">Embassies</a>
-<a href="{{ route('embassies.country', 'portugal') }}">Portugal</a>
-<a href="{{ route('cities.show', { country: 'portugal', city: 'lisbon', tab: 'costs' }) }}">Lisbon</a>
+<a href="{{ route('libraries.index') }}">Libraries</a>
+<a href="{{ route('libraries.country', 'portugal') }}">Portugal</a>
+<a href="{{ route('places.show', { country: 'portugal', city: 'lisbon', tab: 'costs' }) }}">Lisbon</a>
 ```
 
 ```html
-<a href="https://nomad.watch/embassies">Embassies</a>
-<a href="https://nomad.watch/embassies/portugal">Portugal</a>
-<a href="https://nomad.watch/cities/portugal/lisbon?tab=costs">Lisbon</a>
+<a href="https://example.test/libraries">Libraries</a>
+<a href="https://example.test/libraries/portugal">Portugal</a>
+<a href="https://example.test/places/portugal/lisbon?tab=costs">Lisbon</a>
 ```
 
 - Positional values fill placeholders in order; a map fills them by name, and the rest become the query
-  string. `route('x', params, false)` gives a relative URL, as Laravel's third argument does (Nomad's head
+  string. `route('x', params, false)` gives a relative URL, as Laravel's third argument does (the app's head
   partial uses it).
 - **Models as parameters.** A map value (a whole city) fills a placeholder only with the field the
   placeholder names (`{city:slug}`) or the key the alias table declares for that route
@@ -1618,18 +1616,18 @@ Rust Blade:
   forum topic's route key is its `slug`, and an `id` would build a valid URL to the wrong page. `check`
   reports a map argument without a declared key; the migration CLI keeps `route('x', $topic)` and lets
   `check` flag it.
-- **Names.** Framework routes have no names: MiniJinja templates call `route("cities::show")`, matching the
+- **Names.** Framework routes have no names: MiniJinja templates call `route("places::show")`, matching the
   handler's path or any `::` suffix of it. Rust Blade accepts that form once the
   [upstream pull request](#the-upstream-pull-request) lands, and, today, names from an **alias table** the
-  app registers. Nomad keeps its 491 PHP route names that way, so `route('cities.show', …)` stays as it is in
+  app registers. The production app keeps its 491 PHP route names that way, so `route('places.show', …)` stays as it is in
   1,670 places:
 
 ```rust
 oxblade_laravel::routes! {
     "home" => handlers::home::index,
-    "embassies.index" => handlers::embassies::index,
-    "embassies.country" => handlers::embassies::country,
-    "cities.show" => handlers::cities::show,
+    "libraries.index" => handlers::libraries::index,
+    "libraries.country" => handlers::libraries::country,
+    "places.show" => handlers::places::show,
     // generated from `php artisan route:list --json`, then kept by hand
 }
 ```
@@ -1640,10 +1638,10 @@ oxblade_laravel::routes! {
   arity, because `Params` can't be built from a run-time list with public API; `url::route_to` and
   `HandlerId` aren't re-exported by the `laravel` crate). `check` verifies that every name used in a
   template exists and that its parameters fit the route's URI.
-- `url('/about')` is `laravel::url::to`. `asset('js/meridian/app.js')` goes through an asset resolver the app
-  registers (Nomad's hashed `Assets::url`); without one it is `url('/' + path)`. `vendor_asset(ns, path)`
+- `url('/about')` is `laravel::url::to`. `asset('js/app.js')` goes through an asset resolver the app
+  registers (the app's hashed `Assets::url`); without one it is `url('/' + path)`. `vendor_asset(ns, path)`
   and `vite(..)` are the framework's.
-- `route_is('tools.*')` (Nomad's `request()->routeIs(..)`) reads the current route's alias, which the
+- `route_is('forms.*')` (the app's `request()->routeIs(..)`) reads the current route's alias, which the
   adapter shares per request.
 
 ### Auth checks, abilities and feature flags
@@ -1665,9 +1663,9 @@ queries the database), while rendering is synchronous and sees JSON. Rust Blade 
   ```
 
   The template looks up `('update', post)` in it. A lookup with no entry is a render error, not a silent
-  "no": a missing check is a bug, and `check` lists which `@can` calls each view model must cover. Nomad has
+  "no": a missing check is a bug, and `check` lists which `@can` calls each view model must cover. The production app has
   one `@can`.
-- `@feature('megamenu')` … `@endfeature` reads a `features` map the app shares per request (async flag
+- `@feature('compact_nav')` … `@endfeature` reads a `features` map the app shares per request (async flag
   checks can't run during a synchronous render). The framework's `ShareFeatures` publishes into private
   request state that only MiniJinja can read, outside `data_layers()`, so until that is public the app
   shares the map itself: one line in the middleware that already resolves the flags.
@@ -1675,30 +1673,30 @@ queries the database), while rendering is synchronous and sees JSON. Rust Blade 
   `Template::session()` and binds `value`; `@context('tenant')` reads the framework's context
   (`laravel::context`, hidden values excluded) and binds `value`.
 
-Nomad's member pages work unchanged: the shell is a guest page, member details load from `/me`.
+The production app's member pages work unchanged: the shell is a guest page, member details load from `/profile`.
 
 ### `@json` and `@js`
 
 PHP Blade, Rust Blade (the same, without `$`), and their output:
 
 ```blade
-<script type="application/json" data-mw-conversions>@json($conversions)</script>
+<script type="application/json" data-conversions>@json($conversions)</script>
 <div x-data="{ tabs: @js($tabs), active: @js($active) }"></div>
 ```
 
 ```html
-<script type="application/json" data-mw-conversions>{"signup":"\u003C\/script\u003E\u003Cb\u003E","path":"\/cities\/lisbon","name":"S\u00e3o Paulo \u0026 Co\u0027s"}</script>
+<script type="application/json" data-conversions>{"signup":"\u003C\/script\u003E\u003Cb\u003E","path":"\/places\/lisbon","name":"S\u00e3o Paulo \u0026 Co\u0027s"}</script>
 <div x-data="{ tabs: JSON.parse('[\u0022overview\u0022,\u0022costs\u0022]'), active: 'it\u0027s' }"></div>
 ```
 
 `@json` is PHP's `json_encode` with `JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT`: `/` is
 escaped as `\/`, non-ASCII as `\u00e3`, and `<`, `>`, `&`, `'`, `"` as `\u003C`, `\u003E`, `\u0026`, `\u0027`, `\u0022`. `@js` is Laravel's `Js::from`: strings in single quotes, lists and
 maps through `JSON.parse('…')`. Neither is `serde_json`'s default output, so both are implemented and tested
-against PHP. Nomad uses `@js` 132 times and `@json` 17 times.
+against PHP. The production app uses `@js` 132 times and `@json` 17 times.
 
 ### Alpine, htmx and literal `@`
 
-Nomad mixes Alpine into Blade 535 times. Plain HTML attributes are never parsed as expressions, so `:class`,
+The production app mixes Alpine into Blade 535 times. Plain HTML attributes are never parsed as expressions, so `:class`,
 `@click`, `x-data` and `hx-*` pass through, echoes inside them included. On a component tag, `:name` binds an
 expression, so Alpine's `:class` is written `::class` there, exactly as in Blade.
 
@@ -1730,7 +1728,7 @@ bytes. **Adjusted** means ported in another form, for the reason given. **Differ
 behaviour is deliberately not Blade's, which a public user must know. **Deferred** means planned once
 something outside the engine exists. **Not applicable** means it can't exist in a Rust engine. M0 replaces
 this hand-made list with an inventory generated from the pinned Laravel version (every compiler method,
-public API method and lifecycle step), each with an acceptance case. Each row gets conformance cases in M0 to M5, and the counts in brackets are Nomad's
+public API method and lifecycle step), each with an acceptance case. Each row gets conformance cases in M0 to M5, and the counts in brackets are the app's
 views today.
 
 **Echoes and text**
@@ -1817,7 +1815,7 @@ views today.
 | `$slot->isEmpty()`, `hasActualContent()`, `toHtml()`, `attributes` | `slot.is_empty()`, … | Same | |
 | `$component` inside slot content (`{{ $component->formatted() }}`) | `component.formatted()` | Same | The class component's fields and exposed methods, from the caller's slot |
 | `$attributes` and all its methods, including `when`, `unless`, `all`, `$attributes['class']` and `merge(.., escape: false)` | `attributes.…`, `attributes['class']` | Same | Our port of `ComponentAttributeBag` |
-| An echo in a literal attribute on a component tag (`title="{{ $q }}"`, 35 in Nomad) | same | Differs | Escaped once, where Blade escapes twice (`&amp;amp;`); Nomad binds those attributes in PHP first ([attribute bags](#components)) |
+| An echo in a literal attribute on a component tag (`title="{{ $q }}"`, 35 in the app) | same | Differs | Escaped once, where Blade escapes twice (`&amp;amp;`); the app binds those attributes in PHP first ([attribute bags](#components)) |
 | `:$user` shorthand, `::class` for Alpine, bare attributes, `{{ $attributes }}` | `:$user` (the `$` stays as tag syntax: it marks the shorthand, not a variable), the rest the same | Adjusted | |
 | `<x-dynamic-component>` | same | Same | |
 | `@component`, `@endcomponent`, `@slot`, `@endslot`, `@componentFirst` | same | Same | |
@@ -1852,14 +1850,14 @@ views today.
 | `view:cache` | `blade:cache` | Adjusted | Compiles every view and fails on an error; compiled programs live in each process's memory, so there is nothing on disk to warm |
 | `view:clear` | none | Not applicable | No compiled files; a deploy or a restart starts clean |
 | Pagination views (`->links()`, 56) | `paginator.links()` | Adjusted | The framework's paginator serializes fields and a precomputed `links` list but has none of Laravel's methods, so the engine rebuilds them (the window, `on_each_side`, `has_pages`); Laravel's Tailwind view first, the others after P1; overridable under `vendor/pagination` |
-| Higher-order collection messages (`$xs->map->name`, `->each->delete()`) | `xs.map(\|x\| x.name)`, `xs.pluck('name')` | Adjusted | The CLI converts them; Nomad uses none |
+| Higher-order collection messages (`$xs->map->name`, `->each->delete()`) | `xs.map(\|x\| x.name)`, `xs.pluck('name')` | Adjusted | The CLI converts them; the app uses none |
 | `View::addNamespace`, `View::addLocation` | the framework's finder and package namespaces | Adjusted | |
 | Mail Markdown components (`<x-mail::message>`, `button`, `panel`, `table`, themes) | `oxblade-mail` | Same | Milestone M9: Laravel's components and themes, CommonMark, CSS inlining, the text version |
 | `@livewire`, Volt, Flux, `@inertia` | none | Not applicable | Not part of `illuminate/view`; `@inertia` can come later through the framework's Inertia support |
 
 ## Extending Rust Blade
 
-Everything an app does to Blade in a service provider has a builder method on the engine. Nomad's
+Everything an app does to Blade in a service provider has a builder method on the engine. The production app's
 registration, with each extension point:
 
 ```rust
@@ -1903,8 +1901,8 @@ namespaced by the package's view namespace where Blade's are.
 ## Where logic should go
 
 A Rust Blade template can do what a Blade template does, short of PHP and I/O. Where logic belongs is a
-policy, and Nomad's is the same as before full parity: a template is the page's markup plus presentation,
-page logic is tested Rust. Nomad's views hold 421 `@php` blocks and about 290 static calls into `App\…`, plus
+policy, and the app's is the same as before full parity: a template is the page's markup plus presentation,
+page logic is tested Rust. The production views hold 421 `@php` blocks and about 290 static calls into `App\…`, plus
 220 `Str::`, `Number::` and `Carbon::` calls. Six places take them, in this order of preference:
 
 1. **The handler's view model**, for anything about the page's data: summaries, counts, merged lists,
@@ -1975,7 +1973,7 @@ page logic is tested Rust. Nomad's views hold 421 `@php` blocks and about 290 st
    The SVGs are embedded at compile time (the Icons package).
 
 The app layout's `@php` can't be computed in a middleware alone: the document heading comes from the
-rendered `title` slot, SPA navigation combines a request flag with the layout's `spa` prop, and the megamenu
+rendered `title` slot, SPA navigation combines a request flag with the layout's `spa` prop, and compact navigation
 also depends on its `sidebar` prop. So it splits in two:
 
 1. **Request facts**, shared once per request by a middleware (a typed shared view model):
@@ -1983,7 +1981,7 @@ also depends on its `sidebar` prop. So it splits in two:
    ```rust
    #[derive(Serialize, oxblade::Shape, oxblade::Shared)]
    pub struct RequestFacts {
-       pub megamenu_flag: bool,
+       pub compact_nav_flag: bool,
        pub spa_flag: bool,
        pub conversions: Option<serde_json::Value>,
        pub current_route: Option<&'static str>,
@@ -1999,7 +1997,7 @@ also depends on its `sidebar` prop. So it splits in two:
            AppLayoutView {
                document_heading: document_heading(self.heading.as_deref(), slots.text("title")),
                spa_navigation: self.spa && facts.spa_flag,
-               megamenu: self.sidebar == "site" && facts.megamenu_flag,
+               compact_nav: self.sidebar == "site" && facts.compact_nav_flag,
            }
        }
    }
@@ -2010,12 +2008,12 @@ runs with both, then the template renders with props, slots and the computed fie
 share a name with a prop or slot (`check` rejects it). `check` adds shared view models' fields to every
 template's scope, as the framework's shared data reaches every view.
 
-### Other things Nomad's views reach for
+### Other helpers in production views
 
 | In PHP views | Count | In Rust Blade |
 | --- | ---: | --- |
 | View composers (`BreadcrumbServiceProvider`, `FilterOptionsComposer`, `AuthShowcaseComposer`) | 7 composers | A typed `.composer(..)` where it only reshapes data; the handler's view model or a shared view model where it queries |
-| Pagination: `->links()`, `->hasPages()`, `->total()`, `->firstItem()` | 56 / 51 / 62 / 11 | The framework's paginator in the view model, with Laravel's methods (`paginator.links()`, `has_pages()`, …) and Nomad's pagination view ported |
+| Pagination: `->links()`, `->hasPages()`, `->total()`, `->firstItem()` | 56 / 51 / 62 / 11 | The framework's paginator in the view model, with Laravel's methods (`paginator.links()`, `has_pages()`, …) and a port of the app's pagination view |
 | `request()->…` | 68 | Request facts in shared data (current route, query values the page shows) |
 | `now()` | 31 | `now()` over the framework's clock, so the frozen clock in parity tests applies |
 | `auth()->user()`, `auth()->check()`, `auth()->id()` | 34 | The shared `auth_user` value |
@@ -2024,7 +2022,7 @@ template's scope, as the framework's shared data reaches every view.
 ### Trusted markup in view models
 
 `{!! !!}` needs a value the engine knows is trusted. The framework's `View::with_html("body", html)` covers a
-top-level value. Nomad also has nested ones (a forum post's `formatted_content` inside a list of posts; about
+top-level value. The production app also has nested ones (a forum post's `formatted_content` inside a list of posts; about
 10 of its 27 `{!! !!}`), and view data reaches an engine as `serde_json` values, which carry no "trusted"
 flag.
 
@@ -2163,8 +2161,8 @@ it, embedded package views included) and the chain that led there:
 
 ```text
 no field `nmae` on `country` (CountryCard); it has `name`, `code`, `slug`
-  --> resources/views/embassies/country.blade.html:2:63
-  in <x-layouts.app> slot `title`, from embassies.country
+  --> resources/views/libraries/country.blade.html:2:63
+  in <x-layouts.app> slot `title`, from libraries.country
 ```
 
 Render limits stop runaway templates: depth 64 for includes and components, caps on output size, loop
@@ -2214,7 +2212,7 @@ only public framework API:
 
 The framework keeps MiniJinja for `.html`. Its own mail and error views, and any package's MiniJinja views,
 render as before. For a name without an extension the finder tries the most recently registered engine first,
-so `view("cities.show")` finds `cities/show.blade.html` before `cities/show.html`, provided the engine is
+so `view("places.show")` finds `places/show.blade.html` before `places/show.html`, provided the engine is
 registered after MiniJinja; a test pins that order for dotted names (`users.index`) and explicit file names
 (`users/index.blade.html`). A bare path-style name (`users/index`) fails the finder's name validation in 0.2.0,
 as it does for MiniJinja. A Rust
@@ -2277,7 +2275,7 @@ rule (`__to_route_field` is doc-hidden), `error(field, form)`, `feature(name)`
 (private `ShareFeatures` state), several fragments per render, Vite fonts, a public `Template::format()` for
 mail text versions, and any marker for trusted HTML inside view data.
 
-**If it is slow or declined.** Nothing in Nomad's rewrite waits for it: the alias table uses public API
+**If it is slow or declined.** Nothing in the production migration waits for it: the alias table uses public API
 (`laravel::url::route`). Only the community form `route("module::handler")` without a table needs it, and the
 engine can ship that form behind a feature once a framework release has it. We answer review comments and
 don't push for a merge.
@@ -2322,7 +2320,7 @@ don't push for a merge.
 are: an index into a list (it may be out of range at run time), a dynamic component name, a dynamic route
 name, an `Any` value (`serde_json::Value` fields), a method called on an `Any` value, a division whose divisor
 may be zero, and anything a middleware shares when the checker can't tell that the middleware ran for that
-route. Each unchecked path is listed with file, line and reason, under a stable identifier; Nomad keeps the
+route. Each unchecked path is listed with file, line and reason, under a stable identifier; the app keeps the
 accepted list in the repository, and CI fails on any new identifier (a total count would let a new unchecked
 path hide behind a resolved one). `@can` is checked for a well-formed requirement; whether the snapshot covers
 the actual user, model and key is checked at render time.
@@ -2333,7 +2331,7 @@ View data is `serde_json` by the time an engine sees it, so types must come from
 
 ```rust
 #[derive(Serialize, oxblade::Shape, oxblade::View)]
-#[view("cities.show")]
+#[view("places.show")]
 pub struct CityShow {
     pub city: CityCard,
     pub tabs: Vec<Tab>,
@@ -2374,7 +2372,7 @@ pub struct CityShow {
   warning). Inference is bidirectional where it must be: a collection method pushes its element, key and
   value types into a closure's parameters and takes the closure's result type back (`filter`, `map`,
   `reduce`, `map_with_keys`); `loop.parent` is a `Loop` inside a nested loop, not an `Option`; a fixed-length
-  list literal fits a tuple type (`[['Embassies', url], [name, None]]` for `Vec<(String, Option<String>)>`),
+  list literal fits a tuple type (`[['Libraries', url], [name, None]]` for `Vec<(String, Option<String>)>`),
   since PHP has no tuples. There is no inference across templates. Helpers and methods declare optional
   trailing parameters as `Option<T>` and variadic ones as a final slice, so `number_format(n)` and
   `number_format(n, 2, ',', '.')` both check. A function directive's arguments are unchecked (listed as
@@ -2406,19 +2404,19 @@ async fn views_pass_the_type_check(app: Application) -> laravel::Result<()> {
 ```text
 $ cargo run -- blade:check
 error: no field `ratting` on `CityCard`; did you mean `rating`?
-  --> resources/views/cities/partials/score.blade.html:14:31
+  --> resources/views/places/partials/score.blade.html:14:31
    |
 14 |     <b>{{ number_format(city.ratting, 1) }}</b>
    |                              ^^^^^^^
-   = note: `city` is `CityCard` (src/views/cities.rs:12), from `cities.show`
+   = note: `city` is `CityCard` (src/views/places.rs:12), from `places.show`
 error: `<x-ui.kpi>` needs the prop `value`
   --> resources/views/taxes/index.blade.html:31:9
-error: route `cities.show` has placeholders {country} and {city}; this call passes one positional value
+error: route `places.show` has placeholders {country} and {city}; this call passes one positional value
   --> resources/views/rankings/table.blade.html:22:30
 3 errors in 490 templates (1.8 s)
 ```
 
-A view rendered with an ad hoc `data! { .. }` map has no registered type; `check` reports it, and Nomad's
+A view rendered with an ad hoc `data! { .. }` map has no registered type; `check` reports it, and the app's
 policy is a view model for every page.
 
 ## Migration CLI
@@ -2473,7 +2471,7 @@ oxblade report migrate-report.json                                              
 "\\App\\Infrastructure\\Rendering\\Assets\\Assets::url" = "asset"
 
 [shared]
-"\\Laravel\\Pennant\\Feature::active('megamenu')" = "megamenu"
+"\\Laravel\\Pennant\\Feature::active('compact_nav')" = "compact_nav"
 "request()->routeIs" = "route_is"
 ```
 
@@ -2506,13 +2504,13 @@ agent can fill in.
 JSON for agents, Markdown for people: per file the converted and pending constructs; per kind the counts; per
 TODO the file, line, kind and original text.
 
-**Expected manual work on Nomad's 490 views.** Nomad's views make about 2,370 method calls (209 distinct
+**Expected manual work on 490 production views.** The production views make about 2,370 method calls (209 distinct
 names; the most common are collection, date, paginator and attribute methods the engine provides), 570 static
 calls (102 distinct classes and methods, half of them `Str`, `Number`, `Carbon` and `Arr`) and hold 421 `@php`
 blocks, of which 8 of the 293 multi-line ones look like I/O. With the full language, call sites convert where
 they are. The manual work becomes **one Rust function per distinct model method or app class**, an estimated
 150 to 250, written once with its PHP source beside it in the report, plus the I/O blocks, 7 composers and the
-mappings in `oxblade-migrate.toml`. The Nomad-only plan expected 1,500 to 2,500 hand-edited sites. That work
+mappings in `oxblade-migrate.toml`. The migration-only plan expected 1,500 to 2,500 hand-edited sites. That work
 still belongs to the rewrite's phases (P1 to P3 and later); the CLI's job is to convert the rest and make each
 remaining item precise.
 
@@ -2564,7 +2562,7 @@ document can't show bytes the suite doesn't check (the first draft of this plan 
 the Rust side's CI doesn't need PHP; a changed case is re-recorded with that pinned version, and a weekly job
 renders against the newest Laravel 13 and reports drift for review instead of overwriting.
 
-### Nomad's own views
+### Production views
 
 - Every migrated view renders in a test with the contract world's data, compared with the PHP app's output for
   the same world (`tests/golden` and the P0 parity crawl). With byte-identical whitespace, the normalised
@@ -2574,7 +2572,7 @@ renders against the newest Laravel 13 and reports drift for review instead of ov
 ### Corpora
 
 The lexer and the migration CLI run over `blade-syntax`'s corpus (879 templates from 8 MIT-licensed projects,
-fetched at pinned commits, not committed) and over Nomad's 490 views: no panic, a lossless round trip in
+fetched at pinned commits, not committed) and over 490 production views: no panic, a lossless round trip in
 lossless mode, and stable migration output (snapshot tests).
 
 ### Fuzzing and properties
@@ -2605,13 +2603,13 @@ Measured with Criterion on rz against MiniJinja (the version the framework uses)
 | 1,000 component calls with named slots | within 1.3 times MiniJinja's; macros with `caller()` are MiniJinja's slow path, so better is plausible but not promised |
 | The whole path, from the Rust view model to the response body | measured and published beside the warm render, since serialization is part of the cost |
 | Collection pipelines and closures (`filter`, `sort_by`, `group_by` over 1,000 rows) | within 1.3 times the same work in MiniJinja's filters; no per-element allocation for borrowed values |
-| Nomad's city overview page with world data | under 1 ms per render on rz |
-| Compiling all 490 Nomad views (what a cold start or a full reload costs) | under 200 ms |
+| A production overview page with representative data | under 1 ms per render on rz |
+| Compiling all 490 production views (what a cold start or a full reload costs) | under 200 ms |
 | `check` over all 490 views | under 10 s |
-| Memory for all compiled Nomad views | under 20 MB |
+| Memory for all compiled production views | under 20 MB |
 
 These are targets, not measurements. Milestone 0 measures both designs, a plain AST evaluator and the lowered
-instructions, on the same three real Nomad views and the same fixtures, warm render and end to end, before
+instructions, on the same three production views and the same fixtures, warm render and end to end, before
 the rest is built; the simpler one wins unless the other is clearly faster. For context, `rustblade`
 measured 2 to 2.7 times MiniJinja's time on loops, includes and components, with serialization excluded and
 the gap unprofiled by its authors.
@@ -2629,9 +2627,9 @@ should take under a minute on rz. Nothing heavy runs on the Pi: benchmarks and f
   previous one gets fixes for a month. The packages project's rule follows the framework's current minor.
 - CI runs every day against the framework's `0.x` branch, against the newest release and against the oldest
   supported one. A break gets a patch release the same day; the adapter is small on purpose.
-- Nomad's app keeps its exact framework pin and upgrades in its own pull request.
-- 0.1 ships when Nomad's P1 shell renders byte-identically; 1.0 needs Nomad in production on it, every row of
-  the parity matrix covered by conformance cases, and the security review.
+- The production app keeps its exact framework pin and upgrades in its own pull request.
+- 0.1 ships when the production app's P1 shell renders byte-identically; 1.0 requires production use, conformance
+  coverage for every row of the parity matrix, and the security review.
 
 ## Name
 
@@ -2667,7 +2665,7 @@ without code, so none is reserved early; creating the repository still waits for
 
 ## Licence, credits and the README
 
-**Licence:** MIT OR Apache-2.0, the Rust norm, and the same as both projects we borrow from.
+**Licence:** MIT. Copyright (c) 2026 Bowerbird SI.
 
 **What we build on.**
 
@@ -2687,8 +2685,7 @@ need no licence, but they are credited.
   permission notice (Taylor Otwell), in the repository and in each published crate that contains them.
 - **Laravel's files.** The pagination views (in `oxblade-laravel`) and the mail components and theme CSS (in
   `oxblade-mail`) are copied files, adapted, so those two crates carry Laravel's MIT notice themselves.
-- **Per crate.** Every published crate carries `LICENSE-MIT`, `LICENSE-APACHE` and `CREDITS.md` itself
-  (`include` in its `Cargo.toml`); a workspace-root file doesn't travel with a crate on crates.io.
+- **Per crate.** Every published crate ships with the MIT `LICENSE` and any required third-party notices.
 - **Corpora** (`blade-syntax`'s list of 879 templates) are fetched at pinned commits and never redistributed.
 - **Dependencies:** `mago-syntax` 1.62 and `inventory` are `MIT OR Apache-2.0`; `oxblade-mail` adds a
   CommonMark parser and a CSS inliner, chosen in M9 by licence (MIT, Apache-2.0 or BSD only) and by how
@@ -2711,7 +2708,6 @@ need no licence, but they are credited.
 > Used in production across multiple projects.
 
 The trust line goes in only once it is true: at least two of our apps serve production traffic through it.
-It names Bowerbird only if bwb-cloud actually uses the engine, and never names the other projects.
 
 ## Repository layout
 
@@ -2733,11 +2729,11 @@ oxblade/
   fuzz/                     cargo-fuzz targets
   examples/demo/            a small Laravel for Rust app with components, slots, stacks and check
   docs/                     SYNTAX.md, COMPONENTS.md, COLLECTIONS.md, EXTENDING.md, CHECK.md, MIGRATION.md, COMPATIBILITY.md (the parity matrix)
-  CREDITS.md                LICENSE-MIT  LICENSE-APACHE  README.md  CHANGELOG.md
+  CREDITS.md                LICENSE  README.md  CHANGELOG.md
 ```
 
 CI runs on GitHub-hosted Actions runners (`ubuntu-latest`), since the repository is public (the owner, 4 December
-2026; Jog is for our private repositories), with ginger-dev's other conventions: actions pinned by SHA, no
+2026). Actions are pinned by SHA, with no
 repository secrets. It covers build, test, clippy and rustfmt on every pull request; the
 conformance suite against committed expectations; the daily framework job; nightly fuzzing; a weekly drift
 report against the newest Laravel 13; and an **external consumer test**: a separate crate that depends on the
@@ -2751,14 +2747,14 @@ are those of the first plan (and of the Linear issues); full parity added M7 to 
 
 | # | Milestone | Content | Focused weeks |
 | --- | --- | --- | ---: |
-| M0 | Spike and naming | Both designs measured on three Nomad views against MiniJinja; conformance harness with typed fixture pairs and the first 60 cases (W1 to W12, escaping, `@json`/`@js`, stacks across depths, arithmetic and float printing); the generated parity inventory; proofs with public API only of the trust transport, `@inject` of built services, the core's `Shape` impls for framework types in an external consumer, and one partial called with two receiver types; app-method receivers measured both ways (deserialized and cached, against generated borrowed accessors over the JSON); a migration sample (a shell, a collection-heavy page, a partial with several callers, several historical PHP changes replayed by hand, and a CLI dry run counting TODOs by kind) recording manual minutes, byte mismatches and replay conflicts; name confirmed | 1.5 to 2 |
+| M0 | Spike and naming | Both designs measured on three production views against MiniJinja; conformance harness with typed fixture pairs and the first 60 cases (W1 to W12, escaping, `@json`/`@js`, stacks across depths, arithmetic and float printing); the generated parity inventory; proofs with public API only of the trust transport, `@inject` of built services, the core's `Shape` impls for framework types in an external consumer, and one partial called with two receiver types; app-method receivers measured both ways (deserialized and cached, against generated borrowed accessors over the JSON); a migration sample (a shell, a collection-heavy page, a partial with several callers, several historical PHP changes replayed by hand, and a CLI dry run counting TODOs by kind) recording manual minutes, byte mismatches and replay conflicts; name confirmed | 1.5 to 2 |
 | M1 | Core language | Lexer (compiler phases, case-insensitive names), parser with recovery, the expression language with Rust's semantics (`bool` conditions, Rust arithmetic, `+` rules, `as`, `?`, closures with block bodies, `match`, ranges, constants and enum cases), lists and maps, `php::` calls, brace-aware echoes, escaping, control flow, `@while`, `@let`, `@code` (assignment, indexed assignment, `push`, destructuring), `@unset`, attribute directives, whitespace W1 to W12, errors with lines | 2.5 to 3.5 |
 | M2 | Components and layouts | Tags, typed props, the whole attribute bag, named and bound slots, slot attributes, `@aware`, dynamic, index, class (exposed methods, `should_render`) and inline components, legacy `@component`/`@slot`, every include form, stacks by depth, `@once`, full inheritance, fragments, `@json`/`@js` | 2.5 to 3 |
 | M3 | Laravel adapter | Engine, finder, data layers, framework helpers, alias table and `route()`, auth, abilities snapshot, features, `@env`/`@session`/`@context`, `@inject` and `#[inject]`, trusted-HTML provenance, hot reload, package views, the typed fast path, `blade:cache` | 1 to 1.5 |
 | M4 | `check` | The `Shape` trait and derive (serde's attributes), the other derives, narrowing and its invalidation by mutation, `Int \| Float`, `Array<K, V>` and generic collection types through closures, methods, `@code` rules, specialization per caller type, components, includes, routes, abilities, composers, stable unchecked-path identifiers, diagnostics, the test and the console command | 3.5 to 5 |
 | M5 | Speed and hardening | Benchmarks to target (collections included), fuzzing of the larger language, security tests, `COMPATIBILITY.md` | 1 to 1.5 |
 | M7 | Library | Laravel's `Collection` and `Arr` methods by name (about 140) with Rust's semantics, Laravel's `filled`/`blank`, date values over the formatting package, the PHP-function table (about 80), `@json` flags, each tested against PHP's output where it formats | 2 to 3.5 |
-| M8a | Laravel features Nomad needs | Composers, the paginator rebuilt with Laravel's Tailwind view and Nomad's, translations (`Translator`, JSON loader, plural rules, `@lang`/`@choice`), component registration API, `@vite` | 1 to 1.5 |
+| M8a | Laravel features needed by the production app | Composers, the paginator rebuilt with Laravel's Tailwind view and the app's custom view, translations (`Translator`, JSON loader, plural rules, `@lang`/`@choice`), component registration API, `@vite` | 1 to 1.5 |
 | M8b | Laravel features for the community | Template and function directives, conditions, `stringable`, `prepare_source` and precompilers, creators, Bootstrap and simple pagination views, `@dd`/`@dump` | 1.5 to 2 |
 | | **Engine** | | **16.5 to 23.5** |
 | M6a | Migration CLI, first stage | Lossless mode, `mago-syntax` translation into the Rust-first language (with `match`, array building, destructuring, constants), the type-driven choice between Rust's form and a `php::` call, rules, the PHP-function table, config, TODO markers, report; migrates the P1 shell | 3 to 4 |
@@ -2768,7 +2764,7 @@ are those of the first plan (and of the Linear issues); full parity added M7 to 
 | M9 | Mail Markdown components | `oxblade-mail`: Laravel's mail components and themes, CommonMark, CSS inlining, the plain-text version, tested against Laravel's output | 1.5 to 2 |
 | | **View stack** | | **26 to 37.5** |
 
-The Nomad-only plan said 14 to 21 (and its first draft 9 to 14), with 2 to 4 for formatting. Full parity
+The migration-only plan said 14 to 21 (and its first draft 9 to 14), with 2 to 4 for formatting. Full parity
 adds the expression language (about 1.5 to 2 weeks in M1 and 1.5 to 2.5 in M4), the library (M7), the
 Laravel features (M8a, M8b) and mail (M9). The second review round raised M1, M4, M7 and F; Fable would plan
 30 to 45 weeks in all. These remain hypotheses until M0. Part of that may come back in the migration: an estimated 4 to 8 focused weeks less hand work in P1 to P3,
@@ -2779,11 +2775,11 @@ have run.
 
 **Against the rewrite's roadmap.** M0 to M3 and M6a run **before P1**, beside P0 (they live in their own
 repository and touch nothing on `main`): 10.5 to 14 focused weeks, about 6 to 8 weeks of calendar time with
-two streams in parallel. P1 starts when M3 renders Nomad's shell byte-identically, and migrates the shell
+two streams in parallel. P1 starts when M3 renders the production app's shell byte-identically, and migrates the shell
 with M6a.
 
 **The critical path, honestly.** P2 doesn't start before `check` (M4), the library (M7), the Laravel features
-Nomad needs (M8a), the CLI's second stage (M6b) and the part of F Nomad's views use, since P2's sections are
+needed by the app (M8a), the CLI's second stage (M6b) and the part of F its views use, since P2's sections are
 where the migration runs at scale. That is 10 to 15.5 focused weeks, about 5 to 8 calendar weeks with two
 streams, while the rewrite plan gives P1 3 to 4 weeks. So P2 starts 1 to 4 weeks after P1's own work is
 done, unless a third stream takes M7. Everything only the community needs (M5's public polish, M8b, M9 and
@@ -2795,8 +2791,8 @@ sample decides whether it is real.
 | Risk | Mitigation |
 | --- | --- |
 | **Byte parity is harder than it looks**: whitespace, escaping in props and slots, float printing, rounding, `@js`. | Conformance cases from M0, before features; every rule measured against Laravel 13. Rare leftovers can fall back to the normalised diff for a listed case. |
-| **Full parity is a large scope**: 87 directives, the attribute bag, inheritance, the collection library, translations, mail. It can delay P1. | The parity matrix is the scope, fixed and versioned; anything outside it is a new decision. The order follows Nomad: what P1 needs (M0 to M3, M6a) comes first, the rest during P1. Every row has an owner milestone and conformance cases, so "done" is measurable. |
-| **The expression language becomes a programming language**: closures, `@code`, mutation, collections. Templates grow logic that should be tested. | Nomad's policy ([where logic should go](#where-logic-should-go)) and review keep page logic in view models; `check` types all of it; no I/O, no recursion beyond components, render limits on loops and output. |
+| **Full parity is a large scope**: 87 directives, the attribute bag, inheritance, the collection library, translations, mail. It can delay P1. | The parity matrix is the scope, fixed and versioned; anything outside it is a new decision. The order follows the production migration: what P1 needs (M0 to M3, M6a) comes first, the rest during P1. Every row has an owner milestone and conformance cases, so "done" is measurable. |
+| **The expression language becomes a programming language**: closures, `@code`, mutation, collections. Templates grow logic that should be tested. | The app's policy ([where logic should go](#where-logic-should-go)) and review keep page logic in view models; `check` types all of it; no I/O, no recursion beyond components, render limits on loops and output. |
 | **Migrated templates fill up with `php::` calls**, and the code reads like PHP in Rust's clothes. | The CLI inserts one only where the types prove Rust's answer differs; `check` reports the count per template; a cleanup pass (by hand or by agent) replaces them with typed view-model fields once nobody compares bytes against PHP. |
 | **Rust-first semantics make the migration less mechanical** (truthiness, `/`, loose `==`). | The CLI decides from the view model's types; where it can't, it falls back to the `php::` helper, which is always correct, never to a guess. |
 | **Methods on app types cost a deserialization per receiver**, and need a lossless round trip (`skip`, `skip_serializing_if`, `Html` fields and custom serializers break one). | M0 measures two designs: deserialize and cache per node, against borrowed accessors the `Shape` derive generates over the JSON (no round trip, `Html` fields read as trusted nodes). The faster correct one wins; hot paths get computed fields. |
@@ -2804,11 +2800,11 @@ sample decides whether it is real.
 | **Laravel 14** moves the target. | The drift job covers Laravel 13.x; a new major gets its own conformance branch, and the engine documents which Blade it matches. |
 | **Bus factor of one** on a public crate that promises all of Blade. | `COMPATIBILITY.md` and the conformance suite make the contract checkable by anyone; issue templates ask for a failing case; the README states the maintainers. |
 | **Hoisting changes meaning**: a binding hoisted out of a PHP block widens its type and changes `isset()`. | `isset()` of an unassigned hoisted binding is false, as in PHP; reading it is an error; the CLI reports every hoist. |
-| **Performance falls short.** | M0 measures the design on real views first. Nomad's HTML is edge-cached, so MiniJinja-level speed is enough for the app; the target matters for the public crate. |
-| **Type checking has gaps**: `serde_json::Value` fields, ad hoc `data!` maps. | `Any` warnings; a view model per page as Nomad's rule; the runtime stays strict. |
+| **Performance falls short.** | M0 measures the design on real views first. The production app's HTML is edge-cached, so MiniJinja-level speed is enough for the app; the target matters for the public crate. |
+| **Type checking has gaps**: `serde_json::Value` fields, ad hoc `data!` maps. | `Any` warnings; a view model per page as the production app requires; the runtime stays strict. |
 | **Framework churn**: releases almost daily. | A thin adapter, public API only, the daily CI job, same-day patches. |
-| **The upstream pull request is slow or declined.** | Nothing in Nomad waits for it (alias table, own formatting, shared data). |
-| **Laravel ships its own Blade for Rust.** | The migration CLI and conformance suite stay useful; Nomad's templates are Blade either way. Watch the framework's roadmap; keep the engine small. |
+| **The upstream pull request is slow or declined.** | The alias table, formatting package and shared data let the migration proceed independently. |
+| **Laravel ships its own Blade for Rust.** | The migration CLI and conformance suite stay useful; the app's templates are Blade either way. Watch the framework's roadmap; keep the engine small. |
 | **Agent-migrated templates go wrong quietly.** | `check`, the byte-level full-HTML diff, the parity crawl. |
 | **The migration is bigger than the CLI**: 150 to 250 model methods and app classes to port, I/O blocks and composers to move. | The CLI lists each distinct one with its PHP source; the rewrite phases carry the work; M0 measures it on real pages before the estimates are trusted. |
 | **Semantics drift silently in migration**: PHP's loose `==`, `?:`, truthiness, numeric strings, kept keys. | Rust's semantics with `check` errors on mixed types and non-`bool` conditions; the CLI picks Rust's form only when the types prove it equal to PHP's, else the `php::` helper; conformance cases for each helper. |
@@ -2830,7 +2826,7 @@ sample decides whether it is real.
 | Blade coverage | n/a | A subset: its `COMPATIBILITY.md` leaves out `@for`, `@while`, `@php`, `@inject`, `@use`, `@auth`/`@can`, `@component`/`@slot`, `@stop`/`@append`/`@overwrite`, custom directives, and methods on app data | All of Blade, per the parity matrix |
 | Expressions | Jinja's (arithmetic, filters, tests) | No arithmetic, `format` | Arithmetic with PHP semantics, closures, casts, collection methods, `@code` |
 | Components | Macros with one `caller()` body | Blade components, slots, stacks, Rust-backed components | Blade components, slots, stacks, typed props, class and inline components |
-| Nomad's named slots (890) and `@push` (48) | `{% set %}` captures; no push | Yes | Yes |
+| Named slots in the production corpus (890) and `@push` (48) | `{% set %}` captures; no push | Yes | Yes |
 | Whitespace | Jinja's | Own rule (directive lines removed) | PHP Blade's, byte for byte |
 | Escaping of `'` | `&#039;` (the framework's own formatter) | `&#39;` | `&#039;` (as PHP) |
 | PHP-exact number formatting | n/a | Removed in 0.2.0 (0.1.0's matched PHP); its `format('{:.2}', x)` rounds as Rust (2.675 gives 2.67) | PHP's, through `laravel-rust-format` (2.68) |
@@ -2842,7 +2838,7 @@ sample decides whether it is real.
 | Data | Converted to its own values per render | Converted per render | Borrowed from the framework's JSON; no second conversion |
 | Migration from PHP Blade | None | `migrate` with TODO markers | `migrate` into the full language, TODO markers, config mappings, diff mode |
 | Maturity | Established (50 million downloads) | One author, published 3 December 2026, no real users yet (its own roadmap) | Planned |
-| Licence | Apache-2.0 | MIT OR Apache-2.0 | MIT OR Apache-2.0 |
+| Licence | Apache-2.0 | MIT OR Apache-2.0 | MIT |
 
 **Fork `rustblade`, or build fresh?** Build fresh, and credit it. Its whitespace rule (D-8) is built into
 its parser, its value model converts all data on every render, its interpreter walks the AST (whether that
@@ -2861,13 +2857,13 @@ fork.
 ## Reviews
 
 Two rounds of independent, read-only review. Each reviewer got the plan, the brief's goals and constraints,
-and the sources to check (the framework, `rustblade`, `blade-syntax`, Nomad's views, Laravel's PHP Blade in
+and the sources to check (the framework, `rustblade`, `blade-syntax`, the production views, Laravel's PHP Blade in
 `vendor/`), and was asked to challenge it; none was given this plan's own conclusions. Their points were
 checked against the sources before acting.
 
 ### First round, 3 December 2026
 
-On the Nomad-only draft: **GPT-6.2 Astra** (xhigh reasoning; the review the owner asked for), **Claude Fable
+On the migration-only draft: **GPT-6.2 Astra** (xhigh reasoning; the review the owner asked for), **Claude Fable
 5.2** and **Gemini 4 Neon**.
 
 #### Taken on board
@@ -2900,18 +2896,18 @@ On the Nomad-only draft: **GPT-6.2 Astra** (xhigh reasoning; the review the owne
 | Laravel's MIT notice must ship with adapted tests; credits must travel in each crate; a non-affiliation line; the trademark policy | all three | In the licence section and the README draft |
 | `bladers` reads as `blade-rs`; `laravel-blade` needs permission; `ox` suggests Oxc | Gemini, Fable | Fallback was `bladework`; the owner chose `oxblade` on 4 December ([name](#name)) |
 | The framework's MiniJinja already escapes `'` as `&#039;`; `view::js` uses backticks | Gemini | Corrected |
-| Blade double-escapes an echo in a literal component attribute (35 sites in Nomad, counted again in the second round) | Gemini | Rust Blade escapes once; those attributes become bound ones in PHP on `main` first |
+| Blade double-escapes an echo in a literal component attribute (35 sites in production views, counted again in the second round) | Gemini | Rust Blade escapes once; those attributes become bound ones in PHP on `main` first |
 
 #### Rejected, with reasons
 
 | Point | Raised by | Why not |
 | --- | --- | --- |
 | Relax whitespace parity to normalised HTML, keeping byte parity only for content | Gemini | Byte-identical whitespace is the owner's requirement in the brief, and the reason to build this engine rather than use `rustblade`. The cost is real (W1 to W12) but bounded and tested in M0; a `clean` whitespace mode for other users can come later. |
-| Allow `+ - * %` in templates (about 136 sites in Nomad) | Fable, Gemini (Fable: "the owner's call") | Kept out on 3 December. **Overturned on 4 December** by the owner's full-parity decision: arithmetic is in, with PHP's number semantics. |
+| Allow `+ - * %` in templates (about 136 sites in production views) | Fable, Gemini (Fable: "the owner's call") | Kept out on 3 December. **Overturned on 4 December** by the owner's full-parity decision: arithmetic is in, with PHP's number semantics. |
 | A second upstream pull request now for `feature::shared`, `token_field` and `validation_error` | Gemini | Each has a workaround (shared map, `Template::session()`, shared `errors`); opened as separate issues only if a package actually needs them, per the owner's one-change-per-PR rule. |
 | Defer diff mode until P2 proves line-diffing | Gemini | Following `main` week by week is the reason for Blade syntax; diff mode is planned with a rehearsal and conflict reporting, and its conflict rate is measured before P2 depends on it. |
 | Fork `rustblade` if it gains contributors | (first draft) | Astra was right that outside contributions alone don't settle it; the fork option now needs the owner's approval and a measured lower maintenance cost on the conformance suite. |
-| `bladework` as the first choice | Gemini | Free on crates.io, but an unrelated GitHub project (`imhilla/bladework`) already calls itself a Blade template engine. the owner chose `oxblade` on 4 December. |
+| `bladework` as the first choice | Gemini | Free on crates.io, but an unrelated GitHub project (`imhilla/bladework`) already calls itself a Blade template engine. The owner chose `oxblade` on 4 December. |
 
 ### Second round, 4 December 2026
 
@@ -2929,7 +2925,7 @@ against the sources before acting.
 | JSON loses PHP's array keys, collection identity (an empty `Collection` is truthy) and mutation | Astra, Fable | A PHP-array value model with keys, `oxblade::Collection<T>` against `Vec<T>`, mutation on `let mut` bindings ([values](#values)) |
 | `+` on numeric strings concatenates where PHP adds; `"01" == "1"` is true in PHP | Fable, Astra | CLI rules per operator and proof; `check` rejects `+` on `Any` and `Text`; loose `==` becomes `loose_eq` unless proven |
 | Int/float comparison, `%` on floats, `@json`'s float precision, `2.0 / 2` were unspecified; `sprintf` and `number_format` round differently | Fable, Astra | Specified under [expressions](#expressions); one PHP oracle per operation; `precision` and `serialize_precision` pinned |
-| Nomad uses `match` (67), array building (99 + 36), destructuring (17), enum cases and constants (about 114), multi-statement closures (114) | Fable, Gemini | All added to the language and the CLI |
+| The app uses `match` (67), array building (99 + 36), destructuring (17), enum cases and constants (about 114), multi-statement closures (114) | Fable, Gemini | All added to the language and the CLI |
 | `(a, b) in xs` was ambiguous between key/value and destructuring | Fable | Parentheses are key and value, brackets destructure |
 | Missing parity rows: `{{{ }}}`, `@{!! !!}`, multi-argument `@isset`, `@break(2)`, `$component` in slots, render closures, `Blade::extend`, `renderSections`, `Htmlable` echoes, `@class` on component tags, `$errors`, higher-order messages, `addNamespace` | Astra, Fable | Added; two hooks (`prepare_source`, `precompiler`) as Laravel has; statuses `Differs` and `Deferred` added; M0 generates the inventory from the pinned Laravel |
 | Statuses contradicted the plan: `{!! !!}`, single escaping, no I/O, strict `@switch`, `@json` flags, `@auth`, `@fonts`, `fragments` | Astra, Fable | Reclassified; the "two things only" claim is gone |
@@ -2939,7 +2935,7 @@ against the sources before acting.
 | `check`: unions, mutation invalidating narrowing, optional slots, a budget by count | Astra | Added; unchecked paths get stable identifiers |
 | Examples contradicted the rules (`@unlessweekend`, `href.is_some()`, W6 at compile time, ranges in loops, `serde(default = "info")`, two date forms) | Astra, Fable | Fixed; every published snippet runs through `check` and rendering in CI; typed fixture pairs for PHP and Rust |
 | `should_render()` runs before slots in Laravel | Astra | Stated and given a case |
-| Estimates and the critical path: P1 can't absorb the in-P1 milestones; the migration saving is unproven | all three | M1, M4, M7, F raised (26 to 37.5 in all); M8 split into Nomad's and the community's; the critical path stated; the saving is a hypothesis M0 measures |
+| Estimates and the critical path: P1 can't absorb the in-P1 milestones; the migration saving is unproven | all three | M1, M4, M7, F raised (26 to 37.5 in all); M8 split into app and community needs; the critical path stated; the saving is a hypothesis M0 measures |
 | Bare `users/index` fails the finder; `blade:clear` has nothing to clear; text-version mail needs `Template::format()`; `rustblade`'s slowness isn't proven to be AST walking; work limits for collections | Astra, Fable | Corrected |
 | Pull request #828: a name pushed twice was documented wrongly; no build with MiniJinja off | Astra, Fable | Fixed in the pull request: wording, a test, an outside crate built without MiniJinja |
 | Receivers need a lossless round trip and cost a deserialization each | Fable, Gemini | M0 measures deserialization against generated borrowed accessors |
@@ -2947,8 +2943,8 @@ against the sources before acting.
 | PHP's `strtoupper` and `ucfirst` are ASCII-only; Rust's `len()` counts bytes, not characters; `.to_string()` of a bool or `None`; keywords as map keys | Gemini | Specified; the example uses `to_ascii_uppercase()` |
 | A list literal passed to a tuple-typed prop; `date` as module, function and variable; `loop.parent`'s type; optional and variadic helper arguments; closures need bidirectional inference | Gemini | List literals fit tuples; one date form, `date(x)`; `loop.parent` typed by nesting; `Option` and slice parameters; bidirectional inference for closures |
 | The program cache keyed by a finder pointer can be reused across tests; the core needs `preserve_order` itself; the lexer must survive `>` in quoted attributes and tags over several lines | Gemini | A `Weak` key; `preserve_order` in the core; the lexer's tag forms listed |
-| Full parity is a product decision that Nomad barely uses; keep it off Nomad's path | Gemini | Said in the summary; community-only work runs off the critical path |
-| Facts: Nomad has 35 double-escaped component attributes, not 84; `rustblade` 0.2.0 removed `number_format` (0.1.0 matched PHP), has Rust-backed components and checks path, mtime and length; `Collection` lives in `illuminate/collections`; the framework already has `view::exists`; more missing rows (`<x:name>`, `@extends` with data, `@use` for functions, keyless `@pushOnce`, bag `when`/`unless`/`[]`, `$except`, `View::nest`, `renderWhen`) | Gemini | Corrected and added |
+| Full parity is a product decision that the app barely uses. Keep it off the migration's critical path | Gemini | Said in the summary; community-only work runs off the critical path |
+| Facts: the app has 35 double-escaped component attributes, not 84; `rustblade` 0.2.0 removed `number_format` (0.1.0 matched PHP), has Rust-backed components and checks path, mtime and length; `Collection` lives in `illuminate/collections`; the framework already has `view::exists`; more missing rows (`<x:name>`, `@extends` with data, `@use` for functions, keyless `@pushOnce`, bag `when`/`unless`/`[]`, `$except`, `View::nest`, `renderWhen`) | Gemini | Corrected and added |
 
 #### Rejected, with reasons
 
@@ -2960,11 +2956,11 @@ against the sources before acting.
 | Plan 30 to 45 weeks (Fable), 32 to 48 (Gemini) | Fable, Gemini | Partly: raised to 26 to 37.5. The higher ranges assume the formatting package from scratch; most of it exists. M0 re-estimates. |
 | `laravel::url::Params` beside the prelude's `routing::Params` fails to compile | Gemini | It doesn't: an explicit `use laravel::url::Params` shadows the prelude's glob import. Two glob imports would be ambiguous, though, so the pull request now says so and offers a rename. |
 | Mark trusted HTML from the view model's static `Shape` at render time instead of recording it | Gemini | The view name doesn't fix the data's type: `.with()` overrides, shared data and ad hoc `data!` maps change it. The recorded path, checked against the exact string in the final data, holds for all of them. |
-| Make `{post:slug}` public for other engines in the same pull request | Gemini | A separate, later issue: the alias table declares route keys, so Nomad doesn't need it, and the pull request stays one change. |
+| Make `{post:slug}` public for other engines in the same pull request | Gemini | A separate, later issue: the alias table declares route keys, so the app doesn't need it, and the pull request stays one change. |
 
 ### After the reviews: Rust first, 4 December 2026
 
-the owner, after the second round: "we still bend Rust towards PHP's strangeness sometimes"; the engine should be
+The owner, after the second round: "we still bend Rust towards PHP's strangeness sometimes"; the engine should be
 Blade for Laravel for Rust, easy to port to, but Rust first. Several second-round fixes had pulled PHP's
 semantics into the language (PHP truthiness, `7 / 2` as `3.5`, PHP's float echo, PHP array keys and collection
 identity). This version moves all of them into explicit `php::` helpers from `laravel-rust-format`, the package
@@ -2975,13 +2971,11 @@ M7), the CLI and the `php` helpers get bigger (M6a, F).
 
 ## Sources
 
-- Nomad Watch `main` at `33c014aa0`: `resources/views` (counts by grep), the components quoted above,
-  `app/Domain/Mobility/Http/Controllers/EmbassyController.php`.
-- Expected HTML: every PHP example rendered with `Blade::render` by Nomad's Laravel 13 app on rz,
-  3 December 2026, and the [by-example](#rust-blade-by-example) cases on 4 December 2026 (clock frozen,
-  a test layout, partials and components added through `View::addLocation` and
-  `Blade::anonymousComponentPath`, `@money` and `@weekend` registered as shown).
-- Laravel 13's `Illuminate/View/Compilers` in Nomad's `vendor/`: the 87 directive methods in `Concerns/`, the
+- A production Laravel codebase supplied the view counts and the basis for the directory example.
+- Laravel 13 renders the PHP examples. The [by-example](#rust-blade-by-example) cases use a frozen clock,
+  a test layout, partials and components registered via `View::addLocation` and
+  `Blade::anonymousComponentPath`, and the custom `@money` and `@weekend` examples.
+- Laravel 13's `Illuminate/View/Compilers`: the 87 directive methods in `Concerns/`, the
   `BladeCompiler` and `ComponentTagCompiler` API.
 - Laravel for Rust 0.2.0 (`6156f0e`, 4 December 2026): `docs/upgrade.md`, `docs/authorization.md`,
   `docs/context.md`, `docs/container.md`, `crates/http/src/routing/{url,table}.rs`; no view changes since

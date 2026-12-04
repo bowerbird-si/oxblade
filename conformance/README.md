@@ -37,7 +37,7 @@ Use `v` for a float's text representation, including `NAN`, `INF`, `-INF`, and `
 | --- | --- |
 | `session`, `old_input` | Load session keys and flash form values. Set `session._token` explicitly when testing `@csrf`. |
 | `user`, `abilities` | Set the web guard's user and define named gate results as booleans. |
-| `environment`, `context`, `url` | Set the Laravel environment, context keys, and request URL. Defaults are `production` and `https://nomad.watch/cities`. |
+| `environment`, `context`, `url` | Set the Laravel environment, context keys, and request URL. Defaults are `production` and `https://example.test/places`. |
 | `fragment`, `fragment_if` | Request a fragment by name, optionally gated by a boolean defaulting to true. |
 | `double_encode` | Set false to disable double encoding of escaped echoes. |
 | `vite` | Load the fixture manifest with `"manifest"`, or enable the fixed development URL with `"hot"`. |

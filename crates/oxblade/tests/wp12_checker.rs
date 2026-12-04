@@ -110,7 +110,7 @@ fn reports_spec_examples_and_preserves_caller_spans() {
     let index = template(
         &mut sources,
         "taxes/index.blade.html",
-        "@include('score')\n<x-ui.kpi />\n{{ route('cities.show', city.slug) }}",
+        "@include('score')\n<x-ui.kpi />\n{{ route('places.show', city.slug) }}",
     );
     let other = template(&mut sources, "cities/show.blade.html", "@include('score')");
     let views = Views(BTreeMap::from([
@@ -119,7 +119,7 @@ fn reports_spec_examples_and_preserves_caller_spans() {
     ]));
     let mut checker = Checker::new(&registry, &sources, &views);
     checker.routes.insert(
-        "cities.show".into(),
+        "places.show".into(),
         ["country", "city"]
             .map(|name| Placeholder {
                 name: name.into(),
@@ -294,7 +294,7 @@ fn enforces_binding_lifetime_and_mutability() {
 fn infers_collection_callbacks_tuple_literals_and_parent_loops() {
     let (report, sources) = check(
         r#"
-        @let(crumbs: Vec<(String, Option<String>)> = [['Embassies', '/embassies'], ['Portugal', None]])
+        @let(crumbs: Vec<(String, Option<String>)> = [['Libraries', '/libraries'], ['Portugal', None]])
         @foreach ([label, url] in crumbs){{ label }}{{ url }}@endforeach
         @foreach ((slug, group) in cities.group_by(|c| c.slug))
             @foreach (card in group.filter(|c| c.rating >= 8.0))
@@ -511,9 +511,9 @@ fn checks_route_models_aliases_and_named_arguments() {
         &mut sources,
         "root",
         r#"
-        {{ route('cities.show', {city, tab: 'visas'}) }}
-        {{ route('cities::show', city) }}
-        {{ route('cities.show', {city: count}) }}
+        {{ route('places.show', {city, tab: 'visas'}) }}
+        {{ route('places::show', city) }}
+        {{ route('places.show', {city: count}) }}
         {{ route('missing', city) }}
     "#,
     );
@@ -526,10 +526,10 @@ fn checks_route_models_aliases_and_named_arguments() {
     }];
     checker
         .routes
-        .insert("cities.show".into(), placeholders.clone());
+        .insert("places.show".into(), placeholders.clone());
     checker
         .routes
-        .insert("handlers::cities::show".into(), placeholders);
+        .insert("handlers::places::show".into(), placeholders);
     let report = checker.check(&root, &checker.scope(model));
     assert_eq!(
         errors(&report),

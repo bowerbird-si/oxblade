@@ -1,4 +1,4 @@
-<form method="POST" action="/reviews">
+<form method="POST" action="/feedback">
     @csrf
     @method('PATCH')
     <input name="email" value="{{ old('email', email) }}" @class(['input', 'is-invalid' => errors.has('email')])>

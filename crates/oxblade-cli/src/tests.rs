@@ -235,7 +235,7 @@ person = 'App\Models\Person'
     ] {
         sources.index(path, php);
     }
-    let (_, file, calls) = migration::migrate(source, "cities/show.blade.php", &config);
+    let (_, file, calls) = migration::migrate(source, "places/show.blade.php", &config);
     insta::assert_snapshot!("view_model", file.skeleton);
     let mut report = Report::default();
     report.add(file, calls, &sources, &config);

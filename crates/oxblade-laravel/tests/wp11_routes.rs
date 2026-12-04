@@ -135,16 +135,16 @@ async fn aliases_use_framework_encoding_and_only_explicit_model_keys() {
 
 #[test]
 fn route_patterns_match_the_whole_alias_in_order() {
-    assert!(route_is(Some("tools.compare.index"), "tools.*.index"));
-    assert!(route_is(Some("tools.compare.index"), "tools*compare*index"));
+    assert!(route_is(Some("forms.preview.index"), "forms.*.index"));
+    assert!(route_is(Some("forms.preview.index"), "forms*preview*index"));
     assert!(route_is(Some("home"), "home"));
     assert!(route_is(Some("home"), "home**"));
     assert!(!route_is(Some("home"), "home*home"));
     assert!(!route_is(
-        Some("tools.compare.index"),
-        "tools*index*compare"
+        Some("forms.preview.index"),
+        "forms*index*preview"
     ));
-    assert!(!route_is(Some("Tools.compare"), "tools.*"));
+    assert!(!route_is(Some("Forms.preview"), "forms.*"));
     assert!(!route_is(None, "*"));
 }
 

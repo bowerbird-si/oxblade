@@ -1,18 +1,20 @@
-"""Rehearse the same ten Nomad view changes against the built oxblade binary."""
+"""Rehearse Blade view changes against the built oxblade binary."""
+import argparse
 import hashlib
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 
-COMMITS = (
-    "0148cf46b", "776244136", "99840c2a2", "85de78afe", "dc73d6091",
-    "686704a25", "e3e20ebfd", "a37b442d1", "da0f163b3", "35d49f8dc",
-)
 VIEW_ROOT = "resources/views"
 VIEW_PATHSPEC = f":(glob){VIEW_ROOT}/**/*.blade.php"
-binary, repo = (Path(arg).resolve() for arg in sys.argv[1:])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binary", type=Path)
+parser.add_argument("repository", type=Path)
+parser.add_argument("revisions", nargs="+", help="Commits whose Blade changes to replay, in replay order")
+options = parser.parse_args()
+binary = options.binary.resolve()
+repo = options.repository.resolve()
 
 
 def git(*args):
@@ -62,11 +64,12 @@ def changed_line(patch, relative, lines):
 with tempfile.TemporaryDirectory(prefix="oxblade-rehearsal-", dir=binary.parent) as directory:
     scratch = Path(directory)
     total_views = total_edited = total_conflicts = total_hunks = 0
-    for commit in COMMITS:
+    for revision in options.revisions:
+        commit = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode().strip()
         old = f"{commit}^"
         case = scratch / commit
         # The CLI resolves file content against Git. Materialize the old inputs
-        # outside Nomad for the initial migration, including renamed/deleted files.
+        # outside the source checkout for the initial migration, including renamed/deleted files.
         ancestors = git(
             "show", "--format=", "--name-status", "-z", "--no-renames", commit, "--", VIEW_PATHSPEC
         ).split(b"\0")

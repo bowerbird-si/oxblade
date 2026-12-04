@@ -45,9 +45,9 @@ impl Engine for FactsProbe {
         assert!(facts.authenticated(None, None));
         assert!(facts.authenticated(Some("guards"), Some("admin")));
         assert!(!facts.authenticated(Some("guards"), Some("guest")));
-        assert!(facts.feature("megamenu"));
+        assert!(facts.feature("compact_nav"));
         assert!(!facts.feature("missing"));
-        assert!(facts.route_is("tools.*"));
+        assert!(facts.route_is("forms.*"));
         assert!(!facts.route_is("users.*"));
         assert!(!facts.csrf_token()?.is_empty());
         assert_eq!(
@@ -78,10 +78,10 @@ async fn provider_and_facts_use_framework_boot_and_request_state() {
         .with_routing(|routing, _| {
             routing.web(|routes| {
                 routes.post("/form", |request: Request| async move {
-                    share_route_alias("tools.form");
+                    share_route_alias("forms.entry");
                     laravel::view::share("auth_user", json!({"id": 1}));
                     laravel::view::share("guards", json!({"admin": {"id": 1}, "guest": null}));
-                    laravel::view::share("features", json!({"megamenu": true}));
+                    laravel::view::share("features", json!({"compact_nav": true}));
                     laravel::context::add("tenant", "test");
                     laravel::context::add_hidden("private", "secret");
                     request.session()?.flash(

@@ -13,7 +13,7 @@ pub(super) fn request_url(setup: &Map<String, Json>) -> &str {
     setup
         .get("url")
         .and_then(Json::as_str)
-        .unwrap_or("https://nomad.watch/cities")
+        .unwrap_or("https://example.test/places")
 }
 
 pub(super) fn configure<L: Loader>(
@@ -136,10 +136,10 @@ fn route(origin: &str, args: &[Value<'_>]) -> Result<String> {
     let name = arg_string(args.first())?;
     let pattern = match name {
         "home" => "/",
-        "embassies.index" => "/embassies",
-        "embassies.country" => "/embassies/{country}",
-        "cities.show" => "/cities/{country}/{city}",
-        "reviews.edit" => "/reviews/{review}/edit",
+        "libraries.index" => "/libraries",
+        "libraries.country" => "/libraries/{country}",
+        "places.show" => "/places/{country}/{city}",
+        "feedback.edit" => "/feedback/{review}/edit",
         _ => return Err(error(format!("unknown fixture route `{name}`"))),
     };
     let mut params = match args.get(1) {

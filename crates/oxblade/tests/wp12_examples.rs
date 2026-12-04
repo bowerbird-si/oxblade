@@ -372,7 +372,7 @@ fn every_documented_oxblade_template_type_checks() {
         Signature::new(vec![TypeDesc::String], TypeDesc::Bool),
     );
     checker.routes.insert(
-        "cities.show".into(),
+        "places.show".into(),
         vec![Placeholder {
             name: "city".into(),
             ty: TypeDesc::String,

@@ -109,11 +109,11 @@ GENERATED (0 TODOs)
 
 24.0 PHP functions you meet in views
 EXPECTED
-<p>{{ if codes.contains('pt') { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ word.ucfirst() }} · {{ slug.replace('-', ' ') }} · {{ padded.trim() }} · {{ if slug.contains('visa') { 'visa' } else { '' } }}</p>
+<p>{{ if codes.contains('pt') { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ word.ucfirst() }} · {{ slug.replace('-', ' ') }} · {{ padded.trim() }} · {{ if slug.contains('card') { 'card' } else { '' } }}</p>
 <p>{{ nums.sum() }} · {{ nums.max() }} · {{ nums.min() }} · {{ (-4).abs() }} · {{ 2.7.floor() }} · {{ 2.1.ceil() }}</p>
 <p>{!! nl2br(note) !!}</p>
 GENERATED (0 TODOs)
-<p>{{ if php::in_array('pt', codes) { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ php::ucfirst(word) }} · {{ php::str_replace('-', ' ', slug) }} · {{ php::trim(padded) }} · {{ if slug.contains('visa') { 'visa' } else { '' } }}</p>
+<p>{{ if php::in_array('pt', codes) { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ php::ucfirst(word) }} · {{ php::str_replace('-', ' ', slug) }} · {{ php::trim(padded) }} · {{ if slug.contains('card') { 'card' } else { '' } }}</p>
 <p>{{ php::array_sum(nums) }} · {{ php::max(nums) }} · {{ php::min(nums) }} · {{ (-4).abs() }} · {{ php::echo(2.7.floor()) }} · {{ php::echo(2.1.ceil()) }}</p>
 <p>{!! nl2br(note) !!}</p>
 
@@ -295,7 +295,7 @@ GENERATED (0 TODOs)
 
 51.0 CSRF, method spoofing, old input and errors
 EXPECTED
-<form method="POST" action="/reviews">
+<form method="POST" action="/feedback">
     @csrf
     @method('PATCH')
     <input name="email" value="{{ old('email', email) }}" @class(['input', 'is-invalid' => errors.has('email')])>
@@ -304,7 +304,7 @@ EXPECTED
     <input type="checkbox" name="remote" @checked(filled(old('remote')))>
 </form>
 GENERATED (0 TODOs)
-<form method="POST" action="/reviews">
+<form method="POST" action="/feedback">
     @csrf
     @method('PATCH')
     <input name="email" value="{{ old('email', email) }}" @class(['input', 'is-invalid' => errors.has('email')])>
@@ -315,14 +315,14 @@ GENERATED (0 TODOs)
 
 52.0 Auth and abilities
 EXPECTED
-@auth<a href="/me">{{ auth_user.name }}</a>@else<a href="/login">Sign in</a>@endauth
+@auth<a href="/profile">{{ auth_user.name }}</a>@else<a href="/login">Sign in</a>@endauth
 @guest<p>Guests see the summary only.</p>@endguest
-@can('edit-city')<a href="/admin/cities/lisbon">Edit</a>@endcan
+@can('edit-city')<a href="/admin/places/lisbon">Edit</a>@endcan
 @cannot('delete-city')<span>Can't delete</span>@endcannot
 GENERATED (1 TODOs)
-@auth<a href="/me">{{ todo('auth()->user()->name') }}</a>@else<a href="/login">Sign in</a>@endauth
+@auth<a href="/profile">{{ todo('auth()->user()->name') }}</a>@else<a href="/login">Sign in</a>@endauth
 @guest<p>Guests see the summary only.</p>@endguest
-@can('edit-city')<a href="/admin/cities/lisbon">Edit</a>@endcan
+@can('edit-city')<a href="/admin/places/lisbon">Edit</a>@endcan
 @cannot('delete-city')<span>Can't delete</span>@endcannot
 
 55.0 An Alpine and htmx widget
@@ -331,7 +331,7 @@ EXPECTED
     @foreach (tab in tabs)
     <button @click="tab = '{{ tab }}'" :class="{ 'is-active': tab === '{{ tab }}' }">{{ tab.ucfirst() }}</button>
     @endforeach
-    <div hx-get="/cities/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
+    <div hx-get="/places/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
 GENERATED (0 TODOs)
@@ -339,7 +339,7 @@ GENERATED (0 TODOs)
     @foreach (tab in tabs)
     <button @click="tab = '{{ tab }}'" :class="{ 'is-active': tab === '{{ tab }}' }">{{ php::ucfirst(tab) }}</button>
     @endforeach
-    <div hx-get="/cities/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
+    <div hx-get="/places/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
 

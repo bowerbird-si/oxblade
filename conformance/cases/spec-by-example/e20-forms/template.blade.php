@@ -1,4 +1,4 @@
-<form method="POST" action="/cities/lisbon/reviews">
+<form method="POST" action="/places/lisbon/feedback">
     @method('PUT')
     <input name="email" value="{{ $email }}" @class(['input', 'is-invalid' => $errors->has('email')]) @required(true) @readonly($locked)>
     @error('email')<p class="error">{{ $message }}</p>@enderror

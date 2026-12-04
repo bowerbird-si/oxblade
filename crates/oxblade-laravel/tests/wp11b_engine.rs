@@ -83,7 +83,7 @@ async fn request_helpers_components_pagination_fragments_and_trust() {
 <x-panel>
 <a href="{{ route('go', None, false) }}">{{ config('app.name') }}</a>
 <a href="{{ route('home') }}" data-relative="{{ route('home', None, false) }}">Home</a>
-<b>{{ asset('app.css') }}|{{ route_is('tools.*') }}|{{ csp_nonce() }}|{{ now().year }}</b>
+<b>{{ asset('app.css') }}|{{ route_is('forms.*') }}|{{ csp_nonce() }}|{{ now().year }}</b>
 <form>@csrf @method('DELETE')<input value="{{ old('name') }}:{{ old('cart.items.0') }}"></form>
 @error('email', 'login')<em>{{ message }}</em>@enderror
 <i>{{ errors.first('email') }}</i>
@@ -92,7 +92,7 @@ async fn request_helpers_components_pagination_fragments_and_trust() {
 @can('edit', post)<b>edit</b>@endcan
 @canany(['delete', 'edit'], post)<b>either</b>@endcanany
 @cannot('delete', post)<b>cannot delete</b>@endcannot
-@feature('megamenu')<b>menu</b>@endfeature
+@feature('compact_nav')<b>menu</b>@endfeature
 @env('staging')<b>staging</b>@endenv
 @production<b>wrong environment</b>@endproduction
 @session('status')<b>{{ value }}</b>@endsession
@@ -138,10 +138,10 @@ async fn request_helpers_components_pagination_fragments_and_trust() {
             routing.web(|routes| {
                 routes.post("/form", |request: Request| async move {
                     laravel::view::share("auth_user", json!({"staff": {"id": 1}, "anon": null}));
-                    laravel::view::share("features", json!({"megamenu": true}));
+                    laravel::view::share("features", json!({"compact_nav": true}));
                     laravel::context::add("tenant", "tenant context");
                     laravel::context::add_hidden("private", "untouchable");
-                    share_route_alias("tools.form");
+                    share_route_alias("forms.entry");
                     laravel::view::use_csp_nonce("view-nonce");
                     request
                         .session()?
@@ -166,7 +166,7 @@ async fn request_helpers_components_pagination_fragments_and_trust() {
                         },
                         abilities,
                         pagination: serde_json::to_value(
-                            Paginator::new(vec!["Porto", "Lisbon"], 8, 2, 2).with_path("/cities"),
+                            Paginator::new(vec!["Porto", "Lisbon"], 8, 2, 2).with_path("/places"),
                         )
                         .unwrap(),
                     })?;
@@ -216,7 +216,7 @@ async fn request_helpers_components_pagination_fragments_and_trust() {
         "<b>tenant context</b>",
         "<strong>trusted</strong> <span>markup</span>",
         "<p>Porto</p><p>Lisbon</p>",
-        "href=\"/cities?page=3\"",
+        "href=\"/places?page=3\"",
     ] {
         response.assert_see_html(html);
     }
@@ -410,24 +410,24 @@ async fn both_pagination_cases_match_the_php_oracle() {
     );
     let app = Application::configure()
         .for_testing(root.path())
-        .with_env("APP_URL", "https://nomad.watch")
+        .with_env("APP_URL", "https://example.test")
         .with_views(|views, _| {
             views.engine(
                 "blade.html",
                 BladeEngine::new().routes(routes! {
-                    "cities.show" => city_show { country, city },
+                    "places.show" => city_show { country, city },
                 }),
             );
         })
         .with_routing(|routing, _| {
             routing.routes(|routes| {
-                routes.get("/cities/{country}/{city}", city_show);
+                routes.get("/places/{country}/{city}", city_show);
             });
         })
         .create();
     app.scope(async || {
         let cities = Paginator::new(vec!["Porto", "Lisbon"], 8, 2, 2)
-            .with_path("https://nomad.watch/cities");
+            .with_path("https://example.test/places");
         let directive = view("directive", json!({"cities": cities}))
             .render()
             .unwrap();
@@ -437,7 +437,7 @@ async fn both_pagination_cases_match_the_php_oracle() {
             "{DIRECTIVE}"
         );
         let cities = Paginator::new(vec![json!({"name": "Porto", "slug": "porto"})], 1, 15, 1)
-            .with_path("https://nomad.watch/cities");
+            .with_path("https://example.test/places");
         let example = view("example", json!({"cities": cities})).render().unwrap();
         assert_eq!(
             example.as_str(),

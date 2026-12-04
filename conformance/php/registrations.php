@@ -11,10 +11,10 @@ Blade::component('alert', Alert::class);
 
 foreach ([
     'home' => '/',
-    'embassies.index' => '/embassies',
-    'embassies.country' => '/embassies/{country}',
-    'cities.show' => '/cities/{country}/{city}',
-    'reviews.edit' => '/reviews/{review}/edit',
+    'libraries.index' => '/libraries',
+    'libraries.country' => '/libraries/{country}',
+    'places.show' => '/places/{country}/{city}',
+    'feedback.edit' => '/feedback/{review}/edit',
 ] as $name => $uri) {
     Route::get($uri, static fn (): string => '')->name($name);
 }
