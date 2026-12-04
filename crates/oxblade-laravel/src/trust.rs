@@ -1,0 +1,153 @@
+use std::collections::HashSet;
+use std::marker::PhantomData;
+
+use crate::fail;
+use laravel::view::{DataLayers, Html, View};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+mod serializer;
+use serializer::{Provenance, TreeSerializer, pointer_segment};
+
+/// The reserved markup entry carrying provenance. Engines must omit it from template locals.
+pub const TRUST_KEY: &str = "__oxblade_trust";
+
+/// Builds the framework view named by the model, recording provenance for its trusted HTML.
+///
+/// Returns an error when the model cannot serialize to a JSON object.
+#[track_caller]
+pub fn view(model: impl oxblade::View) -> laravel::Result<View> {
+    prepare_view(model)?.build()
+}
+
+/// Serializes the typed model before applying any plain-data overrides.
+pub fn prepare_view<T: oxblade::View>(model: T) -> laravel::Result<ViewBuilder> {
+    let tree = model.serialize(TreeSerializer).map_err(|error| {
+        fail(format!(
+            "view '{}': could not serialize model: {error}",
+            T::NAME
+        ))
+    })?;
+    let Value::Object(data) = tree.value else {
+        return Err(fail(format!(
+            "view '{}': model must serialize to an object",
+            T::NAME
+        )));
+    };
+    if data.contains_key(TRUST_KEY) {
+        return Err(fail(format!(
+            "view '{}': '{TRUST_KEY}' is reserved",
+            T::NAME
+        )));
+    }
+    Ok(ViewBuilder {
+        name: T::NAME,
+        data,
+        provenance: tree.provenance,
+    })
+}
+
+/// A typed view and its model data before conversion into a framework view.
+pub struct ViewBuilder {
+    name: &'static str,
+    data: Map<String, Value>,
+    provenance: Provenance,
+}
+
+impl ViewBuilder {
+    /// Replaces a field with plain JSON data, discarding the field's trust records.
+    pub fn with(mut self, name: &str, value: impl Serialize) -> laravel::Result<Self> {
+        if name == TRUST_KEY {
+            return Err(fail(format!("'{TRUST_KEY}' is reserved")));
+        }
+        let value = serde_json::to_value(value).map_err(|error| {
+            fail(format!(
+                "view '{}': could not serialize override '{name}': {error}",
+                self.name
+            ))
+        })?;
+        let root = format!("/{}", pointer_segment(name));
+        self.provenance.retain(|(pointer, _)| {
+            pointer != &root
+                && !pointer
+                    .strip_prefix(&root)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        });
+        self.data.insert(name.to_owned(), value);
+        Ok(self)
+    }
+
+    /// Converts the data into a Laravel view and attaches the private markup entry.
+    #[track_caller]
+    pub fn build(self) -> laravel::Result<View> {
+        let view = laravel::view::view(self.name, self.data);
+        if self.provenance.is_empty() {
+            return Ok(view);
+        }
+        let record = serde_json::to_string(&self.provenance)
+            .map_err(|error| fail(format!("could not serialize view provenance: {error}")))?;
+        Ok(view.with_html(TRUST_KEY, Html::raw(record)))
+    }
+}
+
+/// The JSON nodes whose current value matches the view's recorded trusted HTML.
+///
+/// Membership is by node identity. Reusing an original node retains its trust and copying it
+/// into a new JSON value yields plain data.
+#[derive(Debug, Default)]
+pub struct TrustedNodes<'a> {
+    nodes: HashSet<*const Value>,
+    lifetime: PhantomData<&'a Value>,
+}
+
+impl<'a> TrustedNodes<'a> {
+    /// Resolves recorded JSON pointers through the final framework data layers.
+    ///
+    /// Call before exposing template locals, and exclude [`TRUST_KEY`] from all locals.
+    /// Explicit HTML passed through the framework's markup layer is handled separately.
+    pub fn from_layers(layers: DataLayers<'a>) -> Self {
+        let Some(record) = layers.markup.iter().find(|(name, _)| name == TRUST_KEY) else {
+            return Self::default();
+        };
+        let Ok(provenance) = serde_json::from_str::<Provenance>(record.1.as_str()) else {
+            return Self::default();
+        };
+        let nodes = provenance
+            .iter()
+            .filter_map(|(pointer, expected)| {
+                let path = pointer.strip_prefix('/')?;
+                let (key, tail) = path
+                    .split_once('/')
+                    .map_or((path, ""), |(key, _)| (key, &path[key.len()..]));
+                let name = key.replace("~1", "/").replace("~0", "~");
+                let field = layers.view.get(&name)?;
+                let final_field = data_field(layers, &name)?;
+                if !std::ptr::eq(field, final_field) {
+                    return None;
+                }
+                let node = final_field.pointer(tail)?;
+                (node.as_str() == Some(expected)).then_some(std::ptr::from_ref(node))
+            })
+            .collect();
+        Self {
+            nodes,
+            lifetime: PhantomData,
+        }
+    }
+
+    /// Whether this exact JSON value is a trusted node.
+    pub fn contains(&self, value: &Value) -> bool {
+        self.nodes.contains(&std::ptr::from_ref(value))
+    }
+}
+
+pub(crate) fn data_field<'a>(layers: DataLayers<'a>, name: &str) -> Option<&'a Value> {
+    if name == TRUST_KEY || layers.markup.iter().any(|(key, _)| key == name) {
+        return None;
+    }
+    layers
+        .view
+        .get(name)
+        .or_else(|| layers.request.get(name))
+        .or_else(|| layers.shared.get(name))
+}

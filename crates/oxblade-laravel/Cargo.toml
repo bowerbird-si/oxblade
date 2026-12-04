@@ -11,10 +11,17 @@ publish.workspace = true
 
 [features]
 dev-wp15 = ["dep:serde_json", "oxblade/dev-wp01"]
+dev-wp11 = ["dep:laravel-rust", "dep:serde", "dep:serde_json", "oxblade/dev-wp05", "oxblade/dev-wp03"]
+route-named = ["dev-wp11"]
 
 [dependencies]
+laravel-rust = { version = "0.2", default-features = false, optional = true }
+serde = { workspace = true, optional = true }
 oxblade.workspace = true
 serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [lints]
 workspace = true

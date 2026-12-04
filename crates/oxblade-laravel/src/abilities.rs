@@ -1,0 +1,93 @@
+use std::collections::BTreeMap;
+
+use laravel::auth::{Ability, Authorizable};
+use laravel::url::RouteParam;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::fail;
+
+/// An already evaluated set of policy decisions, keyed by ability and model route key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, oxblade::Shape)]
+#[serde(transparent)]
+pub struct Abilities(BTreeMap<String, BTreeMap<String, bool>>);
+
+impl Abilities {
+    /// Starts evaluating policies for the given user.
+    pub fn for_user<U: Authorizable>(user: &U) -> AbilityChecks<'_, U> {
+        AbilityChecks {
+            user,
+            snapshot: Self::default(),
+        }
+    }
+
+    /// Returns a previously checked decision. A missing decision is a render error.
+    pub fn allows(&self, name: &str, route_key: &str) -> laravel::Result<bool> {
+        self.0
+            .get(name)
+            .and_then(|checks| checks.get(route_key))
+            .copied()
+            .ok_or_else(|| missing(name, route_key))
+    }
+}
+
+/// A policy evaluator that borrows the user only while the handler builds the view data.
+pub struct AbilityChecks<'a, U> {
+    user: &'a U,
+    snapshot: Abilities,
+}
+
+impl<U: Authorizable> AbilityChecks<'_, U> {
+    /// Runs a framework policy for each model and records every grant or denial.
+    ///
+    /// The name is explicit because framework policy function values carry no public name.
+    /// Each model supplies the same route key it uses for framework URL generation.
+    pub async fn check<'models, Model: RouteParam + Sync + 'models, Kind>(
+        mut self,
+        name: &str,
+        policy: impl Ability<U, &'models Model, Kind>,
+        models: &'models [Model],
+    ) -> laravel::Result<Self> {
+        let decisions = self.snapshot.0.entry(name.to_owned()).or_default();
+        for model in models {
+            let key = model.to_route_param();
+            decisions.insert(key, self.user.can(policy, model).await?);
+        }
+        Ok(self)
+    }
+
+    /// Runs a policy that takes no model, using the empty route key for the decision.
+    pub async fn check_global<Kind>(
+        mut self,
+        name: &str,
+        policy: impl Ability<U, (), Kind>,
+    ) -> laravel::Result<Self> {
+        let allowed = self.user.can(policy, ()).await?;
+        self.snapshot
+            .0
+            .entry(name.to_owned())
+            .or_default()
+            .insert(String::new(), allowed);
+        Ok(self)
+    }
+
+    /// Produces the snapshot for a view model, releasing the borrow of the user.
+    pub fn finish(self) -> Abilities {
+        self.snapshot
+    }
+}
+
+/// Looks up a previously evaluated ability in a JSON snapshot produced by [`Abilities`].
+pub fn ability(snapshot: &Value, name: &str, route_key: &str) -> laravel::Result<bool> {
+    snapshot
+        .get(name)
+        .and_then(|checks| checks.get(route_key))
+        .and_then(Value::as_bool)
+        .ok_or_else(|| missing(name, route_key))
+}
+
+fn missing(name: &str, route_key: &str) -> laravel::Error {
+    fail(format!(
+        "ability '{name}' was not checked for route key '{route_key}'"
+    ))
+}
