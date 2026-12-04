@@ -1,0 +1,5 @@
+error: Shape cannot model serde attribute `other`; use #[shape(as = Type)] to describe its wire representation
+ --> tests/ui/unsupported_variant.rs:7:13
+  |
+7 |     #[serde(other)]
+  |             ^^^^^

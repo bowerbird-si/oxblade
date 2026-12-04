@@ -1,0 +1,5 @@
+error: Shape cannot model serde attribute `from`; use #[shape(as = Type)] to describe its wire representation
+ --> tests/ui/unsupported_container.rs:4:9
+  |
+4 | #[serde(from = "String")]
+  |         ^^^^
