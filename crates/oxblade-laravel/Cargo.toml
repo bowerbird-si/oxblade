@@ -9,8 +9,12 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+dev-wp15 = ["dep:serde_json", "oxblade/dev-wp01"]
+
 [dependencies]
 oxblade.workspace = true
+serde_json = { workspace = true, optional = true }
 
 [lints]
 workspace = true
