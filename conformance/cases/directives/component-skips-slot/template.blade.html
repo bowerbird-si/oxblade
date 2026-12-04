@@ -1,0 +1,1 @@
+<x-alert>@push('s')hidden @endpush</x-alert> @stack('s', 'empty')

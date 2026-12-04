@@ -1,0 +1,1 @@
+@pushOnce('s', 'key')A @endpushOnce @pushOnce('s', 'key')B @endpushOnce @stack('s')

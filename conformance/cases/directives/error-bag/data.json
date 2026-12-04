@@ -1,0 +1,12 @@
+{
+  "errors": {
+    "$errors": {
+      "login": {
+        "email": [
+          "Invalid <email>"
+        ]
+      },
+      "default": {}
+    }
+  }
+}

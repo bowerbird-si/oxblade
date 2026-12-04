@@ -1,0 +1,5 @@
+@foreach ((country, group) in cities.group_by('country'))
+<h4>{{ country }} ({{ group.len() }})</h4>
+@endforeach
+<p>{{ cities.key_by('slug').keys().join(', ') }}</p>
+<p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>

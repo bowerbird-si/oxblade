@@ -1,0 +1,16 @@
+{
+  "sections": {
+    "costs": {
+      "enabled": true,
+      "title": "costs"
+    },
+    "safety": {
+      "enabled": false,
+      "title": "safety"
+    },
+    "visas": {
+      "enabled": true,
+      "title": "visas"
+    }
+  }
+}

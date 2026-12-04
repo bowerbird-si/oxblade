@@ -1,0 +1,14 @@
+{
+  "email": "ana@",
+  "locked": false,
+  "months": 3,
+  "errors": {
+    "$errors": {
+      "default": {
+        "email": [
+          "The email field must be a valid email address."
+        ]
+      }
+    }
+  }
+}

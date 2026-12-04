@@ -1,0 +1,12 @@
+@code
+    let tone = match () {
+        _ if score >= 80 => 'ok',
+        _ if score >= 50 => 'warn',
+        _ => 'bad',
+    };
+    let mut classes = ['score', 'score-' + tone];
+    if highlight {
+        classes.push('is-highlighted');
+    }
+@endcode
+<b class="{{ classes.join(' ') }}">{{ score }}</b>

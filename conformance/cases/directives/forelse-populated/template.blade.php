@@ -1,0 +1,1 @@
+@forelse($items as $item){{ $item }}@empty empty @endforelse

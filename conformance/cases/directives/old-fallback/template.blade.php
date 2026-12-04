@@ -1,0 +1,1 @@
+{{ old('name', 'Default') }}|{{ old('town', 'Unknown') }}

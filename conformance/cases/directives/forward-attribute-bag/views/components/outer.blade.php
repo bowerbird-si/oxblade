@@ -1,0 +1,1 @@
+<x-inner {{ $attributes }} />

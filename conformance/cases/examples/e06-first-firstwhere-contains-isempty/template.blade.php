@@ -1,0 +1,1 @@
+<p>{{ $cities->first()->name }} · {{ $cities->firstWhere('slug', 'porto')->name }} · {{ $cities->contains('slug', 'faro') ? 'has Faro' : 'no Faro' }} · {{ $cities->isEmpty() ? 'empty' : 'not empty' }}</p>

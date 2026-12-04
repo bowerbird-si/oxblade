@@ -1,0 +1,17 @@
+@props(title: Option<String> = None, subtitle: Option<String> = None, icon: Option<String> = None, flush: bool = false, level: u8 = 2)
+{{-- Card with optional header (title, subtitle, icon, actions slot) and footer slot (its attributes land on the footer). flush = no body padding (tables, maps). --}}
+<section {{ attributes.class(['ui-panel']) }}>
+    @if (filled(title) || isset(actions))
+        <header class="ui-panel-head">
+            <div class="ui-panel-heading">
+                @if (filled(title))
+                    <h{{ level }} class="ui-panel-title">@if (filled(icon))<span class="ui-tint tint-{{ icon_tint(icon) }}" aria-hidden="true"><x-ico :name="icon" :emoji="icon" :size="15" /></span>@endif{{ title }}</h{{ level }}>
+                @endif
+                @if (filled(subtitle))<p class="ui-panel-sub">{{ subtitle }}</p>@endif
+            </div>
+            @isset(actions)<div class="ui-panel-actions">{{ actions }}</div>@endisset
+        </header>
+    @endif
+    <div @class(['ui-panel-body', 'is-flush' => flush])>{{ slot }}</div>
+    @isset(footer)<footer {{ footer.attributes.class(['ui-panel-foot']) }}>{{ footer }}</footer>@endisset
+</section>

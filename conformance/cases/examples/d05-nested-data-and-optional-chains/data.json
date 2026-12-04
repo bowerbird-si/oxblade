@@ -1,0 +1,16 @@
+{
+  "city": {
+    "$object": {
+      "country": {
+        "$object": {
+          "name": "Portugal"
+        }
+      },
+      "mayor": null,
+      "stats": {
+        "population": 545923
+      },
+      "tags": []
+    }
+  }
+}

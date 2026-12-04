@@ -1,0 +1,12 @@
+{
+  "email": "saved@example.com",
+  "errors": {
+    "$errors": {
+      "default": {
+        "email": [
+          "The email field must be a valid email address."
+        ]
+      }
+    }
+  }
+}

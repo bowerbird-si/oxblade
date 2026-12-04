@@ -1,0 +1,12 @@
+{
+  "conversions": {
+    "signup": "</script><b>",
+    "path": "/cities/lisbon",
+    "name": "São Paulo & Co's"
+  },
+  "tabs": [
+    "overview",
+    "costs"
+  ],
+  "active": "it's"
+}

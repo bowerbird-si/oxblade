@@ -1,0 +1,11 @@
+{
+  "city": {
+    "safety": 8.4
+  },
+  "mission": {
+    "name": "Portugal"
+  },
+  "user": {
+    "admin": true
+  }
+}

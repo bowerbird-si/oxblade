@@ -1,0 +1,1 @@
+@use('Illuminate\Support\Str', 'Words'){{ Words::headline('my_example') }}
