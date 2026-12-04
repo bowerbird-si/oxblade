@@ -1,0 +1,352 @@
+---
+source: crates/oxblade/tests/wp01_foundation.rs
+expression: parsed.template
+---
+Template {
+    span: Span {
+        file: FileId(
+            7,
+        ),
+        start: 0,
+        end: 166,
+    },
+    nodes: [
+        Node {
+            span: Span {
+                file: FileId(
+                    7,
+                ),
+                start: 0,
+                end: 166,
+            },
+            kind: Conditional(
+                [
+                    Branch {
+                        test: Some(
+                            Condition {
+                                kind: Custom {
+                                    name: "weekend",
+                                    negated: true,
+                                },
+                                args: [
+                                    Expr {
+                                        span: Span {
+                                            file: FileId(
+                                                7,
+                                            ),
+                                            start: 15,
+                                            end: 18,
+                                        },
+                                        kind: Path(
+                                            [
+                                                "day",
+                                            ],
+                                        ),
+                                    },
+                                ],
+                            },
+                        ),
+                        body: [
+                            Node {
+                                span: Span {
+                                    file: FileId(
+                                        7,
+                                    ),
+                                    start: 20,
+                                    end: 32,
+                                },
+                                kind: Inline {
+                                    kind: Custom(
+                                        "money",
+                                    ),
+                                    args: [
+                                        Expr {
+                                            span: Span {
+                                                file: FileId(
+                                                    7,
+                                                ),
+                                                start: 27,
+                                                end: 31,
+                                            },
+                                            kind: Path(
+                                                [
+                                                    "rate",
+                                                ],
+                                            ),
+                                        },
+                                    ],
+                                    raw_args: Some(
+                                        Span {
+                                            file: FileId(
+                                                7,
+                                            ),
+                                            start: 27,
+                                            end: 31,
+                                        },
+                                    ),
+                                },
+                            },
+                            Node {
+                                span: Span {
+                                    file: FileId(
+                                        7,
+                                    ),
+                                    start: 32,
+                                    end: 33,
+                                },
+                                kind: Text(
+                                    "\n",
+                                ),
+                            },
+                        ],
+                        span: Span {
+                            file: FileId(
+                                7,
+                            ),
+                            start: 0,
+                            end: 19,
+                        },
+                    },
+                    Branch {
+                        test: Some(
+                            Condition {
+                                kind: Custom {
+                                    name: "weekend",
+                                    negated: false,
+                                },
+                                args: [
+                                    Expr {
+                                        span: Span {
+                                            file: FileId(
+                                                7,
+                                            ),
+                                            start: 46,
+                                            end: 51,
+                                        },
+                                        kind: Literal(
+                                            String(
+                                                "Sun",
+                                            ),
+                                        ),
+                                    },
+                                ],
+                            },
+                        ),
+                        body: [
+                            Node {
+                                span: Span {
+                                    file: FileId(
+                                        7,
+                                    ),
+                                    start: 53,
+                                    end: 100,
+                                },
+                                kind: Component(
+                                    Component {
+                                        name: "pill",
+                                        attributes: [
+                                            ComponentAttr {
+                                                span: Span {
+                                                    file: FileId(
+                                                        7,
+                                                    ),
+                                                    start: 61,
+                                                    end: 67,
+                                                },
+                                                kind: Shorthand(
+                                                    "name",
+                                                ),
+                                            },
+                                        ],
+                                        body: [
+                                            Node {
+                                                span: Span {
+                                                    file: FileId(
+                                                        7,
+                                                    ),
+                                                    start: 68,
+                                                    end: 68,
+                                                },
+                                                kind: Text(
+                                                    " ",
+                                                ),
+                                            },
+                                            Node {
+                                                span: Span {
+                                                    file: FileId(
+                                                        7,
+                                                    ),
+                                                    start: 68,
+                                                    end: 91,
+                                                },
+                                                kind: Slot(
+                                                    Slot {
+                                                        name: Some(
+                                                            "icon",
+                                                        ),
+                                                        attributes: [],
+                                                        body: [
+                                                            Node {
+                                                                span: Span {
+                                                                    file: FileId(
+                                                                        7,
+                                                                    ),
+                                                                    start: 81,
+                                                                    end: 81,
+                                                                },
+                                                                kind: Text(
+                                                                    " ",
+                                                                ),
+                                                            },
+                                                            Node {
+                                                                span: Span {
+                                                                    file: FileId(
+                                                                        7,
+                                                                    ),
+                                                                    start: 81,
+                                                                    end: 82,
+                                                                },
+                                                                kind: Text(
+                                                                    "!",
+                                                                ),
+                                                            },
+                                                            Node {
+                                                                span: Span {
+                                                                    file: FileId(
+                                                                        7,
+                                                                    ),
+                                                                    start: 82,
+                                                                    end: 82,
+                                                                },
+                                                                kind: Text(
+                                                                    " ",
+                                                                ),
+                                                            },
+                                                        ],
+                                                        self_closing: false,
+                                                    },
+                                                ),
+                                            },
+                                        ],
+                                        self_closing: false,
+                                    },
+                                ),
+                            },
+                        ],
+                        span: Span {
+                            file: FileId(
+                                7,
+                            ),
+                            start: 33,
+                            end: 52,
+                        },
+                    },
+                    Branch {
+                        test: None,
+                        body: [
+                            Node {
+                                span: Span {
+                                    file: FileId(
+                                        7,
+                                    ),
+                                    start: 119,
+                                    end: 154,
+                                },
+                                kind: Loop {
+                                    kind: For,
+                                    pattern: Pattern {
+                                        span: Span {
+                                            file: FileId(
+                                                7,
+                                            ),
+                                            start: 125,
+                                            end: 131,
+                                        },
+                                        kind: Tuple(
+                                            [
+                                                Pattern {
+                                                    span: Span {
+                                                        file: FileId(
+                                                            7,
+                                                        ),
+                                                        start: 126,
+                                                        end: 127,
+                                                    },
+                                                    kind: Binding(
+                                                        "k",
+                                                    ),
+                                                },
+                                                Pattern {
+                                                    span: Span {
+                                                        file: FileId(
+                                                            7,
+                                                        ),
+                                                        start: 129,
+                                                        end: 130,
+                                                    },
+                                                    kind: Binding(
+                                                        "v",
+                                                    ),
+                                                },
+                                            ],
+                                        ),
+                                    },
+                                    iterable: Expr {
+                                        span: Span {
+                                            file: FileId(
+                                                7,
+                                            ),
+                                            start: 135,
+                                            end: 139,
+                                        },
+                                        kind: Path(
+                                            [
+                                                "rows",
+                                            ],
+                                        ),
+                                    },
+                                    body: [
+                                        Node {
+                                            span: Span {
+                                                file: FileId(
+                                                    7,
+                                                ),
+                                                start: 140,
+                                                end: 147,
+                                            },
+                                            kind: Echo(
+                                                Escaped,
+                                                Expr {
+                                                    span: Span {
+                                                        file: FileId(
+                                                            7,
+                                                        ),
+                                                        start: 143,
+                                                        end: 144,
+                                                    },
+                                                    kind: Path(
+                                                        [
+                                                            "k",
+                                                        ],
+                                                    ),
+                                                },
+                                            ),
+                                        },
+                                    ],
+                                    empty: None,
+                                },
+                            },
+                        ],
+                        span: Span {
+                            file: FileId(
+                                7,
+                            ),
+                            start: 101,
+                            end: 118,
+                        },
+                    },
+                ],
+            ),
+        },
+    ],
+}

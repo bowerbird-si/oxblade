@@ -1,0 +1,383 @@
+---
+source: crates/oxblade/tests/wp01_foundation.rs
+expression: parsed
+---
+Expr {
+    span: Span {
+        file: FileId(
+            7,
+        ),
+        start: 0,
+        end: 117,
+    },
+    kind: Method {
+        receiver: Expr {
+            span: Span {
+                file: FileId(
+                    7,
+                ),
+                start: 0,
+                end: 6,
+            },
+            kind: Path(
+                [
+                    "values",
+                ],
+            ),
+        },
+        name: "map",
+        optional: false,
+        args: CallArgs {
+            types: [],
+            values: [
+                Expr {
+                    span: Span {
+                        file: FileId(
+                            7,
+                        ),
+                        start: 11,
+                        end: 116,
+                    },
+                    kind: Closure {
+                        params: [
+                            Pattern {
+                                span: Span {
+                                    file: FileId(
+                                        7,
+                                    ),
+                                    start: 12,
+                                    end: 18,
+                                },
+                                kind: List(
+                                    [
+                                        Pattern {
+                                            span: Span {
+                                                file: FileId(
+                                                    7,
+                                                ),
+                                                start: 13,
+                                                end: 14,
+                                            },
+                                            kind: Binding(
+                                                "a",
+                                            ),
+                                        },
+                                        Pattern {
+                                            span: Span {
+                                                file: FileId(
+                                                    7,
+                                                ),
+                                                start: 16,
+                                                end: 17,
+                                            },
+                                            kind: Binding(
+                                                "b",
+                                            ),
+                                        },
+                                    ],
+                                ),
+                            },
+                        ],
+                        body: Expr {
+                            span: Span {
+                                file: FileId(
+                                    7,
+                                ),
+                                start: 20,
+                                end: 116,
+                            },
+                            kind: Block(
+                                Block {
+                                    statements: [
+                                        Stmt {
+                                            span: Span {
+                                                file: FileId(
+                                                    7,
+                                                ),
+                                                start: 22,
+                                                end: 36,
+                                            },
+                                            kind: Let {
+                                                pattern: Pattern {
+                                                    span: Span {
+                                                        file: FileId(
+                                                            7,
+                                                        ),
+                                                        start: 26,
+                                                        end: 27,
+                                                    },
+                                                    kind: Binding(
+                                                        "n",
+                                                    ),
+                                                },
+                                                mutable: false,
+                                                ty: None,
+                                                value: Expr {
+                                                    span: Span {
+                                                        file: FileId(
+                                                            7,
+                                                        ),
+                                                        start: 30,
+                                                        end: 35,
+                                                    },
+                                                    kind: Binary {
+                                                        op: Add,
+                                                        left: Expr {
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    7,
+                                                                ),
+                                                                start: 30,
+                                                                end: 31,
+                                                            },
+                                                            kind: Path(
+                                                                [
+                                                                    "a",
+                                                                ],
+                                                            ),
+                                                        },
+                                                        right: Expr {
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    7,
+                                                                ),
+                                                                start: 34,
+                                                                end: 35,
+                                                            },
+                                                            kind: Path(
+                                                                [
+                                                                    "b",
+                                                                ],
+                                                            ),
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                        },
+                                    ],
+                                    tail: Some(
+                                        Expr {
+                                            span: Span {
+                                                file: FileId(
+                                                    7,
+                                                ),
+                                                start: 37,
+                                                end: 114,
+                                            },
+                                            kind: Match {
+                                                value: Expr {
+                                                    span: Span {
+                                                        file: FileId(
+                                                            7,
+                                                        ),
+                                                        start: 43,
+                                                        end: 44,
+                                                    },
+                                                    kind: Path(
+                                                        [
+                                                            "n",
+                                                        ],
+                                                    ),
+                                                },
+                                                arms: [
+                                                    MatchArm {
+                                                        pattern: Pattern {
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    7,
+                                                                ),
+                                                                start: 47,
+                                                                end: 52,
+                                                            },
+                                                            kind: Or(
+                                                                [
+                                                                    Pattern {
+                                                                        span: Span {
+                                                                            file: FileId(
+                                                                                7,
+                                                                            ),
+                                                                            start: 47,
+                                                                            end: 48,
+                                                                        },
+                                                                        kind: Literal(
+                                                                            Int(
+                                                                                1,
+                                                                            ),
+                                                                        ),
+                                                                    },
+                                                                    Pattern {
+                                                                        span: Span {
+                                                                            file: FileId(
+                                                                                7,
+                                                                            ),
+                                                                            start: 51,
+                                                                            end: 52,
+                                                                        },
+                                                                        kind: Literal(
+                                                                            Int(
+                                                                                2,
+                                                                            ),
+                                                                        ),
+                                                                    },
+                                                                ],
+                                                            ),
+                                                        },
+                                                        guard: Some(
+                                                            Expr {
+                                                                span: Span {
+                                                                    file: FileId(
+                                                                        7,
+                                                                    ),
+                                                                    start: 56,
+                                                                    end: 61,
+                                                                },
+                                                                kind: Path(
+                                                                    [
+                                                                        "ready",
+                                                                    ],
+                                                                ),
+                                                            },
+                                                        ),
+                                                        value: Expr {
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    7,
+                                                                ),
+                                                                start: 65,
+                                                                end: 70,
+                                                            },
+                                                            kind: Literal(
+                                                                String(
+                                                                    "few",
+                                                                ),
+                                                            ),
+                                                        },
+                                                    },
+                                                    MatchArm {
+                                                        pattern: Pattern {
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    7,
+                                                                ),
+                                                                start: 72,
+                                                                end: 73,
+                                                            },
+                                                            kind: Wildcard,
+                                                        },
+                                                        guard: None,
+                                                        value: Expr {
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    7,
+                                                                ),
+                                                                start: 77,
+                                                                end: 112,
+                                                            },
+                                                            kind: If {
+                                                                test: Expr {
+                                                                    span: Span {
+                                                                        file: FileId(
+                                                                            7,
+                                                                        ),
+                                                                        start: 80,
+                                                                        end: 85,
+                                                                    },
+                                                                    kind: Binary {
+                                                                        op: Gt,
+                                                                        left: Expr {
+                                                                            span: Span {
+                                                                                file: FileId(
+                                                                                    7,
+                                                                                ),
+                                                                                start: 80,
+                                                                                end: 81,
+                                                                            },
+                                                                            kind: Path(
+                                                                                [
+                                                                                    "n",
+                                                                                ],
+                                                                            ),
+                                                                        },
+                                                                        right: Expr {
+                                                                            span: Span {
+                                                                                file: FileId(
+                                                                                    7,
+                                                                                ),
+                                                                                start: 84,
+                                                                                end: 85,
+                                                                            },
+                                                                            kind: Literal(
+                                                                                Int(
+                                                                                    2,
+                                                                                ),
+                                                                            ),
+                                                                        },
+                                                                    },
+                                                                },
+                                                                then: Block {
+                                                                    statements: [],
+                                                                    tail: Some(
+                                                                        Expr {
+                                                                            span: Span {
+                                                                                file: FileId(
+                                                                                    7,
+                                                                                ),
+                                                                                start: 88,
+                                                                                end: 94,
+                                                                            },
+                                                                            kind: Literal(
+                                                                                String(
+                                                                                    "more",
+                                                                                ),
+                                                                            ),
+                                                                        },
+                                                                    ),
+                                                                },
+                                                                otherwise: Some(
+                                                                    Expr {
+                                                                        span: Span {
+                                                                            file: FileId(
+                                                                                7,
+                                                                            ),
+                                                                            start: 102,
+                                                                            end: 112,
+                                                                        },
+                                                                        kind: Block(
+                                                                            Block {
+                                                                                statements: [],
+                                                                                tail: Some(
+                                                                                    Expr {
+                                                                                        span: Span {
+                                                                                            file: FileId(
+                                                                                                7,
+                                                                                            ),
+                                                                                            start: 104,
+                                                                                            end: 110,
+                                                                                        },
+                                                                                        kind: Literal(
+                                                                                            String(
+                                                                                                "none",
+                                                                                            ),
+                                                                                        ),
+                                                                                    },
+                                                                                ),
+                                                                            },
+                                                                        ),
+                                                                    },
+                                                                ),
+                                                            },
+                                                        },
+                                                    },
+                                                ],
+                                            },
+                                        },
+                                    ),
+                                },
+                            ),
+                        },
+                    },
+                },
+            ],
+        },
+    },
+}

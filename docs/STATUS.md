@@ -5,7 +5,7 @@ packages update their own row in their pull request.
 
 | WP | What | Linear | Depends on | State |
 | --- | --- | --- | --- | --- |
-| WP01 | Foundation: contracts, lexer, expression and template parsers, whitespace | GIN-3079 | | in progress |
+| WP01 | Foundation: contracts, lexer, expression and template parsers, whitespace | GIN-3079 | | done (renderer-side W6 and W9 go to WP09) |
 | WP02 | Conformance harness: PHP oracle, case format, seed corpus, CI check, Rust runner | GIN-3080 | | done (Rust rendering waits for WP09) |
 | WP03 | Encoders: `e()`, `@json`, `@js` | GIN-3081 | | done |
 | WP04 | Attribute bag | GIN-3081 | | done |
