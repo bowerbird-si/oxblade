@@ -1,3 +1,1201 @@
-//! The expression and statement parser.
-//!
-//! Owner: WP01.
+//! Rust Blade expressions, patterns, and code statements.
+
+use crate::{
+    ast::*,
+    error::{Error, ErrorKind, Result},
+    lexer::{comment_end, quoted_end},
+    span::Span,
+};
+
+/// Parses an entire expression at an absolute source range.
+pub fn parse_expression(source: &str, span: Span) -> Result<Expr> {
+    parse_with(source, span, |parser| parser.expr(0))
+}
+
+/// Parses a comma-separated directive operand list.
+pub fn parse_arguments(source: &str, span: Span) -> Result<Vec<Expr>> {
+    parse_with(source, span, |parser| parser.sequence("", |p| p.expr(0)))
+}
+
+/// Parses a single binding or destructuring pattern.
+pub fn parse_pattern(source: &str, span: Span) -> Result<Pattern> {
+    parse_with(source, span, |parser| parser.binding_pattern())
+}
+
+/// Parses one loop header, including the `in` keyword.
+pub fn parse_iteration(source: &str, span: Span) -> Result<(Pattern, Expr)> {
+    parse_with(source, span, |parser| {
+        let pattern = parser.binding_pattern()?;
+        parser.expect("in")?;
+        Ok((pattern, parser.expr(0)?))
+    })
+}
+
+/// Parses an `@let` binding without the leading `let` keyword.
+pub fn parse_binding(source: &str, span: Span) -> Result<Stmt> {
+    parse_with(source, span, |parser| {
+        let start = parser.current().span;
+        let kind = parser.let_kind()?;
+        Ok(Stmt {
+            span: start.cover(parser.previous()),
+            kind,
+        })
+    })
+}
+
+/// Parses the semicolon-delimited body of an `@code` block.
+pub fn parse_statements(source: &str, span: Span) -> Result<Vec<Stmt>> {
+    let (statements, errors) = parse_code(source, span);
+    match errors.into_iter().next() {
+        Some(error) => Err(error),
+        None => Ok(statements),
+    }
+}
+
+/// Parses an `@code` block, recovering at statement boundaries.
+pub fn parse_code(source: &str, span: Span) -> (Vec<Stmt>, Vec<Error>) {
+    let Some(source) = span.slice(source) else {
+        return (
+            Vec::new(),
+            vec![Error::new(
+                ErrorKind::Syntax,
+                "invalid expression range",
+                span,
+            )],
+        );
+    };
+    let mut errors = Vec::new();
+    let mut parser = Parser::new(source, span, Some(&mut errors));
+    let statements = match parser.statements("") {
+        Ok(Block {
+            mut statements,
+            tail,
+        }) => {
+            if let Some(expr) = tail {
+                statements.push(Stmt {
+                    span: expr.span,
+                    kind: StmtKind::Expr(*expr),
+                });
+            }
+            statements
+        }
+        Err(error) => {
+            errors.push(error);
+            Vec::new()
+        }
+    };
+    (statements, errors)
+}
+
+/// Parses the parenthesized one-statement form of `@code`.
+pub fn parse_statement(source: &str, span: Span) -> Result<Stmt> {
+    parse_with(source, span, |parser| {
+        let start = parser.current().span;
+        let kind = match parser.statement_kind()? {
+            Some(kind) => kind,
+            None => {
+                let expr = parser.expr(0)?;
+                parser.assignment(expr)?
+            }
+        };
+        parser.eat(";");
+        Ok(Stmt {
+            span: start.cover(parser.previous()),
+            kind,
+        })
+    })
+}
+
+/// Parses the declarations in `@props` or `@aware`.
+pub fn parse_fields(source: &str, span: Span) -> Result<Vec<FieldDecl>> {
+    parse_with(source, span, |parser| parser.sequence("", Parser::field))
+}
+
+/// Parses the service binding in `@inject`.
+pub fn parse_injection(source: &str, span: Span) -> Result<FieldDecl> {
+    parse_with(source, span, |parser| {
+        let field = parser.field()?;
+        if field.ty.is_some() && field.default.is_none() {
+            Ok(field)
+        } else {
+            Err(Error::new(
+                ErrorKind::Syntax,
+                "expected an injected name and service type",
+                field.span,
+            ))
+        }
+    })
+}
+
+/// Validates an `@use` import tree and preserves its spelling.
+pub fn parse_import(source: &str, span: Span) -> Result<String> {
+    parse_with(source, span, |parser| {
+        parser.import_tree()?;
+        Ok(parser.source.trim().to_owned())
+    })
+}
+
+fn parse_with<'a, T>(
+    source: &'a str,
+    span: Span,
+    parse: impl FnOnce(&mut Parser<'a, '_>) -> Result<T>,
+) -> Result<T> {
+    let source = span
+        .slice(source)
+        .ok_or_else(|| Error::new(ErrorKind::Syntax, "invalid expression range", span))?;
+    let mut parser = Parser::new(source, span, None);
+    let value = parse(&mut parser)?;
+    parser.expect("")?;
+    Ok(value)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Identifier,
+    Number,
+    String,
+    Symbol,
+    Invalid,
+    End,
+}
+
+#[derive(Clone, Copy)]
+struct Token<'a> {
+    kind: Kind,
+    text: &'a str,
+    span: Span,
+}
+
+fn tokenize(source: &str, span: Span) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while let Some(first) = source[at..].chars().next() {
+        let start = at;
+        let kind = if first.is_whitespace() {
+            at += first.len_utf8();
+            continue;
+        } else if let Some(end) = comment_end(source.as_bytes(), at, false) {
+            if source[at..].starts_with("/*") && !source[at + 2..end].ends_with("*/") {
+                at = end;
+                Kind::Invalid
+            } else {
+                at = end;
+                continue;
+            }
+        } else if matches!(first, '\'' | '"') {
+            if let Some(end) = quoted_end(source.as_bytes(), at, true) {
+                at = end + 1;
+                Kind::String
+            } else {
+                at = source.len();
+                Kind::Invalid
+            }
+        } else if first.is_ascii_digit() {
+            at = number_end(source.as_bytes(), at);
+            Kind::Number
+        } else if identifier_start(first) {
+            if source[at..].starts_with("r#")
+                && source[at + 2..]
+                    .chars()
+                    .next()
+                    .is_some_and(identifier_start)
+            {
+                at += 2;
+            }
+            at += source[at..]
+                .chars()
+                .take_while(|ch| *ch == '_' || ch.is_alphanumeric())
+                .map(char::len_utf8)
+                .sum::<usize>();
+            Kind::Identifier
+        } else {
+            let symbol = [
+                "..=", "??", "?.", "::", "&&", "||", "==", "!=", "<=", ">=", "=>", "+=", "-=",
+                "*=", "/=", "%=", "^=", "..",
+            ]
+            .into_iter()
+            .find(|symbol| source[at..].starts_with(symbol));
+            at += symbol.map_or(first.len_utf8(), str::len);
+            if symbol.is_some() || "()[]{}.,:;=!?+-*/%<>^|".contains(first) {
+                Kind::Symbol
+            } else {
+                Kind::Invalid
+            }
+        };
+        tokens.push(Token {
+            kind,
+            text: &source[start..at],
+            span: Span::new(span.file, span.start + start as u32, span.start + at as u32),
+        });
+    }
+    tokens.push(Token {
+        kind: Kind::End,
+        text: "",
+        span: Span::new(span.file, span.end, span.end),
+    });
+    tokens
+}
+
+fn identifier_start(ch: char) -> bool {
+    ch == '_' || ch.is_alphabetic()
+}
+
+fn number_end(bytes: &[u8], mut at: usize) -> usize {
+    if bytes[at] == b'0' && matches!(bytes.get(at + 1), Some(b'x' | b'o' | b'b')) {
+        at += 2;
+        while bytes
+            .get(at)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            at += 1;
+        }
+        return at;
+    }
+    let digits = |mut at: usize| {
+        while bytes
+            .get(at)
+            .is_some_and(|byte| byte.is_ascii_digit() || *byte == b'_')
+        {
+            at += 1;
+        }
+        at
+    };
+    at = digits(at);
+    if bytes.get(at) == Some(&b'.') && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
+        at = digits(at + 1);
+    }
+    if matches!(bytes.get(at), Some(b'e' | b'E')) {
+        at += 1;
+        if matches!(bytes.get(at), Some(b'+' | b'-')) {
+            at += 1;
+        }
+        at = digits(at);
+    }
+    at
+}
+
+struct Parser<'a, 'e> {
+    source: &'a str,
+    span: Span,
+    tokens: Vec<Token<'a>>,
+    at: usize,
+    depth: usize,
+    errors: Option<&'e mut Vec<Error>>,
+}
+
+const MAX_DEPTH: usize = 96;
+
+impl<'a, 'e> Parser<'a, 'e> {
+    fn new(source: &'a str, span: Span, errors: Option<&'e mut Vec<Error>>) -> Self {
+        Self {
+            source,
+            span,
+            tokens: tokenize(source, span),
+            at: 0,
+            depth: 0,
+            errors,
+        }
+    }
+
+    fn current(&self) -> Token<'a> {
+        self.tokens[self.at]
+    }
+
+    fn previous(&self) -> Span {
+        self.tokens[self.at.saturating_sub(1)].span
+    }
+
+    fn bump(&mut self) -> Token<'a> {
+        let token = self.current();
+        if token.kind != Kind::End {
+            self.at += 1;
+        }
+        token
+    }
+
+    fn is(&self, text: &str) -> bool {
+        self.current().text == text
+    }
+
+    fn eat(&mut self, text: &str) -> bool {
+        if self.is(text) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, text: &str) -> Result<Token<'a>> {
+        if self.is(text) {
+            Ok(self.bump())
+        } else if text.is_empty() {
+            Err(self.error(format!("unexpected token `{}`", self.current().text)))
+        } else {
+            Err(self.error(format!("expected `{text}`")))
+        }
+    }
+
+    fn error(&self, message: impl Into<String>) -> Error {
+        Error::new(ErrorKind::Syntax, message, self.current().span)
+    }
+
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.error("syntax nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn name(&mut self) -> Result<String> {
+        if self.current().kind != Kind::Identifier {
+            return Err(self.error("expected a name"));
+        }
+        Ok(name(self.bump().text))
+    }
+
+    fn sequence<T>(&mut self, end: &str, parse: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        let mut items = Vec::new();
+        while !self.is(end) {
+            items.push(parse(self)?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect(end)?;
+        Ok(items)
+    }
+
+    fn expr(&mut self, min: u8) -> Result<Expr> {
+        self.nested(|parser| parser.pratt(min))
+    }
+
+    fn pratt(&mut self, min: u8) -> Result<Expr> {
+        let mut left = self.primary()?;
+        let mut comparison = false;
+        let mut range = matches!(left.kind, ExprKind::Range { .. });
+        for _ in 0..MAX_DEPTH {
+            let start = left.span;
+            if min <= 13 && matches!(self.current().text, "." | "?." | "[" | "(" | "::" | "?") {
+                left = self.postfix(left)?;
+                continue;
+            }
+            if min <= 11 && self.eat("as") {
+                let ty = self.cast_type()?;
+                left = self.expression(
+                    start,
+                    ExprKind::Cast {
+                        value: Box::new(left),
+                        ty,
+                    },
+                );
+                continue;
+            }
+            if min <= 1 && matches!(self.current().text, ".." | "..=") {
+                if range {
+                    return Err(self.error("range operators cannot be chained"));
+                }
+                left = self.range(start, Some(left))?;
+                range = true;
+                continue;
+            }
+            let Some((op, precedence, right_associative)) = infix(self.current().text) else {
+                return Ok(left);
+            };
+            if precedence < min {
+                return Ok(left);
+            }
+            if precedence == 5 && comparison {
+                return Err(self.error("comparison operators cannot be chained"));
+            }
+            comparison |= precedence == 5;
+            self.bump();
+            let right = self.expr(precedence + u8::from(!right_associative))?;
+            left = self.expression(
+                start,
+                ExprKind::Binary {
+                    op,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+            );
+        }
+        Err(self.error("expression operator limit exceeded"))
+    }
+
+    fn expression(&self, start: Span, kind: ExprKind) -> Expr {
+        Expr {
+            kind,
+            span: start.cover(self.previous()),
+        }
+    }
+
+    fn primary(&mut self) -> Result<Expr> {
+        let start = self.current().span;
+        let kind = match self.current().text {
+            "!" | "-" => {
+                let operator = self.bump();
+                if operator.text == "-"
+                    && self.current().kind == Kind::Number
+                    && integer_magnitude(self.current().text) == Some(i64::MAX as u64 + 1)
+                    && !matches!(
+                        self.tokens.get(self.at + 1).map(|token| token.text),
+                        Some("." | "?." | "[" | "(" | "?")
+                    )
+                {
+                    self.bump();
+                    ExprKind::Literal(Literal::Int(i64::MIN))
+                } else {
+                    let op = if operator.text == "!" {
+                        UnaryOp::Not
+                    } else {
+                        UnaryOp::Negate
+                    };
+                    ExprKind::Unary {
+                        op,
+                        value: Box::new(self.expr(12)?),
+                    }
+                }
+            }
+            "(" => return self.parenthesized(),
+            "[" => {
+                self.bump();
+                ExprKind::List(self.sequence("]", Self::list_item)?)
+            }
+            "{" => self.map()?,
+            "if" => {
+                self.bump();
+                self.if_kind()?
+            }
+            "match" => {
+                self.bump();
+                self.match_kind()?
+            }
+            "|" | "||" => self.closure()?,
+            ".." | "..=" => return self.range(start, None),
+            "None" | "true" | "false" => ExprKind::Literal(literal(self.bump())?),
+            _ => match self.current().kind {
+                Kind::String | Kind::Number => ExprKind::Literal(literal(self.bump())?),
+                Kind::Identifier => ExprKind::Path(self.path()?),
+                _ => return Err(self.error("expected an expression")),
+            },
+        };
+        Ok(self.expression(start, kind))
+    }
+
+    fn path(&mut self) -> Result<Vec<String>> {
+        let mut names = vec![self.name()?];
+        while self.is("::")
+            && self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|token| token.kind == Kind::Identifier)
+        {
+            self.bump();
+            names.push(self.name()?);
+        }
+        Ok(names)
+    }
+
+    fn parenthesized(&mut self) -> Result<Expr> {
+        let start = self.expect("(")?.span;
+        if self.eat(")") {
+            return Ok(self.expression(start, ExprKind::Tuple(Vec::new())));
+        }
+        let mut first = self.expr(0)?;
+        if self.eat(",") {
+            let mut items = vec![first];
+            items.extend(self.sequence(")", |parser| parser.expr(0))?);
+            Ok(self.expression(start, ExprKind::Tuple(items)))
+        } else {
+            first.span = start.cover(self.expect(")")?.span);
+            Ok(first)
+        }
+    }
+
+    fn list_item(&mut self) -> Result<Expr> {
+        let value = self.expr(0)?;
+        if !self.eat("=>") {
+            return Ok(value);
+        }
+        let start = value.span;
+        let condition = Box::new(self.expr(0)?);
+        Ok(self.expression(
+            start,
+            ExprKind::ConditionalEntry {
+                value: Box::new(value),
+                condition,
+            },
+        ))
+    }
+
+    fn map(&mut self) -> Result<ExprKind> {
+        self.expect("{")?;
+        Ok(ExprKind::Map(self.sequence("}", |parser| {
+            let token = parser.current();
+            if parser.eat("[") {
+                let key = parser.expr(0)?;
+                parser.expect("]")?;
+                parser.expect(":")?;
+                return Ok((MapKey::Computed(key), parser.expr(0)?));
+            }
+            let key = match token.kind {
+                Kind::Identifier => parser.name()?,
+                Kind::String => decode(parser.bump())?,
+                _ => return Err(parser.error("expected a map key")),
+            };
+            let value = if parser.eat(":") {
+                parser.expr(0)?
+            } else if token.kind == Kind::Identifier {
+                Expr {
+                    kind: ExprKind::Path(vec![key.clone()]),
+                    span: token.span,
+                }
+            } else {
+                return Err(parser.error("expected `:` after map key"));
+            };
+            Ok((MapKey::Static(key), value))
+        })?))
+    }
+
+    fn range(&mut self, start: Span, lower: Option<Expr>) -> Result<Expr> {
+        let inclusive = self.bump().text == "..=";
+        let end = if matches!(
+            self.current().text,
+            "" | "," | ";" | ")" | "]" | "}" | "{" | "=>"
+        ) {
+            if inclusive {
+                return Err(self.error("inclusive range requires an upper endpoint"));
+            }
+            None
+        } else {
+            Some(Box::new(self.expr(2)?))
+        };
+        Ok(self.expression(
+            start,
+            ExprKind::Range {
+                start: lower.map(Box::new),
+                end,
+                inclusive,
+            },
+        ))
+    }
+
+    fn postfix(&mut self, receiver: Expr) -> Result<Expr> {
+        let start = receiver.span;
+        let receiver = Box::new(receiver);
+        let kind = match self.current().text {
+            "?" => {
+                self.bump();
+                ExprKind::Try(receiver)
+            }
+            "[" => self.index(receiver, false)?,
+            "." | "?." => {
+                let optional = self.bump().text == "?.";
+                if optional && self.is("[") {
+                    self.index(receiver, true)?
+                } else {
+                    let name = if self.current().kind == Kind::Number
+                        && self
+                            .current()
+                            .text
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit())
+                    {
+                        self.bump().text.to_owned()
+                    } else {
+                        self.name()?
+                    };
+                    if matches!(self.current().text, "(" | "::") {
+                        ExprKind::Method {
+                            receiver,
+                            name,
+                            optional,
+                            args: self.call_args()?,
+                        }
+                    } else {
+                        ExprKind::Field {
+                            receiver,
+                            name,
+                            optional,
+                        }
+                    }
+                }
+            }
+            "(" | "::" => ExprKind::Call {
+                callee: receiver,
+                args: self.call_args()?,
+            },
+            _ => return Err(self.error("expected a postfix operator")),
+        };
+        Ok(self.expression(start, kind))
+    }
+
+    fn index(&mut self, receiver: Box<Expr>, optional: bool) -> Result<ExprKind> {
+        self.expect("[")?;
+        let index = Box::new(self.expr(0)?);
+        self.expect("]")?;
+        Ok(ExprKind::Index {
+            receiver,
+            index,
+            optional,
+        })
+    }
+
+    fn call_args(&mut self) -> Result<CallArgs> {
+        let types = if self.eat("::") {
+            self.expect("<")?;
+            self.sequence(">", Self::type_spelling)?
+        } else {
+            Vec::new()
+        };
+        self.expect("(")?;
+        let values = self.sequence(")", |parser| {
+            if parser.current().kind == Kind::Identifier
+                && parser
+                    .tokens
+                    .get(parser.at + 1)
+                    .is_some_and(|t| t.text == ":")
+            {
+                let start = parser.current().span;
+                let name = parser.name()?;
+                parser.expect(":")?;
+                let value = Box::new(parser.expr(0)?);
+                Ok(parser.expression(start, ExprKind::NamedArgument { name, value }))
+            } else {
+                parser.expr(0)
+            }
+        })?;
+        Ok(CallArgs { types, values })
+    }
+
+    fn source_between(&self, start: Span) -> String {
+        self.source[(start.start - self.span.start) as usize
+            ..(self.previous().end - self.span.start) as usize]
+            .to_owned()
+    }
+
+    fn cast_type(&mut self) -> Result<String> {
+        let start = self.current().span;
+        self.path()?;
+        Ok(self.source_between(start))
+    }
+
+    fn type_spelling(&mut self) -> Result<String> {
+        let start = self.current().span;
+        self.nested(|parser| {
+            if parser.eat("(") {
+                parser.sequence(")", Self::type_spelling)?;
+            } else if parser.eat("[") {
+                parser.type_spelling()?;
+                parser.expect("]")?;
+            } else {
+                parser.path()?;
+                if parser.eat("<") {
+                    parser.sequence(">", Self::type_spelling)?;
+                }
+            }
+            Ok(parser.source_between(start))
+        })
+    }
+
+    fn field(&mut self) -> Result<FieldDecl> {
+        let start = self.current().span;
+        let name = self.name()?;
+        let ty = self.eat(":").then(|| self.type_spelling()).transpose()?;
+        let default = self.eat("=").then(|| self.expr(0)).transpose()?;
+        Ok(FieldDecl {
+            name,
+            ty,
+            default,
+            span: start.cover(self.previous()),
+        })
+    }
+
+    fn import_tree(&mut self) -> Result<()> {
+        self.nested(|parser| {
+            parser.eat("::");
+            if parser.eat("{") {
+                parser.sequence("}", Self::import_tree)?;
+            } else if !parser.eat("*") {
+                parser.name()?;
+                if parser.eat("::") {
+                    parser.import_tree()?;
+                } else if parser.eat("as") {
+                    parser.name()?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn closure(&mut self) -> Result<ExprKind> {
+        let params = if self.eat("||") {
+            Vec::new()
+        } else {
+            self.expect("|")?;
+            self.sequence("|", Self::binding_pattern)?
+        };
+        let body = if self.is("{") {
+            let start = self.current().span;
+            let block = self.block()?;
+            self.expression(start, ExprKind::Block(block))
+        } else {
+            self.expr(0)?
+        };
+        Ok(ExprKind::Closure {
+            params,
+            body: Box::new(body),
+        })
+    }
+
+    fn if_kind(&mut self) -> Result<ExprKind> {
+        let test = Box::new(self.expr(0)?);
+        let then = self.block()?;
+        let otherwise = if self.eat("else") {
+            let start = self.current().span;
+            let kind = if self.eat("if") {
+                self.nested(Self::if_kind)?
+            } else {
+                ExprKind::Block(self.block()?)
+            };
+            Some(Box::new(self.expression(start, kind)))
+        } else {
+            None
+        };
+        Ok(ExprKind::If {
+            test,
+            then,
+            otherwise,
+        })
+    }
+
+    fn match_kind(&mut self) -> Result<ExprKind> {
+        let value = Box::new(self.expr(0)?);
+        self.expect("{")?;
+        let mut arms = Vec::new();
+        while !self.eat("}") {
+            let pattern = self.match_pattern()?;
+            let guard = self.eat("if").then(|| self.expr(0)).transpose()?;
+            self.expect("=>")?;
+            let block = self.is("{");
+            let value = if block {
+                let start = self.current().span;
+                let body = self.block()?;
+                self.expression(start, ExprKind::Block(body))
+            } else {
+                self.expr(0)?
+            };
+            let can_omit_comma =
+                block || matches!(value.kind, ExprKind::If { .. } | ExprKind::Match { .. });
+            arms.push(MatchArm {
+                pattern,
+                guard,
+                value,
+            });
+            if !self.eat(",") && !can_omit_comma {
+                self.expect("}")?;
+                break;
+            }
+        }
+        Ok(ExprKind::Match { value, arms })
+    }
+
+    fn binding_pattern(&mut self) -> Result<Pattern> {
+        self.pattern(false)
+    }
+
+    fn match_pattern(&mut self) -> Result<Pattern> {
+        self.eat("|");
+        let first = self.pattern(true)?;
+        if !self.eat("|") {
+            return Ok(first);
+        }
+        let start = first.span;
+        let mut alternatives = vec![first];
+        loop {
+            alternatives.push(self.pattern(true)?);
+            if !self.eat("|") {
+                break;
+            }
+        }
+        Ok(Pattern {
+            span: start.cover(self.previous()),
+            kind: PatternKind::Or(alternatives),
+        })
+    }
+
+    fn pattern(&mut self, matching: bool) -> Result<Pattern> {
+        self.nested(|parser| {
+            let token = parser.current();
+            let kind = match token.text {
+                "_" => {
+                    parser.bump();
+                    PatternKind::Wildcard
+                }
+                "(" | "[" => {
+                    let tuple = parser.bump().text == "(";
+                    let end = if tuple { ")" } else { "]" };
+                    let values = parser.sequence(end, |p| {
+                        if matching {
+                            p.match_pattern()
+                        } else {
+                            p.binding_pattern()
+                        }
+                    })?;
+                    if tuple {
+                        PatternKind::Tuple(values)
+                    } else {
+                        PatternKind::List(values)
+                    }
+                }
+                "None" | "true" | "false" if matching => {
+                    PatternKind::Literal(literal(parser.bump())?)
+                }
+                "-" if matching => {
+                    parser.bump();
+                    let number = parser.bump();
+                    if number.kind != Kind::Number {
+                        return Err(Error::new(
+                            ErrorKind::Syntax,
+                            "expected a number after `-`",
+                            number.span,
+                        ));
+                    }
+                    PatternKind::Literal(negative_number(number)?)
+                }
+                _ if matching && matches!(token.kind, Kind::Number | Kind::String) => {
+                    PatternKind::Literal(literal(parser.bump())?)
+                }
+                _ if matching => {
+                    let path = parser.path()?;
+                    match path.as_slice() {
+                        [name] => PatternKind::Binding(name.clone()),
+                        _ => PatternKind::Path(path),
+                    }
+                }
+                _ => PatternKind::Binding(parser.name()?),
+            };
+            Ok(Pattern {
+                span: token.span.cover(parser.previous()),
+                kind,
+            })
+        })
+    }
+
+    fn block(&mut self) -> Result<Block> {
+        self.expect("{")?;
+        self.nested(|parser| parser.statements("}"))
+    }
+
+    fn statements(&mut self, end: &str) -> Result<Block> {
+        let mut statements = Vec::new();
+        let mut tail = None;
+        while !self.is(end) && !self.is("") {
+            let at = self.at;
+            let start = self.current().span;
+            match self.block_item(end) {
+                Ok((kind, false)) => statements.push(Stmt {
+                    span: start.cover(self.previous()),
+                    kind,
+                }),
+                Ok((StmtKind::Expr(expr), true)) => {
+                    tail = Some(Box::new(expr));
+                    break;
+                }
+                Ok((kind, true)) => statements.push(Stmt {
+                    span: start.cover(self.previous()),
+                    kind,
+                }),
+                Err(error) => {
+                    match self.errors.as_deref_mut() {
+                        Some(errors) => errors.push(error),
+                        None => return Err(error),
+                    }
+                    self.recover_statement(at, end);
+                }
+            }
+        }
+        self.expect(end)?;
+        Ok(Block { statements, tail })
+    }
+
+    fn block_item(&mut self, end: &str) -> Result<(StmtKind, bool)> {
+        if let Some(kind) = self.statement_kind()? {
+            if matches!(kind, StmtKind::For { .. } | StmtKind::While { .. }) {
+                self.eat(";");
+            } else {
+                self.expect(";")?;
+            }
+            return Ok((kind, false));
+        }
+
+        let expr = self.expr(0)?;
+        let block_expr = matches!(expr.kind, ExprKind::If { .. } | ExprKind::Match { .. });
+        let kind = self.assignment(expr)?;
+        if self.eat(";") {
+            return Ok((kind, false));
+        }
+        if matches!(kind, StmtKind::Expr(_)) && (block_expr || self.is(end)) {
+            return Ok((kind, self.is(end)));
+        }
+        Err(self.error("expected `;` after statement"))
+    }
+
+    fn recover_statement(&mut self, start: usize, end: &str) {
+        let mut at = start;
+        let mut braces = 0usize;
+        while self.tokens[at].kind != Kind::End {
+            match self.tokens[at].text {
+                "{" => braces += 1,
+                "}" if braces > 0 => braces -= 1,
+                marker if marker == end => break,
+                ";" if braces == 0 => {
+                    at += 1;
+                    break;
+                }
+                "let" | "for" | "while" | "break" | "continue"
+                    if braces == 0 && at > start && at >= self.at =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        self.at = at;
+    }
+
+    fn statement_kind(&mut self) -> Result<Option<StmtKind>> {
+        let kind = match self.current().text {
+            "let" => {
+                self.bump();
+                self.let_kind()?
+            }
+            "for" => {
+                self.bump();
+                let pattern = self.binding_pattern()?;
+                self.expect("in")?;
+                let iterable = self.expr(0)?;
+                StmtKind::For {
+                    pattern,
+                    iterable,
+                    body: self.block()?,
+                }
+            }
+            "while" => {
+                self.bump();
+                let test = self.expr(0)?;
+                StmtKind::While {
+                    test,
+                    body: self.block()?,
+                }
+            }
+            "break" => {
+                self.bump();
+                StmtKind::Break
+            }
+            "continue" => {
+                self.bump();
+                StmtKind::Continue
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(kind))
+    }
+
+    fn let_kind(&mut self) -> Result<StmtKind> {
+        let mutable = self.eat("mut");
+        let pattern = self.binding_pattern()?;
+        let ty = self.eat(":").then(|| self.type_spelling()).transpose()?;
+        self.expect("=")?;
+        let value = self.expr(0)?;
+        Ok(StmtKind::Let {
+            pattern,
+            mutable,
+            ty,
+            value,
+        })
+    }
+
+    fn assignment(&mut self, target: Expr) -> Result<StmtKind> {
+        let op = match self.current().text {
+            "=" => AssignOp::Set,
+            "+=" => AssignOp::Add,
+            "-=" => AssignOp::Sub,
+            "*=" => AssignOp::Mul,
+            "/=" => AssignOp::Div,
+            "%=" => AssignOp::Rem,
+            "^=" => AssignOp::Xor,
+            _ => return Ok(StmtKind::Expr(target)),
+        };
+        if !assignable(&target) {
+            return Err(Error::new(
+                ErrorKind::Syntax,
+                "invalid assignment target",
+                target.span,
+            ));
+        }
+        self.bump();
+        Ok(StmtKind::Assign {
+            target,
+            op,
+            value: self.expr(0)?,
+        })
+    }
+}
+
+fn assignable(target: &Expr) -> bool {
+    match &target.kind {
+        ExprKind::Path(path) => path.len() == 1,
+        ExprKind::Index {
+            receiver,
+            optional: false,
+            ..
+        }
+        | ExprKind::Field {
+            receiver,
+            optional: false,
+            ..
+        } => assignable(receiver),
+        _ => false,
+    }
+}
+
+fn infix(symbol: &str) -> Option<(BinaryOp, u8, bool)> {
+    use BinaryOp::*;
+    let (op, precedence) = match symbol {
+        "??" => (Coalesce, 2),
+        "||" => (Or, 3),
+        "&&" => (And, 4),
+        "==" => (Eq, 5),
+        "!=" => (Ne, 5),
+        "<" => (Lt, 5),
+        "<=" => (Le, 5),
+        ">" => (Gt, 5),
+        ">=" => (Ge, 5),
+        "^" => (Xor, 6),
+        "+" => (Add, 7),
+        "-" => (Sub, 7),
+        "*" => (Mul, 8),
+        "/" => (Div, 8),
+        "%" => (Rem, 8),
+        _ => return None,
+    };
+    Some((op, precedence, symbol == "??"))
+}
+
+fn name(spelling: &str) -> String {
+    spelling.strip_prefix("r#").unwrap_or(spelling).to_owned()
+}
+
+fn integer_magnitude(text: &str) -> Option<u64> {
+    let text = text.replace('_', "");
+    let (digits, radix) = match text.as_bytes() {
+        [b'0', b'x', ..] => (&text[2..], 16),
+        [b'0', b'o', ..] => (&text[2..], 8),
+        [b'0', b'b', ..] => (&text[2..], 2),
+        _ => (text.as_str(), 10),
+    };
+    u64::from_str_radix(digits, radix).ok()
+}
+
+fn literal(token: Token<'_>) -> Result<Literal> {
+    let value = match token.kind {
+        Kind::String => return Ok(Literal::String(decode(token)?)),
+        Kind::Identifier if token.text == "None" => Some(Literal::Null),
+        Kind::Identifier => token.text.parse().ok().map(Literal::Bool),
+        Kind::Number
+            if !["0x", "0o", "0b"]
+                .iter()
+                .any(|prefix| token.text.starts_with(prefix))
+                && token.text.contains(['.', 'e', 'E']) =>
+        {
+            token
+                .text
+                .replace('_', "")
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map(Literal::Float)
+        }
+        Kind::Number => integer_magnitude(token.text)
+            .and_then(|n| i64::try_from(n).ok())
+            .map(Literal::Int),
+        _ => None,
+    };
+    value.ok_or_else(|| {
+        Error::new(
+            ErrorKind::Syntax,
+            "invalid or out-of-range literal",
+            token.span,
+        )
+    })
+}
+
+fn negative_number(token: Token<'_>) -> Result<Literal> {
+    if integer_magnitude(token.text) == Some(i64::MAX as u64 + 1) {
+        return Ok(Literal::Int(i64::MIN));
+    }
+    match literal(token)? {
+        Literal::Int(value) => Ok(Literal::Int(-value)),
+        Literal::Float(value) => Ok(Literal::Float(-value)),
+        _ => Err(Error::new(
+            ErrorKind::Syntax,
+            "expected a number",
+            token.span,
+        )),
+    }
+}
+
+fn decode(token: Token<'_>) -> Result<String> {
+    let invalid = || Error::new(ErrorKind::Syntax, "invalid string escape", token.span);
+    let mut chars = token.text[1..token.text.len() - 1].chars();
+    let mut decoded = String::new();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            decoded.push(ch);
+            continue;
+        }
+        decoded.push(match chars.next().ok_or_else(invalid)? {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            '0' => '\0',
+            ch @ ('\\' | '\'' | '"') => ch,
+            'x' => {
+                let high = chars
+                    .next()
+                    .and_then(|ch| ch.to_digit(16))
+                    .ok_or_else(invalid)?;
+                let low = chars
+                    .next()
+                    .and_then(|ch| ch.to_digit(16))
+                    .ok_or_else(invalid)?;
+                char::from_u32(high * 16 + low)
+                    .filter(char::is_ascii)
+                    .ok_or_else(invalid)?
+            }
+            'u' if chars.next() == Some('{') => {
+                let mut digits = String::new();
+                loop {
+                    match chars.next() {
+                        Some('}') => break,
+                        Some(ch) if ch.is_ascii_hexdigit() && digits.len() < 6 => digits.push(ch),
+                        Some('_') if !digits.is_empty() => {}
+                        _ => return Err(invalid()),
+                    }
+                }
+                u32::from_str_radix(&digits, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or_else(invalid)?
+            }
+            _ => return Err(invalid()),
+        });
+    }
+    Ok(decoded)
+}
