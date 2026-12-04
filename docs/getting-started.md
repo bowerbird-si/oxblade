@@ -77,6 +77,15 @@ component forwards the title in its attribute bag. Both engines match on that pa
 component declares the title as a prop and echoes it into the body, Laravel emits
 `Tom &amp;amp; Jerry` and oxblade emits `Tom &amp; Jerry`.
 
+Collections in 0.1 differ from Laravel's in two places:
+
+- `group_by` and `key_by` turn integer keys into strings, so `sort_keys()` puts `'10'` before
+  `'2'`.
+- On a list, `group_by(selector, true)` indexes each group's items from zero instead of keeping
+  their original positions.
+
+Both are listed in the spec's collection notes and will change in a later release.
+
 To report a difference, [open an issue](https://github.com/bowerbird-si/oxblade/issues) with the
 `.blade.php` file, its data and both outputs. See [template safety](template-safety.md) for
 different output contexts.

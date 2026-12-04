@@ -1045,7 +1045,10 @@ where a migrated template relies on that, the CLI hoists the `let` to the enclos
 
 **Collection keys in 0.1.** Integer selector results from `group_by` and `key_by` become
 decimal string keys. Laravel keeps those keys as integers. Oxblade's `sort_keys()` orders
-them as text, so `'10'` sorts before `'2'`.
+them as text, so `'10'` sorts before `'2'`. On a list, `group_by(selector, true)` does not
+preserve the original indexes: each group's items are indexed from zero. Laravel keeps each
+item's original key. Use `group_by` on a map, or carry the original position in the item, when a
+template needs it.
 
 On a map, `chunk(n)` and `chunk(n, true)` preserve map keys. `chunk(n, false)` yields
 lists indexed from zero. When the flag is dynamic, a chunk can be either shape. Iterate
