@@ -65,3 +65,20 @@ reason.
 - **2026-12-04, WP15.** Laravel 13.39 defaults to the Tailwind views and ships the older Bootstrap 3
   markup under `bootstrap-3` and `simple-bootstrap-3`. The oxblade bundles named `default` and
   `simple-default` use those Bootstrap 3 sources.
+- **2026-12-04, WP06.** The CLI pins Mago 1.59.0 for the workspace's Rust 1.99 minimum. Mago
+  1.62 and 1.63 require Rust 1.100. The temporary Blade reader returns contiguous source slices,
+  and Mago parses PHP inside those slices or synthetic statement wrappers. The CLI writes
+  matching paths with the `.blade.html` suffix and resolves the optional default config from
+  the working directory.
+- **2026-12-04, WP06.** The migration config's `[types]` keys use migrated expression names
+  such as `city.score` and kinds such as `int`, `float`, `bool`, `string`, `list`, and `map`.
+  `[classes]` maps PHP classes to Rust paths, alongside the spec's `[helpers]` and `[shared]`.
+  Conversions with unknown types emit line-specific warnings. PHP truthiness and loose equality
+  use explicit helpers because even strings of one type can differ from Rust's answer.
+  A `switch` with loose comparisons selects a numbered case once and leaves fall-through and
+  break in Blade. Mixed-validity PHP blocks stay inert as a unit so the CLI cannot leave a
+  partially translated sequence of assignments active.
+- **2026-12-04, WP06.** The corpus and documentation fixtures verify lossless reading, translation,
+  and reporting separately from the in-progress engine. The comparison snapshot records exact
+  source matches. The hand-written examples can assume view-model types, middleware values,
+  and registered component methods that the default CLI run has no way to infer.

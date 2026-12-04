@@ -1,0 +1,989 @@
+//! PHP CST parsing and expression translation.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use heck::ToSnakeCase;
+use mago_allocator::LocalArena;
+use mago_database::file::FileId;
+use mago_span::HasSpan;
+use mago_syntax::{cst::*, parser::parse_file_content};
+use serde::Deserialize;
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Config {
+    pub(crate) helpers: BTreeMap<String, String>,
+    pub(crate) shared: BTreeMap<String, String>,
+    pub(crate) classes: BTreeMap<String, String>,
+    pub(crate) types: BTreeMap<String, Ty>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Ty {
+    Unknown,
+    Bool,
+    Int,
+    Float,
+    String,
+    List,
+    Map,
+    None,
+    Html,
+    Attributes,
+    Date,
+    Callable,
+}
+
+pub(crate) struct Issue(pub(crate) &'static str, pub(crate) &'static str);
+pub(crate) type Result<T> = std::result::Result<T, Issue>;
+pub(crate) const UNSUPPORTED: Issue = Issue("php-raw", "PHP syntax requires a manual port");
+pub(crate) const IO: Issue = Issue("io", "move I/O or PHP output to the view model");
+pub(crate) const CLOSURE: Issue = Issue(
+    "closure",
+    "only single-expression closures without references are supported",
+);
+
+pub(crate) struct Value {
+    pub(crate) code: String,
+    pub(crate) ty: Ty,
+    precedence: u8,
+}
+
+impl Value {
+    pub(crate) fn new(code: impl Into<String>, ty: Ty) -> Self {
+        Self {
+            code: code.into(),
+            ty,
+            precedence: 100,
+        }
+    }
+
+    pub(crate) fn at(mut self, precedence: u8) -> Self {
+        self.precedence = precedence;
+        self
+    }
+
+    pub(crate) fn wrap(&self, minimum: u8) -> String {
+        if self.precedence < minimum {
+            format!("({})", self.code)
+        } else {
+            self.code.clone()
+        }
+    }
+
+    pub(crate) fn echo(self) -> String {
+        if matches!(self.ty, Ty::Bool | Ty::Float) {
+            format!("php::echo({})", self.code)
+        } else {
+            self.code
+        }
+    }
+}
+
+pub(crate) struct Translator<'a> {
+    pub(crate) config: &'a Config,
+    pub(crate) variables: BTreeMap<String, Ty>,
+    pub(crate) warnings: BTreeSet<String>,
+    pub(crate) methods: BTreeMap<String, String>,
+    pub(crate) mutable: BTreeSet<String>,
+    pub(crate) aliases: BTreeMap<String, String>,
+    pub(crate) declared: BTreeSet<String>,
+    pub(crate) source: &'a str,
+}
+
+pub(crate) fn parse<T>(source: &str, run: impl FnOnce(&[Statement<'_>]) -> Result<T>) -> Result<T> {
+    let arena = LocalArena::new();
+    let program = parse_file_content(&arena, FileId::new(b"blade.php"), source.as_bytes());
+    if !program.errors.is_empty() {
+        return Err(Issue("php-raw", "Mago could not parse the PHP fragment"));
+    }
+    run(program.statements.as_slice())
+}
+
+pub(crate) fn name(raw: &str) -> String {
+    raw.trim_start_matches('$').to_snake_case()
+}
+
+pub(crate) fn string(value: &str, quote: char) -> String {
+    let mut output = String::new();
+    output.push(quote);
+    for ch in value.chars() {
+        match ch {
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            '\0' => output.push_str("\\0"),
+            '\\' => output.push_str("\\\\"),
+            c if c == quote => {
+                output.push('\\');
+                output.push(c);
+            }
+            c => output.push(c),
+        }
+    }
+    output.push(quote);
+    output
+}
+
+pub(crate) fn bytes(input: &[u8]) -> Result<&str> {
+    std::str::from_utf8(input).map_err(|_| Issue("php-raw", "PHP byte string is not UTF-8"))
+}
+
+pub(crate) fn literal_string<'a>(e: &Expression<'a>) -> Option<&'a str> {
+    if let Expression::Literal(Literal::String(s)) = e {
+        return s.value.and_then(|v| std::str::from_utf8(v).ok());
+    }
+    None
+}
+
+pub(crate) fn direct<'a>(e: &Expression<'a>) -> Option<&'a str> {
+    if let Expression::Variable(Variable::Direct(v)) = e {
+        return std::str::from_utf8(v.name).ok();
+    }
+    None
+}
+
+impl<'a> Translator<'a> {
+    pub(crate) fn new(config: &'a Config) -> Self {
+        Self {
+            config,
+            variables: config.types.clone(),
+            warnings: BTreeSet::new(),
+            methods: BTreeMap::new(),
+            mutable: BTreeSet::new(),
+            aliases: BTreeMap::new(),
+            declared: BTreeSet::new(),
+            source: "",
+        }
+    }
+
+    pub(crate) fn raw(&self, node: &impl HasSpan) -> &'a str {
+        let span = node.span();
+        self.source
+            .get(span.start.offset as usize..span.end.offset as usize)
+            .unwrap_or("")
+    }
+
+    pub(crate) fn mapped<'b>(map: &'b BTreeMap<String, String>, key: &str) -> Option<&'b str> {
+        map.get(key)
+            .or_else(|| map.get(key.trim_start_matches('\\')))
+            .or_else(|| map.get(&format!("\\{key}")))
+            .map(String::as_str)
+    }
+
+    pub(crate) fn class(&self, raw: &str) -> String {
+        if raw.starts_with('\\') {
+            return raw.to_owned();
+        }
+        let (head, suffix) = raw
+            .split_once('\\')
+            .map_or((raw, ""), |(head, suffix)| (head, suffix));
+        match self.aliases.get(&head.to_ascii_lowercase()) {
+            Some(class) if suffix.is_empty() => class.clone(),
+            Some(class) => format!("{class}\\{suffix}"),
+            None => raw.to_owned(),
+        }
+    }
+
+    pub(crate) fn import(&mut self, class: &str, alias: Option<&str>) -> Result<Option<String>> {
+        let leaf = class
+            .trim_start_matches('\\')
+            .rsplit('\\')
+            .next()
+            .unwrap_or(class);
+        let binding = alias.unwrap_or(leaf);
+        let path = Self::mapped(&self.config.classes, class);
+        if path.is_none() && !is_builtin_class(class) {
+            return Err(Issue("static-call", "map the PHP import to a Rust path"));
+        }
+        self.aliases
+            .insert(binding.to_ascii_lowercase(), class.to_owned());
+        Ok(path.map(|p| {
+            if let Some(alias) = alias {
+                format!("{p} as {alias}")
+            } else {
+                p.to_owned()
+            }
+        }))
+    }
+
+    pub(crate) fn warn(&mut self, message: impl Into<String>) {
+        self.warnings.insert(message.into());
+    }
+
+    pub(crate) fn truth(&mut self, value: Value) -> String {
+        match value.ty {
+            Ty::Bool => value.code,
+            Ty::Int => format!("{} != 0", value.wrap(41)),
+            Ty::Float => format!("{} != 0.0", value.wrap(41)),
+            Ty::List | Ty::Map => format!("filled({})", value.code),
+            Ty::None if value.code == "None" => "false".into(),
+            ty => {
+                if ty == Ty::Unknown {
+                    self.warn(format!(
+                        "Unknown type for {}; retained PHP truthiness.",
+                        value.code
+                    ));
+                }
+                format!("php::boolval({})", value.code)
+            }
+        }
+    }
+
+    pub(crate) fn expr(&mut self, e: &Expression<'_>) -> Result<Value> {
+        if let Some(shared) = Self::mapped(&self.config.shared, self.raw(e)) {
+            return Ok(Value::new(
+                shared,
+                self.variables.get(shared).copied().unwrap_or(Ty::Unknown),
+            ));
+        }
+        match e {
+            Expression::Variable(Variable::Direct(v)) => {
+                let key = name(bytes(v.name)?);
+                if key.is_empty() {
+                    return Err(UNSUPPORTED);
+                }
+                let ty = self
+                    .variables
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(match key.as_str() {
+                        "attributes" => Ty::Attributes,
+                        "slot" => Ty::Html,
+                        _ => Ty::Unknown,
+                    });
+                Ok(Value::new(key, ty))
+            }
+            Expression::Literal(l) => self.literal(l),
+            Expression::CompositeString(s) => self.interpolate(s),
+            Expression::Parenthesized(p) => self.expr(p.expression),
+            Expression::Binary(b) => self.binary(b),
+            Expression::UnaryPrefix(u) => self.unary(u),
+            Expression::Conditional(c) => self.ternary(c),
+            Expression::Array(a) => self.array(a.elements.iter(), false),
+            Expression::LegacyArray(a) => self.array(a.elements.iter(), false),
+            Expression::ArrayAccess(a) => {
+                let receiver = self.expr(a.array)?;
+                let index = self.expr(a.index)?;
+                Ok(self.typed(
+                    format!("{}[{}]", receiver.wrap(90), index.code),
+                    Ty::Unknown,
+                ))
+            }
+            Expression::Access(Access::Property(p)) => self.field(p.object, &p.property, "."),
+            Expression::Access(Access::NullSafeProperty(p)) => {
+                self.field(p.object, &p.property, "?.")
+            }
+            Expression::Access(Access::ClassConstant(c)) => {
+                let key = self.raw(c);
+                if let Some(mapped) = Self::mapped(&self.config.helpers, key) {
+                    return Ok(Value::new(mapped, Ty::Unknown));
+                }
+                let class = self.class(self.raw(c.class));
+                let constant = self.raw(&c.constant);
+                if let Some(mapped) =
+                    Self::mapped(&self.config.helpers, &format!("{class}::{constant}"))
+                {
+                    return Ok(Value::new(mapped, Ty::Unknown));
+                }
+                if !constant.eq_ignore_ascii_case("class")
+                    && let Some(mapped) = Self::mapped(&self.config.classes, &class)
+                {
+                    return Ok(Value::new(format!("{mapped}::{constant}"), Ty::Unknown));
+                }
+                Err(Issue(
+                    "static-call",
+                    "class string or class constant needs an app mapping",
+                ))
+            }
+            Expression::Call(c) => self.call(c),
+            Expression::Construct(Construct::Isset(i)) => {
+                let args = i
+                    .values
+                    .iter()
+                    .map(|e| self.expr(e).map(|v| format!("isset({})", v.code)))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(
+                    Value::new(args.join(" && "), Ty::Bool).at(if args.len() == 1 {
+                        100
+                    } else {
+                        35
+                    }),
+                )
+            }
+            Expression::Construct(Construct::Empty(e)) => {
+                let value = self.expr(e.value)?;
+                let condition = if matches!(value.ty, Ty::List | Ty::Map) {
+                    format!("blank({} ?? None)", value.code)
+                } else {
+                    if value.ty == Ty::Unknown {
+                        self.warn(format!(
+                            "Unknown type for {}; retained PHP empty semantics.",
+                            value.code
+                        ));
+                    }
+                    format!("!php::boolval({} ?? None)", value.code)
+                };
+                Ok(Value::new(condition, Ty::Bool).at(80))
+            }
+            Expression::Construct(_) => Err(IO),
+            Expression::Match(m) => self.match_expr(m),
+            Expression::ArrowFunction(f) => {
+                if f.ampersand.is_some() {
+                    return Err(CLOSURE);
+                }
+                self.closure(&f.parameter_list, f.expression)
+            }
+            Expression::Closure(f) => {
+                if f.ampersand.is_some()
+                    || f.use_clause
+                        .as_ref()
+                        .is_some_and(|c| c.variables.iter().any(|v| v.ampersand.is_some()))
+                {
+                    return Err(CLOSURE);
+                }
+                let [Statement::Return(ret)] = f.body.statements.as_slice() else {
+                    return Err(CLOSURE);
+                };
+                self.closure(&f.parameter_list, ret.value.ok_or(CLOSURE)?)
+            }
+            Expression::Instantiation(_) | Expression::AnonymousClass(_) => Err(Issue(
+                "php-raw",
+                "object construction belongs in a helper or view model",
+            )),
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    pub(crate) fn typed(&self, code: String, fallback: Ty) -> Value {
+        let ty = self.variables.get(&code).copied().unwrap_or(fallback);
+        Value::new(code, ty)
+    }
+
+    fn literal(&self, l: &Literal<'_>) -> Result<Value> {
+        let value = match l {
+            Literal::String(s) => {
+                let value = bytes(s.value.ok_or(UNSUPPORTED)?)?;
+                let quote = if matches!(s.kind, LiteralStringKind::DoubleQuoted) {
+                    '"'
+                } else {
+                    '\''
+                };
+                Value::new(string(value, quote), Ty::String)
+            }
+            Literal::Integer(n) => {
+                let n = n
+                    .value
+                    .and_then(|v| i64::try_from(v).ok())
+                    .ok_or(UNSUPPORTED)?;
+                Value::new(n.to_string(), Ty::Int)
+            }
+            Literal::Float(n) if n.value.is_finite() => {
+                Value::new(format!("{:?}", n.value.0), Ty::Float)
+            }
+            Literal::Float(_) => return Err(UNSUPPORTED),
+            Literal::True(_) => Value::new("true", Ty::Bool),
+            Literal::False(_) => Value::new("false", Ty::Bool),
+            Literal::Null(_) => Value::new("None", Ty::None),
+        };
+        Ok(value)
+    }
+
+    fn interpolate(&mut self, composite: &CompositeString<'_>) -> Result<Value> {
+        if matches!(composite, CompositeString::ShellExecute(_)) {
+            return Err(IO);
+        }
+        if matches!(composite, CompositeString::Document(_)) {
+            return Err(Issue(
+                "php-raw",
+                "heredoc and nowdoc indentation need manual conversion",
+            ));
+        }
+        let mut pattern = String::new();
+        let mut args = Vec::new();
+        for part in composite.parts().iter() {
+            let expression = match part {
+                StringPart::Literal(l) => {
+                    let literal = bytes(l.value.ok_or(UNSUPPORTED)?)?;
+                    pattern.push_str(&escape_format(literal));
+                    continue;
+                }
+                StringPart::Expression(e) => *e,
+                StringPart::BracedExpression(e) => e.expression,
+            };
+            let value = self.expr(expression)?;
+            if direct(expression).is_some() && value.ty == Ty::String {
+                pattern.push('{');
+                pattern.push_str(&value.code);
+                pattern.push('}');
+            } else {
+                pattern.push_str("{}");
+                args.push(if value.ty == Ty::Int {
+                    value.code
+                } else {
+                    self.php_string(value)
+                });
+            }
+        }
+        Ok(format_value(&pattern, args))
+    }
+
+    fn field(
+        &mut self,
+        object: &Expression<'_>,
+        selector: &ClassLikeMemberSelector<'_>,
+        arrow: &str,
+    ) -> Result<Value> {
+        let member = name(member_name(selector)?);
+        if matches!(member.as_str(), "name" | "value")
+            && let Expression::Access(Access::ClassConstant(_)) = object
+        {
+            return if member == "value" {
+                self.expr(object)
+            } else {
+                Err(UNSUPPORTED)
+            };
+        }
+        let value = self.expr(object)?;
+        let ty = if member == "attributes" {
+            Ty::Attributes
+        } else if value.code == "loop" || value.code.starts_with("loop.parent") {
+            match member.as_str() {
+                "first" | "last" | "even" | "odd" => Ty::Bool,
+                "index" | "count" | "iteration" | "remaining" | "depth" => Ty::Int,
+                _ => Ty::Unknown,
+            }
+        } else {
+            Ty::Unknown
+        };
+        Ok(self.typed(format!("{}{arrow}{member}", value.wrap(90)), ty))
+    }
+
+    fn ternary(&mut self, c: &Conditional<'_>) -> Result<Value> {
+        let condition = self.expr(c.condition)?;
+        let otherwise = self.expr(c.r#else)?;
+        if let Some(e) = c.then {
+            let then = self.expr(e)?;
+            let truth = self.truth(condition);
+            if otherwise.ty == Ty::None {
+                return Ok(
+                    Value::new(format!("if {truth} {{ {} }}", then.code), Ty::Unknown).at(10),
+                );
+            }
+            let otherwise_code = if otherwise.code.starts_with("if ") {
+                otherwise.code.clone()
+            } else {
+                format!("{{ {} }}", otherwise.code)
+            };
+            return Ok(Value::new(
+                format!("if {truth} {{ {} }} else {otherwise_code}", then.code),
+                common(then.ty, otherwise.ty),
+            )
+            .at(10));
+        }
+        let ty = common(condition.ty, otherwise.ty);
+        if is_read(c.condition) {
+            let then = condition.code.clone();
+            let truth = self.truth(condition);
+            return Ok(Value::new(
+                format!("if {truth} {{ {then} }} else {{ {} }}", otherwise.code),
+                ty,
+            )
+            .at(10));
+        }
+        let binding = "_oxblade_candidate";
+        let truth = self.truth(Value::new(binding, condition.ty));
+        Ok(Value::new(
+            format!(
+                "(|{binding}| if {truth} {{ {binding} }} else {{ {} }})({})",
+                otherwise.code, condition.code
+            ),
+            ty,
+        ))
+    }
+
+    fn unary(&mut self, u: &UnaryPrefix<'_>) -> Result<Value> {
+        use UnaryPrefixOperator::*;
+        let value = self.expr(u.operand)?;
+        let result = match u.operator {
+            Not(_) => {
+                let condition = self.truth(value);
+                if condition.starts_with("php::boolval(")
+                    || condition.starts_with("filled(")
+                    || condition
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    Value::new(format!("!{condition}"), Ty::Bool).at(80)
+                } else {
+                    Value::new(format!("!({condition})"), Ty::Bool).at(80)
+                }
+            }
+            Plus(_) | Negation(_) => {
+                let v = self.numeric(value, None);
+                if matches!(u.operator, Plus(_)) {
+                    v
+                } else {
+                    Value::new(format!("-{}", v.wrap(81)), v.ty).at(80)
+                }
+            }
+            IntCast(..) | IntegerCast(..) => self.cast(value, Ty::Int),
+            FloatCast(..) | DoubleCast(..) | RealCast(..) => self.cast(value, Ty::Float),
+            BoolCast(..) | BooleanCast(..) => Value::new(self.truth(value), Ty::Bool).at(30),
+            StringCast(..) | BinaryCast(..) => Value::new(self.php_string(value), Ty::String),
+            _ if u.operator.is_cast() => return Err(Issue("cast", "PHP cast has no equivalent")),
+            _ => return Err(UNSUPPORTED),
+        };
+        Ok(result)
+    }
+
+    fn cast(&mut self, value: Value, ty: Ty) -> Value {
+        if value.ty == ty {
+            return value;
+        }
+        if value.ty == Ty::Int && ty == Ty::Float {
+            if let Ok(n) = value.code.parse::<i64>() {
+                return Value::new(format!("{:?}", n as f64), ty);
+            }
+            return Value::new(format!("{} as f64", value.wrap(75)), ty).at(75);
+        }
+        if value.ty == Ty::Unknown {
+            self.warn(format!(
+                "Unknown type for {}; retained PHP numeric conversion.",
+                value.code
+            ));
+        }
+        let function = if ty == Ty::Int { "intval" } else { "floatval" };
+        Value::new(format!("php::{function}({})", value.code), ty)
+    }
+
+    fn numeric(&mut self, value: Value, preferred: Option<Ty>) -> Value {
+        if matches!(value.ty, Ty::Int | Ty::Float) && preferred.is_none() {
+            return value;
+        }
+        self.cast(value, preferred.unwrap_or(Ty::Float))
+    }
+
+    fn php_string(&mut self, value: Value) -> String {
+        match value.ty {
+            Ty::String => value.code,
+            Ty::Int => format!("{}.to_string()", value.wrap(90)),
+            _ => {
+                if value.ty == Ty::Unknown {
+                    self.warn(format!(
+                        "Unknown type for {}; retained PHP string conversion.",
+                        value.code
+                    ));
+                }
+                format!("php::strval({})", value.code)
+            }
+        }
+    }
+
+    fn binary(&mut self, b: &Binary<'_>) -> Result<Value> {
+        use BinaryOperator::*;
+        if matches!(b.operator, StringConcat(_)) {
+            return self.concat(b);
+        }
+        let mut left = self.expr(b.lhs)?;
+        let mut right = self.expr(b.rhs)?;
+        let (op, ty, precedence) = match b.operator {
+            NullCoalesce(_) => ("??", common(left.ty, right.ty), 20),
+            Identical(_) | NotIdentical(_) => {
+                let negate = matches!(b.operator, NotIdentical(_));
+                if left.ty != right.ty
+                    && matches!(b.lhs, Expression::Literal(_))
+                    && matches!(b.rhs, Expression::Literal(_))
+                {
+                    return Ok(Value::new(negate.to_string(), Ty::Bool));
+                }
+                (if negate { "!=" } else { "==" }, Ty::Bool, 40)
+            }
+            LessThan(_)
+            | LessThanOrEqual(_)
+            | GreaterThan(_)
+            | GreaterThanOrEqual(_)
+            | Spaceship(_) => {
+                if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
+                    self.warn(format!("Verify operand types for {}.", self.raw(b)));
+                }
+                if matches!(left.ty, Ty::Int | Ty::Float)
+                    && matches!(right.ty, Ty::Int | Ty::Float)
+                    && left.ty != right.ty
+                {
+                    left = self.cast(left, Ty::Float);
+                    right = self.cast(right, Ty::Float);
+                }
+                if matches!(b.operator, Spaceship(_)) {
+                    return Ok(Value::new(
+                        format!("{}.cmp({}) as i8", left.wrap(90), right.code),
+                        Ty::Int,
+                    )
+                    .at(75));
+                }
+                (self.raw(&b.operator), Ty::Bool, 40)
+            }
+            Equal(_) | NotEqual(_) | AngledNotEqual(_) => {
+                let negated = !matches!(b.operator, Equal(_));
+                if left.ty == right.ty
+                    && matches!(left.ty, Ty::Bool | Ty::Int | Ty::Float | Ty::None)
+                {
+                    (if negated { "!=" } else { "==" }, Ty::Bool, 40)
+                } else {
+                    if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
+                        self.warn(format!(
+                            "Unknown operands for {}; retained PHP loose equality.",
+                            self.raw(b)
+                        ));
+                    }
+                    return Ok(Value::new(
+                        format!(
+                            "{}php::loose_eq({}, {})",
+                            if negated { "!" } else { "" },
+                            left.code,
+                            right.code
+                        ),
+                        Ty::Bool,
+                    )
+                    .at(80));
+                }
+            }
+            And(_) | LowAnd(_) | Or(_) | LowOr(_) | LowXor(_) => {
+                let (op, rank) = match b.operator {
+                    And(_) | LowAnd(_) => ("&&", 35),
+                    Or(_) | LowOr(_) => ("||", 30),
+                    _ => ("^", 45),
+                };
+                if left.ty != Ty::Bool {
+                    left = Value::new(self.truth(left), Ty::Bool).at(40);
+                }
+                if right.ty != Ty::Bool {
+                    right = Value::new(self.truth(right), Ty::Bool).at(40);
+                }
+                (op, Ty::Bool, rank)
+            }
+            Addition(_) | Subtraction(_) | Multiplication(_) | Division(_) | Modulo(_)
+            | Exponentiation(_) => {
+                if matches!(left.ty, Ty::List | Ty::Map) || matches!(right.ty, Ty::List | Ty::Map) {
+                    return Err(Issue(
+                        "php-raw",
+                        "PHP array arithmetic requires a manual port",
+                    ));
+                }
+                let ty = if matches!(b.operator, Modulo(_))
+                    || (!matches!(b.operator, Division(_))
+                        && left.ty == Ty::Int
+                        && right.ty == Ty::Int)
+                {
+                    Ty::Int
+                } else {
+                    Ty::Float
+                };
+                if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
+                    self.warn(format!(
+                        "Verify numeric operands and integer precision for {}.",
+                        self.raw(b)
+                    ));
+                }
+                left = self.numeric(left, Some(ty));
+                right = self.numeric(right, Some(ty));
+                if matches!(b.operator, Exponentiation(_)) {
+                    return Ok(Value::new(
+                        format!("{}.pow({})", left.wrap(90), right.code),
+                        ty,
+                    ));
+                }
+                (
+                    self.raw(&b.operator),
+                    ty,
+                    if matches!(b.operator, Addition(_) | Subtraction(_)) {
+                        50
+                    } else {
+                        60
+                    },
+                )
+            }
+            _ => return Err(UNSUPPORTED),
+        };
+        let (lhs_min, rhs_min) = if precedence == 40 {
+            (41, 41)
+        } else if op == "??" {
+            (21, 20)
+        } else {
+            (precedence, precedence + 1)
+        };
+        Ok(Value::new(
+            format!("{} {op} {}", left.wrap(lhs_min), right.wrap(rhs_min)),
+            ty,
+        )
+        .at(precedence))
+    }
+
+    fn concat(&mut self, root: &Binary<'_>) -> Result<Value> {
+        fn flatten<'a>(e: &'a Expression<'a>, terms: &mut Vec<&'a Expression<'a>>) {
+            match e {
+                Expression::Binary(b) if matches!(b.operator, BinaryOperator::StringConcat(_)) => {
+                    flatten(b.lhs, terms);
+                    flatten(b.rhs, terms);
+                }
+                _ => terms.push(e),
+            }
+        }
+        let mut terms = Vec::new();
+        flatten(root.lhs, &mut terms);
+        flatten(root.rhs, &mut terms);
+        let values = terms
+            .iter()
+            .map(|e| self.expr(e))
+            .collect::<Result<Vec<_>>>()?;
+        if values.iter().all(|v| v.ty == Ty::String) {
+            return Ok(Value::new(
+                values
+                    .iter()
+                    .map(|v| v.wrap(51))
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+                Ty::String,
+            )
+            .at(50));
+        }
+        let mut pattern = String::new();
+        let mut args = Vec::new();
+        for (e, value) in terms.into_iter().zip(values) {
+            if let Some(text) = literal_string(e) {
+                pattern.push_str(&escape_format(text));
+            } else {
+                pattern.push_str("{}");
+                let arg = if matches!(value.ty, Ty::Int | Ty::String) {
+                    value.code
+                } else {
+                    self.php_string(value)
+                };
+                args.push(arg);
+            }
+        }
+        Ok(format_value(&pattern, args))
+    }
+
+    pub(crate) fn array<'b>(
+        &mut self,
+        entries: impl Iterator<Item = &'b ArrayElement<'b>> + std::clone::Clone,
+        conditions: bool,
+    ) -> Result<Value> {
+        let keyed = entries
+            .clone()
+            .any(|e| matches!(e, ArrayElement::KeyValue(_)));
+        let mut automatic_key = Some(0_i64);
+        let entries = entries
+            .map(|e| match e {
+                ArrayElement::Value(v) => {
+                    let value = self.expr(v.value)?.code;
+                    if keyed && !conditions {
+                        let key = automatic_key.ok_or(Issue(
+                            "php-raw",
+                            "implicit key after computed PHP array key",
+                        ))?;
+                        automatic_key = key.checked_add(1);
+                        Ok(format!("[{key}]: {value}"))
+                    } else {
+                        Ok(value)
+                    }
+                }
+                ArrayElement::KeyValue(kv) => {
+                    let key = self.expr(kv.key)?;
+                    if conditions {
+                        let value = self.expr(kv.value)?;
+                        return Ok(format!("{} => {}", key.code, self.truth(value)));
+                    }
+                    let label = if let Some(literal) = literal_string(kv.key) {
+                        if let Ok(n) = literal.parse::<i64>()
+                            && n.to_string() == literal
+                        {
+                            automatic_key = next_key(automatic_key, n);
+                            format!("[{n}]")
+                        } else if identifier(literal) {
+                            literal.to_owned()
+                        } else {
+                            key.code
+                        }
+                    } else {
+                        automatic_key = if let (Ty::Int, Ok(n)) = (key.ty, key.code.parse::<i64>())
+                        {
+                            next_key(automatic_key, n)
+                        } else {
+                            None
+                        };
+                        format!("[{}]", key.code)
+                    };
+                    let value = self.expr(kv.value)?;
+                    if label == value.code && identifier(&label) {
+                        Ok(label)
+                    } else {
+                        Ok(format!("{label}: {}", value.code))
+                    }
+                }
+                _ => Err(Issue(
+                    "php-raw",
+                    "PHP array unpacking or omitted entries require a manual port",
+                )),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let body = entries.join(", ");
+        Ok(if keyed && !conditions {
+            Value::new(format!("{{ {body} }}"), Ty::Map)
+        } else {
+            Value::new(format!("[{body}]"), Ty::List)
+        })
+    }
+
+    fn closure(
+        &mut self,
+        parameters: &FunctionLikeParameterList<'_>,
+        e: &Expression<'_>,
+    ) -> Result<Value> {
+        let mut names = Vec::new();
+        for p in parameters.parameters.iter() {
+            if p.ampersand.is_some() || p.ellipsis.is_some() || p.default_value.is_some() {
+                return Err(CLOSURE);
+            }
+            names.push(name(bytes(p.variable.name)?));
+        }
+        let saved = self.variables.clone();
+        for parameter in &names {
+            self.variables.remove(parameter);
+        }
+        let body = self.expr(e);
+        self.variables = saved;
+        let body = body?;
+        let expression = if body.ty == Ty::Map && body.code.starts_with('{') {
+            format!("({})", body.code)
+        } else {
+            body.code
+        };
+        Ok(Value::new(format!("|{}| {expression}", names.join(", ")), Ty::Callable).at(5))
+    }
+
+    fn match_expr(&mut self, m: &Match<'_>) -> Result<Value> {
+        let subject = self.expr(m.expression)?;
+        let guarded = subject.code == "true";
+        let mut arms = Vec::new();
+        let mut ty = None;
+        for arm in m.arms.iter() {
+            let v = self.expr(arm.expression())?;
+            ty = Some(ty.map_or(v.ty, |prior| common(prior, v.ty)));
+            let pattern = match arm {
+                MatchArm::Default(_) => "_".into(),
+                MatchArm::Expression(a) if guarded => {
+                    let guards = a
+                        .conditions
+                        .iter()
+                        .map(|condition| {
+                            let value = self.expr(condition)?;
+                            Ok(if value.ty == Ty::Bool {
+                                value.wrap(31)
+                            } else {
+                                format!("{} == true", value.wrap(41))
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    format!("_ if {}", guards.join(" || "))
+                }
+                MatchArm::Expression(a) => a
+                    .conditions
+                    .iter()
+                    .map(|condition| {
+                        if !matches!(condition, Expression::Literal(_)) {
+                            return Err(Issue(
+                                "php-raw",
+                                "dynamic match arms require a manual port",
+                            ));
+                        }
+                        Ok(self.expr(condition)?.code)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .join(" | "),
+            };
+            arms.push(format!("{pattern} => {}", v.code));
+        }
+        Ok(Value::new(
+            format!(
+                "match {} {{ {} }}",
+                if guarded { "()" } else { &subject.code },
+                arms.join(", ")
+            ),
+            ty.unwrap_or(Ty::Unknown),
+        )
+        .at(10))
+    }
+}
+
+fn next_key(prior: Option<i64>, key: i64) -> Option<i64> {
+    prior.and_then(|n| Some(n.max(key.checked_add(1)?)))
+}
+
+pub(crate) fn identifier(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i != 0 && b.is_ascii_digit()))
+}
+
+pub(crate) fn member_name<'a>(member: &ClassLikeMemberSelector<'a>) -> Result<&'a str> {
+    match member {
+        ClassLikeMemberSelector::Identifier(id) => bytes(id.value),
+        _ => Err(Issue(
+            "php-raw",
+            "dynamic PHP method or property requires a manual port",
+        )),
+    }
+}
+
+fn common(a: Ty, b: Ty) -> Ty {
+    if a == b { a } else { Ty::Unknown }
+}
+
+fn is_read(e: &Expression<'_>) -> bool {
+    match e {
+        Expression::Variable(Variable::Direct(_)) | Expression::Literal(_) => true,
+        Expression::Parenthesized(p) => is_read(p.expression),
+        Expression::ArrayAccess(a) => is_read(a.array) && is_read(a.index),
+        Expression::Access(Access::Property(p)) => is_read(p.object),
+        Expression::Access(Access::NullSafeProperty(p)) => is_read(p.object),
+        _ => false,
+    }
+}
+
+fn escape_format(raw: &str) -> String {
+    raw.replace('{', "{{").replace('}', "}}")
+}
+
+fn format_value(pattern: &str, args: Vec<String>) -> Value {
+    let pattern = string(pattern, '\'');
+    let suffix = if args.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", args.join(", "))
+    };
+    Value::new(format!("format({pattern}{suffix})"), Ty::String)
+}
+
+fn is_builtin_class(raw: &str) -> bool {
+    matches!(
+        raw.trim_start_matches('\\'),
+        "Str"
+            | "Illuminate\\Support\\Str"
+            | "Number"
+            | "Illuminate\\Support\\Number"
+            | "Arr"
+            | "Illuminate\\Support\\Arr"
+            | "Js"
+            | "Illuminate\\Support\\Js"
+            | "Carbon"
+            | "CarbonImmutable"
+            | "Illuminate\\Support\\Carbon"
+            | "Carbon\\Carbon"
+            | "Carbon\\CarbonImmutable"
+    )
+}
