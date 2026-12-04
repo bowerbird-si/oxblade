@@ -1,6 +1,6 @@
 [package]
 name = "oxblade-macros"
-description = "Derive and attribute macros for oxblade. Community package, not affiliated with Laravel."
+description = "Rust macros for Blade view models, template helpers and components in oxblade. Community package, not affiliated with Laravel."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ authors.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/oxblade-macros"
 readme.workspace = true
-keywords = ["blade", "templates", "laravel", "derive"]
+keywords = ["blade", "laravel", "templates", "derive", "proc-macro"]
 categories = ["template-engine"]
 
 [lib]

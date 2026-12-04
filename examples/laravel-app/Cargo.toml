@@ -1,0 +1,19 @@
+[package]
+name = "oxblade-example-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+laravel-rust = { version = "0.2", default-features = false }
+oxblade.workspace = true
+oxblade-laravel = { path = "../../crates/oxblade-laravel" }
+serde.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

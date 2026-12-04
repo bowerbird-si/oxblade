@@ -3143,6 +3143,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxblade-example-app"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust",
+ "oxblade",
+ "oxblade-laravel",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "oxblade-laravel"
 version = "0.1.0"
 dependencies = [

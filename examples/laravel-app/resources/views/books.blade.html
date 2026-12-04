@@ -1,0 +1,31 @@
+@extends('layouts.app')
+
+@section('title', 'Reading list')
+
+@push('head')
+    <meta name="description" content="A sample reading list">
+@endpush
+
+@section('content')
+    <x-panel :heading="__('books.heading')">
+        <p>{{ trans_choice('books.count', titles.len()) }}</p>
+        <ul>
+            @forelse (title in titles)
+                <li>{{ title }}</li>
+            @empty
+                <li>No books yet.</li>
+            @endforelse
+        </ul>
+        <x-slot:footer>
+            <a href="{{ route('books.index', None, false) }}">Show the sample list</a>
+            <a href="{{ route('books.empty', None, false) }}">Show an empty list</a>
+        </x-slot:footer>
+    </x-panel>
+
+    <form method="POST" action="{{ route('books.preview', None, false) }}">
+        @csrf
+        <label for="title">Book title</label>
+        <input id="title" name="title" required>
+        <button type="submit">Preview book</button>
+    </form>
+@endsection

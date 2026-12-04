@@ -68,8 +68,9 @@ It prints:
 ```
 
 The same program is [`crates/oxblade/examples/quickstart.rs`](crates/oxblade/examples/quickstart.rs); CI
-builds and runs it. In a Laravel for Rust app, `oxblade-laravel` registers the engine and views load from
-`resources/views`; see the [guide](docs/index.md).
+builds and runs it. The [Laravel for Rust example app](examples/laravel-app/README.md) shows how to
+register the engine, render typed views and run `blade:check`. See the [guide](docs/index.md) for
+installation and configuration.
 
 ## Blade, with Rust expressions
 
@@ -118,7 +119,7 @@ template and shared input data. CI reruns the PHP oracle to check the stored out
 oxblade's render with that output. Case notes explain any deliberate adjustments to the pair.
 
 <!-- kit:counts -->
-353 tests · 6 fuzz targets (counted by `kit readme`)
+355 tests · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Installation and configuration

@@ -1,6 +1,6 @@
 [package]
 name = "oxblade-cli"
-description = "The oxblade command: migrate PHP Blade templates to oxblade. Community package, not affiliated with Laravel."
+description = "Command-line tool for migrating PHP Blade templates and language files to oxblade. Community package, not affiliated with Laravel."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ authors.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/oxblade-cli"
 readme.workspace = true
-keywords = ["blade", "templates", "laravel", "migration"]
+keywords = ["blade", "laravel", "templates", "migration", "cli"]
 categories = ["command-line-utilities", "template-engine"]
 
 [[bin]]

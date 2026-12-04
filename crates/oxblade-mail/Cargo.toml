@@ -1,6 +1,6 @@
 [package]
 name = "oxblade-mail"
-description = "Laravel's Markdown mail components for oxblade. Community package, not affiliated with Laravel."
+description = "Laravel Blade Markdown mail components for rendering HTML and plain-text email with oxblade. Community package, not affiliated with Laravel."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ authors.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/oxblade-mail"
 readme.workspace = true
-keywords = ["blade", "templates", "laravel", "markdown", "email"]
+keywords = ["blade", "laravel", "templates", "markdown", "email"]
 categories = ["email", "template-engine"]
 include = ["src/**", "resources/**", "Cargo.toml", "LICENSE", "CREDITS.md"]
 

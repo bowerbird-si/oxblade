@@ -10,6 +10,7 @@ for documented differences such as component-prop escaping. Templates use Rust-s
 | If you want to… | Read |
 | --- | --- |
 | Install oxblade and render a first template, on its own or in a Laravel for Rust app | [Getting started](getting-started.md) |
+| Move Blade views from a PHP Laravel app to Laravel for Rust, with a worked example | [Migrating from PHP](migrating-from-php.md) |
 | Convert PHP views and language files, replay changes or read a migration report | [CLI reference](cli.md) |
 | Use escaped output, trusted markup and dynamic view names safely | [Template safety](template-safety.md) |
 

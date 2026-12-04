@@ -1,6 +1,6 @@
 [package]
 name = "oxblade-laravel"
-description = "The Laravel for Rust adapter for oxblade. Community package, not affiliated with Laravel."
+description = "Blade view engine for Laravel for Rust with request helpers, translations and template type checking. Community package, not affiliated with Laravel."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ authors.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/oxblade-laravel"
 readme.workspace = true
-keywords = ["blade", "templates", "laravel"]
+keywords = ["blade", "laravel", "templates", "template-engine", "web"]
 categories = ["template-engine", "web-programming"]
 
 [features]

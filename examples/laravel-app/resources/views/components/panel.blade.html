@@ -1,0 +1,6 @@
+@props(heading: String)
+<section>
+    <h1>{{ heading }}</h1>
+    {{ slot }}
+    @isset(footer)<footer>{{ footer }}</footer>@endisset
+</section>

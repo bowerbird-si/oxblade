@@ -8,6 +8,7 @@ members = [
     "crates/oxblade-cli",
     "crates/oxblade-mail",
     "conformance/runner",
+    "examples/laravel-app",
 ]
 
 [workspace.package]
