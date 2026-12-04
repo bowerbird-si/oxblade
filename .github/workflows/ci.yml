@@ -12,37 +12,20 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
-
 jobs:
-  rust:
-    name: fmt, clippy, test, docs
-    env:
-      PCRE2_SYS_STATIC: "1"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets
-      - run: cargo clippy --workspace --all-targets --all-features
-      - run: cargo test --workspace
-      - run: cargo test --workspace --all-features
-      - run: cargo run -p oxblade-conformance --features render -- --check
-      - run: cargo doc --workspace --no-deps --all-features
-        env:
-          RUSTDOCFLAGS: -D warnings
+  kit:
+    uses: bowerbird-si/package-kit/.github/workflows/package.yml@a75f8716233fdece3d24d87ebc2c0e00e4290ffc # kit-v0.1.2
 
   conformance:
     name: Laravel Blade oracle
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PCRE2_SYS_STATIC: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
@@ -52,3 +35,5 @@ jobs:
       - run: composer install --working-dir=conformance/php --no-interaction --no-progress --prefer-dist
       - run: conformance/generate.sh --check
       - run: php conformance/translate/generate.php --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo run --locked -p oxblade-conformance --features render -- --check

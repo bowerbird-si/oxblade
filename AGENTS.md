@@ -4,14 +4,39 @@ Blade templates for [Laravel for Rust](https://github.com/laravel/rust-framework
 with Blade's markup and directives, Laravel's helpers, and Rust's expressions. A community package, not
 affiliated with Laravel.
 
+This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/a75f8716233fdece3d24d87ebc2c0e00e4290ffc/STANDARDS.md)
+at the kit commit pinned in `kit.toml`. Read the applicable skill in `.agents/skills/` before you start.
+
+| Task | Skill |
+| --- | --- |
+| The spec, decisions and build order | `new-package` |
+| User documentation | `package-docs` |
+| The README, badges and claims | `readme` |
+| Version bumps, changelog and deprecations | `versioning` |
+| Releases | `release-package` |
+| Review before a release | `review-port` |
+| Kit upgrades | `adopt-kit` |
+| Outside issues and pull requests | `triage-contributions` |
+| Framework gaps | `upstream-contribution` |
+
 Read these before any change:
 
-- [`docs/SPEC.md`](docs/SPEC.md): the specification. It was written as the plan; it is the authority on
+- [`design/SPEC.md`](design/SPEC.md): the specification. It was written as the plan; it is the authority on
   behaviour. Where it says "M0 decides" or leaves a choice open, decide, write the decision into
-  `docs/DECISIONS.md` with the reason, and keep going.
-- [`docs/EXAMPLES.md`](docs/EXAMPLES.md): 63 PHP Blade and oxblade pairs with the HTML both must render.
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): crates, modules, the contracts between them and who owns what.
-- [`docs/STATUS.md`](docs/STATUS.md): the work packages and their state.
+  `design/DECISIONS.md` with the reason, and keep going.
+- [`design/EXAMPLES.md`](design/EXAMPLES.md): 63 PHP Blade and oxblade pairs with the HTML both must render.
+- [`design/ARCHITECTURE.md`](design/ARCHITECTURE.md): crates, modules, the contracts between them and who owns what.
+- [`design/STATUS.md`](design/STATUS.md): the work packages and their state.
+
+## Rules
+
+- Run `scripts/kit ci` before opening a pull request.
+- Record design decisions in `design/decisions/` and index them in `design/DECISIONS.md`.
+- Use `kit upgrade` to replace vendored skills.
+- Keep the package free of telemetry. Limit network calls to those the package needs.
+- Maintainer commits and pull requests omit AI attribution. The kit checks commits authored as
+  Bowerbird SI and configures Claude Code through `.claude/settings.json`. Contributions are welcome
+  regardless of how they were written.
 
 ## Principles
 
@@ -37,9 +62,9 @@ Read these before any change:
   too. Doc comments on every public item; doctests where they help.
 - Rendering never panics: every failure is an `oxblade::Error` with a span (file, line, column) and the
   chain of views and components that led there.
-- Keep modules inside their owner's paths (see `docs/ARCHITECTURE.md`). To change a shared contract
+- Keep modules inside their owner's paths (see `design/ARCHITECTURE.md`). To change a shared contract
   (`ast`, `value`, `error`, `span`, the `Loader` trait), say so in the pull request and update
-  `docs/ARCHITECTURE.md` in the same pull request.
+  `design/ARCHITECTURE.md` in the same pull request.
 - Tests: unit tests next to the code, integration tests in `crates/*/tests/`, conformance cases in
   `conformance/cases/`. Snapshot tests use `insta`.
 - Builds run on rz (Ryzen). Wrap heavy commands in `nice -n 10` and use `-j 6` at most, since several
@@ -65,4 +90,6 @@ Read these before any change:
 | `crates/oxblade-cli` | The `oxblade` binary: `migrate`, `report` (PHP Blade to oxblade) |
 | `crates/oxblade-mail` | Laravel's Markdown mail components |
 | `conformance/` | PHP oracle (`php/`), cases (`cases/`), the Rust runner |
-| `docs/` | Spec, architecture, decisions, status, user guides |
+| `docs/` | User guides published on oss.bowerbird.si |
+| `design/` | Spec, architecture, decisions, status and threat model |
+| `kit.toml` | Package kit pin and settings |

@@ -22,7 +22,7 @@
 //! In-place methods return the replacement collection. For operations that return an extracted
 //! item in PHP (`pull`, `pop`, `shift`, `splice`, `get_or_put`), use lookup before the update
 //! to read the old item. The static `Arr` update helpers also return the resulting collection.
-//! Consult `docs/DECISIONS.md` for operations requiring PHP objects, shared mutation, laziness,
+//! Consult `design/DECISIONS.md` for operations requiring PHP objects, shared mutation, laziness,
 //! or randomness.
 
 use crate::{

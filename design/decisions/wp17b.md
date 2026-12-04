@@ -50,7 +50,7 @@
   and a known failure is `#[ignore]`d with the reason. Deep data is built by hand (`Value::Array(vec![v])`):
   `json!` serializes the nested value recursively and overflows the test's own stack.
 - **A known bug keeps its test, ignored, with a failing assertion that describes the fix.** The five
-  engine issues are in `docs/SECURITY.md` under "Known issues". Ignored tests that abort the process
+  engine issues are in `design/threat-model.md` under "Known issues". Ignored tests that abort the process
   (allocation failure, stack overflow) are meant to be run one at a time under `ulimit -v`.
 - **The adapter-level checks are not here.** `config()` denying keys outside the allow-list
   (`crates/oxblade-laravel/src/helpers.rs`) and the provenance transport belong in

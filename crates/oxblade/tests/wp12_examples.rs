@@ -11,7 +11,7 @@ use oxblade::shape::{TypeDesc, TypeRegistry};
 use oxblade::span::SourceMap;
 use std::collections::BTreeMap;
 
-const EXAMPLES: &str = include_str!("../../../docs/EXAMPLES.md");
+const EXAMPLES: &str = include_str!("../../../design/EXAMPLES.md");
 type Map<T> = BTreeMap<String, T>;
 
 #[derive(Shape)]
@@ -311,7 +311,7 @@ fn every_documented_oxblade_template_type_checks() {
     let mut indices = BTreeMap::<_, usize>::new();
     for example in examples {
         let index = indices.entry(example.section).or_default();
-        let name = format!("docs/EXAMPLES.md (line {})", example.line);
+        let name = format!("design/EXAMPLES.md (line {})", example.line);
         let template = parse_source(&mut sources, &name, &example.body, &directives);
         if let Some((name, component)) = dependency(example.section, *index) {
             if component {

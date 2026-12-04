@@ -67,7 +67,7 @@ The Rust runner validates case structure, JSON objects, source encoding, and the
 
 ## Fixture scope
 
-The example fixtures come from `docs/EXAMPLES.md`, the examples and syntax sections of `docs/SPEC.md`, and focused tests derived from Laravel's compiler. The debug example's active `@dd` exits the PHP process and uses runtime-specific output. The corpus covers both debug directives in an inactive branch. The documentation's migration-only database query has no render pair.
+The example fixtures come from `design/EXAMPLES.md`, the examples and syntax sections of `design/SPEC.md`, and focused tests derived from Laravel's compiler. The debug example's active `@dd` exits the PHP process and uses runtime-specific output. The corpus covers both debug directives in an inactive branch. The documentation's migration-only database query has no render pair.
 
 ### Compiler cases
 
@@ -85,5 +85,5 @@ It also renders hostile strings through the escaped, trusted HTML, JSON and JS
 paths. Only `$html` tagged fixture data is used for trusted Rust echoes.
 
 Both groups were derived from the pinned Laravel 13 compiler and its view
-factory. See [WP02b](../docs/decisions/wp02b.md) for oracle decisions and remaining
+factory. See [WP02b](../design/decisions/wp02b.md) for oracle decisions and remaining
 render differences.

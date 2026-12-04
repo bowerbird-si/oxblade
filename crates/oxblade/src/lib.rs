@@ -1,6 +1,6 @@
 //! oxblade: Blade templates for Rust.
 //!
-//! Blade's markup and directives, Laravel's helpers, Rust's expressions. See `docs/SPEC.md`.
+//! Blade's markup and directives, Laravel's helpers, Rust's expressions. See `design/SPEC.md`.
 //!
 //! The template engine is available with the default Cargo features.
 

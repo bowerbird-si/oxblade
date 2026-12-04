@@ -170,6 +170,33 @@ impl<L: Loader> Environment<L> {
         self.render_layers(name, [data], &RequestContext::default(), None)
     }
 
+    /// Renders a view with the fields of a JSON object as its data.
+    ///
+    /// The data is borrowed, not converted. Anything other than an object is an error, since a view's data
+    /// is a set of named values.
+    ///
+    /// ```
+    /// use oxblade::{engine::Environment, loader::MemoryLoader};
+    ///
+    /// let env = Environment::builder(MemoryLoader::new().view("hello", "Hello, {{ name }}!")).build();
+    /// let html = env.render_json("hello", &serde_json::json!({ "name": "<Ada>" })).unwrap();
+    /// assert_eq!(html, "Hello, &lt;Ada&gt;!");
+    /// ```
+    pub fn render_json(&self, name: &str, data: &serde_json::Value) -> Result<String> {
+        let Some(fields) = data.as_object() else {
+            return Err(crate::error::Error::new(
+                crate::error::ErrorKind::Render,
+                "view data must be a JSON object",
+                None,
+            ));
+        };
+        let data = fields
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::Json(value)))
+            .collect();
+        self.render(name, data)
+    }
+
     /// Renders a view with layers in ascending priority and an optional fragment.
     ///
     /// An absent fragment returns the complete rendered view.

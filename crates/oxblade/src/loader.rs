@@ -84,6 +84,48 @@ pub fn component_views(name: &str) -> Vec<String> {
     ]
 }
 
+/// A loader that keeps its views in memory: for tests, examples and templates compiled into the binary.
+///
+/// ```
+/// use oxblade::loader::{Loader, MemoryLoader};
+///
+/// let views = MemoryLoader::new().view("welcome", "Hello, {{ name }}!");
+/// assert_eq!(&*views.load("welcome").unwrap().text, "Hello, {{ name }}!");
+/// assert!(views.load("missing").is_err());
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct MemoryLoader {
+    views: indexmap::IndexMap<String, Arc<str>>,
+}
+
+impl MemoryLoader {
+    /// Creates a loader with no views.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a view under its logical name, such as `welcome` or `components.alert`, replacing any view of
+    /// the same name.
+    pub fn view(mut self, name: impl Into<String>, text: impl Into<Arc<str>>) -> Self {
+        self.insert(name, text);
+        self
+    }
+
+    /// Adds or replaces a view in place.
+    pub fn insert(&mut self, name: impl Into<String>, text: impl Into<Arc<str>>) {
+        self.views.insert(name.into(), text.into());
+    }
+}
+
+impl Loader for MemoryLoader {
+    fn load(&self, name: &str) -> Result<Source> {
+        self.views
+            .get(name)
+            .map(|text| Source::new(name, Arc::clone(text)))
+            .ok_or_else(|| missing_view(name))
+    }
+}
+
 /// A filesystem loader for .blade.html views and package overrides.
 #[derive(Clone, Debug)]
 pub struct FilesystemLoader {

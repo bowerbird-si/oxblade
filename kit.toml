@@ -1,0 +1,34 @@
+# The package kit's pin and this package's settings for it.
+# `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
+
+[kit]
+version = "0.1.2"
+commit = "a75f8716233fdece3d24d87ebc2c0e00e4290ffc"
+
+[package]
+name = "oxblade"
+slug = "oxblade"
+language = "rust"
+kind = "original"
+description = "Blade templates for Laravel for Rust: Blade's markup and directives, Laravel's helpers, Rust's expressions. Community package, not affiliated with Laravel."
+status = "pre-release"          # pre-release until the first release, then alpha | beta | stable
+laravel = true
+maintenance = "active"          # active | maintenance | unmaintained
+security_sensitive = true
+trust_line = false              # the maintainers' decision; shows the trust line in the README
+used_in_bowerbird = false       # true only when Bowerbird runs it
+
+[readme]
+listed = false                  # true once the docs site lists the package: the docs badge links there
+scorecard_badge = false         # true once an OpenSSF Scorecard report is published
+
+[ci]
+services = []                   # postgres, redis, mysql: started by `kit ci` in CI
+run_examples = ["quickstart"]               # examples to run, not just build
+
+[ci.env]
+PCRE2_SYS_STATIC = "1"
+
+[ci.skip]
+# step = "Why this step doesn't apply, in a sentence."
+oss-check = "Its only findings are the missing_docs, unwrap_used and expect_used denies, which land in the next pull request once the open feature work has merged; remove this skip there."

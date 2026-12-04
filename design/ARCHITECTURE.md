@@ -1,6 +1,6 @@
 # Architecture
 
-How oxblade is built, the contracts between its parts, and who owns which paths. `docs/SPEC.md` says what
+How oxblade is built, the contracts between its parts, and who owns which paths. `design/SPEC.md` says what
 the engine does; this file says where it lives. Update it in the same pull request that changes a contract.
 
 ## Pipeline
@@ -83,4 +83,4 @@ for names outside the route alias table.
   reading a rejected field receives `Limit` with its span and the message `owned render data depth limit exceeded`.
   Borrowed JSON uses the operation-specific depth limits.
 
-`docs/STATUS.md` lists every work package, its Linear issue and its state.
+`design/STATUS.md` lists every work package, its Linear issue and its state.

@@ -1,7 +1,7 @@
 # Comparison with the hand-written examples
 
 The default configuration is empty. The snapshot test extracts 63 examples and their component
-templates from `docs/EXAMPLES.md`, for 75 Blade fragments in total. The
+templates from `design/EXAMPLES.md`, for 75 Blade fragments in total. The
 [comparison snapshot](../src/snapshots/oxblade__tests__example_comparison.snap) shows every differing
 fragment and its TODO count. WP19 matches **35 of 63 complete examples** and **47 of 75 Blade fragments** byte for byte.
 WP06 matched 32 and 44 respectively. The numbers below refer to the examples in source order.

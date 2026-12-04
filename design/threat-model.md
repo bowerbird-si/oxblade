@@ -1,4 +1,4 @@
-# Security
+# Threat model
 
 What oxblade guarantees about the HTML, JavaScript and files a template touches, what it leaves to you, the
 render limits, and how to report a problem. The design is in [`SPEC.md`](SPEC.md) ("Security", "Trusted
@@ -139,6 +139,8 @@ chain. A panic is a bug; report it.
 - An outside review of the escaping and the trusted-markup design is still due before 1.0.
 
 ## Reporting a problem
+
+See the [security policy](../SECURITY.md) for supported versions and response times.
 
 Report a vulnerability privately, not in a public issue: use "Report a vulnerability" under the repository's
 Security tab on GitHub (`bowerbird-si/oxblade`). Send:

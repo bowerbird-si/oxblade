@@ -41,7 +41,7 @@ fn fences(markdown: &str) -> Vec<Fence<'_>> {
 }
 
 fn example_sources() -> Vec<(usize, String)> {
-    let blocks = fences(include_str!("../../../docs/EXAMPLES.md"));
+    let blocks = fences(include_str!("../../../design/EXAMPLES.md"));
     let mut rust_component = false;
     let mut result = Vec::new();
     for block in blocks {
@@ -81,7 +81,7 @@ fn spec_sources() -> Vec<(usize, String)> {
         "### What doesn't port",
     ];
     let mut result = Vec::new();
-    for block in fences(include_str!("../../../docs/SPEC.md")) {
+    for block in fences(include_str!("../../../design/SPEC.md")) {
         let Fence {
             language,
             lead,

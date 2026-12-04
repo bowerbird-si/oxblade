@@ -443,7 +443,7 @@ fn an_html_echo_inside_a_javascript_attribute_is_only_html_safe() {
     assert_eq!(
         html_decode(attribute),
         "tab = ''; alert(1); ''",
-        "the browser decodes the entities before Alpine runs the expression; docs/SECURITY.md says to use @js"
+        "the browser decodes the entities before Alpine runs the expression; design/threat-model.md says to use @js"
     );
 }
 

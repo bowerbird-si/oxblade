@@ -1,13 +1,17 @@
 [package]
 name = "oxblade"
-description = "Blade templates for Rust: Blade's markup and directives, Laravel's helpers, Rust's expressions"
+description = "Blade templates for Laravel for Rust: Blade's markup and directives, Laravel's helpers, Rust's expressions. Community package, not affiliated with Laravel."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/oxblade"
+readme.workspace = true
+keywords = ["blade", "templates", "laravel", "rendering"]
+categories = ["template-engine"]
 
 [features]
 default = []
@@ -23,7 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
 oxblade-macros.workspace = true
-laravel-rust-format-core = { git = "https://github.com/bowerbird-si/laravel-rust-format", rev = "0e1eaecd7b59f2a90cba3589518ed653161ec7f4", default-features = true }
+laravel-rust-format-core = { version = "0.1.0", git = "https://github.com/bowerbird-si/laravel-rust-format", rev = "0e1eaecd7b59f2a90cba3589518ed653161ec7f4", default-features = true }
 inventory = "0.3"
 jiff = "1"
 ulid = { version = "1", features = ["serde"], optional = true }

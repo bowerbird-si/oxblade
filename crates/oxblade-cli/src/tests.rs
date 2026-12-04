@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use super::*;
 
-const EXAMPLES: &str = include_str!("../../../docs/EXAMPLES.md");
+const EXAMPLES: &str = include_str!("../../../design/EXAMPLES.md");
 
 #[test]
 fn example_snapshots() {
