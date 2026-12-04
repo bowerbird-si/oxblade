@@ -645,7 +645,7 @@ fn recursive_generic_and_std_shapes_follow_json() {
 }
 
 #[derive(Serialize, Shape, View)]
-#[view("cities.show")]
+#[view("places.show")]
 struct City<'a> {
     title: &'a str,
     fragments: Vec<Html>,
@@ -662,7 +662,7 @@ fn inventory_registers_views_shared_models_and_named_types() {
         title: "Lagos",
         fragments: vec![Html::new("<b>hi</b>")],
     });
-    assert_eq!(template.name, "cities.show");
+    assert_eq!(template.name, "places.show");
     let registered = oxblade::shape::view_models()
         .find(|view| view.name == template.name)
         .unwrap();
@@ -700,7 +700,7 @@ fn inventory_registers_views_shared_models_and_named_types() {
         }
         .into_view()
         .name,
-        "cities.show"
+        "places.show"
     );
 }
 

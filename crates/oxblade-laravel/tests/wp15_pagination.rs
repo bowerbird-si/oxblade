@@ -174,7 +174,7 @@ fn malformed_paginator_data_returns_an_error() {
 
     let malformed_url = json!({
         "data": [],
-        "path": "/cities",
+        "path": "/places",
         "first_page_url": "/different-path?city_page=1",
         "per_page": 2,
         "current_page": 1,

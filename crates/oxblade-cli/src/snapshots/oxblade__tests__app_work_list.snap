@@ -14,9 +14,9 @@ expression: report.markdown()
 
 | File | Converted | Pending | Warnings |
 | --- | ---: | ---: | ---: |
-| cities/show.blade.php | 13 | 4 | 12 |
+| places/show.blade.php | 13 | 4 | 12 |
 
-## cities/show.blade.php
+## places/show.blade.php
 
 Line 1 · **static-call** · map the PHP import to a Rust path
 
@@ -57,7 +57,7 @@ Definition in app/Models/City.php, line 6
 
     public function count() { return 9; }
 
-cities/show.blade.php · line 11
+places/show.blade.php · line 11
 
     $city->count()
 
@@ -65,7 +65,7 @@ cities/show.blade.php · line 11
 
 Rust function: `latest`
 
-cities/show.blade.php · line 3
+places/show.blade.php · line 3
 
     \App\Models\City::latest()
 
@@ -79,15 +79,15 @@ Definition in app/Models/City.php, line 3
          return $this->scores[$factor];
      }
 
-cities/show.blade.php · line 8
+places/show.blade.php · line 8
 
     $city->scoreFor('safety')
 
-cities/show.blade.php · line 11
+places/show.blade.php · line 11
 
     $city->scoreFor('walkability')
 
-cities/show.blade.php · line 17
+places/show.blade.php · line 17
 
     $city->scoreFor('traffic')
 
@@ -99,7 +99,7 @@ Definition in app/Models/Person.php, line 2
 
     public function scoreFor($factor) { return 0; }
 
-cities/show.blade.php · line 17
+places/show.blade.php · line 17
 
     $person->scoreFor('traffic')
 
@@ -111,7 +111,7 @@ Definition in app/Support/Badge.php, line 4
 
     public function __construct($score) {}
 
-cities/show.blade.php · line 18
+places/show.blade.php · line 18
 
     new \App\Support\Badge($score)
 
@@ -123,6 +123,6 @@ Definition in app/Support/Badge.php, line 3
 
     public static function label($score) { return (string) $score; }
 
-cities/show.blade.php · line 8
+places/show.blade.php · line 8
 
     Badge::label($city->scoreFor('safety'))

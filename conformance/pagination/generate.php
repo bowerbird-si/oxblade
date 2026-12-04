@@ -11,7 +11,7 @@ use Illuminate\Pagination\CursorPaginator;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Pagination\Paginator;
 
-const DEFAULT_AUTOLOAD = '/home/ruttydm/.t3/worktrees/nomad/t3-beb08db0-4a85a18ed7f5fec1/vendor/autoload.php';
+const DEFAULT_AUTOLOAD = __DIR__.'/../php/vendor/autoload.php';
 
 $options = array_slice($argv, 1);
 $check = in_array('--check', $options, true);
@@ -41,7 +41,7 @@ function numbered(int $total, int $perPage, int $page): OraclePaginator
     $offset = ($page - 1) * $perPage;
     $items = pageItems($offset + 1, min($perPage, max(0, $total - $offset)));
 
-    return new OraclePaginator($items, $total, $perPage, $page, ['path' => 'https://example.test/cities']);
+    return new OraclePaginator($items, $total, $perPage, $page, ['path' => 'https://example.test/places']);
 }
 
 function configureUrls(LengthAwarePaginator|Paginator|CursorPaginator $paginator): void
@@ -70,7 +70,7 @@ function cursor(int $perPage, int $first, int $fetched, ?bool $direction): Curso
         $direction === false ? array_reverse($items) : $items,
         $perPage,
         $cursor,
-        ['path' => 'https://example.test/cities', 'parameters' => ['id']],
+        ['path' => 'https://example.test/places', 'parameters' => ['id']],
     );
 }
 

@@ -3,11 +3,10 @@
 PHP Blade next to oxblade, the Blade engine for Laravel for Rust planned in [SPEC.md](SPEC.md).
 63 examples, from one line to a whole form, grouped by topic.
 
-**How to read them.** Each example shows the PHP Blade first, then the oxblade version, then the HTML. The HTML
-was rendered by Nomad Watch's own Laravel 13 from the PHP version on 4 December 2026 (58 of the
-examples; the rest need a database, a paginator or a request and say so). oxblade must render the same bytes
-from its version; the engine's conformance suite will check exactly these cases. Two settings held for the
-renders: the clock was frozen at 2026-12-04 10:00 UTC, and the app ran with `APP_ENV=local`.
+**How to read them.** Each example shows the PHP Blade, the oxblade version, and any rendered HTML.
+Some examples need a database, a paginator or a request and say so. The conformance suite checks the
+paired fixtures against Laravel 13 for byte-identical output. The examples use a frozen clock at
+2026-12-04 10:00 UTC and `APP_ENV=local`.
 
 **The rules behind the differences** ([principles](SPEC.md#blade-first-laravel-first-rust-first)):
 
@@ -759,7 +758,7 @@ A closure may take the value and the key, as Laravel passes both.
 PHP Blade:
 
 ```blade
-<p>{{ in_array('pt', $codes) ? 'has PT' : 'no PT' }} · {{ count($codes) }} · {{ implode('-', $codes) }} · {{ ucfirst($word) }} · {{ str_replace('-', ' ', $slug) }} · {{ trim($padded) }} · {{ str_contains($slug, 'visa') ? 'visa' : '' }}</p>
+<p>{{ in_array('pt', $codes) ? 'has PT' : 'no PT' }} · {{ count($codes) }} · {{ implode('-', $codes) }} · {{ ucfirst($word) }} · {{ str_replace('-', ' ', $slug) }} · {{ trim($padded) }} · {{ str_contains($slug, 'card') ? 'card' : '' }}</p>
 <p>{{ array_sum($nums) }} · {{ max($nums) }} · {{ min($nums) }} · {{ abs(-4) }} · {{ floor(2.7) }} · {{ ceil(2.1) }}</p>
 <p>{!! nl2br(e($note)) !!}</p>
 ```
@@ -767,7 +766,7 @@ PHP Blade:
 oxblade:
 
 ```blade
-<p>{{ if codes.contains('pt') { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ word.ucfirst() }} · {{ slug.replace('-', ' ') }} · {{ padded.trim() }} · {{ if slug.contains('visa') { 'visa' } else { '' } }}</p>
+<p>{{ if codes.contains('pt') { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ word.ucfirst() }} · {{ slug.replace('-', ' ') }} · {{ padded.trim() }} · {{ if slug.contains('card') { 'card' } else { '' } }}</p>
 <p>{{ nums.sum() }} · {{ nums.max() }} · {{ nums.min() }} · {{ (-4).abs() }} · {{ 2.7.floor() }} · {{ 2.1.ceil() }}</p>
 <p>{!! nl2br(note) !!}</p>
 ```
@@ -775,7 +774,7 @@ oxblade:
 Both render:
 
 ```html
-<p>has PT · 2 · pt-es · Lisbon · digital nomad visa · hi · visa</p>
+<p>has PT · 2 · pt-es · Lisbon · public library card · hi · card</p>
 <p>16 · 9 · 3 · 4 · 2 · 3</p>
 <p>Line one<br />
 Line &lt;two&gt;</p>
@@ -974,7 +973,7 @@ oxblade:
 Both render:
 
 ```html
-<p>The 25 best cities for remote... · The 25 best cities... · the-25-best-cities-for-remote-work-in-2027 · São Paulo · Cost Of Living · cities</p>
+<p>The 25 best parks for weekend... · The 25 best parks... · the-25-best-parks-for-weekend-walks-in-2027 · São Paulo · Cost Of Living · cities</p>
 ```
 
 Laravel's helpers, PHP-exact, from `laravel-rust-format`.
@@ -996,7 +995,7 @@ oxblade:
 Both render:
 
 ```html
-<p>Digital Nomad Visa! · EXAMPLE.COM</p>
+<p>Public Library Card! · EXAMPLE.COM</p>
 ```
 
 `Str::of(..)->…` chains are methods on strings.
@@ -1212,7 +1211,7 @@ PHP Blade:
 <x-demo-card title="Lisbon" class="is-featured">
     <x-slot:header class="is-dark">Top pick</x-slot>
     <p>Sunny, walkable, great coffee.</p>
-    <x-slot name="footer"><a href="/cities/lisbon">Read more</a></x-slot>
+    <x-slot name="footer"><a href="/places/lisbon">Read more</a></x-slot>
 </x-demo-card>
 ```
 
@@ -1246,7 +1245,7 @@ oxblade:
 <x-demo-card title="Lisbon" class="is-featured">
     <x-slot:header class="is-dark">Top pick</x-slot>
     <p>Sunny, walkable, great coffee.</p>
-    <x-slot name="footer"><a href="/cities/lisbon">Read more</a></x-slot>
+    <x-slot name="footer"><a href="/places/lisbon">Read more</a></x-slot>
 </x-demo-card>
 ```
 
@@ -1255,7 +1254,7 @@ Both render:
 ```html
 <article class="card is-featured">
     <header class="card-head is-dark">Top pick</header>    <h3>Lisbon</h3>    <div class="card-body"><p>Sunny, walkable, great coffee.</p></div>
-    <footer><a href="/cities/lisbon">Read more</a></footer></article>
+    <footer><a href="/places/lisbon">Read more</a></footer></article>
 ```
 
 ### @aware: a child reads its parent's prop
@@ -1743,7 +1742,7 @@ Both render:
 PHP Blade:
 
 ```blade
-<form method="POST" action="/reviews">
+<form method="POST" action="/feedback">
     @csrf
     @method('PATCH')
     <input name="email" value="{{ old('email', $email) }}" @class(['input', 'is-invalid' => $errors->has('email')])>
@@ -1756,7 +1755,7 @@ PHP Blade:
 oxblade:
 
 ```blade
-<form method="POST" action="/reviews">
+<form method="POST" action="/feedback">
     @csrf
     @method('PATCH')
     <input name="email" value="{{ old('email', email) }}" @class(['input', 'is-invalid' => errors.has('email')])>
@@ -1769,7 +1768,7 @@ oxblade:
 Both render:
 
 ```html
-<form method="POST" action="/reviews">
+<form method="POST" action="/feedback">
     <input type="hidden" name="_token" value="csrf-token-for-docs" autocomplete="off">    <input type="hidden" name="_method" value="PATCH">    <input name="email" value="ana@" class="input is-invalid">
     <p class="error">The email field must be a valid email address.</p>    <select name="months"><option value="1" >1</option><option value="3" >3</option><option value="6" selected>6</option></select>
     <input type="checkbox" name="remote" checked>
@@ -1783,25 +1782,25 @@ Old input is always a string (`'6'`), and PHP's `==` matched it against the inte
 PHP Blade:
 
 ```blade
-@auth<a href="/me">{{ auth()->user()->name }}</a>@else<a href="/login">Sign in</a>@endauth
+@auth<a href="/profile">{{ auth()->user()->name }}</a>@else<a href="/login">Sign in</a>@endauth
 @guest<p>Guests see the summary only.</p>@endguest
-@can('edit-city')<a href="/admin/cities/lisbon">Edit</a>@endcan
+@can('edit-city')<a href="/admin/places/lisbon">Edit</a>@endcan
 @cannot('delete-city')<span>Can't delete</span>@endcannot
 ```
 
 oxblade:
 
 ```blade
-@auth<a href="/me">{{ auth_user.name }}</a>@else<a href="/login">Sign in</a>@endauth
+@auth<a href="/profile">{{ auth_user.name }}</a>@else<a href="/login">Sign in</a>@endauth
 @guest<p>Guests see the summary only.</p>@endguest
-@can('edit-city')<a href="/admin/cities/lisbon">Edit</a>@endcan
+@can('edit-city')<a href="/admin/places/lisbon">Edit</a>@endcan
 @cannot('delete-city')<span>Can't delete</span>@endcannot
 ```
 
 Both render:
 
 ```html
-<a href="/me">Ana</a><a href="/admin/cities/lisbon">Edit</a><span>Can't delete</span>
+<a href="/profile">Ana</a><a href="/admin/places/lisbon">Edit</a><span>Can't delete</span>
 ```
 
 The user is shared by middleware as `auth_user`; `@can` reads the abilities snapshot the handler built with the framework's policies.
@@ -1812,7 +1811,7 @@ PHP Blade:
 
 ```blade
 @env('local')<p>Local build</p>@endenv
-@production<script defer src="/e.js"></script>@endproduction
+@production<script defer src="/js/site.js"></script>@endproduction
 @session('status')<p class="flash">{{ $value }}</p>@endsession
 ```
 
@@ -1820,7 +1819,7 @@ oxblade:
 
 ```blade
 @env('local')<p>Local build</p>@endenv
-@production<script defer src="/e.js"></script>@endproduction
+@production<script defer src="/js/site.js"></script>@endproduction
 @session('status')<p class="flash">{{ value }}</p>@endsession
 ```
 
@@ -1853,7 +1852,7 @@ oxblade:
 Both render:
 
 ```html
-<script type="application/json" id="data">{"name":"S\u00e3o Paulo \u0026 Co\u0027s","path":"\/cities\/sao-paulo","html":"\u003C\/script\u003E\u003Cb\u003E"}</script>
+<script type="application/json" id="data">{"name":"S\u00e3o Paulo \u0026 Co\u0027s","path":"\/places\/sao-paulo","html":"\u003C\/script\u003E\u003Cb\u003E"}</script>
 <script>window.pretty = {
     "a": 1
 };</script>
@@ -1871,7 +1870,7 @@ PHP Blade:
     @foreach ($tabs as $tab)
     <button @click="tab = '{{ $tab }}'" :class="{ 'is-active': tab === '{{ $tab }}' }">{{ ucfirst($tab) }}</button>
     @endforeach
-    <div hx-get="/cities/{{ $slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
+    <div hx-get="/places/{{ $slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
 ```
@@ -1883,7 +1882,7 @@ oxblade:
     @foreach (tab in tabs)
     <button @click="tab = '{{ tab }}'" :class="{ 'is-active': tab === '{{ tab }}' }">{{ tab.ucfirst() }}</button>
     @endforeach
-    <div hx-get="/cities/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
+    <div hx-get="/places/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
 ```
@@ -1894,7 +1893,7 @@ Both render:
 <div x-data="{ open: false, tab: 'overview' }" class="widget">
         <button @click="tab = 'overview'" :class="{ 'is-active': tab === 'overview' }">Overview</button>
         <button @click="tab = 'costs'" :class="{ 'is-active': tab === 'costs' }">Costs</button>
-        <div hx-get="/cities/lisbon/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
+        <div hx-get="/places/lisbon/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
     <p x-show="open" x-cloak>{{ not_blade }}</p>
 </div>
 ```
@@ -1987,7 +1986,7 @@ PHP Blade:
 
 ```blade
 <p>Showing {{ $cities->firstItem() }} to {{ $cities->lastItem() }} of {{ $cities->total() }}</p>
-@foreach ($cities as $city)<a href="{{ route('cities.show', $city) }}">{{ $city->name }}</a>@endforeach
+@foreach ($cities as $city)<a href="{{ route('places.show', $city) }}">{{ $city->name }}</a>@endforeach
 @if ($cities->hasPages()){{ $cities->onEachSide(1)->links() }}@endif
 ```
 
@@ -1995,7 +1994,7 @@ oxblade:
 
 ```blade
 <p>Showing {{ cities.first_item() }} to {{ cities.last_item() }} of {{ cities.total() }}</p>
-@foreach (city in cities)<a href="{{ route('cities.show', city) }}">{{ city.name }}</a>@endforeach
+@foreach (city in cities)<a href="{{ route('places.show', city) }}">{{ city.name }}</a>@endforeach
 @if (cities.has_pages()){{ cities.on_each_side(1).links() }}@endif
 ```
 

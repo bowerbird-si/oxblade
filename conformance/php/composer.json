@@ -2,7 +2,7 @@
     "name": "bowerbird-si/oxblade-conformance",
     "description": "Pinned Laravel Blade oracle for oxblade",
     "type": "project",
-    "license": "MIT OR Apache-2.0",
+    "license": "MIT",
     "require": {
         "php": "^8.4",
         "ext-intl": "*",

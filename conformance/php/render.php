@@ -62,7 +62,7 @@ try {
     Carbon::setTestNow('2026-12-04 10:00:00 UTC');
     \Carbon\CarbonImmutable::setTestNow(Carbon::getTestNow());
 
-    $request = Request::create($setup->url ?? 'https://nomad.watch/cities', 'GET');
+    $request = Request::create($setup->url ?? 'https://example.test/places', 'GET');
     $app->instance('request', $request);
     app('url')->setRequest($request);
 

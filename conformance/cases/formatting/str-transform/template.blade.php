@@ -1,4 +1,4 @@
-<p>{{ Str::slug('Café Mañana & Co.').'|'.Str::headline('nomadVisa').'|'.Str::ascii('São Tomé') }}</p>
+<p>{{ Str::slug('Café Mañana & Co.').'|'.Str::headline('libraryCard').'|'.Str::ascii('São Tomé') }}</p>
 <p>{{ Str::squish($text).'|'.Str::mask('éclair', '🙂', -4, 2) }}</p>
 <p>{{ Str::padBoth('é', 4, '+-').'|'.Str::repeat('é', 2).'|'.Str::reverse('東京é') }}</p>
 <p>{{ Str::replaceArray('?', ['é', null], '?+?').'|'.Str::swap(['aa' => 'x', 'a' => 'y'], 'aaa') }}</p>

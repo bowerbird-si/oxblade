@@ -139,12 +139,12 @@ fn str_examples_and_fluent_replacement() {
         call("str::plural", vec![str("city"), Value::Int(1234)]),
         "cities",
     );
-    let slug = str("digital-nomad-visa");
+    let slug = str("public-library-card");
     let spaced = invoke(&slug, "replace", vec![str("-"), str(" ")]);
-    assert_text(invoke(&spaced, "title", vec![]), "Digital Nomad Visa");
+    assert_text(invoke(&spaced, "title", vec![]), "Public Library Card");
     assert_text(
         call("str::replace", vec![str("-"), str(" "), slug]),
-        "digital nomad visa",
+        "public library card",
     );
 }
 
@@ -473,8 +473,8 @@ fn str_after_last_example() {
 #[test]
 fn str_append_example() {
     assert_text(
-        invoke(&str("Digital Nomad Visa"), "append", vec![str("!")]),
-        "Digital Nomad Visa!",
+        invoke(&str("Public Library Card"), "append", vec![str("!")]),
+        "Public Library Card!",
     );
 }
 
@@ -727,7 +727,7 @@ fn render_uses_formatting_and_the_configured_clock() {
                 name,
                 concat!(
                     "{{ now().year }} | {{ date('2026-11-20T12:00:00Z').diff_for_humans() }} | ",
-                    "{{ 'digital-nomad-visa'.replace('-', ' ').title() }} | ",
+                    "{{ 'public-library-card'.replace('-', ' ').title() }} | ",
                     "{{ number_format(2.675, 2) }} | {{ php::sprintf('%s has %d coworkings', 'Lisbon', 42) }}"
                 ),
             ))
@@ -741,7 +741,7 @@ fn render_uses_formatting_and_the_configured_clock() {
         .build();
     assert_eq!(
         env.render("formatting", Default::default()).unwrap(),
-        "2026 | 2 weeks ago | Digital Nomad Visa | 2.68 | Lisbon has 42 coworkings"
+        "2026 | 2 weeks ago | Public Library Card | 2.68 | Lisbon has 42 coworkings"
     );
 }
 

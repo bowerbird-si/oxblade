@@ -70,4 +70,4 @@ Braced lists in case names expand to the exact failing fixture IDs.
 | `compiler-whitespace/switch-no-break-space` | The compiled PHP switch fails to parse. Rust accepts and renders it. |
 | `directives/paginated-links`, `examples/m02-pagination` | The runner passes paginator maps to Rust. The map method dispatch lacks `on_each_side` and `first_item`. |
 | `examples/f02-fluent-strings` | Rust has no `append` method for the string receiver. |
-| `spec-syntax/06-header` | The Rust fixture adapter generates `https://nomad.watch/` for `route('home')`, while the PHP oracle emits `https://nomad.watch`. The first difference is the slash in the breadcrumb link. |
+| `spec-syntax/06-header` | The Rust fixture adapter generates `https://example.test/` for `route('home')`, while the PHP oracle emits `https://example.test`. The first difference is the slash in the breadcrumb link. |

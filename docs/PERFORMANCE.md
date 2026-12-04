@@ -106,8 +106,8 @@ This counts requested allocations for the programs, their shared-pointer
 headers and the retaining vector after releasing the compiler's diagnostic
 source map. The fixture inputs were already loaded before tracking began.
 Dropping the programs returned the measured allocation balance to zero.
-The spec's compile and memory targets for 490 Nomad views require
-measurement with the Nomad views themselves. A frozen copy of this corpus
+The spec's compile and memory targets for 490 production views require
+measurement with that corpus. A frozen copy of this corpus
 returned the same retained byte count and a 10.83 ms median.
 
 ## WP20 conformance compilation and memory

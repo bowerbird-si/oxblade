@@ -1,3 +1,3 @@
 <p>Showing {{ cities.first_item() }} to {{ cities.last_item() }} of {{ cities.total() }}</p>
-@foreach (city in cities)<a href="{{ route('cities.show', ['portugal', city.slug]) }}">{{ city.name }}</a>@endforeach
+@foreach (city in cities)<a href="{{ route('places.show', ['portugal', city.slug]) }}">{{ city.name }}</a>@endforeach
 @if (cities.has_pages()){{ cities.on_each_side(1).links() }}@endif

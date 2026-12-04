@@ -1,5 +1,5 @@
 <html>
-<title>@yield('title', 'Nomad')</title>
+<title>@yield('title', 'Demo Site')</title>
 <body>
     @section('sidebar')
         <p>Main sidebar</p>
