@@ -11,7 +11,7 @@ use std::{borrow::Cow, collections::HashSet, rc::Rc};
 use crate::{
     ast::{
         AttributePart, BlockKind, Component, ComponentAttr, ComponentAttrKind, Expr, FieldDecl,
-        Node, Slot,
+        Node, NodeKind, Slot,
     },
     attributes::{AttributeBag, AttributeValue},
     error::{Error, ErrorKind, Frame, Result},
@@ -39,21 +39,24 @@ pub(super) struct Incoming<'a> {
 
 #[derive(Clone)]
 pub(super) enum Target {
-    Anonymous(Source),
-    Legacy(Source),
+    Anonymous(Rc<Source>),
+    Legacy(Rc<Source>),
     Class(RegisteredComponent, String),
 }
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
-    pub(super) fn component(
+    pub(super) fn component<'p>(
         &mut self,
-        component: &Component,
+        component: &'p Component,
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
         span: Span,
     ) -> Result<Flow> {
         let (buffer, flow) = self.component_frame(&component.name, span, |renderer| {
+            if let Some(result) = renderer.projected_component(component, eval, span) {
+                return result.map(|buffer| (buffer, Flow::Normal));
+            }
             let mut markup = renderer.component_attributes(&component.attributes, eval)?;
             let name = if component.name == "dynamic-component" {
                 let name = markup
@@ -78,6 +81,107 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         Ok(flow)
     }
 
+    fn projected_component(
+        &mut self,
+        component: &Component,
+        eval: &mut Evaluator<'a>,
+        span: Span,
+    ) -> Option<Result<Buffer>> {
+        if !component.body.is_empty()
+            || component.name == "dynamic-component"
+            || self.nesting >= 128
+            || self.component_data.len() >= self.env.options.limits.depth.min(128)
+            || self.frames.len() >= self.env.options.limits.depth.min(128)
+            || !self.env.extensions.creators.is_empty()
+            || !self.env.extensions.composers.is_empty()
+            || eval.has_registered_methods()
+        {
+            return None;
+        }
+        let Target::Anonymous(source) = self.component_targets.get(&component.name)? else {
+            return None;
+        };
+        let program = self.programs.get(&source.name)?.clone();
+        let source = Rc::clone(source);
+        let [
+            Node {
+                kind: NodeKind::Props(props),
+                ..
+            },
+            body @ ..,
+        ] = program.template.nodes.as_slice()
+        else {
+            return None;
+        };
+        fn bound_name(attribute: &ComponentAttr) -> Option<&str> {
+            match &attribute.kind {
+                ComponentAttrKind::Bound { name, .. } => Some(name),
+                _ => None,
+            }
+        }
+        if !program.projected_component
+            || props.len() != component.attributes.len()
+            || !props.iter().all(|prop| {
+                component
+                    .attributes
+                    .iter()
+                    .any(|attr| bound_name(attr) == Some(prop.name.as_str()))
+            })
+        {
+            return None;
+        }
+        let mut values = std::mem::take(&mut self.projected_values);
+        let attributes = &component.attributes;
+        let result = (|| {
+            for attr in attributes {
+                let ComponentAttrKind::Bound { value, .. } = &attr.kind else {
+                    return Err(fault("invalid projected component attribute"));
+                };
+                let value = eval.eval(value)?;
+                // Converting an object or collection can fail or call an object hook.
+                // Primitive conversions only produce the attribute bag's unused text.
+                if matches!(
+                    value,
+                    Value::Object(_)
+                        | Value::List(_)
+                        | Value::Map(_)
+                        | Value::Json(serde_json::Value::Object(_) | serde_json::Value::Array(_))
+                ) {
+                    attribute_value(&value).map_err(|error| super::at(error, attr.span))?;
+                }
+                values.push(value);
+            }
+
+            let mut out = self.buffers.pop().unwrap_or_default();
+            let result = self.read_nodes(
+                body,
+                &|name| {
+                    attributes.iter().zip(&values).find_map(|(attr, value)| {
+                        (bound_name(attr) == Some(name))
+                            .then_some(std::borrow::Cow::Borrowed(value))
+                    })
+                },
+                &mut out,
+                self.nesting,
+            );
+            if let Err(mut error) = result {
+                if error.chain.is_empty() {
+                    error.chain.clone_from(&self.frames);
+                    error.chain.push(Frame {
+                        name: source.name.clone(),
+                        span: Some(span),
+                    });
+                }
+                return Err(error);
+            }
+            out.trim_view();
+            Ok(out)
+        })();
+        values.clear();
+        self.projected_values = values;
+        Some(result)
+    }
+
     fn component_target(&mut self, name: &str) -> Result<Target> {
         if let Some(target) = self.component_targets.get(name) {
             return Ok(target.clone());
@@ -93,7 +197,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             if let Some(class) = self.env.components.get(alias) {
                 return Ok(Target::Class(class.clone(), alias.clone()));
             }
-            return self.env.loader.load(alias).map(Target::Anonymous);
+            return self
+                .env
+                .loader
+                .load(alias)
+                .map(Rc::new)
+                .map(Target::Anonymous);
         }
         if let Some(class) = self.env.components.get(name) {
             return Ok(Target::Class(class.clone(), name.to_owned()));
@@ -101,20 +210,20 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if let Some((namespace, local)) = name.split_once("::") {
             for view in component_views(&format!("{namespace}::components.{local}")) {
                 if let Some(source) = self.env.loader.find(&view)? {
-                    return Ok(Target::Anonymous(source));
+                    return Ok(Target::Anonymous(Rc::new(source)));
                 }
             }
             if let Some(directory) = self.env.anonymous_component_namespaces.get(namespace) {
                 for view in component_views(local) {
                     let logical = view.strip_prefix("components.").unwrap_or(&view);
                     if let Some(source) = self.env.loader.find(&format!("{directory}.{logical}"))? {
-                        return Ok(Target::Anonymous(source));
+                        return Ok(Target::Anonymous(Rc::new(source)));
                     }
                 }
             }
         }
         if let Some(source) = self.env.loader.find_component(name)? {
-            return Ok(Target::Anonymous(source));
+            return Ok(Target::Anonymous(Rc::new(source)));
         }
         Err(missing_view(&format!("<x-{name}>")))
     }
@@ -140,13 +249,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         })
     }
 
-    fn invoke_component(
+    fn invoke_component<'p>(
         &mut self,
         target: Target,
         mut markup: Markup<'a>,
-        body: &[Node],
+        body: &'p [Node],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         span: Span,
     ) -> Result<(Buffer, Flow)> {
         if self.component_data.len() >= self.env.options.limits.depth.min(128) {
@@ -223,7 +332,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let buffer = match (target, class) {
                 (Target::Anonymous(source) | Target::Legacy(source), None) => eval
                     .with_component_view(data, incoming, |eval| {
-                        self.view(source, eval, Some(span), Some(markup))
+                        self.view(&source, eval, Some(span), Some(markup))
                     })?,
                 (Target::Class(_, component_name), Some(instance)) => {
                     let context =
@@ -244,14 +353,14 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         ComponentRender::View(view) => {
                             let source = self.env.loader.load(&view)?;
                             eval.with_view(data, true, |eval| {
-                                self.view(source, eval, Some(span), None)
+                                self.view(&source, eval, Some(span), None)
                             })?
                         }
                         ComponentRender::Template(template) => {
                             let source =
                                 Source::new(format!("<component {component_name}>"), template);
                             eval.with_view(data, true, |eval| {
-                                self.view(source, eval, Some(span), None)
+                                self.view(&source, eval, Some(span), None)
                             })?
                         }
                         ComponentRender::Direct => Buffer {
@@ -268,13 +377,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         result
     }
 
-    pub(super) fn legacy_component(
+    pub(super) fn legacy_component<'p>(
         &mut self,
         kind: &BlockKind,
         args: &[Expr],
-        body: &[Node],
+        body: &'p [Node],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         span: Span,
     ) -> Result<(Buffer, Flow)> {
         let names = eval.eval(
@@ -305,15 +414,22 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         }
         let name = format!("@component({})", source.name);
         self.component_frame(&name, span, |renderer| {
-            renderer.invoke_component(Target::Legacy(source), markup, body, eval, state, span)
+            renderer.invoke_component(
+                Target::Legacy(Rc::new(source)),
+                markup,
+                body,
+                eval,
+                state,
+                span,
+            )
         })
     }
 
-    pub(super) fn slot(
+    pub(super) fn slot<'p>(
         &mut self,
-        slot: &Slot,
+        slot: &'p Slot,
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         _out: &mut Buffer,
     ) -> Result<Flow> {
         let mut markup = self.component_attributes(&slot.attributes, eval)?;
@@ -333,12 +449,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         self.capture_slot(&name, markup.bag, &slot.body, eval, state)
     }
 
-    pub(super) fn legacy_slot(
+    pub(super) fn legacy_slot<'p>(
         &mut self,
         args: &[Expr],
-        body: &[Node],
+        body: &'p [Node],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
     ) -> Result<Flow> {
         let name = self.name_arg(args.first(), eval)?;
         let content = args.get(1).map(|expr| eval.eval(expr)).transpose()?;
@@ -357,13 +473,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         self.capture_slot(&name, attributes, body, eval, state)
     }
 
-    fn capture_slot(
+    fn capture_slot<'p>(
         &mut self,
         name: &str,
         attributes: AttributeBag,
-        body: &[Node],
+        body: &'p [Node],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
     ) -> Result<Flow> {
         let mut captured = Buffer::default();
         let flow = self.nodes(body, eval, state, &mut captured)?;
@@ -409,7 +525,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &self,
         declarations: &[FieldDecl],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, '_>,
     ) -> Result<()> {
         let bag = eval.lookup("attributes");
         let mut removed = Vec::new();

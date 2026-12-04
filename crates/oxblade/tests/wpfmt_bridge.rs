@@ -780,21 +780,47 @@ fn formatting_errors_include_the_call_span() {
         }
     }
 
-    for (expression, message) in [
-        ("'x'.append(false)", "string, character, or number"),
-        ("php::substr('é', 1)", "utf-8"),
-        ("php::base64_decode('/w==', true)", "utf-8"),
-        ("php::str_pad('x', 9223372036854775807, 'é')", "too large"),
-        ("'東京'.pad_right(9223372036854775807, 'é')", "too large"),
-        ("str::match('/[/', 'a')", "pattern"),
-        ("str::match('/./', 'é')", "UTF-8"),
-        ("date('9999-12-31T23:59:59')", "range"),
-        ("date('9999-12-30').add_days(100)", "range"),
-        ("number::format(1, None, None, 'invalid')", "locale"),
+    // Sizes past the render output limit fail before the formatter allocates (WP21); the rest are the
+    // formatter's own errors.
+    for (expression, kind, message) in [
+        (
+            "'x'.append(false)",
+            ErrorKind::Render,
+            "string, character, or number",
+        ),
+        ("php::substr('é', 1)", ErrorKind::Render, "utf-8"),
+        (
+            "php::base64_decode('/w==', true)",
+            ErrorKind::Render,
+            "utf-8",
+        ),
+        (
+            "php::str_pad('x', 9223372036854775807, 'é')",
+            ErrorKind::Limit,
+            "output limit",
+        ),
+        (
+            "'東京'.pad_right(9223372036854775807, 'é')",
+            ErrorKind::Limit,
+            "output limit",
+        ),
+        ("str::match('/[/', 'a')", ErrorKind::Render, "pattern"),
+        ("str::match('/./', 'é')", ErrorKind::Render, "UTF-8"),
+        ("date('9999-12-31T23:59:59')", ErrorKind::Render, "range"),
+        (
+            "date('9999-12-30').add_days(100)",
+            ErrorKind::Render,
+            "range",
+        ),
+        (
+            "number::format(1, None, None, 'invalid')",
+            ErrorKind::Render,
+            "locale",
+        ),
     ] {
         let env = Environment::builder(TemplateLoader(expression)).build();
         let error = env.render("formatting", Default::default()).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Render, "{expression}: {error}");
+        assert_eq!(error.kind, kind, "{expression}: {error}");
         let span = error.span.expect("formatting error has a call span");
         assert_eq!(span.start, 10, "{expression}: {error}");
         assert_eq!(

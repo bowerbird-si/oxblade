@@ -24,5 +24,6 @@ packages update their own row in their pull request.
 | WP17 | Speed, fuzzing, security | GIN-2935 | WP09 | done: benchmarks (WP17a, GIN-4507), fuzzing and robustness tests (WP17b, GIN-4537); the five bugs found are fixed in WP21 |
 | WP18 | README, guides, demo app, credits | GIN-2939 | all | queued |
 | WP19 | Migration CLI, second stage (skeletons, diff mode) | GIN-2937 | WP06 | done |
-| WP20 | Performance and stack safety (program cache, lazy `loop`, frame slots, encoder depth limits) | GIN-4535 | WP09, WP17a | first round done (3 of 9 scenarios within 1.3x); second round in progress |
+| WP20 | Performance and stack safety (program cache, lazy `loop`, frame slots, encoder depth limits) | GIN-4535 | WP09, WP17a | done: WP20 (GIN-4535) and WP20b (GIN-4562); 8 of 9 warm scenarios within 1.3x MiniJinja, collection pipeline 1.81x (see PERFORMANCE.md) |
+| WP21 | Render resource limits and linear-time lexing (fixes from WP17b) | GIN-4562 | WP17b | done |
 | WPfmt2 | Formatting bridge to laravel-rust-format 0.1.0 | GIN-4536 | WP07 | done (955 of 955 conformance cases) |

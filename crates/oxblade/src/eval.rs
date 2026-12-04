@@ -120,6 +120,7 @@ pub struct Evaluator<'a> {
     depth: Rc<Cell<usize>>,
     expansion: usize,
     value_bytes: usize,
+    data_depth: usize,
     flow: CodeFlow,
 }
 
@@ -132,16 +133,19 @@ impl<'a> Evaluator<'a> {
             100_000,
             100_000,
             8 * 1024 * 1024,
+            64,
         )
     }
 
     pub(crate) fn configured(
-        layers: Vec<ValueMap<'a>>,
+        mut layers: Vec<ValueMap<'a>>,
         services: Services<'a>,
         iterations: usize,
         expansion: usize,
         value_bytes: usize,
+        data_depth: usize,
     ) -> Self {
+        layers.iter_mut().for_each(crate::value::bound_owned_layer);
         Self {
             layer_count: layers.len(),
             layers,
@@ -165,6 +169,7 @@ impl<'a> Evaluator<'a> {
             depth: Rc::new(Cell::new(0)),
             expansion,
             value_bytes,
+            data_depth,
             aliases: Default::default(),
             flow: CodeFlow::Normal,
         }
@@ -378,6 +383,11 @@ impl<'a> Evaluator<'a> {
     }
 
     #[cfg(feature = "dev-wp09")]
+    pub(crate) fn has_registered_methods(&self) -> bool {
+        !self.services.methods.is_empty()
+    }
+
+    #[cfg(feature = "dev-wp09")]
     pub(crate) fn typed_receiver(&self, name: &str, value: Value<'a>) -> Result<Value<'a>> {
         if value.is_null() || matches!(value, Value::Object(_)) {
             return Ok(value);
@@ -519,6 +529,10 @@ impl<'a> Evaluator<'a> {
         }
         self.depth.set(depth + 1);
         let result = self.inner(expr, missing).and_then(|value| {
+            if !value.owned_depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
+                value.discard_deep_owned();
+                return Err(crate::value::owned_data_depth_error());
+            }
             self.check_value(&value)?;
             Ok(value)
         });
@@ -682,16 +696,21 @@ impl<'a> Evaluator<'a> {
                 let operands = self.arguments(&args.values)?;
                 self.check_string_method(name, &value, &operands)?;
                 let operands = Operands(operands);
-                library::method(name, &value, operands.borrow(&mut operands.closures()))
-                    .unwrap_or_else(|| {
-                        #[cfg(feature = "dev-wp09")]
-                        return self.registered_method(&value, name, &operands.0);
-                        #[cfg(not(feature = "dev-wp09"))]
-                        Err(fault(format!(
-                            "unknown method `{name}` on {}",
-                            value.type_name()
-                        )))
-                    })
+                library::method_with_limits(
+                    name,
+                    &value,
+                    operands.borrow(&mut operands.closures()),
+                    self.call_limits(),
+                )
+                .unwrap_or_else(|| {
+                    #[cfg(feature = "dev-wp09")]
+                    return self.registered_method(&value, name, &operands.0);
+                    #[cfg(not(feature = "dev-wp09"))]
+                    Err(fault(format!(
+                        "unknown method `{name}` on {}",
+                        value.type_name()
+                    )))
+                })
             }
             ExprKind::Try(value) => {
                 let value = self.eval(value)?;
@@ -892,12 +911,12 @@ impl<'a> Evaluator<'a> {
         let args = operands.borrow(&mut closures);
         #[cfg(feature = "dev-wpfmt")]
         let result = if let Some(clock) = &self.services.clock {
-            library::function_with_clock(name, args, clock.as_ref())
+            library::function_with_clock_and_limits(name, args, clock.as_ref(), self.call_limits())
         } else {
-            library::function(name, args)
+            library::function_with_limits(name, args, self.call_limits())
         };
         #[cfg(not(feature = "dev-wpfmt"))]
-        let result = library::function(name, args);
+        let result = library::function_with_limits(name, args, self.call_limits());
         if let Some(result) = result {
             return result;
         }
@@ -934,6 +953,14 @@ impl<'a> Evaluator<'a> {
             };
         }
         Err(fault(format!("unknown function `{name}`")))
+    }
+
+    fn call_limits(&self) -> library::CallLimits {
+        library::CallLimits {
+            output: self.value_bytes,
+            expansion: self.expansion,
+            depth: self.data_depth,
+        }
     }
 
     pub(crate) fn check_value_bytes(&self, bytes: Option<usize>) -> Result<()> {
@@ -1176,7 +1203,10 @@ pub(crate) fn format_pieces(mut format: &str) -> Result<Vec<FormatPiece<'_>>> {
     Ok(pieces)
 }
 
-fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usize) -> Result<()> {
+pub(crate) fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usize) -> Result<()> {
+    if value.is_rejected_owned_data() {
+        return Err(crate::value::owned_data_depth_error());
+    }
     let size = match value {
         Value::List(items) => items.len(),
         Value::Map(items) => items.len(),

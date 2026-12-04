@@ -15,12 +15,8 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
     };
     dispatch!(name, args, {
         "nl2br" | "nl2br_with" => 1..=2, formatted(php::nl2br_with(args.str(0)?, args.bool_or(1, true)?));
-        "str_pad" | "str_pad_with" => 2..=4, text_bytes(upstream(php::str_pad_with(
-            args.str(0)?, args.int(1)?, args.str_or(2, " ")?, pad(args)?
-        ))?);
-        "mb_str_pad" | "mb_str_pad_with" => 2..=4, formatted(upstream(php::mb_str_pad_with(
-            args.str(0)?, args.int(1)?, args.str_or(2, " ")?, pad(args)?
-        ))?);
+        "str_pad" | "str_pad_with" | "mb_str_pad" | "mb_str_pad_with" => 2..=4,
+            bounded_pad(args.str(0)?, args.int(1)?, args.str_or(2, " ")?, pad(args)?, args.limits, name.starts_with("mb_"));
         "wordwrap" | "wordwrap_with" => 1..=4, text_bytes(upstream(php::wordwrap_with(
             args.str(0)?, args.int_or(1, 75)?, args.str_or(2, "\n")?, args.bool_or(3, false)?
         ))?);
@@ -136,4 +132,51 @@ fn double_encode(args: Args<'_, '_, '_>) -> Result<bool> {
     }
     utf8_encoding(args, 2)?;
     args.bool_or(3, true)
+}
+
+pub(super) fn bounded_pad<'a>(
+    subject: &str,
+    length: i64,
+    pattern: &str,
+    mode: php::Pad,
+    limits: crate::library::CallLimits,
+    multibyte: bool,
+) -> Result<Value<'a>> {
+    let count = if multibyte {
+        subject.chars().count()
+    } else {
+        subject.len()
+    };
+    let target = usize::try_from(length.max(0)).ok();
+    limits.check_bytes(target.map(|target| target.max(subject.len())))?;
+    let padding = target.unwrap_or(count).saturating_sub(count);
+    if multibyte && padding != 0 && !pattern.is_empty() {
+        let pattern_chars = pattern.chars().count();
+        let byte_count = |count| {
+            let prefix: usize = pattern
+                .chars()
+                .take(count % pattern_chars)
+                .map(char::len_utf8)
+                .sum();
+            pattern
+                .len()
+                .checked_mul(count / pattern_chars)?
+                .checked_add(prefix)
+        };
+        let padding_bytes = if matches!(mode, php::Pad::Both) {
+            byte_count(padding / 2)
+                .zip(byte_count(padding - padding / 2))
+                .and_then(|(left, right)| left.checked_add(right))
+        } else {
+            byte_count(padding)
+        };
+        limits.check_bytes(padding_bytes.and_then(|bytes| bytes.checked_add(subject.len())))?;
+    }
+    if multibyte {
+        formatted(upstream(php::mb_str_pad_with(
+            subject, length, pattern, mode,
+        ))?)
+    } else {
+        text_bytes(upstream(php::str_pad_with(subject, length, pattern, mode))?)
+    }
 }

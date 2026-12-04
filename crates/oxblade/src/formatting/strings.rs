@@ -143,9 +143,9 @@ fn subject_first<'a>(
         "numbers" => 0..=0, formatted(laravel::numbers(subject()?));
         "reverse" => 0..=0, formatted(laravel::reverse(subject()?));
         "mask" | "mask_with" => 2..=3, format_result(laravel::mask_with(subject()?, args.str(0)?, args.int(1)?, args.opt_int(2)?));
-        "pad_both" | "pad_both_with" => 1..=2, format_result(laravel::pad_both_with(subject()?, args.int(0)?, args.str_or(1, " ")?));
-        "pad_left" | "pad_left_with" => 1..=2, format_result(laravel::pad_left_with(subject()?, args.int(0)?, args.str_or(1, " ")?));
-        "pad_right" | "pad_right_with" => 1..=2, format_result(laravel::pad_right_with(subject()?, args.int(0)?, args.str_or(1, " ")?));
+        "pad_both" | "pad_both_with" => 1..=2, super::php_strings::bounded_pad(subject()?, args.int(0)?, args.str_or(1, " ")?, laravel_rust_format_core::php::Pad::Both, args.limits, true);
+        "pad_left" | "pad_left_with" => 1..=2, super::php_strings::bounded_pad(subject()?, args.int(0)?, args.str_or(1, " ")?, laravel_rust_format_core::php::Pad::Left, args.limits, true);
+        "pad_right" | "pad_right_with" => 1..=2, super::php_strings::bounded_pad(subject()?, args.int(0)?, args.str_or(1, " ")?, laravel_rust_format_core::php::Pad::Right, args.limits, true);
         "repeat" => 1..=1, format_result(laravel::repeat(subject()?, args.int(0)?));
         "word_count" | "word_count_with" => 0..=1, Ok(Value::Int(laravel::word_count_with(subject()?, args.str_or(0, "")?.as_bytes()) as i64));
         "word_wrap" | "word_wrap_with" => 0..=3, format_result(laravel::word_wrap_with(

@@ -10,7 +10,7 @@ use crate::{
     lexer::DirectiveTable,
     loader::Loader,
     render::Renderer,
-    value::{Value, ValueMap},
+    value::{MAX_OWNED_DATA_DEPTH, Value, ValueMap, bounded_owned_layers},
 };
 
 use crate::render::components::{
@@ -20,7 +20,7 @@ use crate::render::components::{
 /// Per-render resource limits.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Maximum nested view renders, including the entry view.
+    /// Maximum nested view renders, including the entry view, and depth cap for built-in traversal.
     pub depth: usize,
     /// Maximum HTML bytes written, including intermediate captures.
     pub output: usize,
@@ -76,6 +76,36 @@ pub struct RequestContext<'a> {
     pub user: Option<Value<'a>>,
     /// Explicit results of application ability checks.
     pub abilities: indexmap::IndexMap<String, bool>,
+}
+
+impl<'a> RequestContext<'a> {
+    fn bound_owned_inputs(&self) -> std::borrow::Cow<'_, Self> {
+        if self
+            .session
+            .values()
+            .chain(self.old_input.values())
+            .chain(self.context.values())
+            .chain(self.errors.values())
+            .chain(self.user.iter())
+            .all(|value| value.owned_depth_within(MAX_OWNED_DATA_DEPTH))
+        {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let bounded = |map: &ValueMap<'a>| {
+            map.iter()
+                .map(|(key, value)| (key.clone(), value.clone_with_depth_bound()))
+                .collect()
+        };
+        std::borrow::Cow::Owned(Self {
+            environment: self.environment.clone(),
+            session: bounded(&self.session),
+            old_input: bounded(&self.old_input),
+            context: bounded(&self.context),
+            errors: bounded(&self.errors),
+            user: self.user.as_ref().map(Value::clone_with_depth_bound),
+            abilities: self.abilities.clone(),
+        })
+    }
 }
 
 impl Default for RequestContext<'_> {
@@ -152,7 +182,9 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
-        let renderer = Renderer::new(self, request);
+        let layers = bounded_owned_layers(layers);
+        let request = request.bound_owned_inputs();
+        let renderer = Renderer::new(self, &request);
         if !self.methods.is_empty()
             && let Some(view) = crate::shape::view_models().find(|view| view.name == name)
         {
@@ -162,9 +194,9 @@ impl<L: Loader> Environment<L> {
             for data in &mut layers {
                 crate::render::components::annotate_methods(data, &shape, &types, &self.methods)?;
             }
-            return renderer.render(name, || self.evaluator(layers, request), fragment);
+            return renderer.render(name, layers, fragment);
         }
-        renderer.render(name, || self.evaluator(layers, request), fragment)
+        renderer.render(name, layers, fragment)
     }
 
     pub(crate) fn evaluator<'a>(
@@ -189,6 +221,7 @@ impl<L: Loader> Environment<L> {
             self.options.limits.iterations,
             self.options.limits.expansion,
             self.options.limits.output,
+            self.options.limits.depth,
         )
         .retain_shared_layers(self.shared_layers)
     }

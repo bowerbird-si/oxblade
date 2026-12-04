@@ -18,7 +18,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         fragment: Option<&str>,
     ) -> Result<String> {
         let result = self
-            .named_view(name, source, &mut eval, None, None)
+            .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         Ok(fragment
             .and_then(|name| self.fragments.remove(name))
@@ -31,7 +31,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         source: Source,
         mut eval: Evaluator<'a>,
     ) -> Result<IndexMap<String, String>> {
-        self.named_view(name, source, &mut eval, None, None)
+        self.named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         Ok(self
             .sections

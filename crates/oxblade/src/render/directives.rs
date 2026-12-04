@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::{
     ast::{Condition, ConditionKind, EchoKind, Expr, ExprKind, InlineKind, Literal},
     error::Result,
@@ -120,12 +122,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         Ok(self.request.abilities.get(name).copied().unwrap_or(false))
     }
 
-    pub(super) fn inline(
+    pub(super) fn inline<'p>(
         &mut self,
         kind: &InlineKind,
-        args: &[Expr],
+        args: &'p [Expr],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
         span: Span,
     ) -> Result<Flow> {
@@ -172,7 +174,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let source = self.include_source(view)?;
         let data = self.data_arg(args.first(), eval)?;
         let rendered = eval.with_view(data, false, |eval| {
-            self.named_view(view, source, eval, Some(span), None)
+            self.named_view(view, &source, eval, Some(span), None)
         })?;
         self.append(out, rendered)
     }
@@ -187,7 +189,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         use InlineKind::*;
         match kind {
             Yield => {
-                let name = self.name_arg(args.first(), eval)?;
+                let name = self.borrowed_name_arg(args.first(), eval)?;
                 if !self.write_section(out, &name)?
                     && let Some(default) = args.get(1)
                 {
@@ -319,12 +321,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         Ok(Flow::Normal)
     }
 
-    fn include(
+    fn include<'p>(
         &mut self,
         kind: &InlineKind,
-        args: &[Expr],
+        args: &'p [Expr],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
         span: Span,
     ) -> Result<()> {
@@ -343,8 +345,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let name = required(args.first())?;
         if matches!(kind, Extends | ExtendsFirst) {
             state.layouts.push(Layout {
-                name: name.clone(),
-                data: args.get(1).cloned(),
+                name,
+                data: args.get(1),
                 first: *kind == ExtendsFirst,
                 span,
             });
@@ -363,7 +365,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let (name, source) = self.required_first_view(&evaluated, eval)?;
                 let data = self.data_arg(args.get(1), eval)?;
                 let rendered = eval.with_view(data, false, |eval| {
-                    self.named_view(&name, source, eval, Some(span), None)
+                    self.named_view(&name, &source, eval, Some(span), None)
                 })?;
                 return self.append(out, rendered);
             }
@@ -373,39 +375,51 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let Some(source) = self.env.loader.find(name)? else {
                 return Ok(());
             };
-            source
+            std::rc::Rc::new(source)
         } else {
             self.include_source(name)?
         };
         let data = self.data_arg(args.get(1), eval)?;
+        if *kind != IncludeIsolated
+            && data.is_empty()
+            && let Some(result) = self.read_included_view(&source, eval, span)
+        {
+            return self.append(out, result?);
+        }
         let rendered = eval.with_view(data, *kind == IncludeIsolated, |eval| {
-            self.named_view(name, source, eval, Some(span), None)
+            self.named_view(name, &source, eval, Some(span), None)
         })?;
         self.append(out, rendered)
     }
 
-    fn include_source(&mut self, name: &str) -> Result<Source> {
+    fn include_source(&mut self, name: &str) -> Result<std::rc::Rc<Source>> {
         if let Some(source) = self.included.get(name) {
             return Ok(source.clone());
         }
-        let source = self.env.loader.load(name)?;
+        let source = std::rc::Rc::new(self.env.loader.load(name)?);
         self.included.insert(name.to_owned(), source.clone());
         Ok(source)
     }
 
-    pub(super) fn layout(&mut self, layout: Layout, eval: &mut Evaluator<'a>) -> Result<Buffer> {
+    pub(super) fn layout(
+        &mut self,
+        layout: Layout<'_>,
+        eval: &mut Evaluator<'a>,
+    ) -> Result<Buffer> {
         let span = layout.span;
         (|| {
-            let name = eval.eval(&layout.name)?;
             let (name, source) = if layout.first {
-                self.required_first_view(&name, eval)?
+                let name = eval.eval(layout.name)?;
+                let (name, source) = self.required_first_view(&name, eval)?;
+                (Cow::Owned(name), source)
             } else {
-                let name = string(&name)?;
-                (name.to_owned(), self.env.loader.load(name)?)
+                let name = self.borrowed_name_arg(Some(layout.name), eval)?;
+                let source = self.env.loader.load(&name)?;
+                (name, source)
             };
-            let data = self.data_arg(layout.data.as_ref(), eval)?;
+            let data = self.data_arg(layout.data, eval)?;
             eval.with_view(data, false, |eval| {
-                self.named_view(&name, source, eval, Some(span), None)
+                self.named_view(&name, &source, eval, Some(span), None)
             })
         })()
         .map_err(|error| crate::eval::at(error, span))
@@ -480,7 +494,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 } else {
                     let source = self.env.loader.load(name)?;
                     let rendered = eval.with_view(ValueMap::new(), true, |eval| {
-                        self.named_view(name, source, eval, span, None)
+                        self.named_view(name, &source, eval, span, None)
                     })?;
                     self.append(out, rendered)?;
                 }
@@ -499,7 +513,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     .into_iter()
                     .collect();
                 let rendered = eval.with_view(data, true, |eval| {
-                    self.named_view(view, source.clone(), eval, span, None)
+                    self.named_view(view, &source, eval, span, None)
                 })?;
                 self.append(out, rendered)?;
             }
@@ -514,6 +528,20 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
         }
         Ok(None)
+    }
+
+    pub(super) fn borrowed_name_arg<'p>(
+        &self,
+        expr: Option<&'p Expr>,
+        eval: &mut Evaluator<'a>,
+    ) -> Result<Cow<'p, str>> {
+        let expr = required(expr)?;
+        if let ExprKind::Literal(Literal::String(text)) = &expr.kind {
+            eval.check_value_bytes(Some(text.len()))
+                .map_err(|error| crate::eval::at(error, expr.span))?;
+            return Ok(Cow::Borrowed(text));
+        }
+        self.name_arg(Some(expr), eval).map(Cow::Owned)
     }
 
     pub(super) fn name_arg(&self, expr: Option<&Expr>, eval: &mut Evaluator<'a>) -> Result<String> {

@@ -8,11 +8,13 @@ mod dates;
 mod numbers;
 mod php_strings;
 mod php_values;
+mod sprintf;
 mod string_patterns;
 mod string_search;
 mod strings;
 
 use crate::error::{Error, ErrorKind, Result};
+use crate::library::CallLimits;
 use crate::value::{Arg, Value};
 use arguments::{Args, string};
 use jiff::ZonedDateTime;
@@ -35,10 +37,19 @@ use dispatch;
 pub fn method<'a>(
     name: &str,
     receiver: &Value<'a>,
+    args: Vec<Arg<'a, '_>>,
+) -> Option<Result<Value<'a>>> {
+    method_with_limits(name, receiver, args, CallLimits::default())
+}
+
+pub(crate) fn method_with_limits<'a>(
+    name: &str,
+    receiver: &Value<'a>,
     mut args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
 ) -> Option<Result<Value<'a>>> {
     if let Some(date) = dates::as_date(receiver) {
-        return dates::method(name, date, Args::new(name, &args));
+        return dates::method(name, date, Args::new(name, &args).with_limits(limits));
     }
     if let Some(receiver) = match receiver {
         Value::Int(number) => Some(Value::Int(*number)),
@@ -65,7 +76,7 @@ pub fn method<'a>(
             | "spell_ordinal"
     ) {
         args.insert(0, Arg::Value(receiver));
-        return numbers::number(name, Args::new(name, &args));
+        return numbers::number(name, Args::new(name, &args).with_limits(limits));
     }
     let subject = string(receiver)?;
     if name == "transliterate_strict" {
@@ -74,7 +85,7 @@ pub fn method<'a>(
     if name == "replace_matches" {
         return Some(string_patterns::replace_matches(Some(subject), args));
     }
-    strings::method(name, subject, Args::new(name, &args))
+    strings::method(name, subject, Args::new(name, &args).with_limits(limits))
 }
 
 /// Reads a property of a date. An unrecognized receiver or property returns `None`.
@@ -86,7 +97,7 @@ pub fn property<'a>(name: &str, receiver: &Value<'a>) -> Option<Result<Value<'a>
 ///
 /// Clock-dependent operations return a render error. The evaluator uses [function_with_clock].
 pub fn function<'a>(path: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
-    call(path, args, None)
+    call(path, args, None, CallLimits::default())
 }
 
 /// Dispatches a formatting function with the current render's clock.
@@ -95,13 +106,14 @@ pub fn function_with_clock<'a>(
     args: Vec<Arg<'a, '_>>,
     clock: &dyn Fn() -> ZonedDateTime,
 ) -> Option<Result<Value<'a>>> {
-    call(path, args, Some(clock))
+    call(path, args, Some(clock), CallLimits::default())
 }
 
-fn call<'a>(
+pub(crate) fn call<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
     clock: Option<&dyn Fn() -> ZonedDateTime>,
+    limits: CallLimits,
 ) -> Option<Result<Value<'a>>> {
     if path == "str::transliterate_strict" {
         return Some(strings::transliterate_strict(None, args));
@@ -109,7 +121,7 @@ fn call<'a>(
     if path == "str::replace_matches" {
         return Some(string_patterns::replace_matches(None, args));
     }
-    let args = Args::new(path, &args);
+    let args = Args::new(path, &args).with_limits(limits);
     match path.split_once("::") {
         Some(("str", name)) => string_patterns::static_only(name, args, clock)
             .or_else(|| strings::function(name, args)),

@@ -91,6 +91,72 @@ The render ratios therefore fall short of the all-scenarios gate. This pass
 keeps dynamic data lookup, resource accounting, and Blade's byte-parity
 oracle in place across the remaining paths.
 
+## WP20b paired render measurements
+
+The same fixtures and output byte comparisons ran on rz. Each of three
+Criterion invocations measured oxblade immediately before MiniJinja for
+each warm and cold pair, using a 0.3-second warmup, a 0.6-second measurement
+target, 20 samples and 10,000 resamples. Each time cell is the median of
+the three Criterion median point estimates, in microseconds. The ratio
+cells use the median of the three within-run ratios. The warm gate is
+1.30× using the unrounded ratio. Cold and struct-to-HTML measurements are
+reported separately.
+
+The baseline runs began at 11:08:02, 11:09:21 and 11:10:11. The respective
+one-, five- and fifteen-minute loads from `uptime` were
+`7.06, 10.67, 26.36`, `9.78, 10.71, 25.08` and `10.48, 10.69, 24.31`.
+The baseline reached the warm gate in three scenarios. Warm ratios for
+plain text, interpolation, conditionals, the loop, includes, layout,
+components, named slots and collections were 0.52×, 2.02×, 2.75×, 0.72×,
+1.49×, 2.02×, 2.97×, 1.11× and 1.78×.
+
+The final runs reused one benchmark executable. They began at 11:27:20,
+11:28:13 and 11:29:06, with loads `41.04, 38.74, 30.26`,
+`35.48, 37.38, 30.27` and `34.28, 36.94, 30.51`.
+
+| Scenario | Warm oxblade (µs) | Warm MiniJinja (µs) | Warm ratio and gate | Cold oxblade (µs) | Cold MiniJinja (µs) | Cold ratio |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| Plain text | 0.202 | 0.405 | 0.50× **pass** | 1.649 | 1.501 | 1.10× |
+| Interpolation | 0.845 | 0.795 | 1.06× **pass** | 3.507 | 2.550 | 1.34× |
+| Conditionals | 0.958 | 0.799 | 1.20× **pass** | 9.102 | 4.425 | 2.05× |
+| 1,000-row loop | 268.618 | 371.167 | 0.73× **pass** | 265.031 | 401.267 | 0.66× |
+| 1,000 includes | 655.615 | 555.567 | 1.13× **pass** | 642.547 | 516.718 | 1.27× |
+| Layout | 1.650 | 1.414 | 1.17× **pass** | 9.089 | 7.411 | 1.23× |
+| 1,000 components | 633.943 | 912.826 | 0.68× **pass** | 639.274 | 925.304 | 0.70× |
+| 1,000 components with named slots | 2,957.488 | 2,447.444 | 1.21× **pass** | 3,034.254 | 2,633.015 | 1.12× |
+| Collection pipeline, 1,000 input rows | 916.004 | 504.828 | 1.81× fail | 940.069 | 556.247 | 1.72× |
+| Rust struct to HTML, 1,000 rows | 653.900 | 1,166.907 | 0.56× (report only) | 640.224 | 1,140.224 | 0.57× |
+
+**8 of 9** warm scenarios reach the gate. These timings precede the
+separate owned-data depth guard described in the [WP20b decisions](decisions/wp20b.md).
+
+With the guard in place, three paired runs at 12:28 (load `27.83, 42.68, 51.41`, same Criterion options)
+gave median warm times of 0.794 µs for interpolation against MiniJinja's 0.692 µs (1.15×), 237.4 µs for
+the loop, 1.716 µs for layout and 873.3 µs for the collection pipeline against 517.6 µs (1.69×). The guard
+walks the input once per render and adds no measurable time; the gate results are unchanged.
+
+The baseline profile sampled each warm oxblade case at 999 Hz for three
+seconds. Between 515 and 605 samples per case were retained across the
+baseline and intermediate profiles. The shares below include callees and
+can overlap.
+
+| Path | Baseline samples | Change measured in WP20b |
+| --- | --- | --- |
+| Interpolation | Named view execution 46%, expression evaluation 16%, and echo 16%. | Run compiled read-only templates against input layers directly. |
+| Conditionals | Scoped branches 46%, expression evaluation 22%, and lookup 16%. | Evaluate strict Boolean branches without allocating frames. |
+| Includes | Include dispatch 75%, including the child, and expression evaluation 26%. | Reuse a known read-only child program when the include has no argument data. |
+| Layout | Named view execution 72%, scoped work 25%, and section insertion 6%. | Borrow deferred expressions and assemble eligible static sections and yields without an evaluator. |
+| Components | Component invocation 69%, attribute handling 22%, and lookup 12%. | Send bound values straight to the known child when it only prints declared props. |
+| Collection pipeline | Selector dispatch 25%, grouping 20%, and stable sort 15%. | The collection implementation keeps a single sort key inline and avoids allocating a temporary list for scalar group keys. |
+
+The collection pipeline needs about 28% less warm time to meet the gate
+at the measured MiniJinja time. Its final profile retained 641 samples.
+Selector dispatch accounted for 27%, including 17% in `data_get`. Grouping
+accounted for 19%, stable sorting 14%, and echoing 9%. Further reductions
+therefore depend on selector traversal, group construction and comparison
+in the collection library. WP20b’s renderer changes preserve the
+collection pipeline and its fallible comparisons.
+
 ## WP17a conformance compilation and memory
 
 The measured `conformance/cases` contained 1,221 oxblade sources

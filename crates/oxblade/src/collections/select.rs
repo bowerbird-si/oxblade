@@ -1,14 +1,19 @@
 use super::support::*;
 use crate::{error::Result, value::Value};
 
-pub(super) fn relation<'a>(a: &Value<'a>, operator: &str, b: &Value<'a>) -> Result<bool> {
+pub(super) fn relation<'a>(
+    a: &Value<'a>,
+    operator: &str,
+    b: &Value<'a>,
+    depth: usize,
+) -> Result<bool> {
     Ok(match operator {
-        "=" | "==" | "===" => equal(a, b),
-        "!=" | "!==" | "<>" => !equal(a, b),
-        "<" => compare(a, b)?.is_lt(),
-        ">" => compare(a, b)?.is_gt(),
-        "<=" => compare(a, b)?.is_le(),
-        ">=" => compare(a, b)?.is_ge(),
+        "=" | "==" | "===" => equal(a, b, depth)?,
+        "!=" | "!==" | "<>" => !equal(a, b, depth)?,
+        "<" => compare(a, b, depth)?.is_lt(),
+        ">" => compare(a, b, depth)?.is_gt(),
+        "<=" => compare(a, b, depth)?.is_le(),
+        ">=" => compare(a, b, depth)?.is_ge(),
         _ => {
             return Err(error(format!(
                 "unknown collection comparison operator {operator:?}"
@@ -20,6 +25,7 @@ pub(super) fn relation<'a>(a: &Value<'a>, operator: &str, b: &Value<'a>) -> Resu
 pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) -> Result<bool> {
     let (key_value, value) = row;
     let n = args.0.len();
+    let depth = args.1.data_depth();
     let call =
         |args: &mut Args<'a, '_>| boolean(&args.call(0, &[value.clone(), key_value.clone()])?);
 
@@ -35,9 +41,9 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
             if args.has_closure(0) {
                 Ok(!call(args)?)
             } else if n == 0 {
-                Ok(!equal(value, &Value::Bool(true)))
+                Ok(!equal(value, &Value::Bool(true), depth)?)
             } else {
-                Ok(!equal(value, &args.value(0)?))
+                Ok(!equal(value, &args.value(0)?, depth)?)
             }
         }
         "first" | "last" | "contains_one_item" | "contains_many_items" => {
@@ -53,7 +59,7 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
         "where_in" | "where_in_strict" | "where_not_in" | "where_not_in_strict" => {
             args.bool(2, true)?;
             let target = args.selector(0, row)?;
-            let present = values(&args.value(1)?)?.iter().any(|v| equal(v, &target));
+            let present = any_match(values(&args.value(1)?)?, |v| equal(&v, &target, depth))?;
             Ok(present != name.starts_with("where_not"))
         }
         "where_between" | "where_not_between" => {
@@ -62,7 +68,8 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
             let [lower, upper] = bounds.as_slice() else {
                 return Err(error("where_between expects exactly two bounds"));
             };
-            let inside = compare(&target, lower)?.is_ge() && compare(&target, upper)?.is_le();
+            let inside =
+                compare(&target, lower, depth)?.is_ge() && compare(&target, upper, depth)?.is_le();
             Ok(inside == (name == "where_between"))
         }
         "where_instance_of" => Ok(type_matches(value, &keys(&args.value(0)?)?, true)),
@@ -72,7 +79,7 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
             if args.has_closure(0) {
                 call(args)
             } else {
-                Ok(equal(value, &args.value(0)?))
+                equal(value, &args.value(0)?, depth)
             }
         }
         "contains" | "contains_strict" | "some" | "doesnt_contain" | "doesnt_contain_strict"
@@ -81,7 +88,7 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
             if args.has_closure(0) {
                 call(args)
             } else {
-                Ok(equal(value, &args.value(0)?))
+                equal(value, &args.value(0)?, depth)
             }
         }
         _ if n == 0 => Ok(true),
@@ -90,9 +97,9 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
         _ => {
             let left = args.selector(0, row)?;
             if n == 2 {
-                relation(&left, "==", &args.value(1)?)
+                relation(&left, "==", &args.value(1)?, depth)
             } else {
-                relation(&left, &string(&args.value(1)?)?, &args.value(2)?)
+                relation(&left, &string(&args.value(1)?)?, &args.value(2)?, depth)
             }
         }
     }
@@ -131,6 +138,7 @@ fn set_op<'a>(
     args: &mut Args<'a, '_>,
 ) -> Result<Value<'a>> {
     let other = rows(&args.value(0)?)?;
+    let depth = args.1.data_depth();
     if name.ends_with("_using") {
         args.closure(1)?;
     }
@@ -143,14 +151,14 @@ fn set_op<'a>(
         let mut found = false;
         for (ok, ov) in &other {
             let hit = match name {
-                "diff_keys" | "intersect_by_keys" => equal(&k, ok),
+                "diff_keys" | "intersect_by_keys" => equal(&k, ok, depth)?,
                 "diff_keys_using" => same_using(args, &k, ok)?,
-                "diff_assoc" | "intersect_assoc" => equal(&k, ok) && equal(&v, ov),
+                "diff_assoc" | "intersect_assoc" => equal(&k, ok, depth)? && equal(&v, ov, depth)?,
                 "diff_assoc_using" | "intersect_assoc_using" => {
-                    equal(&v, ov) && same_using(args, &k, ok)?
+                    equal(&v, ov, depth)? && same_using(args, &k, ok)?
                 }
                 "diff_using" | "intersect_using" => same_using(args, &v, ov)?,
-                _ => equal(&v, ov),
+                _ => equal(&v, ov, depth)?,
             };
             if hit {
                 found = true;

@@ -10,6 +10,9 @@ use crate::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod ends;
+use ends::{Ends, Scan};
+
 /// Registered names that extend the built-in directive inventory.
 #[derive(Clone, Debug, Default)]
 pub struct DirectiveTable {
@@ -217,14 +220,20 @@ impl Lexer<'_> {
 
     fn add(&mut self, start: usize, end: usize, kind: TokenKind, whole_tag: bool) {
         let span = self.span(start, end);
-        let mut covered: Vec<_> = self.tokens.range(start..end).map(|(&at, _)| at).collect();
-        if let Some((&at, token)) = self.tokens.range(..start).next_back()
-            && token.span.end as usize > start
+        if self
+            .tokens
+            .last_key_value()
+            .is_some_and(|(_, token)| token.span.end as usize > start)
         {
-            covered.push(at);
-        }
-        for at in covered {
-            self.tokens.remove(&at);
+            let mut covered: Vec<_> = self.tokens.range(start..end).map(|(&at, _)| at).collect();
+            if let Some((&at, token)) = self.tokens.range(..start).next_back()
+                && token.span.end as usize > start
+            {
+                covered.push(at);
+            }
+            for at in covered {
+                self.tokens.remove(&at);
+            }
         }
         self.tokens.insert(
             start,
@@ -246,6 +255,7 @@ impl Lexer<'_> {
         let open = format!("@{name}");
         let close = format!("@end{name}");
         let mut cursor = 0;
+        let mut ends = Ends::default();
         while let Some(start) = find_ascii(&self.masked, cursor, open.as_bytes(), true) {
             let body = start + open.len();
             cursor = body;
@@ -261,25 +271,31 @@ impl Lexer<'_> {
             }
 
             let closing = if name == "code" {
-                closing_code(&self.masked, body, close.as_bytes())
+                ends.find(&self.masked, body, Scan::Code, self.mode, || {
+                    closing_code(&self.masked, body, close.as_bytes())
+                })
             } else {
                 find_ascii(&self.masked, body, close.as_bytes(), true)
             };
             if let Some(closing) = closing {
                 cursor = closing + close.len();
                 self.add(start, cursor, token(self.span(body, closing)), whole_tag);
+            } else if name != "code" {
+                break;
             }
         }
     }
 
     fn comments(&mut self) {
         let mut cursor = 0;
+        let mut has_closer = true;
         while let Some(start) = find_ascii(&self.masked, cursor, b"{{--", false) {
             cursor = start + 4;
-            if let Some(close) = find_ascii(&self.masked, cursor, b"--}}", false) {
+            if has_closer && let Some(close) = find_ascii(&self.masked, cursor, b"--}}", false) {
                 cursor = close + 4;
                 self.add(start, cursor, TokenKind::Comment, false);
             } else {
+                has_closer = false;
                 self.error(start, cursor, "unclosed Blade comment");
                 self.add(start, cursor, TokenKind::Text, false);
             }
@@ -288,6 +304,7 @@ impl Lexer<'_> {
 
     fn tags(&mut self) {
         let mut start = 0;
+        let mut ends = Ends::default();
         while let Some(at) = find_ascii(&self.masked, start, b"<", false) {
             start = at + 1;
             let name_at = start + usize::from(self.masked.get(start) == Some(&b'/'));
@@ -305,7 +322,9 @@ impl Lexer<'_> {
             if name_start == name_end {
                 continue;
             }
-            let Some(end_at) = tag_end(&self.masked, name_end, self.mode) else {
+            let Some(end_at) = ends.find(&self.masked, name_end, Scan::Tag, self.mode, || {
+                tag_end(&self.masked, name_end, self.mode)
+            }) else {
                 self.error(at, name_end, "unclosed component tag");
                 continue;
             };
@@ -328,12 +347,13 @@ impl Lexer<'_> {
         let mut start = 0;
         let mut statement_offset = 0;
         let mut statement_end = 0;
+        let mut ends = Ends::default();
         while start < self.masked.len() {
-            if let Some(end) = self.tokens.get(&start).map(|token| token.span.end) {
-                start = end as usize;
+            let rest = &self.masked[start..];
+            if !matches!(rest[0], b'<' | b'@' | b'{') {
+                start += 1;
                 continue;
             }
-            let rest = &self.masked[start..];
             let php_open = if rest.starts_with(b"<?=") {
                 3
             } else if rest
@@ -364,11 +384,13 @@ impl Lexer<'_> {
             let body_at = start + usize::from(escaped);
             if let Some((kind, open, close)) = echo_delimiters(&self.masked[body_at..]) {
                 let body = body_at + open;
-                if let Some(end_at) = echo_end(
+                let opaque = escaped || self.mode == Mode::Lossless;
+                if let Some(end_at) = ends.find(
                     &self.masked,
                     body,
-                    close,
-                    escaped || self.mode == Mode::Lossless,
+                    Ends::echo_scan(close, opaque),
+                    self.mode,
+                    || echo_end(&self.masked, body, close, opaque),
                 ) {
                     let end = end_at + close.len();
                     let kind = if escaped {
@@ -395,14 +417,19 @@ impl Lexer<'_> {
                     .get(start.wrapping_sub(1))
                     .is_some_and(|byte| word(*byte))
             {
-                (start, statement_end) = self.directive(start, &mut statement_offset);
+                (start, statement_end) = self.directive(start, &mut statement_offset, &mut ends);
             } else {
                 start += 1;
             }
         }
     }
 
-    fn directive(&mut self, candidate: usize, offset: &mut usize) -> (usize, usize) {
+    fn directive(
+        &mut self,
+        candidate: usize,
+        offset: &mut usize,
+        ends: &mut Ends,
+    ) -> (usize, usize) {
         let escaped = self.masked.get(candidate + 1) == Some(&b'@');
         let name_at = candidate + 1 + usize::from(escaped);
         let mut name_end = take_while(&self.masked, name_at, word);
@@ -419,7 +446,11 @@ impl Lexer<'_> {
         let args_at = skip_horizontal(&self.masked, name_end);
         let mut end = name_end;
         let has_args = if self.masked.get(args_at) == Some(&b'(') {
-            if let Some(close) = argument_end(&self.masked, args_at, self.mode) {
+            if let Some(close) =
+                ends.find(&self.masked, args_at + 1, Scan::Paren, self.mode, || {
+                    argument_end(&self.masked, args_at, self.mode)
+                })
+            {
                 end = close + 1;
                 true
             } else {
@@ -436,7 +467,7 @@ impl Lexer<'_> {
         // occurrence of each spelling after its last replacement. That occurrence may start
         // at an @ that the discovery pass skipped because it followed a word.
         let match_end = if has_args { end } else { args_at };
-        let start = if self.mode == Mode::Template {
+        let start = if self.mode == Mode::Template && *offset < candidate {
             find_ascii(
                 &self.masked[..match_end],
                 *offset,

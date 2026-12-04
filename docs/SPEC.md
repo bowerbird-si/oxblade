@@ -1,8 +1,7 @@
 # Rust Blade: a Blade template engine for Laravel for Rust
 
 Status: plan, 4 December 2026 (first version 3 December). Planning only: no engine code, no repository and no
-crate exist yet. Linear: GIN-2918 (the first plan) and GIN-3064 (full Blade parity), under "Package: Blade
-engine" in the project Laravel Rust Packages (P-GIN-20).
+crate exist yet. Linear: GIN-2918 (the first plan) and GIN-3064 (full Blade parity).
 
 Rust Blade is our own template engine for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust`
 0.2.0): **all of Laravel's Blade**, with Rust-style expressions instead of PHP. Every Blade feature has a Rust

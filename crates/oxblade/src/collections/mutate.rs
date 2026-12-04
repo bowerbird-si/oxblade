@@ -2,9 +2,10 @@ use super::{
     arrange::{expansion, slice_range},
     support::*,
 };
+use crate::library::{CallLimits, data_depth_error};
 use crate::{
     error::Result,
-    value::{Value, ValueMap},
+    value::{Value, ValueMap, expansion_error},
 };
 
 pub(super) fn run<'a>(
@@ -116,11 +117,13 @@ pub(super) fn run<'a>(
             collection(keyed, input),
             args.value(0)?,
             name == "merge_recursive",
+            args.1,
         )?,
         "replace" | "replace_recursive" => replace(
             collection(keyed, input),
             args.value(0)?,
             name == "replace_recursive",
+            args.1,
         )?,
         "concat" => {
             let mut out = collection(keyed, input);
@@ -330,7 +333,9 @@ pub(super) fn forget_paths(out: &mut Value<'_>, paths: &[String]) -> Result<()> 
                 .parse::<usize>()
                 .ok()
                 .filter(|n| n.to_string() == first)
-                && let Some(pos) = entries.iter().position(|(k, _)| equal(k, &index(i)))
+                && let Some(pos) = entries
+                    .iter()
+                    .position(|(k, _)| matches!(k, Value::Int(n) if *n == i as i64))
             {
                 if let Some(rest) = rest {
                     remove_path(&mut entries[pos].1, rest)?;
@@ -376,17 +381,31 @@ fn remove_segments(out: &mut Value<'_>, path: &str) -> Result<()> {
     }
 }
 
-pub(super) fn merge<'a>(left: Value<'a>, right: Value<'a>, recursive: bool) -> Result<Value<'a>> {
-    merge_many([left, right], recursive)
+pub(super) fn merge<'a>(
+    left: Value<'a>,
+    right: Value<'a>,
+    recursive: bool,
+    limits: CallLimits,
+) -> Result<Value<'a>> {
+    merge_many([Ok(left), Ok(right)], recursive, limits)
 }
 
 pub(super) fn merge_many<'a>(
-    inputs: impl IntoIterator<Item = Value<'a>>,
+    inputs: impl IntoIterator<Item = Result<Value<'a>>>,
     recursive: bool,
+    limits: CallLimits,
 ) -> Result<Value<'a>> {
     let mut out = Value::List(vec![]);
     let mut next = 0i64;
     for input in inputs {
+        let input = input?;
+        if !is_collection(&input) {
+            return Err(error("expected a list or map"));
+        }
+        let len = size(&input);
+        if len > limits.expansion || (is_list(&input) && len > limits.expansion - size(&out)) {
+            return Err(expansion_error());
+        }
         for (k, v) in rows(&input)? {
             if matches!(k, Value::Int(_)) {
                 if let Value::List(list) = &mut out {
@@ -406,7 +425,7 @@ pub(super) fn merge_many<'a>(
                 let k = key(&k)?;
                 let item = if recursive {
                     if let Some(previous) = get_key(&out, &k) {
-                        merge(wrap(previous), wrap(v), true)?
+                        merge(wrap(previous), wrap(v), true, descend(limits)?)?
                     } else {
                         v
                     }
@@ -415,6 +434,12 @@ pub(super) fn merge_many<'a>(
                 };
                 if !is_map(&out) {
                     out = collection(true, rows(&out)?);
+                }
+                if size(&out) >= limits.expansion
+                    && let Value::Map(fields) = &out
+                    && !fields.contains_key(&k)
+                {
+                    return Err(expansion_error());
                 }
                 set_key(&mut out, &k, item)?;
             }
@@ -426,13 +451,19 @@ pub(super) fn merge_many<'a>(
     Ok(out)
 }
 
-pub(super) fn replace<'a>(left: Value<'a>, right: Value<'a>, recursive: bool) -> Result<Value<'a>> {
-    replace_many([left, right], recursive)
+pub(super) fn replace<'a>(
+    left: Value<'a>,
+    right: Value<'a>,
+    recursive: bool,
+    limits: CallLimits,
+) -> Result<Value<'a>> {
+    replace_many([left, right], recursive, limits)
 }
 
 pub(super) fn replace_many<'a>(
     inputs: impl IntoIterator<Item = Value<'a>>,
     recursive: bool,
+    limits: CallLimits,
 ) -> Result<Value<'a>> {
     let mut out = Value::List(vec![]);
     for input in inputs {
@@ -443,7 +474,7 @@ pub(super) fn replace_many<'a>(
             let k = key(&k)?;
             let item = if recursive && is_collection(&v) {
                 if let Some(previous) = get_key(&out, &k).filter(is_collection) {
-                    replace(previous, v, true)?
+                    replace(previous, v, true, descend(limits)?)?
                 } else {
                     v
                 }
@@ -454,6 +485,14 @@ pub(super) fn replace_many<'a>(
         }
     }
     Ok(out)
+}
+
+fn descend(limits: CallLimits) -> Result<CallLimits> {
+    let depth = limits
+        .data_depth()
+        .checked_sub(1)
+        .ok_or_else(data_depth_error)?;
+    Ok(CallLimits { depth, ..limits })
 }
 
 pub(super) fn wrap(value: Value<'_>) -> Value<'_> {

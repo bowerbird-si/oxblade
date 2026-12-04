@@ -18,7 +18,7 @@ pub(super) fn run<'a>(
     Ok(match name {
         "all" | "collect" | "to_base" | "to_array" | "json_serialize" => collection(keyed, input),
         "to_json" | "to_pretty_json" => {
-            let json = json(receiver)?;
+            let json = json(receiver, args.1.data_depth())?;
             let encoded = if name == "to_json" {
                 serde_json::to_string(&json).map_err(|e| error(e.to_string()))?
             } else {
@@ -61,14 +61,14 @@ pub(super) fn run<'a>(
             Value::Map(out)
         }
         "flat_map" => {
-            let mut nested = Vec::new();
-            for (k, v) in input {
-                let mapped = args.call(0, &[v, k])?;
-                if is_collection(&mapped) {
-                    nested.push(mapped);
-                }
-            }
-            mutate::merge_many(nested, false)?
+            let limits = args.1;
+            let nested = input
+                .into_iter()
+                .filter_map(|(k, v)| match args.call(0, &[v, k]) {
+                    Ok(mapped) if !is_collection(&mapped) => None,
+                    result => Some(result),
+                });
+            mutate::merge_many(nested, false, limits)?
         }
         "pluck" => {
             let path = key(&args.value(0)?)?;
@@ -324,29 +324,39 @@ fn group_key(value: &Value<'_>) -> Result<String> {
 fn group<'a>(
     input: &[Row<'a>],
     keyed: bool,
-    mut select: impl FnMut(&Row<'a>) -> Result<Value<'a>>,
+    select: impl FnMut(&Row<'a>) -> Result<Value<'a>>,
 ) -> Result<Value<'a>> {
-    let mut groups = indexmap::IndexMap::<String, Vec<Row<'a>>>::new();
-    for row in input {
-        let group = select(row)?;
-        let labels = if is_collection(&group) {
-            values(&group)?
-        } else {
-            vec![group]
-        };
-        for label in labels {
-            groups
-                .entry(group_key(&label)?)
-                .or_default()
-                .push(row.clone());
-        }
-    }
     Ok(Value::Map(
-        groups
+        group_rows(input, select)?
             .into_iter()
-            .map(|(k, rows)| (k, collection(keyed, rows)))
+            .map(|(key, rows)| (key, collection(keyed, rows)))
             .collect(),
     ))
+}
+
+fn group_rows<'a>(
+    input: &[Row<'a>],
+    mut select: impl FnMut(&Row<'a>) -> Result<Value<'a>>,
+) -> Result<indexmap::IndexMap<String, Vec<Row<'a>>>> {
+    let mut groups = indexmap::IndexMap::<String, Vec<Row<'a>>>::new();
+    for row in input {
+        let label = select(row)?;
+        let mut add = |label: &Value<'_>| -> Result<()> {
+            groups
+                .entry(group_key(label)?)
+                .or_default()
+                .push(row.clone());
+            Ok(())
+        };
+        if is_collection(&label) {
+            for label in &values(&label)? {
+                add(label)?;
+            }
+        } else {
+            add(&label)?;
+        }
+    }
+    Ok(groups)
 }
 
 fn group_paths<'a>(input: &[Row<'a>], paths: &[Value<'a>], keyed: bool) -> Result<Value<'a>> {
@@ -358,21 +368,9 @@ fn group_paths<'a>(input: &[Row<'a>], paths: &[Value<'a>], keyed: bool) -> Resul
     };
     let path = key(path)?;
     // Keep original keys across every level, compacting only at the leaves.
-    let mut groups = indexmap::IndexMap::<String, Vec<Row<'a>>>::new();
-    for row in input {
-        let label = data_get(&row.1, &path).unwrap_or(Value::Null);
-        let labels = if is_collection(&label) {
-            values(&label)?
-        } else {
-            vec![label]
-        };
-        for label in labels {
-            groups
-                .entry(group_key(&label)?)
-                .or_default()
-                .push(row.clone());
-        }
-    }
+    let groups = group_rows(input, |row| {
+        Ok(data_get(&row.1, &path).unwrap_or(Value::Null))
+    })?;
     Ok(Value::Map(
         groups
             .into_iter()
@@ -389,6 +387,7 @@ fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Re
             items.push(selected);
         }
     }
+    let depth = args.1.data_depth();
     let Some(first) = items.first() else {
         return Ok(if name == "sum" {
             Value::Int(0)
@@ -400,7 +399,7 @@ fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Re
         "min" | "max" => {
             let mut best = first;
             for item in &items[1..] {
-                let order = compare(item, best)?;
+                let order = compare(item, best, depth)?;
                 if name == "min" && order.is_lt() || name == "max" && order.is_gt() {
                     best = item;
                 }
@@ -410,9 +409,15 @@ fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Re
         "mode" => {
             let mut counts: Vec<(Value<'a>, usize)> = Vec::new();
             for item in items {
-                if let Some((_, count)) = counts.iter_mut().find(|(value, _)| equal(value, &item)) {
-                    *count += 1;
-                } else {
+                let found = any_match(&mut counts, |(value, count)| {
+                    if equal(value, &item, depth)? {
+                        *count += 1;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                })?;
+                if !found {
                     counts.push((item, 1));
                 }
             }
@@ -430,7 +435,7 @@ fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Re
         }
         "median" => {
             let mut numbers = items;
-            super::arrange::stable_sort(&mut numbers, compare)?;
+            super::arrange::stable_sort(&mut numbers, |a, b| compare(a, b, depth))?;
             let mid = numbers.len() / 2;
             if numbers.len() % 2 == 1 {
                 numbers.swap_remove(mid)

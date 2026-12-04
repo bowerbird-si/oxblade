@@ -4,10 +4,12 @@ pub mod components;
 mod directives;
 pub(crate) mod errors;
 mod extension_views;
+mod read_only;
 
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
+    rc::Rc,
     sync::Arc,
 };
 
@@ -86,15 +88,15 @@ impl Stack {
 }
 
 #[derive(Default)]
-struct ViewState<'a> {
-    layouts: Vec<Layout>,
-    program: Option<Arc<Program>>,
+struct ViewState<'a, 'p> {
+    layouts: Vec<Layout<'p>>,
+    program: Option<&'p Program>,
     props: Option<components::Markup<'a>>,
 }
 
-struct Layout {
-    name: crate::ast::Expr,
-    data: Option<crate::ast::Expr>,
+struct Layout<'p> {
+    name: &'p crate::ast::Expr,
+    data: Option<&'p crate::ast::Expr>,
     first: bool,
     span: Span,
 }
@@ -111,7 +113,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     sources: SourceMap,
     plain_sources: Vec<Source>,
     programs: HashMap<String, Arc<Program>>,
-    included: HashMap<String, Source>,
+    included: HashMap<String, Rc<Source>>,
     component_targets: HashMap<String, components::Target>,
     frames: Vec<Frame>,
     sections: IndexMap<String, Buffer>,
@@ -120,6 +122,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     once: HashSet<OnceKey>,
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
+    projected_values: Vec<Value<'a>>,
     remaining: usize,
     buffers: Vec<Buffer>,
     nesting: usize,
@@ -142,6 +145,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             once: HashSet::new(),
             slots: Vec::new(),
             component_data: Vec::new(),
+            projected_values: Vec::new(),
             remaining: env.options.limits.output,
             buffers: Vec::new(),
             nesting: 0,
@@ -151,7 +155,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn render(
         mut self,
         name: &str,
-        evaluator: impl FnOnce() -> Evaluator<'a>,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
         fragment: Option<&str>,
     ) -> Result<String> {
         let source = self.env.loader.load(name)?;
@@ -183,27 +187,30 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             {
                 return Ok(text.trim_start_matches(php_space).to_owned());
             }
+            if program.read_only || program.read_only_layout.is_some() {
+                return self.render_read_only(source, program, layers);
+            }
             self.programs.insert(source.name.clone(), program);
             self.plain_sources.push(source.clone());
         }
-        self.render_source(name, source, evaluator(), fragment)
+        let evaluator = self.env.evaluator(layers, self.request);
+        self.render_source(name, source, evaluator, fragment)
     }
 
     fn view(
         &mut self,
-        source: Source,
+        source: &Source,
         eval: &mut Evaluator<'a>,
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
-        let name = source.name.clone();
-        self.named_view(&name, source, eval, call, props)
+        self.named_view(&source.name, source, eval, call, props)
     }
 
     fn named_view(
         &mut self,
         name: &str,
-        source: Source,
+        source: &Source,
         eval: &mut Evaluator<'a>,
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
@@ -234,7 +241,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
 
     fn run_view(
         &mut self,
-        source: Source,
+        source: &Source,
         eval: &mut Evaluator<'a>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
@@ -242,7 +249,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let mut output = self.buffers.pop().unwrap_or_default();
         let mut state = ViewState {
             layouts: Vec::new(),
-            program: Some(Arc::clone(&program)),
+            program: Some(&program),
             props,
         };
         if self.nodes(&program.template.nodes, eval, &mut state, &mut output)? != Flow::Normal {
@@ -262,29 +269,30 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(output)
     }
 
-    fn program(&mut self, source: Source) -> Result<Arc<Program>> {
+    fn program(&mut self, source: &Source) -> Result<Arc<Program>> {
         if let Some(program) = self.programs.get(&source.name) {
             return Ok(Arc::clone(program));
         }
         let program = if self.env.has_source_transforms() {
-            self.env.compile_source(&source, &mut self.sources)?
+            self.env.compile_source(source, &mut self.sources)?
         } else {
             let id = u32::try_from(self.plain_sources.len()).map_err(|_| {
                 Error::new(ErrorKind::Limit, "view source exceeds span limits", None)
             })?;
-            let result = self.env.cached_program(&source, FileId(id));
+            let result = self.env.cached_program(source, FileId(id));
             self.plain_sources.push(source.clone());
             result?
         };
-        self.programs.insert(source.name, Arc::clone(&program));
+        self.programs
+            .insert(source.name.clone(), Arc::clone(&program));
         Ok(program)
     }
 
-    fn nodes(
+    fn nodes<'p>(
         &mut self,
-        nodes: &[Node],
+        nodes: &'p [Node],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         if self.nesting >= 128 {
@@ -300,11 +308,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         result
     }
 
-    fn run_nodes(
+    fn run_nodes<'p>(
         &mut self,
-        nodes: &[Node],
+        nodes: &'p [Node],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         for node in nodes {
@@ -318,21 +326,21 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(Flow::Normal)
     }
 
-    fn scoped_nodes(
+    fn scoped_nodes<'p>(
         &mut self,
-        nodes: &[Node],
+        nodes: &'p [Node],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         eval.scoped(|eval| self.nodes(nodes, eval, state, out))
     }
 
-    fn node(
+    fn node<'p>(
         &mut self,
-        node: &Node,
+        node: &'p Node,
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         match &node.kind {
@@ -354,11 +362,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         }
     }
 
-    fn branches(
+    fn branches<'p>(
         &mut self,
-        branches: &[crate::ast::Branch],
+        branches: &'p [crate::ast::Branch],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         for branch in branches {
@@ -379,11 +387,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(Flow::Normal)
     }
 
-    fn leaf(
+    fn leaf<'p>(
         &mut self,
-        kind: &NodeKind,
+        kind: &'p NodeKind,
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         match kind {
@@ -411,11 +419,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(Flow::Normal)
     }
 
-    fn iteration_node(
+    fn iteration_node<'p>(
         &mut self,
-        node: &Node,
+        node: &'p Node,
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         match &node.kind {
@@ -564,11 +572,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(Flow::Normal)
     }
 
-    fn capture_node(
+    fn capture_node<'p>(
         &mut self,
-        node: &Node,
+        node: &'p Node,
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         match &node.kind {
@@ -578,7 +586,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 body,
                 end,
             } => {
-                let name = self.name_arg(Some(name), eval)?;
+                let name = self.borrowed_name_arg(Some(name), eval)?;
                 let (captured, flow) = if let Some(content) = content {
                     let mut capture = Buffer::default();
                     self.echo(&mut capture, EchoKind::Escaped, &eval.eval(content)?)?;
@@ -660,11 +668,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(Flow::Normal)
     }
 
-    fn capture(
+    fn capture<'p>(
         &mut self,
-        nodes: &[Node],
+        nodes: &'p [Node],
         eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a>,
+        state: &mut ViewState<'a, 'p>,
     ) -> Result<(Buffer, Flow)> {
         let mut captured = Buffer::default();
         let flow = self.scoped_nodes(nodes, eval, state, &mut captured)?;

@@ -2,6 +2,8 @@
 
 mod slots;
 
+pub(crate) mod read_only;
+
 pub(crate) use slots::{RowOp, RowProgram};
 
 use crate::{
@@ -21,6 +23,9 @@ use crate::{
 pub struct Program {
     pub(crate) template: Template,
     pub(crate) layout_separator: bool,
+    pub(crate) read_only: bool,
+    pub(crate) read_only_layout: Option<usize>,
+    pub(crate) projected_component: bool,
     pub(crate) row_programs: std::collections::HashMap<crate::span::Span, RowProgram>,
 }
 
@@ -60,6 +65,9 @@ impl Program {
         let mut row_programs = std::collections::HashMap::new();
         slots::compile(&parsed.template.nodes, &mut row_programs);
         Ok(Self {
+            read_only: read_only::nodes(&parsed.template.nodes),
+            read_only_layout: read_only::layout(&parsed.template.nodes),
+            projected_component: read_only::projected_component(&parsed.template.nodes),
             template: parsed.template,
             row_programs,
             layout_separator: layout_separator(source, directives, tokens),

@@ -7,6 +7,51 @@ use crate::{
     value::{Value, expansion_error},
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct CallLimits {
+    pub(crate) output: usize,
+    pub(crate) expansion: usize,
+    pub(crate) depth: usize,
+}
+
+impl Default for CallLimits {
+    fn default() -> Self {
+        Self {
+            output: 8 * 1024 * 1024,
+            expansion: 100_000,
+            depth: 64,
+        }
+    }
+}
+
+impl CallLimits {
+    #[cfg(any(feature = "dev-wp08", feature = "dev-wpfmt"))]
+    pub(crate) fn check_bytes(self, bytes: Option<usize>) -> Result<()> {
+        if bytes.is_none_or(|bytes| bytes > self.output) {
+            return Err(Error::new(
+                ErrorKind::Limit,
+                "render output limit exceeded while evaluating text",
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "dev-wp08", feature = "dev-wpfmt"))]
+    pub(crate) fn data_depth(self) -> usize {
+        self.depth.min(64)
+    }
+}
+
+#[cfg(any(feature = "dev-wp08", feature = "dev-wpfmt"))]
+pub(crate) fn data_depth_error() -> Error {
+    Error::new(
+        ErrorKind::Limit,
+        "collection data depth limit exceeded",
+        None,
+    )
+}
+
 pub(crate) fn fault(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Render, message, None)
 }
@@ -114,26 +159,37 @@ fn reborrow<'a, 'c>(args: &'c mut [Arg<'a, '_>]) -> Vec<Arg<'a, 'c>> {
 
 /// Dispatches a built-in function, then an enabled library extension.
 pub fn function<'a>(path: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+    function_with_limits(path, args, CallLimits::default())
+}
+
+pub(crate) fn function_with_limits<'a>(
+    path: &str,
+    args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
+) -> Option<Result<Value<'a>>> {
     dispatch_function(
         path,
         args,
+        limits,
         #[cfg(feature = "dev-wpfmt")]
         None,
     )
 }
 
 #[cfg(feature = "dev-wpfmt")]
-pub(crate) fn function_with_clock<'a>(
+pub(crate) fn function_with_clock_and_limits<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
     clock: &dyn Fn() -> jiff::ZonedDateTime,
+    limits: CallLimits,
 ) -> Option<Result<Value<'a>>> {
-    dispatch_function(path, args, Some(clock))
+    dispatch_function(path, args, limits, Some(clock))
 }
 
 fn dispatch_function<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
     #[cfg(feature = "dev-wpfmt")] clock: Option<&dyn Fn() -> jiff::ZonedDateTime>,
 ) -> Option<Result<Value<'a>>> {
     #[cfg(feature = "dev-wpfmt")]
@@ -152,19 +208,18 @@ fn dispatch_function<'a>(
     #[cfg(feature = "dev-wp08")]
     let args = {
         let mut args = args;
-        if let Some(result) = crate::collections::function(path, reborrow(&mut args)) {
+        if let Some(result) =
+            crate::collections::function_with_limits(path, reborrow(&mut args), limits)
+        {
             return Some(result);
         }
         args
     };
     #[cfg(feature = "dev-wpfmt")]
-    return if let Some(clock) = clock {
-        crate::formatting::function_with_clock(path, args, clock)
-    } else {
-        crate::formatting::function(path, args)
-    };
+    return crate::formatting::call(path, args, clock, limits);
     #[cfg(not(feature = "dev-wpfmt"))]
     {
+        let _ = limits;
         drop(args);
         None
     }
@@ -218,20 +273,30 @@ pub fn method<'a>(
     receiver: &Value<'a>,
     args: Vec<Arg<'a, '_>>,
 ) -> Option<Result<Value<'a>>> {
+    method_with_limits(name, receiver, args, CallLimits::default())
+}
+
+pub(crate) fn method_with_limits<'a>(
+    name: &str,
+    receiver: &Value<'a>,
+    args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
+) -> Option<Result<Value<'a>>> {
     if let Value::Object(object) = receiver {
         let mut args = args;
         if let Some(result) = object.method(name, reborrow(&mut args)) {
             return Some(result);
         }
-        return native_method(name, receiver, args);
+        return native_method(name, receiver, args, limits);
     }
-    native_method(name, receiver, args)
+    native_method(name, receiver, args, limits)
 }
 
 fn native_method<'a>(
     name: &str,
     receiver: &Value<'a>,
     args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
 ) -> Option<Result<Value<'a>>> {
     match name {
         "is_some" | "is_none" | "to_string" if args.is_empty() => {
@@ -269,16 +334,21 @@ fn native_method<'a>(
     #[cfg(feature = "dev-wp08")]
     {
         let mut args = args;
-        if let Some(result) = crate::collections::method(name, receiver, reborrow(&mut args)) {
+        if let Some(result) =
+            crate::collections::method_with_limits(name, receiver, reborrow(&mut args), limits)
+        {
             return Some(result);
         }
         #[cfg(feature = "dev-wpfmt")]
-        return crate::formatting::method(name, receiver, args);
+        return crate::formatting::method_with_limits(name, receiver, args, limits);
     }
     #[cfg(all(feature = "dev-wpfmt", not(feature = "dev-wp08")))]
-    return crate::formatting::method(name, receiver, args);
+    return crate::formatting::method_with_limits(name, receiver, args, limits);
     #[cfg(not(feature = "dev-wpfmt"))]
-    None
+    {
+        let _ = limits;
+        None
+    }
 }
 
 fn string_method<'a>(name: &str, text: &str, args: &[Arg<'a, '_>]) -> Option<Result<Value<'a>>> {

@@ -104,6 +104,8 @@ impl<'a> Evaluator<'a> {
         let (name, keys) = self.place(receiver)?;
         let args = self.arguments(args)?;
         let limit = self.expansion;
+        #[cfg(feature = "dev-wp08")]
+        let call_limits = self.call_limits();
         let mut result = Value::Null;
         self.update(&name, &keys, |old| {
             let old = old.ok_or_else(|| fault("mutation target does not exist"))?;
@@ -112,7 +114,9 @@ impl<'a> Evaluator<'a> {
                 let operands = super::Operands(args.clone());
                 let mut callbacks = operands.closures();
                 let args = operands.borrow(&mut callbacks);
-                if let Some(updated) = crate::collections::method(method, old, args) {
+                if let Some(updated) =
+                    crate::collections::method_with_limits(method, old, args, call_limits)
+                {
                     let updated = updated?;
                     if matches!(updated.type_name(), "list" | "map") {
                         updated.entries(limit)?;

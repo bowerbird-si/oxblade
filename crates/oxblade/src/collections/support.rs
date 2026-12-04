@@ -1,5 +1,6 @@
 use crate::{
     error::{Error, ErrorKind, Result},
+    library::{CallLimits, data_depth_error},
     value::{Arg, Callable, Value, ValueMap},
 };
 use serde_json::Value as Json;
@@ -183,25 +184,36 @@ pub(super) fn get_path<'a>(value: &Value<'a>, path: &str) -> Option<Value<'a>> {
     })
 }
 
-pub(super) fn equal<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
+pub(super) fn equal<'a>(a: &Value<'a>, b: &Value<'a>, depth: usize) -> Result<bool> {
     if is_map(a) && is_map(b) {
-        return size(a) == size(b)
-            && rows(a).is_ok_and(|rows| {
-                rows.into_iter().all(|(k, v)| {
-                    key(&k)
-                        .ok()
-                        .and_then(|k| get_key(b, &k))
-                        .is_some_and(|other| equal(&v, &other))
-                })
-            });
+        if size(a) != size(b) {
+            return Ok(false);
+        }
+        let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+        for (k, v) in rows(a)? {
+            let Some(other) = get_key(b, &key(&k)?) else {
+                return Ok(false);
+            };
+            if !equal(&v, &other, depth)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
     }
     if is_list(a) && is_list(b) {
-        return size(a) == size(b)
-            && values(a).is_ok_and(|a| {
-                values(b).is_ok_and(|b| a.iter().zip(&b).all(|(a, b)| equal(a, b)))
-            });
+        if size(a) != size(b) {
+            return Ok(false);
+        }
+        let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+        let a = values(a)?;
+        let b = values(b)?;
+        return any_match(a.iter().zip(&b), |(a, b)| Ok(!equal(a, b, depth)?))
+            .map(|different| !different);
     }
-    match (normalized(a), normalized(b)) {
+    if is_collection(a) || is_collection(b) {
+        return Ok(false);
+    }
+    Ok(match (normalized(a), normalized(b)) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
@@ -209,10 +221,49 @@ pub(super) fn equal<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
         (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => a == b,
         (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(&a, &b),
         _ => false,
-    }
+    })
 }
 
-pub(super) fn compare<'a>(a: &Value<'a>, b: &Value<'a>) -> Result<Ordering> {
+pub(super) fn any_match<T>(
+    items: impl IntoIterator<Item = T>,
+    mut test: impl FnMut(T) -> Result<bool>,
+) -> Result<bool> {
+    for item in items {
+        if test(item)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn compare(a: &Value<'_>, b: &Value<'_>, depth: usize) -> Result<Ordering> {
+    fn unwrapped<'v, 'a>(mut value: &'v Value<'a>) -> &'v Value<'a> {
+        while let Value::Object(object) = value {
+            let Some(inner) = object.underlying() else {
+                break;
+            };
+            value = inner;
+        }
+        value
+    }
+
+    let (a, b) = (unwrapped(a), unwrapped(b));
+    if is_list(a) && is_list(b) {
+        let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+        let a = values(a)?;
+        let b = values(b)?;
+        for (a, b) in a.iter().zip(&b) {
+            let order = compare(a, b, depth)?;
+            if order != Ordering::Equal {
+                return Ok(order);
+            }
+        }
+        return Ok(a.len().cmp(&b.len()));
+    }
+    let incompatible = || error("collection ordering requires values of the same ordered type");
+    if is_collection(a) || is_collection(b) {
+        return Err(incompatible());
+    }
     match (normalized(a), normalized(b)) {
         (Value::Null, Value::Null) => Ok(Ordering::Equal),
         (Value::Int(a), Value::Int(b)) => Ok(a.cmp(&b)),
@@ -221,24 +272,11 @@ pub(super) fn compare<'a>(a: &Value<'a>, b: &Value<'a>) -> Result<Ordering> {
         }
         (Value::Bool(a), Value::Bool(b)) => Ok(a.cmp(&b)),
         (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => Ok(a.cmp(&b)),
-        (a, b) if is_list(&a) && is_list(&b) => {
-            let a = values(&a)?;
-            let b = values(&b)?;
-            for (a, b) in a.iter().zip(&b) {
-                let order = compare(a, b)?;
-                if order != Ordering::Equal {
-                    return Ok(order);
-                }
-            }
-            Ok(a.len().cmp(&b.len()))
-        }
-        _ => Err(error(
-            "collection ordering requires values of the same ordered type",
-        )),
+        _ => Err(incompatible()),
     }
 }
 
-pub(super) struct Args<'a, 'c>(pub(super) Vec<Arg<'a, 'c>>);
+pub(super) struct Args<'a, 'c>(pub(super) Vec<Arg<'a, 'c>>, pub(super) CallLimits);
 
 impl<'a, 'c> Args<'a, 'c> {
     pub(super) fn count(&self, name: &str, min: usize, max: usize) -> Result<()> {
@@ -314,8 +352,27 @@ impl<'a, 'c> Args<'a, 'c> {
     }
 }
 
-pub(super) fn json(value: &Value<'_>) -> Result<Json> {
+pub(super) fn json(value: &Value<'_>, depth: usize) -> Result<Json> {
+    let child_depth = || depth.checked_sub(1).ok_or_else(data_depth_error);
     match value {
+        Value::Json(Json::Array(values)) => {
+            let depth = child_depth()?;
+            Ok(Json::Array(
+                values
+                    .iter()
+                    .map(|value| json(&Value::Json(value), depth))
+                    .collect::<Result<_>>()?,
+            ))
+        }
+        Value::Json(Json::Object(values)) => {
+            let depth = child_depth()?;
+            Ok(Json::Object(
+                values
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), json(&Value::Json(value), depth)?)))
+                    .collect::<Result<_>>()?,
+            ))
+        }
         Value::Json(v) => Ok((*v).clone()),
         Value::Null => Ok(Json::Null),
         Value::Bool(v) => Ok(Json::Bool(*v)),
@@ -324,12 +381,20 @@ pub(super) fn json(value: &Value<'_>) -> Result<Json> {
             .map(Json::Number)
             .ok_or_else(|| error("cannot encode non-finite float")),
         Value::Str(v) | Value::Html(v) => Ok(Json::String(v.to_string())),
-        Value::List(v) => Ok(Json::Array(v.iter().map(json).collect::<Result<_>>()?)),
-        Value::Map(v) => Ok(Json::Object(
-            v.iter()
-                .map(|(k, v)| Ok((k.clone(), json(v)?)))
-                .collect::<Result<_>>()?,
-        )),
+        Value::List(v) => {
+            let depth = child_depth()?;
+            Ok(Json::Array(
+                v.iter().map(|v| json(v, depth)).collect::<Result<_>>()?,
+            ))
+        }
+        Value::Map(v) => {
+            let depth = child_depth()?;
+            Ok(Json::Object(
+                v.iter()
+                    .map(|(k, v)| Ok((k.clone(), json(v, depth)?)))
+                    .collect::<Result<_>>()?,
+            ))
+        }
         Value::Object(_) => Err(error("cannot serialize a render object as collection data")),
     }
 }

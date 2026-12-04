@@ -27,6 +27,7 @@
 
 use crate::{
     error::Result,
+    library::CallLimits,
     value::{Arg, Value},
 };
 
@@ -48,11 +49,20 @@ pub fn method<'a>(
     receiver: &Value<'a>,
     args: Vec<Arg<'a, '_>>,
 ) -> Option<Result<Value<'a>>> {
+    method_with_limits(name, receiver, args, CallLimits::default())
+}
+
+pub(crate) fn method_with_limits<'a>(
+    name: &str,
+    receiver: &Value<'a>,
+    args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
+) -> Option<Result<Value<'a>>> {
     if !is_collection(receiver) {
         return None;
     }
 
-    let mut args = Args(args);
+    let mut args = Args(args, limits);
     macro_rules! dispatch {
         ($($group:ident { $($method:literal : $min:literal $(, $max:expr)?;)* })*) => {
             match name {
@@ -259,5 +269,13 @@ pub fn method<'a>(
 /// Use `collection::` or `arr::` as the namespace. Static array operations whose signature
 /// differs from a collection method use the corresponding Laravel array signature.
 pub fn function<'a>(name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
-    arrays::function(name, args)
+    function_with_limits(name, args, CallLimits::default())
+}
+
+pub(crate) fn function_with_limits<'a>(
+    name: &str,
+    args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
+) -> Option<Result<Value<'a>>> {
+    arrays::function(name, args, limits)
 }

@@ -189,3 +189,165 @@ fn native_method_input_has_a_depth_limit_on_a_two_mib_stack() {
         })
         .unwrap();
 }
+
+#[test]
+fn read_only_views_preserve_request_facts_layers_and_error_spans() {
+    let source = " \n@if(active){{ title }}{{ user.name }}@else{{ missing }}@endif";
+    let loader = Views::new(&[("main", source)]);
+    let direct = Environment::builder(loader.clone()).build();
+    let generic = Environment::builder(loader)
+        .prepare_source(str::to_owned)
+        .build();
+    let user = serde_json::json!({"name": "& user"});
+    let request = oxblade::engine::RequestContext {
+        user: Some(Value::Json(&user)),
+        ..Default::default()
+    };
+    let base: ValueMap<'_> = [("title".into(), Value::string("old"))].into();
+    let data = |active| {
+        [
+            ("active".into(), Value::Bool(active)),
+            ("title".into(), Value::string("<new>")),
+        ]
+        .into()
+    };
+    let render = |engine: &Environment<Views>, layers| {
+        engine.render_layers("main", layers, &request, Some("absent"))
+    };
+    assert_eq!(
+        render(&direct, [base.clone(), data(true)]).unwrap(),
+        "&lt;new&gt;&amp; user",
+    );
+    let direct = render(&direct, [base.clone(), data(false)]).unwrap_err();
+    let generic = render(&generic, [base, data(false)]).unwrap_err();
+    assert_eq!(direct.span, generic.span);
+    assert_eq!(direct.message, generic.message);
+    assert_eq!(direct.chain[0].name, generic.chain[0].name);
+}
+
+#[test]
+fn repeated_pure_includes_preserve_the_child_span_after_the_first_render() {
+    let engine = Environment::builder(Views::new(&[
+        ("main", "@foreach(row in rows)@include('child')@endforeach"),
+        ("child", "   {{ row.name }}"),
+    ]))
+    .build();
+    let rows = serde_json::json!([{"name":"first"}, {}]);
+    let error = engine
+        .render("main", [("rows".into(), Value::Json(&rows))].into())
+        .unwrap_err();
+    assert!(error.message.contains("at child:1:"), "{error}");
+    assert_eq!(
+        error
+            .chain
+            .iter()
+            .map(|frame| frame.name.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "child"]
+    );
+}
+
+#[test]
+fn projected_components_preserve_props_and_cumulative_output_charges() {
+    let views = Views::new(&[
+        (
+            "main",
+            "@foreach(row in rows)<x-leaf :text=\"row.text\" :rank=\"row.rank\" />@endforeach",
+        ),
+        (
+            "components.leaf",
+            "@props(rank: i64, text: String)  {{ text }}:{{ rank }};",
+        ),
+    ]);
+    let rows = serde_json::json!([{"text": "&", "rank": 3}, {"text": "<", "rank": 4}]);
+    let data = || [("rows".into(), Value::Json(&rows))].into();
+    let direct = Environment::builder(views.clone()).build();
+    assert_eq!(direct.render("main", data()).unwrap(), "&amp;:3;&lt;:4;");
+
+    let options = oxblade::engine::Options {
+        limits: oxblade::engine::Limits {
+            output: 26,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let direct = Environment::builder(views.clone()).options(options).build();
+    let generic = Environment::builder(views)
+        .options(options)
+        .prepare_source(str::to_owned)
+        .build();
+    let direct = direct.render("main", data()).unwrap_err();
+    let generic = generic.render("main", data()).unwrap_err();
+    assert_eq!(direct.kind, ErrorKind::Limit);
+    assert_eq!(direct.span, generic.span);
+    assert_eq!(direct.message, generic.message);
+}
+
+#[test]
+fn read_only_layout_preserves_sections_for_a_general_parent_view() {
+    let views = Views::new(&[
+        (
+            "main",
+            "@extends('frame')@section('title'){{ title }}@endsection",
+        ),
+        ("frame", "<main>@include('heading')@yield('title')</main>"),
+        ("heading", "{{ title }}:"),
+    ]);
+    let direct = Environment::builder(views.clone()).build();
+    let generic = Environment::builder(views)
+        .prepare_source(str::to_owned)
+        .build();
+    let data = || [("title".into(), Value::string("<Title>"))].into();
+    let expected = generic.render("main", data()).unwrap();
+    assert_eq!(direct.render("main", data()).unwrap(), expected);
+}
+
+#[test]
+fn rust_owned_collections_hit_a_depth_limit_on_a_two_mib_stack() {
+    fn deep_data(levels: usize) -> ValueMap<'static> {
+        let mut data = Value::Int(1);
+        for depth in 0..levels {
+            data = if depth % 2 == 0 {
+                Value::List(vec![data])
+            } else {
+                Value::Map([("next".into(), data)].into())
+            };
+        }
+        [("data".into(), data)].into()
+    }
+
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            for source in [
+                "{{ data.flatten() }}",
+                "{{ data.to_json() }}",
+                "{{ data == data }}",
+                "{{ data.contains(data) }}",
+                "{{ data }}",
+            ] {
+                let env = Environment::builder(Views::new(&[("main", source)])).build();
+                for error in [
+                    env.render("main", deep_data(100_000)).unwrap_err(),
+                    env.render_str(source, deep_data(100_000)).unwrap_err(),
+                ] {
+                    assert_eq!(error.kind, ErrorKind::Limit, "{source}: {error}");
+                    let span = error.span.unwrap();
+                    assert_eq!(span.slice(source), Some("data"), "{source}: {error}");
+                }
+            }
+
+            let env = Environment::builder(Views::new(&[("json", "@json(data)")])).build();
+            let expected = ["{\"next\":[", "1", "]}"];
+            let expected = format!(
+                "{}{}{}",
+                expected[0].repeat(50),
+                expected[1],
+                expected[2].repeat(50)
+            );
+            assert_eq!(env.render("json", deep_data(100)).unwrap(), expected);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

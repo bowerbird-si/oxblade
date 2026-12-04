@@ -199,8 +199,6 @@ fn collection_methods_stop_at_the_expansion_limit() {
 }
 
 #[test]
-#[ignore = "bug: flat_map and flatten build the whole result before the expansion limit is checked; \
-            5000 items take 5 s (25 million clones) in a debug build and 100000 items abort on allocation failure"]
 fn flat_map_and_flatten_are_checked_while_they_grow() {
     let list: Vec<u32> = (0..100_000).collect();
     let data = json!({ "list": list });
@@ -218,8 +216,6 @@ fn flat_map_and_flatten_are_checked_while_they_grow() {
 }
 
 #[test]
-#[ignore = "bug: pad_left/pad_right/pad_both allocate the padded string before the output cap is checked; \
-            'x'.pad_left(4000000000) aborts the process on allocation failure, 10^10 runs for minutes"]
 fn string_padding_is_checked_before_it_allocates() {
     for template in [
         "{{ 'x'.pad_left(1500000000) }}",
@@ -237,8 +233,6 @@ fn string_padding_is_checked_before_it_allocates() {
 }
 
 #[test]
-#[ignore = "bug: sprintf width and number_format precision are allowed up to i32::MAX and the string is built \
-            before the output cap is checked (1.5 GB: 9 s for sprintf, 24 s for number_format)"]
 fn formatting_widths_are_checked_before_they_allocate() {
     for template in [
         "{{ sprintf('%1500000000s', 'x') }}",
@@ -541,8 +535,6 @@ fn unterminated_openers_stay_cheap_at_moderate_sizes() {
 }
 
 #[test]
-#[ignore = "bug: the lexer scans to the end of the template for every unterminated opener, so a template of \
-            n opening delimiters costs O(n^2): `{{ ` x 8000 (24 KB) takes 3.8 s in a debug build, x 32000 over 20 s"]
 fn unterminated_openers_are_lexed_in_linear_time() {
     for unit in [
         "{{ ",
@@ -553,16 +545,23 @@ fn unterminated_openers_are_lexed_in_linear_time() {
         "@json(",
         "@include('main', {",
     ] {
+        // The fastest of three runs, so that a busy machine doesn't fail the comparison. Quadratic work took
+        // seconds at 16,000 openers; linear work takes milliseconds.
         let time = |count: usize| {
             let template = unit.repeat(count);
-            let started = Instant::now();
-            clean(render_deep(template));
-            started.elapsed()
+            (0..3)
+                .map(|_| {
+                    let started = Instant::now();
+                    clean(render_deep(template.clone()));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap_or_default()
         };
         let small = time(4_000);
         let large = time(16_000);
         assert!(
-            large < small * 8 + Duration::from_millis(50),
+            large < small * 8 + Duration::from_millis(250),
             "{unit:?}: 4000 openers took {small:?}, 16000 took {large:?}; linear work would take about four times as long"
         );
     }
@@ -609,7 +608,6 @@ fn deeply_nested_data_encodes_or_fails_cleanly() {
 macro_rules! deep_data_cases {
     ($($name:ident: $template:expr;)*) => {$(
         #[test]
-        #[ignore = "bug: this operation recurses once per level of data and overflows a 2 MiB stack at about 2000 levels"]
         fn $name() {
             let data = std::sync::Arc::new(deep_data(4_000));
             let shared = std::sync::Arc::clone(&data);

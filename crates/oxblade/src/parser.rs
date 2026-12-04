@@ -7,6 +7,7 @@ use crate::{
     span::{FileId, Span},
     syntax,
 };
+use std::collections::HashSet;
 
 /// A partial syntax tree and all diagnostics encountered while parsing it.
 #[derive(Debug)]
@@ -27,12 +28,19 @@ pub fn parse(file: FileId, source: &str, directives: &DirectiveTable) -> Parsed 
 pub fn parse_tokens(file: FileId, source: &str, tokens: &[Token], errors: Vec<Error>) -> Parsed {
     let eof = u32::try_from(source.len()).unwrap_or(u32::MAX);
     let span = Span::new(file, 0, eof);
+    let lex_error_offsets = errors
+        .iter()
+        .filter(|error| error.kind == ErrorKind::Lex)
+        .filter_map(|error| error.span)
+        .map(|span| (span.file, span.start))
+        .collect();
     let mut parser = Parser {
         source,
         tokens,
         at: 0,
         stops: Vec::new(),
         errors,
+        lex_error_offsets,
         eof: Span::new(file, eof, eof),
     };
     let nodes = parser.nodes(Vec::new());
@@ -89,6 +97,7 @@ struct Parser<'a> {
     at: usize,
     stops: Vec<Vec<Stop>>,
     errors: Vec<Error>,
+    lex_error_offsets: HashSet<(FileId, u32)>,
     eof: Span,
 }
 
@@ -274,12 +283,7 @@ impl Parser<'_> {
                 end += 1;
             }
             let lex_error = self.source.as_bytes().get(end as usize) == Some(&b'(')
-                && self.errors.iter().any(|error| {
-                    error.kind == ErrorKind::Lex
-                        && error
-                            .span
-                            .is_some_and(|span| span.file == at.file && span.start == end)
-                });
+                && self.lex_error_offsets.contains(&(at.file, end));
             if !lex_error {
                 self.error(at, "expected directive arguments");
             }

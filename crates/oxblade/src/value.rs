@@ -124,6 +124,114 @@ impl<'a> Value<'a> {
     }
 }
 
+#[cfg(feature = "dev-wp07")]
+pub(crate) fn owned_data_depth_error() -> crate::error::Error {
+    crate::error::Error::new(
+        crate::error::ErrorKind::Limit,
+        "owned render data depth limit exceeded",
+        None,
+    )
+}
+
+#[cfg(feature = "dev-wp07")]
+impl Value<'_> {
+    pub(crate) fn owned_depth_within(&self, remaining: usize) -> bool {
+        match self {
+            Self::List(items) => {
+                remaining > 0
+                    && items
+                        .iter()
+                        .all(|value| value.owned_depth_within(remaining - 1))
+            }
+            Self::Map(fields) => {
+                remaining > 0
+                    && fields
+                        .values()
+                        .all(|value| value.owned_depth_within(remaining - 1))
+            }
+            _ => true,
+        }
+    }
+
+    pub(crate) fn discard_deep_owned(self) {
+        let mut pending = vec![self];
+        while let Some(value) = pending.pop() {
+            match value {
+                Self::List(items) => pending.extend(items),
+                Self::Map(fields) => pending.extend(fields.into_values()),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(feature = "dev-wp07")]
+pub(crate) const MAX_OWNED_DATA_DEPTH: usize = 128;
+
+#[cfg(feature = "dev-wp07")]
+#[derive(Debug)]
+struct RejectedOwnedData;
+
+#[cfg(feature = "dev-wp07")]
+impl Object<'_> for RejectedOwnedData {
+    fn type_name(&self) -> &'static str {
+        "rejected owned render data"
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn display(&self) -> crate::error::Result<String> {
+        Err(owned_data_depth_error())
+    }
+}
+
+#[cfg(feature = "dev-wp07")]
+impl<'a> Value<'a> {
+    pub(crate) fn is_rejected_owned_data(&self) -> bool {
+        matches!(self, Self::Object(object) if object.as_any().is_some_and(|object| object.is::<RejectedOwnedData>()))
+    }
+
+    fn reject_if_too_deep(&mut self) {
+        if !self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
+            std::mem::replace(self, Self::object(RejectedOwnedData)).discard_deep_owned();
+        }
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn clone_with_depth_bound(&self) -> Self {
+        if self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
+            self.clone()
+        } else {
+            Self::object(RejectedOwnedData)
+        }
+    }
+}
+
+#[cfg(feature = "dev-wp07")]
+pub(crate) fn bound_owned_layer(layer: &mut ValueMap<'_>) {
+    layer.values_mut().for_each(Value::reject_if_too_deep);
+}
+
+#[cfg(feature = "dev-wp09")]
+pub(crate) fn bounded_owned_layers<'a>(
+    layers: impl IntoIterator<Item = ValueMap<'a>>,
+) -> impl Iterator<Item = ValueMap<'a>> {
+    let mut layers = layers.into_iter();
+    let mut first = layers.next();
+    if let Some(first) = &mut first {
+        bound_owned_layer(first);
+    }
+    let rest = layers
+        .map(|mut layer| {
+            bound_owned_layer(&mut layer);
+            layer
+        })
+        .collect::<Vec<_>>();
+    first.into_iter().chain(rest)
+}
+
 /// A render-local callable accepted by library functions and methods.
 pub trait Callable<'a> {
     /// Invokes this callable with positional values.

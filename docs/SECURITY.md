@@ -127,24 +127,11 @@ chain. A panic is a bug; report it.
 - **Resource limits are approximate.** They bound output, iterations, depth and expansion, not wall-clock
   time or every intermediate value. The known gaps are listed next.
 
-### Known issues
-
-Found while writing the tests for WP17b. Each has an `#[ignore]`d test that fails today and passes once it is
-fixed; remove the line when it is.
-
-| Issue | Test |
-| --- | --- |
-| `pad_left`, `pad_right`, `pad_both` allocate the padded string before the output cap is checked: `'x'.pad_left(4000000000)` aborts the process (allocation failure), 10^10 takes minutes | `string_padding_is_checked_before_it_allocates` |
-| `sprintf` widths and `number_format` precisions up to `i32::MAX` are built before the cap is checked: 1.5 GB takes 9 s and 24 s | `formatting_widths_are_checked_before_they_allocate` |
-| `flat_map` and `flatten` build their whole result before the expansion limit is checked; a 100,000-item list aborts on allocation | `flat_map_and_flatten_are_checked_while_they_grow` |
-| Operations that recurse over the data overflow a 2 MiB stack at about 2,000 levels of nesting: `flatten`, `dot`, `replace_recursive`, `==`, `contains`, `search`, `diff`, `intersect`, `sort`, `to_json`, `php::json_encode`. Parsed JSON is capped at 128 levels, so this needs a recursive Rust type | `*_over_deeply_nested_data` |
-| The lexer scans to the end of the template for every unterminated opener: `{{ ` repeated n times costs O(n²) (24 KB takes 3.8 s in a debug build) | `unterminated_openers_are_lexed_in_linear_time` |
-
 ## Testing
 
-- `cargo test -p oxblade --features dev-wp09,dev-wp12 --test wp17_output_safety --test wp17_limits`
-- `cargo test … -- --ignored <name>` runs a known issue (some abort the test binary; cap memory with
-  `ulimit -v` first).
+- `cargo test -p oxblade --all-features --test wp17_output_safety --test wp17_limits`
+- `cargo test -p oxblade --all-features --test wp21_limits --test wp21_lexer` covers the configured limits
+  and lexer recovery. [WP21's decision record](decisions/wp21.md) describes the fixes.
 - Fuzzing, on rz or in CI, never on the Pi: `fuzz/seed.py` fills `fuzz/corpus` from `conformance/cases`, then
   `RUSTC_BOOTSTRAP=1 cargo fuzz run <target> --fuzz-dir fuzz -- -max_len=16384 -timeout=30`. Targets:
   `lex_parse`, `expressions`, `render`, `escape`, `json_js`, `migrate_cli`. A crash lands in

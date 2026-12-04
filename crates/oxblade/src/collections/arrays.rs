@@ -1,6 +1,7 @@
-use super::{arrange, method, mutate, support::*, transform};
+use super::{arrange, method_with_limits, mutate, support::*, transform};
 use crate::{
     error::Result,
+    library::CallLimits,
     value::{Arg, Value},
 };
 
@@ -110,24 +111,32 @@ fn has<'a>(
     }))
 }
 
-pub(super) fn function<'a>(path: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+pub(super) fn function<'a>(
+    path: &str,
+    args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
+) -> Option<Result<Value<'a>>> {
     if path == "collect" {
-        return Some(constructor("make", Args(args)));
+        return Some(constructor("make", Args(args, limits)));
     }
     let (namespace, name) = path.split_once("::")?;
     match namespace {
         "collection" => match name {
             "make" | "wrap" | "unwrap" | "empty" | "times" | "range" | "from_json" => {
-                Some(constructor(name, Args(args)))
+                Some(constructor(name, Args(args, limits)))
             }
             _ => None,
         },
-        "arr" => array_function(name, args),
+        "arr" => array_function(name, args, limits),
         _ => None,
     }
 }
 
-fn array_function<'a>(name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+fn array_function<'a>(
+    name: &str,
+    args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
+) -> Option<Result<Value<'a>>> {
     let (min, max) = match name {
         "accessible" | "arrayable" | "wrap" | "from" | "to_css_classes" | "to_css_styles"
         | "query" => (1, 1),
@@ -155,14 +164,14 @@ fn array_function<'a>(name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value
     if name == "cross_join" && args.is_empty() {
         return Some(Ok(Value::List(vec![Value::List(vec![])])));
     }
-    let operands = Args(args);
+    let operands = Args(args, limits);
     if let Err(e) = operands.count(name, min, max) {
         return Some(Err(e));
     }
     let mut args = operands.0;
     let receiver = args.remove(0);
     Some(match receiver {
-        Arg::Value(receiver) => run_array(name, receiver, Args(args)),
+        Arg::Value(receiver) => run_array(name, receiver, Args(args, limits)),
         Arg::Closure(_) => Err(error("expected a value as the first array argument")),
     })
 }
@@ -221,6 +230,7 @@ fn run_array<'a>(name: &str, receiver: Value<'a>, mut args: Args<'a, '_>) -> Res
                 &receiver,
                 &prefix,
                 args.int(1, i64::MAX)?,
+                args.1,
             )?))
         }
         "sort" | "sort_desc" => {
@@ -238,9 +248,8 @@ fn run_array<'a>(name: &str, receiver: Value<'a>, mut args: Args<'a, '_>) -> Res
         "has" | "has_all" | "has_any" => has(name, &receiver, &args, true),
         "get" if !is_collection(&receiver) => args.default(1),
         "get" => run("arr_get", &receiver, &mut args),
-        _ => {
-            method(name, &receiver, args.0).unwrap_or_else(|| Err(error("expected a list or map")))
-        }
+        _ => method_with_limits(name, &receiver, args.0, args.1)
+            .unwrap_or_else(|| Err(error("expected a list or map"))),
     }
 }
 

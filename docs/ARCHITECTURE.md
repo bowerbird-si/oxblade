@@ -66,5 +66,11 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
   with `display()`. The default leaves formatting to `display()`. The loop's internal typed state is exposed
   through its existing ordered map when a template consumes the complete value.
 - The parser applies the whitespace rules that don't depend on data; the renderer owns W6 (slot trimming) and W9 (view `ltrim`).
+- Evaluator dispatch passes the active output, expansion and data-depth caps to built-in operations.
+  The engine uses its configured render depth as the cap for built-in traversal. Captured evaluators retain these limits.
+- Owned lists and maps have a 128-container ceiling to protect Rust's recursive cloning and destruction
+  before built-in traversal limits can apply. The engine dismantles oversized inputs iteratively. An expression
+  reading a rejected field receives `Limit` with its span and the message `owned render data depth limit exceeded`.
+  Borrowed JSON uses the operation-specific depth limits.
 
 `docs/STATUS.md` lists every work package, its Linear issue and its state.

@@ -1,6 +1,7 @@
 use super::arguments::{Args, formatted};
-use super::{dispatch, numbers, render_error, upstream};
+use super::{dispatch, numbers, render_error, sprintf, upstream};
 use crate::error::Result;
+use crate::library::{CallLimits, data_depth_error};
 use crate::value::{Value, ValueMap};
 use laravel_rust_format_core::php::{
     self, AsPhpValue, JsonFlags, PhpArray, PhpKey, PhpKeyRef, PhpKind, PhpValue,
@@ -12,7 +13,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
     if let Some(result) = numbers::php(name, args) {
         return Some(result);
     }
-    let view = |index| args.value(index).and_then(PhpView::from_value);
+    let view = |index| PhpView::bounded(args.value(index)?, args.limits.data_depth());
     let result = dispatch!(name, args, {
         "echo" => 1..=1, formatted(php::echo(view(0)?));
         "boolval" => 1..=1, Ok(Value::Bool(php::boolval(&view(0)?)));
@@ -22,12 +23,15 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "loose_eq" => 2..=2, Ok(Value::Bool(php::loose_eq(&view(0)?, &view(1)?)));
         "sprintf" | "sprintf_bytes" => 1..=UNBOUNDED, {
             let parameters = (1..args.len()).map(view).collect::<Result<Vec<_>>>()?;
-            let format = args.str(0)?;
+            let mut limits = args.limits;
             if name == "sprintf_bytes" {
-                let bytes = php::sprintf_bytes(format, &parameters).map_err(|error| render_error(error.to_string()))?;
+                limits.output = limits.output.min(limits.expansion);
+            }
+            let bytes = sprintf::bounded(args.str(0)?, &parameters, limits)?;
+            if name == "sprintf_bytes" {
                 return Ok(Value::List(bytes.into_iter().map(|byte| Value::Int(byte.into())).collect()));
             }
-            formatted(php::sprintf(format, &parameters).map_err(|error| render_error(error.to_string()))?)
+            formatted(String::from_utf8(bytes).map_err(|_| render_error("PHP sprintf produced a non-UTF-8 byte string"))?)
         };
         "array_filter" => 1..=1, array_result(php::array_filter(&view(0)?));
         "array_values" => 1..=1, array_result(php::array_values(&view(0)?));
@@ -52,28 +56,47 @@ pub(super) enum PhpView<'s> {
 
 impl<'s> PhpView<'s> {
     pub(super) fn from_value(value: &'s Value<'_>) -> Result<Self> {
+        Self::bounded(value, CallLimits::default().data_depth())
+    }
+
+    pub(super) fn bounded(value: &'s Value<'_>, remaining: usize) -> Result<Self> {
+        let child_depth = || remaining.checked_sub(1).ok_or_else(data_depth_error);
         Ok(match value {
             Value::Null => Self::Scalar(PhpKind::Null),
             Value::Int(value) => Self::Scalar(PhpKind::Int(*value)),
             Value::Float(value) => Self::Scalar(PhpKind::Float(*value)),
             Value::Bool(value) => Self::Scalar(PhpKind::Bool(*value)),
             Value::Str(value) | Value::Html(value) => Self::Scalar(PhpKind::String(value)),
-            Value::List(values) => Self::Array(
-                values
-                    .iter()
-                    .enumerate()
-                    .map(|(index, value)| {
-                        Ok((PhpKeyRef::Int(index as i64), Self::from_value(value)?))
-                    })
-                    .collect::<Result<_>>()?,
-            ),
-            Value::Map(values) => Self::Array(
-                values
-                    .iter()
-                    .map(|(key, value)| Ok((PhpKeyRef::from_string(key), Self::from_value(value)?)))
-                    .collect::<Result<_>>()?,
-            ),
-            Value::Json(value) => Self::from_json(value),
+            Value::List(values) => {
+                let remaining = child_depth()?;
+                Self::Array(
+                    values
+                        .iter()
+                        .enumerate()
+                        .map(|(index, value)| {
+                            Ok((
+                                PhpKeyRef::Int(index as i64),
+                                Self::bounded(value, remaining)?,
+                            ))
+                        })
+                        .collect::<Result<_>>()?,
+                )
+            }
+            Value::Map(values) => {
+                let remaining = child_depth()?;
+                Self::Array(
+                    values
+                        .iter()
+                        .map(|(key, value)| {
+                            Ok((
+                                PhpKeyRef::from_string(key),
+                                Self::bounded(value, remaining)?,
+                            ))
+                        })
+                        .collect::<Result<_>>()?,
+                )
+            }
+            Value::Json(value) => Self::from_json(value, remaining)?,
             Value::Object(object) => {
                 return Err(render_error(format!(
                     "PHP value helpers do not accept {} objects",
@@ -105,8 +128,9 @@ impl<'s> PhpView<'s> {
         })
     }
 
-    fn from_json(value: &'s Json) -> Self {
-        match value {
+    fn from_json(value: &'s Json, remaining: usize) -> Result<Self> {
+        let child_depth = || remaining.checked_sub(1).ok_or_else(data_depth_error);
+        Ok(match value {
             Json::Null => Self::Scalar(PhpKind::Null),
             Json::Bool(value) => Self::Scalar(PhpKind::Bool(*value)),
             Json::Number(value) => Self::Scalar(match value.as_i64() {
@@ -114,20 +138,36 @@ impl<'s> PhpView<'s> {
                 None => PhpKind::Float(value.as_f64().unwrap_or(f64::NAN)),
             }),
             Json::String(value) => Self::Scalar(PhpKind::String(value)),
-            Json::Array(values) => Self::Array(
-                values
-                    .iter()
-                    .enumerate()
-                    .map(|(index, value)| (PhpKeyRef::Int(index as i64), Self::from_json(value)))
-                    .collect(),
-            ),
-            Json::Object(values) => Self::Array(
-                values
-                    .iter()
-                    .map(|(key, value)| (PhpKeyRef::from_string(key), Self::from_json(value)))
-                    .collect(),
-            ),
-        }
+            Json::Array(values) => {
+                let remaining = child_depth()?;
+                Self::Array(
+                    values
+                        .iter()
+                        .enumerate()
+                        .map(|(index, value)| {
+                            Ok((
+                                PhpKeyRef::Int(index as i64),
+                                Self::from_json(value, remaining)?,
+                            ))
+                        })
+                        .collect::<Result<_>>()?,
+                )
+            }
+            Json::Object(values) => {
+                let remaining = child_depth()?;
+                Self::Array(
+                    values
+                        .iter()
+                        .map(|(key, value)| {
+                            Ok((
+                                PhpKeyRef::from_string(key),
+                                Self::from_json(value, remaining)?,
+                            ))
+                        })
+                        .collect::<Result<_>>()?,
+                )
+            }
+        })
     }
 }
 

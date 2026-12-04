@@ -6,14 +6,45 @@ use laravel_rust_format_core::{number, php};
 
 pub(super) fn php<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
     dispatch!(name, args, {
-        "number_format" | "number_format_with" => 1..=4, formatted(upstream(php::number_format_with(
-            args.number(0)?,
-            precision_i32(args, 1)?,
-            args.opt_str(2)?.unwrap_or("."),
-            args.opt_str(3)?.unwrap_or(","),
-        ))?);
+        "number_format" | "number_format_with" => 1..=4, formatted(number_format(args)?);
         "round" => 1..=2, Ok(Value::Float(php::round(args.number(0)?, precision_i32(args, 1)?)));
     })
+}
+
+fn number_format(args: Args<'_, '_, '_>) -> Result<String> {
+    let number = args.number(0)?;
+    let requested = args.int_or(1, 0)?;
+    let point = args.opt_str(2)?.unwrap_or(".");
+    let separator = args.opt_str(3)?.unwrap_or(",");
+    let finite = !matches!(number, laravel_rust_format_core::PhpNumber::Float(n) if !n.is_finite());
+    if finite {
+        let places = usize::try_from(requested.max(0)).ok();
+        args.limits.check_bytes(places.and_then(|places| {
+            let decimal = if places > 0 { point.len() } else { 0 };
+            places.checked_add(decimal)?.checked_add(1)
+        }))?;
+    }
+    let precision = precision_i32(args, 1)?;
+    // The upstream formatter only appends zeroes above 318 fractional places.
+    // Probe the rounded integer part to count grouping separators.
+    let probe_precision = precision.min(318);
+    let probe = upstream(php::number_format_with(number, probe_precision, ".", ""))?;
+    if !finite || (separator.is_empty() && point == "." && precision == probe_precision) {
+        args.limits.check_bytes(Some(probe.len()))?;
+        return Ok(probe);
+    }
+    let (whole, _) = probe.split_once('.').unwrap_or((&probe, ""));
+    let digits = whole.strip_prefix('-').unwrap_or(whole).len();
+    let places = precision.max(0) as usize;
+    let decimal = if places > 0 { point.len() } else { 0 };
+    args.limits.check_bytes(
+        ((digits - 1) / 3)
+            .checked_mul(separator.len())
+            .and_then(|bytes| bytes.checked_add(whole.len()))
+            .and_then(|bytes| bytes.checked_add(decimal))
+            .and_then(|bytes| bytes.checked_add(places)),
+    )?;
+    upstream(php::number_format_with(number, precision, point, separator))
 }
 
 fn precision_i32(args: Args<'_, '_, '_>, index: usize) -> Result<i32> {

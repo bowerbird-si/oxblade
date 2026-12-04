@@ -290,6 +290,34 @@ async fn render(app: &Application, name: &str) -> String {
 }
 
 #[tokio::test]
+async fn config_helper_rejects_keys_outside_the_allowlist() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/home.blade.html",
+        "settings\n{{ config('app.key') }}",
+    );
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .create();
+
+    let result = app.scope(async || view("home", ()).render()).await;
+    let Err(error) = result else {
+        panic!("config must reject app.key");
+    };
+    let error = error.downcast_ref::<TemplateError>().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("config key 'app.key' is not allowed")
+    );
+    assert_eq!(error.line_number(), Some(2));
+}
+
+#[tokio::test]
 async fn template_errors_locate_a_nested_view_and_console_compiles_without_rendering() {
     let root = tempfile::tempdir().unwrap();
     write(

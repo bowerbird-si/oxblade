@@ -1,5 +1,6 @@
 use super::render_error;
 use crate::error::Result;
+use crate::library::CallLimits;
 use crate::value::{Arg, Value};
 use laravel_rust_format_core::PhpNumber;
 use serde_json::Value as Json;
@@ -9,6 +10,7 @@ pub(super) struct Args<'s, 'a, 'c> {
     name: &'s str,
     values: &'s [Arg<'a, 'c>],
     offset: usize,
+    pub(super) limits: CallLimits,
 }
 
 impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
@@ -17,7 +19,12 @@ impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
             name,
             values,
             offset: 0,
+            limits: CallLimits::default(),
         }
+    }
+
+    pub(super) fn with_limits(self, limits: CallLimits) -> Self {
+        Self { limits, ..self }
     }
 
     pub(super) fn skip(self, count: usize) -> Self {
