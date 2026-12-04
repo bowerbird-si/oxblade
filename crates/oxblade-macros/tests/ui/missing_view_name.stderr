@@ -1,0 +1,5 @@
+error: View requires #[view("template.name")]
+ --> tests/ui/missing_view_name.rs:4:8
+  |
+4 | struct Data;
+  |        ^^^^
