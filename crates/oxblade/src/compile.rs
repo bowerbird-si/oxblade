@@ -1,5 +1,9 @@
 //! An immutable, source-spanned program for the renderer.
 
+mod slots;
+
+pub(crate) use slots::{RowOp, RowProgram};
+
 use crate::{
     ast::{
         AttributePart, Block, ComponentAttr, ComponentAttrKind, DirectiveName, Expr, ExprKind,
@@ -17,6 +21,7 @@ use crate::{
 pub struct Program {
     pub(crate) template: Template,
     pub(crate) layout_separator: bool,
+    pub(crate) row_programs: std::collections::HashMap<crate::span::Span, RowProgram>,
 }
 
 impl Program {
@@ -52,8 +57,11 @@ impl Program {
             return Err(error);
         }
         nodes(&mut parsed.template.nodes)?;
+        let mut row_programs = std::collections::HashMap::new();
+        slots::compile(&parsed.template.nodes, &mut row_programs);
         Ok(Self {
             template: parsed.template,
+            row_programs,
             layout_separator: layout_separator(source, directives, tokens),
         })
     }

@@ -239,15 +239,48 @@ impl<'a> Evaluator<'a> {
         keys: &[Value<'a>],
         change: impl FnOnce(Option<&Value<'a>>) -> Result<Value<'a>>,
     ) -> Result<()> {
-        let binding = self
+        let missing = || fault(format!("`{name}` is not a mutable local binding"));
+        let (scope, index) = self
             .scopes
-            .iter_mut()
+            .iter()
+            .enumerate()
+            .skip(self.scope_start)
             .rev()
-            .find_map(|scope| scope.get_mut(name))
-            .and_then(Option::as_mut)
+            .find_map(|(index, scope)| {
+                let binding = scope.bindings.get_index_of(name);
+                #[cfg(feature = "dev-wp09")]
+                let binding = binding.or_else(|| {
+                    (scope.view_value(name).is_some()
+                        || name == "loop" && scope.loop_state.is_some())
+                    .then_some(usize::MAX)
+                });
+                binding.map(|binding| (index, binding))
+            })
+            .ok_or_else(missing)?;
+        let (_, binding) = self.scopes[scope]
+            .bindings
+            .get_index_mut(index)
+            .ok_or_else(missing)?;
+        let binding = binding
+            .as_mut()
             .filter(|binding| binding.mutable)
-            .ok_or_else(|| fault(format!("`{name}` is not a mutable local binding")))?;
-        binding.value = replace(Some(&binding.value), keys, self.expansion, change)?;
+            .ok_or_else(missing)?;
+        let updated = replace(Some(&binding.value), keys, self.expansion, change)?;
+        let previous = std::mem::replace(&mut binding.value, updated);
+        #[cfg(feature = "dev-wp09")]
+        if scope < self.view_start
+            && !self.undo[self.undo_start..]
+                .iter()
+                .any(|entry| entry.scope == scope && entry.binding == index)
+        {
+            self.undo.push(super::Undo {
+                scope,
+                binding: index,
+                value: previous,
+            });
+        }
+        #[cfg(not(feature = "dev-wp09"))]
+        drop(previous);
         Ok(())
     }
 }

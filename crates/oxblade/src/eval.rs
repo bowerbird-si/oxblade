@@ -2,8 +2,12 @@
 
 #[cfg(feature = "dev-wp09")]
 mod imports;
+#[cfg(feature = "dev-wp09")]
+mod loop_state;
 mod operators;
 mod range;
+#[cfg(feature = "dev-wp09")]
+pub(crate) use loop_state::LoopState;
 mod statements;
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -31,6 +35,34 @@ struct Binding<'a> {
     mutable: bool,
 }
 
+#[derive(Clone, Default)]
+struct Scope<'a> {
+    bindings: indexmap::IndexMap<String, Option<Binding<'a>>>,
+    #[cfg(feature = "dev-wp09")]
+    loop_state: Option<LoopState<'a>>,
+    #[cfg(feature = "dev-wp09")]
+    data: ValueMap<'a>,
+    #[cfg(feature = "dev-wp09")]
+    props: Option<Rc<ValueMap<'a>>>,
+}
+
+#[cfg(feature = "dev-wp09")]
+impl<'a> Scope<'a> {
+    fn view_value(&self, name: &str) -> Option<&Value<'a>> {
+        self.data
+            .get(name)
+            .or_else(|| self.props.as_ref()?.get(name))
+    }
+}
+
+#[cfg(feature = "dev-wp09")]
+#[derive(Clone)]
+struct Undo<'a> {
+    scope: usize,
+    binding: usize,
+    value: Value<'a>,
+}
+
 /// An application helper that can borrow runtime values.
 pub type Helper = Arc<dyn for<'a> Fn(&[Value<'a>]) -> Result<Value<'a>> + Send + Sync>;
 
@@ -43,6 +75,10 @@ pub(crate) struct Services<'a> {
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
     #[cfg(feature = "dev-wp09")]
     pub(crate) methods: Arc<Vec<crate::render::components::MethodRegistration>>,
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) errors: Option<ValueMap<'a>>,
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) user: Option<Value<'a>>,
     pub(crate) session: ValueMap<'a>,
     pub(crate) old_input: ValueMap<'a>,
     pub(crate) context: ValueMap<'a>,
@@ -63,8 +99,19 @@ enum CodeFlow {
 pub struct Evaluator<'a> {
     layers: Vec<ValueMap<'a>>,
     #[cfg(feature = "dev-wp09")]
-    shared_layers: usize,
-    scopes: Vec<indexmap::IndexMap<String, Option<Binding<'a>>>>,
+    shared_layers: Option<usize>,
+    #[cfg(feature = "dev-wp09")]
+    facts_visible: bool,
+    scopes: Vec<Scope<'a>>,
+    spare_scopes: Vec<Scope<'a>>,
+    scope_start: usize,
+    layer_count: usize,
+    #[cfg(feature = "dev-wp09")]
+    view_start: usize,
+    #[cfg(feature = "dev-wp09")]
+    undo: Vec<Undo<'a>>,
+    #[cfg(feature = "dev-wp09")]
+    undo_start: usize,
     services: Services<'a>,
     #[cfg(feature = "dev-wp09")]
     method_cache: Rc<crate::render::components::MethodCache<'a>>,
@@ -96,10 +143,21 @@ impl<'a> Evaluator<'a> {
         value_bytes: usize,
     ) -> Self {
         Self {
+            layer_count: layers.len(),
             layers,
             #[cfg(feature = "dev-wp09")]
-            shared_layers: 0,
+            shared_layers: None,
+            #[cfg(feature = "dev-wp09")]
+            facts_visible: true,
             scopes: vec![Default::default()],
+            spare_scopes: Vec::new(),
+            scope_start: 0,
+            #[cfg(feature = "dev-wp09")]
+            view_start: 0,
+            #[cfg(feature = "dev-wp09")]
+            undo: Vec::new(),
+            #[cfg(feature = "dev-wp09")]
+            undo_start: 0,
             services,
             #[cfg(feature = "dev-wp09")]
             method_cache: Rc::default(),
@@ -113,40 +171,89 @@ impl<'a> Evaluator<'a> {
     }
 
     #[cfg(feature = "dev-wp09")]
-    pub(crate) fn retain_shared_layers(mut self, count: usize) -> Self {
+    pub(crate) fn retain_shared_layers(mut self, count: Option<usize>) -> Self {
         self.shared_layers = count;
         self
     }
 
     #[cfg(feature = "dev-wp09")]
-    pub(crate) fn nested(&self, data: ValueMap<'a>, isolated: bool) -> Self {
-        let mut next = self.clone();
-        next.aliases.clear();
+    pub(crate) fn with_view<T>(
+        &mut self,
+        data: ValueMap<'a>,
+        isolated: bool,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.with_view_data(data, None, isolated, run)
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn with_component_view<T>(
+        &mut self,
+        data: ValueMap<'a>,
+        props: Rc<ValueMap<'a>>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.with_view_data(data, Some(props), true, run)
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    fn with_view_data<T>(
+        &mut self,
+        data: ValueMap<'a>,
+        props: Option<Rc<ValueMap<'a>>>,
+        isolated: bool,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let start = self.scopes.len();
+        let view_start = std::mem::replace(&mut self.view_start, start);
+        let scope_start = self.scope_start;
+        let layer_count = self.layer_count;
+        let facts_visible = self.facts_visible;
+        let aliases = std::mem::take(&mut self.aliases);
+        let flow = std::mem::take(&mut self.flow);
+        let boundary = self.undo.len();
+        let undo_start = std::mem::replace(&mut self.undo_start, boundary);
         if isolated {
-            next.layers.truncate(next.shared_layers);
-            next.scopes.clear();
+            self.scope_start = start;
+            self.layer_count = self.layer_count.min(self.shared_layers.unwrap_or(0));
+            self.facts_visible &= self.shared_layers.is_some();
         }
-        next.scopes.push(
-            data.into_iter()
-                .map(|(name, value)| {
-                    (
-                        name,
-                        Some(Binding {
-                            value,
-                            mutable: false,
-                        }),
-                    )
-                })
-                .collect(),
-        );
-        next.flow = CodeFlow::Normal;
-        next
+        let result = self.scoped(|eval| {
+            if let Some(scope) = eval.scopes.last_mut() {
+                scope.data = data;
+                scope.props = props;
+            }
+            run(eval)
+        });
+        while self.undo.len() > boundary {
+            if let Some(undo) = self.undo.pop()
+                && let Some((_, Some(binding))) =
+                    self.scopes[undo.scope].bindings.get_index_mut(undo.binding)
+            {
+                binding.value = undo.value;
+            }
+        }
+        self.undo_start = undo_start;
+        self.scope_start = scope_start;
+        self.layer_count = layer_count;
+        self.facts_visible = facts_visible;
+        self.view_start = view_start;
+        self.aliases = aliases;
+        self.flow = flow;
+        result
     }
 
     #[cfg(feature = "dev-wp09")]
     pub(crate) fn import(&mut self, tree: &str) {
         use self::imports::register;
         register(tree, "", &mut self.aliases);
+    }
+
+    fn path_name<'b>(&self, path: &'b [String]) -> std::borrow::Cow<'b, str> {
+        match path {
+            [name] if !self.aliases.contains_key(name) => std::borrow::Cow::Borrowed(name),
+            _ => std::borrow::Cow::Owned(self.resolve_path(path)),
+        }
     }
 
     fn resolve_path(&self, path: &[String]) -> String {
@@ -163,33 +270,82 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn lookup(&self, name: &str) -> Option<Value<'a>> {
-        self.scopes
+        for scope in self.scopes[self.scope_start..].iter().rev() {
+            if let Some(binding) = scope.bindings.get(name) {
+                return binding.as_ref().map(|binding| binding.value.clone());
+            }
+            #[cfg(feature = "dev-wp09")]
+            if let Some(value) = scope.view_value(name) {
+                return Some(value.clone());
+            }
+            #[cfg(feature = "dev-wp09")]
+            if name == "loop"
+                && let Some(state) = &scope.loop_state
+            {
+                return Some(state.materialize());
+            }
+        }
+        let value = self.layers[..self.layer_count]
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name))
-            .map_or_else(
-                || {
-                    self.layers
-                        .iter()
-                        .rev()
-                        .find_map(|layer| layer.get(name))
-                        .cloned()
-                },
-                |binding| binding.as_ref().map(|binding| binding.value.clone()),
-            )
+            .find_map(|layer| layer.get(name))
+            .cloned();
+        #[cfg(feature = "dev-wp09")]
+        if value.is_none() && self.facts_visible {
+            return match name {
+                "user" => self.services.user.clone(),
+                "errors" => self
+                    .services
+                    .errors
+                    .as_ref()
+                    .map(|errors| crate::render::errors::error_bag(errors.clone(), "default")),
+                _ => None,
+            };
+        }
+        value
     }
 
     pub(crate) fn bind(&mut self, name: String, value: Value<'a>, mutable: bool) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, Some(Binding { value, mutable }));
+            scope
+                .bindings
+                .insert(name, Some(Binding { value, mutable }));
         }
     }
 
     #[cfg(feature = "dev-wp09")]
     pub(crate) fn unset(&mut self, name: &str) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_owned(), None);
+            scope.bindings.insert(name.to_owned(), None);
         }
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn bind_loop(&mut self, state: LoopState<'a>) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.loop_state = Some(state);
+        }
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn inherited_loop(&self) -> LoopState<'a> {
+        if let Some(state) = self.local_loop() {
+            return state.child();
+        }
+        LoopState::from_parent(self.lookup("loop").unwrap_or(Value::Null))
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    fn local_loop(&self) -> Option<&LoopState<'a>> {
+        for scope in self.scopes[self.scope_start..].iter().rev() {
+            if scope.bindings.contains_key("loop") || scope.view_value("loop").is_some() {
+                return None;
+            }
+            if scope.loop_state.is_some() {
+                return scope.loop_state.as_ref();
+            }
+        }
+        None
     }
 
     #[cfg(feature = "dev-wp09")]
@@ -205,7 +361,7 @@ impl<'a> Evaluator<'a> {
             return run(self);
         };
         let name = "component".to_owned();
-        let previous = self.scopes[scope].insert(
+        let previous = self.scopes[scope].bindings.insert(
             name.clone(),
             Some(Binding {
                 value: component,
@@ -214,9 +370,9 @@ impl<'a> Evaluator<'a> {
         );
         let result = run(self);
         if let Some(previous) = previous {
-            self.scopes[scope].insert(name, previous);
+            self.scopes[scope].bindings.insert(name, previous);
         } else {
-            self.scopes[scope].shift_remove(&name);
+            self.scopes[scope].bindings.shift_remove(&name);
         }
         result
     }
@@ -276,9 +432,19 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn scoped<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
-        self.scopes.push(Default::default());
+        self.scopes
+            .push(self.spare_scopes.pop().unwrap_or_default());
         let result = run(self);
-        self.scopes.pop();
+        if let Some(mut scope) = self.scopes.pop() {
+            scope.bindings.clear();
+            #[cfg(feature = "dev-wp09")]
+            {
+                scope.loop_state = None;
+                scope.data = ValueMap::new();
+                scope.props = None;
+            }
+            self.spare_scopes.push(scope);
+        }
         result
     }
 
@@ -301,6 +467,10 @@ impl<'a> Evaluator<'a> {
         value: &Value<'a>,
         mutable: bool,
     ) -> Result<()> {
+        if let PatternKind::Binding(name) = &pattern.kind {
+            self.bind(name.clone(), value.clone(), mutable);
+            return Ok(());
+        }
         let mut bindings = ValueMap::new();
         if !self.pattern(pattern, value, &mut bindings)? {
             return Err(at(
@@ -349,30 +519,73 @@ impl<'a> Evaluator<'a> {
         }
         self.depth.set(depth + 1);
         let result = self.inner(expr, missing).and_then(|value| {
-            let size = match &value {
-                Value::List(items) => items.len(),
-                Value::Map(items) => items.len(),
-                _ => 0,
-            };
-            if size > self.expansion {
-                return Err(expansion_error());
-            }
-            if let Value::Str(std::borrow::Cow::Owned(text))
-            | Value::Html(std::borrow::Cow::Owned(text)) = &value
-            {
-                self.check_value_bytes(Some(text.len()))?;
-            }
+            self.check_value(&value)?;
             Ok(value)
         });
         self.depth.set(depth);
         result.map_err(|error| at(error, expr.span))
     }
 
+    pub(crate) fn check_value(&self, value: &Value<'a>) -> Result<()> {
+        check_value(value, self.expansion, self.value_bytes)
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn check_expansion(&self, count: usize) -> Result<()> {
+        if count > self.expansion {
+            return Err(expansion_error());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_field(
+        receiver: &Value<'a>,
+        name: &str,
+        nullable: bool,
+    ) -> Result<Value<'a>> {
+        if nullable && receiver.is_null() {
+            return Ok(Value::Null);
+        }
+        #[cfg(feature = "dev-wpfmt")]
+        if let Some(result) = crate::formatting::property(name, receiver) {
+            return result;
+        }
+        if let Some(value) = receiver.field(name) {
+            return Ok(value);
+        }
+        if !matches!(receiver.type_name(), "map") && !matches!(receiver, Value::Object(_)) {
+            return Err(fault(format!(
+                "cannot read field `{name}` on {}",
+                receiver.type_name()
+            )));
+        }
+        if nullable {
+            return Ok(Value::Null);
+        }
+        let keys = match receiver {
+            Value::Map(fields) => fields.keys().map(String::as_str).collect::<Vec<_>>(),
+            Value::Json(serde_json::Value::Object(fields)) => {
+                fields.keys().map(String::as_str).collect()
+            }
+            _ => Vec::new(),
+        };
+        Err(fault(format!(
+            "{} has no field `{name}`; available fields: {}",
+            receiver.type_name(),
+            keys.join(", ")
+        )))
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn has_alias(&self, name: &str) -> bool {
+        self.aliases.contains_key(name)
+    }
+
     fn inner(&mut self, expr: &Expr, missing: bool) -> Result<Value<'a>> {
         match &expr.kind {
             ExprKind::Literal(value) => Ok(literal(value)),
             ExprKind::Path(path) => {
-                let name = self.resolve_path(path);
+                let name = self.path_name(path);
                 if let Some(value) = self.lookup(&name) {
                     return Ok(value);
                 }
@@ -408,39 +621,21 @@ impl<'a> Evaluator<'a> {
                 name,
                 optional,
             } => {
+                #[cfg(feature = "dev-wp09")]
+                if let ExprKind::Path(path) = &receiver.kind
+                    && matches!(path.as_slice(), [name] if name == "loop")
+                    && !self.aliases.contains_key("loop")
+                    && let Some(state) = self.local_loop()
+                {
+                    self.check_expansion(LoopState::FIELD_COUNT)
+                        .map_err(|error| at(error, receiver.span))?;
+                    if let Some(value) = state.field(name) {
+                        return Ok(value);
+                    }
+                }
                 let nullable = missing || *optional;
                 let receiver = self.evaluate(receiver, nullable)?;
-                if nullable && receiver.is_null() {
-                    return Ok(Value::Null);
-                }
-                #[cfg(feature = "dev-wpfmt")]
-                if let Some(result) = crate::formatting::property(name, &receiver) {
-                    return result;
-                }
-                if let Some(value) = receiver.field(name) {
-                    return Ok(value);
-                }
-                if !matches!(receiver.type_name(), "map") && !matches!(receiver, Value::Object(_)) {
-                    return Err(fault(format!(
-                        "cannot read field `{name}` on {}",
-                        receiver.type_name()
-                    )));
-                }
-                if nullable {
-                    return Ok(Value::Null);
-                }
-                let keys = match receiver {
-                    Value::Map(ref fields) => fields.keys().map(String::as_str).collect::<Vec<_>>(),
-                    Value::Json(serde_json::Value::Object(fields)) => {
-                        fields.keys().map(String::as_str).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                Err(fault(format!(
-                    "{} has no field `{name}`; available fields: {}",
-                    receiver.type_name(),
-                    keys.join(", ")
-                )))
+                Self::read_field(&receiver, name, nullable)
             }
             ExprKind::Index {
                 receiver,
@@ -588,11 +783,37 @@ impl<'a> Evaluator<'a> {
                 }
                 Err(fault("no match arm matched the value"))
             }
-            ExprKind::Closure { params, body } => Ok(Value::object(Closure {
-                captured: self.clone(),
-                params: params.clone(),
-                body: (**body).clone(),
-            })),
+            ExprKind::Closure { params, body } => {
+                if let [
+                    Pattern {
+                        kind: PatternKind::Binding(parameter),
+                        ..
+                    },
+                ] = params.as_slice()
+                    && let ExprKind::Field {
+                        receiver,
+                        name,
+                        optional,
+                    } = &body.kind
+                    && matches!(&receiver.kind, ExprKind::Path(path) if matches!(path.as_slice(), [name] if name == parameter))
+                    && !self.aliases.contains_key(parameter)
+                {
+                    return Ok(Value::object(FieldClosure {
+                        name: name.clone(),
+                        optional: *optional,
+                        receiver: receiver.span,
+                        body: body.span,
+                        depth: Rc::clone(&self.depth),
+                        expansion: self.expansion,
+                        value_bytes: self.value_bytes,
+                    }));
+                }
+                Ok(Value::object(Closure {
+                    captured: self.clone(),
+                    params: params.clone(),
+                    body: (**body).clone(),
+                }))
+            }
         }
     }
 
@@ -715,7 +936,7 @@ impl<'a> Evaluator<'a> {
         Err(fault(format!("unknown function `{name}`")))
     }
 
-    fn check_value_bytes(&self, bytes: Option<usize>) -> Result<()> {
+    pub(crate) fn check_value_bytes(&self, bytes: Option<usize>) -> Result<()> {
         if bytes.is_none_or(|bytes| bytes > self.value_bytes) {
             return Err(Error::new(
                 ErrorKind::Limit,
@@ -953,6 +1174,81 @@ pub(crate) fn format_pieces(mut format: &str) -> Result<Vec<FormatPiece<'_>>> {
     }
     pieces.push(FormatPiece::Text(format));
     Ok(pieces)
+}
+
+fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usize) -> Result<()> {
+    let size = match value {
+        Value::List(items) => items.len(),
+        Value::Map(items) => items.len(),
+        _ => 0,
+    };
+    if size > expansion {
+        return Err(expansion_error());
+    }
+    if let Value::Str(std::borrow::Cow::Owned(text)) | Value::Html(std::borrow::Cow::Owned(text)) =
+        value
+        && text.len() > value_bytes
+    {
+        return Err(Error::new(
+            ErrorKind::Limit,
+            "render output limit exceeded while evaluating text",
+            None,
+        ));
+    }
+    Ok(())
+}
+
+struct FieldClosure {
+    name: String,
+    optional: bool,
+    receiver: Span,
+    body: Span,
+    depth: Rc<Cell<usize>>,
+    expansion: usize,
+    value_bytes: usize,
+}
+
+impl std::fmt::Debug for FieldClosure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("closure")
+    }
+}
+
+impl<'a> Object<'a> for FieldClosure {
+    fn type_name(&self) -> &'static str {
+        "closure"
+    }
+
+    fn is_callable(&self) -> bool {
+        true
+    }
+
+    fn call(&self, args: &[Value<'a>]) -> Option<Result<Value<'a>>> {
+        Some((|| {
+            let item = args
+                .first()
+                .ok_or_else(|| fault("too few arguments for closure"))?;
+            let depth = self.depth.get();
+            let limit =
+                |span| Error::new(ErrorKind::Limit, "expression depth limit exceeded", span);
+            if depth >= 47 {
+                return Err(limit(if depth == 47 {
+                    self.receiver
+                } else {
+                    self.body
+                }));
+            }
+            check_value(item, self.expansion, self.value_bytes)
+                .map_err(|error| at(error, self.receiver))?;
+            self.depth.set(depth + 1);
+            let result = Evaluator::read_field(item, &self.name, self.optional);
+            self.depth.set(depth);
+            let value = result.map_err(|error| at(error, self.body))?;
+            check_value(&value, self.expansion, self.value_bytes)
+                .map_err(|error| at(error, self.body))?;
+            Ok(value)
+        })())
+    }
 }
 
 struct Closure<'a> {

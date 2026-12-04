@@ -10,29 +10,67 @@ pub fn e(input: &str) -> String {
 /// Escape HTML text as Laravel's `e()`, optionally preserving existing HTML 4 entities.
 pub fn e_with_double_encode(input: &str, double_encode: bool) -> String {
     let mut output = String::with_capacity(input.len());
+    let _: Result<(), std::convert::Infallible> = escape_parts(input, double_encode, |part| {
+        output.push_str(part);
+        Ok(())
+    });
+    output
+}
+
+fn escape_parts<E>(
+    input: &str,
+    double_encode: bool,
+    mut write: impl FnMut(&str) -> Result<(), E>,
+) -> Result<(), E> {
     let mut rest = input;
     while let Some(index) = rest.find(['&', '<', '>', '"', '\'']) {
-        output.push_str(&rest[..index]);
         let special = rest.as_bytes()[index];
+        if special == b'&'
+            && !double_encode
+            && let Some(len) = entity_len(&rest[index + 1..])
+        {
+            let (entity, remaining) = rest.split_at(index + 1 + len);
+            write(entity)?;
+            rest = remaining;
+            continue;
+        }
+        if index != 0 {
+            write(&rest[..index])?;
+        }
         rest = &rest[index + 1..];
-        output.push_str(match special {
-            b'&' if !double_encode && let Some(len) = entity_len(rest) => {
-                output.push('&');
-                // The entity consists only of ASCII bytes.
-                let (entity, remaining) = rest.split_at(len);
-                output.push_str(entity);
-                rest = remaining;
-                continue;
-            }
+        write(match special {
             b'&' => "&amp;",
             b'<' => "&lt;",
             b'>' => "&gt;",
             b'"' => "&quot;",
             _ => "&#039;",
-        });
+        })?;
     }
-    output.push_str(rest);
-    output
+    write(rest)
+}
+
+#[cfg(feature = "dev-wp09")]
+impl crate::value::Value<'_> {
+    pub(crate) fn write_text(
+        &self,
+        escape: Option<bool>,
+        mut write: impl FnMut(&str) -> crate::error::Result<()>,
+    ) -> crate::error::Result<()> {
+        let display;
+        let text = match self {
+            Self::Str(text) | Self::Html(text) => text.as_ref(),
+            Self::Json(serde_json::Value::String(text)) => text.as_str(),
+            Self::Object(object) if let Some(text) = object.display_text() => text,
+            _ => {
+                display = self.display()?;
+                &display
+            }
+        };
+        match escape {
+            Some(double_encode) => escape_parts(text, double_encode, write),
+            None => write(text),
+        }
+    }
 }
 
 /// Escape raw UTF-8 bytes, replacing malformed sequences as PHP's `ENT_SUBSTITUTE` does.

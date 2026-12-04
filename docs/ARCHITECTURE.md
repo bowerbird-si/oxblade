@@ -62,6 +62,9 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
 - Spans are half-open UTF-8 byte ranges. Template parsing returns a partial tree plus ordered diagnostics, so `check` can report every error in a file.
 - Directive and component operations are typed; custom inline directives keep their original argument span for template directives.
 - `Value<'a>` borrows JSON nodes, uses `Cow<str>` for plain strings and trusted HTML, keeps lists in vectors and maps in insertion-ordered maps, and holds render-local objects behind `Rc`.
+- Objects may implement `display_text()` to borrow their existing printable text. The borrowed text must agree
+  with `display()`. The default leaves formatting to `display()`. The loop's internal typed state is exposed
+  through its existing ordered map when a template consumes the complete value.
 - The parser applies the whitespace rules that don't depend on data; the renderer owns W6 (slot trimming) and W9 (view `ltrim`).
 
 `docs/STATUS.md` lists every work package, its Linear issue and its state.

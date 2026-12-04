@@ -54,6 +54,13 @@ pub trait Object<'a>: Debug {
         ))
     }
 
+    /// Borrows the printable representation when it is already stored as text.
+    ///
+    /// If supplied, this must match the text returned by `display`.
+    fn display_text(&self) -> Option<&str> {
+        None
+    }
+
     /// Indicates that the object's printable representation is trusted HTML.
     fn is_trusted_html(&self) -> bool {
         false

@@ -14,11 +14,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         mut self,
         name: &str,
         source: Source,
-        eval: Evaluator<'a>,
+        mut eval: Evaluator<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
         let result = self
-            .named_view(name, source, eval, None, None)
+            .named_view(name, source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         Ok(fragment
             .and_then(|name| self.fragments.remove(name))
@@ -29,9 +29,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         mut self,
         name: &str,
         source: Source,
-        eval: Evaluator<'a>,
+        mut eval: Evaluator<'a>,
     ) -> Result<IndexMap<String, String>> {
-        self.named_view(name, source, eval, None, None)
+        self.named_view(name, source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         Ok(self
             .sections
@@ -90,19 +90,17 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &Evaluator<'a>,
     ) -> Result<String> {
         let mut out = Buffer::default();
-        self.each_values(
-            (name, binding),
-            eval.entries(items)?,
-            empty,
-            eval,
-            &mut out,
-            None,
-        )
-        .map_err(|error| self.diagnostic(error))?;
+        let mut eval = eval.clone();
+        let entries = eval.entries(items)?;
+        self.each_values((name, binding), entries, empty, &mut eval, &mut out, None)
+            .map_err(|error| self.diagnostic(error))?;
         Ok(out.text)
     }
 
-    pub(super) fn diagnostic(&self, mut error: Error) -> Error {
+    pub(super) fn diagnostic(&mut self, mut error: Error) -> Error {
+        for source in self.plain_sources.drain(..) {
+            self.sources.add(source.name, source.text.as_ref());
+        }
         if let Some(location) = error.span.and_then(|span| self.sources.location(span)) {
             error.message.push_str(&format!(
                 " at {}:{}:{}",

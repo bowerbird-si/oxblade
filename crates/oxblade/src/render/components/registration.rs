@@ -135,7 +135,7 @@ impl Slots<'_, '_> {
     /// Returns the rendered slot HTML, or an empty string if it was omitted.
     pub fn text(&self, name: &str) -> String {
         self.0
-            .get(&snake_case(name))
+            .get(snake_case(name).as_ref())
             .and_then(|value| value.display().ok())
             .unwrap_or_default()
     }
