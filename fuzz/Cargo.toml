@@ -1,0 +1,71 @@
+[package]
+name = "oxblade-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oxblade = { path = "../crates/oxblade", features = ["dev-wp09", "dev-wp08", "dev-wpfmt", "dev-wp12", "dev-wp13"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+heck = "0.5"
+mago-allocator = "=1.59.0"
+mago-database = "=1.59.0"
+mago-span = "=1.59.0"
+mago-syntax = "=1.59.0"
+toml = "0.9"
+similar = "2.7"
+blake3 = "1"
+
+# Keep the fuzz crate out of the main workspace.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "lex_parse"
+path = "fuzz_targets/lex_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expressions"
+path = "fuzz_targets/expressions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "render"
+path = "fuzz_targets/render.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "escape"
+path = "fuzz_targets/escape.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_js"
+path = "fuzz_targets/json_js.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "migrate_cli"
+path = "fuzz_targets/migrate_cli.rs"
+test = false
+doc = false
+bench = false
