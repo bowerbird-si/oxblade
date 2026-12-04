@@ -15,7 +15,7 @@ packages update their own row in their pull request.
 | WP08 | Collections (Laravel names, Rust semantics) | GIN-3069 | WP07 | queued |
 | WP09 | Renderer core, compile, engine, loader, limits, errors | | WP01, WP07 | queued |
 | WP10 | Components, slots, `@aware`, class components | | WP09, WP04 | queued |
-| WP11 | Laravel adapter (Engine, helpers, routes, abilities, trust transport, hot reload) | GIN-2934 | WP09 | queued |
+| WP11 | Laravel adapter (Engine, helpers, routes, abilities, trust transport, hot reload) | GIN-2934 | WP09 | foundations done (WP11a); Engine wiring (WP11b) waits for WP09 |
 | WP12 | `check` | GIN-2936 | WP05, WP09 | queued |
 | WP13 | Translations | GIN-3070 | WP09 | queued |
 | WP14 | Extension points (directives, conditions, composers, precompilers, stringable) | GIN-3074 | WP09 | queued |

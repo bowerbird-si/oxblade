@@ -103,3 +103,15 @@ reason.
   copyleft: it applies only to changes in those crates' own files, so distributing oxblade under MIT OR
   Apache-2.0 is unaffected. The licence rule for dependencies is therefore MIT, Apache-2.0, BSD, ISC, Zlib, or
   MPL-2.0 used unmodified. `CREDITS.md` lists them.
+- **2026-12-04, WP11a.** Laravel for Rust 0.2 has no general `View::with`. Use
+  `prepare_view(model).with(...).build()` for plain-data overrides and `view(model)` when building
+  a framework view directly. Both constructors report serialization errors. A builder override
+  drops provenance for the whole field, even when its replacement has matching bytes. The reader
+  uses JSON pointers, requires the original view layer to supply the visible field, and keys
+  the resulting trust by JSON node identity. Framework assertions still see the original JSON
+  representation.
+- **2026-12-04, WP11a.** Alias declarations list placeholders in URI order when they declare model
+  keys, so positional values resolve the same keys as named ones. Framework URI field selectors take
+  precedence. The released framework exposes typed routing only, so the optional `route-named`
+  feature accepts a fallback resolver an application can wire to newer framework APIs. Policy names
+  are explicit at check time because the framework's policy methods carry no public name metadata.
