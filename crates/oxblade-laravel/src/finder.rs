@@ -1,0 +1,276 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::{Arc, PoisonError, RwLock, Weak},
+};
+
+use laravel::view::{Template, TemplateError, ViewError, ViewFinder};
+use oxblade::{
+    compile::Program,
+    error::{Error, ErrorKind, Result},
+    loader::{Loader, Source, missing_view},
+    span::{FileId, SourceMap},
+};
+
+const EXTENSIONS: &[&str] = &["blade.html"];
+
+type FinderPrograms = (Weak<ViewFinder>, Arc<Programs>);
+
+#[derive(Default)]
+pub(crate) struct Cache(RwLock<Vec<FinderPrograms>>);
+
+impl Cache {
+    pub(crate) fn for_finder(&self, finder: &Arc<ViewFinder>) -> Arc<Programs> {
+        let key = Arc::downgrade(finder);
+        let hit = |(identity, _): &&FinderPrograms| identity.ptr_eq(&key);
+        let entries = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, programs)) = entries.iter().find(hit) {
+            return Arc::clone(programs);
+        }
+        drop(entries);
+
+        let mut entries = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|(identity, _)| identity.strong_count() > 0);
+        if let Some((_, programs)) = entries.iter().find(hit) {
+            return Arc::clone(programs);
+        }
+        let programs = Arc::new(Programs::default());
+        entries.push((key, Arc::clone(&programs)));
+        programs
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Programs {
+    sources: RwLock<HashMap<String, Source>>,
+    compiled: RwLock<HashMap<(String, FileId), Compiled>>,
+}
+
+struct Compiled {
+    hash: u64,
+    text: Arc<str>,
+    program: Arc<Program>,
+}
+
+/// Resolves sources for one render using Laravel's registered view finder.
+pub struct FinderLoader<'a> {
+    finder: &'a ViewFinder,
+    debug: bool,
+    root_name: &'a str,
+    root: Option<Source>,
+    programs: Arc<Programs>,
+    pub(crate) status: Rc<RenderStatus>,
+    pub(crate) mail: MailFormat,
+}
+
+#[derive(Default)]
+pub(crate) struct RenderStatus {
+    pub(crate) diagnosis: RefCell<Option<TemplateError>>,
+    pub(crate) used_mail_layout: Cell<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MailFormat {
+    Html,
+    #[cfg(feature = "mail")]
+    Text,
+}
+
+impl<'a> FinderLoader<'a> {
+    pub(crate) fn template(
+        template: &'a Template<'_>,
+        cache: &Cache,
+        mail: MailFormat,
+    ) -> laravel::Result<Self> {
+        let finder = template.finder();
+        let programs = cache.for_finder(finder);
+        let root = programs.source(template.name(), template.debug(), || {
+            template
+                .source()
+                .map(|text| {
+                    Some(Source::new(
+                        template.path().to_string_lossy(),
+                        text.as_ref(),
+                    ))
+                })
+                .map_err(|error| {
+                    TemplateError::new("could not read Blade template", template.path())
+                        .caused_by(error)
+                })
+        })?;
+        Ok(Self {
+            finder,
+            debug: template.debug(),
+            root_name: template.name(),
+            root,
+            programs,
+            status: Rc::default(),
+            mail,
+        })
+    }
+
+    fn resolve(&self, name: &str) -> Result<Option<Source>> {
+        match self.finder.find_with(name, EXTENSIONS) {
+            Ok(file) => {
+                let source = file.contents().map_err(|error| {
+                    Error::new(
+                        ErrorKind::Load,
+                        format!("{}: {error}", file.path.display()),
+                        None,
+                    )
+                })?;
+                return Ok(Some(Source::new(
+                    file.path.to_string_lossy(),
+                    source.as_ref(),
+                )));
+            }
+            Err(ViewError::NotFound { .. } | ViewError::UnknownNamespace { .. }) => {}
+            Err(error) => return Err(Error::new(ErrorKind::Load, error.to_string(), None)),
+        }
+        if let Some(name) = name.strip_prefix("pagination::") {
+            return Ok(crate::pagination::builtin_view(name)
+                .map(|text| Source::new(format!("oxblade/pagination/{name}.blade.html"), text)));
+        }
+        #[cfg(feature = "mail")]
+        if let Some(name) = name.strip_prefix("mail::") {
+            let format = match self.mail {
+                MailFormat::Html => oxblade_mail::engine::Format::Html,
+                MailFormat::Text => oxblade_mail::engine::Format::Text,
+            };
+            return Ok(format.component(name).map(|text| {
+                Source::new(
+                    format!("oxblade/mail/{}/{name}.blade.html", format.directory()),
+                    text,
+                )
+            }));
+        }
+        Ok(None)
+    }
+}
+
+impl Programs {
+    fn source<E>(
+        &self,
+        name: &str,
+        debug: bool,
+        resolve: impl FnOnce() -> std::result::Result<Option<Source>, E>,
+    ) -> std::result::Result<Option<Source>, E> {
+        if !debug
+            && let Some(source) = self
+                .sources
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(name)
+        {
+            return Ok(Some(source.clone()));
+        }
+        let source = resolve()?;
+        if !debug && let Some(source) = &source {
+            self.sources
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(name.to_owned())
+                .or_insert_with(|| source.clone());
+        }
+        Ok(source)
+    }
+}
+
+impl Loader for FinderLoader<'_> {
+    fn load(&self, name: &str) -> Result<Source> {
+        self.find(name)?.ok_or_else(|| missing_view(name))
+    }
+
+    fn find(&self, name: &str) -> Result<Option<Source>> {
+        if name == self.root_name {
+            return Ok(self.root.clone());
+        }
+        let text_mail = match self.mail {
+            MailFormat::Html => false,
+            #[cfg(feature = "mail")]
+            MailFormat::Text => name.starts_with("mail::"),
+        };
+        let key = if text_mail {
+            format!("text:{name}")
+        } else {
+            name.to_owned()
+        };
+        let source = self
+            .programs
+            .source(&key, self.debug, || self.resolve(name))?;
+        if source.is_some() && name == "mail::layout" {
+            self.status.used_mail_layout.set(true);
+        }
+        Ok(source)
+    }
+
+    fn compile(
+        &self,
+        source: &Source,
+        file: FileId,
+        compile: &mut dyn FnMut() -> Result<Program>,
+    ) -> Result<Arc<Program>> {
+        let key = (source.name.clone(), file);
+        let mut hasher = DefaultHasher::new();
+        source.text.hash(&mut hasher);
+        let hash = hasher.finish();
+        let compiled = self
+            .programs
+            .compiled
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(hit) = compiled.get(&key)
+            && hash == hit.hash
+            && source.text == hit.text
+        {
+            return Ok(Arc::clone(&hit.program));
+        }
+        drop(compiled);
+
+        let program = Arc::new(compile()?);
+        self.programs
+            .compiled
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                key,
+                Compiled {
+                    hash,
+                    text: Arc::clone(&source.text),
+                    program: Arc::clone(&program),
+                },
+            );
+        Ok(program)
+    }
+
+    fn diagnose(&self, error: &Error, sources: &SourceMap) {
+        if let Some(span) = error.span
+            && let Some(location) = sources.location(span)
+            && let Some(text) = sources.source(span.file)
+        {
+            // A nested paginator render may already have the more specific diagnostic.
+            let mut diagnosis = self.status.diagnosis.borrow_mut();
+            if diagnosis.is_none() {
+                *diagnosis = Some(
+                    TemplateError::new(message(error), location.name)
+                        .line(location.line)
+                        .contents(text.to_owned())
+                        .caused_by(error.clone()),
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn message(error: &Error) -> String {
+    let mut message = error.message.clone();
+    if let Some(help) = &error.help {
+        message.push_str(&format!("\n{help}"));
+    }
+    for frame in error.chain.iter().rev() {
+        message.push_str(&format!("\n  in {}", frame.name));
+    }
+    message
+}

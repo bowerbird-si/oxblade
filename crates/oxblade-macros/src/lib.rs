@@ -1,5 +1,6 @@
 //! Derives for oxblade's template types and model registrations.
 
+mod components;
 mod derive_shape;
 mod registration;
 
@@ -10,7 +11,7 @@ use quote::{quote, quote_spanned};
 use syn::{DeriveInput, Ident, parse_macro_input};
 
 /// Describes a type's Serde representation for Blade.
-#[proc_macro_derive(Shape, attributes(serde, shape))]
+#[proc_macro_derive(Shape, attributes(serde, shape, inject))]
 pub fn derive_shape(input: TokenStream) -> TokenStream {
     expand(
         parse_macro_input!(input as DeriveInput),
@@ -31,6 +32,52 @@ pub fn derive_shared(input: TokenStream) -> TokenStream {
         parse_macro_input!(input as DeriveInput),
         registration::shared,
     )
+}
+
+/// Registers a class component and its lifecycle and exposed methods.
+#[proc_macro_attribute]
+pub fn component(args: TokenStream, input: TokenStream) -> TokenStream {
+    let options = parse_macro_input!(args as components::Options);
+    let item = parse_macro_input!(input as syn::Item);
+    attribute_result(components::component(
+        options,
+        item,
+        &engine_path(Span::call_site()),
+    ))
+}
+
+/// Registers the public and explicitly exposed methods of a receiver type.
+#[proc_macro_attribute]
+pub fn methods(args: TokenStream, input: TokenStream) -> TokenStream {
+    parse_macro_input!(args as syn::parse::Nothing);
+    let item = parse_macro_input!(input as syn::ItemImpl);
+    attribute_result(components::methods(item, &engine_path(Span::call_site())))
+}
+
+/// Marks a method for exposure within a component or receiver implementation.
+#[proc_macro_attribute]
+pub fn expose(_args: TokenStream, input: TokenStream) -> TokenStream {
+    let method = parse_macro_input!(input as syn::ImplItemFn);
+    syn::Error::new_spanned(
+        method,
+        "#[expose] belongs inside #[oxblade::component] or #[oxblade::methods]",
+    )
+    .into_compile_error()
+    .into()
+}
+
+fn attribute_result(result: syn::Result<TokenStream2>) -> TokenStream {
+    result.unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+fn engine_path(span: Span) -> TokenStream2 {
+    match crate_name("oxblade") {
+        Ok(FoundCrate::Name(name)) => {
+            let name = Ident::new(&name, span);
+            quote!(::#name)
+        }
+        _ => quote!(::oxblade),
+    }
 }
 
 fn expand(

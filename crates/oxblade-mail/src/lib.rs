@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod engine;
 mod html;
 mod markdown;
 mod style;

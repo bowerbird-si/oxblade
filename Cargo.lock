@@ -1865,6 +1865,7 @@ dependencies = [
  "laravel-rust-workflow",
  "laravel-vite-rust",
  "log",
+ "minijinja",
  "percent-encoding",
  "regex",
  "rustls",
@@ -2093,7 +2094,7 @@ dependencies = [
 [[package]]
 name = "laravel-rust-format-core"
 version = "0.1.0"
-source = "git+https://github.com/bowerbird-si/laravel-rust-format#54460515edd8901838a0a456fcf4bd30a16eccf6"
+source = "git+https://github.com/bowerbird-si/laravel-rust-format#ba5c360480067243d8d1be36839f895b0c196da9"
 dependencies = [
  "comrak",
  "getrandom 0.4.3",
@@ -2139,6 +2140,7 @@ dependencies = [
  "laravel-vite-rust",
  "matchit",
  "mime_guess",
+ "minijinja",
  "multer",
  "num-bigint 0.5.1",
  "percent-encoding",
@@ -2589,6 +2591,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "memo-map"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5449c8c750f1a07ea702bbd212bd999fceece9b3d1508b17023b3e174583124b"
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2602,6 +2610,19 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
+]
+
+[[package]]
+name = "minijinja"
+version = "2.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
+dependencies = [
+ "indexmap",
+ "memo-map",
+ "percent-encoding",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2834,6 +2855,8 @@ version = "0.0.0"
 dependencies = [
  "jiff 1.1.0",
  "oxblade",
+ "oxblade-laravel",
+ "serde",
  "serde_json",
 ]
 
@@ -2842,9 +2865,12 @@ name = "oxblade-laravel"
 version = "0.0.0"
 dependencies = [
  "laravel-rust",
+ "laravel-rust-database",
  "oxblade",
+ "oxblade-mail",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

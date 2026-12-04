@@ -1,0 +1,1 @@
+<x:badge>colon</x:badge><x-fixture::group>package</x-fixture::group><x-dynamic-component :component="$target" :level="4"><x-slot:heading class="name">Name</x-slot:heading> Body</x-dynamic-component>

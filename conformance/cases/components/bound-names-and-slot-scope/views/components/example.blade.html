@@ -1,0 +1,1 @@
+<header {{ left_sidebar.attributes }}>{!! left_sidebar.to_html() !!}</header><main>{{ slot }}</main>{{ if comment.has_actual_content() { 'actual' } else { 'comment' } }}:{{ if empty.is_empty() { 'empty' } else { 'filled' } }}

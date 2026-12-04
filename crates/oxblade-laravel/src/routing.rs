@@ -27,10 +27,14 @@ type BuildUrl = fn(RouteArguments<'_>) -> laravel::Result<String>;
 #[cfg(feature = "route-named")]
 type NamedRouter = dyn Fn(&str, RouteArguments<'_>) -> laravel::Result<String> + Send + Sync;
 
+type RouteKeys = &'static [(&'static str, Option<&'static str>)];
+type RouteMetadata = (&'static str, RouteKeys);
+
 /// Typed framework route handlers indexed by their Blade aliases.
 #[derive(Default)]
 pub struct RouteAliases {
     aliases: BTreeMap<&'static str, BuildUrl>,
+    pub(crate) metadata: BTreeMap<&'static str, RouteMetadata>,
     #[cfg(feature = "route-named")]
     named_router: Option<Box<NamedRouter>>,
 }
@@ -46,6 +50,12 @@ impl RouteAliases {
     /// The [`routes!`](crate::routes) macro creates these generators from handler functions.
     pub fn insert(&mut self, alias: &'static str, build: BuildUrl) {
         self.aliases.insert(alias, build);
+    }
+
+    /// Records typed handler and route key metadata for static checking.
+    #[doc(hidden)]
+    pub fn describe(&mut self, alias: &'static str, handler: &'static str, keys: RouteKeys) {
+        self.metadata.insert(alias, (handler, keys));
     }
 
     /// Registers an optional handler-name resolver for names absent from the alias table.
@@ -229,6 +239,11 @@ macro_rules! routes {
     ($($alias:literal => $handler:path $({ $($param:ident $(: $key:ident)?),* $(,)? })?),+ $(,)?) => {{
         let mut aliases = $crate::RouteAliases::new();
         $(
+            aliases.describe(
+                $alias,
+                std::any::type_name_of_val(&$handler),
+                &[$($((stringify!($param), $crate::routes!(@key $($key)?)),)*)?],
+            );
             aliases.insert($alias, |args| {
                 use $crate::__private::{RouteArgument, fail, route};
                 let keys: &[(&str, Option<&str>)] = &[

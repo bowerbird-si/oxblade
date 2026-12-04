@@ -1,0 +1,1 @@
+<ok>@includeFirst(['missing', 'row'], { key: 0, item: 'first' })@includeWhen(true, 'row', { key: 1, item: 'when' })@includeUnless(false, 'row', { key: 2, item: 'unless' })@each('row', ['each'], 'item')<main>@include('row', { key: 3, item: 'nested' })</main>@include('sections')@yield('body')<u>{{ 'inline' }}</u><x-pill label="component" />

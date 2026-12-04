@@ -507,6 +507,16 @@ impl Parser<'_> {
             {
                 break;
             }
+            if token.kind == TokenKind::Text
+                && let Some(space) = switch_prefix_whitespace(self.text(token.span))
+            {
+                let start = token.span.start + space.start as u32;
+                let end = token.span.start + space.end as u32;
+                self.error(
+                    Span::new(token.span.file, start, end),
+                    "non-ASCII whitespace before the first switch arm",
+                );
+            }
             self.advance();
         }
         let mut arms = Vec::new();
@@ -578,13 +588,21 @@ impl Parser<'_> {
         let args = self.operands(span, raw, bounds);
         let inline = match kind {
             BlockKind::Push | BlockKind::Prepend => args.len() == 2,
-            BlockKind::Slot => args
-                .get(1)
-                .is_some_and(|content| !matches!(content.kind, ExprKind::Literal(Literal::Null))),
+            BlockKind::Slot => {
+                args.len() == 2
+                    || args.get(1).is_some_and(|content| {
+                        !matches!(content.kind, ExprKind::Literal(Literal::Null))
+                    })
+            }
             _ => false,
         };
         let body = if inline {
             Vec::new()
+        } else if kind == BlockKind::ComponentFirst {
+            let stops = vec![D::Endcomponent.into(), D::Endcomponentfirst.into()];
+            let body = self.nodes(stops.clone());
+            self.end(&stops, span);
+            body
         } else {
             self.body(span, end)
         };
@@ -677,6 +695,30 @@ impl Parser<'_> {
             })
         }
     }
+}
+
+// Before the first case, Blade leaves the PHP switch tag open. Unicode spaces
+// there are identifier bytes unless they occur inside a PHP comment or string.
+fn switch_prefix_whitespace(text: &str) -> Option<std::ops::Range<usize>> {
+    let source = text.as_bytes();
+    let mut at = 0;
+    while let Some(&next) = source.get(at) {
+        if let Some(end) = lexer::comment_end(source, at, true) {
+            at = end;
+        } else if matches!(next, b'\'' | b'"' | b'`') {
+            at = lexer::quoted_end(source, at, true).map_or(at + 1, |end| end + 1);
+        } else if next.is_ascii() {
+            at += 1;
+        } else {
+            let ch = text[at..].chars().next()?;
+            let end = at + ch.len_utf8();
+            if ch.is_whitespace() {
+                return Some(at..end);
+            }
+            at = end;
+        }
+    }
+    None
 }
 
 fn space(file: FileId, at: u32) -> Node {

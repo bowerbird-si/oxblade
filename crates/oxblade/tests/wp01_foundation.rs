@@ -437,7 +437,7 @@ fn snapshots_capture_control_flow_and_component_slots() {
     let mut table = DirectiveTable::new();
     table.register_condition("weekend");
     table.register_directive("money", false);
-    let source = "@unlessWeekend(day)\n@money(rate)\n@elseWeekend('Sun')\n<x-pill :$name><x-slot:icon>!</x-slot></x-pill>\n@else (ignore me)\n@for ((k, v) in rows){{ k }}@endfor\n@endWeekend";
+    let source = "@unlessweekend(day)\n@money(rate)\n@elseweekend('Sun')\n<x-pill :$name><x-slot:icon>!</x-slot></x-pill>\n@else (ignore me)\n@for ((k, v) in rows){{ k }}@endfor\n@endweekend";
     let parsed = parse(FILE, source, &table);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let NodeKind::Conditional(branches) = &parsed.template.nodes[0].kind else {

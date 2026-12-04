@@ -1,8 +1,9 @@
 //! Executes view programs with per-render layout, stack and component state.
 
-mod components;
+pub mod components;
 mod directives;
 pub(crate) mod errors;
+mod extension_views;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -83,7 +84,7 @@ impl Stack {
 #[derive(Default)]
 struct ViewState<'a> {
     layouts: Vec<Layout>,
-    props: Option<ValueMap<'a>>,
+    props: Option<components::Markup<'a>>,
 }
 
 struct Layout {
@@ -105,11 +106,12 @@ pub(crate) struct Renderer<'e, 'a, L> {
     sources: SourceMap,
     programs: HashMap<String, Arc<Program>>,
     frames: Vec<Frame>,
-    sections: HashMap<String, Buffer>,
+    sections: IndexMap<String, Buffer>,
     stacks: HashMap<String, Stack>,
     fragments: HashMap<String, String>,
     once: HashSet<OnceKey>,
     slots: Vec<ValueMap<'a>>,
+    component_data: Vec<components::Incoming<'a>>,
     remaining: usize,
     nesting: usize,
 }
@@ -122,43 +124,45 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             sources: SourceMap::new(),
             programs: HashMap::new(),
             frames: Vec::new(),
-            sections: HashMap::new(),
+            sections: IndexMap::new(),
             stacks: HashMap::new(),
             fragments: HashMap::new(),
             once: HashSet::new(),
             slots: Vec::new(),
+            component_data: Vec::new(),
             remaining: env.options.limits.output,
             nesting: 0,
         }
     }
 
     pub(crate) fn render(
-        mut self,
+        self,
         name: &str,
         eval: Evaluator<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
         let source = self.env.loader.load(name)?;
-        let result = self.view(source, eval, None, None).map_err(|mut error| {
-            if let Some(location) = error.span.and_then(|span| self.sources.location(span)) {
-                error.message.push_str(&format!(
-                    " at {}:{}:{}",
-                    location.name, location.line, location.column
-                ));
-            }
-            error
-        })?;
-        Ok(fragment
-            .and_then(|name| self.fragments.remove(name))
-            .unwrap_or(result.text))
+        self.render_source(name, source, eval, fragment)
     }
 
     fn view(
         &mut self,
         source: Source,
+        eval: Evaluator<'a>,
+        call: Option<Span>,
+        props: Option<components::Markup<'a>>,
+    ) -> Result<Buffer> {
+        let name = source.name.clone();
+        self.named_view(&name, source, eval, call, props)
+    }
+
+    fn named_view(
+        &mut self,
+        name: &str,
+        source: Source,
         mut eval: Evaluator<'a>,
         call: Option<Span>,
-        props: Option<ValueMap<'a>>,
+        props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
         self.frames.push(Frame {
             name: source.name.clone(),
@@ -171,7 +175,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 call,
             ))
         } else {
-            self.run_view(source, &mut eval, props)
+            self.apply_view_events(name, &mut eval)
+                .and_then(|()| self.run_view(source, &mut eval, props))
         };
         let result = result.map_err(|mut error| {
             if error.chain.is_empty() {
@@ -187,18 +192,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         &mut self,
         source: Source,
         eval: &mut Evaluator<'a>,
-        props: Option<ValueMap<'a>>,
+        props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
         let program = if let Some(program) = self.programs.get(&source.name) {
             program.clone()
         } else {
-            let file = self
-                .sources
-                .add(&source.name, source.text.as_ref())
-                .ok_or_else(|| {
-                    Error::new(ErrorKind::Limit, "view source exceeds span limits", None)
-                })?;
-            let program = Arc::new(Program::compile(file, &source.text, &self.env.directives)?);
+            let program = self.env.compile_source(&source, &mut self.sources)?;
             self.programs.insert(source.name, program.clone());
             program
         };
@@ -212,6 +211,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 fault("break or continue exceeds enclosing loop depth"),
                 program.template.span,
             ));
+        }
+        if program.layout_separator && !state.layouts.is_empty() {
+            self.write(&mut output, "\n")?;
         }
         for layout in state.layouts.into_iter().rev() {
             let rendered = self.layout(layout, eval)?;
@@ -346,7 +348,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     .ok_or_else(|| fault(format!("no service registered for `{ty}`")))?;
                 eval.bind(field.name.clone(), service(&[])?, false);
             }
-            NodeKind::Aware(_) => return Err(fault("@aware requires component inheritance")),
+            NodeKind::Aware(fields) => self.component_aware(fields, eval)?,
             _ => return Err(fault("invalid leaf instruction")),
         }
         Ok(Flow::Normal)
@@ -496,6 +498,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         return Ok(flow);
                     }
                 }
+                BlockKind::Component | BlockKind::ComponentFirst => {
+                    let (buffer, flow) =
+                        self.legacy_component(kind, args, body, eval, state, node.span)?;
+                    self.append(out, buffer)?;
+                    return Ok(flow);
+                }
+                BlockKind::Slot => return self.legacy_slot(args, body, eval, state),
                 BlockKind::Lang => {
                     let (captured, flow) = self.capture(body, eval, state)?;
                     if let Some(helper) = self.env.helpers.get("__") {
@@ -509,7 +518,6 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     }
                     return Ok(flow);
                 }
-                _ => return Err(fault(format!("unsupported block directive {kind:?}"))),
             },
             NodeKind::PushIf(branches) => {
                 for branch in branches {
@@ -567,8 +575,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         if kind == EchoKind::Raw {
             return Err(fault("raw echo requires trusted HTML"));
         }
+        let text = value.display()?;
+        if self.env.plain_text {
+            return Ok(text);
+        }
         Ok(crate::encode::e_with_double_encode(
-            &value.display()?,
+            &text,
             self.env.options.double_encode,
         ))
     }
@@ -598,7 +610,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn section(&mut self, name: &str, capture: Buffer, end: &SectionEnd) -> Result<()> {
-        let existing = self.sections.remove(name);
+        let position = self
+            .sections
+            .get_index_of(name)
+            .unwrap_or(self.sections.len());
+        let existing = self.sections.shift_remove(name);
         let capture = match (end, existing) {
             (SectionEnd::Append, Some(mut existing)) => {
                 self.append(&mut existing, capture)?;
@@ -618,7 +634,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 out
             }
         };
-        self.sections.insert(name.to_owned(), capture);
+        self.sections
+            .shift_insert(position, name.to_owned(), capture);
         Ok(())
     }
 }

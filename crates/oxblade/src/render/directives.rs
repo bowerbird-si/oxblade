@@ -28,28 +28,27 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             Empty => library::blank(&eval.optional(required(first)?)?),
             Auth | Guest => {
-                if let Some(user) = &self.request.user {
-                    eval.bind("auth_user".into(), user.clone(), false);
-                    condition.kind == Auth
+                let authenticated = if let Some(resolve) = self.env.helpers.get("@auth") {
+                    boolean(&resolve(&eval.arguments(&condition.args)?)?)?
                 } else {
-                    condition.kind == Guest
+                    self.request.user.is_some()
+                };
+                if authenticated && let Some(user) = &self.request.user {
+                    eval.bind("auth_user".into(), user.clone(), false);
                 }
+                authenticated == (condition.kind == Auth)
             }
             Can | Cannot => {
-                let name = self.name_arg(first, eval)?;
-                self.request.abilities.get(&name).copied().unwrap_or(false)
-                    == (condition.kind == Can)
+                let args = eval.arguments(&condition.args)?;
+                self.allows(&args)? == (condition.kind == Can)
             }
             CanAny => {
-                let values = eval.eval(required(first)?)?;
+                let mut args = eval.arguments(&condition.args)?;
+                let choices = required(args.first())?.entries(self.env.options.limits.expansion)?;
                 let mut found = false;
-                for (_, value) in eval.entries(&values)? {
-                    found |= self
-                        .request
-                        .abilities
-                        .get(string(&value)?)
-                        .copied()
-                        .unwrap_or(false);
+                for (_, choice) in choices {
+                    args[0] = choice;
+                    found |= self.allows(&args)?;
                 }
                 found
             }
@@ -83,7 +82,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     self.sections
                         .get(&self.name_arg(first, eval)?)
                         .is_some_and(|content| {
-                            !content.text.trim_matches(library::php_space).is_empty()
+                            !matches!(content.text.trim_matches(library::php_space), "" | "0")
                         });
                 exists == (condition.kind == HasSection)
             }
@@ -106,14 +105,19 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
             }
             Custom { name, negated } => {
-                let helper = self
-                    .env
-                    .helpers
-                    .get(name)
-                    .ok_or_else(|| fault(format!("unknown condition `{name}`")))?;
-                boolean(&helper(&eval.arguments(&condition.args)?)?)? != *negated
+                self.env
+                    .check_condition(name, &eval.arguments(&condition.args)?)?
+                    != *negated
             }
         })
+    }
+
+    fn allows(&self, args: &[Value<'a>]) -> Result<bool> {
+        if let Some(resolve) = self.env.helpers.get("@can") {
+            return boolean(&resolve(args)?);
+        }
+        let name = string(required(args.first())?)?;
+        Ok(self.request.abilities.get(name).copied().unwrap_or(false))
     }
 
     pub(super) fn inline(
@@ -130,6 +134,20 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             Include | IncludeIf | IncludeWhen | IncludeUnless | IncludeFirst | IncludeIsolated
             | Extends | ExtendsFirst => self.include(kind, args, eval, state, out, span)?,
             Each => self.each(args, eval, out, span)?,
+            Custom(name) if self.env.extensions.function_directives.contains_key(name) => {
+                let values = eval.arguments(args)?;
+                let directive = &self.env.extensions.function_directives[name];
+                let mut output = crate::extend::DirectiveOutput {
+                    text: &mut out.text,
+                    remaining: &mut self.remaining,
+                    double_encode: self.env.options.double_encode,
+                };
+                let context = crate::extend::DirectiveContext {
+                    request: self.request,
+                    evaluator: eval,
+                };
+                directive(crate::extend::DirectiveArgs(&values), &mut output, &context)?;
+            }
             Custom(name) if self.env.aliases.contains_key(name) => {
                 self.include_alias(name, args, eval, out, span)?;
             }
@@ -153,7 +171,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .ok_or_else(|| fault("missing include alias"))?;
         let source = self.env.loader.load(view)?;
         let data = self.data_arg(args.first(), eval)?;
-        let rendered = self.view(source, eval.nested(data, false), Some(span), None)?;
+        let rendered = self.named_view(view, source, eval.nested(data, false), Some(span), None)?;
         self.append(out, rendered)
     }
 
@@ -241,10 +259,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let method = self.name_arg(args.first(), eval)?;
                 self.write(
                     out,
-                    &format!(
-                        "<input type=\"hidden\" name=\"_method\" value=\"{}\">",
-                        crate::encode::e(&method)
-                    ),
+                    &format!("<input type=\"hidden\" name=\"_method\" value=\"{method}\">"),
                 )?;
             }
             Unset => {
@@ -334,18 +349,23 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             return Ok(());
         }
         let name = eval.eval(name)?;
-        let source = match kind {
+        let (name, source) = match kind {
             IncludeFirst => self.required_first_view(&name, eval)?,
             IncludeIf => {
-                let Some(source) = self.env.loader.find(string(&name)?)? else {
+                let name = string(&name)?;
+                let Some(source) = self.env.loader.find(name)? else {
                     return Ok(());
                 };
-                source
+                (name.to_owned(), source)
             }
-            _ => self.env.loader.load(string(&name)?)?,
+            _ => {
+                let name = string(&name)?;
+                (name.to_owned(), self.env.loader.load(name)?)
+            }
         };
         let data = self.data_arg(args.get(1), eval)?;
-        let rendered = self.view(
+        let rendered = self.named_view(
+            &name,
             source,
             eval.nested(data, *kind == IncludeIsolated),
             Some(span),
@@ -358,18 +378,23 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let span = layout.span;
         (|| {
             let name = eval.eval(&layout.name)?;
-            let source = if layout.first {
+            let (name, source) = if layout.first {
                 self.required_first_view(&name, eval)?
             } else {
-                self.env.loader.load(string(&name)?)?
+                let name = string(&name)?;
+                (name.to_owned(), self.env.loader.load(name)?)
             };
             let data = self.data_arg(layout.data.as_ref(), eval)?;
-            self.view(source, eval.nested(data, false), Some(span), None)
+            self.named_view(&name, source, eval.nested(data, false), Some(span), None)
         })()
         .map_err(|error| crate::eval::at(error, span))
     }
 
-    fn required_first_view(&self, value: &Value<'a>, eval: &Evaluator<'a>) -> Result<Source> {
+    fn required_first_view(
+        &self,
+        value: &Value<'a>,
+        eval: &Evaluator<'a>,
+    ) -> Result<(String, Source)> {
         let names = eval
             .entries(value)?
             .into_iter()
@@ -393,40 +418,81 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let item = self.name_arg(Some(item), eval)?;
         let items = eval.eval(items)?;
         let entries = eval.entries(&items)?;
-        if entries.is_empty() {
+        let fallback = if entries.is_empty() {
             if let Some(fallback) = rest.first() {
                 let name = self.name_arg(Some(fallback), eval)?;
+                if name.starts_with("raw|")
+                    && !matches!(fallback.kind, ExprKind::Literal(Literal::String(_)))
+                {
+                    return Err(fault("raw @each fallback must be a template literal"));
+                }
+                Some(name)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.each_values(
+            (&view, &item),
+            entries,
+            fallback.as_deref(),
+            eval,
+            out,
+            Some(span),
+        )
+    }
+
+    pub(super) fn each_values(
+        &mut self,
+        (view, item): (&str, &str),
+        entries: Vec<(Value<'a>, Value<'a>)>,
+        fallback: Option<&str>,
+        eval: &Evaluator<'a>,
+        out: &mut Buffer,
+        span: Option<Span>,
+    ) -> Result<()> {
+        if entries.is_empty() {
+            if let Some(name) = fallback {
                 if let Some(raw) = name.strip_prefix("raw|") {
-                    if !matches!(fallback.kind, ExprKind::Literal(Literal::String(_))) {
-                        return Err(fault("raw @each fallback must be a template literal"));
-                    }
                     self.write(out, raw)?;
                 } else {
-                    let source = self.env.loader.load(&name)?;
-                    let rendered =
-                        self.view(source, eval.nested(ValueMap::new(), true), Some(span), None)?;
+                    let source = self.env.loader.load(name)?;
+                    let rendered = self.named_view(
+                        name,
+                        source,
+                        eval.nested(ValueMap::new(), true),
+                        span,
+                        None,
+                    )?;
                     self.append(out, rendered)?;
                 }
             }
         } else {
-            let source = self.env.loader.load(&view)?;
+            let source = self.env.loader.load(view)?;
             for (key, value) in entries {
+                if span.is_none() {
+                    self.sections.clear();
+                    self.stacks.clear();
+                    self.fragments.clear();
+                    self.once.clear();
+                }
                 eval.charge_iteration()?;
-                let data = [("key".to_owned(), key), (item.clone(), value)]
+                let data = [("key".to_owned(), key), (item.to_owned(), value)]
                     .into_iter()
                     .collect();
                 let rendered =
-                    self.view(source.clone(), eval.nested(data, true), Some(span), None)?;
+                    self.named_view(view, source.clone(), eval.nested(data, true), span, None)?;
                 self.append(out, rendered)?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn first_view(&self, names: &[String]) -> Result<Option<Source>> {
+    fn first_view(&self, names: &[String]) -> Result<Option<(String, Source)>> {
         for name in names {
             if let Some(source) = self.env.loader.find(name)? {
-                return Ok(Some(source));
+                return Ok(Some((name.clone(), source)));
             }
         }
         Ok(None)
@@ -452,7 +518,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     }
 }
 
-fn required(expr: Option<&Expr>) -> Result<&Expr> {
+fn required<T>(expr: Option<&T>) -> Result<&T> {
     expr.ok_or_else(|| fault("missing directive argument"))
 }
 

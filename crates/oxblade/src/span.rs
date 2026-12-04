@@ -70,6 +70,11 @@ impl SourceMap {
         Self::default()
     }
 
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn next_file_id(&self) -> Option<FileId> {
+        u32::try_from(self.files.len()).ok().map(FileId)
+    }
+
     /// Registers a source. Returns `None` if its bytes or identifier cannot fit in a span.
     pub fn add(&mut self, name: impl Into<String>, text: impl Into<String>) -> Option<FileId> {
         let text = text.into();

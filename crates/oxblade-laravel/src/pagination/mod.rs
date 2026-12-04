@@ -427,3 +427,7 @@ fn windows(current: u64, last: u64, side: u64) -> (Bounds, Option<Bounds>, Optio
         (start, Some((current - side, current + side)), Some(finish))
     }
 }
+
+mod integration;
+
+pub use integration::{PaginationRuntime, template_value};

@@ -30,7 +30,7 @@
             <div>
                 <p class="text-sm text-gray-700 leading-5 dark:text-gray-600">
                     {!! __('Showing') !!}
-                    @if (paginator.first_item() != None)
+                    @if (isset(paginator.first_item()))
                         <span class="font-medium">{{ paginator.first_item() }}</span>
                         {!! __('to') !!}
                         <span class="font-medium">{{ paginator.last_item() }}</span>

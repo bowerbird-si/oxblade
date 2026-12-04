@@ -1,0 +1,1 @@
+@props(['tone' => 'outer-default'])[{{ $tone }}:{{ $slot }}]
