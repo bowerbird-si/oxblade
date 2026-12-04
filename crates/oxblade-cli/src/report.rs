@@ -4,13 +4,22 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    analysis::CallSite,
+    php::Config,
+    work::{Sources, WorkItem},
+};
+
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Report {
     pub(crate) files: Vec<FileReport>,
     pub(crate) by_kind: BTreeMap<String, usize>,
     pub(crate) converted: usize,
     pub(crate) pending: usize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) methods: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) work_list: BTreeMap<String, WorkItem>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -21,6 +30,8 @@ pub(crate) struct FileReport {
     pub(crate) by_kind: BTreeMap<String, usize>,
     pub(crate) todos: Vec<Todo>,
     pub(crate) warnings: Vec<Warning>,
+    #[serde(default)]
+    pub(crate) skeleton: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -39,14 +50,20 @@ pub(crate) struct Warning {
 }
 
 impl Report {
-    pub(crate) fn add(&mut self, file: FileReport, methods: BTreeMap<String, String>) {
+    pub(crate) fn add(
+        &mut self,
+        file: FileReport,
+        calls: Vec<CallSite>,
+        sources: &Sources,
+        config: &Config,
+    ) {
         self.converted += file.converted;
         self.pending += file.pending;
         for (kind, count) in &file.by_kind {
             *self.by_kind.entry(kind.clone()).or_default() += count;
         }
-        for (method, example) in methods {
-            self.methods.entry(method).or_insert(example);
+        for call in calls {
+            sources.add_call(&mut self.work_list, call, &file.file, config);
         }
         self.files.push(file);
     }
@@ -106,6 +123,36 @@ impl Report {
                     let _ = writeln!(out, "    {line}");
                 }
                 out.push('\n');
+            }
+        }
+        if !self.work_list.is_empty() {
+            out.push_str("\n## App methods and classes to port\n\n");
+            for (key, item) in &self.work_list {
+                let _ = writeln!(
+                    out,
+                    "### {}\n\nRust function: `{}`\n",
+                    table_cell(key),
+                    table_cell(&item.rust_function)
+                );
+                if let Some(definition) = &item.definition {
+                    let _ = writeln!(
+                        out,
+                        "Definition in {}, line {}\n",
+                        table_cell(&definition.file),
+                        definition.line
+                    );
+                    for line in definition.php.lines() {
+                        let _ = writeln!(out, "    {line}");
+                    }
+                    out.push('\n');
+                }
+                for site in &item.sites {
+                    let _ = writeln!(out, "{} · line {}\n", table_cell(&site.file), site.line);
+                    for line in site.php.lines() {
+                        let _ = writeln!(out, "    {line}");
+                    }
+                    out.push('\n');
+                }
             }
         }
         out

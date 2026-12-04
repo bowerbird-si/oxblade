@@ -9,16 +9,17 @@ use mago_span::HasSpan;
 use mago_syntax::{cst::*, parser::parse_file_content};
 use serde::Deserialize;
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
     pub(crate) helpers: BTreeMap<String, String>,
     pub(crate) shared: BTreeMap<String, String>,
     pub(crate) classes: BTreeMap<String, String>,
+    pub(crate) models: BTreeMap<String, String>,
     pub(crate) types: BTreeMap<String, Ty>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Ty {
     Unknown,
@@ -85,7 +86,8 @@ pub(crate) struct Translator<'a> {
     pub(crate) config: &'a Config,
     pub(crate) variables: BTreeMap<String, Ty>,
     pub(crate) warnings: BTreeSet<String>,
-    pub(crate) methods: BTreeMap<String, String>,
+    pub(crate) findings: crate::analysis::Findings,
+    pub(crate) line: usize,
     pub(crate) mutable: BTreeSet<String>,
     pub(crate) aliases: BTreeMap<String, String>,
     pub(crate) declared: BTreeSet<String>,
@@ -150,7 +152,8 @@ impl<'a> Translator<'a> {
             config,
             variables: config.types.clone(),
             warnings: BTreeSet::new(),
-            methods: BTreeMap::new(),
+            findings: crate::analysis::Findings::default(),
+            line: 1,
             mutable: BTreeSet::new(),
             aliases: BTreeMap::new(),
             declared: BTreeSet::new(),

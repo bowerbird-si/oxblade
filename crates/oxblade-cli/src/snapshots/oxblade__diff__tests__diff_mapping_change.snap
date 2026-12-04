@@ -1,0 +1,7 @@
+---
+source: crates/oxblade-cli/src/diff.rs
+expression: merged.unwrap()
+---
+<header>Hand edit</header>
+
+{{ icon_label(icon) }}

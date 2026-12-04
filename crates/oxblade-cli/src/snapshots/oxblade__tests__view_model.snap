@@ -1,0 +1,28 @@
+---
+source: crates/oxblade-cli/src/tests.rs
+expression: file.skeleton
+---
+use serde::Serialize;
+
+#[derive(Serialize, oxblade::Shape, oxblade::View)]
+#[view("cities.show")]
+pub struct CitiesShowView {
+    pub camel_case: serde_json::Value,
+    pub caption: Option<String>,
+    pub cities: Vec<serde_json::Value>,
+    pub city: serde_json::Value,
+    pub local: serde_json::Value,
+    pub person: serde_json::Value,
+    pub rate: f64,
+    // TODO Replace the PHP at line(s) 3.
+    pub recent_cities: serde_json::Value,
+    pub score: i64,
+    pub show_badge: bool,
+    pub subtitle: Option<serde_json::Value>,
+    // TODO Replace the PHP at line(s) 1.
+    pub todo_line_1: serde_json::Value,
+    // TODO Replace the PHP at line(s) 18.
+    pub todo_line_18: serde_json::Value,
+    // TODO Replace the PHP at line(s) 8.
+    pub todo_line_8: serde_json::Value,
+}

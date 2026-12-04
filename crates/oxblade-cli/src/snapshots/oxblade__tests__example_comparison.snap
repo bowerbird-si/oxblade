@@ -2,8 +2,8 @@
 source: crates/oxblade-cli/src/tests.rs
 expression: "format!(\"{exact_examples}/{examples} complete examples exactly match\\n{exact_fragments}/{fragments} Blade fragments exactly match\\n\\n{comparisons}\")"
 ---
-32/63 complete examples exactly match
-44/75 Blade fragments exactly match
+35/63 complete examples exactly match
+47/75 Blade fragments exactly match
 
 04.0 Printing bools and floats: Rust's Display or PHP's echo
 EXPECTED
@@ -77,26 +77,6 @@ GENERATED (0 TODOs)
 <p>No cities</p>
 @endif
 
-15.0 for, while, break and continue
-EXPECTED
-@for (i in (0..10).step_by(2))<b>{{ i }}</b>@endfor
-@let(mut n = 1)
-@while (n < 100)<i>{{ n }}</i>@code(n *= 3)@endwhile
-@foreach (id in ids)
-@continue(id == 2)
-@break(id > 4)
-<u>{{ id }}</u>
-@endforeach
-GENERATED (0 TODOs)
-@for (i in (0..10).step_by(2))<b>{{ i }}</b>@endfor
-@let(mut n = 1)
-@while (n < 100)<i>{{ n }}</i>@code n *= 3; @endcode@endwhile
-@foreach (id in ids)
-@continue(id == 2)
-@break(id > 4)
-<u>{{ id }}</u>
-@endforeach
-
 18.0 Percentages and integer division
 EXPECTED
 @foreach ((label, votes) in answers)
@@ -125,7 +105,7 @@ EXPECTED
 <p>{{ prices.map(|p, item| format('{item}: {p}')).join(' / ') }}</p>
 GENERATED (0 TODOs)
 <p>{{ php::array_map(|c| php::strtoupper(c), codes).join(', ') }}</p>
-<p>{{ prices.map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).implode(' / ') }}</p>
+<p>{{ prices.map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).join(' / ') }}</p>
 
 24.0 PHP functions you meet in views
 EXPECTED
@@ -145,20 +125,6 @@ GENERATED (0 TODOs)
 <p>{{ cities.where_by(|_item| php::loose_eq(data_get(_item, 'country'), 'Portugal')).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
 
-26.0 Group, key and map with keys
-EXPECTED
-@foreach ((country, group) in cities.group_by('country'))
-<h4>{{ country }} ({{ group.len() }})</h4>
-@endforeach
-<p>{{ cities.key_by('slug').keys().join(', ') }}</p>
-<p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
-GENERATED (0 TODOs)
-@foreach ((country, group) in cities.group_by('country'))
-<h4>{{ country }} ({{ group.len() }})</h4>
-@endforeach
-<p>{{ cities.key_by('slug').keys().implode(', ') }}</p>
-<p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
-
 27.0 Aggregates
 EXPECTED
 <p>Total {{ costs.sum('amount') }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ costs.max('amount') }} · min {{ costs.min('amount') }} · {{ costs.sum(|c| c.amount * 12) }}/year</p>
@@ -172,12 +138,6 @@ EXPECTED
 GENERATED (0 TODOs)
 <script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
 <script>window.list = @json(nums.filter(|n| n > 1).values());</script>
-
-31.0 unique, take, skip, reverse
-EXPECTED
-<p>{{ tags.unique().join(', ') }} · {{ tags.take(2).join(', ') }} · {{ tags.skip(3).join(', ') }} · {{ tags.rev().join(', ') }}</p>
-GENERATED (0 TODOs)
-<p>{{ tags.unique().implode(', ') }} · {{ tags.take(2).implode(', ') }} · {{ tags.skip(3).implode(', ') }} · {{ tags.reverse().implode(', ') }}</p>
 
 37.0 A block that builds a list
 EXPECTED
