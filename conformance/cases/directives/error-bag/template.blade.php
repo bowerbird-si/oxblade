@@ -1,0 +1,1 @@
+@error('email', 'login'){{ $message }}@enderror|@error('email'){{ $message }}@enderror

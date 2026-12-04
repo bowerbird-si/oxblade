@@ -1,0 +1,2 @@
+@let(published = date(at))
+<p>{{ published.format('j M Y') }} · {{ published.diff_for_humans() }} · {{ published.to_date_string() }} · {{ if published.is_past() { 'past' } else { 'future' } }} · {{ published.add_days(30).format('D j M') }}</p>

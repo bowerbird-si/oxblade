@@ -1,0 +1,24 @@
+{
+  "crumbs": [
+    [
+      "Embassies",
+      "https://nomad.watch/embassies"
+    ],
+    [
+      "Portugal",
+      null
+    ]
+  ],
+  "cities": [
+    {
+      "$object": {
+        "name": "Lisbon"
+      }
+    },
+    {
+      "$object": {
+        "name": "Porto"
+      }
+    }
+  ]
+}

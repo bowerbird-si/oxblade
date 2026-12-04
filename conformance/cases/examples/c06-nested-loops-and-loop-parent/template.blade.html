@@ -1,0 +1,6 @@
+@foreach ((region, cities) in regions)
+<h4>{{ loop.iteration }}. {{ region }}</h4>
+@foreach (city in cities)
+<p>{{ loop.parent.iteration }}.{{ loop.iteration }} {{ city }} (depth {{ loop.depth }})</p>
+@endforeach
+@endforeach

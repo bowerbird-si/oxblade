@@ -1,0 +1,9 @@
+{
+  "session": {
+    "_token": "csrf-token-for-docs"
+  },
+  "old_input": {
+    "name": "Ana & Co",
+    "city": "porto"
+  }
+}

@@ -1,0 +1,1 @@
+@once('key')A @endonce @once('key')B @endonce

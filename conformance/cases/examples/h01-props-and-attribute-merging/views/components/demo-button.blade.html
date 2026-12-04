@@ -1,0 +1,6 @@
+@props(variant: String = 'primary', href: Option<String> = None)
+@if (filled(href))
+<a {{ attributes.merge({ class: 'btn btn-' + variant }).except('type') }} href="{{ href }}">{{ slot }}</a>
+@else
+<button {{ attributes.merge({ type: 'button', class: 'btn btn-' + variant }) }}>{{ slot }}</button>
+@endif

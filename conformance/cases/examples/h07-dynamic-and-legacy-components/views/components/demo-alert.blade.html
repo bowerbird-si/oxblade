@@ -1,0 +1,2 @@
+@props(type: String = 'info', title: Option<String> = None)
+<div {{ attributes.class(['alert', 'alert-' + type]) }}>@if (filled(title))<b>{{ title }}</b> @endif{{ slot }}</div>

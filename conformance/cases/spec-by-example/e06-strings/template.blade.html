@@ -1,0 +1,2 @@
+<p>{{ str::limit(title, 24) }} · {{ slug.replace('-', ' ').title() }} · {{ word.ucfirst() }} · {{ code.to_ascii_uppercase() }} · {{ sprintf('%05.1f', score) }}</p>
+<p>{{ date(published).format('j M Y') }} · {{ date(published).diff_for_humans() }} · {{ now().year }}</p>

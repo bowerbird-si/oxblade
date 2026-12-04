@@ -1,0 +1,8 @@
+{
+    "resources/js/app.js": {
+        "file": "assets/app.1234abcd.js",
+        "src": "resources/js/app.js",
+        "isEntry": true,
+        "css": ["assets/app.5678efab.css"]
+    }
+}

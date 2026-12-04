@@ -1,0 +1,1 @@
+<i {{ $attributes->merge(['class' => 'base', 'style' => 'display: block']) }}></i>

@@ -1,0 +1,18 @@
+{
+  "cities": {
+    "$collection": [
+      {
+        "$object": {
+          "slug": "lisbon",
+          "name": "Lisbon"
+        }
+      },
+      {
+        "$object": {
+          "slug": "porto",
+          "name": "Porto"
+        }
+      }
+    ]
+  }
+}

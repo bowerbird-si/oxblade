@@ -1,0 +1,141 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Auth\GenericUser;
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Foundation\Application;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\Context;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\View;
+use Illuminate\View\ViewException;
+
+require __DIR__.'/vendor/autoload.php';
+require __DIR__.'/fixtures.php';
+
+$case = $argc === 2 ? realpath($argv[1]) : false;
+if ($case === false || ! is_dir($case)) {
+    fwrite(STDERR, "Usage: php render.php CASE_DIRECTORY\n");
+    exit(2);
+}
+
+date_default_timezone_set('UTC');
+setlocale(LC_ALL, 'C');
+ini_set('precision', '14');
+ini_set('serialize_precision', '-1');
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+
+$compiled = sys_get_temp_dir().'/oxblade-'.bin2hex(random_bytes(12));
+if (! mkdir($compiled, 0700)) {
+    exit(2);
+}
+mkdir($compiled.'/cache', 0700);
+register_shutdown_function(static function () use ($compiled): void {
+    foreach (array_merge(glob($compiled.'/cache/*'), glob($compiled.'/*.php')) as $file) {
+        unlink($file);
+    }
+    rmdir($compiled.'/cache');
+    rmdir($compiled);
+});
+
+try {
+    $setup = is_file("$case/setup.json") ? fixtureObject("$case/setup.json") : new stdClass;
+    $app = Application::configure(basePath: __DIR__)->create();
+    $app->useBootstrapPath($compiled);
+    $app->make(Kernel::class)->bootstrap();
+    $app->instance('env', $setup->environment ?? 'production');
+    config([
+        'app.env' => $app->environment(),
+        'app.debug' => false,
+        'app.locale' => 'en',
+        'app.timezone' => 'UTC',
+        'session.driver' => 'array',
+        'view.paths' => [],
+        'view.compiled' => $compiled,
+        'logging.default' => 'stderr',
+    ]);
+    $app->setLocale('en');
+    Carbon::setTestNow('2026-12-04 10:00:00 UTC');
+    \Carbon\CarbonImmutable::setTestNow(Carbon::getTestNow());
+
+    $request = Request::create($setup->url ?? 'https://nomad.watch/cities', 'GET');
+    $app->instance('request', $request);
+    app('url')->setRequest($request);
+
+    $session = app('session')->driver();
+    $session->replace(fixtureValue($setup->session ?? new stdClass));
+    if (isset($setup->old_input)) {
+        $session->flashInput(fixtureValue($setup->old_input));
+    }
+    $request->setLaravelSession($session);
+
+    if (isset($setup->user)) {
+        auth()->guard()->setUser(new GenericUser(fixtureValue($setup->user)));
+    }
+    foreach ($setup->abilities ?? [] as $ability => $allowed) {
+        Gate::define($ability, static fn (?GenericUser $user): bool => $allowed);
+    }
+    Context::add(fixtureValue($setup->context ?? new stdClass));
+
+    View::addLocation("$case/views");
+    Blade::anonymousComponentPath("$case/views/components");
+    Blade::directive('money', static fn ($expression) => "<?php echo number_format($expression, 2).' €'; ?>");
+    Blade::if('weekend', static fn ($day): bool => in_array($day, ['Sat', 'Sun'], true));
+    require __DIR__.'/registrations.php';
+    $data = array_map(fixtureValue(...), get_object_vars(fixtureObject("$case/data.json")));
+    if (($setup->register ?? null) === 'methods') {
+        $data = fixtureMethods($data);
+    }
+} catch (Throwable $error) {
+    fwrite(STDERR, 'Fixture setup failed: '.get_class($error).': '.$error->getMessage()."\n");
+    exit(2);
+}
+
+$warnings = [];
+$errorHandler = null;
+$errorHandler = set_error_handler(static function (int $level, string $message, string $file, int $line) use (&$warnings, &$errorHandler): mixed {
+    if (($level & error_reporting()) !== 0) {
+        $warnings[] = ['level' => $level, 'message' => $message];
+    }
+
+    return $errorHandler === null ? false : $errorHandler($level, $message, $file, $line);
+});
+
+$failure = null;
+$html = '';
+try {
+    $view = View::file("$case/template.blade.php", $data);
+    $html = isset($setup->fragment)
+        ? $view->fragmentIf($setup->fragment_if ?? true, $setup->fragment)
+        : $view->render();
+} catch (Throwable $error) {
+    while ($error instanceof ViewException && $error->getPrevious() !== null) {
+        $error = $error->getPrevious();
+    }
+    $failure = $error;
+} finally {
+    restore_error_handler();
+}
+
+foreach ($warnings as $warning) {
+    fwrite(STDERR, "PHP diagnostic {$warning['level']}: {$warning['message']}\n");
+}
+$actualError = $failure === null ? null : get_class($failure);
+$expectedError = $setup->expected_error ?? null;
+$expectedWarnings = array_map(
+    static fn (stdClass $warning): array => ['level' => $warning->level, 'message' => $warning->message],
+    $setup->expected_warnings ?? [],
+);
+if ($actualError !== $expectedError || $warnings !== $expectedWarnings) {
+    if ($failure !== null) {
+        fwrite(STDERR, "$actualError: {$failure->getMessage()}\n");
+    }
+    fwrite(STDERR, 'Expected error '.($expectedError ?? 'none')." and ".count($expectedWarnings)." PHP diagnostics\n");
+    exit(1);
+}
+
+fwrite(STDOUT, $html);

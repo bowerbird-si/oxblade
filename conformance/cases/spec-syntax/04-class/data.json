@@ -1,0 +1,10 @@
+{
+  "flush": true,
+  "tone": "ok",
+  "currencies": [
+    "EUR",
+    "USD"
+  ],
+  "current": "USD",
+  "remote": false
+}

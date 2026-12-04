@@ -1,0 +1,1 @@
+@canany(['write', 'delete']) editor @elsecanany(['read', 'share']) reader @else denied @endcanany

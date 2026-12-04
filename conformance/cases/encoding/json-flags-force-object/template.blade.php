@@ -1,0 +1,1 @@
+@json($value, JSON_FORCE_OBJECT, 64)

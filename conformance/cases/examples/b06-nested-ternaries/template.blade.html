@@ -1,0 +1,3 @@
+@foreach (score in scores)
+<li>{{ score }}: {{ if score >= 80 { 'great' } else if score >= 60 { 'good' } else { 'needs work' } }}</li>
+@endforeach

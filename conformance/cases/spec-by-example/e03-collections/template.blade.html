@@ -1,0 +1,7 @@
+@let(top = cities.where('country', 'Portugal').sort_by_desc('score').take(2))
+<p>{{ top.pluck('name').join(', ', ' and ') }} · avg {{ number_format(cities.avg('score'), 1) }} · {{ cities.filter(|c| c.score >= 80).len() }} above 80</p>
+<ul>
+@foreach ((country, group) in cities.group_by('country'))
+    <li>{{ country }}: {{ group.len() }} (best {{ group.max('score') }})</li>
+@endforeach
+</ul>

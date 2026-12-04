@@ -1,0 +1,7 @@
+@code
+    let mut summary = format('{} {} from {} {}', number_format(hosted), str::plural('mission', hosted), number_format(groups), str::plural('country', groups));
+    if responsible > 0 {
+        summary += ', plus ' + number_format(responsible) + ' covering ' + country + ' from abroad';
+    }
+@endcode
+<p>{{ summary }}.</p>

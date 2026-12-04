@@ -1,0 +1,1 @@
+@lang Hello, World! @endlang

@@ -1,0 +1,15 @@
+{
+  "cities": {
+    "$paginator": {
+      "items": [
+        {
+          "name": "Porto",
+          "slug": "porto"
+        }
+      ],
+      "total": 1,
+      "per_page": 15,
+      "current_page": 1
+    }
+  }
+}
