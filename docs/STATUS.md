@@ -11,16 +11,18 @@ packages update their own row in their pull request.
 | WP04 | Attribute bag | GIN-3081 | | done |
 | WP05 | `Shape` trait, descriptors, derives | GIN-3082 | | done |
 | WP06 | Migration CLI, first stage | GIN-3083 | | done (32 of 63 examples byte-identical, rest explained) |
-| WP07 | Evaluator and library core (operators, methods, `php::` bridge, `format`) | | WP01 | queued |
-| WP08 | Collections (Laravel names, Rust semantics) | GIN-3069 | WP07 | queued |
+| WP07 | Evaluator and library core (operators, methods, `php::` bridge, `format`) | | WP01 | done |
+| WP08 | Collections (Laravel names, Rust semantics) | GIN-3069 | WP07 | done |
 | WP09 | Renderer core, compile, engine, loader, limits, errors | GIN-4506 | WP01, WP07 | done (engine core; Blade parity fixes WP09b); performance package next |
 | WP10 | Components, slots, `@aware`, class components | GIN-4506 | WP09, WP04 | done |
 | WP11 | Laravel adapter (Engine, helpers, routes, abilities, trust transport, hot reload) | GIN-2934 | WP09 | done (WP11a foundations, WP11b Engine wiring via GIN-4506) |
 | WP12 | `check` | GIN-2936 | WP05, WP09 | done (checker; `blade:check` command wired in WP11b) |
-| WP13 | Translations | GIN-3070 | WP09 | queued |
+| WP13 | Translations | GIN-3070 | WP09 | in progress (GLM) |
 | WP14 | Extension points (directives, conditions, composers, precompilers, stringable) | GIN-3074 | WP09 | done (GIN-4506) |
 | WP15 | Pagination views | GIN-3070 | WP11 | done (HTML matches Laravel in conformance) |
 | WP16 | Mail Markdown components | GIN-3071 | WP11 | pipeline and engine wiring done; larger corpus left |
-| WP17 | Speed, fuzzing, security | GIN-2935 | WP09 | queued |
+| WP17 | Speed, fuzzing, security | GIN-2935 | WP09 | benchmarks done (WP17a, GIN-4507); robustness and fuzzing in progress (WP17b) |
 | WP18 | README, guides, demo app, credits | GIN-2939 | all | queued |
-| WP19 | Migration CLI, second stage (skeletons, diff mode) | GIN-2937 | WP06 | queued |
+| WP19 | Migration CLI, second stage (skeletons, diff mode) | GIN-2937 | WP06 | done |
+| WP20 | Performance and stack safety (program cache, lazy `loop`, frame slots, encoder depth limits) | GIN-2935 | WP09, WP17a | in progress |
+| WPfmt2 | Formatting bridge to laravel-rust-format 0.1.0 | | WP07 | in progress |

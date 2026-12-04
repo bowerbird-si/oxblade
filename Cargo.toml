@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "benches",
     "crates/oxblade",
     "crates/oxblade-macros",
     "crates/oxblade-laravel",
