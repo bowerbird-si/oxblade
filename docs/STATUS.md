@@ -10,7 +10,7 @@ packages update their own row in their pull request.
 | WP03 | Encoders: `e()`, `@json`, `@js` | GIN-3081 | | done |
 | WP04 | Attribute bag | GIN-3081 | | done |
 | WP05 | `Shape` trait, descriptors, derives | GIN-3082 | | done |
-| WP06 | Migration CLI, first stage | GIN-3083 | | in progress |
+| WP06 | Migration CLI, first stage | GIN-3083 | | done (32 of 63 examples byte-identical, rest explained) |
 | WP07 | Evaluator and library core (operators, methods, `php::` bridge, `format`) | | WP01 | queued |
 | WP08 | Collections (Laravel names, Rust semantics) | GIN-3069 | WP07 | queued |
 | WP09 | Renderer core, compile, engine, loader, limits, errors | | WP01, WP07 | queued |

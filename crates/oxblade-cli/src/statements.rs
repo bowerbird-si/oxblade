@@ -1,0 +1,344 @@
+//! Translate PHP control flow and assignments using the same CST as expressions.
+
+use mago_syntax::cst::*;
+
+use crate::php::{IO, Issue, Result, Translator, Ty, UNSUPPORTED, bytes, direct, name};
+
+impl Translator<'_> {
+    pub(crate) fn foreach(&mut self, node: &Foreach<'_>) -> Result<String> {
+        let collection = self.expr(node.expression)?;
+        let value = self.pattern(node.target.value())?;
+        let pattern = match node.target.key() {
+            Some(key) => format!("({}, {value})", self.pattern(key)?),
+            None => value,
+        };
+        Ok(format!("{pattern} in {}", collection.code))
+    }
+
+    pub(crate) fn for_range(&mut self, node: &For<'_>) -> Result<String> {
+        let invalid = || {
+            Issue(
+                "php-raw",
+                "noncanonical PHP for-loop requires a manual port",
+            )
+        };
+        let (
+            Some(Expression::Assignment(init)),
+            Some(Expression::Binary(condition)),
+            Some(increment),
+        ) = (
+            node.initializations.first().copied(),
+            node.conditions.first().copied(),
+            node.increments.first().copied(),
+        )
+        else {
+            return Err(invalid());
+        };
+        if node.initializations.len() != 1
+            || node.conditions.len() != 1
+            || node.increments.len() != 1
+            || !init.operator.is_assign()
+        {
+            return Err(invalid());
+        }
+        let variable = direct(init.lhs).ok_or_else(invalid)?;
+        if direct(condition.lhs) != Some(variable) {
+            return Err(invalid());
+        }
+        let step = match increment {
+            Expression::UnaryPostfix(u) if direct(u.operand) == Some(variable) => {
+                match u.operator {
+                    UnaryPostfixOperator::PostIncrement(_) => 1,
+                    UnaryPostfixOperator::PostDecrement(_) => -1,
+                }
+            }
+            Expression::UnaryPrefix(u) if direct(u.operand) == Some(variable) => match u.operator {
+                UnaryPrefixOperator::PreIncrement(_) => 1,
+                UnaryPrefixOperator::PreDecrement(_) => -1,
+                _ => return Err(invalid()),
+            },
+            Expression::Assignment(a) if direct(a.lhs) == Some(variable) => {
+                let v = self
+                    .expr(a.rhs)?
+                    .code
+                    .parse::<i64>()
+                    .map_err(|_| invalid())?;
+                match a.operator {
+                    AssignmentOperator::Addition(_) => v,
+                    AssignmentOperator::Subtraction(_) => v.checked_neg().ok_or_else(invalid)?,
+                    _ => return Err(invalid()),
+                }
+            }
+            _ => return Err(invalid()),
+        };
+        let start = self.expr(init.rhs)?;
+        let end = self.expr(condition.rhs)?;
+        if !matches!(start.ty, Ty::Int | Ty::Unknown) || !matches!(end.ty, Ty::Int | Ty::Unknown) {
+            return Err(invalid());
+        }
+        if start.ty == Ty::Unknown || end.ty == Ty::Unknown {
+            self.warn(format!(
+                "Verify integer bounds and that {} does not change during the for-loop.",
+                end.code
+            ));
+        }
+        let range = match (&condition.operator, step) {
+            (BinaryOperator::LessThan(_), 1..) => format!("{}..{}", start.wrap(16), end.wrap(16)),
+            (BinaryOperator::LessThanOrEqual(_), 1..) => {
+                format!("{}..={}", start.wrap(16), end.wrap(16))
+            }
+            (BinaryOperator::GreaterThan(_), ..=-1) => {
+                format!("(({}) + 1..={}).rev()", end.wrap(16), start.wrap(16))
+            }
+            (BinaryOperator::GreaterThanOrEqual(_), ..=-1) => {
+                format!("({}..={}).rev()", end.wrap(16), start.wrap(16))
+            }
+            _ => return Err(invalid()),
+        };
+        let step = step.unsigned_abs();
+        let range = if step == 1 {
+            range
+        } else {
+            format!("({range}).step_by({step})")
+        };
+        let variable = name(variable);
+        self.variables.insert(variable.clone(), Ty::Int);
+        Ok(format!("{variable} in {range}"))
+    }
+
+    fn pattern(&mut self, expr: &Expression<'_>) -> Result<String> {
+        match expr {
+            Expression::Variable(Variable::Direct(v)) => {
+                let n = name(bytes(v.name)?);
+                self.variables.insert(n.clone(), Ty::Unknown);
+                Ok(n)
+            }
+            Expression::Array(a) => self.pattern_list(a.elements.iter()),
+            Expression::List(a) => self.pattern_list(a.elements.iter()),
+            Expression::UnaryPrefix(u)
+                if matches!(u.operator, UnaryPrefixOperator::Reference(_)) =>
+            {
+                Err(Issue(
+                    "php-raw",
+                    "by-reference foreach requires a manual port",
+                ))
+            }
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    fn pattern_list<'a>(
+        &mut self,
+        elements: impl Iterator<Item = &'a ArrayElement<'a>>,
+    ) -> Result<String> {
+        let patterns = elements
+            .map(|element| match element {
+                ArrayElement::Value(v) => self.pattern(v.value),
+                ArrayElement::Missing(_) => Ok("_".into()),
+                _ => Err(UNSUPPORTED),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!("[{}]", patterns.join(", ")))
+    }
+
+    pub(crate) fn assignment(&mut self, a: &Assignment<'_>) -> Result<String> {
+        let value = self.expr(a.rhs)?;
+        if let Some(raw) = direct(a.lhs) {
+            let var = name(raw);
+            let assign = a.operator.is_assign();
+            if assign {
+                self.variables.insert(var.clone(), value.ty);
+            }
+            if assign && self.declared.insert(var.clone()) {
+                let mutability = if self.mutable.contains(&var) {
+                    "mut "
+                } else {
+                    ""
+                };
+                return Ok(format!("let {mutability}{var} = {}", value.code));
+            }
+            if !self.declared.contains(&var) {
+                self.warn(format!(
+                    "Verify that {var} is a mutable local binding before assignment."
+                ));
+            }
+            let operator = assignment_operator(&a.operator)?;
+            return Ok(format!("{var} {operator} {}", value.code));
+        }
+        if !a.operator.is_assign() {
+            return Err(UNSUPPORTED);
+        }
+        match a.lhs {
+            Expression::ArrayAppend(append) => {
+                let list = self.expr(append.array)?;
+                Ok(format!("{}.push({})", list.wrap(90), value.code))
+            }
+            Expression::ArrayAccess(a) => {
+                let base = self.expr(a.array)?;
+                let key = self.expr(a.index)?;
+                Ok(format!("{}[{}] = {}", base.wrap(90), key.code, value.code))
+            }
+            Expression::List(_) | Expression::Array(_) => {
+                let binding = self.pattern(a.lhs)?;
+                Ok(format!("let {binding} = {}", value.code))
+            }
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    pub(crate) fn statement(&mut self, stmt: &Statement<'_>, depth: usize) -> Result<String> {
+        let code = match stmt {
+            Statement::Expression(e) => {
+                let code = match e.expression {
+                    Expression::Assignment(a) => self.assignment(a)?,
+                    Expression::UnaryPostfix(u) => {
+                        let op = if matches!(u.operator, UnaryPostfixOperator::PostIncrement(_)) {
+                            "+="
+                        } else {
+                            "-="
+                        };
+                        format!("{} {op} 1", self.expr(u.operand)?.code)
+                    }
+                    Expression::UnaryPrefix(u)
+                        if matches!(
+                            u.operator,
+                            UnaryPrefixOperator::PreIncrement(_)
+                                | UnaryPrefixOperator::PreDecrement(_)
+                        ) =>
+                    {
+                        let op = if matches!(u.operator, UnaryPrefixOperator::PreIncrement(_)) {
+                            "+="
+                        } else {
+                            "-="
+                        };
+                        format!("{} {op} 1", self.expr(u.operand)?.code)
+                    }
+                    expr => self.expr(expr)?.code,
+                };
+                format!("{code};")
+            }
+            Statement::Foreach(node) => {
+                let state = self.scope();
+                let header = self.foreach(node)?;
+                let body = self.scoped_body(node.body.statements(), depth)?;
+                self.restore(state);
+                format!("for {header} {body}")
+            }
+            Statement::For(node) => {
+                let state = self.scope();
+                let header = self.for_range(node)?;
+                let body = self.scoped_body(node.body.statements(), depth)?;
+                self.restore(state);
+                format!("for {header} {body}")
+            }
+            Statement::While(node) => {
+                let value = self.expr(node.condition)?;
+                let condition = self.truth(value);
+                let body = self.scoped_body(node.body.statements(), depth)?;
+                format!("while {condition} {body}")
+            }
+            Statement::If(node) => {
+                let value = self.expr(node.condition)?;
+                let condition = self.truth(value);
+                let mut code = format!(
+                    "if {condition} {}",
+                    self.scoped_body(node.body.statements(), depth)?
+                );
+                match &node.body {
+                    IfBody::Statement(body) => {
+                        for arm in body.else_if_clauses.iter() {
+                            let value = self.expr(arm.condition)?;
+                            code.push_str(&format!(
+                                " else if {} {}",
+                                self.truth(value),
+                                self.scoped_body(std::slice::from_ref(arm.statement), depth)?
+                            ));
+                        }
+                        if let Some(arm) = &body.else_clause {
+                            code.push_str(&format!(
+                                " else {}",
+                                self.scoped_body(std::slice::from_ref(arm.statement), depth)?
+                            ));
+                        }
+                    }
+                    IfBody::ColonDelimited(body) => {
+                        for arm in body.else_if_clauses.iter() {
+                            let value = self.expr(arm.condition)?;
+                            code.push_str(&format!(
+                                " else if {} {}",
+                                self.truth(value),
+                                self.scoped_body(arm.statements.as_slice(), depth)?
+                            ));
+                        }
+                        if let Some(arm) = &body.else_clause {
+                            code.push_str(&format!(
+                                " else {}",
+                                self.scoped_body(arm.statements.as_slice(), depth)?
+                            ));
+                        }
+                    }
+                }
+                code
+            }
+            Statement::Block(b) => self.scoped_body(b.statements.as_slice(), depth)?,
+            Statement::Continue(c) if c.level.is_none() => "continue;".into(),
+            Statement::Break(b) if b.level.is_none() => "break;".into(),
+            Statement::Echo(_) | Statement::EchoTag(_) => return Err(IO),
+            Statement::Noop(_) => String::new(),
+            _ => return Err(UNSUPPORTED),
+        };
+        Ok(code)
+    }
+
+    fn scoped_body(&mut self, statements: &[Statement<'_>], depth: usize) -> Result<String> {
+        let state = self.scope();
+        let statements = if let [Statement::Block(b)] = statements {
+            b.statements.as_slice()
+        } else {
+            statements
+        };
+        let indent = "    ".repeat(depth + 1);
+        let mut lines = Vec::new();
+        for stmt in statements {
+            let code = self.statement(stmt, depth + 1)?;
+            if !code.is_empty() {
+                lines.push(format!("{indent}{code}"));
+            }
+        }
+        if self.declared != state.1 {
+            self.warn(
+                "Verify PHP variables declared inside control flow are unused outside that scope.",
+            );
+        }
+        self.restore(state);
+        Ok(format!(
+            "{{\n{}\n{}}}",
+            lines.join("\n"),
+            "    ".repeat(depth)
+        ))
+    }
+
+    pub(crate) fn scope(&self) -> Scope {
+        (self.variables.clone(), self.declared.clone())
+    }
+
+    pub(crate) fn restore(&mut self, state: Scope) {
+        (self.variables, self.declared) = state;
+    }
+}
+
+pub(crate) type Scope = (
+    std::collections::BTreeMap<String, Ty>,
+    std::collections::BTreeSet<String>,
+);
+
+fn assignment_operator(operator: &AssignmentOperator) -> Result<&'static str> {
+    match operator {
+        AssignmentOperator::Assign(_) => Ok("="),
+        AssignmentOperator::Addition(_) => Ok("+="),
+        AssignmentOperator::Subtraction(_) => Ok("-="),
+        AssignmentOperator::Multiplication(_) => Ok("*="),
+        AssignmentOperator::Modulo(_) => Ok("%="),
+        _ => Err(UNSUPPORTED),
+    }
+}
