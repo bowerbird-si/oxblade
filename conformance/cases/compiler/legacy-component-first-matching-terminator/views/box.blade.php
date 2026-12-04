@@ -1,0 +1,1 @@
+<header>{{ $title }}</header><main>{{ $slot }}</main>

@@ -1,0 +1,1 @@
+@if (true)|@{{ client }}{{ "server" }}|@@csrf|@@unknown(@{{ inner }})|@endif

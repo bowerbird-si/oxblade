@@ -1,0 +1,1 @@
+@pushOnce('one', 'k')first|@endPushOnce @pushOnce('two', 'k')second|@endPushOnce @stack('one')@stack('two', 'fallback')

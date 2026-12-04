@@ -85,6 +85,20 @@ try {
     Blade::anonymousComponentPath("$case/views/components");
     Blade::directive('money', static fn ($expression) => "<?php echo number_format($expression, 2).' €'; ?>");
     Blade::if('weekend', static fn ($day): bool => in_array($day, ['Sat', 'Sun'], true));
+    if (($setup->register ?? null) === 'extensions') {
+        Blade::directive('pair', static fn ($expression) => "<?php echo implode(':', [$expression]); ?>");
+        Blade::bindDirective('badge', function ($expression) {
+            return "<?php echo '<b>'.e($expression).'</b>'; ?>";
+        });
+        Blade::prepareStringsForCompilationUsing(static fn ($source) => str_replace('WP14_ORIGINAL', 'WP14_PREPARED', $source));
+        Blade::precompiler(static fn ($source) => str_replace('WP14_PREPARED', 'WP14_COMPILED', $source));
+        Blade::stringable(static fn (ArrayObject $amount) => '<'.$amount['cents'].'>');
+        View::creator('widgets.*', static fn ($view) => $view->with('label', 'created'));
+        View::composer('widgets.*', static fn ($view) => $view->with([
+            'label' => $view->getData()['label'].' and composed',
+            'amount' => new ArrayObject(['cents' => 100]),
+        ]));
+    }
     require __DIR__.'/registrations.php';
     $data = array_map(fixtureValue(...), get_object_vars(fixtureObject("$case/data.json")));
     if (($setup->register ?? null) === 'methods') {

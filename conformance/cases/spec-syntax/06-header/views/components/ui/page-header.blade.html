@@ -8,7 +8,7 @@
     @if (filled(art))<div class="ui-page-art art-img art-horizon art-{{ art }}" aria-hidden="true"></div>@endif
     @if (show_crumbs)
         <nav class="ui-crumbs" aria-label="Breadcrumb">
-            @foreach (crumbs as crumb)
+            @foreach (crumb in crumbs)
                 @if (! loop.last && filled(crumb[1]))
                     <a href="{{ crumb[1] }}">{{ crumb[0] }}</a><span aria-hidden="true">/</span>
                 @else

@@ -1,0 +1,1 @@
+@verbatim|@{{ user.name }}|@{{{ safe }}}|@{!! fragment !!}|@endverbatim

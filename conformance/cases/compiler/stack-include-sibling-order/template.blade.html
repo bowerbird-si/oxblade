@@ -1,0 +1,1 @@
+@include('first')@push('s')root|@endpush @include('second')@stack('s')

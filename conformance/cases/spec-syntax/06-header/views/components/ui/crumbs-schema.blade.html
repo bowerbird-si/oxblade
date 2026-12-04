@@ -1,7 +1,8 @@
 @props(crumbs)
 @code
 let mut items = [];
-for (i, crumb) in crumbs.iter().enumerate() {
+for i in 0..crumbs.len() {
+    let crumb = crumbs[i];
     let row = if filled(crumb[1]) {
         { '@type': 'ListItem', position: i + 1, name: crumb[0], item: crumb[1] }
     } else {

@@ -1,0 +1,1 @@
+A|@csrf{{ "echo" }}@method('GET')@csrf

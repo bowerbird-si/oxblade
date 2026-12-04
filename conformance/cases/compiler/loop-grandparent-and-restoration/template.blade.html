@@ -1,0 +1,1 @@
+@foreach (row in rows){{ loop.depth }}@foreach (items in row){{ loop.parent.index }}@foreach (item in items){{ loop.parent.parent.iteration }}:{{ item }};@endforeach{{ loop.depth }}@endforeach{{ loop.depth }}@endforeach

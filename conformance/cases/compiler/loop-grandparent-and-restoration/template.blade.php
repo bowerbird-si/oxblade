@@ -1,0 +1,1 @@
+@foreach ($rows as $row){{ $loop->depth }}@foreach ($row as $items){{ $loop->parent->index }}@foreach ($items as $item){{ $loop->parent->parent->iteration }}:{{ $item }};@endforeach{{ $loop->depth }}@endforeach{{ $loop->depth }}@endforeach

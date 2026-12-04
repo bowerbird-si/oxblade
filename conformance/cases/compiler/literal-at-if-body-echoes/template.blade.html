@@ -1,0 +1,1 @@
+@if (true)|@{{ user.name }}|@{{{ safe }}}|@{!! fragment !!}|@endif

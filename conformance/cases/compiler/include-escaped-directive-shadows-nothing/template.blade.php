@@ -1,0 +1,1 @@
+A|@@include ('row')@include('row'){{ $label }}

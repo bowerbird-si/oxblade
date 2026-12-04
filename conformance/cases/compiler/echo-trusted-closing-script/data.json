@@ -1,0 +1,5 @@
+{
+  "payload": {
+    "$html": "</ScRiPt><script>alert(\"x\")</script>"
+  }
+}

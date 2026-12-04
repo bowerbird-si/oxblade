@@ -1,0 +1,1 @@
+@switch($target) @case(('base'))<b>A</b>@default<i>D</i>@case(('follow'))<b>B</b>@break @case('after')<b>C</b>@endswitch

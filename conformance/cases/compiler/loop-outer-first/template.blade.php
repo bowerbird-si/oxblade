@@ -1,0 +1,1 @@
+@foreach ($rows as $row){{ ($loop->first ? 'true' : 'false') }};@endforeach

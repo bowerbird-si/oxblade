@@ -1,0 +1,5 @@
+{
+  "payload": {
+    "$html": "{{ value }} @{{ client }} @@if @csrf @endverbatim"
+  }
+}

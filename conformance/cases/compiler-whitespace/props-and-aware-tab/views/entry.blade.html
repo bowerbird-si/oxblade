@@ -1,0 +1,1 @@
+<x-outer tone="blue"><x-inner>body</x-inner></x-outer>

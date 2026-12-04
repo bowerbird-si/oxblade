@@ -1,0 +1,1 @@
+@push('s')outer|@push('s')inner|@endpush outer-again|@endpush @stack('s')

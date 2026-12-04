@@ -1,0 +1,1 @@
+<button @click="|@@if  (true)|@@endif|@@unknown|@@media|" x-text="name">Go</button>

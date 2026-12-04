@@ -1,0 +1,1 @@
+@include('row', ['label' => null, 'count' => 0]){{ $label }}:{{ $count }}

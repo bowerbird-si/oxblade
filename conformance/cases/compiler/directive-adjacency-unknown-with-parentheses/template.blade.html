@@ -1,0 +1,1 @@
+<div @update((client))>A</div>{{ "echo" }}@if((true)){{ "yes" }}@endif
