@@ -35,8 +35,15 @@ fn number() -> Ty {
 fn keys() -> Ty {
     Ty::Union(vec![Ty::String, Ty::list(Ty::String)])
 }
-fn scalar() -> Ty {
-    Ty::Union(vec![Ty::String, Ty::Int, Ty::Float, Ty::Bool])
+fn attribute_keys() -> Ty {
+    Ty::Union(vec![
+        Ty::String,
+        Ty::list(Ty::String),
+        Ty::map(Ty::String, Ty::String),
+    ])
+}
+fn list_or_map() -> Ty {
+    Ty::Union(vec![Ty::list(Ty::Any), Ty::map(Ty::String, Ty::Any)])
 }
 
 fn helper(name: &str) -> Option<Builtin> {
@@ -378,24 +385,37 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             _ => return None,
         },
         Slot => match name {
-            "is_empty" | "is_not_empty" | "has_actual_content" => a(0, vec![], Bool),
+            "is_empty" | "is_not_empty" => a(0, vec![], Bool),
             "to_html" => a(0, vec![], Html),
             _ => return string_method(name),
         },
         Attributes => match name {
-            "class" | "style" | "merge" => a(1, vec![Any], Attributes),
-            "only"
-            | "except"
-            | "where_starts_with"
-            | "where_doesnt_start_with"
-            | "that_start_with"
-            | "only_props"
-            | "except_props" => a(1, vec![keys()], Attributes),
-            "get" => a(1, vec![String, Any], scalar().optional()),
-            "first" => a(0, vec![Any], scalar().optional()),
-            "has" | "has_any" | "missing" => a(1, vec![keys()], Bool),
+            "class" | "style" => a(1, vec![Union(vec![String, list_or_map()])], Attributes),
+            "merge" => a(0, vec![list_or_map(), Bool], Attributes),
+            "set_attributes" => a(1, vec![Union(vec![Attributes, list_or_map()])], Attributes),
+            "offset_set" => a(2, vec![String, Any], Attributes),
+            "offset_unset" => a(1, vec![String], Attributes),
+            "offset_get" => a(1, vec![String], Any),
+            "offset_exists" => a(1, vec![String], Bool),
+            "all" => a(0, vec![attribute_keys().optional()], Ty::map(String, Any)),
+            "get_attributes" | "to_array" | "json_serialize" | "get_iterator" => {
+                a(0, vec![], Ty::map(String, Any))
+            }
+            "only" | "except" => a(1, vec![attribute_keys().optional()], Attributes),
+            "only_props" | "except_props" => a(
+                1,
+                vec![Union(vec![keys(), Ty::map(String, Any)])],
+                Attributes,
+            ),
+            "where_starts_with" | "where_doesnt_start_with" | "that_start_with" => {
+                a(1, vec![attribute_keys()], Attributes)
+            }
+            "get" => a(1, vec![String, Any], Any),
+            "first" => a(0, vec![Any], Any),
+            "has" | "has_any" | "missing" => a(1, vec![attribute_keys()], Bool),
             "is_empty" | "is_not_empty" => a(0, vec![], Bool),
-            "prepends" => a(1, vec![String], String),
+            "prepends" => a(1, vec![Any], Any),
+            "to_html" => a(0, vec![], Html),
             _ => return None,
         },
         Errors => match name {
@@ -643,6 +663,13 @@ impl Run<'_, '_> {
     fn call_value(&mut self, bound: Ty, args: &[Expr], span: Span, env: &mut Environment) -> Ty {
         let actual = self.arguments(args, env);
         match bound {
+            Ty::Attributes => self.apply(
+                "attribute bag",
+                Builtin::new(0, vec![list_or_map()], Ty::Html),
+                args,
+                &actual,
+                span,
+            ),
             Ty::Closure(params, result) => {
                 let required = params.len();
                 self.apply(
@@ -725,10 +752,60 @@ impl Run<'_, '_> {
                 format!("`{name}` does not accept type arguments"),
             );
         }
+        if resolved == Ty::Slot && name == "has_actual_content" {
+            self.arity(name, values.len(), 0, Some(1), span);
+            if let Some(callback) = values.first() {
+                self.attribute_callback(callback, &[Ty::String], env);
+            }
+            for extra in values.iter().skip(1) {
+                self.expr(extra, env);
+            }
+            return Ty::Bool;
+        }
+        if resolved == Ty::Attributes && matches!(name, "when" | "unless") {
+            self.arity(name, values.len(), 2, Some(3), span);
+            if let Some(condition) = values.first() {
+                let actual = if matches!(condition.kind, ExprKind::Closure { .. }) {
+                    self.attribute_callback(condition, &[Ty::Attributes], env)
+                } else {
+                    match self.expr(condition, env) {
+                        Ty::Closure(params, result) => {
+                            self.arity(name, params.len(), 0, Some(1), condition.span);
+                            if let Some(expected) = params.first() {
+                                self.require(
+                                    &Ty::Attributes,
+                                    expected,
+                                    condition.span,
+                                    "closure-parameter",
+                                );
+                            }
+                            *result
+                        }
+                        value => value,
+                    }
+                };
+                self.require(&actual, &Ty::Bool, condition.span, "argument-type");
+            }
+            let mut returns = vec![Ty::Attributes];
+            for callback in values.iter().skip(1).take(2) {
+                let returned = self.attribute_callback(callback, &[Ty::Attributes, Ty::Bool], env);
+                if !matches!(returned, Ty::Null | Ty::Attributes) && !returns.contains(&returned) {
+                    returns.push(returned);
+                }
+            }
+            for extra in values.iter().skip(3) {
+                self.expr(extra, env);
+            }
+            return if returns.len() == 1 {
+                Ty::Attributes
+            } else {
+                Ty::Union(returns)
+            };
+        }
         if resolved == Ty::Attributes && name == "filter" {
             self.arity(name, values.len(), 1, Some(1), span);
             if let Some(callback) = values.first() {
-                let result = self.closure(callback, &[scalar(), Ty::String], env);
+                let result = self.attribute_callback(callback, &[Ty::Any, Ty::String], env);
                 self.require(&result, &Ty::Bool, callback.span, "closure-result");
             }
             for extra in values.iter().skip(1) {
@@ -768,6 +845,13 @@ impl Run<'_, '_> {
             format!("no method `{name}` on {}", self.type_name(ty)),
         );
         Ty::Error
+    }
+
+    fn attribute_callback(&mut self, expr: &Expr, arguments: &[Ty], env: &mut Environment) -> Ty {
+        match &expr.kind {
+            ExprKind::Closure { params, .. } if params.is_empty() => self.closure(expr, &[], env),
+            _ => self.closure(expr, arguments, env),
+        }
     }
 
     fn mutation(

@@ -97,15 +97,16 @@ fn switch_prefix_rejects_bare_unicode_space_but_accepts_it_in_a_comment() {
 }
 
 #[test]
-fn form_directives_and_csrf_field_share_laravels_literal_interpolation() {
+fn form_directives_and_csrf_field_encode_attribute_values() {
     let views = [("view", "@csrf|{{ csrf_field() }}|@method('P<&\"')")];
     let engine = Environment::builder(Views(&views)).build();
     let request = RequestContext {
         session: ValueMap::from([("_token".into(), Value::string("t<&\""))]),
         ..RequestContext::default()
     };
-    let field = r#"<input type="hidden" name="_token" value="t<&"" autocomplete="off">"#;
-    let method = r#"<input type="hidden" name="_method" value="P<&"">"#;
+    let field =
+        r#"<input type="hidden" name="_token" value="t&lt;&amp;&quot;" autocomplete="off">"#;
+    let method = r#"<input type="hidden" name="_method" value="P&lt;&amp;&quot;">"#;
     assert_eq!(
         engine.render_layers("view", [], &request, None).unwrap(),
         format!("{field}|{field}|{method}")

@@ -33,11 +33,20 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
 
 The full template engine and the Laravel adapter compile with their default features. In `oxblade`,
 `jiff`, `ulid`, `uuid` and `rust_decimal` add `Shape` support for those types. The formatting bridge
-uses Jiff by default, and `carbon-locale-all` enables its full Carbon locale catalog. The `laravel-rust`
-feature is reserved for framework type support.
+uses Jiff by default, and `carbon-locale-all` enables its full Carbon locale catalog.
 
 In `oxblade-laravel`, `mail` adds Markdown mail rendering and `route-named` lets apps register a resolver
 for names outside the route alias table.
+
+## Public API for 0.1
+
+Rustdoc presents the environment and loader, values and shapes, diagnostics, extension points,
+translation, attributes, and the checker. The compiler pipeline modules (`ast`, `lexer`, `syntax`,
+`parser`, `compile`, `eval` and `render`) are hidden from the normal documentation. They remain
+reachable for the workspace adapter, migration tooling, conformance harness and tests, and their
+internal representations may evolve across patch releases. Use `Environment::parse_source` for
+static checks with the configured compiler hooks. The `Helper` registration type is exported at the
+crate root.
 
 ## Shared contracts (owned by WP01; change only with a note in the PR)
 
@@ -76,6 +85,9 @@ for names outside the route alias table.
   with `display()`. The default leaves formatting to `display()`. The loop's internal typed state is exposed
   through its existing ordered map when a template consumes the complete value.
 - The parser applies the whitespace rules that don't depend on data; the renderer owns W6 (slot trimming) and W9 (view `ltrim`).
+- `RequestContext::budget` can carry a request-local `RenderBudget` across environments. The renderer
+  charges writes, loop iterations and bounded collection expansion and tracks active view depth on
+  that budget. Host finalizers can charge bytes and entries against the same budget.
 - Evaluator dispatch passes the active output, expansion and data-depth caps to built-in operations.
   The engine uses its configured render depth as the cap for built-in traversal. Captured evaluators retain these limits.
 - Owned lists and maps have a 128-container ceiling to protect Rust's recursive cloning and destruction

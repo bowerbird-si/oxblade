@@ -13,7 +13,10 @@ use oxblade::{
     translate::JsonTranslator,
     value::{Arg, Value, ValueMap},
 };
-use oxblade_laravel::pagination::{PaginationRuntime, builtin_view};
+use oxblade_laravel::{
+    pagination::{PaginationRuntime, builtin_view},
+    translation::with_pagination_defaults,
+};
 use serde_json::{Value as Json, json};
 
 use crate::{Case, Expected, Renderer};
@@ -212,8 +215,9 @@ impl Renderer for EnvironmentRenderer {
         let locale = translation
             .and_then(|settings| settings.get("locale"))
             .and_then(Json::as_str);
-        let mut builder = helpers::configure(builder, setup);
-        if translation.is_some() && case.path.join("lang").is_dir() {
+        let use_dictionary = translation.is_some() || case.data.values().any(has_fixture_paginator);
+        let mut builder = helpers::configure(builder, setup, use_dictionary);
+        if use_dictionary {
             let fallback = translation
                 .and_then(|settings| settings.get("fallback"))
                 .and_then(Json::as_str)
@@ -221,7 +225,7 @@ impl Renderer for EnvironmentRenderer {
             let translator = JsonTranslator::load(case.path.join("lang"), "en")
                 .map_err(|error| error.to_string())?
                 .with_fallback(fallback);
-            builder = builder.translator(translator);
+            builder = builder.translator(with_pagination_defaults(translator));
         }
         let environment = builder.build();
         let request_path = helpers::request_url(setup)
@@ -254,6 +258,7 @@ impl Renderer for EnvironmentRenderer {
                 .flatten()
                 .filter_map(|(name, value)| Some((name.clone(), value.as_bool()?)))
                 .collect(),
+            ..Default::default()
         };
         let mut data = values::fields_with(fixture.as_object(), Some(&runtime))?;
         for key in case.data.keys() {
@@ -298,6 +303,16 @@ struct FixturePagination<'e, 'case>(&'e Environment<CaseLoader<'case>>);
 impl<'a> PaginationRuntime<'a> for FixturePagination<'_, '_> {
     fn render_links(&self, name: &str, data: ValueMap<'a>) -> oxblade::error::Result<String> {
         self.0.render(name, data)
+    }
+}
+
+fn has_fixture_paginator(value: &Json) -> bool {
+    match value {
+        Json::Array(items) => items.iter().any(has_fixture_paginator),
+        Json::Object(fields) => {
+            fields.contains_key("$paginator") || fields.values().any(has_fixture_paginator)
+        }
+        _ => false,
     }
 }
 

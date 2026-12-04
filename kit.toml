@@ -2,8 +2,8 @@
 # `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
 
 [kit]
-version = "0.1.2"
-commit = "a75f8716233fdece3d24d87ebc2c0e00e4290ffc"
+version = "0.2.6"
+commit = "1f7f588764c914e6abf4422ffcd0aca848cf0b9d"
 
 [package]
 name = "oxblade"
@@ -19,7 +19,7 @@ trust_line = false              # the maintainers' decision; shows the trust lin
 used_in_bowerbird = false       # true only when Bowerbird runs it
 
 [readme]
-listed = true                   # true once the docs site lists the package: the docs badge links there
+listed = true                   # true once the package's listing on oss.bowerbird.si is approved
 scorecard_badge = false         # true once an OpenSSF Scorecard report is published
 
 [ci]
@@ -31,4 +31,4 @@ PCRE2_SYS_STATIC = "1"
 
 [ci.skip]
 # step = "Why this step doesn't apply, in a sentence."
-oss-check = "Its only findings are the missing_docs, unwrap_used and expect_used denies, which land in the next pull request once the open feature work has merged; remove this skip there."
+oss-check = "The missing_docs, unwrap_used and expect_used lint pass follows the concurrent release fixes."

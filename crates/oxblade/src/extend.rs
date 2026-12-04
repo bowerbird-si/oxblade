@@ -12,7 +12,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     engine::RequestContext,
-    error::{Error, ErrorKind, Result},
+    error::Result,
     eval::Helper,
     library::{boolean, fault, integer, string},
     shape::TypeDesc,
@@ -82,7 +82,7 @@ impl<'r, 'a> DirectiveArgs<'r, 'a> {
 /// Writes a directive's output against the enclosing render's output budget.
 pub struct DirectiveOutput<'a> {
     pub(crate) text: &'a mut String,
-    pub(crate) remaining: &'a mut usize,
+    pub(crate) budget: &'a crate::engine::RenderBudget,
     pub(crate) double_encode: bool,
 }
 
@@ -97,10 +97,7 @@ impl DirectiveOutput<'_> {
 
     /// Writes explicitly trusted markup supplied by the registered application function.
     pub fn raw(&mut self, html: &str) -> Result<()> {
-        *self.remaining = self
-            .remaining
-            .checked_sub(html.len())
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "render output limit exceeded", None))?;
+        self.budget.charge_output(html.len())?;
         self.text.push_str(html);
         Ok(())
     }

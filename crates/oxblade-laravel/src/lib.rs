@@ -9,6 +9,7 @@ mod engine;
 mod facts;
 mod finder;
 mod helpers;
+mod input;
 mod provider;
 mod routing;
 mod trust;
@@ -27,8 +28,8 @@ pub use routing::{
 };
 pub use trust::{TRUST_KEY, TrustedNodes, ViewBuilder, prepare_view, view};
 pub use views::{
-    exists, first, fragments, fragments_if, nest, render_each, render_sections, render_unless,
-    render_when,
+    EachFallback, exists, first, fragments, fragments_if, nest, render_each, render_sections,
+    render_unless, render_when,
 };
 
 /// Implementation details used by the adapter's macros.

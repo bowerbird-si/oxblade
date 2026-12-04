@@ -196,7 +196,7 @@ impl Loader for FilesystemLoader {
             .split_once("::")
             .map_or((None, name), |(ns, view)| (Some(ns), view));
         if namespace.is_some_and(|ns| !valid_segment(ns)) {
-            return Err(invalid_view(name));
+            return Err(invalid_view());
         }
         let relative = relative_view(logical)?;
         let mut candidates = Vec::new();
@@ -230,7 +230,7 @@ fn valid_segment(segment: &str) -> bool {
 
 fn relative_view(name: &str) -> Result<PathBuf> {
     if !name.split('.').all(valid_segment) {
-        return Err(invalid_view(name));
+        return Err(invalid_view());
     }
     let mut relative = name.split('.').collect::<PathBuf>();
     if let Some(file) = relative.file_name() {
@@ -239,19 +239,15 @@ fn relative_view(name: &str) -> Result<PathBuf> {
     Ok(relative)
 }
 
-fn invalid_view(name: &str) -> crate::error::Error {
-    crate::error::Error::new(
-        crate::error::ErrorKind::Load,
-        format!("invalid view name `{name}`"),
-        None,
-    )
+fn invalid_view() -> crate::error::Error {
+    crate::error::Error::new(crate::error::ErrorKind::Load, "invalid view name", None)
 }
 
 fn read_source(path: &Path) -> Result<Option<Source>> {
-    let report = |error| {
+    let report = |error: std::io::Error| {
         crate::error::Error::new(
             crate::error::ErrorKind::Load,
-            format!("{}: {error}", path.display()),
+            format!("cannot read view source: {}", error.kind()),
             None,
         )
     };
@@ -273,11 +269,7 @@ fn read_source(path: &Path) -> Result<Option<Source>> {
     }
 }
 
-/// Constructs the standard missing-view diagnostic for loader implementations.
-pub fn missing_view(name: &str) -> crate::error::Error {
-    crate::error::Error::new(
-        crate::error::ErrorKind::Load,
-        format!("view `{name}` not found"),
-        None,
-    )
+/// Constructs a missing-view diagnostic without including the requested name.
+pub fn missing_view(_name: &str) -> crate::error::Error {
+    crate::error::Error::new(crate::error::ErrorKind::Load, "view not found", None)
 }

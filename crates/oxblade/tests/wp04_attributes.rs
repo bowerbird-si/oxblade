@@ -1,6 +1,6 @@
 use oxblade::{
     attributes::{AttributeBag, AttributeError, AttributeValue, Attributes, CssEntry},
-    encode::{e, json as encode_json},
+    encode::{e, e_with_double_encode, json as encode_json},
 };
 use serde_json::{Value, json};
 
@@ -56,6 +56,7 @@ fn tag(value: &AttributeValue) -> Value {
         AttributeValue::Escapable { text, escape } => json!({"escapable": [text, escape]}),
         AttributeValue::Prepended(value) => json!({"prepended": tag(value)}),
         AttributeValue::Array(values) => tag_attributes(values),
+        value => panic!("missing oracle input representation for {value:?}"),
     }
 }
 
@@ -80,6 +81,7 @@ fn html_result(result: Result<String, AttributeError>) -> Value {
     match result {
         Ok(html) => json!({"output": html}),
         Err(AttributeError::ArrayAsText) => error(),
+        Err(error) => panic!("unexpected attribute error: {error}"),
     }
 }
 
@@ -260,6 +262,67 @@ fn run_case(op: &str, mut bag: AttributeBag, args: &Value) -> Value {
     }
 }
 
+// Keep the PHP oracle's key order and value content, adjusting its quoting for HTML.
+fn secure_oracle_html(mut oracle: &str) -> String {
+    let mut html = String::new();
+    while let Some((name, mut rest)) = oracle.split_once("=\"") {
+        html.push_str(name);
+        html.push_str("=\"");
+        let mut value = String::new();
+        loop {
+            let (before, after) = rest.split_once('"').expect("oracle quotes close");
+            if let Some(before) = before.strip_suffix('\\') {
+                value.push_str(before);
+                value.push('"');
+                rest = after;
+            } else {
+                value.push_str(before);
+                oracle = after;
+                break;
+            }
+        }
+        html.push_str(
+            &value
+                .split('\'')
+                .map(|part| e_with_double_encode(part, false))
+                .collect::<Vec<_>>()
+                .join("'"),
+        );
+        html.push('"');
+    }
+    assert!(
+        oracle.is_empty(),
+        "unexpected bytes in oracle attributes: {oracle}"
+    );
+    html
+}
+
+fn expected(case: &Value) -> Value {
+    let mut expected = case["expected"].clone();
+    if let Some(html) = expected
+        .get("html")
+        .and_then(|html| html.get("output"))
+        .and_then(Value::as_str)
+    {
+        expected["html"]["output"] = json!(secure_oracle_html(html));
+    } else if case["op"] == "invoke"
+        && let Some(html) = expected.as_str()
+    {
+        expected = json!(secure_oracle_html(html));
+    }
+    if case["op"] == "merge"
+        && case["args"][0] == true
+        && let Some(raw) = expected.get_mut("raw").and_then(Value::as_array_mut)
+    {
+        for entry in raw {
+            if let Some(value) = entry[1]["prepended"].as_str() {
+                entry[1]["prepended"] = json!(e(value));
+            }
+        }
+    }
+    expected
+}
+
 #[test]
 fn attribute_bag_matches_laravel_13() {
     let mut failures = Vec::new();
@@ -269,10 +332,10 @@ fn attribute_bag_matches_laravel_13() {
         let op = text(&case["op"]);
         let args = &case["args"];
         let actual = run_case(op, bag, args);
-        if actual != case["expected"] {
+        let expected = expected(&case);
+        if actual != expected {
             failures.push(format!(
-                "{op} with {args}: expected {}, got {actual}",
-                case["expected"]
+                "{op} with {args}: expected {expected}, got {actual}"
             ));
         }
     }

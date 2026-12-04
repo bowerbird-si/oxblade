@@ -120,6 +120,9 @@ pub fn method_field(method: &str) -> Html {
 }
 
 pub(crate) fn input_at<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+    if let Some(value) = input.get(path) {
+        return Some(value);
+    }
     let mut parts = path.split('.');
     let mut node = input.get(parts.next()?)?;
     for part in parts {
@@ -134,4 +137,19 @@ pub(crate) fn input_at<'a>(input: &'a Map<String, Value>, path: &str) -> Option<
 
 fn escape_form_value(value: &str) -> String {
     oxblade::encode::e(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_input_prefers_an_exact_dotted_key_even_when_null() {
+        let input =
+            serde_json::json!({"prefs.city": null, "prefs": {"city": "nested", "ids": [42]}});
+        let input = input.as_object().unwrap();
+        assert_eq!(input_at(input, "prefs.city"), Some(&Value::Null));
+        assert_eq!(input_at(input, "prefs.ids.0"), Some(&Value::from(42)));
+        assert_eq!(input_at(input, "prefs.ids.1"), None);
+    }
 }

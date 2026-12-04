@@ -1,0 +1,8 @@
+# Upstream notices
+
+- Laravel's pagination views (Illuminate View and Pagination, MIT). The licence ships in the
+  `oxblade-laravel` archive alongside the adapted templates.
+  [Pagination licence](crates/oxblade-laravel/resources/views/pagination/php/LICENSE.md)
+- Laravel's mail components and default theme (Illuminate Mail, MIT) and the CSS cascade rules from
+  CssToInlineStyles (BSD-3-Clause). Both notices ship in the `oxblade-mail` archive.
+  [Mail credits](crates/oxblade-mail/CREDITS.md)

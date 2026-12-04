@@ -1,9 +1,10 @@
 //! Laravel pagination methods for the framework's serialized view data.
 
-use std::{fmt, iter::FusedIterator};
+use std::{borrow::Cow, fmt, iter::FusedIterator};
 
 use serde_json::Value;
 
+mod urls;
 mod views;
 
 pub use views::builtin_view;
@@ -35,8 +36,8 @@ impl std::error::Error for InvalidPaginator {}
 
 #[derive(Clone, Debug)]
 struct PageUrls<'a> {
-    prefix: &'a str,
-    fragment: &'a str,
+    prefix: Cow<'a, str>,
+    fragment: Cow<'a, str>,
 }
 
 impl<'a> PageUrls<'a> {
@@ -51,8 +52,8 @@ impl<'a> PageUrls<'a> {
             return None;
         }
         Some(Self {
-            prefix: base.strip_suffix('1')?,
-            fragment,
+            prefix: Cow::Borrowed(base.strip_suffix('1')?),
+            fragment: Cow::Borrowed(fragment),
         })
     }
 
@@ -86,10 +87,14 @@ struct Length {
 /// uses the view and window in its returned descriptor.
 #[derive(Clone, Debug)]
 pub struct PaginatorView<'a> {
+    path: &'a str,
+    fragment: Option<Cow<'a, str>>,
     items: &'a [Value],
     per_page: u64,
     previous: Option<&'a str>,
     next: Option<&'a str>,
+    updated_previous: Option<String>,
+    updated_next: Option<String>,
     numbered: Option<Numbered<'a>>,
 }
 
@@ -137,10 +142,14 @@ impl<'a> PaginatorView<'a> {
         };
 
         Ok(Self {
+            path,
+            fragment: path.split_once('#').map(|(_, value)| Cow::Borrowed(value)),
             items: field("data")?.as_array().ok_or(InvalidPaginator("data"))?,
             per_page: positive("per_page")?,
             previous: optional_string("prev_page_url")?,
             next: optional_string("next_page_url")?,
+            updated_previous: None,
+            updated_next: None,
             numbered,
         })
     }
@@ -299,6 +308,48 @@ impl<'a> PaginatorView<'a> {
             .into_iter()
             .enumerate()
             .filter_map(|(key, element)| element.map(|element| (key, element)))
+    }
+
+    fn fragment(&self) -> Option<&str> {
+        self.fragment.as_deref()
+    }
+
+    fn set_fragment(&mut self, fragment: &str) {
+        self.update_urls(|url| Some(urls::replace_fragment(url, fragment)));
+        self.fragment = Some(Cow::Owned(fragment.to_owned()));
+    }
+
+    fn append_query(&mut self, arguments: &[urls::QueryArgument]) {
+        let path = self.path;
+        self.update_urls(|url| urls::append_query(path, url, arguments));
+    }
+
+    fn update_urls(&mut self, update: impl Fn(&str) -> Option<String>) {
+        if let Some(numbered) = &mut self.numbered
+            && let Some(url) = update(&numbered.urls.url(1))
+        {
+            let (base, fragment) = url.split_at(url.find('#').unwrap_or(url.len()));
+            if let Some(prefix) = base.strip_suffix('1') {
+                numbered.urls.prefix = Cow::Owned(prefix.to_owned());
+                numbered.urls.fragment = Cow::Owned(fragment.to_owned());
+            }
+        }
+        if let Some(url) = self.previous_url().and_then(&update) {
+            self.updated_previous = Some(url);
+        }
+        if let Some(url) = self.next_url().and_then(&update) {
+            self.updated_next = Some(url);
+        }
+    }
+
+    fn previous_url(&self) -> Option<&str> {
+        self.updated_previous
+            .as_deref()
+            .or(self.previous_page_url())
+    }
+
+    fn next_url(&self) -> Option<&str> {
+        self.updated_next.as_deref().or(self.next_page_url())
     }
 
     fn length(&self) -> Option<&Length> {

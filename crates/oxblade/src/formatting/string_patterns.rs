@@ -53,16 +53,16 @@ pub(super) fn markdown<'a>(
             let renderer = options.get("renderer").map(Arg::Value);
             let renderer = renderer.as_slice();
             let renderer = Args::new(name, renderer).optional_map(0)?;
-            let settings = laravel::MarkdownOptions {
-                html_input: match options.str_or("html_input", "allow")? {
-                    "allow" => laravel::HtmlInput::Allow,
-                    "strip" => laravel::HtmlInput::Strip,
-                    "escape" => laravel::HtmlInput::Escape,
-                    _ => return Err(options.invalid("html_input", "'allow', 'strip', or 'escape'")),
-                },
-                allow_unsafe_links: options.bool_or("allow_unsafe_links", true)?,
-                soft_break: renderer.str_or("soft_break", "\n")?,
+            let html_input = match options.str_or("html_input", "allow")? {
+                "allow" => laravel::HtmlInput::Allow,
+                "strip" => laravel::HtmlInput::Strip,
+                "escape" => laravel::HtmlInput::Escape,
+                _ => return Err(options.invalid("html_input", "'allow', 'strip', or 'escape'")),
             };
+            let settings = laravel::MarkdownOptions::default()
+                .html_input(html_input)
+                .allow_unsafe_links(options.bool_or("allow_unsafe_links", true)?)
+                .soft_break(renderer.str_or("soft_break", "\n")?);
             let subject = subject?;
             formatted(if name == "markdown" {
                 laravel::markdown_with(subject, &settings)

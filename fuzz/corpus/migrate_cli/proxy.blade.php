@@ -1,0 +1,1 @@
+@foreach($users->filter->active as $user){{ $user->name }}@endforeach

@@ -65,6 +65,7 @@ pub(crate) fn register<'a>(
     mut builder: EnvironmentBuilder<FinderLoader<'a>>,
     engine: &BladeEngine,
     template: &Template<'_>,
+    #[cfg(feature = "mail")] mail: crate::finder::MailFormat,
 ) -> EnvironmentBuilder<FinderLoader<'a>> {
     let layers = template.data_layers();
     let facts = RequestFacts::new(template);
@@ -116,15 +117,13 @@ pub(crate) fn register<'a>(
             let key = if let Some(subject) = subject {
                 let key = ability_keys.get(name).map_or("id", String::as_str);
                 let value = match subject.type_name() {
-                    "map" => subject.field(key).ok_or_else(|| {
-                        fault(format!(
-                            "ability '{name}' needs a subject with route key '{key}'"
-                        ))
-                    })?,
+                    "map" => subject
+                        .field(key)
+                        .ok_or_else(|| fault("ability subject is missing its route key"))?,
                     _ => subject.clone(),
                 };
                 if value.is_null() {
-                    return Err(fault(format!("ability '{name}' has a null subject key")));
+                    return Err(fault("ability subject has a null route key"));
                 }
                 value.display()?
             } else {
@@ -150,7 +149,7 @@ pub(crate) fn register<'a>(
                     .get(key)
                     .cloned()
                     .map(owned_json)
-                    .ok_or_else(|| fault(format!("config key '{key}' is not allowed")))
+                    .ok_or_else(|| fault("config key is not allowed"))
             }),
         )
         .helper(
@@ -300,30 +299,34 @@ pub(crate) fn register<'a>(
     }
     #[cfg(feature = "mail")]
     {
-        builder = builder
-            .helper(
-                "mail::parse_markdown",
-                Arc::new(|args| {
-                    let [input] = args else {
-                        return Err(fault("mail::parse_markdown expects one slot"));
-                    };
-                    if !input.is_trusted_html() {
-                        return Err(fault(
-                            "mail::parse_markdown requires a rendered slot or trusted markup",
-                        ));
-                    }
-                    Ok(Value::html(oxblade_mail::parse_markdown(&input.display()?)))
-                }),
-            )
-            .helper(
-                "mail::strip_tags",
-                Arc::new(|args| {
-                    let [input] = args else {
-                        return Err(fault("mail::strip_tags expects one slot"));
-                    };
-                    Ok(Value::html(oxblade_mail::strip_tags(&input.display()?)))
-                }),
-            );
+        builder = builder.helper(
+            "mail::parse_markdown",
+            Arc::new(|args| {
+                let [input] = args else {
+                    return Err(fault("mail::parse_markdown expects one slot"));
+                };
+                if !input.is_trusted_html() {
+                    return Err(fault(
+                        "mail::parse_markdown requires a rendered slot or trusted markup",
+                    ));
+                }
+                Ok(Value::html(oxblade_mail::parse_markdown(&input.display()?)))
+            }),
+        );
+        builder = builder.helper(
+            "mail::strip_tags",
+            Arc::new(move |args| {
+                let [input] = args else {
+                    return Err(fault("mail::strip_tags expects one slot"));
+                };
+                let text = oxblade_mail::strip_tags(&input.display()?);
+                Ok(if mail == crate::finder::MailFormat::Text {
+                    Value::html(text)
+                } else {
+                    Value::string(text)
+                })
+            }),
+        );
     }
     builder
 }

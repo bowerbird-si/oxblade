@@ -27,7 +27,7 @@ impl Abilities {
             .get(name)
             .and_then(|checks| checks.get(route_key))
             .copied()
-            .ok_or_else(|| missing(name, route_key))
+            .ok_or_else(missing)
     }
 }
 
@@ -83,11 +83,9 @@ pub fn ability(snapshot: &Value, name: &str, route_key: &str) -> laravel::Result
         .get(name)
         .and_then(|checks| checks.get(route_key))
         .and_then(Value::as_bool)
-        .ok_or_else(|| missing(name, route_key))
+        .ok_or_else(missing)
 }
 
-fn missing(name: &str, route_key: &str) -> laravel::Error {
-    fail(format!(
-        "ability '{name}' was not checked for route key '{route_key}'"
-    ))
+fn missing() -> laravel::Error {
+    fail("ability was not checked for the supplied route key")
 }

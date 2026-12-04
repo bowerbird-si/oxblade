@@ -1,22 +1,20 @@
 # oxblade
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/oxblade/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/oxblade/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/oxblade/) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/oxblade/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/oxblade/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![crates.io](https://img.shields.io/crates/v/oxblade?style=flat&logo=rust&label=crates.io)](https://crates.io/crates/oxblade) [![docs.rs](https://img.shields.io/docsrs/oxblade?style=flat&logo=docsdotrs&label=docs.rs)](https://docs.rs/oxblade) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
-Laravel's [Blade](https://laravel.com/docs/blade) templates for Rust. Layouts, sections, stacks,
-components, slots and the directives work as they do in Blade, and the HTML comes out byte for byte the
-same. The expressions inside `{{ }}` and `@if` are Rust-style instead of PHP: `user.name`, `items.len()`,
-`|c| c.score >= 80`. oxblade is a library on its own and a view engine for
-[Laravel for Rust](https://laravel.com/rust/docs).
-
-**Status:** in development, not released yet.
+Oxblade matches Laravel 13's HTML byte for byte on all 971 paired conformance cases in CI. The
+expected output comes from Laravel 13.39.0 itself. Separate suites check 181 pagination fixtures,
+six Markdown emails in HTML and text, and 4,523 translation records. See the
+[parity matrix](design/SPEC.md#blade-parity) for documented differences. Templates use Rust-style
+expressions such as `user.name`, `items.len()` and `|c| c.score >= 80`.
 
 ## Quick start
 
 ```toml
 [dependencies]
-oxblade = { git = "https://github.com/bowerbird-si/oxblade" }
+oxblade = "0.1"
 serde_json = "1"
 ```
 
@@ -75,7 +73,7 @@ builds and runs it. In a Laravel for Rust app, `oxblade-laravel` registers the e
 
 ## Blade, with Rust expressions
 
-The markup is Blade's; only the expressions change.
+Templates use Blade markup and directives with Rust-style expressions.
 
 | PHP Blade | oxblade |
 | --- | --- |
@@ -108,17 +106,19 @@ collection, string, number and date helpers are available under their Laravel na
 - **Migration from PHP Blade:** the `oxblade` command (`oxblade-cli`) converts `.blade.php` views,
   marks what needs a person with `TODO` comments, replays later PHP changes as diffs, and converts PHP
   language files with `oxblade lang`.
-- **Limits:** output size, loop iterations, collection expansion and nesting depth are bounded per render,
-  and templates can't read files, environment variables or configuration.
+- **Limits:** output size, loop iterations, collection expansion and nesting depth are bounded
+  per core render. The core expression language provides no direct file or environment access.
+  The Laravel adapter's `config(key)` allows `app.name`, `app.env`, `app.url`, `app.debug` and keys
+  the app explicitly exposes.
 
 ## How output is checked
 
-A Laravel 13 app renders every case in [`conformance/cases`](conformance/cases) with PHP, and CI compares
-oxblade's output with those bytes. A Rust-only difference, such as stricter types, is a separate case with
-its reason written down.
+Each case in [`conformance/cases`](conformance/cases) pairs a PHP Blade template with an oxblade
+template and shared input data. CI reruns the PHP oracle to check the stored output, then compares
+oxblade's render with that output. Case notes explain any deliberate adjustments to the pair.
 
 <!-- kit:counts -->
-302 tests · 6 fuzz targets (counted by `kit readme`)
+334 tests · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Installation and configuration
@@ -136,6 +136,9 @@ See the [guide](docs/index.md).
 | `oxblade-cli` | none | 1.99 |
 | `oxblade-mail` | none | 1.99 |
 <!-- /kit:compatibility -->
+
+The adapter requires `laravel-rust` 0.2.0 or later within the 0.2 series. The lockfile and CI tests
+use 0.2.0.
 
 ## Contributing
 
@@ -160,6 +163,7 @@ please say what you checked. Run `scripts/kit ci` before opening a pull request,
 
 ## Status and licence
 
-Maintenance status: active. MIT licensed, see [LICENSE](LICENSE).
+Version 0.1.0 is prepared as the first alpha release. Maintenance is active. See the [MIT licence](LICENSE) and
+[upstream credits](CREDITS.md).
 
 Community package, not affiliated with Laravel.

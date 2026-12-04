@@ -1,6 +1,9 @@
 //! Laravel's `Translator::makeReplacements`.
 
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, VecDeque},
+};
 
 use laravel_rust_format_core::str;
 
@@ -38,76 +41,152 @@ fn replace_all<'l, 'r>(
         check_bytes(line.len(), max_bytes)?;
         return Ok(Cow::Borrowed(line));
     }
-    let replace: indexmap::IndexMap<_, _> = replace.collect();
-    // Laravel's `$shouldReplace`: the text after the colon, and what replaces it.
-    let mut pairs = Vec::new();
-    for (key, value) in replace {
-        let first = ucfirst(key);
-        let capitals = upper(key);
-        if line.contains(first.as_ref()) {
-            put(&mut pairs, first, ucfirst(value));
-        }
-        if line.contains(capitals.as_ref()) {
-            put(&mut pairs, capitals, upper(value));
-        }
-        if line.contains(key) {
-            put(&mut pairs, Cow::Borrowed(key), Cow::Borrowed(value));
+    let mut matcher = Matcher::default();
+    for (key, value) in replace.collect::<indexmap::IndexMap<_, _>>() {
+        for (spelling, replacement) in [
+            (ucfirst(key), Replacement::First(value)),
+            (upper(key), Replacement::Upper(value)),
+            (Cow::Borrowed(key), Replacement::Plain(value)),
+        ] {
+            if spelling.len() < line.len() {
+                matcher.insert(&spelling, replacement);
+            }
         }
     }
-    strtr(line, &pairs, max_bytes)
+    matcher.replace(line, max_bytes)
 }
 
-/// `$shouldReplace[$key] = $value`: a repeated key is overwritten where it stands.
-fn put<'r>(pairs: &mut Vec<(Cow<'r, str>, Cow<'r, str>)>, key: Cow<'r, str>, value: Cow<'r, str>) {
-    match pairs.iter_mut().find(|(seen, _)| *seen == key) {
-        Some((_, slot)) => *slot = value,
-        None => pairs.push((key, value)),
+#[derive(Clone, Copy)]
+enum Replacement<'a> {
+    Plain(&'a str),
+    First(&'a str),
+    Upper(&'a str),
+}
+
+impl<'a> Replacement<'a> {
+    fn text(self) -> Cow<'a, str> {
+        match self {
+            Self::Plain(text) => Cow::Borrowed(text),
+            Self::First(text) => ucfirst(text),
+            Self::Upper(text) => upper(text),
+        }
     }
 }
 
-/// PHP's `strtr` with an array of pairs: every needle starts with a colon, the longest needle at a
-/// colon wins, and text that was replaced is not searched again.
-fn strtr<'l>(
-    line: &'l str,
-    pairs: &[(Cow<'_, str>, Cow<'_, str>)],
-    max_bytes: usize,
-) -> Result<Cow<'l, str>> {
-    if pairs.is_empty() {
-        check_bytes(line.len(), max_bytes)?;
-        return Ok(Cow::Borrowed(line));
-    }
-    let bytes = line.as_bytes();
-    let mut output = String::new();
-    let (mut start, mut copied) = (0, 0);
-    while let Some(offset) = bytes[start..].iter().position(|&byte| byte == b':') {
-        let at = start + offset;
-        let rest = &bytes[at + 1..];
-        let longest = pairs
-            .iter()
-            .filter(|(needle, _)| rest.starts_with(needle.as_bytes()))
-            .max_by_key(|(needle, _)| needle.len());
-        if let Some((needle, value)) = longest {
-            check_bytes(
-                output
-                    .len()
-                    .saturating_add(at - copied)
-                    .saturating_add(value.len()),
-                max_bytes,
-            )?;
-            output.push_str(&line[copied..at]);
-            output.push_str(value);
-            start = at + 1 + needle.len();
-            copied = start;
-        } else {
-            start = at + 1;
+#[derive(Default)]
+struct State<'a> {
+    next: HashMap<u8, usize>,
+    fail: usize,
+    longest: Option<usize>,
+    replacement: Option<Replacement<'a>>,
+    length: usize,
+}
+
+struct Matcher<'a> {
+    states: Vec<State<'a>>,
+}
+
+impl Default for Matcher<'_> {
+    fn default() -> Self {
+        Self {
+            states: vec![State::default()],
         }
     }
-    check_bytes(output.len().saturating_add(line.len() - copied), max_bytes)?;
-    if copied == 0 {
-        return Ok(Cow::Borrowed(line));
+}
+
+impl<'a> Matcher<'a> {
+    // Match backwards so all needles that start at a colon end at the same transition.
+    // The longest one is available immediately, even when keys also contain colons.
+    fn insert(&mut self, key: &str, replacement: Replacement<'a>) {
+        let mut state = 0;
+        for byte in key.bytes().rev().chain(std::iter::once(b':')) {
+            let new_state = self.states.len();
+            let next = *self.states[state].next.entry(byte).or_insert(new_state);
+            if next == new_state {
+                self.states.push(State::default());
+            }
+            state = next;
+        }
+        let terminal = &mut self.states[state];
+        terminal.length = key.len() + 1;
+        terminal.replacement = Some(replacement);
+        terminal.longest = Some(state);
     }
-    output.push_str(&line[copied..]);
-    Ok(Cow::Owned(output))
+
+    fn step(&self, mut state: usize, byte: u8) -> usize {
+        loop {
+            if let Some(&next) = self.states[state].next.get(&byte) {
+                return next;
+            }
+            if state == 0 {
+                return 0;
+            }
+            state = self.states[state].fail;
+        }
+    }
+
+    fn link_fallbacks(&mut self) {
+        let mut queue: VecDeque<_> = self.states[0].next.values().copied().collect();
+        while let Some(parent) = queue.pop_front() {
+            let fallback = self.states[parent].fail;
+            let children: Vec<_> = self.states[parent]
+                .next
+                .iter()
+                .map(|(&byte, &child)| (byte, child))
+                .collect();
+            for (byte, child) in children {
+                let fail = self.step(fallback, byte);
+                let longest = self.states[fail].longest;
+                let state = &mut self.states[child];
+                state.fail = fail;
+                state.longest = state.longest.or(longest);
+                queue.push_back(child);
+            }
+        }
+    }
+
+    fn replace<'l>(mut self, line: &'l str, max_bytes: usize) -> Result<Cow<'l, str>> {
+        self.link_fallbacks();
+        let mut state = 0;
+        let mut matches = Vec::new();
+        for (start, byte) in line.bytes().enumerate().rev() {
+            state = self.step(state, byte);
+            if let Some(terminal) = self.states[state].longest {
+                matches.push((start, terminal));
+            }
+        }
+        if matches.is_empty() {
+            check_bytes(line.len(), max_bytes)?;
+            return Ok(Cow::Borrowed(line));
+        }
+        let mut output = String::new();
+        let mut copied = 0;
+        let mut transformed = HashMap::new();
+        for (start, terminal) in matches.into_iter().rev() {
+            if start < copied {
+                continue;
+            }
+            let state = &self.states[terminal];
+            if let Some(replacement) = state.replacement {
+                let value = transformed
+                    .entry(terminal)
+                    .or_insert_with(|| replacement.text());
+                check_bytes(
+                    output
+                        .len()
+                        .saturating_add(start - copied)
+                        .saturating_add(value.len()),
+                    max_bytes,
+                )?;
+                output.push_str(&line[copied..start]);
+                output.push_str(value);
+                copied = start + state.length;
+            }
+        }
+        check_bytes(output.len().saturating_add(line.len() - copied), max_bytes)?;
+        output.push_str(&line[copied..]);
+        Ok(Cow::Owned(output))
+    }
 }
 
 /// Laravel's `Str::ucfirst`: PHP titlecases the first character and copies the rest.
@@ -171,6 +250,15 @@ mod tests {
         assert_eq!(made(":name :n", &[("n", "a"), ("name", "b")]), "b a");
         assert_eq!(made(":abc", &[("abc", "C"), ("ab", "AB"), ("a", "A")]), "C");
         assert_eq!(made(":a", &[("a", "A"), ("ab", "AB")]), "A");
+    }
+
+    #[test]
+    fn overlapping_colons_use_longest_leftmost_matches_with_many_other_keys() {
+        let other: Vec<_> = (0..4096).map(|i| format!("name{i}")).collect();
+        let mut replacements: Vec<_> = other.iter().map(|name| (name.as_str(), "unused")).collect();
+        replacements.extend([("a:a", "L"), ("a", "s")]);
+        let line = ":a:a:a | ".repeat(4096);
+        assert_eq!(make(&line, &replacements), "Ls | ".repeat(4096));
     }
 
     #[test]
@@ -258,15 +346,6 @@ mod tests {
             Cow::Borrowed(_)
         ));
         assert!(matches!(make("x :name", &[]), Cow::Borrowed(_)));
-        assert!(matches!(
-            strtr(
-                "a:b",
-                &[(Cow::Borrowed("x"), Cow::Borrowed("y"))],
-                usize::MAX
-            )
-            .unwrap(),
-            Cow::Borrowed(_)
-        ));
     }
 
     #[test]

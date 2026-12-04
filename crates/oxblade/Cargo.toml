@@ -19,7 +19,6 @@ jiff = ["jiff/serde"]
 ulid = ["dep:ulid"]
 rust_decimal = ["dep:rust_decimal"]
 uuid = ["dep:uuid"]
-laravel-rust = []
 carbon-locale-all = ["laravel-rust-format-core/carbon-locale-all"]
 
 [dependencies]
@@ -27,7 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
 oxblade-macros.workspace = true
-laravel-rust-format-core = { version = "0.1.0", git = "https://github.com/bowerbird-si/laravel-rust-format", rev = "0e1eaecd7b59f2a90cba3589518ed653161ec7f4", default-features = true }
+laravel-rust-format-core = "0.1.1"
 inventory = "0.3"
 jiff = "1"
 ulid = { version = "1", features = ["serde"], optional = true }

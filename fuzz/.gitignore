@@ -1,3 +1,7 @@
 target
-corpus
+/corpus/*/*
+!/corpus/*/*.blade
+!/corpus/*/*.json
+!/corpus/*/*.php
+!/corpus/*/*.txt
 coverage

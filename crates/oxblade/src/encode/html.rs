@@ -17,13 +17,29 @@ pub fn e_with_double_encode(input: &str, double_encode: bool) -> String {
     output
 }
 
-fn escape_parts<E>(
+pub(crate) fn escape_parts<E>(
     input: &str,
     double_encode: bool,
+    write: impl FnMut(&str) -> Result<(), E>,
+) -> Result<(), E> {
+    escape_parts_for(input, double_encode, &['&', '<', '>', '"', '\''], write)
+}
+
+pub(crate) fn escape_attribute_parts<E>(
+    input: &str,
+    write: impl FnMut(&str) -> Result<(), E>,
+) -> Result<(), E> {
+    escape_parts_for(input, false, &['&', '<', '>', '"'], write)
+}
+
+fn escape_parts_for<E>(
+    input: &str,
+    double_encode: bool,
+    special_characters: &[char],
     mut write: impl FnMut(&str) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut rest = input;
-    while let Some(index) = rest.find(['&', '<', '>', '"', '\'']) {
+    while let Some(index) = rest.find(special_characters) {
         let special = rest.as_bytes()[index];
         if special == b'&'
             && !double_encode

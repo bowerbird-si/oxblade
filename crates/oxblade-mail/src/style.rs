@@ -1,9 +1,11 @@
-use std::{collections::HashMap, fmt::Write, sync::LazyLock};
+use std::{collections::HashMap, fmt::Write, rc::Rc, sync::LazyLock};
 
 use cssparser::{Delimiter, ParseError, Parser, Token};
 use dom_query::{Document, Matcher};
 use indexmap::IndexMap;
 use regex::Regex;
+
+use crate::{LimitExceeded, html::Output};
 
 type Specificity = (usize, usize, usize);
 
@@ -11,7 +13,8 @@ struct Rule<'a> {
     selector: Matcher,
     specificity: Specificity,
     order: usize,
-    declarations: Vec<Declaration<'a>>,
+    declarations: Rc<[Declaration<'a>]>,
+    selector_len: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -21,10 +24,14 @@ struct Declaration<'a> {
     important: bool,
 }
 
-pub(crate) fn inline(document: &Document, theme: &str) {
+pub(crate) fn inline(document: &Document, theme: &str, limit: usize) -> Result<(), LimitExceeded> {
+    let mut work = limit.saturating_mul(16);
+    spend(&mut work, theme.len())?;
     let mut embedded = String::new();
     for style in document.select("style").nodes() {
-        embedded.push_str(&style.text());
+        let text = style.text();
+        spend(&mut work, text.len().saturating_add(1))?;
+        embedded.push_str(&text);
         embedded.push('\n');
     }
     let embedded = clean_css(&embedded);
@@ -38,9 +45,21 @@ pub(crate) fn inline(document: &Document, theme: &str) {
 
     let mut styles = HashMap::new();
     for rule in rules {
+        spend(
+            &mut work,
+            document.tree.len().saturating_mul(rule.selector_len),
+        )?;
         for node in document.select_matcher(&rule.selector).nodes() {
             let properties = styles.entry(node.id).or_insert_with(IndexMap::new);
-            for &declaration in &rule.declarations {
+            for &declaration in rule.declarations.iter() {
+                spend(
+                    &mut work,
+                    declaration
+                        .name
+                        .len()
+                        .saturating_add(declaration.value.len())
+                        .saturating_add(4),
+                )?;
                 if properties
                     .get(declaration.name)
                     .is_some_and(|prior: &Declaration<'_>| {
@@ -57,6 +76,7 @@ pub(crate) fn inline(document: &Document, theme: &str) {
         }
     }
 
+    let mut style_bytes = limit;
     for (node_id, mut properties) in styles {
         let Some(node) = document.tree.get(&node_id) else {
             continue;
@@ -69,15 +89,23 @@ pub(crate) fn inline(document: &Document, theme: &str) {
             inline_properties.insert(declaration.name, declaration);
         }
 
-        let mut style = String::new();
+        let mut style = Output::new(style_bytes);
         for declaration in properties.values().chain(inline_properties.values()) {
-            if !style.is_empty() {
-                style.push(' ');
+            if !style.text.is_empty() {
+                style.write_char(' ').map_err(|_| LimitExceeded)?;
             }
-            let _ = write!(style, "{}: {};", declaration.name, declaration.value);
+            write!(style, "{}: {};", declaration.name, declaration.value)
+                .map_err(|_| LimitExceeded)?;
         }
-        node.set_attr("style", &style);
+        spend(&mut style_bytes, style.text.len())?;
+        node.set_attr("style", &style.text);
     }
+    Ok(())
+}
+
+fn spend(remaining: &mut usize, amount: usize) -> Result<(), LimitExceeded> {
+    *remaining = remaining.checked_sub(amount).ok_or(LimitExceeded)?;
+    Ok(())
 }
 
 fn read_rules<'a>(css: &'a str, rules: &mut Vec<Rule<'a>>) {
@@ -99,7 +127,7 @@ fn read_rules<'a>(css: &'a str, rules: &mut Vec<Rule<'a>>) {
             continue;
         }
 
-        let properties = declarations(block);
+        let properties: Rc<[_]> = declarations(block).into();
         if !properties.is_empty() {
             for source in prelude.split(',').map(str::trim) {
                 if let Ok(selector) = Matcher::new(source) {
@@ -107,7 +135,8 @@ fn read_rules<'a>(css: &'a str, rules: &mut Vec<Rule<'a>>) {
                         selector,
                         specificity: specificity(source),
                         order,
-                        declarations: properties.clone(),
+                        declarations: Rc::clone(&properties),
+                        selector_len: source.len(),
                     });
                 }
             }

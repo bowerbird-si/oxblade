@@ -17,11 +17,12 @@ impl<L: Loader> Renderer<'_, '_, L> {
         eval: &mut Evaluator<'_>,
         out: &mut Buffer,
     ) -> Result<()> {
-        let limits = self.env.options.limits;
+        let limits = self.budget.limits();
+        let values = eval.expansion_limit();
         let mut dump = Dump {
             text: String::new(),
-            bytes: self.remaining,
-            values: limits.expansion,
+            bytes: self.budget.remaining_output(),
+            values,
         };
         for (index, arg) in args.iter().enumerate() {
             if index != 0 {
@@ -29,6 +30,7 @@ impl<L: Loader> Renderer<'_, '_, L> {
             }
             dump.value(&eval.eval(arg)?, limits.depth.min(128))?;
         }
+        eval.charge_expansion(values - dump.values)?;
         if abort {
             return Err(Error::new(
                 ErrorKind::DebugAbort,
@@ -70,6 +72,7 @@ impl Dump {
             JsonKind::Null => self.push("None"),
             JsonKind::Bool(value) => self.formatted(format_args!("{value}")),
             JsonKind::Integer(value) => self.formatted(format_args!("{value}")),
+            JsonKind::Unsigned(value) => self.formatted(format_args!("{value}")),
             JsonKind::Float(value) => self.formatted(format_args!("{value:?}")),
             JsonKind::String(value) => self.quoted(value),
             JsonKind::Array(entries) | JsonKind::Object(entries) => {

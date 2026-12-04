@@ -1,5 +1,5 @@
-//! `@json` and `@js` output decodes back to the input and never contains a character that can close a
-//! `<script>` block or an attribute.
+//! Checks integer precision, float round trips, and script and attribute delimiters in default
+//! `@json` and `@js` output.
 
 #![no_main]
 
@@ -9,7 +9,8 @@ use serde_json::Value;
 
 fn same(left: &Value, right: &Value) -> bool {
     match (left, right) {
-        // serde_json's default float parser can be one unit in the last place off; allow for that.
+        (Value::Number(a), Value::Number(b)) if a.is_i64() || a.is_u64() => a == b,
+        // A float can serialize as an integer, and serde_json's default float parser can round.
         (Value::Number(a), Value::Number(b)) => {
             a == b || {
                 let (a, b) = (

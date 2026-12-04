@@ -54,7 +54,33 @@ pub fn render_html(component_html: &str) -> String {
 /// stylesheets are never fetched. Run [parse_markdown] on each Markdown
 /// component slot before calling this function.
 pub fn render_html_with_theme(component_html: &str, theme: &str) -> String {
+    render_html_bounded(component_html, theme, usize::MAX).unwrap_or_default()
+}
+
+/// The mail finalizer exceeded its output or inlining work limit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LimitExceeded;
+
+impl std::fmt::Display for LimitExceeded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("mail finalization limit exceeded")
+    }
+}
+
+impl std::error::Error for LimitExceeded {}
+
+/// Inlines a theme and serializes the finished HTML within the supplied byte ceiling.
+///
+/// The limit also bounds intermediate styles and the work spent applying selectors.
+pub fn render_html_bounded(
+    component_html: &str,
+    theme: &str,
+    limit: usize,
+) -> Result<String, LimitExceeded> {
+    if component_html.len() > limit.saturating_mul(16) {
+        return Err(LimitExceeded);
+    }
     let document = html::parse(&component_html.replace("\\[", "["));
-    style::inline(&document, theme);
-    html::serialize(&document)
+    style::inline(&document, theme, limit)?;
+    html::serialize(&document, limit).map_err(|_| LimitExceeded)
 }

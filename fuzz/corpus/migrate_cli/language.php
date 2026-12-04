@@ -1,0 +1,1 @@
+<?php declare(strict_types=1); return ['title' => 'A' . ' & B', 'nested' => ['ok', null, false]];

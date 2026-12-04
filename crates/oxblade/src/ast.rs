@@ -170,6 +170,7 @@ pub struct CallArgs {
 
 /// The spelling and trust mode of an echo.
 #[derive(Clone, Debug, PartialEq, Copy, Eq)]
+#[non_exhaustive]
 pub enum EchoKind {
     /// Double-brace escaped echo.
     Escaped,
@@ -181,6 +182,7 @@ pub enum EchoKind {
 
 /// A constant in a template expression.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Literal {
     /// The None literal.
     Null,
@@ -196,6 +198,7 @@ pub enum Literal {
 
 /// Prefix operation.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum UnaryOp {
     /// Boolean negation.
     Not,
@@ -205,6 +208,7 @@ pub enum UnaryOp {
 
 /// Infix operation in precedence-independent form.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum BinaryOp {
     /// Missing-value fallback.
     Coalesce,
@@ -240,6 +244,7 @@ pub enum BinaryOp {
 
 /// Assignment operation.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AssignOp {
     /// Simple assignment.
     Set,
@@ -259,6 +264,7 @@ pub enum AssignOp {
 
 /// A map key expression or an already-known key.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum MapKey {
     /// Literal key, including identifiers and keywords.
     Static(String),
@@ -268,6 +274,7 @@ pub enum MapKey {
 
 /// Forms of binding and match patterns.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum PatternKind {
     /// Named binding.
     Binding(String),
@@ -287,6 +294,7 @@ pub enum PatternKind {
 
 /// Expressions evaluated by the engine.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ExprKind {
     /// A constant.
     Literal(Literal),
@@ -411,6 +419,7 @@ pub enum ExprKind {
 
 /// Operations allowed inside a code block.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum StmtKind {
     /// Declares a binding.
     Let {
@@ -458,6 +467,7 @@ pub enum StmtKind {
 
 /// Component attribute forms.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ComponentAttrKind {
     /// Quoted or unquoted attribute, optionally containing echoes.
     Literal {
@@ -494,6 +504,7 @@ pub enum ComponentAttrKind {
 
 /// One part of a literal component attribute.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AttributePart {
     /// Literal substring.
     Text(String),
@@ -503,6 +514,7 @@ pub enum AttributePart {
 
 /// The spelling of a template iteration.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum LoopKind {
     /// Range-style iteration.
     For,
@@ -514,6 +526,7 @@ pub enum LoopKind {
 
 /// How a captured section is stored and emitted.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum SectionEnd {
     /// Normal section end.
     Stop,
@@ -527,6 +540,7 @@ pub enum SectionEnd {
 
 /// Template conditional operations.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ConditionKind {
     /// The @if condition.
     If,
@@ -573,6 +587,7 @@ pub enum ConditionKind {
 
 /// Capture and grouping modes for Blade block directives.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum BlockKind {
     /// The @once block.
     Once,
@@ -598,6 +613,7 @@ pub enum BlockKind {
 
 /// Single Blade directive operations.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum InlineKind {
     /// The @extends directive.
     Extends,
@@ -675,6 +691,7 @@ pub enum InlineKind {
 
 /// Template operations.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum NodeKind {
     /// Literal output, including the body of verbatim.
     Text(String),
@@ -760,6 +777,7 @@ pub enum NodeKind {
 
 /// Canonical names understood by the Blade lexer and template parser.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DirectiveName {
     /// The `@if` directive.
     If,

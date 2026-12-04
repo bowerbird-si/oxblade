@@ -1,4 +1,8 @@
-use std::{cell::Cell, fmt::Write};
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    fmt::{self, Write},
+};
 
 use dom_query::{Document, NodeData, NodeId, NodeRef};
 use html5ever::buffer_queue::BufferQueue;
@@ -50,12 +54,27 @@ impl TokenSink for MailTree<'_> {
     }
 }
 
-pub(crate) fn parse(html: &str) -> Document {
+fn marker(html: &str) -> String {
+    const PREFIX: &str = "data-oxblade-explicit-";
     let lowercase = html.to_ascii_lowercase();
-    let mut explicit = String::from("data-oxblade-explicit");
-    while lowercase.contains(&explicit) {
-        explicit.push('_');
-    }
+    let occupied: HashSet<_> = lowercase
+        .match_indices(PREFIX)
+        .filter_map(|(index, _)| {
+            let tail = &lowercase[index + PREFIX.len()..];
+            let end = tail
+                .find(|ch: char| !ch.is_ascii_digit())
+                .unwrap_or(tail.len());
+            tail[..end].parse::<usize>().ok()
+        })
+        .collect();
+    let next = (0..=occupied.len())
+        .find(|index| !occupied.contains(index))
+        .unwrap_or(0);
+    format!("{PREFIX}{next}")
+}
+
+pub(crate) fn parse(html: &str) -> Document {
+    let explicit = marker(html);
 
     let input = BufferQueue::default();
     input.push_back(html.into());
@@ -97,43 +116,67 @@ pub(crate) fn parse(html: &str) -> Document {
     document
 }
 
-pub(crate) fn serialize(document: &Document) -> String {
-    let root = document.html_root();
-    let mut prefix = String::new();
-    let mut found_doctype = false;
-    for node in document.root().children() {
-        node.query(|node| match &node.data {
+pub(crate) struct Output {
+    pub(crate) text: String,
+    limit: usize,
+}
+
+impl Output {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            limit,
+        }
+    }
+}
+
+impl Write for Output {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if text.len() > self.limit.saturating_sub(self.text.len()) {
+            return Err(fmt::Error);
+        }
+        self.text.push_str(text);
+        Ok(())
+    }
+}
+
+pub(crate) fn serialize(document: &Document, limit: usize) -> Result<String, fmt::Error> {
+    let children = document.root().children();
+    let has_doctype = children.iter().any(|node| {
+        node.query(|inner| matches!(inner.data, NodeData::Doctype { .. })) == Some(true)
+    });
+    let mut output = Output::new(limit);
+    if !has_doctype {
+        writeln!(output, "{DEFAULT_DOCTYPE}")?;
+    }
+    for node in children {
+        if let Some(result) = node.query(|node| match &node.data {
             NodeData::Doctype {
                 name,
                 public_id,
                 system_id,
             } => {
                 if public_id.is_empty() && system_id.is_empty() {
-                    let _ = writeln!(prefix, "<!doctype {name}>");
+                    writeln!(output, "<!doctype {name}>")
                 } else if public_id.is_empty() {
-                    let _ = writeln!(prefix, "<!DOCTYPE {name} SYSTEM \"{system_id}\">");
+                    writeln!(output, "<!DOCTYPE {name} SYSTEM \"{system_id}\">")
                 } else if system_id.is_empty() {
-                    let _ = writeln!(prefix, "<!DOCTYPE {name} PUBLIC \"{public_id}\">");
+                    writeln!(output, "<!DOCTYPE {name} PUBLIC \"{public_id}\">")
                 } else {
-                    let _ = writeln!(
-                        prefix,
+                    writeln!(
+                        output,
                         "<!DOCTYPE {name} PUBLIC \"{public_id}\" \"{system_id}\">"
-                    );
+                    )
                 }
-                found_doctype = true;
             }
-            NodeData::Comment { contents } => {
-                let _ = writeln!(prefix, "<!--{contents}-->");
-            }
-            _ => {}
-        });
+            NodeData::Comment { contents } => writeln!(output, "<!--{contents}-->"),
+            _ => Ok(()),
+        }) {
+            result?;
+        }
     }
-    if !found_doctype {
-        prefix.insert(0, '\n');
-        prefix.insert_str(0, DEFAULT_DOCTYPE);
-    }
-    serialize_tree(root, &mut prefix);
-    prefix
+    serialize_tree(document.html_root(), &mut output)?;
+    Ok(output.text)
 }
 
 enum Part<'a> {
@@ -142,58 +185,60 @@ enum Part<'a> {
     Newline,
 }
 
-fn serialize_tree(root: NodeRef<'_>, output: &mut String) {
+fn serialize_tree(root: NodeRef<'_>, output: &mut Output) -> fmt::Result {
     let mut pending = vec![Part::Node(root, false)];
     while let Some(part) = pending.pop() {
         let (node, newline_after) = match part {
             Part::Node(node, newline) => (node, newline),
             Part::End(name) => {
-                let _ = write!(output, "</{name}>");
+                write!(output, "</{name}>")?;
                 continue;
             }
             Part::Newline => {
-                output.push('\n');
+                output.write_char('\n')?;
                 continue;
             }
         };
-        let element = node.query(|inner| match &inner.data {
-            NodeData::Element(element) => {
-                let name = element.name.local.to_ascii_lowercase();
-                let _ = write!(output, "<{name}");
-                for attr in &element.attrs {
-                    let attr_name: &str = &attr.name.local;
-                    let attribute = attr.name.prefix.as_deref();
-                    output.push(' ');
-                    if let Some(prefix) = attribute {
-                        output.push_str(prefix);
-                        output.push(':');
+        let element = node.query(|inner| -> Result<_, fmt::Error> {
+            Ok(match &inner.data {
+                NodeData::Element(element) => {
+                    let name = element.name.local.to_ascii_lowercase();
+                    write!(output, "<{name}")?;
+                    for attr in &element.attrs {
+                        let attr_name: &str = &attr.name.local;
+                        let attribute = attr.name.prefix.as_deref();
+                        output.write_char(' ')?;
+                        if let Some(prefix) = attribute {
+                            output.write_str(prefix)?;
+                            output.write_char(':')?;
+                        }
+                        output.write_str(attr_name)?;
+                        if !is_boolean(attr_name) {
+                            write_attribute(output, &name, attr_name, &attr.value)?;
+                        }
                     }
-                    output.push_str(attr_name);
-                    if !is_boolean(attr_name) {
-                        write_attribute(output, &name, attr_name, &attr.value);
+                    output.write_char('>')?;
+                    Some(name)
+                }
+                NodeData::Text { contents } => {
+                    let parent = node.parent().and_then(|parent| parent.node_name());
+                    if matches!(parent.as_deref(), Some("script" | "style")) {
+                        write_numeric_non_ascii(output, contents)?;
+                    } else {
+                        escape(output, contents, None)?;
                     }
+                    None
                 }
-                output.push('>');
-                Some(name)
-            }
-            NodeData::Text { contents } => {
-                let parent = node.parent().and_then(|parent| parent.node_name());
-                if matches!(parent.as_deref(), Some("script" | "style")) {
-                    write_numeric_non_ascii(output, contents);
-                } else {
-                    escape(output, contents, None);
+                NodeData::Comment { contents } => {
+                    output.write_str("<!--")?;
+                    write_numeric_non_ascii(output, contents)?;
+                    output.write_str("-->")?;
+                    None
                 }
-                None
-            }
-            NodeData::Comment { contents } => {
-                output.push_str("<!--");
-                write_numeric_non_ascii(output, contents);
-                output.push_str("-->");
-                None
-            }
-            _ => None,
+                _ => None,
+            })
         });
-        let Some(Some(name)) = element else {
+        let Some(Some(name)) = element.transpose()? else {
             continue;
         };
 
@@ -206,7 +251,7 @@ fn serialize_tree(root: NodeRef<'_>, output: &mut String) {
         let children = node.children();
         if children.is_empty() {
             if name.as_str() != "li" {
-                let _ = write!(output, "</{name}>");
+                write!(output, "</{name}>")?;
             }
             continue;
         }
@@ -221,60 +266,64 @@ fn serialize_tree(root: NodeRef<'_>, output: &mut String) {
             pending.push(Part::Node(child, separated));
         }
         if around && children.first().is_some_and(|node| !node.is_text()) {
-            output.push('\n');
+            output.write_char('\n')?;
         }
     }
+    Ok(())
 }
 
-fn write_attribute(output: &mut String, tag: &str, name: &str, value: &str) {
+fn write_attribute(output: &mut Output, tag: &str, name: &str, value: &str) -> fmt::Result {
     let url = matches!(name, "href" | "src" | "action") || (name == "name" && tag == "a");
     let quote = if !url && value.contains('"') && !value.contains('\'') {
         '\''
     } else {
         '"'
     };
-    output.push('=');
-    output.push(quote);
+    output.write_char('=')?;
+    output.write_char(quote)?;
     if url {
         for byte in value.bytes() {
             match byte {
-                b'&' => output.push_str("&amp;"),
-                b'<' => output.push_str("&lt;"),
-                b'>' => output.push_str("&gt;"),
+                b'&' => output.write_str("&amp;")?,
+                b'<' => output.write_str("&lt;")?,
+                b'>' => output.write_str("&gt;")?,
                 b if b.is_ascii_alphanumeric() || b"-_.!~*'();@/:=?;#%+,".contains(&b) => {
-                    output.push(char::from(b));
+                    output.write_char(char::from(b))?;
                 }
                 b => {
-                    let _ = write!(output, "%{b:02X}");
+                    write!(output, "%{b:02X}")?;
                 }
             }
         }
     } else {
-        escape(output, value, Some(quote));
+        escape(output, value, Some(quote))?;
     }
-    output.push(quote);
+    output.write_char(quote)?;
+    Ok(())
 }
 
-fn escape(output: &mut String, value: &str, quote: Option<char>) {
+fn escape(output: &mut Output, value: &str, quote: Option<char>) -> fmt::Result {
     for ch in value.chars() {
         match ch {
-            '&' => output.push_str("&amp;"),
-            '<' => output.push_str("&lt;"),
-            '>' => output.push_str("&gt;"),
-            '"' if quote == Some('"') => output.push_str("&quot;"),
-            _ => output.push(ch),
+            '&' => output.write_str("&amp;")?,
+            '<' => output.write_str("&lt;")?,
+            '>' => output.write_str("&gt;")?,
+            '"' if quote == Some('"') => output.write_str("&quot;")?,
+            _ => output.write_char(ch)?,
         }
     }
+    Ok(())
 }
 
-fn write_numeric_non_ascii(output: &mut String, value: &str) {
+fn write_numeric_non_ascii(output: &mut Output, value: &str) -> fmt::Result {
     for ch in value.chars() {
         if ch.is_ascii() {
-            output.push(ch);
+            output.write_char(ch)?;
         } else {
-            let _ = write!(output, "&#{};", ch as u32);
+            write!(output, "&#{};", ch as u32)?;
         }
     }
+    Ok(())
 }
 
 fn is_void(name: &str) -> bool {
@@ -373,4 +422,34 @@ fn is_block(name: &str) -> bool {
             | "tr"
             | "ul"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_markers_do_not_replace_explicit_attributes() {
+        for count in [0, 1, 2, 32, 256] {
+            let attributes = (0..count)
+                .map(|index| format!(" DATA-OXBLADE-EXPLICIT-{index}=\"keep\""))
+                .collect::<String>();
+            let html =
+                format!("<table><tbody{attributes}><tr><td>Keep rows</td></tr></tbody></table>");
+            let document = parse(&html);
+            let output = serialize(&document, 20_000).unwrap();
+            assert!(output.contains("<tbody"));
+            assert_eq!(output.matches("data-oxblade-explicit-").count(), count);
+        }
+    }
+
+    #[test]
+    fn escaping_cannot_expand_past_the_serialization_ceiling() {
+        let document = parse("<p>&amp; &lt; &gt;</p>");
+        let full = serialize(&document, usize::MAX).unwrap();
+        for limit in 0..full.len() {
+            assert!(serialize(&document, limit).is_err());
+        }
+        assert_eq!(serialize(&document, full.len()).unwrap(), full);
+    }
 }

@@ -12,10 +12,14 @@
 mod analysis;
 #[path = "../../crates/oxblade-cli/src/calls.rs"]
 mod calls;
+#[path = "../../crates/oxblade-cli/src/lang_parser.rs"]
+mod lang_parser;
 #[path = "../../crates/oxblade-cli/src/migration.rs"]
 mod migration;
 #[path = "../../crates/oxblade-cli/src/php.rs"]
 mod php;
+#[path = "../../crates/oxblade-cli/src/proxies.rs"]
+mod proxies;
 #[path = "../../crates/oxblade-cli/src/reader.rs"]
 mod reader;
 #[path = "../../crates/oxblade-cli/src/report.rs"]
@@ -36,6 +40,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(source) = std::str::from_utf8(data) else {
         return;
     };
+    if let Ok(dictionary) = lang_parser::parse(source) {
+        assert!(dictionary.is_object() || dictionary.is_array());
+    }
     let (output, report, _calls) =
         migration::migrate(source, "views/fuzz.blade.php", &php::Config::default());
     let table = DirectiveTable::new();

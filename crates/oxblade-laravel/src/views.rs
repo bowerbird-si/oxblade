@@ -1,8 +1,9 @@
+use std::cell::RefCell;
+
 use laravel::{
     context::Context,
     view::{Html, IntoViewData, View},
 };
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::fail;
@@ -13,7 +14,7 @@ pub(crate) const VIEW_OPERATION: &str = "__oxblade_view_operation";
 pub(crate) enum Operation {
     Fragments(Option<Vec<String>>),
     Sections,
-    Each { binding: String, items: Value },
+    Each,
 }
 
 /// Checks whether the active framework finder can resolve a view.
@@ -28,7 +29,7 @@ pub fn first(names: &[&str], data: impl IntoViewData) -> laravel::Result<View> {
         .iter()
         .copied()
         .find(|name| exists(name))
-        .ok_or_else(|| fail(format!("none of these views exists: {}", names.join(", "))))?;
+        .ok_or_else(|| fail("no candidate views exist"))?;
     Ok(laravel::view::view(name, data))
 }
 
@@ -51,38 +52,68 @@ pub fn render_unless(condition: bool, view: &View) -> laravel::Result<Html> {
     render_when(!condition, view)
 }
 
+/// What to render when a repeated view receives an empty collection.
+pub enum EachFallback<'a> {
+    /// Render this named view.
+    View(&'a str),
+    /// Return already trusted markup, subject to the selected Blade engine's output budget.
+    Html(Html),
+}
+
+pub(crate) enum EachInput {
+    Items { items: Value, binding: String },
+    Html(Html),
+}
+
+thread_local! {
+    static EACH_INPUT: RefCell<Option<EachInput>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn take_each_input() -> Option<EachInput> {
+    EACH_INPUT.with(|slot| slot.borrow_mut().take())
+}
+
+struct RestoreEach(Option<EachInput>);
+
+impl Drop for RestoreEach {
+    fn drop(&mut self) {
+        EACH_INPUT.with(|slot| slot.replace(self.0.take()));
+    }
+}
+
 /// Renders a Blade partial with an item and its key for each element of a serialized list or map.
 ///
-/// The repeated view keeps application and request data. Empty input renders a fallback view,
-/// trusted text prefixed with `raw|`, or empty markup when no fallback is supplied.
+/// Pass owned JSON so the collection can reach the renderer without being serialized or copied
+/// again. The partial retains shared request data and receives isolated item bindings.
+/// For an HTML fallback, `name` selects the Blade engine whose limits apply, even when empty.
 pub fn render_each(
     name: &str,
-    items: impl Serialize,
+    items: Value,
     binding: &str,
-    empty: Option<&str>,
+    empty: Option<EachFallback<'_>>,
 ) -> laravel::Result<Html> {
-    let items = serde_json::to_value(items)?;
     let is_empty = match &items {
         Value::Array(values) => values.is_empty(),
         Value::Object(values) => values.is_empty(),
         _ => return Err(fail("render_each expects a list or map")),
     };
-    if is_empty {
-        return match empty {
-            Some(name) => match name.strip_prefix("raw|") {
-                Some(raw) => Ok(Html::raw(raw)),
-                None => render(&laravel::view::view(name, ())),
-            },
-            None => Ok(Html::raw("")),
-        };
-    }
-    run(
-        &laravel::view::view(name, ()),
-        Operation::Each {
-            binding: binding.into(),
+    let input = if is_empty {
+        match empty {
+            Some(EachFallback::View(name)) => return render(&laravel::view::view(name, ())),
+            Some(EachFallback::Html(html)) => EachInput::Html(html),
+            None => return Ok(Html::raw("")),
+        }
+    } else {
+        let items = crate::input::check_owned(items)?;
+        EachInput::Items {
             items,
-        },
-    )
+            binding: binding.into(),
+        }
+    };
+    // Framework views only carry JSON data and markup. Pass the owned payload through this
+    // synchronous call and give the framework a small operation marker.
+    let _restore = RestoreEach(EACH_INPUT.with(|slot| slot.replace(Some(input))));
+    run(&laravel::view::view(name, ()), Operation::Each)
 }
 
 /// Renders a Blade view once and returns the section names and captured markup in order.

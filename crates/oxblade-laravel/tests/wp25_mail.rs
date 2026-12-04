@@ -140,3 +140,45 @@ async fn markdown_mail_matches_laravel_in_both_formats() {
         .await;
     }
 }
+
+#[tokio::test]
+async fn css_inlining_spends_the_remaining_mail_render_budget() {
+    use oxblade::engine::{Limits, Options};
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/message.blade.html",
+        "<x-mail::layout />",
+    );
+    write(
+        root.path(),
+        "resources/views/vendor/mail/html/layout.blade.html",
+        &"<p>x</p>".repeat(32),
+    );
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().options(Options {
+                    limits: Limits {
+                        output: 1_000,
+                        ..Limits::default()
+                    },
+                    ..Options::default()
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let minimal = view("message", ()).with_html("__oxblade_mail_theme", Html::raw(""));
+        assert!(minimal.render().unwrap().as_str().contains("<html>"));
+        let css = format!("p {{ font-family: {}; }}", "test".repeat(50));
+        let expanded = view("message", ()).with_html("__oxblade_mail_theme", Html::raw(css));
+        let error = expanded.render().unwrap_err().to_string();
+        assert!(
+            error.contains("mail finalization limit exceeded"),
+            "{error}"
+        );
+    })
+    .await;
+}

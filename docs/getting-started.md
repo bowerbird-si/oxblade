@@ -1,16 +1,18 @@
 # Getting started
 
-oxblade is not on crates.io yet. Add it from GitHub:
+Add the oxblade engine and Serde JSON to render Blade templates with JSON data in a standalone Rust program.
 
 ```toml
 [dependencies]
-oxblade = { git = "https://github.com/bowerbird-si/oxblade" }
+oxblade = "0.1"
+serde_json = "1"
 ```
 
 ## Render a template on its own
 
-An `Environment` renders views from a loader. `MemoryLoader` holds views in memory; `FilesystemLoader` reads
-`.blade.html` files from a directory, where the view `layouts.app` is the file `layouts/app.blade.html`.
+An `Environment` renders views from a loader. `MemoryLoader` holds views in memory.
+`FilesystemLoader` reads `.blade.html` files from a directory. Create
+`resources/views/welcome.blade.html` with `Hello {{ name }}`.
 
 ```rust
 use oxblade::{engine::Environment, loader::FilesystemLoader};
@@ -31,8 +33,8 @@ Add the adapter next to the engine:
 
 ```toml
 [dependencies]
-oxblade = { git = "https://github.com/bowerbird-si/oxblade" }
-oxblade-laravel = { git = "https://github.com/bowerbird-si/oxblade" }
+oxblade = "0.1"
+oxblade-laravel = "0.1"
 ```
 
 Register the service provider after the framework's default view engine, so that views with a
@@ -45,7 +47,12 @@ providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
 ```
 
 Views live in `resources/views`, as `.blade.html` files. `route()`, `url()`, `asset()`, `@csrf`, `@method`,
-`@auth`, `@can` and the other Laravel helpers read the current request.
+`@auth`, `@can` and the other Laravel helpers read the current request. The adapter supports
+`laravel-rust` 0.2 and is tested with 0.2.0.
+
+`config(key)` exposes `app.name`, `app.env`, `app.url` and `app.debug` by default.
+Register additional public values with `BladeEngine::allow_config`. A key outside the allow-list
+returns a render error.
 
 ## Move PHP Blade views across
 
@@ -53,16 +60,23 @@ The `oxblade` command converts `.blade.php` views to `.blade.html`, rewriting PH
 and marking anything that needs a person with a `TODO` comment:
 
 ```sh
-cargo install --git https://github.com/bowerbird-si/oxblade oxblade-cli
+cargo install --locked oxblade-cli --version 0.1.0
 oxblade migrate resources/views --out resources/views
 oxblade lang lang --out lang
 ```
 
 `oxblade lang` converts PHP language files (`lang/{locale}/{group}.php`) into the JSON files the adapter
-loads.
+loads. See the [CLI reference](cli.md) for all commands and options.
 
 ## When something renders differently
 
-oxblade's output is compared with Laravel's on every case in `conformance/cases`. If a template renders
-differently from Laravel, please [open an issue](https://github.com/bowerbird-si/oxblade/issues) with the
-`.blade.php` file, its data and both outputs.
+The conformance suite compares oxblade output with Laravel 13.39.0 for the checked-in cases.
+Rust-style expressions use strict comparisons and Boolean conditions. A literal attribute echo
+such as `<x-card title="{{ name }}" />` escapes `Tom & Jerry` to `Tom &amp; Jerry` when the
+component forwards the title in its attribute bag. Both engines match on that path. If the
+component declares the title as a prop and echoes it into the body, Laravel emits
+`Tom &amp;amp; Jerry` and oxblade emits `Tom &amp; Jerry`.
+
+To report a difference, [open an issue](https://github.com/bowerbird-si/oxblade/issues) with the
+`.blade.php` file, its data and both outputs. See [template safety](template-safety.md) for
+different output contexts.

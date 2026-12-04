@@ -20,8 +20,10 @@ allow = ["Unicode-DFS-2016"]
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Path-only dev-dependencies between workspace crates (oxblade-macros tests use oxblade) carry no version on
+# purpose: Cargo drops them from the published manifest, which avoids a publish cycle.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/bowerbird-si/laravel-rust-format"]

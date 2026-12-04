@@ -4,7 +4,7 @@ pub(crate) mod translations;
 
 pub use crate::value::{Arg, Callable};
 use crate::{
-    encode::{JsonFlags, e, js, json},
+    encode::{EncodeError, EncodingLimits, JsonFlags, e, encode_js, encode_json},
     error::{Error, ErrorKind, Result},
     value::{Value, expansion_error},
 };
@@ -103,7 +103,11 @@ pub(crate) fn php_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\r' | '\n' | '\0' | '\x0b')
 }
 
-pub(crate) fn encode(name: &str, values: &[Value<'_>]) -> Result<String> {
+pub(crate) fn encode(
+    name: &str,
+    values: &[Value<'_>],
+    limits: CallLimits,
+) -> Result<(String, usize)> {
     let [value, rest @ ..] = values else {
         return Err(fault("encoding requires a value"));
     };
@@ -113,28 +117,39 @@ pub(crate) fn encode(name: &str, values: &[Value<'_>]) -> Result<String> {
     let flags = rest
         .first()
         .map(|value| {
-            let entries = value.entries(32)?;
+            let entries = value.entries(limits.expansion.min(32))?;
             let names = entries
                 .iter()
                 .map(|(_, value)| string(value))
                 .collect::<Result<Vec<_>>>()?;
-            JsonFlags::from_names(names).map_err(|name| fault(format!("unknown JSON flag {name}")))
+            JsonFlags::from_names(names).map_err(|_| fault("unknown JSON flag"))
         })
         .transpose()?;
     let depth = rest
         .get(1)
         .map(|value| i32::try_from(integer(value)?).map_err(|_| fault("invalid JSON depth")))
         .transpose()?;
-    if name == "js" {
-        return js(value, flags.unwrap_or_default(), depth)
-            .map_err(|error| fault(error.to_string()));
-    }
-    match json(value, flags, depth) {
+    let limits = EncodingLimits {
+        output: limits.output,
+        expansion: limits.expansion,
+    };
+    let encoded = if name == "js" {
+        encode_js(value, flags.unwrap_or_default(), depth, limits)
+    } else {
+        encode_json(value, flags, depth, limits)
+    };
+    match encoded {
         Ok(encoded) => Ok(encoded),
-        Err(error) if flags.is_some_and(|flags| flags.contains(JsonFlags::THROW_ON_ERROR)) => {
+        Err(error @ (EncodeError::OutputLimit | EncodeError::ExpansionLimit)) => {
+            Err(Error::new(ErrorKind::Limit, error.to_string(), None))
+        }
+        Err(error)
+            if name == "js"
+                || flags.is_some_and(|flags| flags.contains(JsonFlags::THROW_ON_ERROR)) =>
+        {
             Err(fault(error.to_string()))
         }
-        Err(_) => Ok(String::new()),
+        Err(_) => Ok((String::new(), 0)),
     }
 }
 
@@ -192,7 +207,7 @@ fn dispatch_function<'a>(
     if path == "php::array_filter" && args.len() == 2 {
         return Some(filter_php(args));
     }
-    if let Some(result) = builtin_function(path, &args) {
+    if let Some(result) = builtin_function(path, &args, limits) {
         return Some(result);
     }
     let mut args = args;
@@ -204,7 +219,11 @@ fn dispatch_function<'a>(
     crate::formatting::call(path, args, clock, limits)
 }
 
-fn builtin_function<'a>(path: &str, args: &[Arg<'a, '_>]) -> Option<Result<Value<'a>>> {
+fn builtin_function<'a>(
+    path: &str,
+    args: &[Arg<'a, '_>],
+    limits: CallLimits,
+) -> Option<Result<Value<'a>>> {
     Some(match path {
         "blank" | "filled" | "isset" | "empty" | "e" | "Some" => {
             let [Arg::Value(value)] = args else {
@@ -231,8 +250,8 @@ fn builtin_function<'a>(path: &str, args: &[Arg<'a, '_>]) -> Option<Result<Value
             safe_nl2br(value)
         }
         "json" | "js" => values(args)
-            .and_then(|values| encode(path, &values))
-            .map(Value::html),
+            .and_then(|values| encode(path, &values, limits))
+            .map(|(text, _)| Value::html(text)),
         _ => return None,
     })
 }

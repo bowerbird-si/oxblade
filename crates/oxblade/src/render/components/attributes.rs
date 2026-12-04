@@ -1,17 +1,36 @@
 use crate::{
-    attributes::{AttributeBag, AttributeValue, Attributes, sanitize_component_attribute},
+    attributes::{
+        AttributeBag, AttributeError, AttributeValue, Attributes, sanitize_component_attribute,
+        validate_name,
+    },
     encode::{JsonKind, JsonValue},
-    error::Result,
+    engine::RenderBudget,
+    error::{Error, ErrorKind, Result},
+    eval::Evaluator,
     library::{boolean, fault, key, string},
-    value::{Arg, Object, Value},
+    value::{Arg, Object, Value, expansion_error},
 };
 
 use super::super::directives::css_value;
 
 #[derive(Clone, Debug)]
-pub(super) struct Bag(pub(super) AttributeBag);
+pub(super) struct Bag(pub(super) AttributeBag, pub(super) BagLimits);
 
 impl Bag {
+    fn html(&self, bag: &AttributeBag) -> Result<String> {
+        bag.to_html_bounded(self.1.output_limit()).map_err(|error| {
+            if error == AttributeError::OutputLimit {
+                Error::new(ErrorKind::Limit, error.to_string(), None)
+            } else {
+                fault(error.to_string())
+            }
+        })
+    }
+
+    fn with_bag<'a>(&self, bag: AttributeBag) -> Value<'a> {
+        Value::object(Self(bag, self.1.clone()))
+    }
+
     pub(super) fn extract<'b>(value: &'b Value<'_>) -> Option<&'b AttributeBag> {
         let Value::Object(object) = value else {
             return None;
@@ -40,7 +59,7 @@ impl<'a> Object<'a> for Bag {
         Some(self)
     }
     fn display(&self) -> Result<String> {
-        self.0.to_html().map_err(|err| fault(err.to_string()))
+        self.html(&self.0)
     }
     fn is_trusted_html(&self) -> bool {
         true
@@ -56,13 +75,14 @@ impl<'a> Object<'a> for Bag {
         Some((|| {
             let defaults = match args {
                 [] => Attributes::new(),
-                [value] => attribute_map(value)?,
+                [value] => self.1.converter().map(value, None)?,
                 _ => return Err(fault("attribute bag invocation accepts an optional map")),
             };
-            self.0
-                .invoke(&defaults)
-                .map(Value::html)
-                .map_err(|error| fault(error.to_string()))
+            let bag = self
+                .0
+                .merge(&defaults, true)
+                .map_err(|error| fault(error.to_string()))?;
+            self.html(&bag).map(Value::html)
         })())
     }
 
@@ -70,31 +90,33 @@ impl<'a> Object<'a> for Bag {
         let mut method = || {
             Ok(match (name, args.as_mut_slice()) {
                 ("class" | "style", [Arg::Value(items)]) => {
-                    let css = css_value(items, name == "class")?;
+                    let css = css_value(items, name == "class", self.1.output_limit(), |value| {
+                        self.1.entries(value)
+                    })?;
                     let defaults = [(name.to_owned(), AttributeValue::Text(css))].into();
-                    Value::object(Self(
+                    self.with_bag(
                         self.0
                             .merge(&defaults, true)
                             .map_err(|err| fault(err.to_string()))?,
-                    ))
+                    )
                 }
-                ("merge", []) => Value::object(Self(
+                ("merge", []) => self.with_bag(
                     self.0
                         .merge(&Attributes::new(), true)
                         .map_err(|error| fault(error.to_string()))?,
-                )),
+                ),
                 ("merge", [Arg::Value(defaults), rest @ ..]) => {
-                    let defaults = attribute_map(defaults)?;
+                    let defaults = self.1.converter().map(defaults, None)?;
                     let escape = match rest {
                         [] => true,
                         [Arg::Value(value)] => boolean(value)?,
                         _ => return Err(fault("merge accepts a map and an optional escape flag")),
                     };
-                    Value::object(Self(
+                    self.with_bag(
                         self.0
                             .merge(&defaults, escape)
                             .map_err(|err| fault(err.to_string()))?,
-                    ))
+                    )
                 }
                 (
                     "only"
@@ -115,13 +137,13 @@ impl<'a> Object<'a> for Bag {
                     let keys = if matches!(name, "only_props" | "except_props")
                         && names.type_name() == "map"
                     {
-                        names
-                            .entries(100_000)?
+                        self.1
+                            .entries(names)?
                             .into_iter()
                             .map(|(key, _)| string(&key).map(str::to_owned))
                             .collect::<Result<Vec<_>>>()?
                     } else {
-                        attribute_keys(names)?
+                        self.1.keys(names)?
                     };
                     let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
                     let bag = match name {
@@ -135,7 +157,7 @@ impl<'a> Object<'a> for Bag {
                         "has_any" => return Ok(Value::Bool(self.0.has_any(&keys))),
                         _ => return Ok(Value::Bool(self.0.missing(&keys))),
                     };
-                    Value::object(Self(bag))
+                    self.with_bag(bag)
                 }
                 ("get", [Arg::Value(field), rest @ ..]) => read(self.0.get(string(field)?), rest)?,
                 ("first", rest) => read(self.0.first(), rest)?,
@@ -146,26 +168,29 @@ impl<'a> Object<'a> for Bag {
                     read(self.0.offset_get(string(field)?), &mut [])?
                 }
                 ("set_attributes", [Arg::Value(value)]) => {
-                    Value::object(Self(replacement_bag(value)?))
+                    self.with_bag(self.1.replacement_bag(value)?)
                 }
                 ("offset_set", [Arg::Value(field), Arg::Value(value)]) => {
                     let mut bag = self.0.clone();
                     bag.offset_set(
                         attribute_name(string(field)?)?,
-                        sanitize_component_attribute(attribute_value(value)?),
+                        sanitize_component_attribute(
+                            self.1.converter().value(value, self.1.depth)?,
+                        ),
                     );
-                    Value::object(Self(bag))
+                    self.with_bag(bag)
                 }
                 ("offset_unset", [Arg::Value(field)]) => {
                     let mut bag = self.0.clone();
                     bag.offset_unset(string(field)?);
-                    Value::object(Self(bag))
+                    self.with_bag(bag)
                 }
-                ("prepends", [Arg::Value(value)]) => {
-                    Value::object(Prepend(self.0.prepends(attribute_value(value)?)))
-                }
+                ("prepends", [Arg::Value(value)]) => Value::object(Prepend(
+                    self.0
+                        .prepends(self.1.converter().value(value, self.1.depth)?),
+                )),
                 ("is_empty" | "is_not_empty", []) => {
-                    let empty = self.0.is_empty().map_err(|err| fault(err.to_string()))?;
+                    let empty = self.html(&self.0)?.is_empty();
                     Value::Bool(empty == (name == "is_empty"))
                 }
                 ("to_html", []) => Value::html(self.display()?),
@@ -176,7 +201,7 @@ impl<'a> Object<'a> for Bag {
                     if keys.is_null() {
                         return Ok(attributes_map(self.0.all()));
                     }
-                    let keys = attribute_keys(keys)?;
+                    let keys = self.1.keys(keys)?;
                     let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
                     attributes_map(&self.0.all_for(&keys))
                 }
@@ -216,7 +241,7 @@ impl<'a> Object<'a> for Bag {
                             filtered.insert(field.clone(), value.clone());
                         }
                     }
-                    Value::object(Self(AttributeBag::new(filtered)))
+                    self.with_bag(AttributeBag::new(filtered))
                 }
                 _ => return Err(fault(format!("invalid attribute bag method `{name}`"))),
             })
@@ -235,27 +260,6 @@ fn read<'a>(value: Option<&AttributeValue>, args: &mut [Arg<'a, '_>]) -> Result<
     }
 }
 
-fn attribute_keys(value: &Value<'_>) -> Result<Vec<String>> {
-    if let Some(key) = value.as_str() {
-        return Ok(vec![key.to_owned()]);
-    }
-    value
-        .entries(100_000)?
-        .into_iter()
-        .map(|(_, key)| string(&key).map(str::to_owned))
-        .collect()
-}
-
-fn attribute_map(value: &Value<'_>) -> Result<Attributes> {
-    if !matches!(value.type_name(), "map" | "list") {
-        return Err(fault("expected an attribute map"));
-    }
-    match attribute_array(value)? {
-        AttributeValue::Array(values) => Ok(values),
-        _ => Err(fault("expected an attribute map")),
-    }
-}
-
 fn attributes_map<'a>(values: &Attributes) -> Value<'a> {
     Value::Map(
         values
@@ -265,77 +269,210 @@ fn attributes_map<'a>(values: &Attributes) -> Value<'a> {
     )
 }
 
-fn attribute_name(name: &str) -> Result<&str> {
-    if name.is_empty()
-        || name.bytes().any(|byte| {
-            byte.is_ascii_control() || byte.is_ascii_whitespace() || b"/=\"'<>".contains(&byte)
-        })
-    {
-        return Err(fault("invalid attribute name"));
-    }
+pub(super) fn attribute_name(name: &str) -> Result<&str> {
+    validate_name(name).map_err(|error| fault(error.to_string()))?;
     Ok(name)
 }
 
-fn replacement_bag(value: &Value<'_>) -> Result<AttributeBag> {
-    let parent = value.field("attributes");
-    let parent = parent.as_ref().and_then(Bag::extract);
-    let mut attributes = Attributes::new();
-    if !matches!(value.type_name(), "map" | "list") {
-        return Err(fault("expected an attribute map"));
-    }
-    for (field, value) in value.entries(100_000)? {
-        let field = key(&field)?;
-        if field == "attributes" && parent.is_some() {
-            continue;
+#[derive(Clone, Debug)]
+pub(super) struct BagLimits {
+    expansion: usize,
+    depth: usize,
+    budget: RenderBudget,
+    shared_budget: bool,
+}
+
+impl BagLimits {
+    pub(super) fn new(eval: &Evaluator<'_>) -> Self {
+        let limits = eval.call_limits();
+        Self {
+            expansion: limits.expansion,
+            depth: limits.data_depth(),
+            budget: eval.budget().clone(),
+            shared_budget: eval.has_shared_budget(),
         }
-        attribute_name(&field)?;
-        attributes.insert(
-            field,
-            sanitize_component_attribute(attribute_value(&value)?),
-        );
     }
-    if let Some(parent) = parent {
-        parent
-            .merge(&attributes, false)
-            .map_err(|error| fault(error.to_string()))
-    } else {
-        Ok(AttributeBag::new(attributes))
+
+    fn expansion_limit(&self) -> usize {
+        if self.shared_budget {
+            self.budget.remaining_expansion()
+        } else {
+            self.expansion
+        }
+    }
+
+    fn charge_expansion(&self, entries: usize) -> Result<()> {
+        if self.shared_budget {
+            self.budget.charge_expansion(entries)?;
+        }
+        Ok(())
+    }
+
+    fn entries<'a>(&self, value: &Value<'a>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+        let entries = value.entries(self.expansion_limit())?;
+        self.charge_expansion(entries.len())?;
+        Ok(entries)
+    }
+
+    fn output_limit(&self) -> usize {
+        self.budget.remaining_output()
+    }
+
+    fn keys(&self, value: &Value<'_>) -> Result<Vec<String>> {
+        if let Some(key) = value.as_str() {
+            return Ok(vec![key.to_owned()]);
+        }
+        self.entries(value)?
+            .into_iter()
+            .map(|(_, key)| string(&key).map(str::to_owned))
+            .collect()
+    }
+
+    pub(super) fn converter(&self) -> AttributeConverter<'_> {
+        AttributeConverter {
+            limits: self,
+            remaining: self.expansion_limit(),
+            bytes: self.output_limit(),
+        }
+    }
+
+    pub(super) fn value(&self, value: &Value<'_>) -> Result<AttributeValue> {
+        self.converter().value(value, self.depth)
+    }
+
+    pub(super) fn replacement_bag(&self, value: &Value<'_>) -> Result<AttributeBag> {
+        if let Some(bag) = Bag::extract(value) {
+            return Ok(bag.clone());
+        }
+        let parent = value.field("attributes");
+        let parent = parent.as_ref().and_then(Bag::extract);
+        let attributes = self
+            .converter()
+            .map(value, parent.map(|_| "attributes"))?
+            .into_iter()
+            .map(|(name, value)| (name, sanitize_component_attribute(value)))
+            .collect();
+        if let Some(parent) = parent {
+            parent
+                .merge(&attributes, false)
+                .map_err(|error| fault(error.to_string()))
+        } else {
+            Ok(AttributeBag::new(attributes))
+        }
     }
 }
 
-pub(super) fn attribute_value(value: &Value<'_>) -> Result<AttributeValue> {
-    Ok(match value.scalar() {
-        Value::Null => AttributeValue::Null,
-        Value::Bool(value) => AttributeValue::Bool(value),
-        Value::Int(value) => AttributeValue::Integer(value),
-        Value::Float(value) => AttributeValue::Float(value),
-        Value::Str(value) => AttributeValue::Text(value.into_owned()),
-        Value::Html(value) => AttributeValue::Html(value.into_owned()),
-        Value::Object(ref object) => {
-            if let Some(value) = object
-                .as_any()
-                .and_then(|obj| obj.downcast_ref::<Prepend>())
-            {
-                value.0.clone()
-            } else if object.is_trusted_html() {
-                AttributeValue::Html(object.display()?)
-            } else if matches!(object.json_kind(), JsonKind::Object(_) | JsonKind::Array(_)) {
-                attribute_array(value)?
-            } else {
-                AttributeValue::Stringable(object.display()?)
+pub(super) struct AttributeConverter<'l> {
+    limits: &'l BagLimits,
+    remaining: usize,
+    bytes: usize,
+}
+
+impl AttributeConverter<'_> {
+    fn map(&mut self, value: &Value<'_>, skip: Option<&str>) -> Result<Attributes> {
+        if !matches!(value.type_name(), "map" | "list") {
+            return Err(fault("expected an attribute map"));
+        }
+        self.array(value, self.limits.depth, true, skip)
+    }
+
+    fn value(&mut self, value: &Value<'_>, depth: usize) -> Result<AttributeValue> {
+        if let Some(text) = value.as_str() {
+            self.charge_bytes(text.len())?;
+            return Ok(AttributeValue::Text(text.to_owned()));
+        }
+        if let Value::Html(text) = value {
+            self.charge_bytes(text.len())?;
+            return Ok(AttributeValue::Html(text.to_string()));
+        }
+        if matches!(
+            value,
+            Value::List(_)
+                | Value::Map(_)
+                | Value::Json(serde_json::Value::Object(_) | serde_json::Value::Array(_))
+        ) {
+            return Ok(AttributeValue::Array(
+                self.array(value, depth, false, None)?,
+            ));
+        }
+        Ok(match value.scalar() {
+            Value::Null => AttributeValue::Null,
+            Value::Bool(value) => AttributeValue::Bool(value),
+            Value::Int(value) => AttributeValue::Integer(value),
+            Value::Float(value) => AttributeValue::Float(value),
+            Value::Str(value) => {
+                self.charge_bytes(value.len())?;
+                AttributeValue::Text(value.into_owned())
             }
-        }
-        _ => attribute_array(value)?,
-    })
-}
+            Value::Html(value) => {
+                self.charge_bytes(value.len())?;
+                AttributeValue::Html(value.into_owned())
+            }
+            Value::Object(ref object) => {
+                if let Some(value) = object
+                    .as_any()
+                    .and_then(|obj| obj.downcast_ref::<Prepend>())
+                {
+                    value.0.clone()
+                } else if !object.is_trusted_html()
+                    && matches!(object.json_kind(), JsonKind::Object(_) | JsonKind::Array(_))
+                {
+                    AttributeValue::Array(self.array(value, depth, false, None)?)
+                } else {
+                    let text = object.display()?;
+                    self.charge_bytes(text.len())?;
+                    if object.is_trusted_html() {
+                        AttributeValue::Html(text)
+                    } else {
+                        AttributeValue::Stringable(text)
+                    }
+                }
+            }
+            _ => AttributeValue::Array(self.array(value, depth, false, None)?),
+        })
+    }
 
-fn attribute_array(value: &Value<'_>) -> Result<AttributeValue> {
-    let attributes = value
-        .entries(100_000)?
-        .into_iter()
-        .map(|(field, value)| Ok((key(&field)?, attribute_value(&value)?)))
-        .collect::<Result<_>>()?;
-    Ok(AttributeValue::Array(attributes))
+    fn charge_bytes(&mut self, bytes: usize) -> Result<()> {
+        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(|| {
+            crate::error::Error::new(
+                crate::error::ErrorKind::Limit,
+                "render output limit exceeded while converting attributes",
+                None,
+            )
+        })?;
+        Ok(())
+    }
+
+    fn array(
+        &mut self,
+        value: &Value<'_>,
+        depth: usize,
+        validate_names: bool,
+        skip: Option<&str>,
+    ) -> Result<Attributes> {
+        let depth = depth
+            .checked_sub(1)
+            .ok_or_else(crate::library::data_depth_error)?;
+        let entries = value.entries(self.remaining.min(self.limits.expansion_limit()))?;
+        self.remaining = self
+            .remaining
+            .checked_sub(entries.len())
+            .ok_or_else(expansion_error)?;
+        self.limits.charge_expansion(entries.len())?;
+        let mut attributes = Attributes::with_capacity(entries.len());
+        for (name, value) in entries {
+            let name = key(&name)?;
+            self.charge_bytes(name.len())?;
+            if skip == Some(&name) {
+                continue;
+            }
+            if validate_names {
+                attribute_name(&name)?;
+            }
+            attributes.insert(name, self.value(&value, depth)?);
+        }
+        Ok(attributes)
+    }
 }
 
 pub(super) fn value_from_attribute<'a>(value: &AttributeValue) -> Value<'a> {

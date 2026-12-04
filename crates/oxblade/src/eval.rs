@@ -96,7 +96,8 @@ pub struct Evaluator<'a> {
     services: Services<'a>,
     method_cache: Rc<crate::render::components::MethodCache<'a>>,
     aliases: indexmap::IndexMap<String, String>,
-    iterations: Rc<Cell<usize>>,
+    budget: crate::engine::RenderBudget,
+    shared_budget: bool,
     depth: Rc<Cell<usize>>,
     expansion: usize,
     value_bytes: usize,
@@ -110,22 +111,19 @@ impl<'a> Evaluator<'a> {
         Self::configured(
             layers.into_iter().collect(),
             Services::default(),
-            100_000,
-            100_000,
-            8 * 1024 * 1024,
-            64,
+            crate::engine::RenderBudget::new(crate::engine::Limits::default()),
+            false,
         )
     }
 
     pub(crate) fn configured(
         mut layers: Vec<ValueMap<'a>>,
         services: Services<'a>,
-        iterations: usize,
-        expansion: usize,
-        value_bytes: usize,
-        data_depth: usize,
+        budget: crate::engine::RenderBudget,
+        shared_budget: bool,
     ) -> Self {
         layers.iter_mut().for_each(crate::value::bound_owned_layer);
+        let limits = budget.limits();
         Self {
             layer_count: layers.len(),
             layers,
@@ -139,11 +137,12 @@ impl<'a> Evaluator<'a> {
             undo_start: 0,
             services,
             method_cache: Rc::default(),
-            iterations: Rc::new(Cell::new(iterations)),
+            budget,
+            shared_budget,
             depth: Rc::new(Cell::new(0)),
-            expansion,
-            value_bytes,
-            data_depth,
+            expansion: limits.expansion,
+            value_bytes: limits.output,
+            data_depth: limits.depth,
             aliases: Default::default(),
             flow: CodeFlow::Normal,
         }
@@ -414,16 +413,36 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn charge_iteration(&self) -> Result<()> {
-        let left =
-            self.iterations.get().checked_sub(1).ok_or_else(|| {
-                Error::new(ErrorKind::Limit, "loop iteration limit exceeded", None)
-            })?;
-        self.iterations.set(left);
-        Ok(())
+        self.budget.charge_iteration()
     }
 
-    pub(crate) fn entries(&self, value: &Value<'a>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
-        value.entries(self.expansion)
+    pub(crate) fn entries<'v>(&self, value: &Value<'v>) -> Result<Vec<(Value<'v>, Value<'v>)>> {
+        let entries = value.entries(self.expansion_limit())?;
+        self.charge_expansion(entries.len())?;
+        Ok(entries)
+    }
+
+    pub(crate) fn expansion_limit(&self) -> usize {
+        if self.shared_budget {
+            self.budget.remaining_expansion()
+        } else {
+            self.expansion
+        }
+    }
+
+    pub(crate) fn budget(&self) -> &crate::engine::RenderBudget {
+        &self.budget
+    }
+
+    pub(crate) fn has_shared_budget(&self) -> bool {
+        self.shared_budget
+    }
+
+    pub(crate) fn charge_expansion(&self, entries: usize) -> Result<()> {
+        if self.shared_budget {
+            self.budget.charge_expansion(entries)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn bind_pattern(
@@ -561,9 +580,13 @@ impl<'a> Evaluator<'a> {
                 Err(fault(format!("undefined variable or constant `{name}`")))
             }
             ExprKind::List(items) | ExprKind::Tuple(items) => {
+                self.check_expansion(items.len())?;
+                self.charge_expansion(items.len())?;
                 self.arguments(items).map(Value::List)
             }
             ExprKind::Map(items) => {
+                self.check_expansion(items.len())?;
+                self.charge_expansion(items.len())?;
                 let mut map = ValueMap::new();
                 for (field, value) in items {
                     let field = match field {
@@ -849,6 +872,11 @@ impl<'a> Evaluator<'a> {
         {
             self.check_string_method("repeat", value, rest)?;
         }
+        if matches!(name, "json" | "js") {
+            let (encoded, entries) = library::encode(name, &values, self.call_limits())?;
+            self.charge_expansion(entries)?;
+            return Ok(Value::html(encoded));
+        }
         let operands = Operands(values);
         let mut closures = operands.closures();
         let args = operands.borrow(&mut closures);
@@ -896,7 +924,18 @@ impl<'a> Evaluator<'a> {
                 .get("_token")
                 .ok_or_else(|| fault("CSRF requires a session token"))?;
             return if name == "csrf_field" {
-                token.display().map(|token| Value::html(csrf_field(&token)))
+                let token = token.as_str().map_or_else(
+                    || token.display().map(std::borrow::Cow::Owned),
+                    |text| Ok(std::borrow::Cow::Borrowed(text)),
+                )?;
+                let mut html = String::new();
+                write_csrf_field(&token, |part| {
+                    self.call_limits()
+                        .check_bytes(html.len().checked_add(part.len()))?;
+                    html.push_str(part);
+                    Ok(())
+                })?;
+                Ok(Value::html(html))
             } else {
                 Ok(token.clone())
             };
@@ -904,10 +943,10 @@ impl<'a> Evaluator<'a> {
         Err(fault(format!("unknown function `{name}`")))
     }
 
-    fn call_limits(&self) -> library::CallLimits {
+    pub(crate) fn call_limits(&self) -> library::CallLimits {
         library::CallLimits {
-            output: self.value_bytes,
-            expansion: self.expansion,
+            output: self.budget.remaining_output(),
+            expansion: self.expansion_limit(),
             depth: self.data_depth,
         }
     }
@@ -1064,8 +1103,13 @@ pub(crate) fn at(mut error: Error, span: Span) -> Error {
     error
 }
 
-pub(crate) fn csrf_field(token: &str) -> String {
-    format!("<input type=\"hidden\" name=\"_token\" value=\"{token}\" autocomplete=\"off\">")
+pub(crate) fn write_csrf_field(
+    token: &str,
+    mut write: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    write("<input type=\"hidden\" name=\"_token\" value=\"")?;
+    crate::encode::escape_parts(token, true, &mut write)?;
+    write("\" autocomplete=\"off\">")
 }
 
 fn literal<'a>(value: &Literal) -> Value<'a> {
@@ -1159,6 +1203,8 @@ pub(crate) fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usiz
     let size = match value {
         Value::List(items) => items.len(),
         Value::Map(items) => items.len(),
+        Value::Json(serde_json::Value::Array(items)) => items.len(),
+        Value::Json(serde_json::Value::Object(items)) => items.len(),
         _ => 0,
     };
     if size > expansion {

@@ -14,6 +14,7 @@ pub type Attributes = IndexMap<String, AttributeValue>;
 
 /// Values accepted by the attribute bag.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub enum AttributeValue {
     /// An absent value, omitted from HTML.
     #[default]
@@ -95,14 +96,23 @@ impl AttributeValue {
 
 /// A value that cannot be printed as an HTML attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AttributeError {
     /// Arrays have no scalar representation in HTML attributes.
     ArrayAsText,
+    /// A name contains a character that cannot appear in HTML attribute syntax.
+    InvalidName,
+    /// Rendering these attributes would exceed the available HTML bytes.
+    OutputLimit,
 }
 
 impl fmt::Display for AttributeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("an array cannot be printed as an HTML attribute")
+        formatter.write_str(match self {
+            Self::ArrayAsText => "an array cannot be printed as an HTML attribute",
+            Self::InvalidName => "invalid attribute name",
+            Self::OutputLimit => "render output limit exceeded while writing attributes",
+        })
     }
 }
 
@@ -110,6 +120,7 @@ impl std::error::Error for AttributeError {}
 
 /// One item in a Blade class or style list.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum CssEntry<'a> {
     /// Always include the given class or declaration.
     Always(&'a str),
@@ -290,7 +301,10 @@ impl AttributeBag {
 
     /// Construct a default value which appends the provided attribute after the default.
     pub fn prepends(&self, value: impl Into<AttributeValue>) -> AttributeValue {
-        AttributeValue::Prepended(Box::new(value.into()))
+        match value.into() {
+            value @ AttributeValue::Prepended(_) => value,
+            value => AttributeValue::Prepended(Box::new(value)),
+        }
     }
 
     /// Merge a class list through the same escaped-default path as `merge`.
@@ -322,7 +336,16 @@ impl AttributeBag {
     pub fn merge(&self, defaults: &Attributes, escape: bool) -> Result<Self, AttributeError> {
         let defaults: Attributes = defaults
             .iter()
-            .map(|(key, value)| Ok((key.clone(), value.escape_default(escape)?)))
+            .map(|(key, value)| {
+                validate_name(key)?;
+                let value = match value {
+                    AttributeValue::Prepended(value) => {
+                        AttributeValue::Prepended(Box::new(value.escape_default(escape)?))
+                    }
+                    value => value.escape_default(escape)?,
+                };
+                Ok((key.clone(), value))
+            })
             .collect::<Result<_, AttributeError>>()?;
         let (appendable, ordinary): (Vec<_>, Vec<_>) =
             self.attributes.iter().partition(|(key, _)| {
@@ -336,7 +359,7 @@ impl AttributeBag {
         }
         for (key, value) in appendable {
             let default = match defaults.get(key) {
-                Some(AttributeValue::Prepended(value)) => value.escape_default(escape)?,
+                Some(AttributeValue::Prepended(value)) => value.as_ref().clone(),
                 Some(value) => value.clone(),
                 None => AttributeValue::Null,
             };
@@ -427,10 +450,23 @@ impl AttributeBag {
         Ok(!self.is_empty()?)
     }
 
-    /// Render the attributes into HTML. Values have already been escaped on entry.
+    /// Render the attributes using HTML encoding, preserving existing entities.
     pub fn to_html(&self) -> Result<String, AttributeError> {
+        self.to_html_bounded(usize::MAX)
+    }
+
+    pub(crate) fn to_html_bounded(&self, max_bytes: usize) -> Result<String, AttributeError> {
         let mut html = String::new();
+        let mut first = true;
+        let mut push = |text: &str| {
+            if text.len() > max_bytes.saturating_sub(html.len()) {
+                return Err(AttributeError::OutputLimit);
+            }
+            html.push_str(text);
+            Ok(())
+        };
         for (key, value) in &self.attributes {
+            validate_name(key)?;
             let text = match value {
                 AttributeValue::Null | AttributeValue::Bool(false) => continue,
                 AttributeValue::Bool(true) if key == "x-data" || key.starts_with("wire:") => {
@@ -439,13 +475,16 @@ impl AttributeBag {
                 AttributeValue::Bool(true) => Cow::Borrowed(key.as_str()),
                 value => value.php_string()?,
             };
-            html.push(' ');
-            html.push_str(key);
-            html.push_str("=\"");
-            html.push_str(&php_trim(&text).replace('"', "\\\""));
-            html.push('"');
+            if !first {
+                push(" ")?;
+            }
+            first = false;
+            push(key)?;
+            push("=\"")?;
+            crate::encode::escape_attribute_parts(php_trim(&text), &mut push)?;
+            push("\"")?;
         }
-        Ok(php_trim(&html).to_owned())
+        Ok(html)
     }
 }
 
@@ -509,8 +548,22 @@ pub fn sanitize_component_attribute(value: AttributeValue) -> AttributeValue {
         }
         AttributeValue::Html(text) => AttributeValue::Text(text),
         AttributeValue::Escapable { text, .. } => AttributeValue::Escapable { text, escape: true },
+        AttributeValue::Prepended(value) => {
+            AttributeValue::Prepended(Box::new(sanitize_component_attribute(*value)))
+        }
         value => value,
     }
+}
+
+pub(crate) fn validate_name(name: &str) -> Result<(), AttributeError> {
+    if name.is_empty()
+        || name.bytes().any(|byte| {
+            byte.is_ascii_control() || byte.is_ascii_whitespace() || b"/=\"'<>".contains(&byte)
+        })
+    {
+        return Err(AttributeError::InvalidName);
+    }
+    Ok(())
 }
 
 fn append_attribute(

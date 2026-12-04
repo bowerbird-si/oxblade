@@ -242,7 +242,7 @@ impl Parser<'_> {
             }
             TokenKind::Echo(kind, body) => NodeKind::Echo(
                 kind,
-                self.record(syntax::parse_expression(self.source, body))?,
+                self.record(syntax::parse_echo_expression(self.source, body))?,
             ),
             TokenKind::Directive(name, args) => self.directive(span, name, args)?,
             TokenKind::Tag(tag) if !tag.closing => self.tag(span, tag),
@@ -1102,7 +1102,7 @@ impl Attributes<'_> {
                             value.start + body as u32,
                             value.start + end as u32,
                         );
-                        match syntax::parse_expression(self.source, expr_span) {
+                        match syntax::parse_echo_expression(self.source, expr_span) {
                             Ok(expr) => parts.push(AttributePart::Echo(kind, expr)),
                             Err(error) => self.errors.push(error),
                         }

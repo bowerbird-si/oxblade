@@ -4,15 +4,19 @@
 //!
 //! The template engine is available with the default Cargo features.
 
+#[doc(hidden)]
 pub mod ast;
 pub mod attributes;
 pub mod encode;
 pub mod error;
+#[doc(hidden)]
 pub mod lexer;
 pub mod loader;
+#[doc(hidden)]
 pub mod parser;
 pub mod shape;
 pub mod span;
+#[doc(hidden)]
 pub mod syntax;
 pub mod value;
 extern crate self as oxblade;
@@ -20,11 +24,15 @@ pub use oxblade_macros::{component, expose, methods};
 pub use shape::{Html, Shape, Shared, Text, View, view};
 pub mod check;
 pub mod collections;
+#[doc(hidden)]
 pub mod compile;
 pub mod engine;
+#[doc(hidden)]
 pub mod eval;
+pub use eval::Helper;
 pub mod extend;
 pub mod formatting;
 pub mod library;
+#[doc(hidden)]
 pub mod render;
 pub mod translate;

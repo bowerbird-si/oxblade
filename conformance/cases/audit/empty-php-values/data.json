@@ -1,0 +1,10 @@
+{
+  "falseValue": false,
+  "zero": 0,
+  "zeroFloat": 0.0,
+  "zeroString": "0",
+  "emptyString": "",
+  "emptyList": [],
+  "nil": null,
+  "space": " "
+}

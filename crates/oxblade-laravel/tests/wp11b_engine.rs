@@ -293,7 +293,7 @@ async fn config_helper_rejects_keys_outside_the_allowlist() {
     write(
         root.path(),
         "resources/views/home.blade.html",
-        "settings\n{{ config('app.key') }}",
+        "settings\n{{ config(key) }}",
     );
     let app = Application::configure()
         .for_testing(root.path())
@@ -302,16 +302,18 @@ async fn config_helper_rejects_keys_outside_the_allowlist() {
         })
         .create();
 
-    let result = app.scope(async || view("home", ()).render()).await;
+    let lookup_key = "private key
+"
+    .repeat(4_000);
+    let result = app
+        .scope(async || view("home", json!({"key": lookup_key})).render())
+        .await;
     let Err(error) = result else {
-        panic!("config must reject app.key");
+        panic!("config must reject a private key");
     };
     let error = error.downcast_ref::<TemplateError>().unwrap();
-    assert!(
-        error
-            .to_string()
-            .contains("config key 'app.key' is not allowed")
-    );
+    assert!(error.to_string().contains("config key is not allowed"));
+    assert!(!format!("{error:?}").contains("private key"));
     assert_eq!(error.line_number(), Some(2));
 }
 

@@ -1,17 +1,17 @@
 # The package's home page on oss.bowerbird.si (the docs site reads it at a pinned commit). The docs overview is
 # docs/index.md. Keep the claims in step with the README.
 
-tagline = "Laravel's Blade templates for Rust, with the same HTML out."
-lead = "Layouts, sections, stacks, components and slots work as they do in Blade, and the output matches Laravel's byte for byte. The expressions are Rust-style instead of PHP: `user.name`, `items.len()`, `|c| c.score >= 80`. Use it on its own or as the view engine of a Laravel for Rust app."
-install = "cargo add oxblade --git https://github.com/bowerbird-si/oxblade"
+tagline = "Laravel's Blade templates with Rust-style expressions."
+lead = "Oxblade matches Laravel 13.39.0 byte for byte on all 971 paired conformance cases in CI. Separate suites check pagination views, Markdown mail and translations. Templates use Rust-style expressions such as `user.name`, `items.len()` and `|c| c.score >= 80`."
+install = "cargo add oxblade@0.1 serde_json@1"
 
 [[feature]]
 title = "Laravel is the oracle"
-text = "A Laravel 13 app renders every case in the conformance suite with PHP, and CI compares oxblade's output with those bytes."
+text = "The conformance suite compares output bytes from paired templates rendered by oxblade and Laravel 13.39.0."
 
 [[feature]]
 title = "Blade, with Rust expressions"
-text = "The markup and directives are Blade's. Conditions are `bool`, nothing converts implicitly, and PHP's exact behaviour is there through explicit `php::` functions when a template needs it."
+text = "Templates use Blade markup and directives. Conditions require `bool` and conversions are explicit. Use the `php::` functions for PHP behaviour."
 
 [[feature]]
 title = "Components with typed props"
@@ -31,11 +31,11 @@ text = "`oxblade migrate` converts `.blade.php` views and marks what needs a per
 
 [[feature]]
 title = "Bounded renders"
-text = "Output size, loop iterations, collection expansion and nesting depth are limited per render, and templates can't read files, environment variables or configuration."
+text = "Render limits cover output size, loop iterations, collection expansion and nesting depth. The Laravel adapter exposes configuration through an explicit allow-list."
 
 [[example]]
 title = "Blade and oxblade side by side"
-text = "The page stays the same; the expressions become Rust."
+text = "Both templates iterate through posts and display a fallback when the list is empty."
 lang = "blade"
 code = """
 {{-- PHP Blade --}}

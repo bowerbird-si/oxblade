@@ -19,6 +19,7 @@ pub(super) fn request_url(setup: &Map<String, Json>) -> &str {
 pub(super) fn configure<L: Loader>(
     builder: EnvironmentBuilder<L>,
     setup: &Map<String, Json>,
+    use_dictionary: bool,
 ) -> EnvironmentBuilder<L> {
     let request_url = request_url(setup);
     let origin = request_url
@@ -42,7 +43,7 @@ pub(super) fn configure<L: Loader>(
     } else {
         builder
     };
-    let builder = if setup.get("translation").is_none() {
+    let builder = if !use_dictionary {
         builder
             .helper(
                 "__",

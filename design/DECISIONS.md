@@ -115,3 +115,10 @@ reason.
   precedence. The released framework exposes typed routing only, so the optional `route-named`
   feature accepts a fallback resolver an application can wire to newer framework APIs. Policy names
   are explicit at check time because the framework's policy methods carry no public name metadata.
+- **2026-12-04, WP27.** Apply one validated attribute path, share render budgets and follow
+  Blade's `@empty` and legacy echo rules. See [WP27](decisions/wp27.md).
+- **2026-12-04, WP28.** Carry limits through Laravel view operations and mail, and confine CLI
+  writes to their destinations. See [WP28](decisions/wp28.md).
+- **2026-12-04, WP29.** Release archives use registry formatting helpers and retain a
+  path-only test dependency from macros to the engine. Document the engine APIs and hide
+  its internal compiler pipeline in rustdoc. See [WP29](decisions/wp29.md).

@@ -110,6 +110,11 @@ impl TranslationRuntime {
 #[derive(Clone)]
 struct ApplicationTranslator(JsonTranslator);
 
+/// Adds the stock Laravel pagination labels as fallbacks to a JSON dictionary.
+pub fn with_pagination_defaults(dictionary: JsonTranslator) -> impl Translator + Clone {
+    ApplicationTranslator(dictionary)
+}
+
 impl ApplicationTranslator {
     fn pagination_default(&self, key: &str, locale: Option<&str>) -> Option<&'static str> {
         let default = match key {

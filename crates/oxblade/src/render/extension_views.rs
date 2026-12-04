@@ -31,7 +31,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         fragments: Option<&[&str]>,
     ) -> Result<String> {
-        if fragments.is_some_and(|names| names.len() > self.env.options.limits.expansion) {
+        if fragments.is_some_and(|names| names.len() > self.budget.remaining_expansion()) {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "fragment selection limit exceeded",
@@ -39,19 +39,18 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             ));
         }
         let source = self.env.loader.load(name)?;
-        let mut eval = self.env.evaluator(layers, self.request);
+        let mut eval = self
+            .env
+            .evaluator(layers, self.request, self.budget.clone());
+        if let Some(names) = fragments {
+            eval.charge_expansion(names.len())?;
+        }
         let full = self
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         let mut output = String::new();
         let mut append = |text: &str| {
-            if text.len() > self.remaining.saturating_sub(output.len()) {
-                return Err(Error::new(
-                    ErrorKind::Limit,
-                    "fragment output limit exceeded",
-                    None,
-                ));
-            }
+            self.budget.charge_output(text.len())?;
             output.push_str(text);
             Ok(())
         };
@@ -80,7 +79,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<IndexMap<String, String>> {
         let source = self.env.loader.load(name)?;
-        let mut eval = self.env.evaluator(layers, self.request);
+        let mut eval = self
+            .env
+            .evaluator(layers, self.request, self.budget.clone());
         self.named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         Ok(self
@@ -97,6 +98,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
     ) -> Result<String> {
         let span = Span::default();
+        for name in props.keys() {
+            crate::attributes::validate_name(name).map_err(|error| fault(error.to_string()))?;
+        }
         let attributes = props
             .into_iter()
             .enumerate()
@@ -140,7 +144,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<String> {
         let mut out = Buffer::default();
-        let mut eval = self.env.evaluator(layers, self.request);
+        let mut eval = self
+            .env
+            .evaluator(layers, self.request, self.budget.clone());
         let entries = eval.entries(items)?;
         self.each_values((name, binding), entries, empty, &mut eval, &mut out, None)
             .map_err(|error| self.diagnostic(error))?;

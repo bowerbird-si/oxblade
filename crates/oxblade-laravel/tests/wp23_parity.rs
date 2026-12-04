@@ -9,8 +9,8 @@ use std::{
 
 use laravel::{Application, testing::MakesConsoleRequests, view::view};
 use oxblade_laravel::{
-    BladeEngine, BladeServiceProvider, exists, first, fragments, fragments_if, nest, render_each,
-    render_sections, render_unless, render_when, routes,
+    BladeEngine, BladeServiceProvider, EachFallback, exists, first, fragments, fragments_if, nest,
+    render_each, render_sections, render_unless, render_when, routes,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -140,13 +140,22 @@ async fn adapter_uses_finder_layers_and_request_facts_for_view_operations() {
             "<main>x=&lt;one&gt;:request;</main>"
         );
         assert_eq!(
-            render_each("row", [4, 5], "item", None).unwrap().as_str(),
+            render_each("row", json!([4, 5]), "item", None)
+                .unwrap()
+                .as_str(),
             "0=4:request;1=5:request;"
         );
         assert_eq!(
-            render_each("absent", [0; 0], "item", Some("raw|<em>empty</em>"))
-                .unwrap()
-                .as_str(),
+            render_each(
+                "row",
+                json!([]),
+                "item",
+                Some(EachFallback::Html(laravel::view::Html::raw(
+                    "<em>empty</em>"
+                )))
+            )
+            .unwrap()
+            .as_str(),
             "<em>empty</em>"
         );
     })
@@ -346,4 +355,90 @@ async fn framework_debug_profile_controls_dump_and_die() {
             assert!(error.to_string().contains("@dd stopped rendering"));
         })
         .await;
+}
+
+#[cfg(feature = "mail")]
+#[tokio::test]
+async fn strip_tags_returns_plain_data_in_an_html_echo() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        r#"<div title="{{ mail::strip_tags(value) }}"></div>"#,
+    );
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .create();
+    app.scope(async || {
+        for value in ["A & B", "double \"quote\"", "single 'quote'", "雪 & \""] {
+            let html = view("page", json!({"value": value})).render().unwrap();
+            assert_eq!(
+                html.as_str(),
+                format!("<div title=\"{}\"></div>", oxblade::encode::e(value))
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn repeated_collections_and_trusted_fallback_respect_engine_limits() {
+    use laravel::view::Html;
+    use oxblade::engine::{Limits, Options};
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/row.blade.html", "{{ item }}");
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().options(Options {
+                    limits: Limits {
+                        expansion: 2,
+                        output: 16,
+                        ..Limits::default()
+                    },
+                    ..Options::default()
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        for size in 0..=4 {
+            let result = render_each("row", json!(vec!["x"; size]), "item", None);
+            if size <= 2 {
+                assert_eq!(result.unwrap().as_str(), "x".repeat(size));
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("collection expansion limit")
+                );
+            }
+        }
+        for size in [0, 1, 16, 17, 1000] {
+            let markup = "x".repeat(size);
+            let result = render_each(
+                "row",
+                json!([]),
+                "item",
+                Some(EachFallback::Html(Html::raw(markup.clone()))),
+            );
+            if size <= 16 {
+                assert_eq!(result.unwrap().as_str(), markup);
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("output limit exceeded")
+                );
+            }
+        }
+    })
+    .await;
 }

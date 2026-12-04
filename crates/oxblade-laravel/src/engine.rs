@@ -1,4 +1,4 @@
-use std::{cell::Cell, collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use laravel::{
     config::Config,
@@ -6,7 +6,7 @@ use laravel::{
     view::{DataLayers, Engine, Html, Template, TemplateError},
 };
 use oxblade::{
-    engine::{Environment, EnvironmentBuilder, Options, RequestContext},
+    engine::{Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RequestContext},
     eval::Helper,
     value::{Value, ValueMap},
 };
@@ -18,9 +18,10 @@ use crate::{
     commands::COMPILE_ONLY,
     finder::{Cache, FinderLoader, MailFormat, message},
     helpers::{self, fault, owned_json},
+    input,
     pagination::{PaginationRuntime, template_value},
     trust::data_field,
-    views::{Operation, VIEW_OPERATION, operation_response},
+    views::{EachInput, Operation, VIEW_OPERATION, operation_response, take_each_input},
 };
 
 #[cfg(feature = "mail")]
@@ -216,7 +217,7 @@ impl BladeEngine {
                 let service = helpers::framework(services.get::<T>(name))?;
                 let value = serde_json::to_value(project(&service))
                     .map_err(|error| fault(error.to_string()))?;
-                Ok(owned_json(value))
+                Ok(owned_json(input::check_owned(value)?))
             }),
         );
         self
@@ -241,6 +242,17 @@ impl Engine for BladeEngine {
         let mail = MailFormat::Html;
         let loader = FinderLoader::template(template, &self.cache, mail, self.locations.len())?;
         let status = loader.status.clone();
+        let source_layers = template.data_layers();
+        for fields in [
+            source_layers.shared,
+            source_layers.request,
+            source_layers.view,
+        ]
+        .into_iter()
+        .chain(template.old_input())
+        {
+            input::validate_map(fields)?;
+        }
         let mut builder = helpers::register(
             Environment::builder(loader)
                 .options(self.options)
@@ -250,6 +262,8 @@ impl Engine for BladeEngine {
                 .condition_helper("feature"),
             self,
             template,
+            #[cfg(feature = "mail")]
+            mail,
         );
         builder = self
             .translations
@@ -258,7 +272,6 @@ impl Engine for BladeEngine {
                 TemplateError::new(message(&error), template.path()).caused_by(error)
             })?;
         let env = self.configure(builder).build();
-        let source_layers = template.data_layers();
         if source_layers
             .markup
             .iter()
@@ -281,6 +294,16 @@ impl Engine for BladeEngine {
             .find(|(name, _)| name == VIEW_OPERATION)
             .map(|(_, markup)| serde_json::from_str::<Operation>(markup.as_str()))
             .transpose()?;
+        let budget = RenderBudget::new(self.options.limits);
+        let each = if matches!(operation, Some(Operation::Each)) {
+            Some(take_each_input().ok_or_else(|| fault("missing repeated view data"))?)
+        } else {
+            None
+        };
+        if let Some(EachInput::Html(html)) = &each {
+            budget.charge_output(html.as_str().len())?;
+            return Ok(operation_response(html.as_str().to_owned()));
+        }
         let trust = TrustedNodes::from_layers(source_layers);
         let session = template
             .session()
@@ -302,8 +325,8 @@ impl Engine for BladeEngine {
             context: &context,
             environment: template.config().app.env.as_str(),
             auth_user: &self.auth_user,
-            pagination_depth: Cell::new(0),
-            depth_limit: self.options.limits.depth.min(128),
+            budget: &budget,
+            limits: self.options.limits,
         };
         #[cfg(feature = "mail")]
         let mail_defaults: ValueMap<'_> = [
@@ -370,10 +393,12 @@ impl Engine for BladeEngine {
                     .map(|names| names.iter().map(String::as_str).collect::<Vec<_>>());
                 env.render_fragment_layers(name, layers, &request, names.as_deref())
             }
-            Some(Operation::Each {
-                ref binding,
-                ref items,
-            }) => env.render_each_layers(name, Value::Json(items), binding, None, layers, &request),
+            Some(Operation::Each) => {
+                let Some(EachInput::Items { items, binding }) = &each else {
+                    return Err(fault("missing repeated view collection").into());
+                };
+                env.render_each_layers(name, Value::Json(items), binding, None, layers, &request)
+            }
             None => env.render_layers(name, layers, &request, template.block()),
         }
         .map_err(diagnose)?;
@@ -384,22 +409,26 @@ impl Engine for BladeEngine {
 
         #[cfg(feature = "mail")]
         if status.used_mail_layout.get() && template.block().is_none() {
-            if mail == MailFormat::Html
-                && let Some((_, theme)) = source_layers
-                    .markup
-                    .iter()
-                    .find(|(key, _)| key == MAIL_THEME)
-            {
-                return Ok(Html::raw(oxblade_mail::render_html_with_theme(
-                    &rendered,
-                    theme.as_str(),
-                )));
-            }
+            let theme = source_layers
+                .markup
+                .iter()
+                .find(|(key, _)| key == MAIL_THEME)
+                .map(|(_, theme)| theme.as_str());
             let format = match mail {
                 MailFormat::Html => oxblade_mail::engine::Format::Html,
                 MailFormat::Text => oxblade_mail::engine::Format::Text,
             };
-            return Ok(Html::raw(format.finish(&rendered)));
+            let finished = format
+                .finish_bounded(&rendered, theme, budget.remaining_output())
+                .map_err(|error| {
+                    diagnose(oxblade::error::Error::new(
+                        oxblade::error::ErrorKind::Limit,
+                        error.to_string(),
+                        None,
+                    ))
+                })?;
+            budget.charge_output(finished.len()).map_err(diagnose)?;
+            return Ok(Html::raw(finished));
         }
 
         Ok(Html::raw(rendered))
@@ -414,8 +443,8 @@ struct RenderContext<'a, 'loader> {
     context: &'a Map<String, Json>,
     environment: &'a str,
     auth_user: &'a str,
-    pagination_depth: Cell<usize>,
-    depth_limit: usize,
+    budget: &'a RenderBudget,
+    limits: Limits,
 }
 
 impl<'a> RenderContext<'a, '_> {
@@ -436,6 +465,7 @@ impl<'a> RenderContext<'a, '_> {
             session: borrowed_map(self.session),
             context: borrowed_map(self.context),
             errors,
+            budget: Some(self.budget.clone()),
             ..Default::default()
         }
     }
@@ -463,13 +493,16 @@ impl<'a> PaginationRuntime<'a> for RenderContext<'a, '_> {
         }
     }
 
-    fn render_links(&self, name: &str, data: ValueMap<'a>) -> oxblade::error::Result<String> {
-        let depth = self.pagination_depth.get();
-        if depth >= self.depth_limit {
-            return Err(fault("pagination view render depth limit exceeded"));
+    fn limits(&self) -> Limits {
+        Limits {
+            output: self.budget.remaining_output(),
+            expansion: self.budget.remaining_expansion(),
+            ..self.limits
         }
-        self.pagination_depth.set(depth + 1);
-        let result = self.env.render_layers(
+    }
+
+    fn render_links(&self, name: &str, data: ValueMap<'a>) -> oxblade::error::Result<String> {
+        self.env.render_layers(
             name,
             [
                 ValueMap::new(),
@@ -479,9 +512,7 @@ impl<'a> PaginationRuntime<'a> for RenderContext<'a, '_> {
             ],
             &self.request(),
             None,
-        );
-        self.pagination_depth.set(depth);
-        result
+        )
     }
 }
 

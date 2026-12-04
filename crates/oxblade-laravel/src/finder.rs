@@ -134,7 +134,11 @@ impl<'a> FinderLoader<'a> {
         match finder.find_with(name, EXTENSIONS) {
             Ok(file) => Ok(Some(file)),
             Err(ViewError::NotFound { .. } | ViewError::UnknownNamespace { .. }) => Ok(None),
-            Err(error) => Err(Error::new(ErrorKind::Load, error.to_string(), None)),
+            Err(_) => Err(Error::new(
+                ErrorKind::Load,
+                "invalid view name or location",
+                None,
+            )),
         }
     }
 
@@ -310,12 +314,14 @@ impl Loader for FinderLoader<'_> {
             // A nested paginator render may already have the more specific diagnostic.
             let mut diagnosis = self.status.diagnosis.borrow_mut();
             if diagnosis.is_none() {
-                *diagnosis = Some(
-                    TemplateError::new(message(error), location.name)
-                        .line(location.line)
-                        .contents(text.to_owned())
-                        .caused_by(error.clone()),
-                );
+                let diagnostic = TemplateError::new(message(error), location.name)
+                    .line(location.line)
+                    .caused_by(error.clone());
+                *diagnosis = Some(if self.debug {
+                    diagnostic.contents(text.to_owned())
+                } else {
+                    diagnostic
+                });
             }
         }
     }

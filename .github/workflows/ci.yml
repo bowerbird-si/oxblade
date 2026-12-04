@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   kit:
-    uses: bowerbird-si/package-kit/.github/workflows/package.yml@a75f8716233fdece3d24d87ebc2c0e00e4290ffc # kit-v0.1.2
+    uses: bowerbird-si/package-kit/.github/workflows/package.yml@1f7f588764c914e6abf4422ffcd0aca848cf0b9d # kit-v0.2.6
 
   conformance:
     name: Laravel Blade oracle
@@ -37,3 +37,5 @@ jobs:
       - run: php conformance/translate/generate.php --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo run --locked -p oxblade-conformance --features render -- --check
+      - name: Check fuzz targets
+        run: cargo check --manifest-path fuzz/Cargo.toml --locked --bins

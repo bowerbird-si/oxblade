@@ -103,20 +103,20 @@ impl RouteAliases {
                     .is_some_and(|prefix| prefix.ends_with("::"))
         });
         let Some((&name, &(path, _))) = matches.next() else {
-            return Err(fail(format!("unknown route handler '{handler}'")));
+            return Err(fail("unknown route handler"));
         };
         if matches.any(|(_, (other, _))| *other != path) {
-            return Err(fail(format!("ambiguous route handler '{handler}'")));
+            return Err(fail("ambiguous route handler"));
         }
         self.route(name, params, absolute)
     }
 
-    fn build_named(&self, name: &str, _params: RouteArguments<'_>) -> laravel::Result<String> {
+    fn build_named(&self, _name: &str, _params: RouteArguments<'_>) -> laravel::Result<String> {
         #[cfg(feature = "route-named")]
         if let Some(router) = &self.named_router {
-            return router(name, _params);
+            return router(_name, _params);
         }
-        Err(fail(format!("unknown route alias '{name}'")))
+        Err(fail("unknown route alias"))
     }
 
     /// The registered aliases, in lexical order.

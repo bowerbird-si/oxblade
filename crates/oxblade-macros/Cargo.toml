@@ -24,7 +24,7 @@ serde_derive_internals = "0.29.1"
 syn = { version = "2", features = ["full", "visit"] }
 
 [dev-dependencies]
-oxblade.workspace = true
+oxblade = { path = "../oxblade" }
 trybuild = "1"
 
 [lints]

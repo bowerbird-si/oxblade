@@ -2,7 +2,7 @@
 
 mod programs;
 
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use crate::{
     error::Result,
@@ -42,6 +42,98 @@ impl Default for Limits {
     }
 }
 
+/// Resource counters shared by the renders that make up a response.
+#[derive(Clone, Debug)]
+pub struct RenderBudget(Rc<BudgetCounters>);
+
+#[derive(Debug)]
+struct BudgetCounters {
+    limits: Limits,
+    output: Cell<usize>,
+    iterations: Cell<usize>,
+    expansion: Cell<usize>,
+    depth: Cell<usize>,
+}
+
+impl RenderBudget {
+    /// Start a response budget with the supplied limits.
+    pub fn new(limits: Limits) -> Self {
+        Self(Rc::new(BudgetCounters {
+            limits,
+            output: Cell::new(limits.output),
+            iterations: Cell::new(limits.iterations),
+            expansion: Cell::new(limits.expansion),
+            depth: Cell::new(0),
+        }))
+    }
+
+    /// Return the output bytes still available to the response.
+    pub fn remaining_output(&self) -> usize {
+        self.0.output.get()
+    }
+
+    /// Charge bytes produced or buffered outside the core renderer.
+    pub fn charge_output(&self, bytes: usize) -> Result<()> {
+        consume(&self.0.output, bytes, "render output limit exceeded")
+    }
+
+    /// Return the collection entries still available to the response.
+    pub fn remaining_expansion(&self) -> usize {
+        self.0.expansion.get()
+    }
+
+    /// Charge collection entries materialized outside the core renderer.
+    pub fn charge_expansion(&self, entries: usize) -> Result<()> {
+        consume(
+            &self.0.expansion,
+            entries,
+            "collection expansion limit exceeded",
+        )
+    }
+
+    pub(crate) fn limits(&self) -> Limits {
+        self.0.limits
+    }
+
+    pub(crate) fn charge_iteration(&self) -> Result<()> {
+        consume(&self.0.iterations, 1, "loop iteration limit exceeded")
+    }
+
+    pub(crate) fn enter_view(&self, span: Option<crate::span::Span>) -> Result<ViewDepth> {
+        let depth = self.0.depth.get();
+        if depth >= self.limits().depth.min(128) {
+            return Err(crate::error::Error::new(
+                crate::error::ErrorKind::Limit,
+                "view render depth limit exceeded",
+                span,
+            ));
+        }
+        self.0.depth.set(depth + 1);
+        Ok(ViewDepth(self.clone()))
+    }
+
+    fn leave_view(&self) {
+        self.0.depth.set(self.0.depth.get() - 1);
+    }
+}
+
+fn consume(counter: &Cell<usize>, amount: usize, message: &'static str) -> Result<()> {
+    let remaining = counter
+        .get()
+        .checked_sub(amount)
+        .ok_or_else(|| crate::error::Error::new(crate::error::ErrorKind::Limit, message, None))?;
+    counter.set(remaining);
+    Ok(())
+}
+
+pub(crate) struct ViewDepth(RenderBudget);
+
+impl Drop for ViewDepth {
+    fn drop(&mut self) {
+        self.0.leave_view();
+    }
+}
+
 /// Options shared by renders from one environment.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -63,6 +155,8 @@ impl Default for Options {
 /// Request state supplied explicitly by the caller.
 #[derive(Clone, Debug)]
 pub struct RequestContext<'a> {
+    /// An optional response budget shared by render calls and their finalizers.
+    pub budget: Option<RenderBudget>,
     /// Current application environment.
     pub environment: String,
     /// Locale used by translations without an explicit locale.
@@ -100,6 +194,7 @@ impl<'a> RequestContext<'a> {
                 .collect()
         };
         std::borrow::Cow::Owned(Self {
+            budget: self.budget.clone(),
             environment: self.environment.clone(),
             locale: self.locale.clone(),
             session: bounded(&self.session),
@@ -115,6 +210,7 @@ impl<'a> RequestContext<'a> {
 impl Default for RequestContext<'_> {
     fn default() -> Self {
         Self {
+            budget: None,
             environment: "production".into(),
             locale: None,
             session: Default::default(),
@@ -294,6 +390,7 @@ impl<L: Loader> Environment<L> {
         &self,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         request: &RequestContext<'a>,
+        budget: RenderBudget,
     ) -> Evaluator<'a> {
         let services = Services {
             helpers: Arc::clone(&self.helpers),
@@ -310,10 +407,8 @@ impl<L: Loader> Environment<L> {
         Evaluator::configured(
             layers.into_iter().collect(),
             services,
-            self.options.limits.iterations,
-            self.options.limits.expansion,
-            self.options.limits.output,
-            self.options.limits.depth,
+            budget,
+            request.budget.is_some(),
         )
         .retain_shared_layers(self.shared_layers)
     }

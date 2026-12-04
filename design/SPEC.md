@@ -1,7 +1,8 @@
 # Rust Blade: a Blade template engine for Laravel for Rust
 
-Status: plan, 4 December 2026 (first version 3 December). Planning only: no engine code, no repository and no
-crate exist yet. Linear: GIN-2918 (the first plan) and GIN-3064 (full Blade parity).
+The design plan is dated 4 December 2026. See [the work-package status](STATUS.md) for implementation
+progress and [the 0.1.0 decision record](decisions/wp29.md) for the release API. Linear: GIN-2918 and
+GIN-3064.
 
 Rust Blade is our own template engine for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust`
 0.2.0): **all of Laravel's Blade**, with Rust-style expressions instead of PHP. Every Blade feature has a Rust
@@ -10,8 +11,9 @@ Blade equivalent, ported as it is where Rust allows and adjusted where Rust need
 for other migrations as a public crate. "Rust Blade" is the working title; the crate name is
 proposed under [name](#name) and needs the owner's approval.
 
-The PHP Blade examples are adapted from production views or written for this plan. The Laravel 13
-oracle renders the checked-in fixtures. Rust Blade must produce the same bytes.
+The PHP Blade examples are adapted from production views or written for this plan. The pinned Laravel 13.39.0
+oracle produces the expected bytes for the checked-in paired fixtures. The matrix records behaviour
+and documented differences beyond those comparisons.
 
 ## Contents
 
@@ -758,8 +760,11 @@ Rust Blade differs only in `@pushIf(maps, 'scripts')`. Both render:
 
 Register a shared dictionary with `EnvironmentBuilder::translator` and select each render's locale with
 `RequestContext::locale`. A helper's locale argument takes precedence over the request locale. Escaped echoes
-escape translated text. `@lang` and `@choice` write it as raw output, as in Blade. To export Laravel language
-arrays to the JSON layout, run `oxblade lang lang --out path/to/lang`.
+escape translated text. `@lang` and `@choice` write their resolved result as raw output for Blade compatibility.
+This includes replacement values and the original key when a translation is missing. Use
+`{{ __(key, replacements) }}` or `{{ trans_choice(key, count, replacements) }}` for dynamic keys and
+replacements in HTML text or quoted attributes. To export Laravel language arrays to the JSON layout,
+run `oxblade lang lang --out path/to/lang`.
 
 `{ name }` is shorthand for `{ name: name }`, as in a Rust struct literal.
 
@@ -828,8 +833,10 @@ The templates are the same; where the answers come from differs (see [the parity
 `#[oxblade::methods]`. Rendering is synchronous and `laravel::resolve` is async, so a service built by a
 factory, or one per request, is resolved in the handler and passed in the view model instead; `check` says
 which. (The framework reads built services synchronously for its own helpers, `container::built`; while that
-stays internal, the adapter takes the registered injectables once at boot.) `@use` brings a module of `#[oxblade::helper]` functions into scope under its last
-name (or `as` another).
+stays internal, the adapter takes the registered injectables once at boot.) `@use` aliases template paths.
+Register a helper under its full path with `EnvironmentBuilder::helper` or `BladeEngine::helper`.
+For example, importing `crate::support::icon_map` makes `icon_map::tint` resolve to the registered
+helper `crate::support::icon_map::tint`.
 
 ### Pagination and debugging
 
@@ -1069,7 +1076,7 @@ PHP-exact formatting; the app registers its own.
 | Framework | `route(name, params)`, `url(path)`, `asset(path)`, `vendor_asset(ns, path)`, `vite(..)`, `csrf_token()`, `csrf_field()`, `old(name, default)`, `session(key)`, `error(field)`, `feature(name)`, `head()`, `csp_nonce()`, `config(key)` (an allow-list) |
 | Formatting (PHP-exact) | `number_format(n, decimals, point, separator)`, `round(n, precision)`, `str::plural(word, n)`, `str::limit(s, n, end)`, `str::headline(s)`, `str::slug(s)`, `str::ucfirst(s)`, `php::ucfirst(s)` for PHP’s ASCII-only variant, `str::after_last(s, x)`, `number::file_size(bytes)`, `number::currency(n, code)`, `number::percentage(n)`, `date(d).format(php_format)`, `date(d).diff_for_humans()`, `date(d).to_iso_string()` (one form; the CLI emits it) |
 | Encoding | `json(v)` (as `@json`), `js(v)` (as `@js`) |
-| App | anything registered with `#[oxblade::helper]`, such as `icon_tint(icon)`, `flag_url(code)` |
+| App | functions registered with `EnvironmentBuilder::helper` or `BladeEngine::helper`, such as `icon_tint(icon)`, `flag_url(code)` |
 
 **Formatting must match PHP byte for byte.** The production views call `number_format` 777 times, and Rust's
 rounding is not PHP's: PHP rounds half away from zero after a pre-rounding step, Rust's `format!` rounds the
@@ -1346,9 +1353,12 @@ The call site is the same in both:
 `laravel::view::Attributes`, which prints a `true` attribute as a bare `disabled` where Blade prints
 `disabled="disabled"`. Blade's rules, from `ComponentAttributeBag.php`:
 
-- Values are escaped **on entry**: literal attributes with echoes through `sanitizeComponentAttribute`,
-  defaults inside `merge()` through `e()`. Printing the bag doesn't escape again; it trims each value and
-  replaces `"` with `\"`.
+- Ordinary bound values, legacy component and slot attribute maps, and escaped merge defaults are
+  encoded on entry. Printing a bag trims each value and applies HTML attribute encoding while preserving
+  existing HTML entities. This also protects quoted attribute boundaries when using
+  `merge(defaults, false)`. Dynamic names must be valid HTML attribute names. Use an application
+  allowlist when names come from users, because valid attribute names can still select executable or
+  URL-bearing behavior.
 - `true` prints `name="name"`, except `x-data` and `wire:*`, which print `x-data=""`; `false` and `None`
   print nothing.
 - `class` and `style` append to the default: `implode(' ', array_unique([default, given]))` over the two
@@ -1357,12 +1367,9 @@ The call site is the same in both:
 - Where a value enters the bag (literal, bound, forwarded with `{{ attributes }}`, or default) decides how it
   was escaped, so each path gets conformance cases, with quotes, entities, `x-data`, styles and slot
   attributes.
-- **One deliberate difference: no double escaping.** A literal attribute with an echo on a component
-  (`<x-ui.panel title="{{ $q }}">`) is escaped on entry, and the component's `{{ $title }}` escapes it again,
-  so `Tom & Jerry` shows as `Tom &amp;amp; Jerry`. The production app has 35 such attributes (counted on 4 December
-  2026; the first round's estimate of 84 counted more than component tags). Rust Blade escapes once. To keep parity, those attributes become bound ones (`:title="$q"`) in
-  PHP on `main` first, a small pull request that also fixes the live site; then both apps print the same
-  bytes.
+- A literal attribute echo forwarded through the bag is escaped once in both engines. For a declared
+  component prop, Laravel escapes the value on entry and again when it is echoed in the body.
+  Given `Tom & Jerry`, Laravel emits `Tom &amp;amp; Jerry` and oxblade emits `Tom &amp; Jerry`.
 
 ### Named slots and slot attributes
 
@@ -1522,6 +1529,8 @@ Both render:
   `A`, an included view pushes `B`, and the page then pushes `C`, the stack prints `ACB`, not `ABC`. The
   engine models this, and the conformance suite has the case.
 - `@once` and `*Once` keys are per render.
+- Oxblade escapes ordinary `@stack` fallback values like regular echoes. Explicitly trusted HTML can
+  be used as a fallback.
 
 ### Layouts
 
@@ -1699,6 +1708,13 @@ escaped as `\/`, non-ASCII as `\u00e3`, and `<`, `>`, `&`, `'`, `"` as `\u003C`,
 maps through `JSON.parse('…')`. Neither is `serde_json`'s default output, so both are implemented and tested
 against PHP. The production app uses `@js` 132 times and `@json` 17 times.
 
+JSON encoding is iterative and charges output and expansion. The encoding depth is the directive's
+own argument (default 512). In partial-output mode the encoder can continue past that depth, as in Blade.
+An explicit `@json` flag list replaces Blade's default HTML-safe flags. Keep the default flags or include
+`hex_tag`, `hex_amp`, `hex_apos` and `hex_quot` explicitly when embedding JSON in a script. `@js` always
+adds its required flags. Borrowed JSON integers through `u64::MAX` are emitted as exact decimal digits.
+JavaScript numbers can lose precision above `2^53 - 1` when read back, including through `JSON.parse`.
+
 ### Alpine, htmx and literal `@`
 
 The production app mixes Alpine into Blade 535 times. Plain HTML attributes are never parsed as expressions, so `:class`,
@@ -1743,7 +1759,7 @@ views today.
 | `{{ $x }}` (6,000+) | `{{ x }}` | Same | `e()` escaping, double encoding on; trusted HTML (Blade's `Htmlable`) prints unescaped. Numbers and bools print with Rust's `Display`; `php::echo` prints as PHP's `echo`, where a migrated template needs it |
 | `{!! $x !!}` (27) | `{!! x !!}` | Differs | Only trusted HTML ([provenance](#trusted-markup-in-view-models)); a plain string is an error. Blade prints any string raw, which is how XSS gets in |
 | `{{-- --}}`, `@{{ }}`, `@{!! !!}`, `@@`, `@verbatim` | same | Same | Whitespace rules W4, W7, W12 |
-| `{{{ $x }}}` (Laravel 4's escaped echo, still compiled) | same | Same | |
+| `{{{ $x }}}` (Laravel 4's escaped echo, still compiled) | same | Same | Triple-brace echoes always double-encode existing entities. The double-encoding setting applies to regular escaped echoes. |
 | `Blade::withoutDoubleEncoding()` | `.double_encode(false)` | Same | |
 | `Blade::stringable(Money::class, fn)` | `.stringable("money", fn)` with `#[shape(display = "money")]` on the field | Adjusted | Values reach the engine as JSON, not objects; a type prints as it serializes, or through a named display handler |
 | `Blade::setEchoFormat`, `usingEchoFormat` | the template kind | Adjusted | HTML or plain text (`Template::is_plain_text`), the only use Laravel makes of it |
@@ -1753,7 +1769,7 @@ views today.
 | Blade | Rust Blade | Status | Note |
 | --- | --- | --- | --- |
 | `@if`, `@elseif`, `@else`, `@unless` (1,942 / 29) | same | Adjusted | Conditions are `bool` (Rust); `filled`, `isset`, `is_empty` say what PHP's truthiness meant, `php::boolval` keeps it where needed |
-| `@isset`, also with several arguments, `@empty` (30) | same | Same | |
+| `@isset`, also with several arguments, `@empty` (30) | same | Same | `@empty` follows PHP's empty-value rules. Missing, null, false, zero, `"0"`, empty strings and empty collections select the empty branch. Whitespace-only strings select the nonempty branch. |
 | `@switch`, `@case`, `@default`, `@break` (8) | same | Adjusted | Fall-through kept; `@case` compares strictly (PHP's `switch` is loose), and the CLI turns cases PHP would match loosely into `php::loose_eq` conditions |
 | `@auth`, `@guest`, `@elseauth`, `@elseguest` (36 / 4) | same | Adjusted | A user the middleware shares, per guard, since templates can't ask the auth system |
 | `@can`, `@cannot`, `@canany`, `@elsecan`, `@elsecannot`, `@elsecanany` (1) | same | Adjusted | Answers come from an abilities snapshot built in the handler, since policies may be async ([abilities](#auth-checks-abilities-and-feature-flags)) |
@@ -1770,8 +1786,8 @@ views today.
 | `@forelse` … `@empty` (60) | same | Same | |
 | `@for ($i = 0; $i < $n; $i++)` (8) | `@for (i in 0..n)` | Adjusted | Ranges, `step_by`, `rev` |
 | `@while` | same | Same | With `let mut` bindings |
-| `@break`, `@continue`, with conditions or a numeric depth (`@break(2)`) (66 / 11) | same | Same | |
-| `$loop` and its fields | `loop` | Same | snake_case: `index`, `iteration`, `remaining`, `count`, `first`, `last`, `even`, `odd`, `depth`, `parent` |
+| `@break`, `@continue`, with conditions or a numeric depth (`@break(2)`) (66 / 11) | same | Adjusted | Oxblade restores loop metadata when a numeric jump leaves inner loops. Laravel can leave the inner metadata on its loop stack when the compiled PHP jump skips its cleanup, so later `loop.depth` and `loop.parent` values can differ. |
+| `$loop` and its fields | `loop` | Adjusted | Restored on numeric jumps as described above. Fields use snake_case: `index`, `iteration`, `remaining`, `count`, `first`, `last`, `even`, `odd`, `depth`, `parent` |
 
 **PHP in templates**
 
@@ -1780,7 +1796,7 @@ views today.
 | `@php` … `@endphp` (421) | `@code` … `@endcode` | Adjusted | Rust statements ([by example](#php-becomes-code)); the CLI translates |
 | `@php($x = 1)` | `@let(x = 1)`, `@code(x += 1)` | Adjusted | |
 | `@unset($x)` | `@unset(x)` | Same | |
-| `@use('App\Models\Flight')`, `@use('function App\helpers\x')`, `@use('const …')` | `@use(crate::models::flight)`, `@use(crate::helpers::x)` | Adjusted | Brings `#[oxblade::helper]` modules into scope; `{a, b}` groups and `as` work |
+| `@use('App\Models\Flight')`, `@use('function App\helpers\x')`, `@use('const …')` | `@use(crate::models::flight)`, `@use(crate::helpers::x)` | Adjusted | Aliases paths registered by the app. Use `EnvironmentBuilder::helper` or `BladeEngine::helper` to register a helper by its full name. Imports support `{a, b}` groups and `as`. |
 | `@inject('metrics', Metrics::class)` | `@inject(metrics: crate::Metrics)` | Adjusted | Services registered as built (`app.instance`); factory and per-request services come through the view model, since rendering can't await `laravel::resolve` |
 | Any PHP expression | the [expression language](#expressions) | Adjusted | Rust's semantics; PHP's oddities through `php::` helpers from `laravel-rust-format` |
 | `<?php … ?>`, PHP functions and classes not ported | none | Not applicable | The CLI marks them `RUST-BLADE-TODO` |
@@ -1793,7 +1809,7 @@ views today.
 | `@class`, `@style` (112), also on a component tag | same | Same | On a component tag they merge into its attribute bag, as Blade's do |
 | `@checked`, `@selected`, `@disabled`, `@readonly`, `@required` (29 / 102) | same | Same | |
 | `@bool` | same | Same | |
-| `@csrf`, `@method` (135 / 61) | same | Same | Token from `Template::session()` |
+| `@csrf`, `@method` (135 / 61) | same | Differs | Oxblade HTML-encodes the value attribute for methods and CSRF tokens, including the core `csrf_field()` helper. Laravel interpolates the value raw. The bytes are identical for ordinary method names and framework-issued tokens. |
 | `@error('field', 'bag')` … `@enderror` (45), `$errors`, `old()` | same, `message`, `errors`, `old()` | Same | |
 | `@json($x, flags, depth)` (17), `@js` (132), `Js::from` | `@json(x)`, `@json(x, [pretty_print, unescaped_slashes], 64)`, `@js(x)` | Adjusted | PHP-exact, flags by name; `@js` of an empty list or map is `[]` or `{}`, other lists and maps `JSON.parse('…')`, strings in single quotes |
 
@@ -1804,9 +1820,9 @@ views today.
 | `@include`, `@includeIf`, `@includeWhen`, `@includeUnless`, `@includeFirst`, `@includeIsolated`, `@each` (163) | same, data as maps | Same | |
 | `Blade::include('includes.input', 'input')` | `.alias_include("includes.input", "input")` | Same | |
 | `@extends` (also with data), `@extendsFirst`, `@section`, `@endsection`, `@stop`, `@show`, `@append`, `@overwrite`, `@yield`, `@parent` | same | Same | |
-| `@push`, `@prepend`, `@pushOnce` and `@prependOnce` (with or without a key), `@pushIf`, `@elsePushIf`, `@elsePush`, `@stack`, `@once` (with or without a key) (45 / 14 / 11 / 3) | same | Same | Grouped by render depth |
+| `@push`, `@prepend`, `@pushOnce` and `@prependOnce` (with or without a key), `@pushIf`, `@elsePushIf`, `@elsePush`, `@stack`, `@once` (with or without a key) (45 / 14 / 11 / 3) | same | Adjusted | Pushes group by render depth. Oxblade escapes ordinary `@stack` fallback values like regular echoes. Explicitly trusted HTML can be used as a fallback. |
 | `@fragment` … `@endfragment`, `fragmentIf` | same | Same | A fragment that doesn't exist renders the whole view, as PHP's `fragment()` falls back to the full contents |
-| `fragments([..])`, `fragmentsIf` | `Environment::render_fragments`, `render_fragments_if` and adapter `fragments`, `fragments_if` | Adjusted | Concatenates in selection or capture order after one render. The Laravel for Rust `View::fragment` API still takes one block. |
+| `fragments([..])`, `fragmentsIf` | `Environment::render_fragments`, `render_fragments_if` and adapter `fragments`, `fragments_if` | Adjusted | Concatenates in selection or capture order after one render. Each missing fragment name contributes the whole rendered view. Validate names against an allowlist if the requested fragment controls what a caller may see. |
 | `View::renderSections()` | `Environment::render_sections`, adapter `render_sections` | Same | Returns named captures in order using the active view's data and request facts. |
 
 **Components**
@@ -1820,7 +1836,7 @@ views today.
 | `$slot->isEmpty()`, `hasActualContent()`, `toHtml()`, `attributes` | `slot.is_empty()`, … | Same | |
 | `$component` inside slot content (`{{ $component->formatted() }}`) | `component.formatted()` | Same | The class component's fields and exposed methods, from the caller's slot |
 | `$attributes` and all its methods, including `when`, `unless`, `all`, `$attributes['class']` and `merge(.., escape: false)` | `attributes`, indexed access and immutable bag methods | Adjusted | Use returned bags for setters or unsetters. Higher-order `when` and `unless` use explicit boolean conditions or predicate closures and a transformation closure. |
-| An echo in a literal attribute on a component tag (`title="{{ $q }}"`, 35 in the app) | same | Differs | Escaped once, where Blade escapes twice (`&amp;amp;`); the app binds those attributes in PHP first ([attribute bags](#components)) |
+| An echo in a literal attribute on a component tag (`title="{{ $q }}"`, 35 in the app) | same | Differs | Both engines escape a forwarded bag attribute once. If declared as a prop and echoed into the body, Laravel emits `Tom &amp;amp; Jerry` for `Tom & Jerry` and oxblade emits `Tom &amp; Jerry`. |
 | `:$user` shorthand, `::class` for Alpine, bare attributes, `{{ $attributes }}` | `:$user` (the `$` stays as tag syntax: it marks the shorthand, not a variable), the rest the same | Adjusted | |
 | `<x-dynamic-component>` | same | Same | |
 | `@component`, `@endcomponent`, `@slot`, `@endslot`, `@componentFirst` | same | Same | |
@@ -1847,14 +1863,14 @@ views today.
 | `View::share` | the framework's shared data | Same | |
 | `View::composer`, `View::creator` (7 composers) | `creator`, `composer` | Adjusted | Typed request-time callbacks and their shapes are reused for checking registered roots. |
 | `View::first`, `View::exists` | core environment and Laravel adapter `first`, `exists` | Same | The adapter uses the live framework view finder. |
-| `View::nest`, `renderWhen`, `renderUnless`, `renderEach` | `nest`, `render_when`, `render_unless`, `render_each` | Adjusted | Uses the active request. Nesting attaches rendered child markup and repeated partials get isolated item scopes. |
-| `Blade::render($string, $data)`, `Blade::renderComponent` | `oxblade::render_str`, `render_component` | Same | |
+| `View::nest`, `renderWhen`, `renderUnless`, `renderEach` | `nest`, `render_when`, `render_unless`, `render_each` | Adjusted | Uses the active request. Nesting attaches rendered child markup and repeated partials get isolated item scopes. The host `render_each` helper takes an owned `serde_json::Value` containing a list or map. Use `EachFallback::View(name)` to render a fallback view, or `EachFallback::Html(laravel::view::Html::raw(markup))` for explicitly trusted markup. For an HTML fallback, the partial name must resolve to a Blade view so its engine's render limits apply. The adapter does not interpret `raw\|` in host-supplied strings. |
+| `Blade::render($string, $data)`, `Blade::renderComponent` | `Environment::render_str`, `Environment::render_component` | Adjusted | Both methods use the loader and extensions on the existing environment. Component rendering accepts a prop map and uses an empty slot. |
 | `Blade::directive`, `bindDirective` | `.directive(..)`, `.directive_fn(..)` | Adjusted | [Extending](#extending-rust-blade): PHP directives return PHP code; ours expand to template source or run a Rust function |
 | `prepareStringsForCompilationUsing` | `.prepare_source(..)` | Same | Sees the original source, as in Laravel |
 | `Blade::precompiler`, `Blade::extend` | `.precompiler(..)` | Adjusted | Laravel runs these after raw blocks are set aside and component tags compiled to PHP; here they see the source with `@verbatim`, `@php`/`@code` and comments masked. Extensions that rewrite PHP output have no equivalent |
 | `view:cache` | `blade:cache` | Adjusted | Compiles every view and fails on an error; compiled programs live in each process's memory, so there is nothing on disk to warm |
 | `view:clear` | none | Not applicable | No compiled files; a deploy or a restart starts clean |
-| Pagination views (`->links()`, 56) | `paginator.links()` | Adjusted | The adapter rebuilds the paginator methods and numbered link window from the framework's serialized paginator. Adapter tests compare every stock pagination view with Laravel, including Bootstrap 3/4/5, Semantic UI, Tailwind and all simple variants, and exercise an app's published overrides under `resources/views/vendor/pagination`. |
+| Pagination views (`->links()`, 56) | `paginator.links()` | Adjusted | The adapter rebuilds the paginator methods and numbered link window from the framework's serialized paginator. Numbered paginators support `appends(map)`, `appends(key, value)`, `fragment()` and `fragment(text)`. Query and fragment setters return a paginator value to chain or rebind. A custom links view can count its `elements` with `elements.len()`. Adapter tests compare every stock pagination view with Laravel, including Bootstrap 3/4/5, Semantic UI, Tailwind and all simple variants, and exercise an app's published overrides under `resources/views/vendor/pagination`. |
 | Higher-order collection messages (`$xs->map->name`, `->each->delete()`) | Key-preserving collection closures for known receivers, with explicit TODOs for unsafe or ambiguous cases | Adjusted | The CLI converts pure property and mapped method projections. Move `each` and other side-effecting callbacks into application code. |
 | `View::addNamespace`, `View::addLocation` | adapter `namespace`, `location`, `catalogue_view` | Adjusted | Nested views can search ordered fallback locations. Explicit catalogue entries cover framework-only namespaces and embedded templates. |
 | Mail Markdown components (`<x-mail::message>`, `button`, `panel`, `table`, themes) | `oxblade-mail` | Same | Milestone M9: Laravel's components and themes, CommonMark, CSS inlining, the text version |
@@ -1862,32 +1878,29 @@ views today.
 
 ## Extending Rust Blade
 
-Everything an app does to Blade in a service provider has a builder method on the engine. The production app's
-registration, with each extension point:
+Register a helper on the environment builder, or on `oxblade_laravel::BladeEngine` for use in a
+Laravel for Rust service provider. Register it by its qualified template name to use `@use`.
 
 ```rust
-app.views().engine(
-    "blade.html",
-    oxblade_laravel::Blade::new()
-        .helpers(crate::views::helpers())                 // #[oxblade::helper] functions and modules
-        .methods(crate::views::methods())                 // #[oxblade::methods] on view-model types and services
-        .components(crate::views::components())           // #[oxblade::component] class components
-        .component_namespace("nightshade", nightshade::components()) // Blade::componentNamespace
-        .anonymous_component_path("resources/views/dashboard", "dashboard")
-        .alias_include("includes.input", "input")         // Blade::include
-        .directive("money", "{{ number_format({0}, 2) }} €")          // Blade::directive, as template source
-        .directive_fn("datetime", |args, out, cx| {                   // Blade::directive, as a function
-            out.escaped(&cx.format_date(args.date(0)?, "m/d/Y H:i")?)
-        })
-        .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun")) // Blade::if
-        .stringable("money", |value| format_money(value))             // Blade::stringable
-        .precompiler(|source| source.replace("@datetime(", "@datetime_fn("))
-        .composer(["layouts.*"], |view| SidebarCounts::from(view))    // View::composer, typed result
-        .translator(oxblade::translate::JsonTranslator::load("lang", "en")?.with_fallback("en"))
-        .routes(crate::views::route_aliases())            // route() names
-        .assets(crate::support::assets::url),             // asset()
+use std::sync::Arc;
+use oxblade::{engine::Environment, loader::MemoryLoader, value::Value};
+
+let views = MemoryLoader::new().view(
+    "price",
+    "@use(crate::views::currency){{ currency() }}",
 );
+let env = Environment::builder(views)
+    .helper(
+        "crate::views::currency",
+        Arc::new(|_| Ok(Value::string("EUR"))),
+    )
+    .build();
+
+assert_eq!(env.render_json("price", &serde_json::json!({}))?, "EUR");
 ```
+
+With a standalone `Checker`, add a `check::Signature` to `Checker::helpers` under the same name.
+The adapter's `BladeEngine::helper` registers the runtime callback.
 
 - **Template directives** expand at compile time: `{0}`, `{1}` are the arguments as written, `{args}` all of
   them. The expansion is parsed and checked like any template text, and drops the newline after it as a PHP
@@ -1918,17 +1931,9 @@ page logic is tested Rust. The production views hold 421 `@php` blocks and about
    such code in place.
 3. **A formatting helper**, for presentation of a single value: `number_format`, `str::plural`,
    `date(..).format(..)`. PHP-exact.
-4. **An app helper or method**, for small pure functions of the app (`IconMap::tint`, `Flags::url`):
-
-   ```rust
-   /// `{{ icon_tint(icon) }}`: the tint class for an icon or an emoji stored in data.
-   #[oxblade::helper]
-   pub fn icon_tint(icon: &str) -> &'static str {
-       crate::support::icon_map::tint(icon)
-   }
-   ```
-
-   The macro records the signature, so `check` validates `icon_tint(42)` as a type error.
+4. **An app helper or method**, for small pure functions of the app. Register the callable using
+   `EnvironmentBuilder::helper` or `BladeEngine::helper`. The [extension example](#extending-rust-blade)
+   shows registration and use from a template.
 5. **A class component**, when a component computes something from its props. Blade has class components
    too (`App\View\Components\…`); here the class is a Rust struct and the template stays:
 
@@ -2298,7 +2303,7 @@ don't push for a merge.
 - Loops over lists, maps and ranges only; `loop` only inside one.
 - Component calls: required props passed, prop types, unknown named slots, kebab-case to snake_case.
 - Includes: each partial in the scope of each caller.
-- Helper calls: argument count and types, from `#[oxblade::helper]` signatures.
+- Helper calls: argument count and types, from signatures registered in `Checker::helpers`.
 - `route('name', …)`: the name exists (alias or handler path) and the parameters fit the route's
   placeholders.
 - Arithmetic and `+` between the right types; casts from types that convert; closures typed from the list
@@ -2351,9 +2356,8 @@ pub struct CityShow {
   struct and serde's common attributes (`rename`, `rename_all`, `skip`, `skip_serializing_if`, `default`,
   `flatten`, `tag`, `content`, `untagged`, `with`); an attribute it doesn't understand is a compile error
   that asks for an explicit `#[shape(as = …)]`. The core implements `Shape` for the standard library,
-  `serde_json::Value` (as `Any`), `indexmap`, and, behind features, `jiff` 1, `ulid`, `rust_decimal`, and the
-  framework's `Html`, paginators and models (a `laravel-rust` feature **of the core crate**: the orphan rule
-  lets only the crate that owns `Shape` implement it for another crate's type, so the adapter can't). View models are checked as they
+  `serde_json::Value` (as `Any`), `indexmap`, and, behind features, `jiff` 1, `ulid`, `uuid` and
+  `rust_decimal`. The core's `Html` type represents trusted markup. View models are checked as they
   **serialize** (what the template receives); class-component props as they **deserialize** (what a call
   site may pass).
 - Absent, nullable and required are three different things: a field with `skip_serializing_if` may be
@@ -2370,8 +2374,8 @@ pub struct CityShow {
   registry of named types, so a component prop can be typed `CountryCard`.
 - `#[derive(oxblade::View)]` registers the view name and type with `inventory` and adds
   `oxblade::view(model)`, so a handler can't pass the wrong struct to a view.
-- `#[derive(oxblade::Shared)]` registers shared data; `#[oxblade::helper]`, `#[oxblade::methods]` and
-  `#[oxblade::component]` register helpers, methods and class components with their signatures.
+- `#[derive(oxblade::Shared)]` registers shared data. `#[oxblade::methods]` and `#[oxblade::component]`
+  generate method and component registrations. Helpers use explicit builder registration.
 - The checker's types: bool, integer, float, string, `Text`, trusted HTML, date, `Option<T>`, list, tuple,
   map, struct, enum, closure, range, paginator, service and `Any` (for `serde_json::Value` fields, with a
   warning). Inference is bidirectional where it must be: a collection method pushes its element, key and
@@ -2589,8 +2593,8 @@ lossless mode, and stable migration output (snapshot tests).
 ### Fuzzing and properties
 
 `cargo-fuzz` targets, run nightly: lexer and parser, expressions, render with arbitrary data (no panic,
-limits hold), escaping (differential against a reference implementation), `@json`/`@js` (the output parses
-back to the input), and migrate. Property tests: escaping is idempotent only where PHP's is, `format` matches
+limits hold), escaping (differential against a reference implementation), `@json`/`@js` (output parses
+with the same structure and a tolerance for numeric comparisons), and migrate. Property tests: escaping is idempotent only where PHP's is, `format` matches
 `format!` on generated specs.
 
 ### Security
@@ -2656,10 +2660,10 @@ own fits. It is also distinct from `rustblade`. Search is covered by the crates.
 | `oxblade` | The engine: lexer, parser, compiler, VM, collections, `check`. No framework dependency |
 | `oxblade-laravel` | The adapter for Laravel for Rust; re-exports the core. What an app adds |
 | `oxblade-macros` | The derives and attribute macros, re-exported by `oxblade` |
-| `oxblade-cli` | The `oxblade` binary: `migrate`, `report` |
+| `oxblade-cli` | The `oxblade` binary: `migrate`, `lang`, `report` |
 | `oxblade-mail` | Laravel's Markdown mail components (M9) |
 
-Code in this plan writes `oxblade::` for the engine and its macros (`#[oxblade::helper]`) and
+Code in this plan writes `oxblade::` for the engine and its macros (such as `#[oxblade::component]`) and
 `oxblade_laravel::` for the adapter. "Rust Blade" stays the descriptive phrase in the README ("Blade templates
 for Rust").
 
@@ -2705,20 +2709,8 @@ need no licence, but they are credited.
   `voku/portable-ascii` and Carbon, all MIT; `sprintf` adds PHP's behaviour (PHP licence: behaviour only, no
   code copied).
 
-**The README's credits and trust line** (draft):
-
-> Oxblade brings Laravel's [Blade](https://laravel.com/docs/blade) templates to Rust: the same directives,
-> components, slots and stacks, with Rust expressions instead of PHP, and byte-for-byte the same HTML as
-> Blade renders. It ports all of Blade (`illuminate/view`, MIT) and differs where Rust does: Rust-style
-> expressions and `@code` blocks instead of PHP, no I/O during rendering, typed props, and trusted HTML
-> only in `{!! !!}`; `COMPATIBILITY.md` lists every feature. The design learned from
-> [`rustblade`](https://github.com/Arsalan-Khan17/RustBlade) (MIT OR Apache-2.0) and the lexer from
-> [`blade-syntax`](https://github.com/roderio/blade-rs) (MIT OR Apache-2.0); see `CREDITS.md`. It is a community package,
-> not affiliated with or endorsed by Laravel.
->
-> Used in production across multiple projects.
-
-The trust line goes in only once it is true: at least two of our apps serve production traffic through it.
+The [README](../README.md) records the verified parity scope and credits. The
+[upstream notice index](../CREDITS.md) points to the notices included in the release archives.
 
 ## Repository layout
 
@@ -2729,7 +2721,7 @@ the owner's approval). The migration CLI lives in it because it shares the lexer
 oxblade/
   Cargo.toml                workspace
   crates/oxblade/           lexer, parser, compiler, VM, values, escaping, whitespace, checker, collections, lang
-  crates/oxblade-macros/    #[derive(View)], #[derive(Shared)], #[oxblade::helper], #[oxblade::component]
+  crates/oxblade-macros/    #[derive(View)], #[derive(Shared)], #[oxblade::methods], #[oxblade::component]
   crates/oxblade-laravel/   Engine, service provider, framework helpers, route aliases, abilities, pagination views, blade:check, blade:cache
   crates/oxblade-mail/      Laravel's Markdown mail components and themes (M9)
   crates/oxblade-cli/       the `oxblade` binary: migrate, report

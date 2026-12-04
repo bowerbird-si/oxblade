@@ -1,6 +1,8 @@
-use std::sync::LazyLock;
+use std::{fmt::Write, sync::LazyLock};
 
-use regex::{Captures, Regex};
+use regex::Regex;
+
+use crate::{LimitExceeded, html::Output};
 
 mod entities;
 
@@ -9,17 +11,40 @@ mod entities;
 /// Laravel collapses runs of two or more CR/LF characters to two LFs,
 /// then decodes HTML 4 entities once. The result retains Markdown notation.
 pub fn render_text(component_text: &str) -> String {
+    render_text_bounded(component_text, usize::MAX).unwrap_or_default()
+}
+
+pub(crate) fn render_text_bounded(
+    component_text: &str,
+    limit: usize,
+) -> Result<String, LimitExceeded> {
     static NEWLINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\r\n]{2,}").unwrap());
     static ENTITIES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"&(#(?:[xX][0-9a-fA-F]+|[0-9]+)|[a-zA-Z][a-zA-Z0-9]*);").unwrap()
     });
+    if component_text.len() > limit.saturating_mul(16) {
+        return Err(LimitExceeded);
+    }
     let text = NEWLINES.replace_all(component_text, "\n\n");
-    ENTITIES
-        .replace_all(&text, |matched: &Captures<'_>| {
-            let entity = &matched[1];
-            decode_entity(entity).unwrap_or_else(|| matched[0].to_owned())
-        })
-        .into_owned()
+    let mut output = Output::new(limit);
+    let mut start = 0;
+    for matched in ENTITIES.captures_iter(&text) {
+        let Some(entity) = matched.get(0) else {
+            continue;
+        };
+        output
+            .write_str(&text[start..entity.start()])
+            .map_err(|_| LimitExceeded)?;
+        let decoded = decode_entity(&matched[1]);
+        output
+            .write_str(decoded.as_deref().unwrap_or(entity.as_str()))
+            .map_err(|_| LimitExceeded)?;
+        start = entity.end();
+    }
+    output
+        .write_str(&text[start..])
+        .map_err(|_| LimitExceeded)?;
+    Ok(output.text)
 }
 
 fn decode_entity(entity: &str) -> Option<String> {

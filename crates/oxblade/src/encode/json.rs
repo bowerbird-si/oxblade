@@ -85,6 +85,7 @@ impl ops::BitOr for JsonFlags {
 
 /// A key in an insertion-ordered PHP array or JSON object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ArrayKey<'a> {
     /// A signed integer key.
     Integer(i64),
@@ -102,6 +103,7 @@ impl<'a> From<&'a str> for ArrayKey<'a> {
 pub type Entries<'a> = Box<dyn Iterator<Item = (ArrayKey<'a>, &'a dyn JsonValue)> + 'a>;
 
 /// A borrowed view of a value that the encoders can consume.
+#[non_exhaustive]
 pub enum JsonKind<'a> {
     /// The null value.
     Null,
@@ -109,6 +111,8 @@ pub enum JsonKind<'a> {
     Bool(bool),
     /// A signed PHP integer.
     Integer(i64),
+    /// A JSON integer above the signed 64-bit range.
+    Unsigned(u64),
     /// A double-precision PHP float.
     Float(f64),
     /// A string as UTF-8 bytes.
@@ -133,6 +137,8 @@ impl JsonValue for serde_json::Value {
             Self::Number(value) => {
                 if let Some(integer) = value.as_i64() {
                     JsonKind::Integer(integer)
+                } else if let Some(integer) = value.as_u64() {
+                    JsonKind::Unsigned(integer)
                 } else {
                     JsonKind::Float(value.as_f64().unwrap_or(f64::INFINITY))
                 }
@@ -154,6 +160,7 @@ impl JsonValue for serde_json::Value {
 
 /// An encoding failure reported by PHP's JSON encoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EncodeError {
     /// A container exceeds the requested depth.
     Depth,
@@ -163,6 +170,10 @@ pub enum EncodeError {
     NonFiniteFloat,
     /// A container recursively references itself.
     Recursion,
+    /// Encoding would exceed the available output bytes.
+    OutputLimit,
+    /// Encoding would expand too many collection entries.
+    ExpansionLimit,
 }
 
 impl fmt::Display for EncodeError {
@@ -172,6 +183,8 @@ impl fmt::Display for EncodeError {
             Self::InvalidUtf8 => "Malformed UTF-8 characters, possibly incorrectly encoded",
             Self::NonFiniteFloat => "Inf and NaN cannot be JSON encoded",
             Self::Recursion => "Recursion detected",
+            Self::OutputLimit => "render output limit exceeded during JSON encoding",
+            Self::ExpansionLimit => "collection expansion limit exceeded during JSON encoding",
         })
     }
 }
@@ -187,14 +200,7 @@ pub fn json(
     flags: Option<JsonFlags>,
     depth: Option<i32>,
 ) -> Result<String, EncodeError> {
-    let flags = flags.unwrap_or(JsonFlags::BLADE_DEFAULT);
-    let mut encoder = Encoder {
-        flags,
-        max_depth: depth.unwrap_or(512).try_into().unwrap_or(0),
-        output: String::new(),
-    };
-    encoder.value(value, value.json_kind())?;
-    Ok(encoder.output)
+    encode_json(value, flags, depth, EncodingLimits::UNBOUNDED).map(|(text, _)| text)
 }
 
 /// Encode a value as Laravel's `Js::from` (Blade's `@js`).
@@ -206,73 +212,178 @@ pub fn js(
     flags: JsonFlags,
     depth: Option<i32>,
 ) -> Result<String, EncodeError> {
+    encode_js(value, flags, depth, EncodingLimits::UNBOUNDED).map(|(text, _)| text)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EncodingLimits {
+    pub(crate) output: usize,
+    pub(crate) expansion: usize,
+}
+
+impl EncodingLimits {
+    const UNBOUNDED: Self = Self {
+        output: usize::MAX,
+        expansion: usize::MAX,
+    };
+}
+
+pub(crate) fn encode_json(
+    value: &dyn JsonValue,
+    flags: Option<JsonFlags>,
+    depth: Option<i32>,
+    limits: EncodingLimits,
+) -> Result<(String, usize), EncodeError> {
+    let flags = flags.unwrap_or(JsonFlags::BLADE_DEFAULT);
+    let mut encoder = Encoder::new(flags, depth, limits);
+    encoder.value(value, value.json_kind())?;
+    Ok((
+        encoder.output.text,
+        limits.expansion - encoder.remaining_entries,
+    ))
+}
+
+pub(crate) fn encode_js(
+    value: &dyn JsonValue,
+    flags: JsonFlags,
+    depth: Option<i32>,
+    limits: EncodingLimits,
+) -> Result<(String, usize), EncodeError> {
     let required =
         flags | JsonFlags::BLADE_DEFAULT | JsonFlags::UNESCAPED_UNICODE | JsonFlags::THROW_ON_ERROR;
-    let mut encoder = Encoder {
-        flags: required | JsonFlags::INVALID_UTF8_SUBSTITUTE,
-        max_depth: depth.unwrap_or(512).try_into().unwrap_or(0),
-        output: String::new(),
-    };
+    let mut encoder = Encoder::new(required | JsonFlags::INVALID_UTF8_SUBSTITUTE, depth, limits);
     let kind = value.json_kind();
     let is_string = matches!(kind, JsonKind::String(_));
+    if is_string && flags.contains(JsonFlags::NUMERIC_CHECK) {
+        // Laravel drops the two outside bytes after numeric conversion.
+        encoder.output.limit = limits.output.saturating_add(2);
+    }
     encoder.value(value, kind)?;
-    let encoded = encoder.output;
+    let encoded = encoder.output.text;
+    let entries = limits.expansion - encoder.remaining_entries;
+    let mut output = Sink::new(limits.output);
     if is_string {
-        // Laravel uses byte-based substr even when NUMERIC_CHECK removes the quotes.
         let end = encoded.len().saturating_sub(1);
         let contents = encoded.get(1..end).unwrap_or_default();
-        return Ok(format!("'{contents}'"));
+        output.push('\'')?;
+        output.push_str(contents)?;
+        output.push('\'')?;
+    } else if encoded != "[]" && encoded != "{}" && encoded.starts_with(['"', '{', '[']) {
+        output.push_str("JSON.parse('")?;
+        write_string(&mut output, &encoded, required, false)?;
+        output.push_str("')")?;
+    } else {
+        return Ok((encoded, entries));
     }
-    if encoded != "[]" && encoded != "{}" && encoded.starts_with(['"', '{', '[']) {
-        let mut output = String::from("JSON.parse('");
-        write_string(&mut output, &encoded, required, false);
-        output.push_str("')");
-        return Ok(output);
+    Ok((output.text, entries))
+}
+
+struct Sink {
+    text: String,
+    limit: usize,
+}
+
+impl Sink {
+    fn new(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            limit,
+        }
     }
-    Ok(encoded)
+
+    fn remaining(&self) -> usize {
+        self.limit - self.text.len()
+    }
+
+    fn push_str(&mut self, text: &str) -> Result<(), EncodeError> {
+        if text.len() > self.remaining() {
+            return Err(EncodeError::OutputLimit);
+        }
+        self.text.push_str(text);
+        Ok(())
+    }
+
+    fn push(&mut self, ch: char) -> Result<(), EncodeError> {
+        self.push_str(ch.encode_utf8(&mut [0; 4]))
+    }
+
+    fn formatted(&mut self, args: fmt::Arguments<'_>) -> Result<(), EncodeError> {
+        self.write_fmt(args).map_err(|_| EncodeError::OutputLimit)
+    }
+}
+
+impl fmt::Write for Sink {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.push_str(text).map_err(|_| fmt::Error)
+    }
 }
 
 struct Encoder {
     flags: JsonFlags,
     max_depth: usize,
-    output: String,
+    remaining_entries: usize,
+    output: Sink,
 }
 
 struct Container<'a> {
     entries: Entries<'a>,
     list: bool,
     first: bool,
-}
-
-impl<'a> Container<'a> {
-    fn array(entries: Entries<'a>, force_object: bool) -> Self {
-        if force_object {
-            return Self {
-                entries,
-                list: false,
-                first: true,
-            };
-        }
-        let entries: Vec<_> = entries.collect();
-        let list = entries
-            .iter()
-            .zip(0..)
-            .all(|((key, _), index)| *key == ArrayKey::Integer(index));
-        Self {
-            entries: Box::new(entries.into_iter()),
-            list,
-            first: true,
-        }
-    }
+    entries_reserved: bool,
 }
 
 impl Encoder {
+    fn new(flags: JsonFlags, depth: Option<i32>, limits: EncodingLimits) -> Self {
+        Self {
+            flags,
+            max_depth: depth.unwrap_or(512).try_into().unwrap_or(0),
+            remaining_entries: limits.expansion,
+            output: Sink::new(limits.output),
+        }
+    }
+
+    fn charge_entry(&mut self) -> Result<(), EncodeError> {
+        self.remaining_entries = self
+            .remaining_entries
+            .checked_sub(1)
+            .ok_or(EncodeError::ExpansionLimit)?;
+        Ok(())
+    }
+
+    fn array<'a>(&mut self, entries: Entries<'a>) -> Result<Container<'a>, EncodeError> {
+        if self.flags.contains(JsonFlags::FORCE_OBJECT) {
+            return Ok(Container {
+                entries,
+                list: false,
+                first: true,
+                entries_reserved: false,
+            });
+        }
+        let mut items = Vec::new();
+        let mut list = true;
+        for (key, value) in entries {
+            self.charge_entry()?;
+            // Even the shortest JSON representation needs a byte per entry.
+            if items.len() >= self.output.remaining() {
+                return Err(EncodeError::OutputLimit);
+            }
+            list &= key == ArrayKey::Integer(items.len() as i64);
+            items.push((key, value));
+        }
+        Ok(Container {
+            entries: Box::new(items.into_iter()),
+            list,
+            first: true,
+            entries_reserved: true,
+        })
+    }
+
     fn value<'a>(
         &mut self,
         value: &'a dyn JsonValue,
         kind: JsonKind<'a>,
     ) -> Result<(), EncodeError> {
-        let Some(container) = self.write_value(kind)? else {
+        let Some(container) = self.write_value(kind, 0)? else {
             return Ok(());
         };
         let root = std::ptr::from_ref(value);
@@ -281,21 +392,24 @@ impl Encoder {
         while let Some(depth) = containers.len().checked_sub(1) {
             let (origin, frame) = &mut containers[depth];
             if let Some((key, value)) = frame.entries.next() {
+                if !frame.entries_reserved {
+                    self.charge_entry()?;
+                }
                 if !frame.first {
-                    self.output.push(',');
+                    self.output.push(',')?;
                 }
                 frame.first = false;
-                self.indent(depth + 1);
+                self.indent(depth + 1)?;
                 if !frame.list {
                     match key {
                         ArrayKey::Integer(key) => {
-                            let _ = write!(self.output, "\"{key}\"");
+                            self.output.formatted(format_args!("\"{key}\""))?;
                         }
                         ArrayKey::String(key) => self.string(key, true)?,
                     }
-                    self.output.push(':');
+                    self.output.push(':')?;
                     if self.flags.contains(JsonFlags::PRETTY_PRINT) {
-                        self.output.push(' ');
+                        self.output.push(' ')?;
                     }
                 }
                 let origin = std::ptr::from_ref(value);
@@ -303,21 +417,16 @@ impl Encoder {
                     if !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
                         return Err(EncodeError::Recursion);
                     }
-                    self.output.push_str("null");
-                } else if let Some(container) = self.write_value(value.json_kind())? {
+                    self.output.push_str("null")?;
+                } else if let Some(container) = self.write_value(value.json_kind(), depth + 1)? {
                     ancestors.insert(origin);
                     containers.push((origin, container));
                 }
             } else {
-                if depth >= self.max_depth
-                    && !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR)
-                {
-                    return Err(EncodeError::Depth);
-                }
                 if !frame.first {
-                    self.indent(depth);
+                    self.indent(depth)?;
                 }
-                self.output.push(if frame.list { ']' } else { '}' });
+                self.output.push(if frame.list { ']' } else { '}' })?;
                 ancestors.remove(origin);
                 containers.pop();
             }
@@ -328,42 +437,53 @@ impl Encoder {
     fn write_value<'a>(
         &mut self,
         kind: JsonKind<'a>,
+        depth: usize,
     ) -> Result<Option<Container<'a>>, EncodeError> {
+        if matches!(kind, JsonKind::Array(_) | JsonKind::Object(_))
+            && depth >= self.max_depth
+            && !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR)
+        {
+            return Err(EncodeError::Depth);
+        }
         let container = match kind {
             JsonKind::Null => {
-                self.output.push_str("null");
+                self.output.push_str("null")?;
                 return Ok(None);
             }
             JsonKind::Bool(value) => {
-                self.output.push_str(if value { "true" } else { "false" });
+                self.output.push_str(if value { "true" } else { "false" })?;
                 return Ok(None);
             }
             JsonKind::Integer(value) => {
-                let _ = write!(self.output, "{value}");
+                self.output.formatted(format_args!("{value}"))?;
+                return Ok(None);
+            }
+            JsonKind::Unsigned(value) => {
+                self.output.formatted(format_args!("{value}"))?;
                 return Ok(None);
             }
             JsonKind::Float(value) => return self.float(value).map(|()| None),
             JsonKind::String(value) => return self.string(value, false).map(|()| None),
-            JsonKind::Array(entries) => {
-                Container::array(entries, self.flags.contains(JsonFlags::FORCE_OBJECT))
-            }
+            JsonKind::Array(entries) => self.array(entries)?,
             JsonKind::Object(entries) => Container {
                 list: false,
                 first: true,
                 entries,
+                entries_reserved: false,
             },
         };
-        self.output.push(if container.list { '[' } else { '{' });
+        self.output.push(if container.list { '[' } else { '{' })?;
         Ok(Some(container))
     }
 
-    fn indent(&mut self, depth: usize) {
+    fn indent(&mut self, depth: usize) -> Result<(), EncodeError> {
         if self.flags.contains(JsonFlags::PRETTY_PRINT) {
-            self.output.push('\n');
+            self.output.push('\n')?;
             for _ in 0..depth {
-                self.output.push_str("    ");
+                self.output.push_str("    ")?;
             }
         }
+        Ok(())
     }
 
     fn string(&mut self, input: &[u8], key: bool) -> Result<(), EncodeError> {
@@ -374,9 +494,16 @@ impl Encoder {
         } else {
             None
         };
+        if (key || !self.flags.contains(JsonFlags::NUMERIC_CHECK))
+            && !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR)
+            && replacement != Some('\0')
+            && input.len() / 4 > self.output.remaining()
+        {
+            return Err(EncodeError::OutputLimit);
+        }
         let Some(text) = decode_utf8(input, replacement) else {
             if self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
-                self.output.push_str(if key { "\"\"" } else { "null" });
+                self.output.push_str(if key { "\"\"" } else { "null" })?;
                 return Ok(());
             }
             return Err(EncodeError::InvalidUtf8);
@@ -387,20 +514,19 @@ impl Encoder {
         {
             return match number {
                 Numeric::Integer(value) => {
-                    let _ = write!(self.output, "{value}");
+                    self.output.formatted(format_args!("{value}"))?;
                     Ok(())
                 }
                 Numeric::Float(value) => self.float(value),
             };
         }
-        write_string(&mut self.output, &text, self.flags, true);
-        Ok(())
+        write_string(&mut self.output, &text, self.flags, true)
     }
 
     fn float(&mut self, value: f64) -> Result<(), EncodeError> {
         if !value.is_finite() {
             if self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
-                self.output.push('0');
+                self.output.push('0')?;
                 return Ok(());
             }
             return Err(EncodeError::NonFiniteFloat);
@@ -416,49 +542,52 @@ impl Encoder {
         let (mantissa, exponent) = rounded.split_once('e').unwrap_or((&rounded, "0"));
         let exponent = exponent.parse::<i32>().unwrap_or(0);
         if !(-4..17).contains(&exponent) {
-            self.output.push_str(mantissa);
+            self.output.push_str(mantissa)?;
             if fraction_digits == 0 {
-                self.output.push_str(".0");
+                self.output.push_str(".0")?;
             }
-            let _ = write!(self.output, "e{exponent:+}");
+            self.output.formatted(format_args!("e{exponent:+}"))?;
         } else {
-            self.decimal(mantissa, exponent);
+            self.decimal(mantissa, exponent)?;
         }
         Ok(())
     }
 
-    fn decimal(&mut self, mantissa: &str, exponent: i32) {
+    fn decimal(&mut self, mantissa: &str, exponent: i32) -> Result<(), EncodeError> {
         let mantissa = match mantissa.strip_prefix('-') {
             Some(mantissa) => {
-                self.output.push('-');
+                self.output.push('-')?;
                 mantissa
             }
             None => mantissa,
         };
         let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
         if exponent < 0 {
-            self.output.push_str("0.");
-            self.output
-                .extend(std::iter::repeat_n('0', (-exponent - 1) as usize));
-            self.output.push_str(whole);
-            self.output.push_str(fraction);
+            self.output.push_str("0.")?;
+            for _ in 0..(-exponent - 1) {
+                self.output.push('0')?;
+            }
+            self.output.push_str(whole)?;
+            self.output.push_str(fraction)?;
         } else {
             let places = exponent as usize;
-            self.output.push_str(whole);
+            self.output.push_str(whole)?;
             if places < fraction.len() {
                 let (integer, decimals) = fraction.split_at(places);
-                self.output.push_str(integer);
-                self.output.push('.');
-                self.output.push_str(decimals);
+                self.output.push_str(integer)?;
+                self.output.push('.')?;
+                self.output.push_str(decimals)?;
             } else {
-                self.output.push_str(fraction);
-                self.output
-                    .extend(std::iter::repeat_n('0', places - fraction.len()));
+                self.output.push_str(fraction)?;
+                for _ in fraction.len()..places {
+                    self.output.push('0')?;
+                }
                 if self.flags.contains(JsonFlags::PRESERVE_ZERO_FRACTION) {
-                    self.output.push_str(".0");
+                    self.output.push_str(".0")?;
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -478,9 +607,14 @@ fn numeric_string(input: &[u8]) -> Option<Numeric> {
     value.is_finite().then_some(Numeric::Float(value))
 }
 
-fn write_string(output: &mut String, text: &str, flags: JsonFlags, quotes: bool) {
+fn write_string(
+    output: &mut Sink,
+    text: &str,
+    flags: JsonFlags,
+    quotes: bool,
+) -> Result<(), EncodeError> {
     if quotes {
-        output.push('"');
+        output.push('"')?;
     }
     for ch in text.chars() {
         let escaped = match ch {
@@ -498,7 +632,7 @@ fn write_string(output: &mut String, text: &str, flags: JsonFlags, quotes: bool)
             '\n' => "\\n",
             '\r' => "\\r",
             '\0'..='\u{1f}' => {
-                let _ = write!(output, "\\u{:04x}", ch as u32);
+                output.formatted(format_args!("\\u{:04x}", ch as u32))?;
                 continue;
             }
             _ if !ch.is_ascii()
@@ -507,18 +641,19 @@ fn write_string(output: &mut String, text: &str, flags: JsonFlags, quotes: bool)
                         && !flags.contains(JsonFlags::UNESCAPED_LINE_TERMINATORS))) =>
             {
                 for unit in ch.encode_utf16(&mut [0; 2]) {
-                    let _ = write!(output, "\\u{unit:04x}");
+                    output.formatted(format_args!("\\u{unit:04x}"))?;
                 }
                 continue;
             }
             _ => {
-                output.push(ch);
+                output.push(ch)?;
                 continue;
             }
         };
-        output.push_str(escaped);
+        output.push_str(escaped)?;
     }
     if quotes {
-        output.push('"');
+        output.push('"')?;
     }
+    Ok(())
 }

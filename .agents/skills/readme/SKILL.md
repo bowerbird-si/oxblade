@@ -14,8 +14,10 @@ and backed by a check (`STANDARDS.md` sections 4 and 16).
 
 ## Section order
 
-1. `# <package name>`, the badge row, then one paragraph: what it does and for whom. For a port, name
-   the PHP package and the version it follows ("A port of mews/captcha 3.5 to Laravel for Rust").
+1. `# <package name>`, the badge row, then one paragraph: what it does and for whom. A port's first
+   sentence starts with "Rust port of [`vendor/package`](link): " (or "Go port of …"): people and agents
+   search for the PHP name, which our crate names don't contain. Keywords and topics carry it too
+   (`STANDARDS.md` 16, findability).
 2. **Quick start**: install plus a short program. It lives in the package's examples (a Rust example, a
    Go `Example` function) and compiles in CI; the README shows the same code. When it needs an app (a
    service provider, a route, a validation rule), it compiles but doesn't run on its own; say so.
@@ -42,7 +44,7 @@ badges beside it.
 | # | Badge | Rust | Go |
 | --- | --- | --- | --- |
 | 1 | CI | ✓ | ✓ |
-| 2 | Status | `pre-release` until the first release, then `alpha`, `beta` or `stable` (`[package] status`), plus the maintenance status when it isn't `active` | same |
+| 2 | Status | `pre-release` until the changelog has a dated release section, then `alpha`, `beta` or `stable` (`[package] status`), plus the maintenance status when it isn't `active` | same |
 | 3 | Registry | crates.io version, once released | pkg.go.dev reference, once tagged |
 | 4 | Docs | docs.rs once released, otherwise the guide | the guide |
 | 5 | PHP parity | ports: level and fixture count from `parity.toml` | same |
@@ -50,8 +52,11 @@ badges beside it.
 | 7 | Licence | MIT (left out for a released Rust port, to stay within seven) | MIT |
 | 8 | Safety | `unsafe` forbidden (every first-party library crate), or OpenSSF Scorecard once its report is published | Scorecard once published |
 
-The docs badge links the guide on the docs site once `[readme] listed = true`, and `docs/index.md` before.
-After a release, set `status` to `alpha`, `beta` or `stable` and run `scripts/kit readme`.
+The docs badge links the guide on the docs site when `[readme] listed = true`, and `docs/index.md` otherwise.
+Set `listed = true` as soon as the package's listing is approved, before the site lists it: the site only
+lists packages that say `true` at the pinned commit.
+In the release pull request that adds the first dated changelog section, set `status` to `alpha`, `beta`
+or `stable` and run `scripts/kit readme`; the badges then stay the same when the tag is created.
 
 Never: download counts (until they are worth showing), stars, "made with", social badges, or a badge for
 something CI doesn't check.

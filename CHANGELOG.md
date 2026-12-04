@@ -6,15 +6,28 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
+First alpha release of oxblade.
+
 ### Added
 
-- The Blade engine: lexer, parser, compiler and renderer for Laravel 13's Blade with Rust-style
-  expressions, template inheritance, stacks, components and slots, and output that matches Laravel's
-  byte for byte on the conformance cases.
-- Laravel's collection, string, number and date helpers, and explicit `php::` functions.
-- Translations: Laravel's lookup, replacements and plural rules.
-- `oxblade-laravel`: the view engine and service provider for Laravel for Rust, with routing, auth,
-  CSRF, pagination views and `blade:check`.
-- `oxblade-mail`: Laravel's mail Markdown components and themes.
-- `oxblade-cli`: the `oxblade migrate` command for PHP Blade views.
-- Render limits on output size, iterations, collection expansion and nesting depth.
+- `oxblade` renders Blade layouts, sections, stacks, components, slots and fragments with Rust-style
+  expressions. The suite compares paired templates with Laravel 13.39.0.
+- Templates can use Laravel collection, string, number and date helpers, explicit `php::` functions,
+  and translations with Laravel replacements and plural rules.
+- View operations include rendering inline templates and components, selecting fragments, collecting
+  sections and registering extensions such as helpers, directives, composers and precompilers.
+- `oxblade-macros` supplies the `Shape`, `View` and `Shared` derives and the `component`, `methods` and
+  `expose` attributes. The checker validates templates against view-model shapes and registered
+  signatures.
+- `oxblade-laravel` integrates the engine with Laravel for Rust 0.2, including request helpers,
+  authorization, CSRF, translations, pagination, nested and repeated views, and the `blade:check`
+  and `blade:cache` commands.
+- `oxblade-mail` renders Laravel's Markdown mail components and themes in HTML and text.
+- The `oxblade` command migrates PHP Blade templates with `migrate`, replays subsequent changes
+  with `migrate --diff`, exports language dictionaries with `lang` and summarizes reports with
+  `report`.
+- Core rendering limits output size, loop iterations, collection expansion and nesting depth.
+  The adapter carries render limits through repeated views, pagination and mail finalization.
+- Migration output paths are checked for symlinks. Updated outputs replace regular files atomically.

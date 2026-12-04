@@ -63,7 +63,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let layout = if parent.read_only {
                     self.read_child(&layout_source, &parent.template.nodes, &lookup, node.span)
                 } else {
-                    let mut eval = self.env.evaluator(first.into_iter().chain(rest), request);
+                    let mut eval = self.env.evaluator(
+                        first.into_iter().chain(rest),
+                        request,
+                        self.budget.clone(),
+                    );
                     eval.with_view(ValueMap::new(), false, |eval| {
                         self.named_view(name, &layout_source, eval, Some(node.span), None)
                     })
@@ -117,7 +121,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &Evaluator<'a>,
         span: Span,
     ) -> Option<Result<Buffer>> {
-        if self.frames.len() >= self.env.options.limits.depth.min(128)
+        if self.request.budget.is_some()
+            || self.frames.len() >= self.env.options.limits.depth.min(128)
             || !self.env.extensions.creators.is_empty()
             || !self.env.extensions.composers.is_empty()
         {

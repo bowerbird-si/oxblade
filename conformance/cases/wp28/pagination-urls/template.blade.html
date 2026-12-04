@@ -1,0 +1,4 @@
+@let(cities = cities.appends({q:'hello world', x:'a&b'})){{ cities.url(2) }}
+@let(cities = cities.appends('q', 'changed').fragment('top')){{ cities.url(3) }}
+{{ cities.fragment() }}
+{{ cities.links('links', {tag:'A&B'}) }}

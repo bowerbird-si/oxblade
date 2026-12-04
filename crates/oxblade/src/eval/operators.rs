@@ -61,6 +61,9 @@ pub(super) fn binary<'a>(op: &BinaryOp, left: &Value<'a>, right: &Value<'a>) -> 
                     Rem => left % right,
                     _ => return Err(fault("invalid float operation")),
                 };
+                if !value.is_finite() {
+                    return Err(fault("float overflow"));
+                }
                 Value::Float(value)
             }
             _ => return Err(incompatible(left, right)),

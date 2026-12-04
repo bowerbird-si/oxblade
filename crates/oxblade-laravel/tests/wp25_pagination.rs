@@ -86,3 +86,74 @@ async fn every_stock_pagination_view_matches_laravel() {
 async fn published_pagination_views_override_the_stock_views() {
     assert_pagination(true).await;
 }
+
+#[tokio::test]
+async fn custom_links_see_the_modified_paginator_and_the_numbered_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(
+        views.join("page.blade.html"),
+        "{{ p.appends({q:'hello world', x:'a&b'}).fragment('top').links('links', {tag:'A&B'}) }}",
+    )
+    .unwrap();
+    fs::write(views.join("links.blade.html"), "{{ tag }}:{{ paginator.current_page() }}:{{ elements.len() }}:{{ paginator.next_page_url() }}").unwrap();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .create();
+    app.scope(async || {
+        let wire = json!({
+            "path": "https://example.test/places", "first_page_url": "https://example.test/places?page=1",
+            "prev_page_url": null, "next_page_url": "https://example.test/places?page=2",
+            "current_page": 1, "per_page": 2, "last_page": 4, "total": 8,
+            "from": 1, "to": 2, "data": [1, 2]
+        });
+        let result = view("page", json!({"p": wire})).render().unwrap();
+        assert_eq!(result.as_str(), "A&amp;B:1:1:https://example.test/places?q=hello%20world&amp;x=a%26b&amp;page=2#top");
+    }).await;
+}
+
+#[tokio::test]
+async fn pagination_subviews_share_the_outer_render_iteration_budget() {
+    use oxblade::engine::{Limits, Options};
+
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(views.join("single.blade.html"), "{{ p.links('links') }}").unwrap();
+    fs::write(
+        views.join("double.blade.html"),
+        "{{ p.links('links') }}{{ p.links('links') }}",
+    )
+    .unwrap();
+    fs::write(
+        views.join("links.blade.html"),
+        "@foreach(n in [1, 2]){{ n }}@endforeach",
+    )
+    .unwrap();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().options(Options {
+                    limits: Limits {
+                        iterations: 3,
+                        ..Limits::default()
+                    },
+                    ..Options::default()
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let wire: Value = serde_json::from_str(BASELINE.lines().next().unwrap()).unwrap();
+        let data = json!({"p": wire["wire"]});
+        assert_eq!(view("single", &data).render().unwrap().as_str(), "12");
+        let error = view("double", &data).render().unwrap_err().to_string();
+        assert!(error.contains("loop iteration limit exceeded"), "{error}");
+    })
+    .await;
+}

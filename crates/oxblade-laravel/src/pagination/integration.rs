@@ -1,16 +1,22 @@
 use oxblade::{
     encode::{ArrayKey, JsonKind, JsonValue},
+    engine::Limits,
     error::{Error, ErrorKind, Result},
     value::{Arg, Object, Value, ValueMap},
 };
 use serde_json::Value as Json;
 use std::fmt;
 
-use super::{InvalidPaginator, PageElement, PaginatorKind, PaginatorView};
+use super::{InvalidPaginator, PageElement, PaginatorKind, PaginatorView, urls::QueryArgument};
 /// Connects paginator views to the environment rendering the surrounding template.
 pub trait PaginationRuntime<'a> {
     /// Renders the selected link view with its paginator and pagination window.
     fn render_links(&self, name: &str, data: ValueMap<'a>) -> Result<String>;
+
+    /// Returns the limits used by pagination materialization.
+    fn limits(&self) -> Limits {
+        Limits::default()
+    }
 
     /// Converts a wire field, preserving the caller's data and trust policy.
     fn value(&'a self, wire: &'a Json) -> Value<'a> {
@@ -30,7 +36,7 @@ pub fn template_value<'a>(
     }))
 }
 
-fn fault(message: impl Into<String>) -> Error {
+pub(super) fn fault(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Render, message, None)
 }
 
@@ -65,7 +71,7 @@ impl<'a> PaginatorObject<'a> {
             if data.type_name() != "map" {
                 return Err(fault("paginator links data must be a map"));
             }
-            for (key, value) in data.entries(100_000)? {
+            for (key, value) in data.entries(self.runtime.limits().expansion)? {
                 fields.insert(key.display()?, value);
             }
         }
@@ -73,7 +79,12 @@ impl<'a> PaginatorObject<'a> {
         if self.view.kind() == PaginatorKind::LengthAware {
             let elements = links
                 .elements()
-                .map(|(key, element)| (key as i64, Value::object(Element(element))))
+                .map(|(key, element)| {
+                    (
+                        key as i64,
+                        Value::object(Element(element, self.runtime.limits())),
+                    )
+                })
                 .collect();
             fields.insert(
                 "elements".to_owned(),
@@ -117,7 +128,7 @@ impl<'a> Object<'a> for PaginatorObject<'a> {
                 ("is_empty", []) => Value::Bool(view.count() == 0),
                 ("is_not_empty", []) => Value::Bool(view.count() != 0),
                 ("items", []) => Value::List(
-                    self.entries(100_000)?
+                    self.entries(self.runtime.limits().expansion)?
                         .into_iter()
                         .map(|(_, item)| item)
                         .collect(),
@@ -132,30 +143,86 @@ impl<'a> Object<'a> for PaginatorObject<'a> {
                 ("has_more_pages", []) => Value::Bool(view.has_more_pages()),
                 ("on_first_page", []) => Value::Bool(view.on_first_page()),
                 ("on_last_page", []) => Value::Bool(view.on_last_page()),
-                ("previous_page_url", []) => {
-                    view.previous_page_url().map_or(Value::Null, Value::string)
-                }
-                ("next_page_url", []) => view.next_page_url().map_or(Value::Null, Value::string),
+                ("previous_page_url", []) => view
+                    .previous_url()
+                    .map_or(Value::Null, |url| Value::string(url.to_owned())),
+                ("next_page_url", []) => view
+                    .next_url()
+                    .map_or(Value::Null, |url| Value::string(url.to_owned())),
                 ("url", [Arg::Value(page)]) => {
                     view.url(integer(page)?).map_or(Value::Null, Value::string)
+                }
+                ("fragment", []) => view
+                    .fragment()
+                    .map_or(Value::Null, |value| Value::string(value.to_owned())),
+                ("fragment", [Arg::Value(value)]) if value.is_null() => view
+                    .fragment()
+                    .map_or(Value::Null, |value| Value::string(value.to_owned())),
+                ("fragment", [Arg::Value(value)]) => {
+                    let fragment = value
+                        .as_str()
+                        .ok_or_else(|| fault("pagination fragment must be text"))?;
+                    if fragment.len() > self.runtime.limits().output {
+                        return Err(fault("pagination fragment output limit exceeded"));
+                    }
+                    let mut paginator = self.clone();
+                    paginator.view.set_fragment(fragment);
+                    Value::object(paginator)
+                }
+                ("appends", [Arg::Value(key)] | [Arg::Value(key), Arg::Value(_)])
+                    if key.is_null() =>
+                {
+                    Value::object(self.clone())
+                }
+                ("appends", [Arg::Value(map)] | [Arg::Value(map), Arg::Value(_)])
+                    if matches!(map.type_name(), "map" | "list") =>
+                {
+                    let mut limits = self.runtime.limits();
+                    let arguments = map
+                        .entries(limits.expansion)?
+                        .into_iter()
+                        .map(|(key, value)| {
+                            QueryArgument::new(&key.display()?, &value, &mut limits)
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let mut paginator = self.clone();
+                    paginator.view.append_query(&arguments);
+                    Value::object(paginator)
+                }
+                ("appends", [Arg::Value(key)] | [Arg::Value(key), Arg::Value(_)]) => {
+                    let key = key
+                        .as_str()
+                        .ok_or_else(|| fault("pagination query key must be text"))?;
+                    let value = match args.as_slice() {
+                        [_, Arg::Value(value)] => value,
+                        _ => &Value::Null,
+                    };
+                    let mut paginator = self.clone();
+                    paginator.view.append_query(&[QueryArgument::new(
+                        key,
+                        value,
+                        &mut self.runtime.limits(),
+                    )?]);
+                    Value::object(paginator)
                 }
                 ("get_url_range", [Arg::Value(start), Arg::Value(end)]) => {
                     let start = integer(start)?;
                     let end = integer(end)?;
-                    if i128::from(end) - i128::from(start) >= 100_000 {
+                    let limit = self.runtime.limits().expansion;
+                    if (i128::from(end) - i128::from(start)).unsigned_abs() >= limit as u128 {
                         return Err(fault(
                             "pagination URL range exceeds the collection expansion limit",
                         ));
                     }
                     match view.get_url_range(start, end) {
-                        Some(range) => page_entries(range)?,
+                        Some(range) => page_entries(range, self.runtime.limits())?,
                         None => Value::Null,
                     }
                 }
                 ("on_each_side", [Arg::Value(side)]) => {
                     let side = u64::try_from(integer(side)?)
                         .map_err(|_| fault("pagination side must be non-negative"))?;
-                    if side >= 50_000 {
+                    if side.saturating_mul(2) >= self.runtime.limits().expansion as u64 {
                         return Err(fault(
                             "pagination window exceeds the collection expansion limit",
                         ));
@@ -171,9 +238,7 @@ impl<'a> Object<'a> for PaginatorObject<'a> {
                     self.links(Some(string(name)?), Some(data))?
                 }
                 _ => {
-                    return Err(fault(format!(
-                        "unknown paginator method or arguments for '{name}'"
-                    )));
+                    return Err(fault("unknown paginator method or arguments"));
                 }
             })
         })())
@@ -203,7 +268,7 @@ fn integer(value: &Value<'_>) -> Result<i64> {
 }
 
 #[derive(Debug)]
-struct Element<'a>(PageElement<'a>);
+struct Element<'a>(PageElement<'a>, Limits);
 
 impl<'a> Object<'a> for Element<'a> {
     fn type_name(&self) -> &'static str {
@@ -213,22 +278,35 @@ impl<'a> Object<'a> for Element<'a> {
     fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
         match (name, args.as_slice()) {
             ("is_gap", []) => Some(Ok(Value::Bool(self.0.is_gap()))),
-            ("pages", []) => Some(page_entries(self.0.pages().into_iter().flatten())),
+            ("pages", []) => Some(page_entries(self.0.pages().into_iter().flatten(), self.1)),
             _ => None,
         }
     }
 }
 
-fn page_entries<'a>(pages: impl Iterator<Item = (i128, String)>) -> Result<Value<'a>> {
+fn page_entries<'a>(
+    pages: impl Iterator<Item = (i128, String)>,
+    limits: Limits,
+) -> Result<Value<'a>> {
+    let limit = limits.expansion;
+    if pages.size_hint().0 > limit {
+        return Err(fault(
+            "pagination window exceeds the collection expansion limit",
+        ));
+    }
+    let mut bytes = limits.output;
     let entries = pages
-        .take(100_001)
+        .take(limit.saturating_add(1))
         .enumerate()
         .map(|(index, (page, url))| {
-            if index == 100_000 {
+            if index == limit {
                 return Err(fault(
                     "pagination window exceeds the collection expansion limit",
                 ));
             }
+            bytes = bytes
+                .checked_sub(url.len())
+                .ok_or_else(|| fault("pagination URL output limit exceeded"))?;
             let page = i64::try_from(page).map_err(|_| fault("pagination page exceeds i64"))?;
             Ok((page, Value::string(url)))
         })
@@ -242,6 +320,20 @@ struct NumberedEntries<'a>(Vec<(i64, Value<'a>)>);
 impl<'a> Object<'a> for NumberedEntries<'a> {
     fn type_name(&self) -> &'static str {
         "map"
+    }
+
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        match (name, args.as_slice()) {
+            ("len", []) => Some(number(self.0.len() as u64)),
+            ("is_empty", []) => Some(Ok(Value::Bool(self.0.is_empty()))),
+            ("values", []) => Some(Ok(Value::List(
+                self.0.iter().map(|(_, value)| value.clone()).collect(),
+            ))),
+            ("keys", []) => Some(Ok(Value::List(
+                self.0.iter().map(|(key, _)| Value::Int(*key)).collect(),
+            ))),
+            _ => None,
+        }
     }
 
     fn entries(&self, limit: usize) -> Result<Vec<(Value<'a>, Value<'a>)>> {

@@ -113,11 +113,12 @@ impl<L: Loader> Environment<L> {
         for &name in names {
             if let Some(source) = self.loader.find(name)? {
                 let request = RequestContext::default();
-                let eval = self.evaluator([data], &request);
-                return Renderer::new(self, &request).render_source(name, source, eval, None);
+                let renderer = Renderer::new(self, &request);
+                let eval = self.evaluator([data], &request, renderer.budget.clone());
+                return renderer.render_source(name, source, eval, None);
             }
         }
-        Err(missing_view(&names.join(", ")))
+        Err(missing_view(""))
     }
 
     /// Renders a child view and binds its HTML under the supplied key.
@@ -209,20 +210,17 @@ impl<L: Loader> Environment<L> {
     /// Renders a Blade string using the environment's full extension configuration.
     pub fn render_str<'a>(&self, template: &str, data: ValueMap<'a>) -> Result<String> {
         let request = RequestContext::default();
-        let eval = self.evaluator([data], &request);
-        Renderer::new(self, &request).render_source(
-            "<inline>",
-            Source::new("<inline>", template),
-            eval,
-            None,
-        )
+        let renderer = Renderer::new(self, &request);
+        let eval = self.evaluator([data], &request, renderer.budget.clone());
+        renderer.render_source("<inline>", Source::new("<inline>", template), eval, None)
     }
 
     /// Renders a registered or anonymous component with the given props and an empty slot.
     pub fn render_component<'a>(&self, name: &str, props: ValueMap<'a>) -> Result<String> {
         let request = RequestContext::default();
-        let mut eval = self.evaluator([], &request);
-        Renderer::new(self, &request).render_component(name, props, &mut eval)
+        let renderer = Renderer::new(self, &request);
+        let mut eval = self.evaluator([], &request, renderer.budget.clone());
+        renderer.render_component(name, props, &mut eval)
     }
 
     /// Converts typed, serializable view data, applying named display handlers by shape.

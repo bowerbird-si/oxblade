@@ -23,7 +23,7 @@ use crate::{
 };
 
 use super::{Buffer, Flow, Renderer, ViewState, directives::css_attribute};
-use attributes::{Bag, attribute_value, value_from_attribute};
+use attributes::{Bag, BagLimits, attribute_name, value_from_attribute};
 
 #[derive(Default)]
 pub(super) struct Markup<'a> {
@@ -90,8 +90,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if !component.body.is_empty()
             || component.name == "dynamic-component"
             || self.nesting >= 128
-            || self.component_data.len() >= self.env.options.limits.depth.min(128)
-            || self.frames.len() >= self.env.options.limits.depth.min(128)
+            || self.component_data.len() >= self.budget.limits().depth.min(128)
+            || self.frames.len() >= self.budget.limits().depth.min(128)
             || !self.env.extensions.creators.is_empty()
             || !self.env.extensions.composers.is_empty()
             || eval.has_registered_methods()
@@ -147,7 +147,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         | Value::Map(_)
                         | Value::Json(serde_json::Value::Object(_) | serde_json::Value::Array(_))
                 ) {
-                    attribute_value(&value).map_err(|error| super::at(error, attr.span))?;
+                    BagLimits::new(eval)
+                        .value(&value)
+                        .map_err(|error| super::at(error, attr.span))?;
                 }
                 values.push(value);
             }
@@ -225,7 +227,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if let Some(source) = self.env.loader.find_component(name)? {
             return Ok(Target::Anonymous(Rc::new(source)));
         }
-        Err(missing_view(&format!("<x-{name}>")))
+        Err(missing_view(name))
     }
 
     fn component_frame<T>(
@@ -258,7 +260,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &mut ViewState<'a, 'p>,
         span: Span,
     ) -> Result<(Buffer, Flow)> {
-        if self.component_data.len() >= self.env.options.limits.depth.min(128) {
+        if self.component_data.len() >= self.budget.limits().depth.min(128) {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "component render depth limit exceeded",
@@ -306,7 +308,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         } else {
             std::mem::take(&mut markup.bag)
         };
-        data.insert("attributes".into(), Value::object(Bag(bag)));
+        data.insert(
+            "attributes".into(),
+            Value::object(Bag(bag, BagLimits::new(eval))),
+        );
         self.component_data.push(Incoming {
             values: Rc::clone(&incoming),
             literals: markup
@@ -327,7 +332,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let slots = self.slots.pop().unwrap_or_default();
             let flow = flow?;
 
-            data.insert("slot".into(), slot_value(captured, AttributeBag::default()));
+            data.insert(
+                "slot".into(),
+                slot_value(captured, AttributeBag::default(), eval),
+            );
             data.extend(slots);
             let buffer = match (target, class) {
                 (Target::Anonymous(source) | Target::Legacy(source), None) => eval
@@ -347,7 +355,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     }
                     let context =
                         ComponentContext::new(&markup.bag, &data, &self.env.component_services);
-                    let mut output = Output::new(self.remaining);
+                    let mut output = Output::new(self.budget.remaining_output());
                     let result = instance.render(&context, &mut output)?;
                     match result {
                         ComponentRender::View(view) => {
@@ -409,7 +417,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 markup.supplied.insert(key(&name)?, value);
             }
             if let Some(attributes) = markup.supplied.shift_remove("attributes") {
-                markup.bag = bag_from_value(&attributes)?;
+                markup.bag = BagLimits::new(eval).replacement_bag(&attributes)?;
             }
         }
         let name = format!("@component({})", source.name);
@@ -467,7 +475,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .map(|expr| eval.eval(expr))
             .transpose()?
             .as_ref()
-            .map(bag_from_value)
+            .map(|value| BagLimits::new(eval).replacement_bag(value))
             .transpose()?
             .unwrap_or_default();
         self.capture_slot(&name, attributes, body, eval, state)
@@ -483,7 +491,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     ) -> Result<Flow> {
         let mut captured = Buffer::default();
         let flow = self.nodes(body, eval, state, &mut captured)?;
-        self.store_slot(name, slot_value(captured, attributes))?;
+        self.store_slot(name, slot_value(captured, attributes, eval))?;
         Ok(flow)
     }
 
@@ -565,7 +573,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .and_then(Bag::extract)
             .map(|bag| bag.filter(|_, name| !removed.contains(&snake_case(name))))
             .unwrap_or_default();
-        eval.bind("attributes".into(), Value::object(Bag(attributes)), false);
+        eval.bind(
+            "attributes".into(),
+            Value::object(Bag(attributes, BagLimits::new(eval))),
+            false,
+        );
         Ok(())
     }
 
@@ -583,7 +595,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 match &attribute.kind {
                     ComponentAttrKind::Literal { name, parts } => {
                         let (rendered, supplied_text) = self.attribute_parts(parts, eval)?;
-                        bag.insert_literal(name, rendered);
+                        bag.insert_literal(attribute_name(name)?, rendered);
                         supplied.insert(name.clone(), Value::string(supplied_text));
                         literals.insert(name.clone());
                     }
@@ -592,7 +604,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         parts: Some(parts),
                     } => {
                         let (rendered, _) = self.attribute_parts(parts, eval)?;
-                        bag.insert_literal(name, rendered);
+                        bag.insert_literal(attribute_name(name)?, rendered);
                     }
                     ComponentAttrKind::Bound { name, value } if name == "attributes" => {
                         let value = eval.eval(value)?;
@@ -604,7 +616,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     }
                     ComponentAttrKind::Bound { name, value } => {
                         let value = eval.eval(value)?;
-                        bag.insert_bound(name, attribute_value(&value)?);
+                        bag.insert_bound(
+                            attribute_name(name)?,
+                            BagLimits::new(eval).value(&value)?,
+                        );
                         literals.remove(name);
                         supplied.insert(name.clone(), value);
                     }
@@ -612,13 +627,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         let value = eval
                             .lookup(name)
                             .ok_or_else(|| fault(format!("undefined variable `{name}`")))?;
-                        bag.insert_bound(name, attribute_value(&value)?);
+                        bag.insert_bound(
+                            attribute_name(name)?,
+                            BagLimits::new(eval).value(&value)?,
+                        );
                         literals.remove(name);
                         supplied.insert(name.clone(), value);
                     }
                     ComponentAttrKind::Bare(name)
                     | ComponentAttrKind::Escaped { name, parts: None } => {
-                        bag.offset_set(name, AttributeValue::Bool(true));
+                        bag.offset_set(attribute_name(name)?, AttributeValue::Bool(true));
                         if matches!(attribute.kind, ComponentAttrKind::Bare(_)) {
                             literals.remove(name);
                             supplied.insert(name.clone(), Value::Bool(true));
@@ -668,6 +686,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         for part in parts {
             match part {
                 AttributePart::Text(part) => {
+                    eval.check_value_bytes(rendered.len().checked_add(part.len()))?;
                     rendered.push_str(part);
                     supplied.push_str(part);
                 }
@@ -677,16 +696,24 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     if !passthrough && *kind == crate::ast::EchoKind::Raw {
                         return Err(fault("raw echo requires trusted HTML"));
                     }
-                    let text = value.display()?;
+                    let text = value.as_str().map_or_else(
+                        || value.display().map(Cow::Owned),
+                        |text| Ok(Cow::Borrowed(text)),
+                    )?;
+                    eval.check_value_bytes(supplied.len().checked_add(text.len()))?;
+                    supplied.push_str(&text);
+                    let mut push = |part: &str| {
+                        eval.check_value_bytes(rendered.len().checked_add(part.len()))?;
+                        rendered.push_str(part);
+                        Ok(())
+                    };
                     if passthrough || self.env.plain_text {
-                        rendered.push_str(&text);
+                        push(&text)?;
                     } else {
-                        rendered.push_str(&crate::encode::e_with_double_encode(
-                            &text,
-                            self.env.options.double_encode,
-                        ));
+                        let double_encode =
+                            *kind == crate::ast::EchoKind::Legacy || self.env.options.double_encode;
+                        crate::encode::escape_parts(&text, double_encode, &mut push)?;
                     }
-                    supplied.push_str(&value.display()?);
                 }
             }
         }
@@ -698,6 +725,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 struct SlotValue {
     html: String,
     attributes: AttributeBag,
+    attribute_limits: BagLimits,
 }
 
 impl<'a> Object<'a> for SlotValue {
@@ -715,7 +743,8 @@ impl<'a> Object<'a> for SlotValue {
     }
 
     fn field(&self, name: &str) -> Option<Value<'a>> {
-        (name == "attributes").then(|| Value::object(Bag(self.attributes.clone())))
+        (name == "attributes")
+            .then(|| Value::object(Bag(self.attributes.clone(), self.attribute_limits.clone())))
     }
 
     fn method(&self, name: &str, mut args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
@@ -769,7 +798,7 @@ fn field_default<'a>(field: &FieldDecl, eval: &mut Evaluator<'a>) -> Result<Valu
         .map_or(Ok(Value::Null), |expr| eval.eval(expr))
 }
 
-fn slot_value<'a>(mut buffer: Buffer, attributes: AttributeBag) -> Value<'a> {
+fn slot_value<'a>(mut buffer: Buffer, attributes: AttributeBag, eval: &Evaluator<'_>) -> Value<'a> {
     buffer
         .text
         .truncate(buffer.text.trim_end_matches(php_space).len());
@@ -780,19 +809,8 @@ fn slot_value<'a>(mut buffer: Buffer, attributes: AttributeBag) -> Value<'a> {
     Value::object(SlotValue {
         html: buffer.text,
         attributes,
+        attribute_limits: BagLimits::new(eval),
     })
-}
-
-fn bag_from_value(value: &Value<'_>) -> Result<AttributeBag> {
-    if let Some(bag) = Bag::extract(value) {
-        return Ok(bag.clone());
-    }
-    let AttributeValue::Array(attributes) = attribute_value(value)? else {
-        return Err(fault(
-            "slot or component attributes require an attribute bag or map",
-        ));
-    };
-    Ok(AttributeBag::new(attributes))
 }
 
 pub(super) fn snake_case(name: &str) -> Cow<'_, str> {

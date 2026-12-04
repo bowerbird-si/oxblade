@@ -31,4 +31,5 @@ packages update their own row in their pull request.
 | WP24 | Migration CLI correctness: higher-order collections, key-preserving filters, loose comparisons, actionable TODOs; 34 of 63 examples identical (see the WP24 decision record) | GIN-4643 | WP19 | done |
 | WP25 | Mail Markdown and paginator coverage: 181 pagination records and six full emails byte for byte with Laravel | GIN-4644 | WP15, WP16 | done |
 | WP26 | Checker parity with the runtime registrations from WP22 and WP23 | | WP22, WP23 | next |
+| WP29 | First release packaging, kit upgrade and user and security docs | GIN-4664 | WP27, WP28 | done for packaging and docs, release gates tracked in WP29 |
 | WPfmt2 | Formatting bridge to laravel-rust-format 0.1.0 | GIN-4536 | WP07 | done (955 of 955 conformance cases) |

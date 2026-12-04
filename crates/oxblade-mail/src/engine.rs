@@ -31,6 +31,23 @@ impl Format {
             .find_map(|&(component, source)| (component == name).then_some(source))
     }
 
+    /// Applies final processing within the supplied byte ceiling.
+    ///
+    /// An HTML theme overrides the default theme for this render.
+    pub fn finish_bounded(
+        self,
+        rendered: &str,
+        theme: Option<&str>,
+        limit: usize,
+    ) -> Result<String, crate::LimitExceeded> {
+        match self {
+            Self::Html => {
+                crate::render_html_bounded(rendered, theme.unwrap_or(crate::DEFAULT_THEME), limit)
+            }
+            Self::Text => crate::text::render_text_bounded(rendered, limit),
+        }
+    }
+
     /// Applies final processing to a rendered Markdown mail layout.
     pub fn finish(self, rendered: &str) -> String {
         match self {

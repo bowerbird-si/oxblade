@@ -12,6 +12,51 @@ pub fn parse_expression(source: &str, span: Span) -> Result<Expr> {
     parse_with(source, span, |parser| parser.expr(0))
 }
 
+/// Parse a Blade echo after removing the comments that Blade compiles away first.
+pub(crate) fn parse_echo_expression(source: &str, span: Span) -> Result<Expr> {
+    let source_text = span
+        .slice(source)
+        .ok_or_else(|| Error::new(ErrorKind::Syntax, "invalid expression range", span))?;
+    let Some(mut comment) = source_text.find("{{--") else {
+        return parse_expression(source, span);
+    };
+
+    let mut compact = String::new();
+    let mut removed = Vec::new();
+    let mut copied = 0;
+    while let Some(close) = source_text[comment + 4..].find("--}}") {
+        let end = comment + 4 + close + 4;
+        compact.push_str(&source_text[copied..comment]);
+        removed.push((
+            span.start + compact.len() as u32,
+            (end - compact.len()) as u32,
+        ));
+        copied = end;
+        let Some(next) = source_text[copied..].find("{{--") else {
+            break;
+        };
+        comment = copied + next;
+    }
+    compact.push_str(&source_text[copied..]);
+
+    let mut parser = Parser::new(&compact, span, None);
+    let account_for_comments = |offset, inclusive| {
+        let index = removed.partition_point(|&(position, _)| {
+            position < offset || (inclusive && position == offset)
+        });
+        offset + index.checked_sub(1).map_or(0, |index| removed[index].1)
+    };
+    for token in &mut parser.tokens {
+        if token.kind != Kind::End {
+            token.span.start = account_for_comments(token.span.start, true);
+            token.span.end = account_for_comments(token.span.end, false);
+        }
+    }
+    let expression = parser.expr(0)?;
+    parser.expect("")?;
+    Ok(expression)
+}
+
 /// Parses a comma-separated directive operand list.
 pub fn parse_arguments(source: &str, span: Span) -> Result<Vec<Expr>> {
     parse_with(source, span, |parser| parser.sequence("", |p| p.expr(0)))
@@ -164,6 +209,7 @@ struct Token<'a> {
     kind: Kind,
     text: &'a str,
     span: Span,
+    offset: usize,
 }
 
 fn tokenize(source: &str, span: Span) -> Vec<Token<'_>> {
@@ -225,12 +271,14 @@ fn tokenize(source: &str, span: Span) -> Vec<Token<'_>> {
         tokens.push(Token {
             kind,
             text: &source[start..at],
+            offset: start,
             span: Span::new(span.file, span.start + start as u32, span.start + at as u32),
         });
     }
     tokens.push(Token {
         kind: Kind::End,
         text: "",
+        offset: source.len(),
         span: Span::new(span.file, span.end, span.end),
     });
     tokens
@@ -276,7 +324,6 @@ fn number_end(bytes: &[u8], mut at: usize) -> usize {
 
 struct Parser<'a, 'e> {
     source: &'a str,
-    span: Span,
     tokens: Vec<Token<'a>>,
     at: usize,
     depth: usize,
@@ -289,7 +336,6 @@ impl<'a, 'e> Parser<'a, 'e> {
     fn new(source: &'a str, span: Span, errors: Option<&'e mut Vec<Error>>) -> Self {
         Self {
             source,
-            span,
             tokens: tokenize(source, span),
             at: 0,
             depth: 0,
@@ -672,20 +718,20 @@ impl<'a, 'e> Parser<'a, 'e> {
         Ok(CallArgs { types, values })
     }
 
-    fn source_between(&self, start: Span) -> String {
-        self.source[(start.start - self.span.start) as usize
-            ..(self.previous().end - self.span.start) as usize]
-            .to_owned()
+    fn source_between(&self, start: usize) -> String {
+        let start = self.tokens[start].offset;
+        let end = self.tokens[self.at.saturating_sub(1)];
+        self.source[start..end.offset + end.text.len()].to_owned()
     }
 
     fn cast_type(&mut self) -> Result<String> {
-        let start = self.current().span;
+        let start = self.at;
         self.path()?;
         Ok(self.source_between(start))
     }
 
     fn type_spelling(&mut self) -> Result<String> {
-        let start = self.current().span;
+        let start = self.at;
         self.nested(|parser| {
             if parser.eat("(") {
                 parser.sequence(")", Self::type_spelling)?;

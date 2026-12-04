@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use crate::{
     ast::{Condition, ConditionKind, EchoKind, Expr, ExprKind, InlineKind, Literal},
     error::Result,
-    eval::{Evaluator, csrf_field},
+    eval::Evaluator,
     library::{self, boolean, fault, integer, key, string},
     value::{Value, ValueMap},
 };
@@ -28,7 +28,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
                 true
             }
-            Empty => library::blank(&eval.optional(required(first)?)?),
+            Empty => blade_empty(&eval.optional(required(first)?)?),
             Auth | Guest => {
                 let authenticated = if let Some(resolve) = self.env.helpers.get("@auth") {
                     boolean(&resolve(&eval.arguments(&condition.args)?)?)?
@@ -46,7 +46,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             CanAny => {
                 let mut args = eval.arguments(&condition.args)?;
-                let choices = required(args.first())?.entries(self.env.options.limits.expansion)?;
+                let choices = eval.entries(required(args.first())?)?;
                 let mut found = false;
                 for (_, choice) in choices {
                     args[0] = choice;
@@ -141,7 +141,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let directive = &self.env.extensions.function_directives[name];
                 let mut output = crate::extend::DirectiveOutput {
                     text: &mut out.text,
-                    remaining: &mut self.remaining,
+                    budget: &self.budget,
                     double_encode: self.env.options.double_encode,
                 };
                 let context = crate::extend::DirectiveContext {
@@ -214,7 +214,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         }
                     }
                 } else if let Some(default) = args.get(1) {
-                    self.write(out, &eval.eval(default)?.display()?)?;
+                    self.echo(out, EchoKind::Escaped, &eval.eval(default)?)?;
                 }
             }
             Class | Style => self.write(
@@ -245,10 +245,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             )?,
             Json | Js => {
                 let values = eval.encoding_arguments(args)?;
-                self.write(
-                    out,
-                    &library::encode(if *kind == Js { "js" } else { "json" }, &values)?,
+                let (encoded, entries) = library::encode(
+                    if *kind == Js { "js" } else { "json" },
+                    &values,
+                    eval.call_limits(),
                 )?;
+                eval.charge_expansion(entries)?;
+                self.write(out, &encoded)?;
             }
             Csrf => {
                 let token = self
@@ -257,14 +260,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     .get("_token")
                     .filter(|value| !value.is_null())
                     .ok_or_else(|| fault("CSRF requires a session token"))?;
-                self.write(out, &csrf_field(string(token)?))?;
+                crate::eval::write_csrf_field(string(token)?, |part| self.write(out, part))?;
             }
             Method => {
-                let method = self.name_arg(args.first(), eval)?;
-                self.write(
-                    out,
-                    &format!("<input type=\"hidden\" name=\"_method\" value=\"{method}\">"),
-                )?;
+                let method = eval.eval(required(args.first())?)?;
+                self.write(out, "<input type=\"hidden\" name=\"_method\" value=\"")?;
+                crate::encode::escape_parts(string(&method)?, true, |part| self.write(out, part))?;
+                self.write(out, "\">")?;
             }
             Unset => {
                 for arg in args {
@@ -383,7 +385,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 })?;
                 return self.append(out, rendered);
             }
-            string(&evaluated)?
+            let name = string(&evaluated)?;
+            eval.check_value_bytes(Some(name.len()))?;
+            name
         };
         let source = if *kind == IncludeIf {
             let Some(source) = self.env.loader.find(name)? else {
@@ -444,13 +448,20 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         value: &Value<'a>,
         eval: &Evaluator<'a>,
     ) -> Result<(String, Source)> {
-        let names = eval
-            .entries(value)?
-            .into_iter()
-            .map(|(_, value)| string(&value).map(str::to_owned))
-            .collect::<Result<Vec<_>>>()?;
-        self.first_view(&names)?
-            .ok_or_else(|| fault(format!("no view found from {}", names.join(", "))))
+        let entries = eval.entries(value)?;
+        let mut bytes = 0usize;
+        for (_, value) in &entries {
+            let name = string(value)?;
+            bytes = bytes.saturating_add(name.len());
+            eval.check_value_bytes(Some(bytes))?;
+        }
+        for (_, value) in &entries {
+            let name = string(value)?;
+            if let Some(source) = self.env.loader.find(name)? {
+                return Ok((name.to_owned(), source));
+            }
+        }
+        Err(fault("none of the candidate views were found"))
     }
 
     fn each(
@@ -535,15 +546,6 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         Ok(())
     }
 
-    fn first_view(&self, names: &[String]) -> Result<Option<(String, Source)>> {
-        for name in names {
-            if let Some(source) = self.env.loader.find(name)? {
-                return Ok(Some((name.clone(), source)));
-            }
-        }
-        Ok(None)
-    }
-
     pub(super) fn borrowed_name_arg<'p>(
         &self,
         expr: Option<&'p Expr>,
@@ -581,6 +583,21 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     }
 }
 
+fn blade_empty(value: &Value<'_>) -> bool {
+    match value {
+        Value::List(items) => items.is_empty(),
+        Value::Map(items) => items.is_empty(),
+        Value::Json(serde_json::Value::Array(items)) => items.is_empty(),
+        Value::Json(serde_json::Value::Object(items)) => items.is_empty(),
+        value => match value.scalar() {
+            Value::Null | Value::Bool(false) | Value::Int(0) => true,
+            Value::Float(number) => number == 0.0,
+            Value::Str(text) => matches!(text.as_ref(), "" | "0"),
+            _ => false,
+        },
+    }
+}
+
 fn required<T>(expr: Option<&T>) -> Result<&T> {
     expr.ok_or_else(|| fault("missing directive argument"))
 }
@@ -592,7 +609,9 @@ pub(super) fn css_attribute(
     wrapper: bool,
 ) -> Result<String> {
     let value = eval.eval(expr)?;
-    let pieces = css_value(&value, class)?;
+    let pieces = css_value(&value, class, eval.call_limits().output, |value| {
+        eval.entries(value)
+    })?;
     if wrapper {
         Ok(format!(
             "{}=\"{}\"",
@@ -604,13 +623,19 @@ pub(super) fn css_attribute(
     }
 }
 
-pub(super) fn css_value(value: &Value<'_>, class: bool) -> Result<String> {
+pub(super) fn css_value<'a>(
+    value: &Value<'a>,
+    class: bool,
+    max_bytes: usize,
+    entries: impl FnOnce(&Value<'a>) -> Result<Vec<(Value<'a>, Value<'a>)>>,
+) -> Result<String> {
     let entries = if value.as_str().is_some() {
         vec![(Value::Int(0), value.clone())]
     } else {
-        value.entries(100_000)?
+        entries(value)?
     };
-    let mut css = Vec::new();
+    let mut css = String::new();
+    let mut first = true;
     for (field, value) in &entries {
         let text = if let Some(field) = field.as_str() {
             if !boolean(value)? {
@@ -622,11 +647,31 @@ pub(super) fn css_value(value: &Value<'_>, class: bool) -> Result<String> {
         } else {
             continue;
         };
-        css.push(if class {
-            text.to_owned()
+        let text = if class {
+            text
         } else {
-            format!("{};", text.trim_end_matches(';'))
-        });
+            text.trim_end_matches(';')
+        };
+        if css
+            .len()
+            .saturating_add(text.len())
+            .saturating_add(usize::from(!first) + usize::from(!class))
+            > max_bytes
+        {
+            return Err(crate::error::Error::new(
+                crate::error::ErrorKind::Limit,
+                "render output limit exceeded while building CSS attributes",
+                None,
+            ));
+        }
+        if !first {
+            css.push(' ');
+        }
+        css.push_str(text);
+        if !class {
+            css.push(';');
+        }
+        first = false;
     }
-    Ok(css.join(" "))
+    Ok(css)
 }

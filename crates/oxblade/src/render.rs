@@ -125,7 +125,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     component_data: Vec<components::Incoming<'a>>,
     translation_replacements: Option<Value<'a>>,
     projected_values: Vec<Value<'a>>,
-    remaining: usize,
+    pub(crate) budget: crate::engine::RenderBudget,
     buffers: Vec<Buffer>,
     nesting: usize,
 }
@@ -149,7 +149,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             component_data: Vec::new(),
             translation_replacements: None,
             projected_values: Vec::new(),
-            remaining: env.options.limits.output,
+            budget: request
+                .budget
+                .clone()
+                .unwrap_or_else(|| crate::engine::RenderBudget::new(env.options.limits)),
             buffers: Vec::new(),
             nesting: 0,
         }
@@ -162,7 +165,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         fragment: Option<&str>,
     ) -> Result<String> {
         let source = self.env.loader.load(name)?;
-        if !self.env.has_source_transforms()
+        if self.request.budget.is_none()
+            && !self.env.has_source_transforms()
             && self.env.extensions.creators.is_empty()
             && self.env.extensions.composers.is_empty()
             && self.env.options.limits.depth > 0
@@ -186,7 +190,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     ..
                 },
             ] = program.template.nodes.as_slice()
-                && text.len() <= self.remaining
+                && text.len() <= self.budget.remaining_output()
             {
                 return Ok(text.trim_start_matches(php_space).to_owned());
             }
@@ -196,7 +200,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.programs.insert(source.name.clone(), program);
             self.plain_sources.push(source.clone());
         }
-        let evaluator = self.env.evaluator(layers, self.request);
+        let evaluator = self
+            .env
+            .evaluator(layers, self.request, self.budget.clone());
         self.render_source(name, source, evaluator, fragment)
     }
 
@@ -222,16 +228,18 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             name: source.name.clone(),
             span: call,
         });
-        let result = if self.frames.len() > self.env.options.limits.depth.min(128) {
-            Err(Error::new(
-                ErrorKind::Limit,
-                "view render depth limit exceeded",
-                call,
-            ))
-        } else {
-            self.apply_view_events(name, eval)
-                .and_then(|()| self.run_view(source, eval, props))
-        };
+        let result = (|| {
+            if self.frames.len() > self.budget.limits().depth.min(128) {
+                return Err(Error::new(
+                    ErrorKind::Limit,
+                    "view render depth limit exceeded",
+                    call,
+                ));
+            }
+            let _depth = self.budget.enter_view(call)?;
+            self.apply_view_events(name, eval)?;
+            self.run_view(source, eval, props)
+        })();
         let result = result.map_err(|mut error| {
             if error.chain.is_empty() {
                 error.chain.clone_from(&self.frames);
@@ -442,6 +450,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     .program
                     .as_ref()
                     .and_then(|program| program.row_programs.get(&node.span))
+                    && self.request.budget.is_none()
                     && !eval.has_alias(&row.name)
                     && self.nesting < 128
                 {
@@ -681,7 +690,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn charge(&mut self, bytes: usize) -> Result<()> {
-        charge(&mut self.remaining, bytes)
+        self.budget.charge_output(bytes)
     }
 
     fn write(&mut self, out: &mut Buffer, text: &str) -> Result<()> {
@@ -726,7 +735,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             }
             _ => {
                 let escape = (!trusted && !value.is_null() && !self.env.plain_text)
-                    .then_some(self.env.options.double_encode);
+                    .then_some(kind == EchoKind::Legacy || self.env.options.double_encode);
                 value.write_text(escape, |part| self.write(out, part))
             }
         }
@@ -766,7 +775,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let Some(section) = self.sections.get(name) else {
             return Ok(false);
         };
-        charge(&mut self.remaining, section.text.len())?;
+        self.budget.charge_output(section.text.len())?;
         out.text.push_str(&section.text);
         Ok(true)
     }
@@ -800,11 +809,4 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             .shift_insert(position, name.to_owned(), capture);
         Ok(())
     }
-}
-
-fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
-    *remaining = remaining
-        .checked_sub(bytes)
-        .ok_or_else(|| Error::new(ErrorKind::Limit, "render output limit exceeded", None))?;
-    Ok(())
 }

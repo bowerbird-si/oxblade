@@ -1,0 +1,1 @@
+@empty($falseValue)F @else - @endempty|@empty($zero)Z @else - @endempty|@empty($zeroFloat)Q @else - @endempty|@empty($zeroString)S @else - @endempty|@empty($emptyString)E @else - @endempty|@empty($emptyList)L @else - @endempty|@empty($nil)N @else - @endempty|@empty($missing)M @else - @endempty|@empty($space)W @else - @endempty

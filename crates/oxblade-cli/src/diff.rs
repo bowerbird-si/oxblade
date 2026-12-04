@@ -9,13 +9,13 @@ use std::{
 };
 
 use crate::{
+    destination::Destination,
     is_blade,
     merge::{self, Labels},
     migration,
     php::Config,
     report::Report,
     work::{Sources, source_dirs},
-    write,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -109,9 +109,10 @@ pub(crate) fn replay(
         .collect::<Vec<_>>();
     let renamed_from: BTreeSet<_> = changes.iter().map(|(from, _)| from.as_str()).collect();
     let renamed_to: BTreeSet<_> = changes.iter().map(|(_, to)| to.as_str()).collect();
-    let mut merger = Merger::new(&old, &new, out);
+    let mut merger = Merger::new(&old, &new, out)?;
     let receipt_path = out.join(".oxblade-diff").join(format!("{old}..{new}.json"));
-    merger.applied = read_output(&receipt_path)?
+    merger.applied = merger
+        .read_output(&receipt_path)?
         .map(|source| serde_json::from_str(&source))
         .transpose()?
         .unwrap_or_default();
@@ -161,7 +162,7 @@ pub(crate) fn replay(
             .transpose()?;
         if base != incoming {
             let path = destination(out, prefix, single, file)?;
-            let local = read_output(&path)?;
+            let local = merger.read_output(&path)?;
             merger.apply(
                 &path,
                 local.as_deref(),
@@ -171,7 +172,11 @@ pub(crate) fn replay(
         }
     }
     if !merger.applied.is_empty() {
-        write(&receipt_path, &serde_json::to_vec_pretty(&merger.applied)?)?;
+        merger.output.write(
+            receipt_path.strip_prefix(out)?,
+            &serde_json::to_vec_pretty(&merger.applied)?,
+            true,
+        )?;
     }
     Ok(merger.conflicts)
 }
@@ -369,17 +374,9 @@ fn git_error(output: &Output) -> String {
     )
 }
 
-fn read_output(path: &Path) -> Result<Option<String>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(Some(fs::read_to_string(path)?)),
-        Ok(_) => Err(format!("output is not a regular file: {}", path.display()).into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
 struct Merger<'a> {
     out: &'a Path,
+    output: Destination,
     labels: Labels,
     conflicts: usize,
     applied: BTreeMap<PathBuf, Applied>,
@@ -411,9 +408,10 @@ impl Applied {
 }
 
 impl<'a> Merger<'a> {
-    fn new(old: &str, new: &str, out: &'a Path) -> Self {
-        Self {
+    fn new(old: &str, new: &str, out: &'a Path) -> Result<Self> {
+        Ok(Self {
             out,
+            output: Destination::open(out)?,
             labels: Labels {
                 start: format!("<<<<<<< oxblade ({old}..{new})"),
                 base: format!("PHP before {old} (translated)"),
@@ -421,16 +419,24 @@ impl<'a> Merger<'a> {
             },
             conflicts: 0,
             applied: BTreeMap::new(),
-        }
+        })
+    }
+
+    fn read_output(&self, path: &Path) -> Result<Option<String>> {
+        self.output
+            .read(path.strip_prefix(self.out)?)?
+            .map(String::from_utf8)
+            .transpose()
+            .map_err(Into::into)
     }
 
     fn rename(&mut self, from: &Path, to: &Path, base: &str, incoming: &str) -> Result<()> {
         if from == to {
-            let local = read_output(to)?;
+            let local = self.read_output(to)?;
             return self.apply(to, local.as_deref(), Some(base), Some(incoming));
         }
-        let prior = read_output(from)?;
-        let current = read_output(to)?;
+        let prior = self.read_output(from)?;
+        let current = self.read_output(to)?;
         if let (Some(prior), Some(current)) = (&prior, &current) {
             // Recover if the destination was written before the source was removed.
             let (expected, _) = self.merge(Some(prior), Some(base), Some(incoming));
@@ -446,7 +452,7 @@ impl<'a> Merger<'a> {
             Some(incoming),
         )?;
         if prior.is_some() {
-            fs::remove_file(from)?;
+            self.output.remove(from.strip_prefix(self.out)?)?;
         }
         Ok(())
     }
@@ -478,9 +484,8 @@ impl<'a> Merger<'a> {
         }
         let applied = Applied::new(base, incoming, merged.as_deref(), conflicted);
         match merged {
-            Some(merged) => write(path, merged.as_bytes())?,
-            None if path.exists() => fs::remove_file(path)?,
-            None => {}
+            Some(merged) => self.output.write(key, merged.as_bytes(), true)?,
+            None => self.output.remove(key)?,
         }
         self.applied.insert(key.to_owned(), applied);
         Ok(())
@@ -500,9 +505,35 @@ impl<'a> Merger<'a> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn replay_cannot_remove_a_file_in_a_redirected_directory() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let out = temp.path().join("out");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&out)?;
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("view.blade.html"), "before")?;
+        symlink(&outside, out.join("redirected"))?;
+        let mut merger = Merger::new("base", "next", &out)?;
+        let result = merger.apply(
+            &out.join("redirected/view.blade.html"),
+            Some("before"),
+            Some("before"),
+            None,
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_to_string(outside.join("view.blade.html"))?,
+            "before"
+        );
+        Ok(())
+    }
+
     #[test]
     fn replay_keeps_unrelated_edits_and_is_idempotent() -> Result<()> {
-        let merge = Merger::new("base", "next", Path::new("."));
+        let merge = Merger::new("base", "next", Path::new("."))?;
         let base = "heading\nline one\nline two\nfooter\n";
         let local = "handmade heading\nline one\nline two\nfooter\n";
         let incoming = "heading\nline one\nline two\nnew footer\n";
@@ -526,12 +557,12 @@ mod tests {
         let local = "handmade heading\nfooter\n";
         let incoming = "heading\nnew footer\n";
         fs::write(&path, local)?;
-        let mut merge = Merger::new("base", "next", out.path());
+        let mut merge = Merger::new("base", "next", out.path())?;
         merge.apply(&path, Some(local), Some(before), Some(incoming))?;
         let combined = "handmade heading\nnew footer\n";
         assert_eq!(fs::read_to_string(&path)?, combined);
         let receipt = serde_json::to_string(&merge.applied)?;
-        let mut repeated = Merger::new("base", "next", out.path());
+        let mut repeated = Merger::new("base", "next", out.path())?;
         repeated.applied = serde_json::from_str(&receipt)?;
         repeated.apply(&path, Some(combined), Some(before), Some(incoming))?;
         assert_eq!(fs::read_to_string(&path)?, combined);
@@ -555,7 +586,7 @@ mod tests {
         let from = out.path().join("old.blade.html");
         let to = out.path().join("new.blade.html");
         fs::write(&from, "hand edit\n")?;
-        let mut merge = Merger::new("base", "next", out.path());
+        let mut merge = Merger::new("base", "next", out.path())?;
         for _ in 0..2 {
             merge.rename(&from, &to, "same\n", "same\n")?;
             assert!(!from.exists());
@@ -571,7 +602,7 @@ mod tests {
         let to = out.path().join("new.blade.html");
         fs::write(&from, "migrated old file\n")?;
         fs::write(&to, "unrelated destination\n")?;
-        let mut merge = Merger::new("base", "next", out.path());
+        let mut merge = Merger::new("base", "next", out.path())?;
         merge.rename(&from, &to, "base file\n", "base file\n")?;
         assert_eq!(merge.conflicts, 1);
         assert_eq!(fs::read_to_string(&from)?, "migrated old file\n");
@@ -581,7 +612,7 @@ mod tests {
 
     #[test]
     fn marks_separate_conflicts_with_both_php_sides() -> Result<()> {
-        let merge = Merger::new("base", "next", Path::new("."));
+        let merge = Merger::new("base", "next", Path::new("."))?;
         let base = "title\na\nb\nc\nd\ncaption\n";
         let local = "rust title\na\nb\nc\nd\nrust caption\n";
         let incoming = "php title\na\nb\nc\nd\nphp caption\n";
@@ -598,7 +629,7 @@ mod tests {
 
     #[test]
     fn handles_additions_and_deletions_including_empty_files() -> Result<()> {
-        let merge = Merger::new("base", "next", Path::new("."));
+        let merge = Merger::new("base", "next", Path::new("."))?;
         assert_eq!(merge.merge(None, None, Some("")), (Some("".into()), false));
         assert_eq!(merge.merge(Some(""), Some(""), None), (None, false));
         assert_eq!(merge.merge(None, Some("old\n"), None), (None, false));
@@ -614,7 +645,7 @@ mod tests {
         let from = dir.path().join("old.blade.html");
         let to = dir.path().join("new.blade.html");
         fs::write(&from, "edited header\n\nbody\n")?;
-        let mut merge = Merger::new("base", "next", dir.path());
+        let mut merge = Merger::new("base", "next", dir.path())?;
         for _ in 0..2 {
             merge.rename(&from, &to, "header\n\nbody\n", "header\n\nnew body\n")?;
             assert!(!from.exists());
@@ -626,7 +657,7 @@ mod tests {
 
     #[test]
     fn merges_a_mapping_only_change() -> Result<()> {
-        let merge = Merger::new("base", "next", Path::new("."));
+        let merge = Merger::new("base", "next", Path::new("."))?;
         let before = parse_config(
             Some("[helpers]\n'App\\Icons::name' = 'icon_name'"),
             Path::new("settings.toml"),

@@ -2,8 +2,10 @@
 
 mod analysis;
 mod calls;
+mod destination;
 mod diff;
 mod lang;
+mod lang_parser;
 mod merge;
 mod migration;
 mod php;
@@ -24,7 +26,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use oxblade as _;
 
-use crate::{php::Config, report::Report};
+use crate::{destination::Destination, php::Config, report::Report};
 
 #[derive(Parser)]
 #[command(
@@ -143,6 +145,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 work::Sources::default()
             };
             let root = src.is_dir().then_some(src.as_path());
+            let output_root = Destination::open(&out)?;
             for file in files {
                 let relative = match root {
                     Some(root) => file.strip_prefix(root)?,
@@ -152,17 +155,13 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     .map_err(|error| format!("{}: {error}", file.display()))?;
                 let (output, result, calls) =
                     migration::migrate(&input, &relative.to_string_lossy(), &config);
-                let destination = out.join(relative).with_extension("html");
-                if destination.exists()
-                    && fs::canonicalize(&file)? == fs::canonicalize(&destination)?
-                {
-                    return Err(format!("refusing to overwrite input {}", file.display()).into());
-                }
-                write(&destination, output.as_bytes())?;
-                let skeleton = destination.with_extension("rs");
-                if !skeleton.exists() {
-                    write(&skeleton, result.skeleton.as_bytes())?;
-                }
+                let destination = relative.with_extension("html");
+                output_root.write(&destination, output.as_bytes(), true)?;
+                output_root.write(
+                    &destination.with_extension("rs"),
+                    result.skeleton.as_bytes(),
+                    false,
+                )?;
                 summary.add(result, calls, &sources, &config);
             }
             if let Some(path) = report {
@@ -190,23 +189,14 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)?;
-    }
-    if fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("output is not a regular file: {}", path.display()),
-        ));
-    }
-    if fs::read(path).is_ok_and(|current| current == contents) {
-        return Ok(());
-    }
-    fs::write(path, contents)
-        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output has no filename"))?;
+    Destination::open(path.parent().unwrap_or_else(|| Path::new(".")))?.write(
+        Path::new(name),
+        contents,
+        true,
+    )
 }
 
 fn input_files(source: &Path) -> io::Result<Vec<PathBuf>> {

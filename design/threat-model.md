@@ -30,12 +30,14 @@ U+2028 and U+2029, NUL, control characters, attribute breakouts and template syn
 - Data never runs as template source: `{{ 1 + 1 }}`, `@if(…)` or `<x-card>` inside a value print as text
   (`data_never_runs_as_template_source`).
 - A list or a map can't be echoed into markup; it is an error (`lists_and_maps_cannot_…`).
-- Slot content, named slots, slot attributes, component attributes and props are encoded once, the same way
-  (`slot_content_is_encoded_once`, `named_slots_…`, `component_attributes_and_props_…`,
-  `the_attribute_bag_…`). As in Blade, slot content and attribute-bag values are `trim`med, so leading and
-  trailing whitespace of user data disappears there. Merging a value read back from the bag
-  (`attributes.merge({ x: attributes.get('y') })`) encodes it a second time, as Laravel does.
-- `@class` and `@style` encode what they print.
+- Ordinary bound values, legacy component and slot attribute maps, and escaped merge defaults are
+  encoded on entry. Printing a bag trims values and encodes HTML attribute syntax while preserving
+  existing entities, including when using `merge(defaults, false)`. The bag's double-quoted output
+  preserves literal apostrophes. Slot content is trimmed.
+  Merging a value read back from the bag (`attributes.merge({ x: attributes.get('y') })`) encodes
+  that value again, as Laravel does.
+- `@class` and `@style` encode what they print. Ordinary `@stack` fallback values are escaped like
+  regular echoes. Generated `@method` and CSRF fields encode the value attribute.
 
 ### Trusted markup
 
@@ -50,28 +52,36 @@ U+2028 and U+2029, NUL, control characters, attribute breakouts and template syn
 ### JSON and JavaScript
 
 - `@json(x)` uses Blade's default flags (`HEX_TAG | HEX_APOS | HEX_AMP | HEX_QUOT`): the output is ASCII, has
-  no `<`, `>`, `&` or `'`, and decodes back to the input. `</script>` comes out as `<\/script>`.
+  no `<`, `>`, `&` or `'`. For example, `</script>` comes out as `\u003C\/script\u003E`.
   Safe in a `<script>` block, in `<script type="application/json">` and in a **single-quoted** attribute
   (`json_in_a_script_block_…`, `json_in_a_data_script_…`).
 - `@js(x)` (Laravel's `Js::from`) prints a single-quoted JavaScript string, `JSON.parse('…')` or a bare
   literal. Its output has no `<`, `>`, `&`, no raw U+2028/U+2029 and no double quote, so it is safe in a
   `<script>` block and in a **double-quoted** attribute such as Alpine's `x-data="{ tab: @js(tab) }"`
   (`js_in_a_script_block_…`, `alpine_attributes_with_js_…`).
-- Both decode back to the input for any JSON value; the fuzz target `json_js` checks this for arbitrary
-  input.
-- `@json` of a value nested deeper than 512 levels prints nothing, as Blade's non-throwing `@json` does on
-  failure.
+- An explicit `@json` flag list replaces Blade's default HTML-safe flags. Keep the default flags
+  or include `hex_tag`, `hex_amp`, `hex_apos` and `hex_quot` explicitly when embedding JSON in a
+  script. `@js` always adds its required flags.
+- Borrowed JSON integers through `u64::MAX` are emitted as exact decimal digits. JavaScript numbers can
+  lose precision above `2^53 - 1` when read back, including through `JSON.parse`.
+- JSON encoding is iterative and charges output and expansion. Exceeding either render limit
+  returns `ErrorKind::Limit`. The encoding depth is the directive's own argument (default 512).
+  In partial-output mode the encoder can continue past that depth, as in Blade.
 
 ### Template names
 
-- A view or component name is dot-separated segments of letters, digits, `-` and `_`; a namespace is one such
-  segment. Slashes, backslashes, `..`, empty segments, NUL, spaces, drive letters, URLs and absolute paths are
+- With the core filesystem loader, a view or component name is dot-separated segments of letters, digits,
+  `-` and `_`. A namespace is one such segment. Slashes, backslashes, `..`, empty segments, NUL, spaces, drive letters, URLs and absolute paths are
   rejected before any file is touched, including names that come from data (`@include(name)`,
   `@each(name, …)`, `@extends(name)`, `<x-dynamic-component>`) and tag names (`<x-..secret>`)
   (`the_filesystem_loader_never_leaves_its_roots`, `view_names_chosen_by_data_…`,
   `component_tag_names_…`).
 - A name resolves under a view root, a package namespace root or `vendor/<namespace>` under a view root,
-  nowhere else.
+  nowhere else. The Laravel adapter delegates to the framework finder, which accepts spaces in
+  segments and explicit slash-separated filenames with the view extension. Its grammar still
+  rejects parent traversal.
+- Each missing fragment name contributes the whole rendered view. Validate names against an allowlist
+  if the requested fragment controls what a caller may see.
 
 ### Environment, files, configuration
 
@@ -94,6 +104,12 @@ Set them through `Options { limits: Limits { .. }, .. }`.
 | `output` | 8 MiB | Bytes written, including captured slots, sections and stacks nobody prints, and strings a method would build (`repeat`, `replace`) |
 | `iterations` | 100,000 | Loop iterations across the whole render: endless `@while`, nested `@foreach`, huge ranges |
 | `expansion` | 100,000 | Items in a collection a method creates or iterates (`sliding`, `cross_join`, `multiply`, `pad`, `flat_map`) |
+
+The Laravel adapter shares the render budget across pagination subviews and repeated views.
+Markdown mail post-processing charges for its final output and bounds CSS inlining work.
+The adapter rejects JSON inputs nested more than 64 containers deep before building view layers. The
+framework can serialize view input and clone session data before invoking the adapter. Bound
+application-generated JSON before passing it through those framework APIs.
 
 Parser nesting needs no limit setting: 100,000 nested `@if`, loops, parentheses, lists, operators, prefixes,
 method chains, components and `<div>`s end in a value or an error on a 2 MiB thread stack
@@ -118,14 +134,21 @@ chain. A panic is a bug; report it.
   passes. Validate a URL from data before it reaches an `href`, `src` or `action`.
 - **CSS and `<style>`.** Encoding doesn't make a value safe inside `style="…"` or a `<style>` block
   (`url(…)`, `expression(…)`, `}` closing a rule). Pass such values through an allow-list.
-- **Raw output is yours.** `Html` built from untrusted text (`Value::html(user_input)`, `Html::new(…)`)
-  is trusted by construction. Sanitize before wrapping.
+- **Raw output.** Sanitize text before wrapping it in `Value::html(…)` or `Html::new(…)`.
+  `@lang` and `@choice` write raw translation results, including substitutions and missing-key text.
+  Use `{{ __(key, replacements) }}` or `{{ trans_choice(key, count, replacements) }}` for dynamic
+  keys and replacements in HTML text or quoted attributes.
+- **Markdown in HTML mail.** Escaped slot text is still parsed as Markdown. Links, images and
+  formatting can remain active. Pass untrusted text through a Markdown-escaping step when it
+  must appear literally.
+- **Attribute names.** Names select behavior, including URL and script contexts. Use an application
+  allow-list when accepting attribute names from data.
 - **Symlinks and custom loaders.** The filesystem loader follows symlinks inside a root. A custom `Loader`
   that builds paths from the name itself has to validate it.
-- **Error pages.** Errors carry the template source, line and column, variable and field names. Show them
-  only in debug mode.
+- **Error pages.** Errors can carry paths, source positions and template identifiers. The adapter
+  attaches template source in framework debug mode. Show these diagnostics only to developers.
 - **Resource limits are approximate.** They bound output, iterations, depth and expansion, not wall-clock
-  time or every intermediate value. The known gaps are listed next.
+  time or every intermediate value.
 
 ## Testing
 
