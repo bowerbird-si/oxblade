@@ -1,0 +1,4 @@
+@foreach (item in shares)
+<li>{{ item[0] }}: {{ round(item[1] as f64 / total as f64 * 100.0, 1) }}% · {{ item[1] * 2 }} · {{ item[1] / 3 }} · {{ item[1] % 3 }}</li>
+@endforeach
+<p>{{ 7.0 / 2.0 }} · {{ 6 / 2 }} · {{ 2.pow(10) }} · {{ 10.0 / 4.0 * 2.0 }} · {{ php::echo(0.1 + 0.2) }}</p>

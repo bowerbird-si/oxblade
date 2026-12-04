@@ -1,0 +1,3 @@
+@foreach ((label, votes) in answers)
+<li>{{ label }}: {{ round(votes as f64 / total as f64 * 100.0) }}% ({{ votes / 10 }} tens, {{ votes % 10 }} left)</li>
+@endforeach

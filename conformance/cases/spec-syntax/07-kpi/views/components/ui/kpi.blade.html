@@ -1,0 +1,8 @@
+@props(label: String, value: String, sub: Option<String> = None, tone: Option<String> = None, href: Option<String> = None)
+@let(tag = if filled(href) { 'a' } else { 'div' })
+<{{ tag }} {{ attributes.class(['ui-kpi', format('tone-{tone}') => filled(tone)]) }} @if (filled(href)) href="{{ href }}" @endif>
+    <span class="ui-kpi-label">{{ label }}</span>
+    <b class="ui-kpi-value">{{ value }}</b>
+    {{ slot }}
+    @if (filled(sub))<span class="ui-kpi-sub">{{ sub }}</span>@endif
+</{{ tag }}>

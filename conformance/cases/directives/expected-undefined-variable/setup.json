@@ -1,0 +1,9 @@
+{
+  "expected_error": "ErrorException",
+  "expected_warnings": [
+    {
+      "level": 2,
+      "message": "Undefined variable $missing"
+    }
+  ]
+}

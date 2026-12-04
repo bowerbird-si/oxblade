@@ -1,0 +1,7 @@
+<ul id="results">
+    @fragment('results')
+        @foreach (user in users)
+            <li>{{ user.name }}</li>
+        @endforeach
+    @endfragment
+</ul>

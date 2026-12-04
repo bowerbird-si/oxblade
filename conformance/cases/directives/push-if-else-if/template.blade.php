@@ -1,0 +1,1 @@
+@pushIf($first, 's')A @elsePushIf($second, 's')B @elsePush('s')C @endPushIf @stack('s')

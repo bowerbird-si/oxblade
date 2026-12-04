@@ -1,0 +1,15 @@
+{
+  "payload": {
+    "name": "São Paulo & Co's",
+    "path": "/cities/sao-paulo",
+    "html": "</script><b>"
+  },
+  "small": {
+    "a": 1
+  },
+  "tabs": [
+    "overview",
+    "costs"
+  ],
+  "active": "it's"
+}

@@ -1,0 +1,1 @@
+before @fragment('result')body @endfragment after

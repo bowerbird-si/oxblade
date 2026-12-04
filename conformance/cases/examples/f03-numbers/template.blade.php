@@ -1,0 +1,1 @@
+<p>{{ number_format($n) }} · {{ number_format($price, 2) }} · {{ number_format($price, 2, ',', '.') }} · {{ Number::fileSize($bytes) }} · {{ Number::percentage($share, 1) }} · {{ Number::abbreviate($pop) }}</p>

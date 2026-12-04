@@ -1,0 +1,1 @@
+@context('notice'){{ $value }}@endcontext

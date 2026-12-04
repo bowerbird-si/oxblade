@@ -1,0 +1,27 @@
+{
+  "user": {
+    "$object": {
+      "name": "Ana",
+      "website": "https://ana.dev",
+      "public": true,
+      "city": "lisbon",
+      "saved": [
+        "lisbon",
+        "porto"
+      ]
+    }
+  },
+  "cities": {
+    "lisbon": "Lisbon",
+    "porto": "Porto"
+  },
+  "errors": {
+    "$errors": {
+      "default": {
+        "name": [
+          "The name has already been taken."
+        ]
+      }
+    }
+  }
+}

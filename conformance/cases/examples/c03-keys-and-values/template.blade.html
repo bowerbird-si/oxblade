@@ -1,0 +1,5 @@
+<dl>
+@foreach ((item, price) in costs)
+    <dt>{{ item }}</dt><dd>€{{ number_format(price, 2) }}</dd>
+@endforeach
+</dl>

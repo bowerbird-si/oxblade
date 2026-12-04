@@ -1,0 +1,1 @@
+@cannot('read') denied @elsecannot('write') read only @else full @endcannot

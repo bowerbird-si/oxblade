@@ -1,0 +1,1 @@
+@componentFirst(['missing', 'box']) @slot('title', 'heading') body @endcomponent

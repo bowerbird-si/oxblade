@@ -1,0 +1,24 @@
+A
+{{-- c --}}
+B
+    {{-- c2 --}}
+C
+@let(x = 1)
+D
+@code
+    let y = 2;
+@endcode
+E {{ x }}
+F {{ y }}
+G
+<x-ui.pill>P</x-ui.pill>
+H
+    <x-ui.pill>
+        Q
+    </x-ui.pill>
+I
+@include("inline-pill", { slot: "inc" })
+J
+@if(true)K @endif L
+@verbatim{{ raw }}@endverbatim
+M
