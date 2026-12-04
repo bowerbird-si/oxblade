@@ -25,4 +25,4 @@ packages update their own row in their pull request.
 | WP18 | README, guides, demo app, credits | GIN-2939 | all | queued |
 | WP19 | Migration CLI, second stage (skeletons, diff mode) | GIN-2937 | WP06 | done |
 | WP20 | Performance and stack safety (program cache, lazy `loop`, frame slots, encoder depth limits) | GIN-4535 | WP09, WP17a | first round done (3 of 9 scenarios within 1.3x); second round in progress |
-| WPfmt2 | Formatting bridge to laravel-rust-format 0.1.0 | | WP07 | in progress |
+| WPfmt2 | Formatting bridge to laravel-rust-format 0.1.0 | GIN-4536 | WP07 | done (955 of 955 conformance cases) |

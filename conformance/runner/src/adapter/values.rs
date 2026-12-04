@@ -49,9 +49,14 @@ fn convert_with<'a>(
                     .flatten()
             }) {
                 let date = date.as_str().ok_or_else(|| invalid("date"))?;
-                formatting::function("date", vec![Arg::Value(Value::string(date))])
-                    .ok_or_else(|| invalid("date"))?
-                    .map_err(|err| err.to_string())?
+                let clock = super::frozen_clock()?;
+                formatting::function_with_clock(
+                    "date",
+                    vec![Arg::Value(Value::string(date))],
+                    &|| clock.clone(),
+                )
+                .ok_or_else(|| invalid("date"))?
+                .map_err(|err| err.to_string())?
             } else if let Some(object) = map.get("$object") {
                 let object = object.as_object().ok_or_else(|| invalid("object"))?;
                 Value::object(Ordered {

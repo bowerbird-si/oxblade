@@ -1,0 +1,10 @@
+<p>{{ php::nl2br(text, false) }}</p>
+<p>{{ php::strip_tags(text, ['b']) }}</p>
+<p>{{ php::htmlspecialchars(text, 51, 'UTF-8', false) }}</p>
+<p>{{ php::htmlentities('é ©') }}</p>
+<p>{{ php::html_entity_decode('&eacute;&#x1f642;') }}</p>
+<p>{{ php::http_build_query({'q': '東京 +', 'tags': ['a', 'b'], 'exclude': None}, '', '&', 2) }}</p>
+<p>{{ php::urlencode('a b+é') + '|' + php::rawurldecode('a+b%20%C3%A9') }}</p>
+<p>{{ php::base64_encode('東京') + '|' + php::base64_decode('5p2x5Lqs', true) }}</p>
+<p>{{ format('{}|{}', php::crc32('é'), php::bin2hex('é')) }}</p>
+<p>{{ php::json_encode(php::sprintf_bytes('%.1s', 'é')) }}</p>

@@ -439,7 +439,7 @@ with `let mut` to change. `@code(n -= 1)` is the one-statement form, `@let(x = �
 ```
 
 ```blade
-<p>{{ str::limit(title, 24) }} · {{ slug.replace('-', ' ').title() }} · {{ word.ucfirst() }} · {{ code.to_ascii_uppercase() }} · {{ sprintf('%05.1f', score) }}</p>
+<p>{{ str::limit(title, 24) }} · {{ slug.replace('-', ' ').title() }} · {{ php::ucfirst(word) }} · {{ code.to_ascii_uppercase() }} · {{ sprintf('%05.1f', score) }}</p>
 <p>{{ date(published).format('j M Y') }} · {{ date(published).diff_for_humans() }} · {{ now().year }}</p>
 ```
 
@@ -451,7 +451,7 @@ with `let mut` to change. `@code(n -= 1)` is the one-statement form, `@let(x = �
 Every `Str` function exists twice: as `str::limit(s, 24)` (the diff from `Str::limit` stays one token) and as a
 method on strings (`Str::of(..)->…` chains). `date(..)` makes a date value with Carbon's methods in
 snake_case and PHP's format letters; `now()` reads the framework's clock, so tests can freeze it. Case
-functions keep PHP's split: `strtoupper` and `ucfirst` are ASCII-only (`to_ascii_uppercase()`, `ucfirst()`),
+functions keep PHP's split: `strtoupper` and `ucfirst` are ASCII-only (`to_ascii_uppercase()`, `php::ucfirst()`),
 `mb_strtoupper` and `Str::ucfirst` are Unicode (`to_uppercase()`, `str::ucfirst`); `"é"` differs between them. PHP
 functions that templates use (`ucfirst`, `sprintf`, `in_array`, `implode`, `nl2br`, about 80) map to methods or
 PHP-exact helpers. All of these come from the formatting package and are tested against PHP.
@@ -1065,7 +1065,7 @@ PHP-exact formatting; the app registers its own.
 | Group | Helpers |
 | --- | --- |
 | Framework | `route(name, params)`, `url(path)`, `asset(path)`, `vendor_asset(ns, path)`, `vite(..)`, `csrf_token()`, `csrf_field()`, `old(name, default)`, `session(key)`, `error(field)`, `feature(name)`, `head()`, `csp_nonce()`, `config(key)` (an allow-list) |
-| Formatting (PHP-exact) | `number_format(n, decimals, point, separator)`, `round(n, precision)`, `str::plural(word, n)`, `str::limit(s, n, end)`, `str::headline(s)`, `str::slug(s)`, `str::ucfirst(s)`, `str::after_last(s, x)`, `number::file_size(bytes)`, `number::currency(n, code)`, `number::percentage(n)`, `date(d).format(php_format)`, `date(d).diff_for_humans()`, `date(d).to_iso_string()` (one form; the CLI emits it) |
+| Formatting (PHP-exact) | `number_format(n, decimals, point, separator)`, `round(n, precision)`, `str::plural(word, n)`, `str::limit(s, n, end)`, `str::headline(s)`, `str::slug(s)`, `str::ucfirst(s)`, `php::ucfirst(s)` for PHP’s ASCII-only variant, `str::after_last(s, x)`, `number::file_size(bytes)`, `number::currency(n, code)`, `number::percentage(n)`, `date(d).format(php_format)`, `date(d).diff_for_humans()`, `date(d).to_iso_string()` (one form; the CLI emits it) |
 | Encoding | `json(v)` (as `@json`), `js(v)` (as `@js`) |
 | App | anything registered with `#[oxblade::helper]`, such as `icon_tint(icon)`, `flag_url(code)` |
 

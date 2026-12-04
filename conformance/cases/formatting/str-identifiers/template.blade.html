@@ -1,0 +1,2 @@
+<p>{{ format('{}|{}', str::random(0).len(), str::password(12).len()) }}</p>
+<p>{{ php::json_encode([str::is_uuid(str::uuid(), 4), str::is_uuid(str::uuid7(now()), 7), str::is_uuid(str::ordered_uuid(), 4), str::is_ulid(str::ulid(now()))]) }}</p>

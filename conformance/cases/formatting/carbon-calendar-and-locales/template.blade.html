@@ -1,0 +1,9 @@
+<p>{{ date(published).add_months_no_overflow().to_iso_string() }}</p>
+<p>{{ date(published).add_month().sub_days(2).format('Y-m-d H:i:s.u P') }}</p>
+<p>{{ date(published).add_days(0).start_of_quarter().to_date_string() }}</p>
+<p>{{ date(published).locale('fr').add_months_no_overflow().iso_format('dddd D MMMM YYYY') }}</p>
+<p>{{ date(published).locale('de').translated_format('l, j. F Y') }}</p>
+<p>{{ date(published).locale('fr').diff_for_humans(date(other)) }}</p>
+<p>{{ date(published).locale('de').calendar(date(other)) }}</p>
+<p>{{ php::json_encode([date(published).between_included(date(published), date(other)), date(published).between_excluded(date(published), date(other)), date(published).diff_in_days(date(other)), date(other).is_future()]) }}</p>
+<p>{{ date(extreme).sub_year().to_date_string() }}</p>

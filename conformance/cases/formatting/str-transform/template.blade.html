@@ -1,0 +1,7 @@
+<p>{{ 'Café Mañana & Co.'.slug() + '|' + str::headline('nomadVisa') + '|' + 'São Tomé'.ascii() }}</p>
+<p>{{ str::squish(text) + '|' + 'éclair'.mask('🙂', -4, 2) }}</p>
+<p>{{ str::pad_both('é', 4, '+-') + '|' + 'é'.repeat(2) + '|' + str::reverse('東京é') }}</p>
+<p>{{ str::replace_array('?', ['é', None], '?+?') + '|' + 'aaa'.swap({'aa': 'x', 'a': 'y'}) }}</p>
+<p>{{ php::json_encode(str::substr_replace({'01': 'éabc', '7': '東京'}, ['猫', 'é'], [1, -1], [1, 1]), 256) }}</p>
+<p>{{ 'é'.prepend('(', 2).append('!', 0, ')') }}</p>
+<p>{{ str::plural('criterion', 0) + '|' + 'person'.counted(1240) + '|' + str::limit('東京', 2) }}</p>

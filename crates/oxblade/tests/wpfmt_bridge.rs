@@ -455,7 +455,6 @@ fn dispatch_distinguishes_unknown_calls_and_bad_arguments() {
 }
 
 #[test]
-#[ignore = "GIN-3075: str::after awaits upstream Str search helpers"]
 fn str_after_example() {
     assert_text(
         invoke(&str("ana@example.com"), "after", vec![str("@")]),
@@ -464,7 +463,6 @@ fn str_after_example() {
 }
 
 #[test]
-#[ignore = "GIN-3075: str::after_last awaits upstream Str search helpers"]
 fn str_after_last_example() {
     assert_text(
         call("str::after_last", vec![str("one/two/three"), str("/")]),
@@ -473,7 +471,6 @@ fn str_after_last_example() {
 }
 
 #[test]
-#[ignore = "GIN-3075: str::append awaits an upstream fluent string helper"]
 fn str_append_example() {
     assert_text(
         invoke(&str("Digital Nomad Visa"), "append", vec![str("!")]),
@@ -749,16 +746,68 @@ fn render_uses_formatting_and_the_configured_clock() {
 }
 
 #[test]
-#[ignore = "GIN-3075: str::length awaits upstream Str search helpers"]
 fn str_length_counts_characters() {
     assert!(matches!(call("str::length", vec![str("é")]), Value::Int(1)));
 }
 
 #[test]
-#[ignore = "GIN-3075: str::markdown awaits upstream Str pattern helpers"]
 fn str_markdown_formats_inline_markup() {
     assert_text(
         call("str::markdown", vec![str("**bold**")]),
         "<p><strong>bold</strong></p>\n",
     );
+}
+
+#[test]
+fn oversized_repeat_is_a_core_error() {
+    let args = vec![Arg::Value(str("東京")), Arg::Value(Value::Int(i64::MAX))];
+    let error = function("str::repeat", args).unwrap().unwrap_err();
+    assert!(error.message.contains("too large"), "{error}");
+}
+
+#[cfg(feature = "dev-wp09")]
+#[test]
+fn formatting_errors_include_the_call_span() {
+    use oxblade::engine::Environment;
+    use oxblade::error::{ErrorKind, Result};
+    use oxblade::loader::{Loader, Source};
+
+    struct TemplateLoader(&'static str);
+
+    impl Loader for TemplateLoader {
+        fn load(&self, name: &str) -> Result<Source> {
+            Ok(Source::new(name, format!("prefix {{{{ {} }}}}", self.0)))
+        }
+    }
+
+    for (expression, message) in [
+        ("'x'.append(false)", "string, character, or number"),
+        ("php::substr('é', 1)", "utf-8"),
+        ("php::base64_decode('/w==', true)", "utf-8"),
+        ("php::str_pad('x', 9223372036854775807, 'é')", "too large"),
+        ("'東京'.pad_right(9223372036854775807, 'é')", "too large"),
+        ("str::match('/[/', 'a')", "pattern"),
+        ("str::match('/./', 'é')", "UTF-8"),
+        ("date('9999-12-31T23:59:59')", "range"),
+        ("date('9999-12-30').add_days(100)", "range"),
+        ("number::format(1, None, None, 'invalid')", "locale"),
+    ] {
+        let env = Environment::builder(TemplateLoader(expression)).build();
+        let error = env.render("formatting", Default::default()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Render, "{expression}: {error}");
+        let span = error.span.expect("formatting error has a call span");
+        assert_eq!(span.start, 10, "{expression}: {error}");
+        assert_eq!(
+            span.end as usize,
+            10 + expression.len(),
+            "{expression}: {error}"
+        );
+        assert!(
+            error
+                .message
+                .to_lowercase()
+                .contains(&message.to_lowercase()),
+            "{expression}: {error}"
+        );
+    }
 }

@@ -43,16 +43,61 @@ fn helper(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
     if let Some(method) = name.strip_prefix("str::") {
-        let mut signature = string_method(method)?;
-        signature.required += 1;
-        signature.parameters.insert(0, String);
-        return Some(signature);
+        let text_or_list = || Union(vec![String, Ty::list(String)]);
+        return Some(match method {
+            "replace" => a(
+                3,
+                vec![text_or_list(), text_or_list(), String, Bool],
+                String,
+            ),
+            "replace_first" | "replace_last" | "replace_start" | "replace_end" => {
+                a(3, vec![String, String, String], String)
+            }
+            "replace_array" => a(3, vec![String, Ty::list(String.optional()), String], String),
+            "remove" => a(2, vec![keys(), String, Bool], String),
+            "swap" => a(2, vec![Ty::map(String, String), String], String),
+            "substr_replace" | "substr_replace_values" => a(2, vec![Any, Any, Any, Any], Any),
+            "replace_matches" => a(3, vec![keys(), Any, String, Int], String),
+            "match" | "match_first" => a(2, vec![String, String], String),
+            "match_all" => a(2, vec![String, String], Ty::list(String)),
+            "is_match" => a(2, vec![keys(), String], Bool),
+            "is" => a(2, vec![keys(), String, Bool], Bool),
+            "parse_callback" => a(
+                1,
+                vec![String, String.optional()],
+                Tuple(vec![String, String.optional()]),
+            ),
+            "random" => a(0, vec![Int], String),
+            "password" => a(0, vec![Int, Bool, Bool, Bool, Bool], String),
+            "uuid" | "ordered_uuid" => a(0, vec![], String),
+            "uuid7" | "ulid" => a(0, vec![Date.optional()], String),
+            _ => {
+                let mut signature = string_method(method)?;
+                signature.required += 1;
+                signature.parameters.insert(0, String);
+                signature
+            }
+        });
     }
     if let Some(method) = name.strip_prefix("number::") {
-        let mut signature = number_method(method)?;
-        signature.required += 1;
-        signature.parameters.insert(0, number());
-        return Some(signature);
+        return Some(match method {
+            "parse" | "parse_with" => a(1, vec![String, Int, Int], Union(vec![Int, Float, Bool])),
+            "parse_int" => a(1, vec![String], Union(vec![Int, Bool])),
+            "parse_float" => a(1, vec![String], Union(vec![Float, Bool])),
+            "trim" => a(1, vec![number()], number()),
+            "clamp" => a(3, vec![number(), number(), number()], number()),
+            "pairs" | "pairs_with" => a(
+                2,
+                vec![number(), number(), number(), number()],
+                Ty::list(Ty::list(number())),
+            ),
+            _ => {
+                let mut signature = number_method(method)?;
+                signature.required += 1;
+                signature.parameters.insert(0, number());
+                signature
+            }
+        });
     }
     Some(match name {
         "filled" | "blank" | "empty" => a(1, vec![Any], Bool),
@@ -70,8 +115,12 @@ fn helper(name: &str) -> Option<Builtin> {
         "now" => a(0, vec![], Date),
         "json" | "js" => a(1, vec![Any, Any, Int], Html),
         "e" | "nl2br" => a(1, vec![String], Html),
-        "number_format" => a(1, vec![number(), Int, String, String], String),
-        "round" => a(1, vec![number(), Int], Float),
+        "number_format" | "php::number_format" | "php::number_format_with" => a(
+            1,
+            vec![number(), Int, String.optional(), String.optional()],
+            String,
+        ),
+        "round" | "php::round" => a(1, vec![number(), Int], Float),
         "__" | "trans" => a(1, vec![String, Ty::map(String, Any), String], String),
         "trans_choice" => a(2, vec![String, Int, Ty::map(String, Any), String], String),
         "php::echo" | "php::strval" => a(1, vec![Any], String),
@@ -79,14 +128,61 @@ fn helper(name: &str) -> Option<Builtin> {
         "php::intval" => a(1, vec![Any], Int),
         "php::floatval" => a(1, vec![Any], Float),
         "php::loose_eq" => a(2, vec![Any, Any], Bool),
-        "php::sprintf" | "php::sprintf_bytes" | "sprintf" => {
-            a(1, vec![String], String).with_rest(Any)
-        }
+        "php::sprintf" | "sprintf" => a(1, vec![String], String).with_rest(Any),
+        "php::sprintf_bytes" => a(1, vec![String], Ty::list(Int)).with_rest(Any),
         "php::json_encode" => a(1, vec![Any, Any], String),
         "php::ucfirst" | "php::lcfirst" | "php::strtolower" | "php::strtoupper" => {
             a(1, vec![String], String)
         }
         "php::ucwords" | "php::ucwords_with" => a(1, vec![String, String], String),
+        "php::array_filter" => a(1, vec![Any, Any], Any),
+        "php::array_values" => a(1, vec![Any], Ty::list(Any)),
+        "php::addslashes" | "php::stripslashes" | "php::quotemeta" | "php::strrev"
+        | "php::bin2hex" | "php::urlencode" | "php::urldecode" | "php::rawurlencode"
+        | "php::rawurldecode" | "php::base64_encode" | "php::mb_strtoupper"
+        | "php::mb_strtolower" => a(1, vec![String], String),
+        "php::base64_decode" => a(1, vec![String, Bool], Union(vec![String, Bool])),
+        "php::nl2br" => a(1, vec![String, Bool], String),
+        "php::e" => a(1, vec![Any, Bool], String),
+        "php::str_pad" | "php::mb_str_pad" => a(2, vec![String, Int, String, Int], String),
+        "php::wordwrap" => a(1, vec![String, Int, String, Bool], String),
+        "php::str_repeat" => a(2, vec![String, Int], String),
+        "php::trim" | "php::ltrim" | "php::rtrim" => a(1, vec![String, String.optional()], String),
+        "php::strlen" => a(1, vec![Any], Int),
+        "php::mb_strlen" => a(1, vec![String, String.optional()], Int),
+        "php::mb_strwidth" | "php::crc32" => a(1, vec![String], Int),
+        "php::str_word_count" => a(
+            1,
+            vec![
+                String,
+                Union(vec![Int, String]).optional(),
+                String.optional(),
+            ],
+            Int,
+        ),
+        "php::mb_strpos" => a(
+            2,
+            vec![String, String, Int, String.optional()],
+            Union(vec![Int, Bool]),
+        ),
+        "php::substr_count" => a(2, vec![String, String, Int, Int.optional()], Int),
+        "php::substr" | "php::mb_substr" => a(2, vec![String, Int, Int.optional()], String),
+        "php::mb_strimwidth" => a(3, vec![String, Int, Int, String], String),
+        "php::mb_str_split" => a(1, vec![String, Int], Ty::list(String)),
+        "php::explode" => a(2, vec![String, String, Int], Ty::list(String)),
+        "php::implode" => a(1, vec![Any, Any], String),
+        "php::http_build_query" => a(1, vec![Any, String, String.optional(), Int], String),
+        "php::strtr" => a(2, vec![String, Any], String),
+        "php::str_replace" | "php::str_ireplace" => a(3, vec![Any, Any, Any], Any),
+        "php::strip_tags" => a(1, vec![String, keys().optional()], String),
+        "php::htmlspecialchars" | "php::htmlentities" => a(
+            1,
+            vec![String, Int, Union(vec![String, Bool]).optional(), Bool],
+            String,
+        ),
+        "php::htmlspecialchars_decode" => a(1, vec![String, Int], String),
+        "php::html_entity_decode" => a(1, vec![String, Int, String.optional()], String),
+
         _ => return None,
     })
 }
@@ -95,24 +191,36 @@ fn string_method(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
     Some(match name {
-        "len" | "length" => a(0, vec![], Int),
+        "len" => a(0, vec![], Int),
+        "length" => a(0, vec![String.optional()], Int),
         "word_count" => a(0, vec![String], Int),
         "is_empty" | "is_not_empty" | "is_ascii" => a(0, vec![], Bool),
-        "starts_with" | "ends_with" | "contains" | "is" => a(1, vec![keys(), Bool], Bool),
+        "starts_with" | "ends_with" | "doesnt_start_with" | "doesnt_end_with" => {
+            a(1, vec![keys()], Bool)
+        }
+        "contains" | "contains_any" | "doesnt_contain" | "is" => a(1, vec![keys(), Bool], Bool),
+        "contains_all" => a(1, vec![Ty::list(String), Bool], Bool),
+        "is_json" | "is_ulid" => a(0, vec![], Bool),
+        "is_url" => a(0, vec![Ty::list(String).optional()], Bool),
+        "is_uuid" => a(0, vec![Union(vec![String, Int]).optional()], Bool),
         "to_ascii_uppercase" | "to_ascii_lowercase" | "to_lowercase" | "to_uppercase" | "upper"
         | "lower" | "title" | "headline" | "ucfirst" | "lcfirst" | "camel" | "kebab" | "studly"
         | "pascal" | "apa" | "squish" | "numbers" | "reverse" | "singular" | "pluralize"
         | "to_string" => a(0, vec![], String),
         "trim" | "ltrim" | "rtrim" | "ucwords" | "snake" | "ascii" | "deduplicate"
         | "transliterate" => a(0, vec![String], String),
-        "after" | "after_last" | "before" | "before_last" | "chop_start" | "chop_end" | "start"
-        | "finish" => a(1, vec![String], String),
-        "replace" | "replace_first" | "replace_last" | "replace_start" | "replace_end"
-        | "between" | "between_first" | "wrap" => a(2, vec![String, String], String),
+        "after" | "after_last" | "before" | "before_last" | "start" | "finish" => {
+            a(1, vec![String], String)
+        }
+        "chop_start" | "chop_end" => a(1, vec![keys()], String),
+        "replace" => a(2, vec![keys(), keys(), Bool], String),
+        "replace_first" | "replace_last" | "replace_start" | "replace_end" | "between"
+        | "between_first" => a(2, vec![String, String], String),
+        "wrap" | "unwrap" => a(1, vec![String, String.optional()], String),
         "replace_array" => a(2, vec![String, Ty::list(String)], String),
         "swap" => a(1, vec![Ty::map(String, String)], String),
         "remove" => a(1, vec![keys(), Bool], String),
-        "append" | "prepend" => a(1, vec![String], String).with_rest(String),
+        "append" | "prepend" => a(0, vec![], String).with_rest(Union(vec![String, Int, Float])),
         "limit" => a(0, vec![Int, String, Bool], String),
         "words" => a(0, vec![Int, String], String),
         "plural" | "plural_studly" | "plural_pascal" => a(0, vec![number()], String),
@@ -120,10 +228,26 @@ fn string_method(name: &str) -> Option<Builtin> {
         "slug" => a(0, vec![String, String, Ty::map(String, String)], String),
         "mask" => a(2, vec![String, Int, Int], String),
         "pad_left" | "pad_right" | "pad_both" => a(1, vec![Int, String], String),
-        "substr" => a(1, vec![Int, Int], String),
+        "substr" => a(1, vec![Int, Int.optional(), String.optional()], String),
+        "substr_replace" => a(1, vec![keys(), Int, Int.optional()], String),
+        "substr_count" => a(1, vec![String, Int, Int.optional()], Int),
+        "char_at" => a(1, vec![Int], Union(vec![String, Bool])),
+        "take" => a(1, vec![Int], String),
+        "position" => a(
+            1,
+            vec![String, Int, String.optional()],
+            Union(vec![Int, Bool]),
+        ),
+        "counted" => a(1, vec![number()], String),
+        "excerpt" => a(0, vec![String, Ty::map(String, Any)], String.optional()),
+        "is_match" => a(1, vec![keys()], Bool),
+        "match" | "match_first" => a(1, vec![String], String),
+        "match_all" => a(1, vec![String], Ty::list(String)),
+        "replace_matches" => a(2, vec![keys(), Any, Int], String),
         "repeat" => a(1, vec![Int], String),
         "word_wrap" => a(0, vec![Int, String, Bool], String),
-        "split" | "explode" => a(1, vec![String], Ty::list(String)),
+        "split" => a(1, vec![String], Ty::list(String)),
+        "explode" => a(1, vec![String, Int], Ty::list(String)),
         "ucsplit" => a(0, vec![], Ty::list(String)),
         "split_once" => a(1, vec![String], Tuple(vec![String, String]).optional()),
         "markdown" | "inline_markdown" => a(0, vec![Any], String),
@@ -136,10 +260,22 @@ fn number_method(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
     Some(match name {
-        "format" | "percentage" => a(0, vec![Int, Int, String], String),
-        "file_size" | "abbreviate" | "for_humans" => a(0, vec![Int, Int], String),
-        "currency" => a(0, vec![String, String, Int], String),
-        "ordinal" | "spell" | "spell_ordinal" => a(0, vec![String], String),
+        "format" | "format_with" | "percentage" | "percentage_with" => {
+            a(0, vec![Int.optional(), Int.optional(), String, Int], String)
+        }
+        "file_size" | "file_size_with" | "abbreviate" | "abbreviate_with" => {
+            a(0, vec![Int.optional(), Int.optional()], String)
+        }
+        "for_humans" | "for_humans_with" => {
+            a(0, vec![Int.optional(), Int.optional(), Bool], String)
+        }
+        "currency" | "currency_with" => a(
+            0,
+            vec![String.optional(), Int.optional(), Int.optional(), String],
+            Union(vec![String, Bool]),
+        ),
+        "ordinal" | "spell_ordinal" => a(0, vec![String, Int], String),
+        "spell" | "spell_with" => a(0, vec![Int.optional(), Int.optional(), String, Int], String),
         _ => return None,
     })
 }
@@ -180,16 +316,57 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             _ => return None,
         },
         Date => match name {
-            "format" | "translated_format" | "iso_format" => a(1, vec![String], String),
-            "to_date_string" | "to_time_string" | "to_datetime_string" | "to_iso_string" => {
-                a(0, vec![], String)
+            "format" => a(1, vec![String], String),
+            "translated_format" | "iso_format" => a(1, vec![String, String.optional()], String),
+            "calendar" | "diff_for_humans" => {
+                a(0, vec![Date.optional(), String.optional()], String)
             }
-            "diff_for_humans" => a(0, vec![Date], String),
+            "locale" => a(0, vec![String], Date),
+            "to_date_string"
+            | "to_time_string"
+            | "to_date_time_string"
+            | "to_datetime_string"
+            | "to_iso_string"
+            | "to_iso8601_string" => a(0, vec![], String),
             "is_past" | "is_future" | "is_today" => a(0, vec![], Bool),
             "year" | "month" | "day" | "hour" | "minute" | "second" => a(0, vec![], Int),
-            "add_days" | "sub_days" | "add_months" | "sub_months" | "add_years" | "sub_years"
-            | "add_hours" | "sub_hours" | "add_weeks" | "sub_weeks" => a(1, vec![Int], Date),
-            "start_of_month" | "end_of_month" | "start_of_day" | "end_of_day" => a(0, vec![], Date),
+            "add_day"
+            | "add_days"
+            | "sub_day"
+            | "sub_days"
+            | "add_month"
+            | "add_months"
+            | "sub_month"
+            | "sub_months"
+            | "add_year"
+            | "add_years"
+            | "sub_year"
+            | "sub_years"
+            | "add_hour"
+            | "add_hours"
+            | "sub_hour"
+            | "sub_hours"
+            | "add_week"
+            | "add_weeks"
+            | "sub_week"
+            | "sub_weeks"
+            | "add_month_no_overflow"
+            | "add_months_no_overflow"
+            | "sub_month_no_overflow"
+            | "sub_months_no_overflow" => a(0, vec![number()], Date),
+            "start_of_month" | "end_of_month" | "start_of_day" | "end_of_day"
+            | "start_of_quarter" | "end_of_quarter" | "start_of_year" | "end_of_year" | "copy" => {
+                a(0, vec![], Date)
+            }
+            "start_of_week" | "end_of_week" => a(0, vec![Int.optional()], Date),
+            "add_span" | "sub_span" | "set_timezone" => a(1, vec![String], Date),
+            "between" => a(2, vec![Date, Date, Bool], Bool),
+            "between_included" | "between_excluded" => a(2, vec![Date, Date], Bool),
+            "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => a(1, vec![Date], Bool),
+            "diff_in_days" | "diff_in_hours" | "diff_in_minutes" | "diff_in_seconds"
+            | "diff_in_weeks" | "diff_in_months" | "diff_in_years" => {
+                a(0, vec![Date.optional(), Bool, Bool], Float)
+            }
             _ => return None,
         },
         Slot => match name {
@@ -551,8 +728,11 @@ impl Run<'_, '_> {
             }
             return Ty::Attributes;
         }
-        if let Some(sig) = fixed_method(&resolved, name) {
+        if let Some(mut sig) = fixed_method(&resolved, name) {
             let actual = self.arguments(values, env);
+            if resolved == Ty::Date && name == "locale" && values.is_empty() {
+                sig.returns = Ty::String;
+            }
             if resolved == Ty::Null && name == "unwrap_or" {
                 self.apply(name, sig, values, &actual, span);
                 return actual.into_iter().next().unwrap_or(Ty::Error);

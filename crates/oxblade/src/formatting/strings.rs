@@ -1,5 +1,5 @@
-use super::arguments::{Args, formatted, string};
-use super::{dispatch, render_error};
+use super::arguments::{Args, formatted, from_number, string, text_bytes, text_list};
+use super::{dispatch, render_error, string_patterns, string_search, upstream};
 use crate::error::Result;
 use crate::value::{Arg, Value};
 use laravel_rust_format_core::str as laravel;
@@ -12,6 +12,12 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             replace(name, args, args.str(2), Some(3))
         }
         "remove" | "remove_with" | "swap" => remove_or_swap(name, args, args.str(1), Some(2)),
+        "substr_replace" | "substr_replace_values" => string_search::substr_replace(args, None),
+        "is" => string_search::wildcard(args.str(1), args, 0, 2),
+        "match" | "match_first" | "match_all" | "is_match" => {
+            string_patterns::regex(name, args, None)
+        }
+        "parse_callback" => string_search::parse_callback(args),
         "flush_cache" => dispatch!(name, args, {
             "flush_cache" => 0..=0, {
                 laravel::flush_cache();
@@ -33,6 +39,13 @@ pub(super) fn method<'a>(
             replace(name, args, Ok(subject), None)
         }
         "remove" | "remove_with" | "swap" => remove_or_swap(name, args, Ok(subject), None),
+        "substr_replace" | "substr_replace_values" => {
+            string_search::substr_replace(args, Some(subject))
+        }
+        "is" => string_search::wildcard(Ok(subject), args, 0, 1),
+        "match" | "match_first" | "match_all" | "is_match" => {
+            string_patterns::regex(name, args, Some(subject))
+        }
         _ => subject_first(name, Ok(subject), args),
     }
 }
@@ -42,25 +55,27 @@ fn subject_first<'a>(
     subject: Result<&str>,
     args: Args<'_, 'a, '_>,
 ) -> Option<Result<Value<'a>>> {
+    let subject = || subject.clone();
+    const VARIADIC: usize = usize::MAX;
     dispatch!(name, args, {
-        "upper" => 0..=0, formatted(laravel::upper(subject?));
-        "lower" => 0..=0, formatted(laravel::lower(subject?));
-        "title" => 0..=0, formatted(laravel::title(subject?));
-        "ucfirst" => 0..=0, formatted(laravel::ucfirst(subject?));
-        "lcfirst" => 0..=0, formatted(laravel::lcfirst(subject?));
+        "append" | "prepend" => 0..=VARIADIC, concatenate(name, subject()?, args);
+        "upper" => 0..=0, formatted(laravel::upper(subject()?));
+        "lower" => 0..=0, formatted(laravel::lower(subject()?));
+        "title" => 0..=0, formatted(laravel::title(subject()?));
+        "ucfirst" => 0..=0, formatted(laravel::ucfirst(subject()?));
+        "lcfirst" => 0..=0, formatted(laravel::lcfirst(subject()?));
         "ucwords" | "ucwords_with" => 0..=1, {
-            let subject = subject?;
+            let subject = subject()?;
             Ok(match args.opt_str(0)? {
                 Some(separators) => laravel::ucwords_with(subject, separators).map_or(Value::Null, Value::string),
                 None => Value::string(laravel::ucwords(subject)),
             })
         };
-        "ucsplit" => 0..=0, Ok(Value::List(laravel::ucsplit(subject?).into_iter()
-            .map(|part| Value::string(part.to_owned())).collect()));
-        "headline" => 0..=0, formatted(laravel::headline(subject?));
-        "ascii" | "ascii_with" => 0..=1, formatted(laravel::ascii_with(subject?, args.str_or(0, "en")?));
+        "ucsplit" => 0..=0, Ok(text_list(laravel::ucsplit(subject()?)));
+        "headline" => 0..=0, formatted(laravel::headline(subject()?));
+        "ascii" | "ascii_with" => 0..=1, formatted(laravel::ascii_with(subject()?, args.str_or(0, "en")?));
         "slug" | "slug_with" => 0..=3, {
-            let subject = subject?;
+            let subject = subject()?;
             let mut slug = laravel::Slug::new().separator(args.str_or(0, "-")?);
             if args.len() >= 2 {
                 slug = slug.language(args.opt_str(1)?);
@@ -76,27 +91,27 @@ fn subject_first<'a>(
             if args.bool_or(2, false)? {
                 limit = limit.preserve_words();
             }
-            formatted(limit.apply(subject?))
+            formatted(limit.apply(subject()?))
         };
         "words" | "words_with" => 0..=2, formatted(laravel::words_with(
-            subject?, count(args, 0, 100)?, args.str_or(1, "...")?
+            subject()?, count(args, 0, 100)?, args.str_or(1, "...")?
         ));
-        "plural" => 0..=1, formatted(laravel::plural(subject?, args.number_or(0, 2)?));
-        "plural_with_count" => 1..=1, formatted(laravel::plural_with_count(subject?, args.number(0)?));
-        "pluralize" => 0..=0, formatted(laravel::pluralize(subject?));
-        "singular" => 0..=0, formatted(laravel::singular(subject?));
-        "plural_studly" => 0..=1, formatted(laravel::plural_studly(subject?, args.number_or(0, 2)?));
-        "plural_pascal" => 0..=1, formatted(laravel::plural_pascal(subject?, args.number_or(0, 2)?));
-        "camel" => 0..=0, formatted(laravel::camel(subject?));
-        "kebab" => 0..=0, formatted(laravel::kebab(subject?));
-        "snake" | "snake_with" => 0..=1, formatted(laravel::snake_with(subject?, args.str_or(0, "_")?));
-        "studly" | "studly_with" => 0..=1, formatted(laravel::studly_with(subject?, args.bool_or(0, false)?));
-        "pascal" | "pascal_with" => 0..=1, formatted(laravel::pascal_with(subject?, args.bool_or(0, false)?));
-        "convert_case" | "convert_case_with" => 0..=1, formatted(laravel::convert_case_with(subject?, case_mode(args)?));
-        "initials" | "initials_with" => 0..=1, formatted(laravel::initials_with(subject?, args.bool_or(0, false)?));
-        "apa" => 0..=0, formatted(laravel::apa(subject?));
+        "plural" => 0..=1, formatted(laravel::plural(subject()?, args.number_or(0, 2)?));
+        "plural_with_count" => 1..=1, formatted(laravel::plural_with_count(subject()?, args.number(0)?));
+        "pluralize" => 0..=0, formatted(laravel::pluralize(subject()?));
+        "singular" => 0..=0, formatted(laravel::singular(subject()?));
+        "plural_studly" => 0..=1, formatted(laravel::plural_studly(subject()?, args.number_or(0, 2)?));
+        "plural_pascal" => 0..=1, formatted(laravel::plural_pascal(subject()?, args.number_or(0, 2)?));
+        "camel" => 0..=0, formatted(laravel::camel(subject()?));
+        "kebab" => 0..=0, formatted(laravel::kebab(subject()?));
+        "snake" | "snake_with" => 0..=1, formatted(laravel::snake_with(subject()?, args.str_or(0, "_")?));
+        "studly" | "studly_with" => 0..=1, formatted(laravel::studly_with(subject()?, args.bool_or(0, false)?));
+        "pascal" | "pascal_with" => 0..=1, formatted(laravel::pascal_with(subject()?, args.bool_or(0, false)?));
+        "convert_case" | "convert_case_with" => 0..=1, formatted(laravel::convert_case_with(subject()?, case_mode(args)?));
+        "initials" | "initials_with" => 0..=1, formatted(laravel::initials_with(subject()?, args.bool_or(0, false)?));
+        "apa" => 0..=0, formatted(laravel::apa(subject()?));
         "deduplicate" | "deduplicate_with" => 0..=1, {
-            let subject = subject?;
+            let subject = subject()?;
             Ok(if args.len() == 0 {
                 Value::string(laravel::deduplicate(subject))
             } else {
@@ -112,31 +127,55 @@ fn subject_first<'a>(
                 laravel::deduplicate_with(subject, characters).map_or(Value::Null, Value::string)
             })
         };
-        "to_base64" => 0..=0, formatted(laravel::to_base64(subject?));
+        "to_base64" => 0..=0, formatted(laravel::to_base64(subject()?));
         "from_base64" | "from_base64_with" => 0..=1, {
-            laravel::from_base64_with(subject?, args.bool_or(0, false)?)
-                .map_or(Ok(Value::Bool(false)), bytes)
+            laravel::from_base64_with(subject()?, args.bool_or(0, false)?)
+                .map_or(Ok(Value::Bool(false)), text_bytes)
         };
         "transliterate" | "transliterate_with" => 0..=1, formatted(if args.len() == 0 {
-            laravel::transliterate(subject?)
+            laravel::transliterate(subject()?)
         } else {
-            laravel::transliterate_with(subject?, args.opt_str(0)?)
+            laravel::transliterate_with(subject()?, args.opt_str(0)?)
         });
         "trim" | "trim_with" | "ltrim" | "ltrim_with" | "rtrim" | "rtrim_with" => 0..=1,
-            trim(name, subject?, args.opt_str(0)?);
-        "squish" => 0..=0, formatted(laravel::squish(subject?));
-        "numbers" => 0..=0, formatted(laravel::numbers(subject?));
-        "reverse" => 0..=0, formatted(laravel::reverse(subject?));
-        "mask" | "mask_with" => 2..=3, format_result(laravel::mask_with(subject?, args.str(0)?, args.int(1)?, args.opt_int(2)?));
-        "pad_both" | "pad_both_with" => 1..=2, format_result(laravel::pad_both_with(subject?, args.int(0)?, args.str_or(1, " ")?));
-        "pad_left" | "pad_left_with" => 1..=2, format_result(laravel::pad_left_with(subject?, args.int(0)?, args.str_or(1, " ")?));
-        "pad_right" | "pad_right_with" => 1..=2, format_result(laravel::pad_right_with(subject?, args.int(0)?, args.str_or(1, " ")?));
-        "repeat" => 1..=1, format_result(laravel::repeat(subject?, args.int(0)?));
-        "word_count" | "word_count_with" => 0..=1, Ok(Value::Int(laravel::word_count_with(subject?, args.str_or(0, "")?.as_bytes()) as i64));
+            trim(name, subject()?, args.opt_str(0)?);
+        "squish" => 0..=0, formatted(laravel::squish(subject()?));
+        "numbers" => 0..=0, formatted(laravel::numbers(subject()?));
+        "reverse" => 0..=0, formatted(laravel::reverse(subject()?));
+        "mask" | "mask_with" => 2..=3, format_result(laravel::mask_with(subject()?, args.str(0)?, args.int(1)?, args.opt_int(2)?));
+        "pad_both" | "pad_both_with" => 1..=2, format_result(laravel::pad_both_with(subject()?, args.int(0)?, args.str_or(1, " ")?));
+        "pad_left" | "pad_left_with" => 1..=2, format_result(laravel::pad_left_with(subject()?, args.int(0)?, args.str_or(1, " ")?));
+        "pad_right" | "pad_right_with" => 1..=2, format_result(laravel::pad_right_with(subject()?, args.int(0)?, args.str_or(1, " ")?));
+        "repeat" => 1..=1, format_result(laravel::repeat(subject()?, args.int(0)?));
+        "word_count" | "word_count_with" => 0..=1, Ok(Value::Int(laravel::word_count_with(subject()?, args.str_or(0, "")?.as_bytes()) as i64));
         "word_wrap" | "word_wrap_with" => 0..=3, format_result(laravel::word_wrap_with(
-            subject?, args.int_or(0, 75)?, args.str_or(1, "\n")?, args.bool_or(2, false)?
+            subject()?, args.int_or(0, 75)?, args.str_or(1, "\n")?, args.bool_or(2, false)?
         ));
     })
+    .or_else(|| string_search::subject_first(name, subject(), args))
+    .or_else(|| string_patterns::markdown(name, subject(), args))
+}
+
+fn concatenate<'a>(name: &str, subject: &str, args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let mut output = String::new();
+    if name == "append" {
+        output.push_str(subject);
+    }
+    for index in 0..args.len() {
+        let value = args.value(index)?;
+        if let Some(text) = string(value) {
+            output.push_str(text);
+        } else {
+            let number = args
+                .number(index)
+                .map_err(|_| args.invalid(index, "a string, character, or number"))?;
+            output.push_str(&from_number(number).display()?);
+        }
+    }
+    if name == "prepend" {
+        output.push_str(subject);
+    }
+    formatted(output)
 }
 
 fn replace<'a>(
@@ -240,16 +279,8 @@ fn trim<'a>(name: &str, subject: &str, characters: Option<&str>) -> Result<Value
     formatted(text.to_owned())
 }
 
-fn bytes<'a>(value: Vec<u8>) -> Result<Value<'a>> {
-    String::from_utf8(value)
-        .map_err(|error| render_error(error.to_string()))
-        .and_then(formatted)
-}
-
 fn format_result<'a>(value: laravel_rust_format_core::Result<String>) -> Result<Value<'a>> {
-    value
-        .map_err(|error| render_error(error.to_string()))
-        .and_then(formatted)
+    upstream(value).and_then(formatted)
 }
 
 fn case_mode(args: Args<'_, '_, '_>) -> Result<laravel::CaseMode> {
@@ -305,4 +336,38 @@ pub(super) fn transliterate_strict<'a>(
         return Err(error);
     }
     format_result(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concatenation_displays_strings_and_numbers_in_argument_order() {
+        for (name, expected) in [("append", "é[2-0.5"), ("prepend", "[2-0.5é")] {
+            let args = [
+                Arg::Value(Value::string("[")),
+                Arg::Value(Value::Int(2)),
+                Arg::Value(Value::Float(-0.5)),
+            ];
+            let result = method(name, "é", Args::new(name, &args)).unwrap().unwrap();
+            assert_eq!(result.as_str(), Some(expected));
+            let result = method(name, "é", Args::new(name, &[])).unwrap().unwrap();
+            assert_eq!(result.as_str(), Some("é"));
+        }
+
+        for value in [
+            Value::Bool(true),
+            Value::List(vec![]),
+            Value::Map(Default::default()),
+            Value::Null,
+        ] {
+            let args = [Arg::Value(value)];
+            assert!(
+                method("append", "é", Args::new("append", &args))
+                    .unwrap()
+                    .is_err()
+            );
+        }
+    }
 }

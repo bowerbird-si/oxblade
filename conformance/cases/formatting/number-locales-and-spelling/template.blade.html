@@ -1,0 +1,7 @@
+<p>{{ number::format(-12345.125, 2, None, 'fr_FR', 76) }}</p>
+<p>{{ number::percentage(12.34, 0, 1, 'de_DE', 76) }}</p>
+<p>{{ number::currency(1234.5, 'JPY') + '|' + number::currency(-1234.5, 'EUR', 1, 76, 'fr_FR') }}</p>
+<p>{{ number::spell(-42) + '|' + number::spell(12, 12) + '|' + number::spell_ordinal(21) + '|' + number::ordinal(-23) }}</p>
+<p>{{ php::json_encode([number::parse_int('1,234'), number::parse_float('.75'), number::parse('2147483648', 1, 76), number::parse('2147483648', 2, 76)]) }}</p>
+<p>{{ number::file_size(2560, 1) + '|' + number::abbreviate(999.5) + '|' + number::for_humans(1e18) }}</p>
+<p>{{ php::json_encode([number::trim(12.0), number::clamp(-12, 0, 10), number::pairs(10, 5)]) }}</p>

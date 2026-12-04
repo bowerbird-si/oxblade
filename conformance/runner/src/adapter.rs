@@ -169,6 +169,12 @@ impl Loader for CaseLoader<'_> {
     }
 }
 
+fn frozen_clock() -> Result<jiff::ZonedDateTime, String> {
+    "2026-12-04T10:00:00+00:00[UTC]"
+        .parse()
+        .map_err(|error: jiff::Error| error.to_string())
+}
+
 impl Renderer for EnvironmentRenderer {
     fn render(&self, case: &Case) -> Result<Expected, String> {
         let setup = &case.setup;
@@ -177,9 +183,7 @@ impl Renderer for EnvironmentRenderer {
         } else {
             None
         };
-        let clock = "2026-12-04T10:00:00+00:00[UTC]"
-            .parse::<jiff::ZonedDateTime>()
-            .map_err(|error| error.to_string())?;
+        let clock = frozen_clock()?;
         let builder = Environment::builder(CaseLoader(case))
             .component(Alert::OXBLADE_COMPONENT)
             .options(Options {
@@ -348,6 +352,14 @@ fn error_category(error: &Error) -> Option<&'static str> {
         Some("InvalidArgumentException")
     } else if error.message.starts_with("division by zero") {
         Some("DivisionByZeroError")
+    } else if [
+        "str_repeat(): Argument #2 ($times) must be greater than or equal to 0",
+        "explode(): Argument #1 ($separator) cannot be empty",
+    ]
+    .iter()
+    .any(|message| error.message.starts_with(message))
+    {
+        Some("ValueError")
     } else if error.message.starts_with("undefined variable") {
         Some("ErrorException")
     } else if [
