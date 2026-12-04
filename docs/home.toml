@@ -1,0 +1,69 @@
+# The package's home page on oss.bowerbird.si (the docs site reads it at a pinned commit). The docs overview is
+# docs/index.md. Keep the claims in step with the README.
+
+tagline = "Laravel's Blade templates for Rust, with the same HTML out."
+lead = "Layouts, sections, stacks, components and slots work as they do in Blade, and the output matches Laravel's byte for byte. The expressions are Rust-style instead of PHP: `user.name`, `items.len()`, `|c| c.score >= 80`. Use it on its own or as the view engine of a Laravel for Rust app."
+install = "cargo add oxblade --git https://github.com/bowerbird-si/oxblade"
+
+[[feature]]
+title = "Laravel is the oracle"
+text = "A Laravel 13 app renders every case in the conformance suite with PHP, and CI compares oxblade's output with those bytes."
+
+[[feature]]
+title = "Blade, with Rust expressions"
+text = "The markup and directives are Blade's. Conditions are `bool`, nothing converts implicitly, and PHP's exact behaviour is there through explicit `php::` functions when a template needs it."
+
+[[feature]]
+title = "Components with typed props"
+text = "Anonymous, class and inline components, named slots, `@aware` and attribute bags, with props declared as `@props(tone: String = 'info')`."
+
+[[feature]]
+title = "Laravel for Rust integration"
+text = "`oxblade-laravel` registers the engine and brings `route()`, `asset()`, `@auth`, `@can`, `@csrf`, translations, pagination views and Markdown mail."
+
+[[feature]]
+title = "Checked in CI"
+text = "`blade:check` validates templates against the Rust view models that render them."
+
+[[feature]]
+title = "Migrate from PHP Blade"
+text = "`oxblade migrate` converts `.blade.php` views and marks what needs a person with `TODO` comments; `oxblade lang` converts PHP language files."
+
+[[feature]]
+title = "Bounded renders"
+text = "Output size, loop iterations, collection expansion and nesting depth are limited per render, and templates can't read files, environment variables or configuration."
+
+[[example]]
+title = "Blade and oxblade side by side"
+text = "The page stays the same; the expressions become Rust."
+lang = "blade"
+code = """
+{{-- PHP Blade --}}
+@foreach ($posts as $post)
+    <x-card :title="$post->title">{{ $post->excerpt }}</x-card>
+@endforeach
+@if ($posts->isEmpty())<p>No posts yet.</p>@endif
+
+{{-- oxblade --}}
+@foreach (post in posts)
+    <x-card :title="post.title">{{ post.excerpt }}</x-card>
+@endforeach
+@if (posts.is_empty())<p>No posts yet.</p>@endif
+"""
+
+[[example]]
+title = "Render a view"
+text = "Views can come from memory, as here, or from `.blade.html` files with `FilesystemLoader`."
+lang = "rust"
+code = """
+use oxblade::{engine::Environment, loader::MemoryLoader};
+use serde_json::json;
+
+let views = MemoryLoader::new()
+    .view("layouts.app", "<main>@yield('content')</main>")
+    .view("hello", "@extends('layouts.app')\\n@section('content')Hello, {{ name }}!@endsection");
+
+let env = Environment::builder(views).build();
+let html = env.render_json("hello", &json!({ "name": "<Ada>" }))?;
+assert_eq!(html, "<main>Hello, &lt;Ada&gt;!</main>");
+"""
