@@ -1,0 +1,17 @@
+error[E0277]: `HashMap<u32, std::string::String>` has no oxblade Shape
+ --> tests/ui/unordered_map.rs:6:13
+  |
+6 |     values: HashMap<u32, String>,
+  |             ^^^^^^^^^^^^^^^^^^^^ the trait `Shape` is not implemented for `HashMap<u32, std::string::String>`
+  |
+  = note: For unordered HashMap or HashSet values, use IndexMap, BTreeMap, or an ordered sequence for deterministic output
+  = help: the following other types implement trait `Shape`:
+            &T
+            &mut T
+            ()
+            (A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P)
+            (B, C, D, E, F, G, H, I, J, K, L, M, N, O, P)
+            (C, D, E, F, G, H, I, J, K, L, M, N, O, P)
+            (D, E, F, G, H, I, J, K, L, M, N, O, P)
+            (E, F, G, H, I, J, K, L, M, N, O, P)
+          and $N others

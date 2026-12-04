@@ -14,7 +14,12 @@ default = []
 dev-wp01 = []
 dev-wp03 = []
 dev-wp04 = []
-dev-wp05 = []
+dev-wp05 = ["dep:oxblade-macros", "dep:inventory"]
+jiff = ["dev-wp05", "dep:jiff"]
+ulid = ["dev-wp05", "dep:ulid"]
+rust_decimal = ["dev-wp05", "dep:rust_decimal"]
+uuid = ["dev-wp05", "dep:uuid"]
+laravel-rust = ["dev-wp05"]
 dev-wp07 = []
 dev-wp09 = []
 dev-wp12 = []
@@ -24,6 +29,12 @@ dev-wp13 = []
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
+oxblade-macros = { workspace = true, optional = true }
+inventory = { version = "0.3", optional = true }
+jiff = { version = "1", features = ["serde"], optional = true }
+ulid = { version = "1", features = ["serde"], optional = true }
+rust_decimal = { version = "1", optional = true }
+uuid = { version = "1", features = ["serde"], optional = true }
 
 [dev-dependencies]
 insta.workspace = true

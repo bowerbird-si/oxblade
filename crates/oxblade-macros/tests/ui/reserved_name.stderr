@@ -1,0 +1,5 @@
+error: `__oxblade_trust` is reserved for view provenance
+ --> tests/ui/reserved_name.rs:5:5
+  |
+5 |     #[serde(rename = "__oxblade_trust")]
+  |     ^
