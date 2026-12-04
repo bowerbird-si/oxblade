@@ -181,7 +181,7 @@ impl<'a> Evaluator<'a> {
                     if map.len() > limit {
                         return Err(expansion_error());
                     }
-                    Ok(Value::Map(map))
+                    Ok(old.updated_map(map))
                 }
                 ("map", "retain", [Value::Object(callback)]) => {
                     let mut map = indexmap::IndexMap::new();
@@ -190,7 +190,7 @@ impl<'a> Evaluator<'a> {
                             map.insert(key(&field)?, item);
                         }
                     }
-                    Ok(Value::Map(map))
+                    Ok(old.updated_map(map))
                 }
                 _ => Err(fault(format!(
                     "invalid arguments for {method} on {}",
@@ -331,7 +331,7 @@ fn replace<'a>(
             if map.len() > limit {
                 return Err(expansion_error());
             }
-            Ok(Value::Map(map))
+            Ok(value.updated_map(map))
         }
         _ => Err(fault("assignment requires a list or map")),
     }

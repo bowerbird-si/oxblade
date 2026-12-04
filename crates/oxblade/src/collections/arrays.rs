@@ -81,7 +81,7 @@ pub(super) fn run<'a>(
             let selected = rows(receiver)?
                 .into_iter()
                 .filter(|(k, _)| key(k).is_ok_and(|k| keys.contains(&k) == include));
-            collection(is_map(receiver), selected)
+            collect_like(receiver, selected)?
         }
         _ => return Err(error("unknown array operation")),
     })
@@ -185,7 +185,7 @@ fn run_array<'a>(name: &str, receiver: Value<'a>, mut args: Args<'a, '_>) -> Res
         "accessible" | "arrayable" => Ok(Value::Bool(is_collection(&receiver))),
         "is_list" | "is_assoc" if !is_collection(&receiver) => Ok(Value::Bool(false)),
         "wrap" => Ok(mutate::wrap(receiver)),
-        "from" => Ok(collection(is_map(&receiver), rows(&receiver)?)),
+        "from" => collect_like(&receiver, rows(&receiver)?),
         "to_css_classes" | "to_css_styles" => transform::css(name, rows(&mutate::wrap(receiver))?),
         "add" => {
             let mut out = receiver;

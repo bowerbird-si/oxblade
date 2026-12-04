@@ -133,7 +133,7 @@ fn type_matches(value: &Value<'_>, allowed: &[String], object_only: bool) -> boo
 
 fn set_op<'a>(
     name: &str,
-    keyed: bool,
+    receiver: &Value<'_>,
     input: Vec<Row<'a>>,
     args: &mut Args<'a, '_>,
 ) -> Result<Value<'a>> {
@@ -169,7 +169,7 @@ fn set_op<'a>(
             out.push((k, v));
         }
     }
-    Ok(collection(keyed, out))
+    collect_like(receiver, out)
 }
 
 fn same_using<'a>(args: &mut Args<'a, '_>, a: &Value<'a>, b: &Value<'a>) -> Result<bool> {
@@ -197,7 +197,6 @@ pub(super) fn run<'a>(
         _ => {}
     }
     let mut input = rows(receiver)?;
-    let keyed = is_map(receiver);
     match name {
         "ensure" => {
             let types = keys(&args.value(0)?)?;
@@ -302,12 +301,12 @@ pub(super) fn run<'a>(
                 }
             }
             return Ok(Value::List(vec![
-                collection(keyed, passed),
-                collection(keyed, failed),
+                collect_like(receiver, passed)?,
+                collect_like(receiver, failed)?,
             ]));
         }
         n if n.starts_with("diff") || n.starts_with("intersect") || n.ends_with("_values") => {
-            return set_op(name, keyed, input, args);
+            return set_op(name, receiver, input, args);
         }
         _ => {}
     }
@@ -318,5 +317,5 @@ pub(super) fn run<'a>(
             selected.push(row);
         }
     }
-    Ok(collection(keyed, selected))
+    collect_like(receiver, selected)
 }

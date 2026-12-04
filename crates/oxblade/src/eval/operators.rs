@@ -112,6 +112,7 @@ fn equal_at(left: &Value<'_>, right: &Value<'_>, depth: usize) -> Result<bool> {
             let entries = left.entries(100_000)?;
             let count = match right {
                 Value::Map(map) => map.len(),
+                Value::IntMap(map) => map.len(),
                 Value::Json(serde_json::Value::Object(map)) => map.len(),
                 _ => right.entries(100_000)?.len(),
             };

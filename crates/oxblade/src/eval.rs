@@ -1135,9 +1135,10 @@ pub(crate) fn lookup_index<'a>(
             .ok()
             .and_then(|index| values.get(index))
             .map(Value::Json),
-        Value::Map(_) | Value::Json(serde_json::Value::Object(_)) | Value::Object(_) => {
-            receiver.field(&key(index)?)
-        }
+        Value::Map(_)
+        | Value::IntMap(_)
+        | Value::Json(serde_json::Value::Object(_))
+        | Value::Object(_) => receiver.field(&key(index)?),
         _ => return Err(fault(format!("cannot index {}", receiver.type_name()))),
     })
 }
@@ -1203,6 +1204,7 @@ pub(crate) fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usiz
     let size = match value {
         Value::List(items) => items.len(),
         Value::Map(items) => items.len(),
+        Value::IntMap(items) => items.len(),
         Value::Json(serde_json::Value::Array(items)) => items.len(),
         Value::Json(serde_json::Value::Object(items)) => items.len(),
         _ => 0,

@@ -145,6 +145,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     Value::Object(_)
                         | Value::List(_)
                         | Value::Map(_)
+                        | Value::IntMap(_)
                         | Value::Json(serde_json::Value::Object(_) | serde_json::Value::Array(_))
                 ) {
                     BagLimits::new(eval)

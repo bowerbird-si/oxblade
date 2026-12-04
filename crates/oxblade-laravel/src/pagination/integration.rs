@@ -1,11 +1,11 @@
 use oxblade::{
-    encode::{ArrayKey, JsonKind, JsonValue},
+    encode::{JsonKind, JsonValue},
     engine::Limits,
     error::{Error, ErrorKind, Result},
     value::{Arg, Object, Value, ValueMap},
 };
 use serde_json::Value as Json;
-use std::fmt;
+use std::{fmt, rc::Rc};
 
 use super::{InvalidPaginator, PageElement, PaginatorKind, PaginatorView, urls::QueryArgument};
 /// Connects paginator views to the environment rendering the surrounding template.
@@ -86,10 +86,7 @@ impl<'a> PaginatorObject<'a> {
                     )
                 })
                 .collect();
-            fields.insert(
-                "elements".to_owned(),
-                Value::object(NumberedEntries(elements)),
-            );
+            fields.insert("elements".to_owned(), Value::IntMap(Rc::new(elements)));
         }
         self.runtime.render_links(&name, fields).map(Value::html)
     }
@@ -310,58 +307,6 @@ fn page_entries<'a>(
             let page = i64::try_from(page).map_err(|_| fault("pagination page exceeds i64"))?;
             Ok((page, Value::string(url)))
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Value::object(NumberedEntries(entries)))
-}
-
-#[derive(Debug)]
-struct NumberedEntries<'a>(Vec<(i64, Value<'a>)>);
-
-impl<'a> Object<'a> for NumberedEntries<'a> {
-    fn type_name(&self) -> &'static str {
-        "map"
-    }
-
-    fn field(&self, field: &str) -> Option<Value<'a>> {
-        let page = field.parse::<i64>().ok()?;
-        self.0
-            .iter()
-            .find(|(key, _)| *key == page)
-            .map(|(_, url)| url.clone())
-    }
-
-    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
-        match (name, args.as_slice()) {
-            ("len", []) => Some(number(self.0.len() as u64)),
-            ("is_empty", []) => Some(Ok(Value::Bool(self.0.is_empty()))),
-            ("values", []) => Some(Ok(Value::List(
-                self.0.iter().map(|(_, value)| value.clone()).collect(),
-            ))),
-            ("keys", []) => Some(Ok(Value::List(
-                self.0.iter().map(|(key, _)| Value::Int(*key)).collect(),
-            ))),
-            _ => None,
-        }
-    }
-
-    fn entries(&self, limit: usize) -> Result<Vec<(Value<'a>, Value<'a>)>> {
-        if self.0.len() > limit {
-            return Err(fault(
-                "pagination entries exceed the collection expansion limit",
-            ));
-        }
-        Ok(self
-            .0
-            .iter()
-            .map(|(key, value)| (Value::Int(*key), value.clone()))
-            .collect())
-    }
-
-    fn json_kind(&self) -> JsonKind<'_> {
-        JsonKind::Array(Box::new(
-            self.0
-                .iter()
-                .map(|(key, value)| (ArrayKey::Integer(*key), value as &dyn JsonValue)),
-        ))
-    }
+        .collect::<Result<_>>()?;
+    Ok(Value::IntMap(Rc::new(entries)))
 }

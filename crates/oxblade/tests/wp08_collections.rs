@@ -27,6 +27,9 @@ fn encode(value: &Value<'_>) -> Json {
         Value::Json(v) => (*v).clone(),
         Value::List(v) => Json::Array(v.iter().map(encode).collect()),
         Value::Map(v) => Json::Object(v.iter().map(|(k, v)| (k.clone(), encode(v))).collect()),
+        Value::IntMap(v) => {
+            Json::Object(v.iter().map(|(k, v)| (k.to_string(), encode(v))).collect())
+        }
         Value::Object(v) => panic!("unexpected object {}", v.type_name()),
     }
 }

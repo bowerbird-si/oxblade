@@ -1406,7 +1406,7 @@ fn collection_signature(
         "is_empty" | "is_not_empty" | "contains_one_item" | "contains_many_items" => {
             (0, vec![], Fixed(Bool))
         }
-        "to_json" | "to_pretty_json" => (0, vec![Typed(Int)], Fixed(String)),
+        "to_json" | "to_pretty_json" => (0, vec![], Fixed(String)),
         "to_css_classes" | "to_css_styles" | "query" => (0, vec![], Fixed(String)),
         "map" | "transform" => (1, vec![Mapper], Map),
         "map_spread" => (1, vec![SpreadMapper], Map),
@@ -1446,24 +1446,23 @@ fn collection_signature(
         "avg" | "average" | "median" => (0, vec![Selector], Average),
         "min" | "max" => (0, vec![Selector], Selected),
         "join" => (1, vec![Typed(String), Typed(String)], Fixed(String)),
-        "implode" => (1, vec![Typed(String), Typed(String)], Fixed(String)),
         "partition" => (1, vec![Predicate], Partition),
-        "chunk" | "sliding" | "split_in" | "split" => (
-            1,
-            vec![Typed(Int), Typed(Ty::Union(vec![Int, Bool]))],
-            Chunk,
-        ),
+        "chunk" => (1, vec![Typed(Int), Typed(Bool)], Chunk),
+        "sliding" => (1, vec![Typed(Int), Typed(Int)], Chunk),
+        "split_in" | "split" => (1, vec![Typed(Int)], Chunk),
         "chunk_while" | "chunk_by" => (1, vec![Predicate], Chunk),
         "flatten" => (0, vec![Typed(Int)], Flatten),
         "collapse" | "collapse_with_keys" => (0, vec![], Flatten),
         "take" | "skip" => (1, vec![Typed(Int)], Preserved),
-        "nth" | "slice" => (1, vec![Typed(Int), Typed(Int)], Preserved),
+        "nth" => (1, vec![Typed(Int), Typed(Int)], Values),
+        "slice" => (1, vec![Typed(Int), Typed(Int)], Preserved),
         "for_page" => (2, vec![Typed(Int), Typed(Int)], Preserved),
         "take_until" | "take_while" | "skip_until" | "skip_while" => {
             (1, vec![Predicate], Preserved)
         }
-        "rev" | "reverse" | "all" | "collect" | "to_array" | "to_base" | "json_serialize"
-        | "sort_desc" => (0, vec![], Preserved),
+        "rev" | "all" | "collect" | "to_array" | "to_base" | "json_serialize" | "sort_desc" => {
+            (0, vec![], Preserved)
+        }
         "sort" => (0, vec![Comparator(item.clone())], Preserved),
         "sort_keys_using" => (1, vec![Comparator(key.clone())], Preserved),
         "sort_keys" | "sort_recursive" => (0, vec![Typed(Int), Typed(Bool)], Preserved),

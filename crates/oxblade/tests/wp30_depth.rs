@@ -65,6 +65,14 @@ fn public_owned_props_and_view_data_reject_excessive_depth_before_early_returns(
                     .unwrap();
                 assert!(matches!(&parent["value"], Value::Html(text) if text == "ok"));
             }
+            let value = (0..100_000).fold(Value::Bool(true), |child, _| {
+                Value::IntMap(std::rc::Rc::new([(0, child)].into()))
+            });
+            let props = ValueMap::from([("value".into(), value)]);
+            assert_eq!(
+                env.render_component("depth", props).unwrap_err().kind,
+                ErrorKind::Limit
+            );
         })
         .unwrap()
         .join()

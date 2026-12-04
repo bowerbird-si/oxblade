@@ -33,6 +33,8 @@ impl<'a, 'template> RequestFacts<'a, 'template> {
     }
 
     /// Returns old input from the view first, then from the session's flashed input.
+    ///
+    /// This clones the selected value. Custom engines must supply bounded old input.
     pub fn old(&self, path: &str) -> Option<Value> {
         self.template
             .old_input()

@@ -16,7 +16,9 @@ pub(super) fn run<'a>(
     let input = rows(receiver)?;
     let keyed = is_map(receiver);
     Ok(match name {
-        "all" | "collect" | "to_base" | "to_array" | "json_serialize" => collection(keyed, input),
+        "all" | "collect" | "to_base" | "to_array" | "json_serialize" => {
+            collect_like(receiver, input)?
+        }
         "to_json" | "to_pretty_json" => {
             let json = json(receiver, args.1.data_depth())?;
             let encoded = if name == "to_json" {
@@ -43,7 +45,7 @@ pub(super) fn run<'a>(
                 };
                 out.push((k, item));
             }
-            collection(keyed, out)
+            collect_like(receiver, out)?
         }
         "map_with_keys" | "map_to_dictionary" | "map_to_groups" => {
             let mut out = map();
@@ -140,8 +142,8 @@ pub(super) fn run<'a>(
         }
         "select" => {
             let fields = keys(&args.value(0)?)?;
-            collection(
-                keyed,
+            collect_like(
+                receiver,
                 input.into_iter().map(|(k, v)| {
                     let fields = fields
                         .iter()
@@ -149,7 +151,7 @@ pub(super) fn run<'a>(
                         .collect();
                     (k, Value::Map(fields))
                 }),
-            )
+            )?
         }
         "sum" | "avg" | "average" | "min" | "max" | "median" | "mode" => {
             aggregate(name, input, args)?

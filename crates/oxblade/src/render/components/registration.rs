@@ -727,6 +727,12 @@ impl MethodShapes<'_> {
                 value => value,
             },
             TypeDesc::Map { value: ty, .. } => match value {
+                Value::IntMap(fields) => Value::IntMap(Rc::new(
+                    fields
+                        .iter()
+                        .map(|(key, value)| Ok((*key, self.value(value.clone(), ty, depth + 1)?)))
+                        .collect::<Result<_>>()?,
+                )),
                 Value::Map(fields) => Value::Map(
                     fields
                         .into_iter()

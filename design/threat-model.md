@@ -112,8 +112,8 @@ owned lists and maps iteratively. The adapter checks borrowed JSON fields agains
 ceiling before building view layers. Operation-specific limits still apply when a template consumes
 a value.
 
-Core `shape_data` and `render_model`, and adapter `prepare_view`, `view` and `ViewBuilder::with`, use
-oxblade's bounded Serde serializer. Exceeding its 128-level traversal budget returns
+Core `shape_data` and `render_model`, and adapter `prepare_view`, `view`, `first` and
+`ViewBuilder::with`, use oxblade's bounded Serde serializer. Exceeding its 128-level traversal budget returns
 `ErrorKind::Limit`. The budget counts the root view object, externally tagged enum containers and
 transparent Serde wrappers. Raw JSON fragments also use serde_json's parser and its limits. Custom
 `Serialize` implementations must use bounded stack space for work they do before yielding to the
@@ -121,8 +121,16 @@ serializer. This includes serialization into an intermediate tree and newtype wr
 `serde_json`'s map-key serializer. Models and override values passed by value must be safe to drop on
 success or error, including when serialization rejects them. Pass `&model` or `&value` when you need
 to dispose of deep source data iteratively yourself. Core view callbacks return owned models and
-have the same disposal requirement. Bound values before calling framework APIs that serialize view
-input or clone session data before oxblade receives it.
+have the same disposal requirement.
+
+The built-in Blade engine validates a framework template's current old input before rendering.
+Custom engines using `RequestFacts::old` must supply bounded old input because the helper clones
+the selected value and can fall back to the framework session. The `fragments`, `fragments_if`
+and `render_sections` helpers clone the supplied framework view when selecting captures, before
+the engine can validate its data. `markdown_mail` clones the view before rendering either body.
+Supply a view with bounded data and bounded attached old input.
+Apply the same bound before using framework APIs that serialize view input or clone session and
+request data ahead of the Blade engine.
 
 Built-in translation calls bound the total bytes in replacement keys before casing them. For the
 built-in JSON translator, the matcher checks its state limit before allocating each transition.

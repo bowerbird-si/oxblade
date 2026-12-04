@@ -53,7 +53,10 @@ pub fn prepare_view<T: oxblade::View>(model: T) -> laravel::Result<ViewBuilder> 
     })
 }
 
-fn serialization_error(mut error: Error, context: impl FnOnce() -> String) -> laravel::Error {
+pub(crate) fn serialization_error(
+    mut error: Error,
+    context: impl FnOnce() -> String,
+) -> laravel::Error {
     let message = format!("{}: {error}", context());
     if error.kind == ErrorKind::Limit {
         error.message = message;

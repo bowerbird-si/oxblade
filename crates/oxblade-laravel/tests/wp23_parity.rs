@@ -38,6 +38,17 @@ struct Composed {
     summary: String,
 }
 
+struct Nested(usize);
+
+impl Serialize for Nested {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.checked_sub(1) {
+            Some(child) => [Self(child)].serialize(serializer),
+            None => "<First>".serialize(serializer),
+        }
+    }
+}
+
 #[tokio::test]
 async fn adapter_uses_finder_layers_and_request_facts_for_view_operations() {
     let root = tempfile::tempdir().unwrap();
@@ -106,7 +117,19 @@ async fn adapter_uses_finder_layers_and_request_facts_for_view_operations() {
                 .to_string()
                 .contains("not rendered by the Blade engine")
         );
-        let page = first(&["absent", "page"], json!({"title": "<First>"})).unwrap();
+        #[derive(Serialize)]
+        struct FirstData {
+            title: Nested,
+        }
+
+        let page = first(&["absent", "page"], FirstData { title: Nested(0) }).unwrap();
+        let error = first(&["page"], FirstData { title: Nested(140) }).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("view JSON data depth limit exceeded"),
+            "{error}"
+        );
         assert_eq!(
             fragments(&page, Some(&["two", "one", "one"]))
                 .unwrap()

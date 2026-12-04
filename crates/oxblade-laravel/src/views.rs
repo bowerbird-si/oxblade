@@ -2,11 +2,12 @@ use std::cell::RefCell;
 
 use laravel::{
     context::Context,
-    view::{Html, IntoViewData, View},
+    view::{Html, View},
 };
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::fail;
+use crate::{fail, trust::serialization_error};
 
 pub(crate) const VIEW_OPERATION: &str = "__oxblade_view_operation";
 
@@ -23,14 +24,20 @@ pub fn exists(name: &str) -> bool {
 }
 
 /// Builds a view for the first candidate present in the active framework finder.
+///
+/// Serializes plain view data with oxblade's depth limit. Custom serialization and destruction
+/// must be stack-safe. Pass `&data` if you need to dispose of the input yourself.
 #[track_caller]
-pub fn first(names: &[&str], data: impl IntoViewData) -> laravel::Result<View> {
+pub fn first(names: &[&str], data: impl Serialize) -> laravel::Result<View> {
     let name = names
         .iter()
         .copied()
         .find(|name| exists(name))
         .ok_or_else(|| fail("no candidate views exist"))?;
-    Ok(laravel::view::view(name, data))
+    let data = oxblade::data_json::serialize_model(&data, false).map_err(|error| {
+        serialization_error(error, || format!("view '{name}': could not serialize data"))
+    })?;
+    Ok(laravel::view::view(name, data.value))
 }
 
 /// Renders a child in the current request and attaches its trusted markup to the parent.
@@ -117,6 +124,9 @@ pub fn render_each(
 }
 
 /// Renders a Blade view once and returns the section names and captured markup in order.
+///
+/// The supplied view must have bounded data and attached old input because it is cloned
+/// before rendering.
 pub fn render_sections(view: &View) -> laravel::Result<Vec<(String, Html)>> {
     let rendered = run(view, Operation::Sections)?;
     let sections: Vec<(String, String)> = serde_json::from_str(rendered.as_str())?;
@@ -128,12 +138,15 @@ pub fn render_sections(view: &View) -> laravel::Result<Vec<(String, Html)>> {
 
 /// Renders a Blade view once and concatenates the requested fragments in order.
 ///
-/// Pass `None` to select all fragments in capture order.
+/// Pass `None` to select all fragments in capture order. The supplied view must have bounded
+/// data and attached old input because it is cloned before rendering the captures.
 pub fn fragments(view: &View, names: Option<&[&str]>) -> laravel::Result<Html> {
     fragments_if(true, view, names)
 }
 
 /// Renders the selected Blade fragments if the condition holds, or renders the view normally.
+///
+/// For the input requirements when rendering captures, see [`fragments`].
 pub fn fragments_if(condition: bool, view: &View, names: Option<&[&str]>) -> laravel::Result<Html> {
     if !condition {
         return render(view);

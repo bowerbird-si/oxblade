@@ -17,7 +17,7 @@ pub(super) fn run<'a>(
     let keyed = is_map(receiver);
     let len = input.len();
 
-    Ok(match name {
+    let updated = match name {
         "push" | "add" | "unshift" | "prepend" => {
             let item_key = if name == "prepend" {
                 args.value(1)?
@@ -191,6 +191,10 @@ pub(super) fn run<'a>(
             )
         }
         _ => return Err(error("unknown collection update")),
+    };
+    Ok(match updated {
+        Value::Map(fields) => receiver.updated_map(fields),
+        updated => updated,
     })
 }
 

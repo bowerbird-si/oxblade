@@ -539,6 +539,7 @@ fn borrowed_map(fields: &Map<String, Json>) -> ValueMap<'_> {
 ///
 /// Laravel 0.2 does not expose its generated text format to custom engines. This uses a
 /// separate explicit text view with the same data and the plain-text mail components.
+/// Supply a view with bounded data and attached old input because it is cloned here.
 #[cfg(feature = "mail")]
 pub fn markdown_mail(
     message: laravel::mail::Message,
