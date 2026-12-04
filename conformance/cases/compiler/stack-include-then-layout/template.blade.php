@@ -1,0 +1,1 @@
+@extends('layout')@include('row')@push('s')leaf|@endpush

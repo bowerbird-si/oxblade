@@ -1,0 +1,1 @@
+@stack('s', 'before')|@push('s')@endpush @hasStack('s')has|@else missing|@endif @stack('s', 'after')

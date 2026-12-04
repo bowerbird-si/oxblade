@@ -1,0 +1,1 @@
+@foreach ($items as $label)@include('row'){{ $loop->index }};@endforeach

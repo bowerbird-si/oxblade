@@ -1,0 +1,1 @@
+@push('assets')before|@endpush @fragment('chosen')@stack('assets')@endfragment @push('assets')after|@endpush

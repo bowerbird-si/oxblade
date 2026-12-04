@@ -55,7 +55,7 @@ From the repository root:
 composer install --working-dir=conformance/php --no-interaction
 PHP_BIN=php8.4 conformance/generate.sh
 PHP_BIN=php8.4 conformance/generate.sh --check
-cargo run -p oxblade-conformance -- --check
+cargo run -p oxblade-conformance --features render -- --check
 cargo run -p oxblade-conformance -- --list
 ```
 
@@ -63,8 +63,27 @@ Omit `PHP_BIN` if `php` already points to PHP 8.4. Pass `GROUP/NAME` after the s
 
 A PHP error prints the case ID and exception. The oracle records warnings on stderr before passing them to Laravel's usual error handler. Declaring an expected error requires PHP to throw that class. An undeclared warning, a missing declared warning, or an unexpected success fails the check. For an HTML mismatch, the script prints a unified diff. Use `od -An -tx1c` on both outputs when line endings, invisible characters, or trailing spaces are at issue.
 
-The Rust runner validates case structure, JSON objects, source encoding, and the presence of all view pairs and expected files. With the `render` feature, `oxblade_conformance::check` compares exact bytes or expected error classes and reports the first differing byte of each render. WP09 supplies the `Renderer` implementation using its public `Environment` API.
+The Rust runner validates case structure, JSON objects, source encoding, and the presence of all view pairs and expected files. With the `render` feature, `oxblade_conformance::check` compares exact bytes or expected error classes and reports the first differing byte of each render. The runner supplies a `Renderer` implementation using the public `Environment` API. Pass `--check GROUP` or `--check GROUP/NAME` to narrow a render run.
 
 ## Fixture scope
 
 The example fixtures come from `docs/EXAMPLES.md`, the examples and syntax sections of `docs/SPEC.md`, and focused tests derived from Laravel's compiler. The debug example's active `@dd` exits the PHP process and uses runtime-specific output. The corpus covers both debug directives in an inactive branch. The documentation's migration-only database query has no render pair.
+
+### Compiler cases
+
+`compiler-whitespace` exercises the Laravel compiler's directive families in paired
+templates. Case names identify the directive and the byte pattern, including CR,
+CRLF, tabs, no-break spaces, padding before CRLF, multiple newlines, and EOF.
+The mixed-case cases cover built-in compiler methods. Custom directives and raw
+block sentinels have separate lexical rules. Keep the fixture files in their
+original byte form when editing them.
+
+`compiler` covers interactions such as multi-level inheritance, stack order across
+included views, keyed and nested loops, explicit include data, once keys shared
+across directives and views, and escaped syntax in text, HTML and JavaScript.
+It also renders hostile strings through the escaped, trusted HTML, JSON and JS
+paths. Only `$html` tagged fixture data is used for trusted Rust echoes.
+
+Both groups were derived from the pinned Laravel 13 compiler and its view
+factory. See [WP02b](../docs/decisions/wp02b.md) for oracle decisions and remaining
+render differences.

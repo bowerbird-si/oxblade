@@ -1,0 +1,5 @@
+{
+  "payload": {
+    "$html": "A\u0000\t\r\n\u001bB"
+  }
+}

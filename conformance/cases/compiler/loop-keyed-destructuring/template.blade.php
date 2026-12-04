@@ -1,0 +1,1 @@
+@foreach ($rows as $key => [$name, $value]){{ $key }}:{{ $name }}={{ $value }};@endforeach

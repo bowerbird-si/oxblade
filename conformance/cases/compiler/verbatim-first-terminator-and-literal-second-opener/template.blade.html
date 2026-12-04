@@ -1,0 +1,1 @@
+@verbatim<template>@verbatim {{ name }}</template>@endverbatim|{{ 'outer' }}

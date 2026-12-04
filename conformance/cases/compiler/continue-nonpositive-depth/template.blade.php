@@ -1,0 +1,1 @@
+@foreach ([1, 2] as $i){{ $i }}@continue(-2)<b>skipped</b>@endforeach

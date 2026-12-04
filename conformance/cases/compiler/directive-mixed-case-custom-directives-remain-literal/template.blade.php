@@ -1,0 +1,1 @@
+A|@MONEY(2)|@money(2)|@WEEKEND('Sat')

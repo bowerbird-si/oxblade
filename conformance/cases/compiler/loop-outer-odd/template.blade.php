@@ -1,0 +1,1 @@
+@foreach ($rows as $row){{ ($loop->odd ? 'true' : 'false') }};@endforeach

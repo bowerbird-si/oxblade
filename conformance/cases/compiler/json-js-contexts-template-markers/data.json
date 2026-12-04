@@ -1,0 +1,3 @@
+{
+  "payload": "{{ value }} @{{ client }} @@if @csrf @endverbatim"
+}

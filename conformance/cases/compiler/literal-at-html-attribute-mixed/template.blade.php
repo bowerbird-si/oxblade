@@ -1,0 +1,1 @@
+<p data-bind="|@{{ client }}{{ "server" }}|@@csrf|@@unknown(@{{ inner }})|"></p>

@@ -1,0 +1,2 @@
+A|@include('entry')
+{{ "tail" }}

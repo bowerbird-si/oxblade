@@ -1,0 +1,1 @@
+@foreach ($rows as $row){{ $loop->parent?->iteration }};@endforeach

@@ -1,0 +1,1 @@
+<div x-data="{ one: @js(($payload), JSON_UNESCAPED_UNICODE), two: @js([]) }"></div>

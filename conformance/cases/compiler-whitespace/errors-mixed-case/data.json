@@ -1,0 +1,11 @@
+{
+  "errors": {
+    "$errors": {
+      "login": {
+        "email": [
+          "Invalid (login) & email"
+        ]
+      }
+    }
+  }
+}

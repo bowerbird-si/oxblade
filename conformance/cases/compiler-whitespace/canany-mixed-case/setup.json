@@ -1,0 +1,9 @@
+{
+  "user": {
+    "id": 42
+  },
+  "abilities": {
+    "update(profile)": false,
+    "read(profile)": true
+  }
+}

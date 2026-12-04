@@ -1,0 +1,1 @@
+{{ $prefix }}:@include('deep', ['label' => 'deeper']){{ $label }}

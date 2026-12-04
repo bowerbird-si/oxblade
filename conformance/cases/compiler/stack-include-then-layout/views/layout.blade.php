@@ -1,0 +1,1 @@
+@push('s')layout|@endpush<main>@stack('s')</main>

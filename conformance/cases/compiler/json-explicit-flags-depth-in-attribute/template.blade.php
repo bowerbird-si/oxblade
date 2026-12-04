@@ -1,0 +1,1 @@
+<div data-json='@json($payload, JSON_HEX_APOS | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES, 8)'></div>

@@ -1,0 +1,1 @@
+<button @click="|@{{ client }}{{ "server" }}|@@csrf|@@unknown(@{{ inner }})|" x-text="name">Go</button>

@@ -1,0 +1,1 @@
+@foreach ($rows as $row){{ ($loop->even ? 'true' : 'false') }};@endforeach

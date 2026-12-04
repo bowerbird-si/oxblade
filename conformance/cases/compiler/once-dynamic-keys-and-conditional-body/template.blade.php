@@ -1,0 +1,1 @@
+@foreach ($keys as $key)@once(('root:'.$key))@if ($key !== 'skip'){{ $key }};@endif @endonce @endforeach

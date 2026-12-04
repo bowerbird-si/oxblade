@@ -1,0 +1,1 @@
+@forelse ($rows as $row)@forelse ($row as $item){{ $item }}@empty<i>empty row</i>@endforelse @empty<b>empty table</b>@endforelse

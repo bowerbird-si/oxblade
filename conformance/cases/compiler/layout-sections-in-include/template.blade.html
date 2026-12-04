@@ -1,0 +1,1 @@
+@extends('layout')@include('definitions')@section('main')<p>body</p>@stop

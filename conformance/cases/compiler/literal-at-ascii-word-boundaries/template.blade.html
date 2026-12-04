@@ -1,0 +1,1 @@
+a@if (true)|z_@csrf|1@method('GET')|a@@if (true)|@endif|foo@example.com
