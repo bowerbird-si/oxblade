@@ -1,0 +1,9 @@
+{
+  "photos": {
+    "$collection": [
+      "/a.jpg",
+      "/b.jpg",
+      "/c.jpg"
+    ]
+  }
+}

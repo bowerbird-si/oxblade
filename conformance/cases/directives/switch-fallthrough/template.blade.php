@@ -1,0 +1,1 @@
+@switch($tone)@case('ok') OK @case('warn') WARN @break @default UNKNOWN @endswitch

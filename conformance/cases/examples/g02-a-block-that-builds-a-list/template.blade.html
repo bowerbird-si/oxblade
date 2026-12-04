@@ -1,0 +1,11 @@
+@code
+    let mut links = [];
+    for (key, section) in sections {
+        if !section['enabled'] {
+            continue;
+        }
+        links.push({ href: '#' + key, label: section['title'].ucfirst() });
+    }
+    let summary = format('{} of {} sections', links.len(), sections.len());
+@endcode
+<nav aria-label="{{ summary }}">@foreach (link in links)<a href="{{ link['href'] }}">{{ link['label'] }}</a>@endforeach</nav>

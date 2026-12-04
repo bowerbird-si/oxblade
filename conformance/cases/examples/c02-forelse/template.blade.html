@@ -1,0 +1,7 @@
+<ul>
+@forelse (event in events)
+    <li>{{ event }}</li>
+@empty
+    <li>Nothing planned</li>
+@endforelse
+</ul>

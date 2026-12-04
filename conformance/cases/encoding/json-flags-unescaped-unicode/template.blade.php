@@ -1,0 +1,1 @@
+@json($value, JSON_UNESCAPED_UNICODE, 64)

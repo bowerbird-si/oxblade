@@ -1,0 +1,1 @@
+@session('missing'){{ $value }}@endsession

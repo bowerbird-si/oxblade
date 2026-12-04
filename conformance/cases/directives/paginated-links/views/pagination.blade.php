@@ -1,0 +1,1 @@
+<nav>{{ $paginator->currentPage() }}/{{ $paginator->lastPage() }} <a href="{{ $paginator->nextPageUrl() }}">next</a></nav>

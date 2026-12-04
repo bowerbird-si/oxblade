@@ -1,0 +1,11 @@
+{
+  "nickname": null,
+  "city": null,
+  "meta": [],
+  "user": {
+    "$object": {
+      "name": "Ana",
+      "nickname": null
+    }
+  }
+}

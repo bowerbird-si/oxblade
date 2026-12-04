@@ -1,0 +1,10 @@
+{
+  "session": {
+    "_token": "csrf-token-for-docs"
+  },
+  "old_input": {
+    "email": "ana@",
+    "months": "6",
+    "remote": "on"
+  }
+}

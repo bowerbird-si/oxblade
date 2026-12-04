@@ -1,0 +1,1 @@
+<x-box><!-- HTML comment --></x-box>

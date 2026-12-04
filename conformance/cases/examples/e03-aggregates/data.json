@@ -1,0 +1,21 @@
+{
+  "costs": {
+    "$collection": [
+      {
+        "$object": {
+          "amount": 1450
+        }
+      },
+      {
+        "$object": {
+          "amount": 320
+        }
+      },
+      {
+        "$object": {
+          "amount": 85
+        }
+      }
+    ]
+  }
+}

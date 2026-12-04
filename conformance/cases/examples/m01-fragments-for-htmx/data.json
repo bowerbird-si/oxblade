@@ -1,0 +1,14 @@
+{
+  "users": [
+    {
+      "$object": {
+        "name": "Ana & Co"
+      }
+    },
+    {
+      "$object": {
+        "name": "Ben"
+      }
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+@foreach (row in photos.chunk(2))
+<div class="row">@foreach (photo in row)<img src="{{ photo }}">@endforeach</div>
+@endforeach

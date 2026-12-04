@@ -1,0 +1,3 @@
+@inject(rates: crate::money::ExchangeRates)
+@use(crate::support::icon_map)
+<p>{{ rates.convert(100, 'EUR', 'USD') }} · <span class="tint-{{ icon_map::tint(icon) }}"></span></p>

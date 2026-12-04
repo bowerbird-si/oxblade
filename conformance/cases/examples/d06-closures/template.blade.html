@@ -1,0 +1,2 @@
+<p>{{ codes.map(|c| c.to_ascii_uppercase()).join(', ') }}</p>
+<p>{{ prices.map(|p, item| format('{item}: {p}')).join(' / ') }}</p>
