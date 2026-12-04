@@ -32,12 +32,12 @@ serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
 oxblade-macros = { workspace = true, optional = true }
+laravel-rust-format-core = { git = "https://github.com/bowerbird-si/laravel-rust-format", optional = true }
 inventory = { version = "0.3", optional = true }
 jiff = { version = "1", features = ["serde"], optional = true }
 ulid = { version = "1", features = ["serde"], optional = true }
 rust_decimal = { version = "1", optional = true }
 uuid = { version = "1", features = ["serde"], optional = true }
-laravel-rust-format-core = { git = "https://github.com/bowerbird-si/laravel-rust-format", optional = true }
 
 [dev-dependencies]
 insta.workspace = true

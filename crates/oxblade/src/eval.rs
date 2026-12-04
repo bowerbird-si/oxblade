@@ -41,6 +41,8 @@ pub type Clock = Arc<dyn Fn() -> jiff::ZonedDateTime + Send + Sync>;
 #[derive(Clone, Default)]
 pub(crate) struct Services<'a> {
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) methods: Arc<Vec<crate::render::components::MethodRegistration>>,
     pub(crate) session: ValueMap<'a>,
     pub(crate) old_input: ValueMap<'a>,
     pub(crate) context: ValueMap<'a>,
@@ -60,8 +62,12 @@ enum CodeFlow {
 #[derive(Clone)]
 pub struct Evaluator<'a> {
     layers: Vec<ValueMap<'a>>,
+    #[cfg(feature = "dev-wp09")]
+    shared_layers: usize,
     scopes: Vec<indexmap::IndexMap<String, Option<Binding<'a>>>>,
     services: Services<'a>,
+    #[cfg(feature = "dev-wp09")]
+    method_cache: Rc<crate::render::components::MethodCache<'a>>,
     aliases: indexmap::IndexMap<String, String>,
     iterations: Rc<Cell<usize>>,
     depth: Rc<Cell<usize>>,
@@ -91,8 +97,12 @@ impl<'a> Evaluator<'a> {
     ) -> Self {
         Self {
             layers,
+            #[cfg(feature = "dev-wp09")]
+            shared_layers: 0,
             scopes: vec![Default::default()],
             services,
+            #[cfg(feature = "dev-wp09")]
+            method_cache: Rc::default(),
             iterations: Rc::new(Cell::new(iterations)),
             depth: Rc::new(Cell::new(0)),
             expansion,
@@ -103,11 +113,17 @@ impl<'a> Evaluator<'a> {
     }
 
     #[cfg(feature = "dev-wp09")]
+    pub(crate) fn retain_shared_layers(mut self, count: usize) -> Self {
+        self.shared_layers = count;
+        self
+    }
+
+    #[cfg(feature = "dev-wp09")]
     pub(crate) fn nested(&self, data: ValueMap<'a>, isolated: bool) -> Self {
         let mut next = self.clone();
         next.aliases.clear();
         if isolated {
-            next.layers.clear();
+            next.layers.truncate(next.shared_layers);
             next.scopes.clear();
         }
         next.scopes.push(
@@ -174,6 +190,89 @@ impl<'a> Evaluator<'a> {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_owned(), None);
         }
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn with_component_binding<T>(
+        &mut self,
+        component: Option<Value<'a>>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let Some(component) = component else {
+            return run(self);
+        };
+        let Some(scope) = self.scopes.len().checked_sub(1) else {
+            return run(self);
+        };
+        let name = "component".to_owned();
+        let previous = self.scopes[scope].insert(
+            name.clone(),
+            Some(Binding {
+                value: component,
+                mutable: false,
+            }),
+        );
+        let result = run(self);
+        if let Some(previous) = previous {
+            self.scopes[scope].insert(name, previous);
+        } else {
+            self.scopes[scope].shift_remove(&name);
+        }
+        result
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn typed_receiver(&self, name: &str, value: Value<'a>) -> Result<Value<'a>> {
+        if value.is_null() || matches!(value, Value::Object(_)) {
+            return Ok(value);
+        }
+        let name = name.trim();
+        let mut matches = self.services.methods.iter().filter(|method| {
+            let qualified = (method.type_name)();
+            qualified == name || qualified.rsplit("::").next() == Some(name)
+        });
+        let Some(method) = matches.next() else {
+            return Ok(value);
+        };
+        if matches.next().is_some() {
+            return Err(fault(format!("ambiguous method receiver type `{name}`")));
+        }
+        (method.wrap)(value)
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    fn registered_method(
+        &self,
+        receiver: &Value<'a>,
+        name: &str,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>> {
+        let receiver_name = receiver.type_name();
+        if self
+            .services
+            .methods
+            .iter()
+            .any(|entry| (entry.type_name)() == receiver_name)
+        {
+            return Err(fault(format!("unknown method `{name}` on {receiver_name}")));
+        }
+        let mut methods = self
+            .services
+            .methods
+            .iter()
+            .filter(|entry| entry.names.contains(&name));
+        let Some(method) = methods.next() else {
+            return Err(fault(format!(
+                "unknown method `{name}` on {}",
+                receiver.type_name()
+            )));
+        };
+        if methods.next().is_some() {
+            return Err(fault(format!(
+                "ambiguous method `{name}`; declare the receiver type"
+            )));
+        }
+        (method.invoke)(&self.method_cache, receiver, name, args)
     }
 
     pub(crate) fn scoped<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
@@ -390,6 +489,9 @@ impl<'a> Evaluator<'a> {
                 let operands = Operands(operands);
                 library::method(name, &value, operands.borrow(&mut operands.closures()))
                     .unwrap_or_else(|| {
+                        #[cfg(feature = "dev-wp09")]
+                        return self.registered_method(&value, name, &operands.0);
+                        #[cfg(not(feature = "dev-wp09"))]
                         Err(fault(format!(
                             "unknown method `{name}` on {}",
                             value.type_name()
@@ -558,7 +660,7 @@ impl<'a> Evaluator<'a> {
         Err(fault("value is not callable"))
     }
 
-    fn function(&self, name: &str, values: Vec<Value<'a>>) -> Result<Value<'a>> {
+    pub(crate) fn function(&self, name: &str, values: Vec<Value<'a>>) -> Result<Value<'a>> {
         if matches!(name, "str::repeat" | "php::str_repeat")
             && let [value, rest @ ..] = values.as_slice()
         {
@@ -766,10 +868,7 @@ pub(crate) fn at(mut error: Error, span: Span) -> Error {
 }
 
 pub(crate) fn csrf_field(token: &str) -> String {
-    format!(
-        "<input type=\"hidden\" name=\"_token\" value=\"{}\" autocomplete=\"off\">",
-        crate::encode::e(token)
-    )
+    format!("<input type=\"hidden\" name=\"_token\" value=\"{token}\" autocomplete=\"off\">")
 }
 
 fn literal<'a>(value: &Literal) -> Value<'a> {

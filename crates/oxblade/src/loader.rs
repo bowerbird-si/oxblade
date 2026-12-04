@@ -31,6 +31,24 @@ pub trait Loader {
     /// Loads a view by its logical name.
     fn load(&self, name: &str) -> Result<Source>;
 
+    /// Compiles a prepared source or reuses a program for its exact source and span file ID.
+    ///
+    /// The callback uses the environment's directives. Cache entries must be scoped to a
+    /// configuration whose compilation rules agree.
+    #[cfg(feature = "dev-wp09")]
+    fn compile(
+        &self,
+        _source: &Source,
+        _file: crate::span::FileId,
+        compile: &mut dyn FnMut() -> Result<crate::compile::Program>,
+    ) -> Result<Arc<crate::compile::Program>> {
+        compile().map(Arc::new)
+    }
+
+    /// Observes a render failure while the render's source map is still available.
+    #[cfg(feature = "dev-wp09")]
+    fn diagnose(&self, _error: &crate::error::Error, _sources: &crate::span::SourceMap) {}
+
     /// Searches the loader's anonymous component views.
     fn find_component(&self, name: &str) -> Result<Option<Source>> {
         for view in component_views(name) {

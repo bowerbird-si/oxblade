@@ -16,6 +16,11 @@ pub trait Object<'a>: Debug {
         None
     }
 
+    /// Borrows the value represented by a transparent display wrapper, if present.
+    fn underlying(&self) -> Option<&Value<'a>> {
+        None
+    }
+
     /// Reads an exposed named field.
     fn field(&self, _name: &str) -> Option<Value<'a>> {
         None
@@ -137,6 +142,9 @@ impl<'a> Value<'a> {
                 Self::Int,
             ),
             Self::Json(serde_json::Value::String(value)) => Self::string(value.as_str()),
+            Self::Object(object) => object
+                .underlying()
+                .map_or_else(|| self.clone(), Self::scalar),
             value => value.clone(),
         }
     }
@@ -160,7 +168,10 @@ impl<'a> Value<'a> {
 
     /// Returns whether this value represents an absent value.
     pub fn is_null(&self) -> bool {
-        matches!(self, Self::Null | Self::Json(serde_json::Value::Null))
+        match self {
+            Self::Object(object) => object.underlying().is_some_and(Self::is_null),
+            value => matches!(value, Self::Null | Self::Json(serde_json::Value::Null)),
+        }
     }
 
     /// Returns a string slice only for plain strings.
@@ -168,6 +179,7 @@ impl<'a> Value<'a> {
         match self {
             Self::Str(value) => Some(value),
             Self::Json(value) => value.as_str(),
+            Self::Object(object) => object.underlying()?.as_str(),
             _ => None,
         }
     }

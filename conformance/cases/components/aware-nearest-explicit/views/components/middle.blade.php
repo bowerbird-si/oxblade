@@ -1,0 +1,1 @@
+@props(['tone' => 'middle-default'])({{ $tone }}:{{ $slot }})

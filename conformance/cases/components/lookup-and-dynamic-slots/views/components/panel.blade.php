@@ -1,0 +1,1 @@
+@props(['level'])<h{{ $level }} {{ $heading->attributes }}>{{ $heading }}</h{{ $level }}>{{ $slot }}

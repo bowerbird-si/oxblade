@@ -2,12 +2,12 @@
 
 use crate::{
     ast::{
-        AttributePart, Block, ComponentAttr, ComponentAttrKind, Expr, ExprKind, MapKey, Node,
-        NodeKind, Stmt, StmtKind, Template,
+        AttributePart, Block, ComponentAttr, ComponentAttrKind, DirectiveName, Expr, ExprKind,
+        MapKey, Node, NodeKind, Stmt, StmtKind, Template,
     },
     error::{Error, ErrorKind, Result},
     eval::{FormatPiece, format_pieces},
-    lexer::DirectiveTable,
+    lexer::{self, DirectiveTable, Mode, Token, TokenKind},
     parser,
     span::FileId,
 };
@@ -16,20 +16,71 @@ use crate::{
 #[derive(Debug)]
 pub struct Program {
     pub(crate) template: Template,
+    pub(crate) layout_separator: bool,
 }
 
 impl Program {
     /// Parses a view and returns its first diagnostic on failure.
     pub fn compile(file: FileId, source: &str, directives: &DirectiveTable) -> Result<Self> {
-        let mut parsed = parser::parse(file, source, directives);
+        let lexed = lexer::lex(file, source, directives, Mode::Template);
+        Self::from_tokens(file, source, directives, &lexed.tokens, lexed.errors)
+    }
+
+    /// Returns the parsed template after compilation, including generated directive bodies.
+    pub fn template(&self) -> &Template {
+        &self.template
+    }
+
+    pub(crate) fn compile_tokens(
+        file: FileId,
+        source: &str,
+        directives: &DirectiveTable,
+        tokens: &[Token],
+    ) -> Result<Self> {
+        Self::from_tokens(file, source, directives, tokens, Vec::new())
+    }
+
+    fn from_tokens(
+        file: FileId,
+        source: &str,
+        directives: &DirectiveTable,
+        tokens: &[Token],
+        errors: Vec<Error>,
+    ) -> Result<Self> {
+        let mut parsed = parser::parse_tokens(file, source, tokens, errors);
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
         nodes(&mut parsed.template.nodes)?;
         Ok(Self {
             template: parsed.template,
+            layout_separator: layout_separator(source, directives, tokens),
         })
     }
+}
+
+/// Blade appends one LF before its layout footer. A closing PHP tag at the end of
+/// the body can consume that LF, either alone or as the second byte of a CRLF.
+fn layout_separator(source: &str, directives: &DirectiveTable, tokens: &[Token]) -> bool {
+    use DirectiveName::{Extends, ExtendsFirst};
+    let mut body = tokens.iter().rev().filter(|token| {
+        !matches!(
+            token.kind,
+            TokenKind::Comment | TokenKind::Directive(Extends | ExtendsFirst, _)
+        )
+    });
+    let mut tail = body.next();
+    if tail.is_some_and(|token| {
+        token.kind == TokenKind::Text && token.span.slice(source) == Some("\r")
+    }) {
+        tail = body.next();
+    }
+    !tail.is_some_and(|token| match &token.kind {
+        TokenKind::Directive(name, args) => directives.whole_tag(name, args.is_some()),
+        TokenKind::Echo(..) | TokenKind::Code(..) => true,
+        TokenKind::Tag(tag) => tag.closing || (tag.self_closing && !tag.is_slot()),
+        _ => false,
+    })
 }
 
 fn nodes(nodes: &mut [Node]) -> Result<()> {

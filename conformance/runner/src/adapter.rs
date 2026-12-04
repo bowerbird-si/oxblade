@@ -10,14 +10,130 @@ use oxblade::{
     error::{Error, ErrorKind},
     formatting,
     loader::{Loader, Source, missing_view},
-    value::{Arg, Value},
+    value::{Arg, Value, ValueMap},
 };
-use serde_json::Value as Json;
+use oxblade_laravel::pagination::{PaginationRuntime, builtin_view};
+use serde_json::{Value as Json, json};
 
 use crate::{Case, Expected, Renderer};
 
 /// Renders fixtures through oxblade's public Environment API.
 pub struct EnvironmentRenderer;
+
+#[derive(serde::Deserialize, oxblade::Shape)]
+struct Alert {
+    #[serde(rename = "type", default = "Alert::default_kind")]
+    kind: String,
+    message: Option<String>,
+}
+
+#[oxblade::component("alert")]
+impl Alert {
+    fn default_kind() -> String {
+        "info".into()
+    }
+
+    #[expose]
+    fn is_error(&self) -> bool {
+        self.kind == "error"
+    }
+
+    fn should_render(&self) -> bool {
+        self.message.is_some()
+    }
+}
+
+#[derive(Clone, Default)]
+struct FixtureInk(&'static str);
+
+#[derive(serde::Deserialize, oxblade::Shape)]
+struct FixtureIcon {
+    size: u8,
+    #[serde(skip)]
+    #[inject]
+    ink: FixtureInk,
+}
+
+#[oxblade::component("wp10-icon")]
+impl FixtureIcon {
+    fn with_attributes(&self, attributes: &mut oxblade::attributes::AttributeBag) {
+        attributes.insert_literal("data-ink", self.ink.0);
+    }
+
+    fn render(
+        &self,
+        context: &oxblade::render::components::ComponentContext<'_, '_>,
+        out: &mut oxblade::render::components::Output,
+    ) -> oxblade::error::Result<()> {
+        let attributes = context
+            .attributes()
+            .to_html()
+            .map_err(|error| Error::new(ErrorKind::Render, error.to_string(), None))?;
+        out.raw("<svg width=\"")?;
+        out.escaped(&self.size.to_string())?;
+        out.raw("\" ")?;
+        out.raw(&attributes)?;
+        out.raw(">")?;
+        out.raw(&context.slots().text("slot"))?;
+        out.raw("</svg>")
+    }
+}
+
+#[derive(serde::Deserialize, oxblade::Shape)]
+struct FixtureInline {
+    label: String,
+    #[serde(default)]
+    secret: Option<String>,
+}
+
+#[oxblade::component("wp10-inline", except = [secret])]
+impl FixtureInline {
+    #[expose]
+    fn label_text(&self) -> String {
+        self.label.to_uppercase()
+    }
+
+    fn should_render(&self) -> bool {
+        self.secret.as_deref() != Some("skip")
+    }
+
+    fn template() -> &'static str {
+        "<i>{{ label_text() }}:{{ secret ?? 'hidden' }}:{{ slot }}</i>"
+    }
+}
+
+#[derive(serde::Deserialize, oxblade::Shape)]
+struct FixtureClosure {
+    label: String,
+}
+
+#[oxblade::component("wp10-closure")]
+impl FixtureClosure {
+    fn render(
+        &self,
+        _data: &oxblade::value::ValueMap<'_>,
+    ) -> impl FnOnce(&oxblade::value::ValueMap<'_>) -> oxblade::error::Result<String> + '_ {
+        |data| {
+            Ok(format!(
+                "<b>{}:{}</b>",
+                oxblade::encode::e(&self.label),
+                data["slot"].display()?
+            ))
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct FixtureDestination {
+    name: String,
+}
+
+#[oxblade::methods]
+impl FixtureDestination {
+    pub fn title(&self, suffix: &str) -> String {
+        format!("{}{suffix}", self.name)
+    }
+}
 
 struct CaseLoader<'a>(&'a Case);
 
@@ -28,6 +144,11 @@ impl Loader for CaseLoader<'_> {
                 format!("{}/template.blade.html", self.0.id),
                 self.0.template.as_str(),
             ));
+        }
+        if let Some(name) = name.strip_prefix("pagination::")
+            && let Some(source) = builtin_view(name)
+        {
+            return Ok(Source::new(format!("pagination/{name}.blade.html"), source));
         }
         let view = name.strip_prefix("fixture::").map_or_else(
             || name.replace('.', "/"),
@@ -51,6 +172,44 @@ impl Loader for CaseLoader<'_> {
 impl Renderer for EnvironmentRenderer {
     fn render(&self, case: &Case) -> Result<Expected, String> {
         let setup = &case.setup;
+        let fragment = if setup.get("fragment_if").and_then(Json::as_bool) != Some(false) {
+            setup.get("fragment").and_then(Json::as_str)
+        } else {
+            None
+        };
+        let clock = "2026-12-04T10:00:00+00:00[UTC]"
+            .parse::<jiff::ZonedDateTime>()
+            .map_err(|error| error.to_string())?;
+        let builder = Environment::builder(CaseLoader(case))
+            .component(Alert::OXBLADE_COMPONENT)
+            .options(Options {
+                double_encode: setup
+                    .get("double_encode")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(true),
+                ..Options::default()
+            })
+            .clock(Arc::new(move || clock.clone()));
+        let builder = match case.id.as_str() {
+            "components/class-direct-with-service" => builder
+                .component(FixtureIcon::OXBLADE_COMPONENT)
+                .component_service(FixtureInk("navy")),
+            "components/class-inline-and-render-closure" => builder.components([
+                FixtureInline::OXBLADE_COMPONENT,
+                FixtureClosure::OXBLADE_COMPONENT,
+            ]),
+            "components/typed-view-model-method" => {
+                builder.methods([FixtureDestination::OXBLADE_METHODS])
+            }
+            _ => builder,
+        };
+        let environment = helpers::configure(builder, setup).build();
+        let request_path = helpers::request_url(setup)
+            .split('?')
+            .next()
+            .unwrap_or_default();
+        let fixture = fixture_paginators(&Json::Object(case.data.clone()), request_path)?;
+        let runtime = FixturePagination(&environment);
         let settings = RequestContext {
             environment: setup
                 .get("environment")
@@ -75,7 +234,7 @@ impl Renderer for EnvironmentRenderer {
                 .filter_map(|(name, value)| Some((name.clone(), value.as_bool()?)))
                 .collect(),
         };
-        let mut data = values::fields(Some(&case.data))?;
+        let mut data = values::fields_with(fixture.as_object(), Some(&runtime))?;
         for key in case.data.keys() {
             if let Some(Ok(Value::Str(alias))) =
                 formatting::function("str::snake", vec![Arg::Value(Value::string(key.as_str()))])
@@ -95,24 +254,6 @@ impl Renderer for EnvironmentRenderer {
         {
             data.shift_remove("errors");
         }
-        let fragment = if setup.get("fragment_if").and_then(Json::as_bool) != Some(false) {
-            setup.get("fragment").and_then(Json::as_str)
-        } else {
-            None
-        };
-        let clock = "2026-12-04T10:00:00+00:00[UTC]"
-            .parse::<jiff::ZonedDateTime>()
-            .map_err(|error| error.to_string())?;
-        let builder = Environment::builder(CaseLoader(case))
-            .options(Options {
-                double_encode: setup
-                    .get("double_encode")
-                    .and_then(Json::as_bool)
-                    .unwrap_or(true),
-                ..Options::default()
-            })
-            .clock(Arc::new(move || clock.clone()));
-        let environment = helpers::configure(builder, setup).build();
         match environment.render_layers("template", [data], &settings, fragment) {
             Ok(output) => Ok(Expected::Html(output.into_bytes())),
             Err(error) => error_category(&error)
@@ -131,8 +272,79 @@ impl Renderer for EnvironmentRenderer {
     }
 }
 
+struct FixturePagination<'e, 'case>(&'e Environment<CaseLoader<'case>>);
+
+impl<'a> PaginationRuntime<'a> for FixturePagination<'_, '_> {
+    fn render_links(&self, name: &str, data: ValueMap<'a>) -> oxblade::error::Result<String> {
+        self.0.render(name, data)
+    }
+}
+
+fn fixture_paginators(value: &Json, request_path: &str) -> Result<Json, String> {
+    match value {
+        Json::Array(items) => items
+            .iter()
+            .map(|item| fixture_paginators(item, request_path))
+            .collect(),
+        Json::Object(fields) => {
+            if let Some(fixture) = fields.get("$paginator") {
+                return fixture_paginator(fixture, request_path)
+                    .map(|paginator| json!({"$paginator": paginator}));
+            }
+            fields
+                .iter()
+                .map(|(name, value)| Ok((name.clone(), fixture_paginators(value, request_path)?)))
+                .collect::<Result<serde_json::Map<_, _>, _>>()
+                .map(Json::Object)
+        }
+        value => Ok(value.clone()),
+    }
+}
+
+fn fixture_paginator(fixture: &Json, request_path: &str) -> Result<Json, String> {
+    let count = |field| {
+        fixture
+            .get(field)
+            .and_then(Json::as_u64)
+            .ok_or_else(|| format!("paginator fixture requires '{field}'"))
+    };
+    let items = fixture
+        .get("items")
+        .and_then(Json::as_array)
+        .ok_or("paginator fixture requires items")?;
+    let total = count("total")?;
+    let per_page = count("per_page")?.max(1);
+    let current = count("current_page")?.max(1);
+    let last = total.div_ceil(per_page).max(1);
+    let path = fixture
+        .get("path")
+        .and_then(Json::as_str)
+        .unwrap_or(request_path);
+    let url = |page| format!("{path}?page={page}");
+    let from = (current - 1).saturating_mul(per_page).saturating_add(1);
+
+    Ok(json!({
+        "data": fixture_paginators(&Json::Array(items.clone()), request_path)?,
+        "total": total,
+        "per_page": per_page,
+        "current_page": current,
+        "last_page": last,
+        "path": path,
+        "first_page_url": url(1),
+        "from": (!items.is_empty()).then_some(from),
+        "to": (!items.is_empty()).then_some(from.saturating_add(items.len() as u64).saturating_sub(1)),
+        "prev_page_url": (current > 1).then(|| url(current - 1)),
+        "next_page_url": (current < last).then(|| url(current + 1)),
+    }))
+}
+
 fn error_category(error: &Error) -> Option<&'static str> {
-    if error.kind == ErrorKind::Load && error.message.contains(" not found") {
+    if matches!(
+        error.kind,
+        ErrorKind::Lex | ErrorKind::Parse | ErrorKind::Syntax
+    ) {
+        Some("ParseError")
+    } else if error.kind == ErrorKind::Load && error.message.contains(" not found") {
         Some("InvalidArgumentException")
     } else if error.message.starts_with("division by zero") {
         Some("DivisionByZeroError")

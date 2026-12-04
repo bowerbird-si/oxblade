@@ -4,25 +4,40 @@ use oxblade::{
     formatting,
     value::{Arg, Object, Value, ValueMap},
 };
+use oxblade_laravel::pagination::{PaginationRuntime, template_value};
 use serde_json::{Map, Value as Json};
 
 pub(super) fn fields(
     input: Option<&Map<String, Json>>,
 ) -> std::result::Result<ValueMap<'_>, String> {
+    fields_with(input, None)
+}
+
+pub(super) fn fields_with<'a>(
+    input: Option<&'a Map<String, Json>>,
+    pagination: Option<&'a dyn PaginationRuntime<'a>>,
+) -> std::result::Result<ValueMap<'a>, String> {
     input
         .into_iter()
         .flatten()
-        .map(|(name, value)| Ok((name.clone(), convert(value)?)))
+        .map(|(name, value)| Ok((name.clone(), convert_with(value, pagination)?)))
         .collect()
 }
 
 pub(super) fn convert(value: &Json) -> std::result::Result<Value<'_>, String> {
+    convert_with(value, None)
+}
+
+fn convert_with<'a>(
+    value: &'a Json,
+    pagination: Option<&'a dyn PaginationRuntime<'a>>,
+) -> std::result::Result<Value<'a>, String> {
     let invalid = |tag: &str| format!("invalid {tag} fixture value");
     Ok(match value {
         Json::Array(values) => Value::List(
             values
                 .iter()
-                .map(convert)
+                .map(|value| convert_with(value, pagination))
                 .collect::<std::result::Result<_, _>>()?,
         ),
         Json::Object(map) => {
@@ -43,15 +58,21 @@ pub(super) fn convert(value: &Json) -> std::result::Result<Value<'_>, String> {
                     object: true,
                     entries: object
                         .iter()
-                        .map(|(key, value)| Ok((Value::string(key.as_str()), convert(value)?)))
+                        .map(|(key, value)| {
+                            Ok((
+                                Value::string(key.as_str()),
+                                convert_with(value, pagination)?,
+                            ))
+                        })
                         .collect::<std::result::Result<_, String>>()?,
                 })
             } else if let Some(collection) = map.get("$collection") {
-                convert(collection)?
+                convert_with(collection, pagination)?
             } else if let Some(paginator) = map.get("$paginator") {
-                convert(paginator)?
+                let runtime = pagination.ok_or_else(|| invalid("paginator context"))?;
+                template_value(paginator, runtime).map_err(|error| error.to_string())?
             } else if let Some(bags) = map.get("$errors") {
-                convert(bags)?
+                convert_with(bags, pagination)?
             } else {
                 match (map.get("t").and_then(Json::as_str), map.get("v")) {
                     (Some("float"), Some(value)) => {
@@ -92,12 +113,15 @@ pub(super) fn convert(value: &Json) -> std::result::Result<Value<'_>, String> {
                                     if !key.is_i64() && !key.is_string() {
                                         return Err(invalid("map key"));
                                     }
-                                    Ok((convert(key)?.scalar(), convert(value)?))
+                                    Ok((
+                                        convert_with(key, pagination)?.scalar(),
+                                        convert_with(value, pagination)?,
+                                    ))
                                 })
                                 .collect::<std::result::Result<_, _>>()?,
                         })
                     }
-                    _ => Value::Map(fields(Some(map))?),
+                    _ => Value::Map(fields_with(Some(map), pagination)?),
                 }
             }
         }

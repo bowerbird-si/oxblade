@@ -11,6 +11,10 @@ use crate::{
     value::{Value, ValueMap},
 };
 
+use crate::render::components::{
+    ComponentRegistration, ComponentServices, MethodRegistration, RegisteredComponent,
+};
+
 /// Per-render resource limits.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -90,10 +94,18 @@ impl Default for RequestContext<'_> {
 pub struct Environment<L> {
     pub(crate) loader: L,
     pub(crate) options: Options,
+    pub(crate) plain_text: bool,
+    shared_layers: Option<usize>,
     pub(crate) directives: DirectiveTable,
+    pub(crate) extensions: crate::extend::Extensions,
     pub(crate) aliases: indexmap::IndexMap<String, String>,
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
     pub(crate) injections: indexmap::IndexMap<String, Helper>,
+    pub(crate) components: indexmap::IndexMap<String, RegisteredComponent>,
+    pub(crate) component_aliases: indexmap::IndexMap<String, String>,
+    pub(crate) anonymous_component_namespaces: indexmap::IndexMap<String, String>,
+    pub(crate) component_services: ComponentServices,
+    methods: Arc<Vec<MethodRegistration>>,
     #[cfg(feature = "dev-wpfmt")]
     pub(crate) clock: Option<crate::eval::Clock>,
 }
@@ -104,10 +116,18 @@ impl<L: Loader> Environment<L> {
         EnvironmentBuilder(Self {
             loader,
             options: Options::default(),
+            plain_text: false,
+            shared_layers: None,
             directives: DirectiveTable::new(),
+            extensions: Default::default(),
             aliases: Default::default(),
             helpers: Arc::default(),
             injections: Default::default(),
+            components: Default::default(),
+            component_aliases: Default::default(),
+            anonymous_component_namespaces: Default::default(),
+            component_services: Default::default(),
+            methods: Arc::default(),
             #[cfg(feature = "dev-wpfmt")]
             clock: None,
         })
@@ -128,6 +148,25 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
+        let mut layers: Vec<_> = layers.into_iter().collect();
+        if !self.methods.is_empty()
+            && let Some(view) = crate::shape::view_models().find(|view| view.name == name)
+        {
+            let mut types = crate::shape::TypeRegistry::default();
+            let shape = (view.describe)(&mut types);
+            for data in &mut layers {
+                crate::render::components::annotate_methods(data, &shape, &types, &self.methods)?;
+            }
+        }
+        let eval = self.evaluator(layers, request);
+        Renderer::new(self, request).render(name, eval, fragment)
+    }
+
+    pub(crate) fn evaluator<'a>(
+        &self,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+    ) -> Evaluator<'a> {
         let mut shared = ValueMap::new();
         shared.insert(
             "errors".into(),
@@ -139,31 +178,59 @@ impl<L: Loader> Environment<L> {
         let layers = std::iter::once(shared).chain(layers).collect();
         let services = Services {
             helpers: Arc::clone(&self.helpers),
+            methods: Arc::clone(&self.methods),
             session: request.session.clone(),
             old_input: request.old_input.clone(),
             context: request.context.clone(),
             #[cfg(feature = "dev-wpfmt")]
             clock: self.clock.clone(),
         };
-        let eval = Evaluator::configured(
+        Evaluator::configured(
             layers,
             services,
             self.options.limits.iterations,
             self.options.limits.expansion,
             self.options.limits.output,
-        );
-        Renderer::new(self, request).render(name, eval, fragment)
+        )
+        .retain_shared_layers(
+            self.shared_layers
+                .map_or(0, |count| count.saturating_add(1)),
+        )
     }
 }
 
 /// Configures the loader's engine before rendering.
-pub struct EnvironmentBuilder<L>(Environment<L>);
+pub struct EnvironmentBuilder<L>(pub(crate) Environment<L>);
 
 impl<L: Loader> EnvironmentBuilder<L> {
     /// Sets rendering options.
     pub fn options(mut self, options: Options) -> Self {
         self.0.options = options;
         self
+    }
+
+    /// Keeps the first data layers, plus request facts, visible in isolated views.
+    ///
+    /// Declare the number of shared layers supplied before view-local data.
+    pub fn shared_layers(mut self, count: usize) -> Self {
+        self.0.shared_layers = Some(count);
+        self
+    }
+
+    /// Displays escaped echoes as plain text, for a hand-written text body.
+    pub fn plain_text(mut self, enabled: bool) -> Self {
+        self.0.plain_text = enabled;
+        self
+    }
+
+    /// Resolves authentication from zero arguments or a guard name.
+    pub fn authentication(self, resolve: Helper) -> Self {
+        self.helper("@auth", resolve)
+    }
+
+    /// Resolves an ability name and any subject arguments for the authorization directives.
+    pub fn authorization(self, resolve: Helper) -> Self {
+        self.helper("@can", resolve)
     }
 
     /// Registers a custom function.
@@ -178,23 +245,106 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self
     }
 
+    /// Registers one class component by its declared name.
+    pub fn component(self, component: ComponentRegistration) -> Self {
+        self.components([component])
+    }
+
+    /// Registers class components by their declared tag names.
+    pub fn components(
+        mut self,
+        components: impl IntoIterator<Item = ComponentRegistration>,
+    ) -> Self {
+        self.0.components.extend(
+            components
+                .into_iter()
+                .map(|component| (component.name.into(), RegisteredComponent::new(component))),
+        );
+        self
+    }
+
+    /// Registers class components under a shared tag namespace.
+    pub fn component_namespace(
+        mut self,
+        namespace: &str,
+        components: impl IntoIterator<Item = ComponentRegistration>,
+    ) -> Self {
+        self.0
+            .components
+            .extend(components.into_iter().map(|component| {
+                (
+                    format!("{namespace}::{}", component.name),
+                    RegisteredComponent::new(component),
+                )
+            }));
+        self
+    }
+
+    /// Resolves a component alias to a registered class name or an exact view name.
+    pub fn alias_component(
+        mut self,
+        view_or_class: impl Into<String>,
+        alias: impl Into<String>,
+    ) -> Self {
+        self.0
+            .component_aliases
+            .insert(alias.into(), view_or_class.into());
+        self
+    }
+
+    /// Searches an application view directory for tags with a given namespace.
+    pub fn anonymous_component_namespace(
+        mut self,
+        directory: impl Into<String>,
+        namespace: impl Into<String>,
+    ) -> Self {
+        self.0
+            .anonymous_component_namespaces
+            .insert(namespace.into(), directory.into());
+        self
+    }
+
+    /// Leaves x-tags as text while still compiling their Blade directives and echoes.
+    pub fn without_component_tags(mut self) -> Self {
+        self.0.directives.disable_component_tags();
+        self
+    }
+
+    /// Makes an already-built, cloneable service available to class components.
+    pub fn component_service<T: Clone + Send + Sync + 'static>(mut self, service: T) -> Self {
+        self.0.component_services.insert(service);
+        self
+    }
+
+    /// Registers method adapters for typed template values.
+    pub fn methods(mut self, methods: impl IntoIterator<Item = MethodRegistration>) -> Self {
+        let registered = Arc::make_mut(&mut self.0.methods);
+        for method in methods {
+            registered.retain(|entry| (entry.type_name)() != (method.type_name)());
+            registered.push(method);
+        }
+        self
+    }
+
     /// Registers an include directive with the specified alias.
     pub fn alias_include(mut self, view: impl Into<String>, alias: &str) -> Self {
-        self.0.directives.register_directive(alias, true);
-        self.0
-            .aliases
-            .insert(alias.to_ascii_lowercase(), view.into());
+        self.clear_inline(alias);
+        self.0.directives.register_exact_directive(alias, true);
+        self.0.aliases.insert(alias.to_owned(), view.into());
         self
     }
 
     /// Registers a custom directive backed by a helper of the same name.
-    pub fn directive(mut self, name: &str, consumes_newline: bool) -> Self {
+    pub fn directive_helper(mut self, name: &str, consumes_newline: bool) -> Self {
+        self.clear_inline(name);
         self.0.directives.register_directive(name, consumes_newline);
         self
     }
 
     /// Registers a custom block condition backed by a boolean helper.
-    pub fn condition(mut self, name: &str) -> Self {
+    pub fn condition_helper(mut self, name: &str) -> Self {
+        self.0.extensions.conditions.shift_remove(name);
+        self.0.extensions.legacy_conditions.insert(name.to_owned());
         self.0.directives.register_condition(name);
         self
     }
@@ -207,7 +357,26 @@ impl<L: Loader> EnvironmentBuilder<L> {
     }
 
     /// Builds the environment.
-    pub fn build(self) -> Environment<L> {
+    pub fn build(mut self) -> Environment<L> {
+        self.install_condition_check();
         self.0
+    }
+}
+
+impl EnvironmentBuilder<crate::loader::FilesystemLoader> {
+    /// Registers a filesystem directory of anonymous components.
+    ///
+    /// An empty namespace adds an unprefixed search path.
+    pub fn anonymous_component_path(
+        mut self,
+        path: impl Into<std::path::PathBuf>,
+        namespace: &str,
+    ) -> Self {
+        self.0.loader = if namespace.is_empty() {
+            self.0.loader.anonymous_path(path)
+        } else {
+            self.0.loader.namespace(namespace, path)
+        };
+        self
     }
 }

@@ -29,6 +29,8 @@ pub mod syntax;
 pub mod value;
 #[cfg(feature = "dev-wp05")]
 extern crate self as oxblade;
+#[cfg(feature = "dev-wp09")]
+pub use oxblade_macros::{component, expose, methods};
 #[cfg(feature = "dev-wp05")]
 pub use shape::{Html, Shape, Shared, Text, View, view};
 #[cfg(feature = "dev-wp12")]
@@ -41,6 +43,8 @@ pub mod compile;
 pub mod engine;
 #[cfg(feature = "dev-wp07")]
 pub mod eval;
+#[cfg(feature = "dev-wp09")]
+pub mod extend;
 #[cfg(feature = "dev-wpfmt")]
 pub mod formatting;
 #[cfg(feature = "dev-wp07")]

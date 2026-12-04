@@ -193,6 +193,7 @@ pub(crate) fn expand(mut input: DeriveInput, engine: &TokenStream) -> syn::Resul
         }
     });
 
+    let component_fields = crate::components::field_macro(&input, engine)?;
     let mut bounds = ShapeBounds::new(&input.generics);
     let registry = Ident::new("__oxblade_registry", Span::mixed_site());
     let direction = Ident::new("__oxblade_direction", Span::mixed_site());
@@ -229,6 +230,7 @@ pub(crate) fn expand(mut input: DeriveInput, engine: &TokenStream) -> syn::Resul
             }
         }
         #registration
+        #component_fields
     })
 }
 

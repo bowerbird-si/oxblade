@@ -1,0 +1,1 @@
+@props(['count', 'level'])<b {{ $attributes }}>{{ $count + (int) $level }}</b>

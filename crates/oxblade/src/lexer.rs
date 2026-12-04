@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct DirectiveTable {
     directives: HashMap<String, bool>,
     conditions: HashSet<String>,
+    component_tags_disabled: bool,
 }
 
 impl DirectiveTable {
@@ -23,26 +24,39 @@ impl DirectiveTable {
         Self::default()
     }
 
-    /// Registers an inline directive. The newline flag models W2 for its expansion.
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn disable_component_tags(&mut self) {
+        self.component_tags_disabled = true;
+    }
+
+    /// Registers a case-sensitive inline directive. The newline flag models W2 for its expansion.
     pub fn register_directive(&mut self, name: &str, consumes_newline: bool) {
-        self.directives
-            .insert(name.to_ascii_lowercase(), consumes_newline);
+        self.directives.insert(name.to_owned(), consumes_newline);
     }
 
-    /// Registers a condition and recognizes its unless, else and end forms.
+    /// Registers a case-sensitive condition and recognizes its unless, else and end forms.
     pub fn register_condition(&mut self, name: &str) {
-        self.conditions.insert(name.to_ascii_lowercase());
+        self.conditions.insert(name.to_owned());
     }
 
-    /// Looks up a directive by its case-insensitive spelling without the leading @.
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn register_exact_directive(&mut self, name: &str, consumes_newline: bool) {
+        self.register_directive(name, consumes_newline);
+    }
+
+    #[cfg(feature = "dev-wp09")]
+    pub(crate) fn register_exact_condition(&mut self, name: &str) {
+        self.register_condition(name);
+    }
+
+    /// Looks up a directive without its leading @, respecting the registration's case rules.
     pub fn resolve(&self, name: &str) -> Option<DirectiveName> {
         use DirectiveName::*;
-        let name = name.to_ascii_lowercase();
-        if self.directives.contains_key(&name) {
-            return Some(Custom(name));
+        if self.directives.contains_key(name) {
+            return Some(Custom(name.to_owned()));
         }
-        if self.conditions.contains(&name) {
-            return Some(Condition(name));
+        if self.conditions.contains(name) {
+            return Some(Condition(name.to_owned()));
         }
         for (prefix, variant) in [
             ("unless", UnlessCondition as fn(String) -> DirectiveName),
@@ -56,13 +70,13 @@ impl DirectiveTable {
                 return Some(variant(base.to_owned()));
             }
         }
-        DirectiveName::builtin(&name)
+        DirectiveName::builtin(&name.to_ascii_lowercase())
     }
 
-    fn whole_tag(&self, name: &DirectiveName, arguments: bool) -> bool {
+    pub(crate) fn whole_tag(&self, name: &DirectiveName, arguments: bool) -> bool {
         use DirectiveName::*;
         match name {
-            Custom(name) => self.directives[name],
+            Custom(name) => self.directives.get(name).copied().unwrap_or(false),
             Class | Style | Extends | ExtendsFirst | Switch | Verbatim | Endverbatim | Endphp
             | Endcode => false,
             Php => arguments,
@@ -179,7 +193,9 @@ pub fn lex(file: FileId, source: &str, table: &DirectiveTable, mode: Mode) -> Le
     lexer.raw_blocks("php", TokenKind::Php, true);
     lexer.raw_blocks("code", TokenKind::Code, true);
     lexer.comments();
-    lexer.tags();
+    if !table.component_tags_disabled {
+        lexer.tags();
+    }
     lexer.statements();
     lexer.finish()
 }
@@ -310,6 +326,8 @@ impl Lexer<'_> {
 
     fn statements(&mut self) {
         let mut start = 0;
+        let mut statement_offset = 0;
+        let mut statement_end = 0;
         while start < self.masked.len() {
             if let Some(end) = self.tokens.get(&start).map(|token| token.span.end) {
                 start = end as usize;
@@ -339,6 +357,7 @@ impl Lexer<'_> {
                     close.is_some(),
                 );
                 start = end;
+                statement_offset = end;
                 continue;
             }
             let escaped = rest.starts_with(b"@");
@@ -369,36 +388,26 @@ impl Lexer<'_> {
                 continue;
             }
             if escaped
+                && start >= statement_end
                 && !self
                     .source
                     .as_bytes()
                     .get(start.wrapping_sub(1))
                     .is_some_and(|byte| word(*byte))
             {
-                start = self.directive(start);
+                (start, statement_end) = self.directive(start, &mut statement_offset);
             } else {
                 start += 1;
             }
         }
     }
 
-    fn directive(&mut self, start: usize) -> usize {
-        let escaped = self.masked.get(start + 1) == Some(&b'@');
-        let name_at = start + 1 + usize::from(escaped);
+    fn directive(&mut self, candidate: usize, offset: &mut usize) -> (usize, usize) {
+        let escaped = self.masked.get(candidate + 1) == Some(&b'@');
+        let name_at = candidate + 1 + usize::from(escaped);
         let mut name_end = take_while(&self.masked, name_at, word);
         if name_end == name_at {
-            if escaped {
-                self.add(
-                    start,
-                    name_at,
-                    TokenKind::Escaped {
-                        head: self.span(start + 1, name_at),
-                        arguments: None,
-                    },
-                    false,
-                );
-            }
-            return name_at;
+            return (candidate + 1, candidate + 1);
         }
         if self.masked[name_end..].starts_with(b"::")
             && self.masked.get(name_end + 2).is_some_and(|b| word(*b))
@@ -407,39 +416,77 @@ impl Lexer<'_> {
         }
 
         let name = self.table.resolve(&self.source[name_at..name_end]);
-        if !escaped && name.is_none() {
-            return name_end;
-        }
         let args_at = skip_horizontal(&self.masked, name_end);
         let mut end = name_end;
-        let arguments = if self.masked.get(args_at) == Some(&b'(') {
+        let has_args = if self.masked.get(args_at) == Some(&b'(') {
             if let Some(close) = argument_end(&self.masked, args_at, self.mode) {
                 end = close + 1;
-                Some(self.span(args_at + 1, close))
+                true
             } else {
-                if !escaped {
+                if !escaped && name.is_some() {
                     self.error(args_at, args_at + 1, "unclosed directive arguments");
                 }
-                None
+                false
             }
         } else {
-            None
+            false
         };
+
+        // Blade discovers statements with the ASCII word boundary, then replaces the first
+        // occurrence of each spelling after its last replacement. That occurrence may start
+        // at an @ that the discovery pass skipped because it followed a word.
+        let match_end = if has_args { end } else { args_at };
+        let start = if self.mode == Mode::Template {
+            find_ascii(
+                &self.masked[..match_end],
+                *offset,
+                &self.masked[candidate..match_end],
+                false,
+            )
+            .unwrap_or(candidate)
+        } else {
+            candidate
+        };
+        *offset = start + (match_end - candidate);
+        let shift = candidate - start;
         if escaped {
+            let head = self.span(start + 1, name_end - shift);
+            // The echo pass still sees the arguments of an escaped statement. Skip only
+            // the head and the whitespace Blade removes before the opening parenthesis.
+            let (prefix_end, arguments) = match (self.mode, has_args) {
+                (Mode::Template, true) => (args_at, None),
+                (Mode::Lossless, true) => (end, Some(self.span(args_at, end))),
+                (_, false) => (end, None),
+            };
             self.add(
                 start,
-                end,
-                TokenKind::Escaped {
-                    head: self.span(start + 1, name_end),
-                    arguments: arguments.map(|_| self.span(args_at, end)),
-                },
+                prefix_end - shift,
+                TokenKind::Escaped { head, arguments },
                 false,
             );
-        } else if let Some(name) = name {
-            let whole_tag = self.table.whole_tag(&name, arguments.is_some());
-            self.add(start, end, TokenKind::Directive(name, arguments), whole_tag);
+            return (
+                if start == candidate {
+                    prefix_end
+                } else {
+                    name_end
+                },
+                end,
+            );
         }
-        end
+        if let Some(name) = name {
+            let arguments = has_args.then(|| self.span(args_at + 1 - shift, end - 1 - shift));
+            let whole_tag = self.table.whole_tag(&name, has_args);
+            self.add(
+                start,
+                end - shift,
+                TokenKind::Directive(name, arguments),
+                whole_tag,
+            );
+            if start == candidate {
+                return (end, end);
+            }
+        }
+        (name_end, end)
     }
 
     fn finish(mut self) -> Lexed {

@@ -1,0 +1,1 @@
+@section('body')<h1>section</h1>@endsection

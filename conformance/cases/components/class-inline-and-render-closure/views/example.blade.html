@@ -1,0 +1,1 @@
+<x-wp10-inline label="text" secret="excluded"><em>Slot</em></x-wp10-inline><x-wp10-inline label="omit" secret="skip">Skip</x-wp10-inline><x-wp10-closure :label="'A & B'"><em>Data</em></x-wp10-closure>

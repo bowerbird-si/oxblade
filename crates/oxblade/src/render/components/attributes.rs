@@ -149,6 +149,24 @@ impl<'a> Object<'a> for Bag {
                 ("get_attributes" | "all" | "to_array", []) => {
                     value_from_attribute(&AttributeValue::Array(self.0.to_array()))
                 }
+                ("when" | "unless", [Arg::Value(test), Arg::Closure(callback)]) => {
+                    let matched = boolean(test)? == (name == "when");
+                    let bag = Value::object(self.clone());
+                    if matched {
+                        let value = callback.call(&[bag.clone(), test.clone()])?;
+                        if !value.is_null() {
+                            return Ok(value);
+                        }
+                    }
+                    bag
+                }
+                ("when" | "unless", [Arg::Value(test), Arg::Closure(yes), Arg::Closure(no)]) => {
+                    let matched = boolean(test)? == (name == "when");
+                    let bag = Value::object(self.clone());
+                    let callback = if matched { yes } else { no };
+                    let value = callback.call(&[bag.clone(), test.clone()])?;
+                    if value.is_null() { bag } else { value }
+                }
                 ("filter", [Arg::Closure(callback)]) => {
                     let mut filtered = Attributes::new();
                     for (field, value) in &self.0 {
@@ -194,18 +212,23 @@ pub(super) fn attribute_value(value: &Value<'_>) -> Result<AttributeValue> {
                 value.0.clone()
             } else if object.is_trusted_html() {
                 AttributeValue::Html(object.display()?)
+            } else if matches!(object.json_kind(), JsonKind::Object(_) | JsonKind::Array(_)) {
+                attribute_array(value)?
             } else {
                 AttributeValue::Stringable(object.display()?)
             }
         }
-        _ => AttributeValue::Array(
-            value
-                .entries(100_000)?
-                .into_iter()
-                .map(|(field, value)| Ok((key(&field)?, attribute_value(&value)?)))
-                .collect::<Result<_>>()?,
-        ),
+        _ => attribute_array(value)?,
     })
+}
+
+fn attribute_array(value: &Value<'_>) -> Result<AttributeValue> {
+    let attributes = value
+        .entries(100_000)?
+        .into_iter()
+        .map(|(field, value)| Ok((key(&field)?, attribute_value(&value)?)))
+        .collect::<Result<_>>()?;
+    Ok(AttributeValue::Array(attributes))
 }
 
 pub(super) fn value_from_attribute<'a>(value: &AttributeValue) -> Value<'a> {

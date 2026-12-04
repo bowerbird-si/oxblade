@@ -4,20 +4,23 @@ use oxblade::{
     encode::e,
     engine::EnvironmentBuilder,
     error::{Error, ErrorKind, Result},
-    formatting,
     loader::Loader,
     value::{Arg, Object, Value},
 };
 use serde_json::{Map, Value as Json};
 
+pub(super) fn request_url(setup: &Map<String, Json>) -> &str {
+    setup
+        .get("url")
+        .and_then(Json::as_str)
+        .unwrap_or("https://nomad.watch/cities")
+}
+
 pub(super) fn configure<L: Loader>(
     builder: EnvironmentBuilder<L>,
     setup: &Map<String, Json>,
 ) -> EnvironmentBuilder<L> {
-    let request_url = setup
-        .get("url")
-        .and_then(Json::as_str)
-        .unwrap_or("https://nomad.watch/cities");
+    let request_url = request_url(setup);
     let origin = request_url
         .split_once("://")
         .map_or(request_url, |(scheme, rest)| {
@@ -29,38 +32,21 @@ pub(super) fn configure<L: Loader>(
     let url_origin = origin.clone();
     let vite_origin = origin.clone();
     let hot = setup.get("vite").and_then(Json::as_str) == Some("hot");
+    let builder = if setup.get("register").and_then(Json::as_str) == Some("extensions") {
+        register_extensions(builder)
+    } else {
+        builder
+    };
     builder
         .alias_include("row", "fixtureRow")
-        .directive("money", true)
-        .condition("weekend")
+        .directive("money", "{{ number_format({0}, 2) }} €")
+        .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))
         .service(
             "crate::money::ExchangeRates",
             Arc::new(|_| Ok(Value::object(ExchangeRates))),
         )
         .helper("crate::support::icon_map::tint", Arc::new(icon_tint))
         .helper("icon_tint", Arc::new(icon_tint))
-        .helper(
-            "money",
-            Arc::new(|args| {
-                let value = args
-                    .first()
-                    .ok_or_else(|| error("money requires an amount"))?;
-                let args = vec![Arg::Value(value.clone()), Arg::Value(Value::Int(2))];
-                let formatted = formatting::function("number_format", args)
-                    .ok_or_else(|| error("number_format unavailable"))??;
-                Ok(Value::html(formatted.display()? + " €"))
-            }),
-        )
-        .helper(
-            "weekend",
-            Arc::new(|args| {
-                Ok(Value::Bool(
-                    args.first()
-                        .and_then(Value::as_str)
-                        .is_some_and(|day| matches!(day, "Sat" | "Sun")),
-                ))
-            }),
-        )
         .helper(
             "url",
             Arc::new(move |args| Ok(Value::string(url(&url_origin, arg_string(args.first())?)))),
@@ -89,6 +75,43 @@ pub(super) fn configure<L: Loader>(
             "vite_react_refresh",
             Arc::new(move |_| Ok(Value::html(if hot { refresh() } else { String::new() }))),
         )
+}
+
+#[derive(serde::Serialize, oxblade::Shape)]
+struct Created {
+    label: &'static str,
+}
+
+#[derive(serde::Serialize, oxblade::Shape)]
+struct Composed {
+    label: String,
+    #[shape(display = "amount")]
+    amount: i64,
+}
+
+fn register_extensions<L: Loader>(builder: EnvironmentBuilder<L>) -> EnvironmentBuilder<L> {
+    builder
+        .directive("pair", "{{ {0} }}:{{ {1} }}")
+        .directive_fn("badge", |args, out, _| {
+            out.raw("<b>")?;
+            out.escaped(args.string(0)?)?;
+            out.raw("</b>")
+        })
+        .prepare_source(|source| source.replace("WP14_ORIGINAL", "WP14_PREPARED"))
+        .precompiler(|source| source.replace("WP14_PREPARED", "WP14_COMPILED"))
+        .stringable("amount", |value| {
+            format!("<{}>", value.display().unwrap_or_default())
+        })
+        .creator(["widgets.*"], |_| Created { label: "created" })
+        .composer(["widgets.*"], |view| Composed {
+            label: format!(
+                "{} and composed",
+                view.get("label")
+                    .and_then(|label| label.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            ),
+            amount: 100,
+        })
 }
 
 fn error(message: impl Into<String>) -> Error {
@@ -158,7 +181,13 @@ fn route(origin: &str, args: &[Value<'_>]) -> Result<String> {
         path.push('=');
         path.push_str(&url_encode(&value.display()?));
     }
-    Ok(url(origin, &path))
+    if matches!(args.get(2).map(Value::scalar), Some(Value::Bool(false))) {
+        return Ok(path);
+    }
+    let root = path
+        .strip_prefix('/')
+        .filter(|rest| rest.is_empty() || rest.starts_with('?'));
+    Ok(root.map_or_else(|| url(origin, &path), |query| format!("{origin}{query}")))
 }
 
 fn url_encode(text: &str) -> String {

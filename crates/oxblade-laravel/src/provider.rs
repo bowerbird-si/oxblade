@@ -40,9 +40,6 @@ impl InjectedServices {
 ///
 /// Register this provider after MiniJinja so extensionless views prefer Blade.
 ///
-/// WP11b will supply the engine factory once the renderer is ready. Its render method will
-/// load the source and find dependencies through the framework's template, apply the borrowed
-/// data layers and request facts, and translate renderer failures into template errors.
 pub struct BladeServiceProvider<F> {
     build_engine: F,
     services: BTreeMap<&'static str, Resolve>,
@@ -83,8 +80,21 @@ where
     E: Engine,
 {
     fn register(&self, app: &mut Registrar) {
-        app.views()
-            .engine("blade.html", (self.build_engine)(self.injected.clone()));
+        let engine = Arc::new((self.build_engine)(self.injected.clone()));
+        let settings: Arc<dyn Any + Send + Sync> = engine.clone();
+        if let Ok(blade) = settings.downcast::<crate::BladeEngine>() {
+            app.views()
+                .namespace("pagination", "resources/views/vendor/pagination");
+            #[cfg(feature = "mail")]
+            app.views().namespace("mail", "resources/views/vendor/mail");
+            for (namespace, directory) in &blade.namespaces {
+                app.views().namespace(namespace, directory.clone());
+            }
+            app.commands().add::<crate::commands::CheckCommand>();
+            app.commands().add::<crate::commands::CacheCommand>();
+            app.instance(crate::commands::CommandEngine(blade));
+        }
+        app.views().engine("blade.html", engine);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

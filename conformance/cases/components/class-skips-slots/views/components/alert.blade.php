@@ -1,0 +1,1 @@
+<p>{{ $message }}:{{ $label }}:{{ $isError() ? 'yes' : 'no' }}</p>

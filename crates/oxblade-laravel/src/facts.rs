@@ -119,7 +119,7 @@ pub fn method_field(method: &str) -> Html {
     ))
 }
 
-fn input_at<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+pub(crate) fn input_at<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     let mut parts = path.split('.');
     let mut node = input.get(parts.next()?)?;
     for part in parts {

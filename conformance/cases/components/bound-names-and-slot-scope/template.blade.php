@@ -1,0 +1,2 @@
+@php($after = 'before')
+<x-example>A @if ($show)<x-slot :name="$slotName" class="head">@php($after = 'after')<b>Heading</b></x-slot> @endif<x-slot:comment><!-- only a comment --></x-slot:comment><x-slot:empty>   </x-slot:empty> B</x-example>{{ $after }}

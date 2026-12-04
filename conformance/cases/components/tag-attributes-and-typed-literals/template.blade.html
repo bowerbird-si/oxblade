@@ -1,0 +1,1 @@
+<x-badge :$count level="3" ::class="{ open: visible }" @class(['wide', 'ready' => true]) @style(['display: block', 'opacity: 0' => false]) />

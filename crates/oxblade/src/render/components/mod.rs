@@ -1,20 +1,47 @@
-//! Anonymous component entry point. Class and dynamic dispatch belong here once registered.
+//! Component registration, lifecycle, attributes and slot capture.
 
 mod attributes;
+mod decode;
+mod registration;
+
+pub use registration::*;
+
+use std::collections::HashSet;
 
 use crate::{
-    ast::{AttributePart, Component, ComponentAttr, ComponentAttrKind, FieldDecl, Slot},
+    ast::{
+        AttributePart, BlockKind, Component, ComponentAttr, ComponentAttrKind, Expr, FieldDecl,
+        Node, Slot,
+    },
     attributes::{AttributeBag, AttributeValue},
-    error::Result,
+    error::{Error, ErrorKind, Frame, Result},
     eval::Evaluator,
-    library::{fault, php_space, string},
-    loader::{Loader, missing_view},
+    library::{fault, key, php_space, string},
+    loader::{Loader, Source, component_views, missing_view},
     span::Span,
     value::{Arg, Object, Value, ValueMap},
 };
 
 use super::{Buffer, Flow, Renderer, ViewState, directives::css_attribute};
 use attributes::{Bag, attribute_value, value_from_attribute};
+
+#[derive(Default)]
+pub(super) struct Markup<'a> {
+    bag: AttributeBag,
+    supplied: ValueMap<'a>,
+    literals: HashSet<String>,
+}
+
+pub(super) struct Incoming<'a> {
+    values: ValueMap<'a>,
+    literals: HashSet<String>,
+}
+
+enum Target {
+    Anonymous(Source),
+    Legacy(Source),
+    Class(RegisteredComponent, String),
+}
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn component(
@@ -25,27 +52,224 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         out: &mut Buffer,
         span: Span,
     ) -> Result<Flow> {
-        let source = self
-            .env
-            .loader
-            .find_component(&component.name)?
-            .ok_or_else(|| missing_view(&format!("<x-{}>", component.name)))?;
-        let (bag, supplied) = self.component_attributes(&component.attributes, eval)?;
-        self.slots.push(ValueMap::new());
-        let captured = self.capture(&component.body, eval, state);
-        let mut data = self.slots.pop().unwrap_or_default();
-        let (capture, flow) = captured?;
-        data.insert(
-            "slot".into(),
-            Value::object(SlotValue {
-                html: capture.text.trim_matches(php_space).to_owned(),
-                attributes: AttributeBag::default(),
-            }),
-        );
-        data.insert("attributes".into(), Value::object(Bag(bag)));
-        let rendered = self.view(source, eval.nested(data, true), Some(span), Some(supplied))?;
-        self.append(out, rendered)?;
+        let (buffer, flow) = self.component_frame(&component.name, span, |renderer| {
+            let mut markup = renderer.component_attributes(&component.attributes, eval)?;
+            let name = if component.name == "dynamic-component" {
+                let name = markup
+                    .supplied
+                    .shift_remove("component")
+                    .ok_or_else(|| fault("dynamic component requires a component name"))?;
+                markup.bag.offset_unset("component");
+                markup.literals.remove("component");
+                string(&name)?.to_owned()
+            } else {
+                component.name.clone()
+            };
+            let target = renderer.component_target(&name)?;
+            renderer.invoke_component(target, markup, &component.body, eval, state, span)
+        })?;
+        self.append(out, buffer)?;
         Ok(flow)
+    }
+
+    fn component_target(&self, name: &str) -> Result<Target> {
+        if let Some(alias) = self.env.component_aliases.get(name) {
+            if let Some(class) = self.env.components.get(alias) {
+                return Ok(Target::Class(class.clone(), alias.clone()));
+            }
+            return self.env.loader.load(alias).map(Target::Anonymous);
+        }
+        if let Some(class) = self.env.components.get(name) {
+            return Ok(Target::Class(class.clone(), name.to_owned()));
+        }
+        if let Some((namespace, local)) = name.split_once("::") {
+            for view in component_views(&format!("{namespace}::components.{local}")) {
+                if let Some(source) = self.env.loader.find(&view)? {
+                    return Ok(Target::Anonymous(source));
+                }
+            }
+            if let Some(directory) = self.env.anonymous_component_namespaces.get(namespace) {
+                for view in component_views(local) {
+                    let logical = view.strip_prefix("components.").unwrap_or(&view);
+                    if let Some(source) = self.env.loader.find(&format!("{directory}.{logical}"))? {
+                        return Ok(Target::Anonymous(source));
+                    }
+                }
+            }
+        }
+        if let Some(source) = self.env.loader.find_component(name)? {
+            return Ok(Target::Anonymous(source));
+        }
+        Err(missing_view(&format!("<x-{name}>")))
+    }
+
+    fn component_frame<T>(
+        &mut self,
+        name: &str,
+        span: Span,
+        run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        run(self).map_err(|mut error| {
+            if error.chain.is_empty() {
+                error.chain.clone_from(&self.frames);
+            }
+            error.chain.insert(
+                self.frames.len().min(error.chain.len()),
+                Frame {
+                    name: name.to_owned(),
+                    span: Some(span),
+                },
+            );
+            error
+        })
+    }
+
+    fn invoke_component(
+        &mut self,
+        target: Target,
+        mut markup: Markup<'a>,
+        body: &[Node],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a>,
+        span: Span,
+    ) -> Result<(Buffer, Flow)> {
+        if self.component_data.len() >= self.env.options.limits.depth.min(128) {
+            return Err(Error::new(
+                ErrorKind::Limit,
+                "component render depth limit exceeded",
+                span,
+            ));
+        }
+        let class = if let Target::Class(registration, _) = &target {
+            let input = markup.take_props(registration);
+            let Some(mut instance) =
+                (registration.registration.construct)(input, &self.env.component_services)?
+            else {
+                return Ok((Buffer::default(), Flow::Normal));
+            };
+            instance.with_attributes(&mut markup.bag)?;
+            Some(instance)
+        } else {
+            None
+        };
+        let mut incoming = ValueMap::new();
+        for (name, value) in markup.bag.all() {
+            incoming.insert(snake_case(name), value_from_attribute(value));
+        }
+        for (name, value) in &markup.supplied {
+            incoming.insert(snake_case(name), value.clone());
+        }
+
+        let mut data = if let Some(instance) = &class {
+            instance.data()?
+        } else {
+            incoming.clone()
+        };
+        data.insert("attributes".into(), Value::object(Bag(markup.bag.clone())));
+        self.component_data.push(Incoming {
+            values: incoming,
+            literals: markup
+                .literals
+                .iter()
+                .map(|name| snake_case(name))
+                .collect(),
+        });
+        let result = (|| {
+            self.slots.push(ValueMap::new());
+            let mut captured = Buffer::default();
+            let component = class
+                .as_ref()
+                .map(|instance| instance.receiver(data.clone()));
+            let flow = eval.with_component_binding(component, |eval| {
+                self.nodes(body, eval, state, &mut captured)
+            });
+            let slots = self.slots.pop().unwrap_or_default();
+            let flow = flow?;
+
+            data.insert("slot".into(), slot_value(captured, AttributeBag::default()));
+            data.extend(slots);
+            let buffer = match (target, class) {
+                (Target::Anonymous(source) | Target::Legacy(source), None) => {
+                    self.view(source, eval.nested(data, true), Some(span), Some(markup))?
+                }
+                (Target::Class(_, component_name), Some(instance)) => {
+                    let context =
+                        ComponentContext::new(&markup.bag, &data, &self.env.component_services);
+                    for (field, value) in instance.view_data(&context)? {
+                        if data.contains_key(&field) {
+                            return Err(fault(format!(
+                                "component view field `{field}` shadows a prop or slot"
+                            )));
+                        }
+                        data.insert(field, value);
+                    }
+                    let context =
+                        ComponentContext::new(&markup.bag, &data, &self.env.component_services);
+                    let mut output = Output::new(self.remaining);
+                    let result = instance.render(&context, &mut output)?;
+                    match result {
+                        ComponentRender::View(view) => {
+                            let source = self.env.loader.load(&view)?;
+                            self.view(source, eval.nested(data, true), Some(span), None)?
+                        }
+                        ComponentRender::Template(template) => {
+                            let source =
+                                Source::new(format!("<component {component_name}>"), template);
+                            self.view(source, eval.nested(data, true), Some(span), None)?
+                        }
+                        ComponentRender::Direct => Buffer {
+                            text: output.finish()?,
+                            parents: Vec::new(),
+                        },
+                    }
+                }
+                _ => return Err(fault("component target and instance disagree")),
+            };
+            Ok((buffer, flow))
+        })();
+        self.component_data.pop();
+        result
+    }
+
+    pub(super) fn legacy_component(
+        &mut self,
+        kind: &BlockKind,
+        args: &[Expr],
+        body: &[Node],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a>,
+        span: Span,
+    ) -> Result<(Buffer, Flow)> {
+        let names = eval.eval(
+            args.first()
+                .ok_or_else(|| fault("component requires a view"))?,
+        )?;
+        let source = if *kind == BlockKind::ComponentFirst {
+            let mut source = None;
+            for (_, name) in eval.entries(&names)? {
+                source = self.env.loader.find(string(&name)?)?;
+                if source.is_some() {
+                    break;
+                }
+            }
+            source.ok_or_else(|| missing_view("@componentFirst"))?
+        } else {
+            self.env.loader.load(string(&names)?)?
+        };
+        let mut markup = Markup::default();
+        if let Some(data) = args.get(1) {
+            let data = eval.eval(data)?;
+            for (name, value) in eval.entries(&data)? {
+                markup.supplied.insert(key(&name)?, value);
+            }
+            if let Some(attributes) = markup.supplied.shift_remove("attributes") {
+                markup.bag = bag_from_value(&attributes)?;
+            }
+        }
+        let name = format!("@component({})", source.name);
+        self.component_frame(&name, span, |renderer| {
+            renderer.invoke_component(Target::Legacy(source), markup, body, eval, state, span)
+        })
     }
 
     pub(super) fn slot(
@@ -55,30 +279,93 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &mut ViewState<'a>,
         _out: &mut Buffer,
     ) -> Result<Flow> {
-        let (mut attributes, values) = self.component_attributes(&slot.attributes, eval)?;
+        let mut markup = self.component_attributes(&slot.attributes, eval)?;
         let name = match &slot.name {
             Some(name) => name.clone(),
             None => string(
-                values
+                markup
+                    .supplied
                     .get("name")
                     .ok_or_else(|| fault("named slot requires a name"))?,
             )?
             .to_owned(),
         };
-        attributes.offset_unset("name");
-        let (capture, flow) = self.capture(&slot.body, eval, state)?;
-        let slots = self
-            .slots
-            .last_mut()
-            .ok_or_else(|| fault("slot outside a component invocation"))?;
-        slots.insert(
-            camel_case(&name),
-            Value::object(SlotValue {
-                html: capture.text.trim_matches(php_space).to_owned(),
-                attributes,
-            }),
-        );
+        if slot.name.is_none() {
+            markup.bag.offset_unset("name");
+        }
+        self.capture_slot(&name, markup.bag, &slot.body, eval, state)
+    }
+
+    pub(super) fn legacy_slot(
+        &mut self,
+        args: &[Expr],
+        body: &[Node],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a>,
+    ) -> Result<Flow> {
+        let name = self.name_arg(args.first(), eval)?;
+        let content = args.get(1).map(|expr| eval.eval(expr)).transpose()?;
+        if let Some(value) = content.filter(|value| args.len() == 2 || !value.is_null()) {
+            self.store_slot(&name, value)?;
+            return Ok(Flow::Normal);
+        }
+        let attributes = args
+            .get(2)
+            .map(|expr| eval.eval(expr))
+            .transpose()?
+            .as_ref()
+            .map(bag_from_value)
+            .transpose()?
+            .unwrap_or_default();
+        self.capture_slot(&name, attributes, body, eval, state)
+    }
+
+    fn capture_slot(
+        &mut self,
+        name: &str,
+        attributes: AttributeBag,
+        body: &[Node],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a>,
+    ) -> Result<Flow> {
+        let mut captured = Buffer::default();
+        let flow = self.nodes(body, eval, state, &mut captured)?;
+        self.store_slot(name, slot_value(captured, attributes))?;
         Ok(flow)
+    }
+
+    fn store_slot(&mut self, name: &str, value: Value<'a>) -> Result<()> {
+        self.slots
+            .last_mut()
+            .ok_or_else(|| fault("slot outside a component invocation"))?
+            .insert(snake_case(name), value);
+        Ok(())
+    }
+
+    pub(super) fn component_aware(
+        &self,
+        declarations: &[FieldDecl],
+        eval: &mut Evaluator<'a>,
+    ) -> Result<()> {
+        for field in declarations {
+            let name = snake_case(&field.name);
+            let supplied = self.component_data.iter().rev().find_map(|data| {
+                data.values
+                    .get(&name)
+                    .map(|value| (value.clone(), data.literals.contains(&name)))
+            });
+            let value = match supplied {
+                Some((value, true)) => decode::coerce_declared(value, field.ty.as_deref())?,
+                Some((value, false)) => value,
+                None => field_default(field, eval)?,
+            };
+            let value = match &field.ty {
+                Some(ty) => eval.typed_receiver(ty, value)?,
+                None => value,
+            };
+            eval.bind(field.name.clone(), value, false);
+        }
+        Ok(())
     }
 
     pub(super) fn component_props(
@@ -92,30 +379,34 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .and_then(|value| Bag::extract(&value).cloned())
             .unwrap_or_default();
         for field in declarations {
-            let from_markup = state.props.as_ref().and_then(|values| {
-                values
-                    .iter()
-                    .find(|(name, _)| camel_case(name) == camel_case(&field.name))
-                    .map(|(_, value)| value.clone())
-            });
-            let kebab = kebab_case(&field.name);
-            let forwarded = attributes
-                .get(&field.name)
-                .or_else(|| attributes.get(&kebab))
-                .map(value_from_attribute);
-            let value = match from_markup.or(forwarded) {
-                Some(value) => value,
-                None => {
-                    if let Some(default) = &field.default {
-                        eval.eval(default)?
+            let normalized = snake_case(&field.name);
+            let existing = eval
+                .lookup(&normalized)
+                .filter(|value| !value.is_null() || field.default.is_none());
+            let value = match existing {
+                Some(value) => {
+                    if state.props.as_ref().is_some_and(|markup| {
+                        markup
+                            .literals
+                            .iter()
+                            .any(|name| snake_case(name) == normalized)
+                            && markup.supplied.iter().any(|(name, supplied)| {
+                                snake_case(name) == normalized
+                                    && supplied.as_str() == value.as_str()
+                            })
+                    }) {
+                        decode::coerce_declared(value, field.ty.as_deref())?
                     } else {
-                        Value::Null
+                        value
                     }
                 }
+                None => field_default(field, eval)?,
             };
-            attributes.offset_unset(&field.name);
-            attributes.offset_unset(&kebab);
-            attributes.offset_unset(&camel_case(&field.name));
+            attributes = attributes.filter(|_, name| snake_case(name) != normalized);
+            let value = match &field.ty {
+                Some(ty) => eval.typed_receiver(ty, value)?,
+                None => value,
+            };
             eval.bind(field.name.clone(), value, false);
         }
         eval.bind("attributes".into(), Value::object(Bag(attributes)), false);
@@ -126,28 +417,39 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &self,
         attributes: &[ComponentAttr],
         eval: &mut Evaluator<'a>,
-    ) -> Result<(AttributeBag, ValueMap<'a>)> {
+    ) -> Result<Markup<'a>> {
         let mut bag = AttributeBag::default();
         let mut supplied = ValueMap::new();
+        let mut literals = HashSet::new();
         let mut forwarded = AttributeBag::default();
         for attribute in attributes {
             let result = (|| {
                 match &attribute.kind {
                     ComponentAttrKind::Literal { name, parts } => {
-                        let text = self.attribute_parts(parts, eval)?;
-                        bag.insert_literal(name, text.clone());
-                        supplied.insert(name.clone(), Value::string(text));
+                        let (rendered, supplied_text) = self.attribute_parts(parts, eval)?;
+                        bag.insert_literal(name, rendered);
+                        supplied.insert(name.clone(), Value::string(supplied_text));
+                        literals.insert(name.clone());
                     }
                     ComponentAttrKind::Escaped {
                         name,
                         parts: Some(parts),
                     } => {
-                        let text = self.attribute_parts(parts, eval)?;
-                        bag.insert_literal(name, text);
+                        let (rendered, _) = self.attribute_parts(parts, eval)?;
+                        bag.insert_literal(name, rendered);
+                    }
+                    ComponentAttrKind::Bound { name, value } if name == "attributes" => {
+                        let value = eval.eval(value)?;
+                        let parent = Bag::extract(&value)
+                            .ok_or_else(|| fault("bound attributes require an attribute bag"))?;
+                        forwarded = forwarded
+                            .forward(parent)
+                            .map_err(|error| fault(error.to_string()))?;
                     }
                     ComponentAttrKind::Bound { name, value } => {
                         let value = eval.eval(value)?;
                         bag.insert_bound(name, attribute_value(&value)?);
+                        literals.remove(name);
                         supplied.insert(name.clone(), value);
                     }
                     ComponentAttrKind::Shorthand(name) => {
@@ -155,12 +457,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                             .lookup(name)
                             .ok_or_else(|| fault(format!("undefined variable `{name}`")))?;
                         bag.insert_bound(name, attribute_value(&value)?);
+                        literals.remove(name);
                         supplied.insert(name.clone(), value);
                     }
                     ComponentAttrKind::Bare(name)
                     | ComponentAttrKind::Escaped { name, parts: None } => {
                         bag.offset_set(name, AttributeValue::Bool(true));
-                        supplied.insert(name.clone(), Value::Bool(true));
+                        if matches!(attribute.kind, ComponentAttrKind::Bare(_)) {
+                            literals.remove(name);
+                            supplied.insert(name.clone(), Value::Bool(true));
+                        }
                     }
                     ComponentAttrKind::Spread(expr) => {
                         let value = eval.eval(expr)?;
@@ -189,54 +495,35 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             bag.forward(&forwarded)
                 .map_err(|error| fault(error.to_string()))?
         };
-        Ok((bag, supplied))
+        Ok(Markup {
+            bag,
+            supplied,
+            literals,
+        })
     }
 
-    fn attribute_parts(&self, parts: &[AttributePart], eval: &mut Evaluator<'a>) -> Result<String> {
-        let mut text = String::new();
+    fn attribute_parts(
+        &self,
+        parts: &[AttributePart],
+        eval: &mut Evaluator<'a>,
+    ) -> Result<(String, String)> {
+        let mut rendered = String::new();
+        let mut supplied = String::new();
         for part in parts {
             match part {
-                AttributePart::Text(part) => text.push_str(part),
+                AttributePart::Text(part) => {
+                    rendered.push_str(part);
+                    supplied.push_str(part);
+                }
                 AttributePart::Echo(kind, expr) => {
-                    text.push_str(&self.echo(*kind, &eval.eval(expr)?)?)
+                    let value = eval.eval(expr)?;
+                    rendered.push_str(&self.echo(*kind, &value)?);
+                    supplied.push_str(&value.display()?);
                 }
             }
         }
-        Ok(text)
+        Ok((rendered, supplied))
     }
-}
-
-fn camel_case(name: &str) -> String {
-    let mut result = String::new();
-    let mut upper = false;
-    for ch in name.chars() {
-        if matches!(ch, '-' | '_') {
-            upper = true;
-        } else if upper {
-            result.extend(ch.to_uppercase());
-            upper = false;
-        } else {
-            result.push(ch);
-        }
-    }
-    result
-}
-
-fn kebab_case(name: &str) -> String {
-    let mut result = String::new();
-    for ch in name.chars() {
-        if ch.is_uppercase() {
-            if !result.is_empty() {
-                result.push('-');
-            }
-            result.extend(ch.to_lowercase());
-        } else if ch == '_' {
-            result.push('-');
-        } else {
-            result.push(ch);
-        }
-    }
-    result
 }
 
 #[derive(Debug)]
@@ -260,7 +547,14 @@ impl<'a> Object<'a> for SlotValue {
         (name == "attributes").then(|| Value::object(Bag(self.attributes.clone())))
     }
 
-    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+    fn method(&self, name: &str, mut args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        if let ("has_actual_content", [Arg::Closure(callback)]) = (name, args.as_mut_slice()) {
+            return Some(
+                callback
+                    .call(&[Value::string(self.html.clone())])
+                    .map(|result| Value::Bool(result.as_str() != Some(""))),
+            );
+        }
         if args.is_empty() {
             match name {
                 "is_empty" => return Some(Ok(Value::Bool(self.html.is_empty()))),
@@ -295,4 +589,49 @@ fn has_actual_content(mut text: &str) -> bool {
         text = rest;
     }
     !text.trim_matches(php_space).is_empty()
+}
+
+fn field_default<'a>(field: &FieldDecl, eval: &mut Evaluator<'a>) -> Result<Value<'a>> {
+    field
+        .default
+        .as_ref()
+        .map_or(Ok(Value::Null), |expr| eval.eval(expr))
+}
+
+fn slot_value<'a>(buffer: Buffer, attributes: AttributeBag) -> Value<'a> {
+    Value::object(SlotValue {
+        html: buffer.text.trim_matches(php_space).to_owned(),
+        attributes,
+    })
+}
+
+fn bag_from_value(value: &Value<'_>) -> Result<AttributeBag> {
+    if let Some(bag) = Bag::extract(value) {
+        return Ok(bag.clone());
+    }
+    let AttributeValue::Array(attributes) = attribute_value(value)? else {
+        return Err(fault(
+            "slot or component attributes require an attribute bag or map",
+        ));
+    };
+    Ok(AttributeBag::new(attributes))
+}
+
+pub(super) fn snake_case(name: &str) -> String {
+    let mut result = String::new();
+    let mut previous_lowercase = false;
+    for ch in name.chars() {
+        if matches!(ch, '-' | '_' | ' ') {
+            if !result.is_empty() && !result.ends_with('_') {
+                result.push('_');
+            }
+        } else {
+            if ch.is_uppercase() && previous_lowercase {
+                result.push('_');
+            }
+            result.extend(ch.to_lowercase());
+        }
+        previous_lowercase = ch.is_lowercase() || ch.is_ascii_digit();
+    }
+    result
 }

@@ -1,0 +1,1 @@
+<header {{ $leftSidebar->attributes }}>{!! $leftSidebar->toHtml() !!}</header><main>{{ $slot }}</main>{{ $comment->hasActualContent() ? 'actual' : 'comment' }}:{{ $empty->isEmpty() ? 'empty' : 'filled' }}

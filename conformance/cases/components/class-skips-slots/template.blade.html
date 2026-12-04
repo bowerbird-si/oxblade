@@ -1,0 +1,1 @@
+<x-alert><x-slot:ignored>@push('audit')SKIPPED @endpush</x-slot:ignored></x-alert><x-alert type="error" message="shown"><x-slot:label>{{ if component.is_error() { 'error' } else { 'info' } }}</x-slot:label></x-alert>@stack('audit')

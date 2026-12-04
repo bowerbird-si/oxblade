@@ -1,0 +1,1 @@
+<p>{{ $inherited }} {{ $name }}</p>
