@@ -39,3 +39,16 @@ reason.
   and forwards bags via `forward`. Prop extraction happens before these bag entry paths. This
   preserves the spec's single escape for a literal echo and keeps existing entities intact
   during forwarding. Conditional transformations use Rust callbacks with Boolean conditions.
+- **2026-12-04, WP01.** Template nodes, expressions, statements and patterns each have a half-open
+  UTF-8 byte span. The source map resolves spans to one-based lines and Unicode scalar columns.
+  Give the lexer a directive table before parsing. It retains source spelling through spans in
+  both modes, and lossless mode treats PHP expressions as opaque. The template parser lowers
+  W2/W5 newline removal, W11 slot padding and the discarded W12 switch prefix into the tree.
+  W6/W9 require rendered output, so the renderer owns those trims and the leading trim of
+  inherited views. Template directives keep the original argument span alongside parsed operands.
+- **2026-12-04, WP01.** Runtime strings and trusted HTML use `Cow<str>`, lists use vectors,
+  and maps use insertion-ordered string keys. Keep the framework's JSON tree borrowed by
+  reference. The render-local object trait starts with type identification and shared ownership
+  through `Rc`. WP07 owns object dispatch and evaluation. Group directives by typed operation
+  and expose conditional branches, loop patterns, sections, and slot/tag attributes directly in
+  the AST so the compiler and checker can share one representation.
