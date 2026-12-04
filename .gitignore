@@ -1,0 +1,4 @@
+/target
+/conformance/php/vendor
+*.swp
+.DS_Store

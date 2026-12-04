@@ -1,0 +1,16 @@
+[package]
+name = "oxblade-macros"
+description = "Derive and attribute macros for oxblade"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true

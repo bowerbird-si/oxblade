@@ -1,0 +1,60 @@
+# Architecture
+
+How oxblade is built, the contracts between its parts, and who owns which paths. `docs/SPEC.md` says what
+the engine does; this file says where it lives. Update it in the same pull request that changes a contract.
+
+## Pipeline
+
+```text
+source ──lexer──▶ tokens ──parser──▶ ast::Template ──(compile)──▶ Program ──renderer──▶ String
+                                         ▲                            │
+                       expression parser ┘          evaluator + library (values, operators, methods, helpers)
+```
+
+1. **Lexer** (`oxblade::lexer`): bytes to Blade tokens, in the compiler's phase order (`@verbatim` and
+   `@php`/`@code` blocks, then comments, then component tags, then directives and echoes). It knows the
+   directive table, the `\B@` rule, case-insensitive names, balanced arguments that respect strings, and
+   records for each directive whether the newline after it is consumed (whitespace rules W2 to W12). A
+   lossless mode keeps every byte, for the migration CLI.
+2. **Expression parser** (`oxblade::syntax`): the expression language (spec, "Expressions") into
+   `ast::Expr`, `@code` statements into `ast::Stmt`, patterns into `ast::Pattern`. Pratt parser with
+   Rust's precedence, plus `??` and `?.`.
+3. **Parser** (`oxblade::parser`): tokens into `ast::Template`, a tree of `ast::Node` with typed directive
+   nodes and component nodes. Recovers after errors and reports all of them.
+4. **Compiler** (`oxblade::compile`): resolves names, applies the whitespace rules that don't depend on
+   data, expands template directives, specializes per input type when a `Shape` is known.
+5. **Renderer** (`oxblade::render`): runs a program against data layers and writes one output `String`.
+   Owns scopes, the `loop` variable, sections, stacks, `@once`, fragments, components and slots, limits.
+6. **Evaluator** (`oxblade::eval`) and **library** (`oxblade::library`): values, operators with Rust's
+   semantics, built-in methods and functions, collection methods, the `php::` bridge to
+   `laravel-rust-format-core`, `format`, `filled`/`blank`/`isset`.
+
+## Shared contracts (owned by WP01; change only with a note in the PR)
+
+| Module | Contract |
+| --- | --- |
+| `span` | `Span { file: FileId, start: u32, end: u32 }`, `SourceMap` for line and column |
+| `error` | `Error` (kind, message, span, help, chain of views and components), `Result<T>` |
+| `ast` | `Template`, `Node`, `Expr`, `Stmt`, `Pattern`, `ComponentAttr`, `DirectiveName` |
+| `value` | `Value<'a>`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Html` (trusted), borrowed `Json(&'a serde_json::Value)`, `List`, `Map` (ordered), `Object(Rc<dyn Object<'a>>)` for engine objects (loop, slot, attribute bag, date, paginator, errors, closure) |
+| `loader` | `trait Loader { fn load(&self, name: &str) -> Result<Source>; }` with namespaces, index components and anonymous component paths |
+| `engine` | `Environment` builder and `render(name, data) -> Result<String>` |
+
+## Ownership
+
+| Path | Work package |
+| --- | --- |
+| `crates/oxblade/src/{span,error,ast,lexer,syntax,parser}.rs` and their folders | WP01 foundation |
+| `crates/oxblade/src/encode/` | WP03 encoders |
+| `crates/oxblade/src/attributes/` | WP04 attribute bag |
+| `crates/oxblade/src/shape/`, `crates/oxblade-macros/` | WP05 shape |
+| `crates/oxblade-cli/` | WP06 migration CLI |
+| `crates/oxblade/src/{value,eval,library}` | WP07 evaluator and library |
+| `crates/oxblade/src/library/collections/` | WP08 collections |
+| `crates/oxblade/src/{compile,render,engine,loader}` | WP09 renderer |
+| `crates/oxblade/src/render/components/` | WP10 components |
+| `crates/oxblade-laravel/` | WP11 adapter |
+| `crates/oxblade/src/check/` | WP12 checker |
+| `conformance/` | WP02 harness (cases are added by every work package) |
+
+`docs/STATUS.md` lists every work package, its Linear issue and its state.
