@@ -39,4 +39,6 @@ allowlist if the requested fragment controls what a caller may see.
 
 The Laravel adapter shares the render budget across pagination subviews and repeated views.
 Markdown mail post-processing charges for its final output and bounds CSS inlining work.
-The adapter rejects JSON inputs nested more than 64 containers deep before building view layers.
+The adapter rejects JSON fields nested more than 128 containers deep before building view layers.
+Typed view preparation also bounds Serde nesting. Pass the model or override by reference if the
+caller needs to dispose of deeply nested source data iteratively.

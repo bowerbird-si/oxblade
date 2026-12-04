@@ -1,8 +1,8 @@
 use laravel_rust_format_core::{PhpNumber, php};
 
 use crate::{
-    error::Result,
-    translate::{EMPTY, Number, TranslationLine, Translator},
+    error::{Error, ErrorKind, Result},
+    translate::{EMPTY, MIN_MATCHER_STATES, Number, TranslationLine, Translator},
     value::Value,
 };
 
@@ -63,10 +63,18 @@ fn translate<'a>(
     } else {
         Vec::new()
     };
+    let mut key_bytes = limits.output.max(MIN_MATCHER_STATES);
     let replacements = entries
         .iter()
         .map(|(name, value)| {
             let name = key(name)?;
+            key_bytes = key_bytes.checked_sub(name.len()).ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Limit,
+                    "translation replacement key byte limit exceeded",
+                    None,
+                )
+            })?;
             let value = if let Some(number) = number
                 && name == "count"
                 && value.is_null()

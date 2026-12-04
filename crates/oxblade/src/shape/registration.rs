@@ -14,6 +14,10 @@ pub trait View: Shape + serde::Serialize {
     }
 }
 
+impl<T: View + ?Sized> View for &T {
+    const NAME: &'static str = T::NAME;
+}
+
 /// A typed view and its model, ready for conversion by the framework adapter.
 #[derive(Clone, Debug)]
 pub struct ViewModel<T: View> {

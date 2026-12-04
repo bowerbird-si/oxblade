@@ -11,7 +11,7 @@ use crate::{
     loader::{Loader, Source, missing_view},
     render::Renderer,
     span::SourceMap,
-    value::{Value, ValueMap},
+    value::{Value, ValueMap, check_owned_layer},
 };
 
 impl<L: Loader> Environment<L> {
@@ -110,6 +110,7 @@ impl<L: Loader> Environment<L> {
 
     /// Renders the first existing view from a list of candidates.
     pub fn first<'a>(&self, names: &[&str], data: ValueMap<'a>) -> Result<String> {
+        let data = check_owned_layer(data)?;
         for &name in names {
             if let Some(source) = self.loader.find(name)? {
                 let request = RequestContext::default();
@@ -129,7 +130,11 @@ impl<L: Loader> Environment<L> {
         child: &str,
         child_data: ValueMap<'a>,
     ) -> Result<()> {
-        data.insert(key.into(), Value::html(self.render(child, child_data)?));
+        if let Some(mut previous) =
+            data.insert(key.into(), Value::html(self.render(child, child_data)?))
+        {
+            previous.reject_if_too_deep();
+        }
         Ok(())
     }
 
@@ -143,6 +148,7 @@ impl<L: Loader> Environment<L> {
         if condition {
             self.render(name, data)
         } else {
+            drop(check_owned_layer(data)?);
             Ok(String::new())
         }
     }
@@ -217,6 +223,7 @@ impl<L: Loader> Environment<L> {
 
     /// Renders a registered or anonymous component with the given props and an empty slot.
     pub fn render_component<'a>(&self, name: &str, props: ValueMap<'a>) -> Result<String> {
+        let props = check_owned_layer(props)?;
         let request = RequestContext::default();
         let renderer = Renderer::new(self, &request);
         let mut eval = self.evaluator([], &request, renderer.budget.clone());
@@ -224,11 +231,17 @@ impl<L: Loader> Environment<L> {
     }
 
     /// Converts typed, serializable view data, applying named display handlers by shape.
+    ///
+    /// The serializer bounds nesting at 128 levels. Custom serializers must use
+    /// bounded stack space for work they do before calling oxblade's serializer
+    /// methods, including when delegating to serde_json's map-key serializer.
     pub fn shape_data<'a>(&self, data: &(impl crate::Shape + Serialize)) -> Result<ValueMap<'a>> {
         super::display_data(data, &self.extensions.display)
     }
 
     /// Renders a typed view with its named display handlers.
+    ///
+    /// Models must meet the serialization requirements in [`Self::shape_data`].
     pub fn render_model<T: crate::View>(&self, model: &T) -> Result<String> {
         self.render(T::NAME, self.shape_data(model)?)
     }

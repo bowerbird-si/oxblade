@@ -287,7 +287,7 @@ impl BagLimits {
         let limits = eval.call_limits();
         Self {
             expansion: limits.expansion,
-            depth: limits.data_depth(),
+            depth: limits.depth.min(crate::value::MAX_OWNED_DATA_DEPTH),
             budget: eval.budget().clone(),
             shared_budget: eval.has_shared_budget(),
         }

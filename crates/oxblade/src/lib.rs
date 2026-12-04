@@ -7,6 +7,8 @@
 #[doc(hidden)]
 pub mod ast;
 pub mod attributes;
+#[doc(hidden)]
+pub mod data_json;
 pub mod encode;
 pub mod error;
 #[doc(hidden)]

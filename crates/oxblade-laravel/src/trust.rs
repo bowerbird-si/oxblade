@@ -6,27 +6,33 @@ use laravel::view::{DataLayers, Html, View};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-mod serializer;
-use serializer::{Provenance, TreeSerializer, pointer_segment};
+use oxblade::data_json::{Provenance, pointer_segment, serialize_model, serialize_override};
+use oxblade::error::{Error, ErrorKind};
 
 /// The reserved markup entry carrying provenance. Engines must omit it from template locals.
 pub const TRUST_KEY: &str = "__oxblade_trust";
 
 /// Builds the framework view named by the model, recording provenance for its trusted HTML.
 ///
-/// Returns an error when the model cannot serialize to a JSON object.
+/// Returns an error when the model cannot serialize to a bounded JSON object.
+/// For the stack-safety requirements on the model, see [`prepare_view`].
 #[track_caller]
 pub fn view(model: impl oxblade::View) -> laravel::Result<View> {
     prepare_view(model)?.build()
 }
 
 /// Serializes the typed model before applying any plain-data overrides.
+///
+/// The serializer accepts up to 128 nested levels, including the root object and
+/// transparent Serde wrappers. Custom serializers and JSON map-key serializers
+/// must use bounded stack space in the work they do before calling oxblade's
+/// serializer methods. An owned model must also be safe to drop after success or
+/// error. Pass `&model` to keep responsibility for disposal with the caller.
 pub fn prepare_view<T: oxblade::View>(model: T) -> laravel::Result<ViewBuilder> {
-    let tree = model.serialize(TreeSerializer).map_err(|error| {
-        fail(format!(
-            "view '{}': could not serialize model: {error}",
-            T::NAME
-        ))
+    let tree = serialize_model(&model, true).map_err(|error| {
+        serialization_error(error, || {
+            format!("view '{}': could not serialize model", T::NAME)
+        })
     })?;
     let Value::Object(data) = tree.value else {
         return Err(fail(format!(
@@ -47,6 +53,16 @@ pub fn prepare_view<T: oxblade::View>(model: T) -> laravel::Result<ViewBuilder> 
     })
 }
 
+fn serialization_error(mut error: Error, context: impl FnOnce() -> String) -> laravel::Error {
+    let message = format!("{}: {error}", context());
+    if error.kind == ErrorKind::Limit {
+        error.message = message;
+        error.into()
+    } else {
+        fail(message)
+    }
+}
+
 /// A typed view and its model data before conversion into a framework view.
 pub struct ViewBuilder {
     name: &'static str,
@@ -56,15 +72,21 @@ pub struct ViewBuilder {
 
 impl ViewBuilder {
     /// Replaces a field with plain JSON data, discarding the field's trust records.
+    ///
+    /// The depth limit includes the containing view object. Custom serializers
+    /// and map-key serializers must meet the stack-safety requirements described
+    /// in [`prepare_view`]. Pass `&value` when the caller must handle destruction.
     pub fn with(mut self, name: &str, value: impl Serialize) -> laravel::Result<Self> {
         if name == TRUST_KEY {
             return Err(fail(format!("'{TRUST_KEY}' is reserved")));
         }
-        let value = serde_json::to_value(value).map_err(|error| {
-            fail(format!(
-                "view '{}': could not serialize override '{name}': {error}",
-                self.name
-            ))
+        let value = serialize_override(&value).map_err(|error| {
+            serialization_error(error, || {
+                format!(
+                    "view '{}': could not serialize override '{name}'",
+                    self.name
+                )
+            })
         })?;
         let root = format!("/{}", pointer_segment(name));
         self.provenance.retain(|(pointer, _)| {

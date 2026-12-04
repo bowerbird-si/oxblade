@@ -437,6 +437,16 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             "links" => a(0, vec![String, Ty::map(String, Any)], Html),
             "url" => a(1, vec![Int], String),
             "next_page_url" | "previous_page_url" => a(0, vec![], String.optional()),
+            "get_url_range" => a(2, vec![Int, Int], Ty::map(Int, String).optional()),
+            "appends" => a(
+                1,
+                vec![
+                    Union(vec![String, Ty::list(Any), Ty::map(Any, Any)]).optional(),
+                    Any,
+                ],
+                receiver.clone(),
+            ),
+            "fragment" => a(0, vec![String.optional()], String.optional()),
             "on_each_side" => a(1, vec![Int], receiver.clone()),
             "items" => a(0, vec![], Ty::list(*item.clone())),
             _ => return None,
@@ -818,6 +828,13 @@ impl Run<'_, '_> {
             let actual = self.arguments(values, env);
             if resolved == Ty::Date && name == "locale" && values.is_empty() {
                 sig.returns = Ty::String;
+            }
+            if matches!(resolved, Ty::Paginator(_)) && name == "fragment" {
+                sig.returns = match actual.first().map(|value| self.resolve(value)) {
+                    None | Some(Ty::Null) => sig.returns,
+                    Some(Ty::String) => resolved.clone(),
+                    _ => union(sig.returns, resolved.clone()),
+                };
             }
             if resolved == Ty::Null && name == "unwrap_or" {
                 self.apply(name, sig, values, &actual, span);

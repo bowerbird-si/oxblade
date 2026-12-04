@@ -8,14 +8,25 @@ use std::{
 use laravel_rust_format_core::str;
 
 use super::check_bytes;
-use crate::error::Result;
+use crate::error::{Error, ErrorKind, Result};
+
+pub(crate) const MIN_MATCHER_STATES: usize = 64;
+const MAX_MATCHER_STATES: usize = 32_768;
+
+fn matcher_limit() -> Error {
+    Error::new(
+        ErrorKind::Limit,
+        "translation matcher state limit exceeded",
+        None,
+    )
+}
 
 /// Laravel's `Translator::makeReplacements`: each `:name` in `line` becomes the value, `:Name` the
 /// value with its first letter uppercased and `:NAME` the value in capitals.
 pub(super) fn make<'l>(
     line: &'l str,
     replace: &[(&str, &str)],
-    max_bytes: usize,
+    max_bytes: Option<usize>,
 ) -> Result<Cow<'l, str>> {
     replace_all(line, replace.iter().copied(), max_bytes)
 }
@@ -26,7 +37,7 @@ pub(super) fn make_with_count<'l>(
     line: &'l str,
     replace: &[(&str, &str)],
     count: &str,
-    max_bytes: usize,
+    max_bytes: Option<usize>,
 ) -> Result<Cow<'l, str>> {
     let count = (!replace.iter().any(|&(key, _)| key == "count")).then_some(("count", count));
     replace_all(line, replace.iter().copied().chain(count), max_bytes)
@@ -35,21 +46,32 @@ pub(super) fn make_with_count<'l>(
 fn replace_all<'l, 'r>(
     line: &'l str,
     replace: impl Iterator<Item = (&'r str, &'r str)>,
-    max_bytes: usize,
+    max_bytes: Option<usize>,
 ) -> Result<Cow<'l, str>> {
+    let max_states = max_bytes.map_or(usize::MAX, |bytes| {
+        bytes.clamp(MIN_MATCHER_STATES, MAX_MATCHER_STATES)
+    });
+    let max_bytes = max_bytes.unwrap_or(usize::MAX);
     if !line.contains(':') {
         check_bytes(line.len(), max_bytes)?;
         return Ok(Cow::Borrowed(line));
     }
+    let mut entries = indexmap::IndexMap::new();
+    for (key, value) in replace {
+        if entries.len() == max_states && !entries.contains_key(key) {
+            return Err(matcher_limit());
+        }
+        entries.insert(key, value);
+    }
     let mut matcher = Matcher::default();
-    for (key, value) in replace.collect::<indexmap::IndexMap<_, _>>() {
+    for (key, value) in entries {
         for (spelling, replacement) in [
             (ucfirst(key), Replacement::First(value)),
             (upper(key), Replacement::Upper(value)),
             (Cow::Borrowed(key), Replacement::Plain(value)),
         ] {
             if spelling.len() < line.len() {
-                matcher.insert(&spelling, replacement);
+                matcher.insert(&spelling, replacement, max_states)?;
             }
         }
     }
@@ -97,20 +119,27 @@ impl Default for Matcher<'_> {
 impl<'a> Matcher<'a> {
     // Match backwards so all needles that start at a colon end at the same transition.
     // The longest one is available immediately, even when keys also contain colons.
-    fn insert(&mut self, key: &str, replacement: Replacement<'a>) {
+    fn insert(&mut self, key: &str, replacement: Replacement<'a>, max_states: usize) -> Result<()> {
         let mut state = 0;
         for byte in key.bytes().rev().chain(std::iter::once(b':')) {
-            let new_state = self.states.len();
-            let next = *self.states[state].next.entry(byte).or_insert(new_state);
-            if next == new_state {
+            let next = if let Some(&next) = self.states[state].next.get(&byte) {
+                next
+            } else {
+                let next = self.states.len();
+                if next == max_states {
+                    return Err(matcher_limit());
+                }
+                self.states[state].next.insert(byte, next);
                 self.states.push(State::default());
-            }
+                next
+            };
             state = next;
         }
         let terminal = &mut self.states[state];
         terminal.length = key.len() + 1;
         terminal.replacement = Some(replacement);
         terminal.longest = Some(state);
+        Ok(())
     }
 
     fn step(&self, mut state: usize, byte: u8) -> usize {
@@ -218,11 +247,11 @@ mod tests {
     use super::*;
 
     fn make<'l>(line: &'l str, replace: &[(&str, &str)]) -> Cow<'l, str> {
-        super::make(line, replace, usize::MAX).unwrap()
+        super::make(line, replace, None).unwrap()
     }
 
     fn make_with_count<'l>(line: &'l str, replace: &[(&str, &str)], count: &str) -> Cow<'l, str> {
-        super::make_with_count(line, replace, count, usize::MAX).unwrap()
+        super::make_with_count(line, replace, count, None).unwrap()
     }
 
     fn made(line: &str, replace: &[(&str, &str)]) -> String {
@@ -259,6 +288,22 @@ mod tests {
         replacements.extend([("a:a", "L"), ("a", "s")]);
         let line = ":a:a:a | ".repeat(4096);
         assert_eq!(make(&line, &replacements), "Ls | ".repeat(4096));
+    }
+
+    #[test]
+    fn matcher_rejects_before_allocating_another_state_or_transition() {
+        let mut matcher = Matcher::default();
+        matcher.insert("x", Replacement::Plain("first"), 3).unwrap();
+        matcher
+            .insert("x", Replacement::Plain("second"), 3)
+            .unwrap();
+        let error = matcher
+            .insert("y", Replacement::Plain("unused"), 3)
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit);
+        assert_eq!(matcher.states.len(), 3);
+        assert!(!matcher.states[0].next.contains_key(&b'y'));
+        assert_eq!(matcher.replace(":x", 6).unwrap(), "second");
     }
 
     #[test]

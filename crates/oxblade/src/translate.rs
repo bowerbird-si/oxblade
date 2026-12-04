@@ -13,6 +13,7 @@
 //! the recorded output byte for byte.
 
 mod replacements;
+pub(crate) use replacements::MIN_MATCHER_STATES;
 mod selector;
 mod table;
 
@@ -305,7 +306,7 @@ impl JsonTranslator {
         number: Number,
         replace: &[(&str, &str)],
         locale: Option<&str>,
-        max_bytes: usize,
+        max_bytes: Option<usize>,
     ) -> Result<String> {
         // `localeForChoice`: the fallback locale pluralizes a key the requested locale lacks.
         let requested = self.locale_or_default(locale);
@@ -317,7 +318,7 @@ impl JsonTranslator {
         let resolved = self.resolve(key, locale, true);
         let chosen = selector::select(resolved.text.as_deref().unwrap_or(key), number, locale);
         if !chosen.contains(':') {
-            check_bytes(chosen.len(), max_bytes)?;
+            check_bytes(chosen.len(), max_bytes.unwrap_or(usize::MAX))?;
             return Ok(chosen.to_owned());
         }
         let count = php::echo(number.php());
@@ -329,7 +330,7 @@ impl JsonTranslator {
         key: &str,
         replace: &[(&str, &str)],
         locale: Option<&str>,
-        max_bytes: usize,
+        max_bytes: Option<usize>,
     ) -> Result<String> {
         let resolved = self.resolve(key, locale, true);
         replacements::make(resolved.text.as_deref().unwrap_or(key), replace, max_bytes)
@@ -397,7 +398,7 @@ impl JsonTranslator {
 
 impl Translator for JsonTranslator {
     fn get(&self, key: &str, replace: &[(&str, &str)], locale: Option<&str>) -> String {
-        self.translated(key, replace, locale, usize::MAX)
+        self.translated(key, replace, locale, None)
             .unwrap_or_default()
     }
 
@@ -408,7 +409,7 @@ impl Translator for JsonTranslator {
         replace: &[(&str, &str)],
         locale: Option<&str>,
     ) -> String {
-        self.choose(key, number, replace, locale, usize::MAX)
+        self.choose(key, number, replace, locale, None)
             .unwrap_or_default()
     }
 
@@ -419,7 +420,7 @@ impl Translator for JsonTranslator {
         locale: Option<&str>,
         max_bytes: usize,
     ) -> Result<TranslationLine> {
-        self.translated(key, replace, locale, max_bytes)
+        self.translated(key, replace, locale, Some(max_bytes))
             .map(TranslationLine::Text)
     }
 
@@ -431,7 +432,7 @@ impl Translator for JsonTranslator {
         locale: Option<&str>,
         max_bytes: usize,
     ) -> Result<String> {
-        self.choose(key, number, replace, locale, max_bytes)
+        self.choose(key, number, replace, locale, Some(max_bytes))
     }
 
     fn has(&self, key: &str, locale: Option<&str>) -> bool {

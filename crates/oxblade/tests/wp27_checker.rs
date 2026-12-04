@@ -67,3 +67,34 @@ fn checks_component_attribute_and_slot_operations() {
         .collect();
     assert!(errors.is_empty(), "{errors:#?}");
 }
+
+#[test]
+fn checks_typed_paginator_url_operations() {
+    use oxblade::shape::TypeDesc;
+
+    let source = r#"
+        {{ p.url(2) }}
+        {{ p.appends({q: 'x'}).fragment('top').url(2) }}
+        @let(next = p.appends('q', 'x'))
+        {{ next.url(2) }}
+        {{ p.appends(['x']).url(2) }}
+        {{ p.appends(None).url(2) }}
+        @foreach (item in p.fragment('top').items()){{ item + 1 }}@endforeach
+        {{ (p.fragment() ?? '').len() }}
+        {{ (p.fragment(None) ?? '').len() }}
+        @let(urls = p.get_url_range(1, 2))
+        @if (isset(urls))
+            @foreach ((page, url) in urls){{ page + 1 }}{{ url.len() }}@endforeach
+        @endif
+    "#;
+    let mut sources = SourceMap::new();
+    let file = sources.add("page", source).unwrap();
+    let parsed = parse(file, source, &DirectiveTable::new());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let types = TypeRegistry::default();
+    let mut checker = Checker::new(&types, &sources, &());
+    checker.paginators.insert("Page".into(), TypeDesc::Int);
+    let scope = Scope::from([("p".into(), TypeDesc::Ref("Page"))]);
+    let report = checker.check(&parsed.template, &scope);
+    assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+}

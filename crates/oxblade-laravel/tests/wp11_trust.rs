@@ -150,3 +150,93 @@ async fn provenance_travels_with_the_view_and_the_framework_assertion_sees_plain
         .assert_view_has("abilities", json!({}))
         .assert_see_html("true <b>request</b>");
 }
+
+fn json_at_depth(depth: usize, maps: bool) -> Value {
+    (0..depth).fold(json!(true), |child, _| {
+        if maps {
+            Value::Object(serde_json::Map::from_iter([("child".into(), child)]))
+        } else {
+            Value::Array(vec![child])
+        }
+    })
+}
+
+#[derive(Serialize, oxblade::Shape, oxblade::View)]
+#[view("depth")]
+struct DepthModel {
+    value: Value,
+}
+
+#[test]
+fn typed_preparation_and_overrides_reject_excessive_json_depth() {
+    use oxblade::error::{Error, ErrorKind};
+
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            for maps in [false, true] {
+                let model = DepthModel {
+                    value: json_at_depth(100_000, maps),
+                };
+                let prepared = prepare_view(&model);
+                let overridden = prepare_view(DepthModel { value: Value::Null })
+                    .unwrap()
+                    .with("value", &model.value);
+                let mut value = model.value;
+                loop {
+                    value = match value {
+                        Value::Array(mut values) => values.pop().unwrap(),
+                        Value::Object(mut fields) => fields.remove("child").unwrap(),
+                        _ => break,
+                    };
+                }
+                for result in [prepared, overridden] {
+                    let error = result.err().expect("expected the depth limit");
+                    assert_eq!(
+                        error.downcast_ref::<Error>().unwrap().kind,
+                        ErrorKind::Limit
+                    );
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn prepared_models_and_overrides_render_hundred_container_values_unchanged() {
+    use oxblade_laravel::{BladeEngine, BladeServiceProvider};
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(views.join("depth.blade.html"), "@json(value)").unwrap();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .create();
+    app.scope(async || {
+        for maps in [false, true] {
+            let value = json_at_depth(100, maps);
+            let expected = value.to_string();
+            let prepared = view(DepthModel {
+                value: value.clone(),
+            })
+            .unwrap();
+            let overridden = prepare_view(DepthModel { value: Value::Null })
+                .unwrap()
+                .with("value", value)
+                .unwrap()
+                .build()
+                .unwrap();
+            for view in [prepared, overridden] {
+                assert_eq!(view.render().unwrap().as_str(), expected);
+            }
+        }
+    })
+    .await;
+}

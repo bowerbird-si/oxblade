@@ -1,7 +1,7 @@
 use oxblade::error::{Error, ErrorKind, Result};
 use serde_json::{Map, Value};
 
-const MAX_JSON_DEPTH: usize = 64;
+use oxblade::data_json::MAX_DEPTH as MAX_JSON_DEPTH;
 
 enum Children<'a> {
     List(std::slice::Iter<'a, Value>),
@@ -102,7 +102,7 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(128 * 1024)
             .spawn(|| {
-                for depth in [0, 1, 16, 64, 65, 256, 20_000] {
+                for depth in [0, 1, 16, 64, 128, 129, 256, 20_000] {
                     let mut value = Value::Null;
                     for level in 0..depth {
                         value = if level % 2 == 0 {

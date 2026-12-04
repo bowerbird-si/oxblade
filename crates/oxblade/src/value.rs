@@ -201,6 +201,17 @@ impl<'a> Value<'a> {
     }
 }
 
+pub(crate) fn check_owned_layer(layer: ValueMap<'_>) -> crate::error::Result<ValueMap<'_>> {
+    if layer
+        .values()
+        .all(|value| value.owned_depth_within(MAX_OWNED_DATA_DEPTH))
+    {
+        return Ok(layer);
+    }
+    Value::Map(layer).discard_deep_owned();
+    Err(owned_data_depth_error())
+}
+
 pub(crate) fn bound_owned_layer(layer: &mut ValueMap<'_>) {
     layer.values_mut().for_each(Value::reject_if_too_deep);
 }

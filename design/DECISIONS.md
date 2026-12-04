@@ -122,3 +122,5 @@ reason.
 - **2026-12-04, WP29.** Release archives use registry formatting helpers and retain a
   path-only test dependency from macros to the engine. Document the engine APIs and hide
   its internal compiler pipeline in rustdoc. See [WP29](decisions/wp29.md).
+- **2026-12-04, WP30.** Bound owned props, typed view data and translation matcher construction.
+  Reconcile the paginator checker and fragment contract with the renderer. See [WP30](decisions/wp30.md).

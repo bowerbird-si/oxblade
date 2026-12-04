@@ -105,3 +105,21 @@ fn checker_accepts_float_counts_and_an_explicit_none_locale() {
     let report = checker.check(&parsed.template, &Scope::new());
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
 }
+
+#[test]
+fn matcher_construction_is_bounded_even_when_most_keys_are_unused() {
+    let source = "{{ __(':cat unused padding', {cat: 'x', elephant: 'y', dolphin: 'z', giraffe: 'g', flamingo: 'f'}).len() }}";
+    let env = Environment::builder(Template(source))
+        .options(Options {
+            limits: Limits {
+                output: 24,
+                ..Limits::default()
+            },
+            ..Options::default()
+        })
+        .build();
+    let error = env.render("test", ValueMap::new()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert!(error.message.contains("translation matcher"));
+    assert!(error.span.is_some());
+}

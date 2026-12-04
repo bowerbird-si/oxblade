@@ -367,6 +367,9 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     }
 
     /// Registers a typed data callback that runs when a matching view is created.
+    ///
+    /// Returned data must be safe to drop after bounded serialization. See
+    /// [`crate::engine::Environment::shape_data`] for the serialization requirements.
     pub fn creator<I, P, F, T>(mut self, patterns: I, callback: F) -> Self
     where
         I: IntoIterator<Item = P>,
@@ -382,6 +385,9 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     }
 
     /// Registers a typed data callback that runs after creators, before a matching view renders.
+    ///
+    /// Returned data must be safe to drop after bounded serialization. See
+    /// [`crate::engine::Environment::shape_data`] for the serialization requirements.
     pub fn composer<I, P, F, T>(mut self, patterns: I, callback: F) -> Self
     where
         I: IntoIterator<Item = P>,

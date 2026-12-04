@@ -1563,8 +1563,10 @@ ones, as Blade does. `@includeIf`, `@includeWhen(cond, ..)`, `@includeUnless(con
 
 The framework renders one block of a view for htmx with `View::fragment("results")` and passes the name to
 the engine as `Template::block()`. Rust Blade maps it to Blade's own `@fragment('results')` …
-`@endfragment`; a requested fragment that doesn't exist is an error. As in PHP, the engine renders the whole
-view and returns the captured fragment, so `@let` bindings and pushes before it behave as in a full render.
+`@endfragment`. As in Laravel, the engine renders the whole view and returns the captured fragment when
+the name exists, so `@let` bindings and pushes before it behave as in a full render. An unknown name
+returns the whole rendered view. Validate request-supplied names against an allowlist if the requested
+fragment controls what a caller may see.
 
 ```blade
 <ul id="results">

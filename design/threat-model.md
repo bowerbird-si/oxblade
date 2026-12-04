@@ -107,9 +107,27 @@ Set them through `Options { limits: Limits { .. }, .. }`.
 
 The Laravel adapter shares the render budget across pagination subviews and repeated views.
 Markdown mail post-processing charges for its final output and bounds CSS inlining work.
-The adapter rejects JSON inputs nested more than 64 containers deep before building view layers. The
-framework can serialize view input and clone session data before invoking the adapter. Bound
-application-generated JSON before passing it through those framework APIs.
+Direct component props are checked before name validation and binding. The core discards over-depth
+owned lists and maps iteratively. The adapter checks borrowed JSON fields against a 128-container
+ceiling before building view layers. Operation-specific limits still apply when a template consumes
+a value.
+
+Core `shape_data` and `render_model`, and adapter `prepare_view`, `view` and `ViewBuilder::with`, use
+oxblade's bounded Serde serializer. Exceeding its 128-level traversal budget returns
+`ErrorKind::Limit`. The budget counts the root view object, externally tagged enum containers and
+transparent Serde wrappers. Raw JSON fragments also use serde_json's parser and its limits. Custom
+`Serialize` implementations must use bounded stack space for work they do before yielding to the
+serializer. This includes serialization into an intermediate tree and newtype wrappers delegated to
+`serde_json`'s map-key serializer. Models and override values passed by value must be safe to drop on
+success or error, including when serialization rejects them. Pass `&model` or `&value` when you need
+to dispose of deep source data iteratively yourself. Core view callbacks return owned models and
+have the same disposal requirement. Bound values before calling framework APIs that serialize view
+input or clone session data before oxblade receives it.
+
+Built-in translation calls bound the total bytes in replacement keys before casing them. For the
+built-in JSON translator, the matcher checks its state limit before allocating each transition.
+The state ceiling follows the remaining output byte budget with a floor of 64 states and a ceiling
+of 32,768. Exceeding either cap returns `ErrorKind::Limit`.
 
 Parser nesting needs no limit setting: 100,000 nested `@if`, loops, parentheses, lists, operators, prefixes,
 method chains, components and `<div>`s end in a value or an error on a 2 MiB thread stack

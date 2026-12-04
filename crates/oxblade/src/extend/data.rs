@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use crate::{
+    data_json::serialize_model,
     error::Result,
     eval::Evaluator,
     library::fault,
@@ -113,11 +114,22 @@ pub(crate) fn display_data<'a, T: Shape + Serialize>(
     data: &T,
     handlers: &DisplayHandlers,
 ) -> Result<ValueMap<'a>> {
-    let raw =
-        serde_json::to_value(data).map_err(|error| fault(format!("invalid view data: {error}")))?;
+    let raw = serialize_model(data, false)
+        .map_err(|mut error| {
+            error.message = format!("invalid view data: {error}");
+            error
+        })?
+        .value;
     let mut registry = TypeRegistry::default();
     let shape = T::serialize_shape(&mut registry);
-    match convert(raw, Some(&shape), &registry, handlers, 0) {
+    match convert(
+        raw,
+        Some(&shape),
+        &registry,
+        handlers,
+        0,
+        crate::data_json::MAX_DEPTH,
+    )? {
         Value::Map(fields) => Ok(fields),
         _ => Err(fault("a view data shape must serialize to an object")),
     }
@@ -129,9 +141,18 @@ fn convert<'a>(
     registry: &TypeRegistry,
     handlers: &DisplayHandlers,
     depth: usize,
-) -> Value<'a> {
+    remaining: usize,
+) -> Result<Value<'a>> {
     use serde_json::Value as Json;
 
+    let container_depth = remaining;
+    let remaining = if matches!(raw, Json::Array(_) | Json::Object(_)) {
+        remaining
+            .checked_sub(1)
+            .ok_or_else(crate::value::owned_data_depth_error)?
+    } else {
+        remaining
+    };
     let shape = resolve(shape, registry);
     let next_depth = depth + 1;
     if let Some(TypeDesc::Display { name, ty }) = shape
@@ -139,12 +160,19 @@ fn convert<'a>(
         && !raw.is_null()
         && depth < 128
     {
-        return Value::object(DisplayValue {
-            value: convert(raw, Some(ty), registry, handlers, next_depth),
+        return Ok(Value::object(DisplayValue {
+            value: convert(
+                raw,
+                Some(ty),
+                registry,
+                handlers,
+                next_depth,
+                container_depth,
+            )?,
             handler: handler.clone(),
-        });
+        }));
     }
-    match raw {
+    Ok(match raw {
         Json::Null => Value::Null,
         Json::Bool(value) => Value::Bool(value),
         Json::Number(value) => match value.as_i64() {
@@ -162,23 +190,22 @@ fn convert<'a>(
                         Some(TypeDesc::Tuple(elements)) => elements.get(index).map(|el| &el.ty),
                         _ => None,
                     };
-                    convert(item, item_shape, registry, handlers, next_depth)
+                    convert(item, item_shape, registry, handlers, next_depth, remaining)
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
         ),
         Json::Object(fields) => Value::Map(
             fields
                 .into_iter()
                 .map(|(key, item)| {
                     let item_shape = field_shape(shape, &key, registry, 0);
-                    (
-                        key,
-                        convert(item, item_shape, registry, handlers, next_depth),
-                    )
+                    let value =
+                        convert(item, item_shape, registry, handlers, next_depth, remaining)?;
+                    Ok((key, value))
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
         ),
-    }
+    })
 }
 
 fn resolve<'a>(

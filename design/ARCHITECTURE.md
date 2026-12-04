@@ -93,7 +93,10 @@ crate root.
 - Owned lists and maps have a 128-container ceiling to protect Rust's recursive cloning and destruction
   before built-in traversal limits can apply. The engine dismantles oversized inputs iteratively. An expression
   reading a rejected field receives `Limit` with its span and the message `owned render data depth limit exceeded`.
-  Borrowed JSON uses the operation-specific depth limits.
+  Direct component renders validate the whole prop map before binding its values.
+  `data_json` bounds Serde traversal for core typed views and adapter model and override preparation.
+  The adapter uses the same ceiling for JSON fields before constructing borrowed runtime values.
+  Individual template operations can apply smaller depth limits.
 
 - Template renderers can select several fragments from one pass. Captures retain insertion order and named
   duplication is checked against the final output limit. A debug-enabled render may end with
