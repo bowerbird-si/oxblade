@@ -20,9 +20,10 @@ ulid = ["dev-wp05", "dep:ulid"]
 rust_decimal = ["dev-wp05", "dep:rust_decimal"]
 uuid = ["dev-wp05", "dep:uuid"]
 laravel-rust = ["dev-wp05"]
-dev-wp07 = []
+dev-wp07 = ["dev-wp01", "dev-wp03", "dev-wp04", "dev-wp05"]
 dev-wp08 = ["dev-wp01"]
-dev-wp09 = []
+dev-wpfmt = ["dev-wp01", "dep:jiff", "dep:laravel-rust-format-core"]
+dev-wp09 = ["dev-wp07"]
 dev-wp12 = ["dev-wp01", "dev-wp05"]
 dev-wp13 = []
 
@@ -36,6 +37,7 @@ jiff = { version = "1", features = ["serde"], optional = true }
 ulid = { version = "1", features = ["serde"], optional = true }
 rust_decimal = { version = "1", optional = true }
 uuid = { version = "1", features = ["serde"], optional = true }
+laravel-rust-format-core = { git = "https://github.com/bowerbird-si/laravel-rust-format", optional = true }
 
 [dev-dependencies]
 insta.workspace = true

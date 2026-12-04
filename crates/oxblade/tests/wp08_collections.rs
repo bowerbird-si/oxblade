@@ -363,3 +363,19 @@ fn callback_errors_and_missing_dispatch() {
     assert!(method("len", &Value::string("a"), vec![]).is_none());
     assert!(function("arr::nonsense", vec![]).is_none());
 }
+
+#[cfg(feature = "dev-wp07")]
+#[test]
+fn evaluates_collection_calls_through_the_template_expression_library() {
+    use oxblade::{
+        eval::Evaluator,
+        span::{FileId, Span},
+        syntax::parse_expression,
+    };
+
+    let source = "arr::wrap('city').concat([1, 2, 3]).skip(1).map(|v, k| v + k).pipe_through([|xs| xs.sum(), |total| total + 1])";
+    let span = Span::new(FileId(0), 0, source.len() as u32);
+    let expr = parse_expression(source, span).unwrap();
+    let mut evaluator = Evaluator::new([]);
+    assert_eq!(encode(&evaluator.eval(&expr).unwrap()), json!(10));
+}

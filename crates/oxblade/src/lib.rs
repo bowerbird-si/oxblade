@@ -41,6 +41,8 @@ pub mod compile;
 pub mod engine;
 #[cfg(feature = "dev-wp07")]
 pub mod eval;
+#[cfg(feature = "dev-wpfmt")]
+pub mod formatting;
 #[cfg(feature = "dev-wp07")]
 pub mod library;
 #[cfg(feature = "dev-wp09")]
