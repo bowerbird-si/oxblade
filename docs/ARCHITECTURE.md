@@ -57,4 +57,11 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
 | `crates/oxblade/src/check/` | WP12 checker |
 | `conformance/` | WP02 harness (cases are added by every work package) |
 
+## Contract notes from WP01
+
+- Spans are half-open UTF-8 byte ranges. Template parsing returns a partial tree plus ordered diagnostics, so `check` can report every error in a file.
+- Directive and component operations are typed; custom inline directives keep their original argument span for template directives.
+- `Value<'a>` borrows JSON nodes, uses `Cow<str>` for plain strings and trusted HTML, keeps lists in vectors and maps in insertion-ordered maps, and holds render-local objects behind `Rc`.
+- The parser applies the whitespace rules that don't depend on data; the renderer owns W6 (slot trimming) and W9 (view `ltrim`).
+
 `docs/STATUS.md` lists every work package, its Linear issue and its state.
