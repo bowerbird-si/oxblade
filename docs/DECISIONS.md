@@ -28,3 +28,14 @@ reason.
 - **2026-12-04, WP02.** W11's surrounding spaces apply to the opening slot tag. Laravel 13.39 compiles the
   closing tag with a leading space only. An ASCII identifier immediately after it joins the generated
   directive name, so it remains text. The adjacency fixtures use punctuation to isolate the spacing rule.
+- **2026-12-04, WP03.** The encoders accept a borrowed `JsonValue` view. Its ordered array keys
+  retain PHP's list/object distinction, while `serde_json::Value` objects retain their object
+  shape. Numbers outside PHP's signed integer range follow PHP JSON decoding into a double.
+  Explicit `@json` flags replace Blade's defaults. `@js` combines caller flags with Laravel's
+  required flags. Encoding returns typed errors so the renderer can apply the directive's
+  error policy and attach the source span.
+- **2026-12-04, WP04.** The component and slot renderer inserts static fragments and already
+  escaped interpolations via `insert_literal`, sanitizes bound attributes via `insert_bound`,
+  and forwards bags via `forward`. Prop extraction happens before these bag entry paths. This
+  preserves the spec's single escape for a literal echo and keeps existing entities intact
+  during forwarding. Conditional transformations use Rust callbacks with Boolean conditions.
