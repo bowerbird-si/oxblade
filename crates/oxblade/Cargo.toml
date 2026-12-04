@@ -23,7 +23,7 @@ laravel-rust = ["dev-wp05"]
 dev-wp07 = []
 dev-wp08 = ["dev-wp01"]
 dev-wp09 = []
-dev-wp12 = []
+dev-wp12 = ["dev-wp01", "dev-wp05"]
 dev-wp13 = []
 
 [dependencies]
