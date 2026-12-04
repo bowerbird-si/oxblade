@@ -1,0 +1,6 @@
+{
+  "name": "O'Reilly & <Sons>",
+  "bio": {
+    "$html": "<em>Trusted</em> markup"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "cities": {
+    "$collection": [
+      {
+        "$object": {
+          "name": "Lisbon",
+          "country": "Portugal",
+          "score": 84
+        }
+      },
+      {
+        "$object": {
+          "name": "Porto",
+          "country": "Portugal",
+          "score": 81
+        }
+      },
+      {
+        "$object": {
+          "name": "Faro",
+          "country": "Portugal",
+          "score": 70
+        }
+      },
+      {
+        "$object": {
+          "name": "Valencia",
+          "country": "Spain",
+          "score": 86
+        }
+      }
+    ]
+  }
+}

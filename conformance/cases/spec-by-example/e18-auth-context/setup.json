@@ -1,0 +1,14 @@
+{
+  "user": {
+    "id": 1
+  },
+  "abilities": {
+    "update": true
+  },
+  "session": {
+    "status": "Updated"
+  },
+  "context": {
+    "tenant": "example"
+  }
+}

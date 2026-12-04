@@ -1,0 +1,6 @@
+<div x-data="{ open: false, tab: 'overview' }" class="widget">
+        <button @click="tab = 'overview'" :class="{ 'is-active': tab === 'overview' }">Overview</button>
+        <button @click="tab = 'costs'" :class="{ 'is-active': tab === 'costs' }">Costs</button>
+        <div hx-get="/cities/lisbon/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
+    <p x-show="open" x-cloak>{{ not_blade }}</p>
+</div>

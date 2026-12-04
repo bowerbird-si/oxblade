@@ -1,0 +1,1 @@
+A[ @json($value, 0, 1) ]B

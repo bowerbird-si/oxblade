@@ -1,0 +1,1 @@
+@if($value == 1)one @elseif($value == 2)two @else other @endif

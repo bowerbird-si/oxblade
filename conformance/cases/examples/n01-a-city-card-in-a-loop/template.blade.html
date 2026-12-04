@@ -1,0 +1,28 @@
+<section class="cards">
+@forelse (city in cities)
+    @code
+        let score = round(city.score as f64 / 10.0, 1);
+        let tone = if score >= 8.0 { 'ok' } else if score >= 6.0 { 'warn' } else { 'bad' };
+        let monthly = city.costs['rent'] + city.costs['food'] + city.costs['coworking'];
+    @endcode
+    <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ city.slug }}">
+        <header>
+            <h3>{{ loop.iteration }}. {{ city.name }}, {{ city.country }}</h3>
+            @if (filled(city.badge))<span class="badge">{{ str::upper(city.badge) }}</span>@endif
+        </header>
+        <p class="score">{{ number_format(score, 1) }} / 10 · {{ str::plural('review', city.reviews) }}: {{ number_format(city.reviews) }}</p>
+        <ul class="costs">
+            @foreach ((item, price) in city.costs)
+                <li>{{ str::headline(item) }} <b>€{{ number_format(price) }}</b></li>
+            @endforeach
+        </ul>
+        <p class="total">About €{{ number_format(monthly) }} a month ({{ round(monthly as f64 / budget as f64 * 100.0) }}% of your budget)</p>
+        @if (!city.tags.is_empty())
+            <p class="tags">{{ city.tags.map(|t| t.ucfirst()).join(' · ') }}</p>
+        @endif
+        <footer>Updated {{ date(city.updated_at).diff_for_humans() }}</footer>
+    </article>
+@empty
+    <p>No cities match your filters.</p>
+@endforelse
+</section>

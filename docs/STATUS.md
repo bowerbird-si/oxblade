@@ -6,7 +6,7 @@ packages update their own row in their pull request.
 | WP | What | Linear | Depends on | State |
 | --- | --- | --- | --- | --- |
 | WP01 | Foundation: contracts, lexer, expression and template parsers, whitespace | GIN-3079 | | in progress |
-| WP02 | Conformance harness: PHP oracle, case format, seed corpus, CI check, Rust runner | GIN-3080 | | in progress |
+| WP02 | Conformance harness: PHP oracle, case format, seed corpus, CI check, Rust runner | GIN-3080 | | done (Rust rendering waits for WP09) |
 | WP03 | Encoders: `e()`, `@json`, `@js` | GIN-3081 | | in progress |
 | WP04 | Attribute bag | GIN-3081 | | in progress |
 | WP05 | `Shape` trait, descriptors, derives | GIN-3082 | | done |

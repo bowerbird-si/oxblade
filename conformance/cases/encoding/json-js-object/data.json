@@ -1,0 +1,11 @@
+{
+  "value": {
+    "$object": {
+      "name": "Ana & Co",
+      "cities": [
+        "Lisbon",
+        "Porto"
+      ]
+    }
+  }
+}

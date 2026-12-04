@@ -1,0 +1,70 @@
+# Blade conformance
+
+Laravel 13.39.0 is the byte oracle. The Composer lock pins the framework and its dependencies. Use PHP 8.4 with Intl and mbstring to regenerate the checked-in fixtures. Each case runs in a fresh Laravel CLI application with an array session, English locale, a UTC clock frozen at 2026-12-04 10:00:00, `precision=14`, and `serialize_precision=-1`.
+
+## Add a case
+
+Create `cases/<group>/<name>/` and add:
+
+- `template.blade.php` and `template.blade.html` containing the equivalent PHP and Rust Blade templates. Use Rust expressions and explicit `php::` helpers where matching the PHP bytes calls for PHP semantics.
+- `data.json` containing the input object. Use `{}` when there is no data.
+- Optional view pairs under `views/`, using `.blade.php` and `.blade.html` for every view. Put anonymous components under `views/components/`.
+- Optional `setup.json` for request or application state. The table below lists its keys.
+
+Run the generator to write `expected.html`. Keep the emitted bytes, including any leading spaces, newline variants, or lack of a final newline.
+
+### Data
+
+Plain JSON arrays are lists and plain JSON objects represent associative arrays. Tagged values can nest.
+
+| Value | JSON |
+| --- | --- |
+| Laravel collection | `{"$collection": [1, 2]}` |
+| Trusted HTML | `{"$html": "<em>ready</em>"}` |
+| PHP object, including an empty JSON object | `{"$object": {"name": "Ana"}}` |
+| Error bags | `{"$errors": {"default": {"email": ["Invalid address"]}}}` |
+| Carbon date | `{"$date": "2026-12-03T14:30:00+01:00[Europe/Amsterdam]"}` |
+| IEEE-754 float | `{"t": "float", "v": "-0", "bits": "8000000000000000"}` |
+| Signed integer given as text | `{"t": "int", "v": "9223372036854775807"}` |
+| Ordered PHP array with integer or string keys | `{"t": "map", "v": [[7, "seven"], ["name", "Ana"]]}` |
+| Length-aware paginator | `{"$paginator": {"items": ["Ana"], "total": 1, "per_page": 15, "current_page": 1}}` |
+
+Use `v` for a float's text representation, including `NAN`, `INF`, `-INF`, and `-0`. When given, `bits` takes precedence. The oracle also accepts `{"t": "date", "v": "..."}`. The float, integer, ordered map and date forms follow the [laravel-rust-format fixture conventions](https://github.com/bowerbird-si/laravel-rust-format/blob/main/docs/parity.md).
+
+### Setup
+
+| Key | Effect |
+| --- | --- |
+| `session`, `old_input` | Load session keys and flash form values. Set `session._token` explicitly when testing `@csrf`. |
+| `user`, `abilities` | Set the web guard's user and define named gate results as booleans. |
+| `environment`, `context`, `url` | Set the Laravel environment, context keys, and request URL. Defaults are `production` and `https://nomad.watch/cities`. |
+| `fragment`, `fragment_if` | Request a fragment by name, optionally gated by a boolean defaulting to true. |
+| `double_encode` | Set false to disable double encoding of escaped echoes. |
+| `vite` | Load the fixture manifest with `"manifest"`, or enable the fixed development URL with `"hot"`. |
+| `register` | Use `"methods"` for the spec's example receivers. |
+| `expected_error` | Require the named PHP exception class and an empty `expected.html`. |
+| `expected_warnings` | Require the ordered list of PHP diagnostics as `{"level": 2, "message": "..."}` objects. |
+
+The oracle registers `@money`, `@weekend`, the `@fixtureRow` include alias, a `fixture` anonymous component namespace pointing at `views/packages/`, the fixture `<x-alert>` class component, and the routes in `php/registrations.php`. The WP09 adapter can mirror these registrations.
+
+## Regenerate and check
+
+From the repository root:
+
+```sh
+composer install --working-dir=conformance/php --no-interaction
+PHP_BIN=php8.4 conformance/generate.sh
+PHP_BIN=php8.4 conformance/generate.sh --check
+cargo run -p oxblade-conformance -- --check
+cargo run -p oxblade-conformance -- --list
+```
+
+Omit `PHP_BIN` if `php` already points to PHP 8.4. Pass `GROUP/NAME` after the script name or after `--check` to run a single case. The CI job fragment uses `--check` to compare committed expectations without rewriting them.
+
+A PHP error prints the case ID and exception. The oracle records warnings on stderr before passing them to Laravel's usual error handler. Declaring an expected error requires PHP to throw that class. An undeclared warning, a missing declared warning, or an unexpected success fails the check. For an HTML mismatch, the script prints a unified diff. Use `od -An -tx1c` on both outputs when line endings, invisible characters, or trailing spaces are at issue.
+
+The Rust runner validates case structure, JSON objects, source encoding, and the presence of all view pairs and expected files. With the `render` feature, `oxblade_conformance::check` compares exact bytes or expected error classes and reports the first differing byte of each render. WP09 supplies the `Renderer` implementation using its public `Environment` API.
+
+## Fixture scope
+
+The example fixtures come from `docs/EXAMPLES.md`, the examples and syntax sections of `docs/SPEC.md`, and focused tests derived from Laravel's compiler. The debug example's active `@dd` exits the PHP process and uses runtime-specific output. The corpus covers both debug directives in an inactive branch. The documentation's migration-only database query has no render pair.

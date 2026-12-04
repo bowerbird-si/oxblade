@@ -1,0 +1,14 @@
+@props(crumbs)
+@code
+let mut items = [];
+for (i, crumb) in crumbs.iter().enumerate() {
+    let row = if filled(crumb[1]) {
+        { '@type': 'ListItem', position: i + 1, name: crumb[0], item: crumb[1] }
+    } else {
+        { '@type': 'ListItem', position: i + 1, name: crumb[0] }
+    };
+    items.push(row);
+}
+let schema = { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: items };
+@endcode
+<script type="application/ld+json">@json(schema, [unescaped_slashes])</script>

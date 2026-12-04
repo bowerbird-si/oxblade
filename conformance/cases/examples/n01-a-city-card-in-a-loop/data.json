@@ -1,0 +1,42 @@
+{
+  "budget": 2500,
+  "cities": [
+    {
+      "$object": {
+        "slug": "lisbon",
+        "name": "Lisbon",
+        "country": "Portugal",
+        "score": 84,
+        "badge": "top pick",
+        "reviews": 1284,
+        "costs": {
+          "rent": 1450,
+          "food": 380,
+          "coworking": 160
+        },
+        "tags": [
+          "coastal",
+          "walkable"
+        ],
+        "updated_at": "2026-12-01 09:00:00"
+      }
+    },
+    {
+      "$object": {
+        "slug": "da-nang",
+        "name": "Da Nang",
+        "country": "Vietnam",
+        "score": 58,
+        "badge": null,
+        "reviews": 1,
+        "costs": {
+          "rent": 520,
+          "food": 210,
+          "coworking": 90
+        },
+        "tags": [],
+        "updated_at": "2026-11-04 10:00:00"
+      }
+    }
+  ]
+}

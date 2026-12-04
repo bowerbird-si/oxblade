@@ -1,0 +1,2 @@
+<h{{ level }}>{{ if filled(title) { title } else { 'Untitled' } }}</h{{ level }}>
+<span class="{{ if active { 'is-on' } else { 'is-off' } }}">{{ count }} · {{ if php::boolval(flag) { 'yes' } else { 'no' } }} · {{ php::intval('12abc') }} · {{ '2.50'.parse::<f64>()? }}</span>
