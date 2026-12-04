@@ -1,4 +1,5 @@
 //! Renders a page that extends a layout, loops over a list and uses a component.
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 
 use oxblade::{engine::Environment, loader::MemoryLoader};
 use serde_json::json;

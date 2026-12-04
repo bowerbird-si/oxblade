@@ -18,10 +18,9 @@ pub(crate) fn render_text_bounded(
     component_text: &str,
     limit: usize,
 ) -> Result<String, LimitExceeded> {
-    static NEWLINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\r\n]{2,}").unwrap());
-    static ENTITIES: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"&(#(?:[xX][0-9a-fA-F]+|[0-9]+)|[a-zA-Z][a-zA-Z0-9]*);").unwrap()
-    });
+    static NEWLINES: LazyLock<Regex> = LazyLock::new(|| crate::pattern(r"[\r\n]{2,}"));
+    static ENTITIES: LazyLock<Regex> =
+        LazyLock::new(|| crate::pattern(r"&(#(?:[xX][0-9a-fA-F]+|[0-9]+)|[a-zA-Z][a-zA-Z0-9]*);"));
     if component_text.len() > limit.saturating_mul(16) {
         return Err(LimitExceeded);
     }

@@ -257,13 +257,20 @@ impl Context<'_> {
         };
         let container = Container::from_ast(&serde, input, derive);
         serde.check()?;
-        let container = container.expect("Serde emits an error if it cannot build a container");
+        let container = container.ok_or_else(|| {
+            syn::Error::new_spanned(input, "Serde could not read this type's attributes")
+        })?;
         let desc = match &container.data {
             Data::Struct(_, fields) if container.attrs.transparent() => {
                 let field = fields
                     .iter()
                     .find(|field| field.attrs.transparent())
-                    .expect("Serde validates transparent fields");
+                    .ok_or_else(|| {
+                        syn::Error::new_spanned(
+                            input,
+                            "a transparent type needs one transparent field",
+                        )
+                    })?;
                 self.field_type(field)?.0
             }
             Data::Struct(style, fields) => {

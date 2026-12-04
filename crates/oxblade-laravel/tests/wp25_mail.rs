@@ -1,4 +1,6 @@
+//! Tests for an optional feature; empty when the feature is off.
 #![cfg(feature = "mail")]
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 
 use std::{fs, path::Path};
 

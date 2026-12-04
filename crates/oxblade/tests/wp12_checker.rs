@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 
 use oxblade::ast::Template;
 use oxblade::check::{

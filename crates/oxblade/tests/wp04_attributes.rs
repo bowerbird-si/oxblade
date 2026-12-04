@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use oxblade::{
     attributes::{AttributeBag, AttributeError, AttributeValue, Attributes, CssEntry},
     encode::{e, e_with_double_encode, json as encode_json},

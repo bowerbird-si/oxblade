@@ -1,5 +1,6 @@
 //! Compares the translator with Laravel 13 on the fixtures of `conformance/translate/`. Its
 //! `generate.php` records them with PHP 8.4 and Laravel's own `Translator` and `MessageSelector`.
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

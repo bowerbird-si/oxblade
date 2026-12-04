@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use laravel::auth::{Authorizable, policy};
 use laravel::url::RouteParam;
 use oxblade_laravel::{Abilities, ability};

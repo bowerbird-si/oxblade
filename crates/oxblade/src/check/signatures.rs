@@ -640,8 +640,9 @@ impl Run<'_, '_> {
         if name == "old"
             && let Some(default) = actual.get(1)
         {
-            let sig = helper("old").expect("old signature");
-            self.apply(&name, sig, values, &actual, span);
+            if let Some(sig) = helper("old") {
+                self.apply(&name, sig, values, &actual, span);
+            }
             self.unchecked(
                 "old-input",
                 span,

@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use oxblade::encode::{
     ArrayKey, Entries, JsonFlags, JsonKind, JsonValue, e, e_with_double_encode, escape_html_bytes,
     js, json,

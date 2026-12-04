@@ -31,4 +31,3 @@ PCRE2_SYS_STATIC = "1"
 
 [ci.skip]
 # step = "Why this step doesn't apply, in a sentence."
-oss-check = "The missing_docs, unwrap_used and expect_used lint pass follows the concurrent release fixes."

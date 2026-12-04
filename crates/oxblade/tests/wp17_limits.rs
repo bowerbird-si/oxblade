@@ -4,6 +4,7 @@
 //! Each deep-nesting case runs on a thread with the 2 MiB stack Rust gives test threads, since a web server's
 //! worker threads are no bigger. A case that overflows the stack aborts the whole test binary, so each is its
 //! own test and a known failure is `#[ignore]`d with the reason.
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 
 use oxblade::{
     engine::{Environment, Limits, Options},

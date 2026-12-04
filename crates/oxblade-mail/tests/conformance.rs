@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use oxblade::{lexer::DirectiveTable, parser, span::FileId};
 use oxblade_mail::{
     HTML_COMPONENTS, TEXT_COMPONENTS, parse_markdown, render_html, render_html_with_theme,

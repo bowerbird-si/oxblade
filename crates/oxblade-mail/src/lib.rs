@@ -84,3 +84,12 @@ pub fn render_html_bounded(
     style::inline(&document, theme, limit)?;
     html::serialize(&document, limit).map_err(|_| LimitExceeded)
 }
+
+/// Compiles a regular expression written as a literal in this crate.
+///
+/// Every pattern passed here is a constant that the crate's tests compile, so a failure is a bug in this
+/// crate rather than something a caller can cause or handle.
+#[allow(clippy::expect_used)]
+pub(crate) fn pattern(source: &str) -> regex::Regex {
+    regex::Regex::new(source).expect("a built-in pattern is valid")
+}

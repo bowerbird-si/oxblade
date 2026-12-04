@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use laravel::{Application, config::Env};
 use oxblade_laravel::{RouteArguments, asset, route_is, routes, url};
 use serde_json::json;

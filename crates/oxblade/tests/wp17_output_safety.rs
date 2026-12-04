@@ -8,6 +8,7 @@
 //!   so data can change nothing but the text it stands for;
 //! - by decoding: `@json` and `@js` output must decode back to the input and must not contain anything that
 //!   can close a `<script>` block or an attribute.
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 
 use oxblade::{
     engine::Environment,

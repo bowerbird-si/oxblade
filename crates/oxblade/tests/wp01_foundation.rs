@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use oxblade::{
     ast::{
         BinaryOp, ComponentAttrKind, ConditionKind, DirectiveName as D, Expr, ExprKind, Node,

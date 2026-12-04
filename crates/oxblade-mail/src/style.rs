@@ -174,8 +174,8 @@ fn consume<'i>(parser: &mut Parser<'i>) -> Result<&'i str, ParseError<()>> {
 }
 
 fn clean_css(css: &str) -> String {
-    static COMMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\*.*?\*/").unwrap());
-    static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u:\s{2,})").unwrap());
+    static COMMENTS: LazyLock<Regex> = LazyLock::new(|| crate::pattern(r"/\*.*?\*/"));
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| crate::pattern(r"(?-u:\s{2,})"));
     let css = css
         .replace(['\n', '\r'], "")
         .replace('\t', " ")
@@ -188,19 +188,17 @@ fn specificity(selector: &str) -> Specificity {
     // The PHP inliner assigns specificity by counting syntax in the selector.
     // In particular, :not() itself and its type arguments add no weight.
     static CLASS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
+        crate::pattern(concat!(
             r"(?i-u)\.\w+|\[\w+|:(?:link|visited|active|hover|focus|lang|target|",
             r"enabled|disabled|checked|indeterminate|root|nth-child|nth-last-child|",
             r"nth-of-type|nth-last-of-type|first-child|last-child|first-of-type|",
             r"last-of-type|only-child|only-of-type|empty|contains)",
         ))
-        .unwrap()
     });
     static TYPE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
+        crate::pattern(
             r"(?i-u)(^|[\s+>~]+)\w+|:{1,2}(?:after|before|first-letter|first-line|selection)",
         )
-        .unwrap()
     });
     (
         selector.bytes().filter(|&byte| byte == b'#').count(),

@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use oxblade::{
     ast::Template,
     check::{Checker, ComponentDefinition, DiagnosticKind, Resolver, Scope},

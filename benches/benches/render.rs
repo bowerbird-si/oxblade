@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, criterion_main};

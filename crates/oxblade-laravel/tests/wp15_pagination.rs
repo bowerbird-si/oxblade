@@ -1,3 +1,4 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 use oxblade::{lexer::DirectiveTable, parser::parse, span::FileId};
 use oxblade_laravel::pagination::{PageElement, PaginatorKind, PaginatorView, builtin_view};
 use serde_json::{Value, json};
