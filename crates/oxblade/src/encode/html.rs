@@ -1,0 +1,104 @@
+use std::borrow::Cow;
+
+const HTML4_ENTITIES: &str = include_str!("html4-entities.txt");
+
+/// Escape HTML text with Laravel's default double encoding.
+pub fn e(input: &str) -> String {
+    e_with_double_encode(input, true)
+}
+
+/// Escape HTML text as Laravel's `e()`, optionally preserving existing HTML 4 entities.
+pub fn e_with_double_encode(input: &str, double_encode: bool) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(index) = rest.find(['&', '<', '>', '"', '\'']) {
+        output.push_str(&rest[..index]);
+        let special = rest.as_bytes()[index];
+        rest = &rest[index + 1..];
+        output.push_str(match special {
+            b'&' if !double_encode && let Some(len) = entity_len(rest) => {
+                output.push('&');
+                // The entity consists only of ASCII bytes.
+                let (entity, remaining) = rest.split_at(len);
+                output.push_str(entity);
+                rest = remaining;
+                continue;
+            }
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            _ => "&#039;",
+        });
+    }
+    output.push_str(rest);
+    output
+}
+
+/// Escape raw UTF-8 bytes, replacing malformed sequences as PHP's `ENT_SUBSTITUTE` does.
+pub fn escape_html_bytes(input: &[u8], double_encode: bool) -> String {
+    e_with_double_encode(
+        &decode_utf8(input, Some('\u{fffd}')).unwrap_or_default(),
+        double_encode,
+    )
+}
+
+fn entity_len(rest: &str) -> Option<usize> {
+    let end = rest
+        .bytes()
+        .position(|byte| !byte.is_ascii_alphanumeric() && byte != b'#')?;
+    if rest.as_bytes()[end] != b';' {
+        return None;
+    }
+    let entity = &rest[..end];
+    let valid = match entity.strip_prefix('#') {
+        Some(number) => {
+            let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => (hex, 16),
+                None => (number, 10),
+            };
+            !digits.is_empty()
+                && u32::from_str_radix(digits, radix).is_ok_and(|value| value <= 0x10ffff)
+        }
+        None => HTML4_ENTITIES.lines().any(|name| name == entity),
+    };
+    valid.then_some(end + 1)
+}
+
+pub(super) fn decode_utf8(input: &[u8], replacement: Option<char>) -> Option<Cow<'_, str>> {
+    if let Ok(valid) = std::str::from_utf8(input) {
+        return Some(Cow::Borrowed(valid));
+    }
+    let replacement = replacement?;
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                output.push_str(valid);
+                return Some(Cow::Owned(output));
+            }
+            Err(error) => {
+                let (valid, invalid) = rest.split_at(error.valid_up_to());
+                output.push_str(std::str::from_utf8(valid).ok()?);
+                // PHP groups a legal lead byte with its continuation bytes before validating
+                // the code point, even when the sequence encodes a surrogate or is overlong.
+                let width = match invalid[0] {
+                    0xc2..=0xdf => 2,
+                    0xe0..=0xef => 3,
+                    0xf0..=0xf4 => 4,
+                    _ => 1,
+                };
+                let continuation = invalid[1..]
+                    .iter()
+                    .take(width - 1)
+                    .take_while(|byte| **byte & 0xc0 == 0x80)
+                    .count();
+                if replacement != '\0' {
+                    output.push(replacement);
+                }
+                rest = &invalid[1 + continuation..];
+            }
+        }
+    }
+}

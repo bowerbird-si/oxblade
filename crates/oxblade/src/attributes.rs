@@ -1,3 +1,666 @@
-//! Blade's component attribute bag.
+//! Blade's insertion-ordered component attribute bag.
 //!
-//! Owner: WP04.
+//! The merge and rendering rules follow Laravel's MIT-licensed
+//! `Illuminate\View\ComponentAttributeBag` and `AppendableAttributeValue`.
+
+use std::{borrow::Cow, fmt, ops::Index};
+
+use indexmap::IndexMap;
+
+use crate::encode::{ArrayKey, Entries, JsonKind, JsonValue, e};
+
+/// The raw attributes in insertion order.
+pub type Attributes = IndexMap<String, AttributeValue>;
+
+/// Values accepted by the attribute bag.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum AttributeValue {
+    /// An absent value, omitted from HTML.
+    #[default]
+    Null,
+    /// A Boolean attribute.
+    Bool(bool),
+    /// An integer.
+    Integer(i64),
+    /// A floating-point number.
+    Float(f64),
+    /// Plain text, with escaping determined by the entry path.
+    Text(String),
+    /// Trusted HTML, corresponding to Laravel's `Htmlable`.
+    Html(String),
+    /// An object with an untrusted string representation.
+    Stringable(String),
+    /// An object implementing Laravel's escape-on-cast contract.
+    Escapable {
+        /// The unescaped string representation.
+        text: String,
+        /// Whether the string representation is escaped on display.
+        escape: bool,
+    },
+    /// Structured data. Access and filtering preserve it, and HTML rendering rejects it.
+    Array(Attributes),
+    /// A default that prepends to the supplied value on merge.
+    Prepended(Box<AttributeValue>),
+}
+
+impl From<&str> for AttributeValue {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<String> for AttributeValue {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl AttributeValue {
+    fn php_string(&self) -> Result<Cow<'_, str>, AttributeError> {
+        Ok(match self {
+            Self::Text(text) | Self::Html(text) | Self::Stringable(text) => Cow::Borrowed(text),
+            Self::Escapable { text, escape: true } => Cow::Owned(e(text)),
+            Self::Escapable {
+                text,
+                escape: false,
+            } => Cow::Borrowed(text),
+            Self::Null | Self::Bool(false) => Cow::Borrowed(""),
+            Self::Bool(true) => Cow::Borrowed("1"),
+            Self::Integer(number) => Cow::Owned(number.to_string()),
+            Self::Float(number) => Cow::Owned(php_float(*number)),
+            Self::Prepended(value) => value.php_string()?,
+            Self::Array(_) => return Err(AttributeError::ArrayAsText),
+        })
+    }
+
+    fn truthy(&self) -> bool {
+        match self {
+            Self::Null | Self::Bool(false) | Self::Integer(0) => false,
+            Self::Float(value) => *value != 0.0,
+            Self::Text(value) => !matches!(value.as_str(), "" | "0"),
+            Self::Array(values) => !values.is_empty(),
+            _ => true,
+        }
+    }
+
+    fn escape_default(&self, escape: bool) -> Result<Self, AttributeError> {
+        Ok(match self {
+            Self::Text(_) | Self::Integer(_) | Self::Float(_) | Self::Array(_) if escape => {
+                Self::Text(e(&self.php_string()?))
+            }
+            value => value.clone(),
+        })
+    }
+}
+
+/// A value that cannot be printed as an HTML attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttributeError {
+    /// Arrays have no scalar representation in HTML attributes.
+    ArrayAsText,
+}
+
+impl fmt::Display for AttributeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an array cannot be printed as an HTML attribute")
+    }
+}
+
+impl std::error::Error for AttributeError {}
+
+/// One item in a Blade class or style list.
+#[derive(Clone, Copy, Debug)]
+pub enum CssEntry<'a> {
+    /// Always include the given class or declaration.
+    Always(&'a str),
+    /// Include the given class or declaration if the condition holds.
+    If(&'a str, bool),
+}
+
+/// An ordered collection of attributes supplied to a component or slot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AttributeBag {
+    attributes: Attributes,
+}
+
+impl AttributeBag {
+    /// Create a bag from raw attributes. Each value retains its current escaping.
+    pub fn new(attributes: Attributes) -> Self {
+        Self { attributes }
+    }
+
+    /// The raw attributes, including null values and omitted Boolean attributes.
+    pub fn all(&self) -> &Attributes {
+        &self.attributes
+    }
+
+    /// Return the raw attributes for the requested keys in their original order.
+    pub fn all_for(&self, keys: &[&str]) -> Attributes {
+        self.only(keys).attributes
+    }
+
+    /// The first value, if the first entry exists and is non-null.
+    pub fn first(&self) -> Option<&AttributeValue> {
+        self.attributes
+            .first()
+            .map(|(_, value)| value)
+            .filter(|value| !matches!(value, AttributeValue::Null))
+    }
+
+    /// Look up an exact key. Null values take the default path, as in Laravel.
+    pub fn get(&self, key: &str) -> Option<&AttributeValue> {
+        self.attributes
+            .get(key)
+            .filter(|value| !matches!(value, AttributeValue::Null))
+    }
+
+    /// Find a value or lazily compute a fallback.
+    pub fn get_or_else(
+        &self,
+        key: &str,
+        default: impl FnOnce() -> AttributeValue,
+    ) -> AttributeValue {
+        self.get(key).cloned().unwrap_or_else(default)
+    }
+
+    /// Retrieve the first value or lazily compute a fallback.
+    pub fn first_or_else(&self, default: impl FnOnce() -> AttributeValue) -> AttributeValue {
+        self.first().cloned().unwrap_or_else(default)
+    }
+
+    /// Retain the requested keys, in bag order.
+    pub fn only(&self, keys: &[&str]) -> Self {
+        self.filter(|_, key| keys.contains(&key))
+    }
+
+    /// Exclude the requested keys. Dotted names can also remove nested array entries.
+    pub fn except(&self, keys: &[&str]) -> Self {
+        let mut attributes = self.attributes.clone();
+        for key in keys {
+            remove_path(&mut attributes, key);
+        }
+        Self::new(attributes)
+    }
+
+    /// Retain entries whose value and key pass the callback.
+    pub fn filter(&self, mut predicate: impl FnMut(&AttributeValue, &str) -> bool) -> Self {
+        Self::new(
+            self.attributes
+                .iter()
+                .filter(|(key, value)| predicate(value, key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    }
+
+    /// Retain keys that begin with any nonempty prefix.
+    pub fn where_starts_with(&self, prefixes: &[&str]) -> Self {
+        self.filter(|_, key| starts_with(key, prefixes))
+    }
+
+    /// Retain keys that begin with none of the nonempty prefixes.
+    pub fn where_doesnt_start_with(&self, prefixes: &[&str]) -> Self {
+        self.filter(|_, key| !starts_with(key, prefixes))
+    }
+
+    /// Alias for `where_starts_with`.
+    pub fn that_start_with(&self, prefixes: &[&str]) -> Self {
+        self.where_starts_with(prefixes)
+    }
+
+    /// Expand template-facing prop names to include the name and Laravel's kebab-case spelling.
+    pub fn extract_prop_names(names: &[&str]) -> Vec<String> {
+        names
+            .iter()
+            .flat_map(|name| [(*name).to_owned(), kebab(name)])
+            .collect()
+    }
+
+    /// Retain prop attributes by their declared or kebab-case name.
+    pub fn only_props(&self, names: &[&str]) -> Self {
+        let props = Self::extract_prop_names(names);
+        self.filter(|_, key| props.iter().any(|prop| prop == key))
+    }
+
+    /// Exclude prop attributes by their declared or kebab-case name.
+    pub fn except_props(&self, names: &[&str]) -> Self {
+        let props = Self::extract_prop_names(names);
+        self.except(&props.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// Whether all keys exist, including keys with null values and nested array paths.
+    pub fn has(&self, keys: &[&str]) -> bool {
+        keys.iter().all(|key| has_path(&self.attributes, key))
+    }
+
+    /// Whether any key exists, including keys with null values and nested array paths.
+    pub fn has_any(&self, keys: &[&str]) -> bool {
+        keys.iter().any(|key| has_path(&self.attributes, key))
+    }
+
+    /// Whether at least one of the requested keys is missing.
+    pub fn missing(&self, keys: &[&str]) -> bool {
+        !self.has(keys)
+    }
+
+    /// Apply a transformation when the Boolean condition holds.
+    ///
+    /// The result can be a bag or a caller's runtime value that can also hold the fallback bag.
+    pub fn when<T: From<Self>>(
+        &self,
+        condition: bool,
+        callback: impl FnOnce(&Self, bool) -> Option<T>,
+    ) -> T {
+        self.when_else(condition, callback, |_, _| None)
+    }
+
+    /// Apply a transformation when the Boolean condition is false.
+    pub fn unless<T: From<Self>>(
+        &self,
+        condition: bool,
+        callback: impl FnOnce(&Self, bool) -> Option<T>,
+    ) -> T {
+        self.unless_else(condition, callback, |_, _| None)
+    }
+
+    /// Apply either branch, falling back to the original bag if the selected callback returns null.
+    pub fn when_else<T: From<Self>>(
+        &self,
+        condition: bool,
+        callback: impl FnOnce(&Self, bool) -> Option<T>,
+        default: impl FnOnce(&Self, bool) -> Option<T>,
+    ) -> T {
+        let result = if condition {
+            callback(self, condition)
+        } else {
+            default(self, condition)
+        };
+        result.unwrap_or_else(|| self.clone().into())
+    }
+
+    /// Apply either branch, running the main callback when the condition is false.
+    pub fn unless_else<T: From<Self>>(
+        &self,
+        condition: bool,
+        callback: impl FnOnce(&Self, bool) -> Option<T>,
+        default: impl FnOnce(&Self, bool) -> Option<T>,
+    ) -> T {
+        self.when_else(condition, default, callback)
+    }
+
+    /// Construct a default value which appends the provided attribute after the default.
+    pub fn prepends(&self, value: impl Into<AttributeValue>) -> AttributeValue {
+        AttributeValue::Prepended(Box::new(value.into()))
+    }
+
+    /// Merge a class list through the same escaped-default path as `merge`.
+    pub fn class(&self, entries: &[CssEntry<'_>]) -> Result<Self, AttributeError> {
+        self.merge_css("class", entries)
+    }
+
+    /// Merge a style list, finishing each style with a semicolon.
+    pub fn style(&self, entries: &[CssEntry<'_>]) -> Result<Self, AttributeError> {
+        self.merge_css("style", entries)
+    }
+
+    fn merge_css(&self, key: &str, entries: &[CssEntry<'_>]) -> Result<Self, AttributeError> {
+        let parts: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                CssEntry::If(_, false) => None,
+                CssEntry::Always(text) | CssEntry::If(text, true) if key == "style" => {
+                    Some(finish_style(text))
+                }
+                CssEntry::Always(text) | CssEntry::If(text, true) => Some(Cow::Borrowed(*text)),
+            })
+            .collect();
+        self.merge(&[(key.to_owned(), parts.join(" ").into())].into(), true)
+    }
+
+    /// Add defaults in their supplied order, optionally escaping them. Class, style and
+    /// prepended defaults are joined with supplied values rather than being replaced.
+    pub fn merge(&self, defaults: &Attributes, escape: bool) -> Result<Self, AttributeError> {
+        let defaults: Attributes = defaults
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), value.escape_default(escape)?)))
+            .collect::<Result<_, AttributeError>>()?;
+        let (appendable, ordinary): (Vec<_>, Vec<_>) =
+            self.attributes.iter().partition(|(key, _)| {
+                matches!(key.as_str(), "class" | "style")
+                    || matches!(defaults.get(*key), Some(AttributeValue::Prepended(_)))
+            });
+        let mut result = Attributes::with_capacity(defaults.len() + self.attributes.len());
+        let mut next_index = 0;
+        for (key, value) in &defaults {
+            insert_merged(&mut result, key, value.clone(), &mut next_index);
+        }
+        for (key, value) in appendable {
+            let default = match defaults.get(key) {
+                Some(AttributeValue::Prepended(value)) => value.escape_default(escape)?,
+                Some(value) => value.clone(),
+                None => AttributeValue::Null,
+            };
+            let merged = append_attribute(key, &default, value)?;
+            insert_merged(&mut result, key, merged.into(), &mut next_index);
+        }
+        for (key, value) in ordinary {
+            insert_merged(&mut result, key, value.clone(), &mut next_index);
+        }
+        Ok(Self::new(result))
+    }
+
+    /// Insert a compiler literal. An interpolated literal must already contain escaped echoes.
+    /// The literal fragments and the rendered echoes retain their exact bytes here.
+    pub fn insert_literal(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        self.attributes
+            .insert(name.into(), AttributeValue::Text(value.into()));
+    }
+
+    /// Insert a bound attribute, applying Laravel's `sanitizeComponentAttribute` rules.
+    pub fn insert_bound(&mut self, name: impl Into<String>, value: impl Into<AttributeValue>) {
+        self.attributes
+            .insert(name.into(), sanitize_component_attribute(value.into()));
+    }
+
+    /// Forward a parent bag. Local attributes act as its unescaped defaults.
+    pub fn forward(&self, parent: &Self) -> Result<Self, AttributeError> {
+        parent.merge(&self.attributes, false)
+    }
+
+    /// Read the underlying attributes, including omitted values.
+    pub fn get_attributes(&self) -> &Attributes {
+        self.all()
+    }
+
+    /// Replace the raw attributes without escaping them.
+    pub fn set_attributes(&mut self, attributes: Attributes) {
+        self.attributes = attributes;
+    }
+
+    /// Whether an offset is set and non-null, following PHP's `isset`.
+    pub fn offset_exists(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// Access a non-null value by its exact key.
+    pub fn offset_get(&self, key: &str) -> Option<&AttributeValue> {
+        self.get(key)
+    }
+
+    /// Set an offset without sanitizing the value.
+    pub fn offset_set(&mut self, key: impl Into<String>, value: impl Into<AttributeValue>) {
+        self.attributes.insert(key.into(), value.into());
+    }
+
+    /// Remove an offset, preserving the order of the remaining entries.
+    pub fn offset_unset(&mut self, key: &str) {
+        self.attributes.shift_remove(key);
+    }
+
+    /// Iterate over the raw values in insertion order.
+    pub fn get_iterator(&self) -> indexmap::map::Iter<'_, String, AttributeValue> {
+        self.attributes.iter()
+    }
+
+    /// Return the raw map as a serialization input.
+    pub fn json_serialize(&self) -> &Attributes {
+        self.all()
+    }
+
+    /// Return the raw attributes as an ordered map.
+    pub fn to_array(&self) -> Attributes {
+        self.attributes.clone()
+    }
+
+    /// Merge escaped defaults and render the result, as when a Blade bag is called.
+    pub fn invoke(&self, defaults: &Attributes) -> Result<String, AttributeError> {
+        self.merge(defaults, true)?.to_html()
+    }
+
+    /// Whether the bag renders to an empty string.
+    pub fn is_empty(&self) -> Result<bool, AttributeError> {
+        Ok(self.to_html()?.is_empty())
+    }
+
+    /// Whether the bag renders any HTML attributes.
+    pub fn is_not_empty(&self) -> Result<bool, AttributeError> {
+        Ok(!self.is_empty()?)
+    }
+
+    /// Render the attributes into HTML. Values have already been escaped on entry.
+    pub fn to_html(&self) -> Result<String, AttributeError> {
+        let mut html = String::new();
+        for (key, value) in &self.attributes {
+            let text = match value {
+                AttributeValue::Null | AttributeValue::Bool(false) => continue,
+                AttributeValue::Bool(true) if key == "x-data" || key.starts_with("wire:") => {
+                    Cow::Borrowed("")
+                }
+                AttributeValue::Bool(true) => Cow::Borrowed(key.as_str()),
+                value => value.php_string()?,
+            };
+            html.push(' ');
+            html.push_str(key);
+            html.push_str("=\"");
+            html.push_str(&php_trim(&text).replace('"', "\\\""));
+            html.push('"');
+        }
+        Ok(php_trim(&html).to_owned())
+    }
+}
+
+impl Index<&str> for AttributeBag {
+    type Output = AttributeValue;
+
+    fn index(&self, key: &str) -> &Self::Output {
+        self.get(key).unwrap_or(&AttributeValue::Null)
+    }
+}
+
+impl<'a> IntoIterator for &'a AttributeBag {
+    type Item = (&'a String, &'a AttributeValue);
+    type IntoIter = indexmap::map::Iter<'a, String, AttributeValue>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.get_iterator()
+    }
+}
+
+impl JsonValue for AttributeValue {
+    fn json_kind(&self) -> JsonKind<'_> {
+        match self {
+            Self::Null => JsonKind::Null,
+            Self::Bool(value) => JsonKind::Bool(*value),
+            Self::Integer(value) => JsonKind::Integer(*value),
+            Self::Float(value) => JsonKind::Float(*value),
+            Self::Text(value) => JsonKind::String(value.as_bytes()),
+            Self::Html(_) | Self::Stringable(_) | Self::Escapable { .. } => {
+                JsonKind::Object(Box::new(std::iter::empty()))
+            }
+            Self::Array(values) => JsonKind::Array(json_entries(values)),
+            Self::Prepended(value) => JsonKind::Object(Box::new(std::iter::once((
+                ArrayKey::from("value"),
+                value.as_ref() as &dyn JsonValue,
+            )))),
+        }
+    }
+}
+
+impl JsonValue for AttributeBag {
+    fn json_kind(&self) -> JsonKind<'_> {
+        JsonKind::Array(json_entries(&self.attributes))
+    }
+}
+
+fn json_entries(values: &Attributes) -> Entries<'_> {
+    Box::new(values.iter().map(|(key, value)| {
+        let key = integer_key(key).map_or_else(|| ArrayKey::from(key.as_str()), ArrayKey::Integer);
+        (key, value as &dyn JsonValue)
+    }))
+}
+
+/// Escape plain bound text and untrusted stringable objects. Trusted HTML is
+/// converted to text as-is. Escape-on-cast objects are marked for later escaping.
+/// Other bound values retain their original representation.
+pub fn sanitize_component_attribute(value: AttributeValue) -> AttributeValue {
+    match value {
+        AttributeValue::Text(text) | AttributeValue::Stringable(text) => {
+            AttributeValue::Text(e(&text))
+        }
+        AttributeValue::Html(text) => AttributeValue::Text(text),
+        AttributeValue::Escapable { text, .. } => AttributeValue::Escapable { text, escape: true },
+        value => value,
+    }
+}
+
+fn append_attribute(
+    key: &str,
+    default: &AttributeValue,
+    value: &AttributeValue,
+) -> Result<String, AttributeError> {
+    let default = match default {
+        AttributeValue::Text(text) if key == "style" && !text.is_empty() => {
+            Some(finish_style(text))
+        }
+        value if value.truthy() => Some(value.php_string()?),
+        _ => None,
+    };
+    let value = if key == "style" {
+        Some(Cow::Owned(finish_style(&value.php_string()?).into_owned()))
+    } else if value.truthy() {
+        Some(value.php_string()?)
+    } else {
+        None
+    };
+    Ok(match (default, value) {
+        (Some(default), Some(value)) if default != value => format!("{default} {value}"),
+        (Some(text), _) | (_, Some(text)) => text.into_owned(),
+        (None, None) => String::new(),
+    })
+}
+
+fn finish_style(value: &str) -> Cow<'_, str> {
+    if value.ends_with(';') && !value.ends_with(";;") {
+        Cow::Borrowed(value)
+    } else {
+        Cow::Owned(format!("{};", value.trim_end_matches(';')))
+    }
+}
+
+fn php_trim(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}'])
+}
+
+fn starts_with(key: &str, prefixes: &[&str]) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| !prefix.is_empty() && key.starts_with(prefix))
+}
+
+fn has_path(attributes: &Attributes, key: &str) -> bool {
+    if attributes.contains_key(key) {
+        return true;
+    }
+    let mut segments = key.split('.').peekable();
+    let mut current = attributes;
+    while let Some(segment) = segments.next() {
+        match current.get(segment) {
+            Some(_) if segments.peek().is_none() => return true,
+            Some(AttributeValue::Array(values)) => current = values,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn remove_path(attributes: &mut Attributes, key: &str) {
+    if attributes.shift_remove(key).is_some() {
+        return;
+    }
+    let mut segments = key.split('.').peekable();
+    let mut current = attributes;
+    while let Some(segment) = segments.next() {
+        if segments.peek().is_none() {
+            current.shift_remove(segment);
+            return;
+        }
+        match current.get_mut(segment) {
+            Some(AttributeValue::Array(values)) => current = values,
+            _ => return,
+        }
+    }
+}
+
+fn insert_merged(
+    attributes: &mut Attributes,
+    key: &str,
+    value: AttributeValue,
+    next_index: &mut usize,
+) {
+    let key = if key
+        .parse::<i64>()
+        .is_ok_and(|index| index.to_string() == key)
+    {
+        let key = next_index.to_string();
+        *next_index += 1;
+        key
+    } else {
+        key.to_owned()
+    };
+    attributes.insert(key, value);
+}
+
+fn integer_key(key: &str) -> Option<i64> {
+    let index = key.parse::<i64>().ok()?;
+    (index.to_string() == key).then_some(index)
+}
+
+fn kebab(value: &str) -> String {
+    let mut result = String::new();
+    let mut word_start = true;
+    for ch in value.chars() {
+        if ch.is_whitespace() {
+            word_start |= matches!(ch, ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}');
+            continue;
+        }
+        let ch = if word_start {
+            ch.to_ascii_uppercase()
+        } else {
+            ch
+        };
+        if !result.is_empty() && ch.is_ascii_uppercase() {
+            result.push('-');
+        }
+        result.push(ch);
+        word_start = false;
+    }
+    result.to_lowercase()
+}
+
+fn php_float(number: f64) -> String {
+    if number.is_nan() {
+        return "NAN".to_owned();
+    }
+    if !number.is_finite() {
+        return if number.is_sign_negative() {
+            "-INF"
+        } else {
+            "INF"
+        }
+        .to_owned();
+    }
+    let scientific = format!("{number:.13e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent = exponent.parse::<i32>().unwrap_or(0);
+    if (-4..14).contains(&exponent) {
+        let decimal = format!("{number:.precision$}", precision = (13 - exponent) as usize);
+        decimal
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    } else {
+        let truncated = mantissa.trim_end_matches('0').trim_end_matches('.');
+        let fraction = if truncated.contains('.') { "" } else { ".0" };
+        format!("{truncated}{fraction}E{exponent:+}")
+    }
+}
