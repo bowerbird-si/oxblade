@@ -39,11 +39,13 @@ impl InjectedServices {
 /// Registers a Blade engine and makes boot-resolved services available to it.
 ///
 /// Register this provider after MiniJinja so extensionless views prefer Blade.
-///
+/// A [`crate::BladeEngine`] also receives [package registrations](crate::register_blade_extensions)
+/// at boot.
 pub struct BladeServiceProvider<F> {
     build_engine: F,
     services: BTreeMap<&'static str, Resolve>,
     injected: InjectedServices,
+    blade: OnceLock<Arc<crate::BladeEngine>>,
 }
 
 impl<F, E> BladeServiceProvider<F>
@@ -57,6 +59,7 @@ where
             build_engine,
             services: BTreeMap::new(),
             injected: InjectedServices::default(),
+            blade: OnceLock::new(),
         }
     }
 
@@ -96,6 +99,7 @@ where
             }
             app.commands().add::<crate::commands::CheckCommand>();
             app.commands().add::<crate::commands::CacheCommand>();
+            let _ = self.blade.set(Arc::clone(&blade));
             app.instance(crate::commands::CommandEngine(blade));
         }
         app.views().engine("blade.html", engine);
@@ -109,6 +113,10 @@ where
         self.injected
             .0
             .set(services)
-            .map_err(|_| fail("view services already booted"))
+            .map_err(|_| fail("view services already booted"))?;
+        if let Some(blade) = self.blade.get() {
+            blade.boot_packages(app.config())?;
+        }
+        Ok(())
     }
 }

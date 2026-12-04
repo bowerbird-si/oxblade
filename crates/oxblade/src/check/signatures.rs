@@ -150,6 +150,15 @@ fn helper(name: &str) -> Option<Builtin> {
             a(1, vec![String], String)
         }
         "php::ucwords" | "php::ucwords_with" => a(1, vec![String, String], String),
+        "php::is_array" | "php::is_string" | "php::is_null" | "php::is_numeric" => {
+            a(1, vec![Any], Bool)
+        }
+        "php::array_key_exists" => a(2, vec![Any, Any], Bool),
+        "php::array_slice" => a(2, vec![Any, Any, Any, Any], Any),
+        "php::array_fill" => a(3, vec![Any, Any, Any], Any),
+        "php::array_column" => a(2, vec![Any, Any, Any], Any),
+        "php::json_decode" => a(1, vec![Any, Any, Any, Any], Any),
+        "php::preg_match" => a(2, vec![Any, Any], Union(vec![Int, Bool])),
         "php::array_filter" => a(1, vec![Any, Any], Any),
         "php::array_values" => a(1, vec![Any], Ty::list(Any)),
         "php::addslashes" | "php::stripslashes" | "php::quotemeta" | "php::strrev"

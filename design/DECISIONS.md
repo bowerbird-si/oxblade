@@ -130,3 +130,9 @@ reason.
   typed input to the adapter's first-view helper. See [WP32](decisions/wp32.md).
 - **2026-12-04, WP33.** Keep integer page keys in an adapter object, and align checked collection
   keys and map chunks with their runtime types. See [WP33](decisions/wp33.md).
+- **2026-12-05, WP35.** Register components for a tag prefix, resolved after exact names and before
+  anonymous views, and let package service providers contribute engine extensions at boot. Invoked
+  tag names never become compiled-view cache keys. See [WP35](decisions/wp35.md).
+- **2026-12-05, WP36.** Provide the PHP helpers migrated views call, check every emitted `php::` call
+  against the runtime, keep migrated props untyped unless `[types]` declares them, and leave
+  component-like text inside script template literals alone. See [WP36](decisions/wp36.md).

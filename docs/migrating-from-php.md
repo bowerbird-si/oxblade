@@ -15,7 +15,7 @@ braces:
 | `$post->title` | `post.title` |
 | `@forelse ($posts as $post)` | `@forelse (post in posts)` |
 | `Str::limit($text, 120)` | `str::limit(text, 120)` |
-| `@props(['title', 'featured' => false])` | `@props(title, featured: bool = false)` |
+| `@props(['title', 'featured' => false])` | `@props(title, featured = false)` |
 | `$attributes->class([...])` | `attributes.class([...])` |
 
 Conditions must be booleans and nothing converts implicitly. Where a page needs PHP's exact behaviour, the `php::`
@@ -83,13 +83,16 @@ The page converts completely:
 So does the component:
 
 ```blade
-@props(title, featured: bool = false)
+@props(title, featured = false)
 
-<article {{ attributes.class(['card', 'card--featured' => featured]) }}>
+<article {{ attributes.class(['card', 'card--featured' => php::boolval(featured)]) }}>
     <h2>{{ title }}</h2>
     {{ slot }}
 </article>
 ```
+
+A default shows only one value a prop can take, so the command doesn't fix `featured`'s type from it. Because the prop
+is untyped, it keeps PHP's truthiness with `php::boolval`; step 3 declares the type and removes it.
 
 The one pending item is the layout's `app()->getLocale()`. A Rust view can't call into PHP's service container, so the
 command leaves a marker that fails loudly instead of guessing:
@@ -112,6 +115,7 @@ declared. Put both in `oxblade-migrate.toml` and run the command again:
 [types]
 "posts[].views" = "int"
 comment_count = "int"
+featured = "bool"
 ```
 
 ```sh
@@ -122,7 +126,8 @@ oxblade migrate resources/views --out next/resources/views --config oxblade-migr
 3 files, 21 converted, 0 pending
 ```
 
-The layout now reads `<html lang="{{ locale }}">`. Your app shares `locale` with every view, for example from a
+The layout now reads `<html lang="{{ locale }}">`, and the component declares `@props(title, featured: bool = false)`
+with a plain `'card--featured' => featured`. Your app shares `locale` with every view, for example from a
 middleware with `laravel::view::share`.
 
 ## 4. Write the view model

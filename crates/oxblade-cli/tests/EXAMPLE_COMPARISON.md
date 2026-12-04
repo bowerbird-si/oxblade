@@ -1,7 +1,13 @@
 # Comparison with the hand-written examples
 
-[WP24's current comparison](../../../docs/decisions/wp24.md#documentation-example-measurement)
-records all 63 examples. The earlier WP19 measurement follows.
+The WP36 snapshot matches **32 of 63 complete examples** and **42 of 75 Blade fragments** byte for
+byte. The previous snapshot matched 34 and 46. Examples 39, 41, 42, 43 and 45 now keep their props and
+aware bindings untyped when configuration omits a type. The converter uses PHP string conversion or
+truthiness where these bindings need it. The comparison still uses the hand-written typed examples
+as its reference.
+
+[WP24's comparison](../../../design/decisions/wp24.md#documentation-example-measurement) and the
+earlier WP19 measurement provide the baseline for this comparison.
 
 The default configuration is empty. The snapshot test extracts 63 examples and their component
 templates from `design/EXAMPLES.md`, for 75 Blade fragments in total. The

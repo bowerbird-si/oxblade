@@ -1,0 +1,21 @@
+{{ php::json_encode([php::is_numeric(numeric), php::is_numeric(not_numeric), php::is_numeric('0xFF'), php::is_numeric(true), php::is_numeric(1.0), php::is_numeric('1e400')]) }}
+{{ php::json_encode([php::is_array(keys), php::is_array(php::json_decode(object)), php::is_array(php::json_decode(object, true)), php::is_string(object), php::is_string(42), php::is_null(php::json_decode('oops'))]) }}
+{{ php::json_encode([php::array_key_exists('08', keys), php::array_key_exists(8, keys), php::array_key_exists(0, keys), php::array_key_exists('0', [None])]) }}
+{{ php::json_encode(php::array_slice(keys, 1, -1)) }}
+{{ php::json_encode(php::array_slice(keys, -2, None, true)) }}
+{{ php::json_encode(php::array_slice(keys, 0, 0)) }}
+{{ php::json_encode(php::array_fill(-2, 4, { name: 'Anne' })) }}
+{{ php::json_encode(php::array_fill(0, 2, None)) }}
+{{ php::json_encode(php::array_column(rows, 'name', 'id')) }}
+{{ php::json_encode(php::array_column(rows, 'name')) }}
+{{ php::json_encode(php::array_column(php::json_decode(object_rows), 'name')) }}
+{{ php::json_encode(php::array_column(rows, None, 'id')) }}
+{{ php::json_encode(php::array_column([['zero', 'one']], false)) }}
+{{ php::json_encode(php::array_column([{ id: 9223372036854775807, name: 'max' }, { name: 'skip' }], 'name', 'id')) }}
+{{ php::json_encode(php::json_decode(object)) }}
+{{ php::json_encode(php::json_decode(object, true)) }}
+{{ php::json_encode(php::json_decode(list_object, None, 2, 1)) }}
+{{ php::json_encode(php::json_decode(object, false, 1)) }}
+{{ php::json_encode(php::json_decode(big, None, 512, 2)) }}
+{{ php::json_encode([php::preg_match(pattern, 'Été ÉTÉ'), php::preg_match(pattern, 'Été hiver'), php::preg_match('/^$/', ''), php::preg_match('/[/', 'a')]) }}
+{{ php::json_encode(php::boolval(php::json_decode(object_rows))) }}

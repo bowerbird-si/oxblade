@@ -1,0 +1,18 @@
+{
+  "keys": {"8":"first","08":null,"15":"third","label":"last"},
+  "rows": [
+    {"name":"old","id":-3},
+    {"name":"next"},
+    {"name":"new","id":-3},
+    {"name":null,"id":"08"},
+    {"id":5},
+    false
+  ],
+  "object": "{\"name\":\"Anne\",\"0\":null}",
+  "object_rows": "[{\"name\":\"Ana\"},{\"name\":\"Bea\"}]",
+  "list_object": "{\"0\":10,\"1\":20}",
+  "big": "92233720368547758081234",
+  "pattern": "~^(\\p{L}+)\\s+\\1$~iu",
+  "numeric": " \t+1.25e-2\r",
+  "not_numeric": "12\u00a0"
+}

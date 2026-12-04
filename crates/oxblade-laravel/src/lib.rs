@@ -10,6 +10,7 @@ mod facts;
 mod finder;
 mod helpers;
 mod input;
+mod packages;
 mod provider;
 mod routing;
 mod trust;
@@ -22,6 +23,7 @@ pub use engine::BladeEngine;
 pub use engine::markdown_mail;
 pub use facts::{RequestFacts, method_field};
 pub use finder::FinderLoader;
+pub use packages::{BladeExtensions, register_blade_extensions};
 pub use provider::{BladeServiceProvider, InjectedServices};
 pub use routing::{
     RouteAliases, RouteArguments, asset, route_is, secure_url, share_route_alias, url,

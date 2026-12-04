@@ -28,7 +28,7 @@ packages update their own row in their pull request.
 | WP21 | Render resource limits and linear-time lexing (fixes from WP17b) | GIN-4562 | WP17b | done |
 | WP22 | Translation runtime: `__`, `trans`, `trans_choice`, `@lang`, `@choice`, adapter dictionaries and locales, `oxblade lang` | GIN-4641 | WP13 | done |
 | WP23 | Template and framework parity: multiple fragments, `@dd`/`@dump`, adapter view entry points, attribute bag API, `secure_url`, `action`, `auth()`, Vite build directories, finder locations | GIN-4642 | WP09, WP11 | done; `@fonts` waits on [laravel/rust-framework#863](https://github.com/laravel/rust-framework/issues/863) |
-| WP24 | Migration CLI correctness: higher-order collections, key-preserving filters, loose comparisons, actionable TODOs; 34 of 63 examples identical (see the WP24 decision record) | GIN-4643 | WP19 | done |
+| WP24 | Migration CLI correctness: higher-order collections, key-preserving filters, loose comparisons, actionable TODOs; 32 of 63 examples identical after WP36 stopped inferring prop types from defaults (see the WP24 and WP36 decision records) | GIN-4643 | WP19 | done |
 | WP25 | Mail Markdown and paginator coverage: 181 pagination records and six full emails byte for byte with Laravel | GIN-4644 | WP15, WP16 | done |
 | WP26 | Checker parity with the runtime registrations from WP22 and WP23 | | WP22, WP23 | next |
 | WP29 | First release packaging, kit upgrade and user and security docs | GIN-4664 | WP27, WP28 | done for packaging and docs, release gates tracked in WP29 |

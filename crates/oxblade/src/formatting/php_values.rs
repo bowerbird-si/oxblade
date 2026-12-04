@@ -1,5 +1,5 @@
 use super::arguments::{Args, formatted};
-use super::{dispatch, numbers, render_error, sprintf, upstream};
+use super::{dispatch, numbers, php_migration, render_error, sprintf, upstream};
 use crate::error::Result;
 use crate::library::{CallLimits, data_depth_error};
 use crate::value::{Value, ValueMap};
@@ -16,7 +16,11 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
     let view = |index| PhpView::bounded(args.value(index)?, args.limits.data_depth());
     let result = dispatch!(name, args, {
         "echo" => 1..=1, formatted(php::echo(view(0)?));
-        "boolval" => 1..=1, Ok(Value::Bool(php::boolval(&view(0)?)));
+        "boolval" => 1..=1, Ok(Value::Bool(match view(0) {
+            Ok(value) => php::boolval(&value),
+            Err(_) if php_migration::contains_decoded_object(args.value(0)?, args.limits.data_depth() + 1) => true,
+            Err(error) => return Err(error),
+        }));
         "intval" => 1..=1, Ok(Value::Int(php::intval(&view(0)?)));
         "floatval" => 1..=1, Ok(Value::Float(php::floatval(&view(0)?)));
         "strval" => 1..=1, formatted(php::strval(&view(0)?));
@@ -35,8 +39,17 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         };
         "array_filter" => 1..=1, array_result(php::array_filter(&view(0)?));
         "array_values" => 1..=1, array_result(php::array_values(&view(0)?));
-        "json_encode" => 1..=2, formatted(php::json_encode(&view(0)?, json_flags(args)?)
-            .map_err(|error| render_error(error.to_string()))?);
+        "json_encode" => 1..=2, {
+            let flags = json_flags(args)?;
+            match view(0) {
+                Ok(value) => formatted(php::json_encode(&value, flags)
+                    .map_err(|error| render_error(error.to_string()))?),
+                Err(_) if php_migration::contains_decoded_object(args.value(0)?, args.limits.data_depth() + 1) => {
+                    php_migration::encode_decoded(args.value(0)?, args)
+                }
+                Err(error) => Err(error),
+            }
+        };
         "ucfirst" => 1..=1, formatted(php::ucfirst(args.str(0)?));
         "lcfirst" => 1..=1, formatted(php::lcfirst(args.str(0)?));
         "ucwords" | "ucwords_with" => 1..=2, formatted(match args.opt_str(1)? {
@@ -46,7 +59,9 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "strtolower" => 1..=1, formatted(php::strtolower(args.str(0)?));
         "strtoupper" => 1..=1, formatted(php::strtoupper(args.str(0)?));
     });
-    result.or_else(|| super::php_strings::function(name, args))
+    result
+        .or_else(|| super::php_migration::function(name, args))
+        .or_else(|| super::php_strings::function(name, args))
 }
 
 pub(super) enum PhpView<'s> {

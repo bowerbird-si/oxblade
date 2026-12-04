@@ -35,6 +35,7 @@ type DisplayHandlers = IndexMap<String, DisplayHandler>;
 type ViewCallback =
     Box<dyn for<'a> Fn(ViewData<'_, 'a>, &DisplayHandlers) -> Result<ValueMap<'a>> + Send + Sync>;
 
+#[derive(Clone)]
 pub(crate) struct ViewEvent {
     pub(crate) pattern: String,
     pub(crate) describe: fn(&mut TypeRegistry) -> TypeDesc,

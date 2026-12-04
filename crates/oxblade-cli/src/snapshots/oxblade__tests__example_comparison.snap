@@ -2,8 +2,8 @@
 source: crates/oxblade-cli/src/tests.rs
 expression: "format!(\"{exact_examples}/{examples} complete examples exactly match\\n{exact_fragments}/{fragments} Blade fragments exactly match\\n\\n{comparisons}\")"
 ---
-34/63 complete examples exactly match
-46/75 Blade fragments exactly match
+32/63 complete examples exactly match
+42/75 Blade fragments exactly match
 
 04.0 Printing bools and floats: Rust's Display or PHP's echo
 EXPECTED
@@ -204,11 +204,11 @@ EXPECTED
 <button {{ attributes.merge({ type: 'button', class: 'btn btn-' + variant }) }}>{{ slot }}</button>
 @endif
 GENERATED (0 TODOs)
-@props(variant: String = 'primary', href = None)
+@props(variant = 'primary', href = None)
 @if (php::boolval(href))
-<a {{ attributes.merge({ class: 'btn btn-' + variant }).except('type') }} href="{{ href }}">{{ slot }}</a>
+<a {{ attributes.merge({ class: format('btn btn-{}', php::strval(variant)) }).except('type') }} href="{{ href }}">{{ slot }}</a>
 @else
-<button {{ attributes.merge({ type: 'button', class: 'btn btn-' + variant }) }}>{{ slot }}</button>
+<button {{ attributes.merge({ type: 'button', class: format('btn btn-{}', php::strval(variant)) }) }}>{{ slot }}</button>
 @endif
 
 40.1 Named slots and slot attributes
@@ -229,6 +229,30 @@ GENERATED (0 TODOs)
     @isset(footer)<footer>{{ footer }}</footer>@endisset
 </article>
 
+41.1 @aware: a child reads its parent's prop
+EXPECTED
+@props(color: String = 'gray')
+<ul class="menu menu-{{ color }}">{{ slot }}</ul>
+GENERATED (0 TODOs)
+@props(color = 'gray')
+<ul class="menu menu-{{ color }}">{{ slot }}</ul>
+
+41.2 @aware: a child reads its parent's prop
+EXPECTED
+@aware(color: String = 'gray')
+<li class="item text-{{ color }}">{{ slot }}</li>
+GENERATED (0 TODOs)
+@aware(color = 'gray')
+<li class="item text-{{ color }}">{{ slot }}</li>
+
+42.2 Index components
+EXPECTED
+@props(active: bool = false)
+<button @class(['tab', 'is-active' => active]) role="tab">{{ slot }}</button>
+GENERATED (0 TODOs)
+@props(active = false)
+<button @class(['tab', 'is-active' => php::boolval(active)]) role="tab">{{ slot }}</button>
+
 43.0 Shorthand, Alpine and bare attributes
 EXPECTED
 <x-demo-badge :$count pill x-show="open" ::class="{ 'is-new': fresh }" />
@@ -236,6 +260,14 @@ EXPECTED
 GENERATED (0 TODOs)
 <x-demo-badge :$count pill x-show="open" ::class="{ 'is-new': fresh }" />
 <x-demo-badge :count="php::floatval(count) * 2.0" />
+
+43.1 Shorthand, Alpine and bare attributes
+EXPECTED
+@props(count: i64 = 0, pill: bool = false)
+<span {{ attributes.class(['badge', 'badge-pill' => pill]) }}>{{ count }}</span>
+GENERATED (0 TODOs)
+@props(count = 0, pill = false)
+<span {{ attributes.class(['badge', 'badge-pill' => php::boolval(pill)]) }}>{{ count }}</span>
 
 44.1 Splitting the attribute bag
 EXPECTED
@@ -256,8 +288,8 @@ EXPECTED
 @props(type: String = 'info', title: Option<String> = None)
 <div {{ attributes.class(['alert', 'alert-' + type]) }}>@if (filled(title))<b>{{ title }}</b> @endif{{ slot }}</div>
 GENERATED (0 TODOs)
-@props(type: String = 'info', title = None)
-<div {{ attributes.class(['alert', 'alert-' + type]) }}>@if (php::boolval(title))<b>{{ title }}</b> @endif{{ slot }}</div>
+@props(type = 'info', title = None)
+<div {{ attributes.class(['alert', format('alert-{}', php::strval(type))]) }}>@if (php::boolval(title))<b>{{ title }}</b> @endif{{ slot }}</div>
 
 46.1 A class component
 EXPECTED

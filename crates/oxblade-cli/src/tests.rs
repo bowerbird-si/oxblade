@@ -534,3 +534,106 @@ fn lang_subcommand_routes_to_the_static_exporter() {
         serde_json::json!({"welcome": "Welcome, :name!"})
     );
 }
+
+#[test]
+fn issue_31_php_calls_follow_the_runtime_table() {
+    let source = r#"
+{{ array_key_exists(1, $rows) }} {{ is_numeric($size) }}
+{{ preg_match($pattern, $subject) }} {{ is_array($rows) }}
+{{ json_decode($text, true) }} {{ is_string($text) }} {{ is_null($size) }}
+{{ array_slice($rows, 0) }} {{ array_fill(0, 3, $size) }} {{ array_column($rows, 'id') }}
+"#;
+    let (output, file, _) = migration::migrate(source, "functions.blade.php", &Config::default());
+    assert_eq!(file.pending, 0, "{output}");
+    for name in [
+        "array_key_exists",
+        "is_numeric",
+        "preg_match",
+        "is_array",
+        "json_decode",
+        "is_string",
+        "is_null",
+        "array_slice",
+        "array_fill",
+        "array_column",
+    ] {
+        let path = format!("php::{name}");
+        assert!(oxblade::library::has_php_function(&path), "{path}");
+        assert!(output.contains(&format!("{path}(")), "{output}");
+    }
+
+    let config = toml::from_str::<Config>("[helpers]\nlocal = 'php::missing'\n").unwrap();
+    let source = r#"{{ array_chunk($rows, 2) }}
+@if(local($subject))yes@endif
+<x-card :item="local($subject)" />
+@php $value = local($subject); @endphp
+@switch (local($subject)) @case (1) yes @break @endswitch
+@if (preg_match($pattern, $subject, $matches))yes@endif
+{{ json_decode($text, flags: 1) }}
+{{ 'php::missing()' }}
+"#;
+    let (output, file, _) = migration::migrate(source, "functions.blade.php", &config);
+    assert_eq!(file.pending, 7, "{output}");
+    assert_eq!(file.by_kind.get("php-function"), Some(&7));
+    assert_eq!(file.converted, 1, "{output}");
+    assert!(output.contains("{{ 'php::missing()' }}"), "{output}");
+}
+
+#[test]
+fn issue_31_untyped_prop_accepts_a_css_size() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let source = include_str!(
+        "../../../conformance/cases/issue-31/untyped-props/views/components/size-card.blade.php"
+    );
+    let (output, file, _) =
+        migration::migrate(source, "components/size-card.blade.php", &Config::default());
+    assert_eq!(file.pending, 0, "{output}");
+    assert!(output.contains("@props(size = 40)"), "{output}");
+    assert!(
+        file.warnings
+            .iter()
+            .any(|warning| warning.message.contains("Prop `size` stays untyped"))
+    );
+
+    let mut views = MemoryLoader::new();
+    views.insert(
+        "main",
+        include_str!("../../../conformance/cases/issue-31/untyped-props/template.blade.php"),
+    );
+    views.insert("components.size-card", output);
+    let output = Environment::builder(views)
+        .build()
+        .render("main", Default::default())
+        .unwrap();
+    assert_eq!(
+        output,
+        include_str!("../../../conformance/cases/issue-31/untyped-props/expected.html")
+    );
+
+    let config = toml::from_str::<Config>("[types]\nsize = 'int'\nother = 'string'\n").unwrap();
+    let (output, _, _) = migration::migrate(
+        "@props(['size' => 40, 'other' => null, 'extra' => false])",
+        "props.blade.php",
+        &config,
+    );
+    assert_eq!(
+        output,
+        "@props(size: i64 = 40, other: Option<String> = None, extra = false)"
+    );
+}
+
+#[test]
+fn issue_31_script_literals_stay_text_during_migration() {
+    let source = include_str!(
+        "../../../conformance/cases/issue-31/script-component-text/template.blade.php"
+    );
+    let (output, file, _) = migration::migrate(source, "scripts.blade.php", &Config::default());
+    assert_eq!(file.pending, 0, "{output}");
+    assert_eq!(
+        output,
+        include_str!(
+            "../../../conformance/cases/issue-31/script-component-text/template.blade.html"
+        )
+    );
+}

@@ -514,6 +514,12 @@ impl Translator<'_> {
                 "write the arguments in their PHP positional order or pass the computed result from the view model. The conversion does not bind their PHP names",
             ));
         }
+        if function == "preg_match" && list.arguments.len() > 2 {
+            return Err(Issue(
+                "php-function",
+                "perform this match in the view model and pass in its result and captures. The PHP matches argument is passed by reference",
+            ));
+        }
         let args = self.arguments(list)?;
         let a = args.first();
         let method = match function.as_str() {
@@ -670,12 +676,6 @@ impl Translator<'_> {
             | "data_has" | "value" | "optional" | "rescue" | "once" | "dump" | "dd" => {
                 (function, Ty::Unknown)
             }
-            "boolval" | "array_key_exists" | "key_exists" | "is_array" | "is_string"
-            | "is_bool" | "is_int" | "is_integer" | "is_float" | "is_double" | "is_null"
-            | "is_numeric" | "is_scalar" | "is_countable" | "is_iterable" => {
-                (format!("php::{function}"), Ty::Bool)
-            }
-            "intval" | "strlen" => (format!("php::{function}"), Ty::Int),
             "intdiv" => {
                 return Err(Issue(
                     "php-function",
@@ -700,51 +700,106 @@ impl Translator<'_> {
                     "map multiple arrays or dynamic callbacks in the view model. PHP pads and reindexes multi-array inputs",
                 ));
             }
-            "strpos" | "strrpos" | "mb_strpos" | "strcmp" | "strcasecmp" | "substr_count"
-            | "mb_strlen" | "ord" | "crc32" => (format!("php::{function}"), Ty::Unknown),
-            "floatval" | "doubleval" | "floor" | "ceil" | "sqrt" | "log" | "log10" | "exp"
-            | "fmod" => (format!("php::{function}"), Ty::Float),
-            "strval" | "sprintf" | "ucfirst" | "lcfirst" | "ucwords" | "strtolower"
-            | "strtoupper" | "trim" | "ltrim" | "rtrim" | "substr" | "mb_substr"
-            | "str_replace" | "str_ireplace" | "str_pad" | "str_repeat" | "strrev"
-            | "strip_tags" | "htmlspecialchars" | "html_entity_decode" | "urlencode"
-            | "rawurlencode" | "urldecode" | "rawurldecode" | "base64_encode" | "base64_decode"
-            | "json_encode" | "nl2br" => (format!("php::{function}"), Ty::String),
-            "array_filter"
-            | "array_slice"
-            | "array_chunk"
-            | "array_merge"
-            | "array_merge_recursive"
-            | "array_combine"
-            | "array_column"
-            | "array_diff"
-            | "array_intersect"
-            | "array_unique"
-            | "array_reverse"
-            | "array_flip"
-            | "array_fill"
-            | "array_pad"
-            | "array_search"
-            | "array_product"
-            | "array_reduce"
-            | "array_replace"
-            | "array_replace_recursive"
-            | "range"
-            | "explode"
-            | "preg_split"
-            | "preg_replace"
-            | "preg_match"
-            | "json_decode"
-            | "abs"
-            | "pow" => (format!("php::{function}"), Ty::Unknown),
             _ => {
-                return Err(Issue(
-                    "php-function",
-                    "register and map an equivalent in [helpers] or pass the result from the view model. No built-in conversion is known for this function",
-                ));
+                let path = format!("php::{function}");
+                let ty = php_function_type(&function)
+                    .filter(|_| oxblade::library::has_php_function(&path))
+                    .ok_or(Issue(
+                        "php-function",
+                        "register and map an equivalent in [helpers] or pass the result from the view model. The converter has no supported translation for this function",
+                    ))?;
+                if list
+                    .arguments
+                    .iter()
+                    .any(|arg| matches!(arg, Argument::Named(_)))
+                {
+                    return Err(Issue(
+                        "php-function",
+                        "write the arguments in their PHP positional order. Oxblade's PHP helpers do not bind PHP argument names",
+                    ));
+                }
+                (path, ty)
             }
         };
         Ok(call_value(&helper, &args, ty))
+    }
+}
+
+const PHP_FUNCTIONS: &[(Ty, &[&str])] = &[
+    (
+        Ty::Bool,
+        &[
+            "boolval",
+            "array_key_exists",
+            "is_array",
+            "is_string",
+            "is_null",
+            "is_numeric",
+        ],
+    ),
+    (Ty::Int, &["intval", "strlen"]),
+    (Ty::Float, &["floatval"]),
+    (
+        Ty::String,
+        &[
+            "strval",
+            "sprintf",
+            "ucfirst",
+            "lcfirst",
+            "ucwords",
+            "strtolower",
+            "strtoupper",
+            "trim",
+            "ltrim",
+            "rtrim",
+            "substr",
+            "mb_substr",
+            "str_replace",
+            "str_ireplace",
+            "str_pad",
+            "str_repeat",
+            "strrev",
+            "strip_tags",
+            "htmlspecialchars",
+            "html_entity_decode",
+            "urlencode",
+            "rawurlencode",
+            "urldecode",
+            "rawurldecode",
+            "base64_encode",
+            "base64_decode",
+            "json_encode",
+            "nl2br",
+        ],
+    ),
+    (Ty::PhpValue, &["preg_match", "json_decode"]),
+    (
+        Ty::Unknown,
+        &[
+            "array_filter",
+            "array_slice",
+            "array_column",
+            "array_fill",
+            "explode",
+            "mb_strpos",
+            "substr_count",
+            "mb_strlen",
+            "crc32",
+        ],
+    ),
+];
+
+fn php_function_type(name: &str) -> Option<Ty> {
+    PHP_FUNCTIONS
+        .iter()
+        .find_map(|(ty, names)| names.contains(&name).then_some(*ty))
+}
+
+#[test]
+fn php_function_types_match_runtime_dispatch() {
+    for name in PHP_FUNCTIONS.iter().flat_map(|(_, names)| *names) {
+        let path = format!("php::{name}");
+        assert!(oxblade::library::has_php_function(&path), "{path}");
     }
 }
 

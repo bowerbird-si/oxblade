@@ -19,12 +19,14 @@ use crate::{
     value::Value,
 };
 
+use crate::render::components::PrefixComponent;
+pub use crate::render::components::{ComponentContext, Output, PrefixComponentRender, Slots};
 pub use data::ViewData;
 pub(crate) use data::{DisplayHandler, ViewEvent, display_data, matching, normalize};
 
-type SourceHook = Box<dyn Fn(&str) -> String + Send + Sync>;
+type SourceHook = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Extensions {
     pub(crate) templates: IndexMap<String, String>,
     pub(crate) function_directives: IndexMap<String, FunctionDirective>,
@@ -35,9 +37,10 @@ pub(crate) struct Extensions {
     pub(crate) creators: Vec<ViewEvent>,
     pub(crate) composers: Vec<ViewEvent>,
     pub(crate) display: IndexMap<String, DisplayHandler>,
+    pub(crate) component_prefixes: IndexMap<String, PrefixComponent>,
 }
 
-pub(crate) type FunctionDirective = Box<
+pub(crate) type FunctionDirective = Arc<
     dyn for<'r, 'a> Fn(
             DirectiveArgs<'r, 'a>,
             &mut DirectiveOutput<'_>,
@@ -260,8 +263,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     pub fn directive(mut self, name: &str, template: impl Into<String>) -> Self {
         self.clear_inline(name);
         self.0.directives.register_exact_directive(name, true);
-        self.0
-            .extensions
+        Arc::make_mut(&mut self.0.extensions)
             .templates
             .insert(name.to_owned(), template.into());
         self
@@ -281,24 +283,23 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     {
         self.clear_inline(name);
         self.0.directives.register_exact_directive(name, true);
-        self.0
-            .extensions
+        Arc::make_mut(&mut self.0.extensions)
             .function_directives
-            .insert(name.to_owned(), Box::new(callback));
+            .insert(name.to_owned(), Arc::new(callback));
         self
     }
 
     pub(crate) fn clear_inline(&mut self, name: &str) {
-        self.0.extensions.templates.shift_remove(name);
-        self.0.extensions.function_directives.shift_remove(name);
+        let extensions = Arc::make_mut(&mut self.0.extensions);
+        extensions.templates.shift_remove(name);
+        extensions.function_directives.shift_remove(name);
         self.0.aliases.shift_remove(name);
     }
 
     /// Registers a typed Blade condition and its unless, else, and end directives.
     pub fn condition<Args>(mut self, name: &str, callback: impl Condition<Args>) -> Self {
         self.0.directives.register_exact_condition(name);
-        self.0
-            .extensions
+        Arc::make_mut(&mut self.0.extensions)
             .conditions
             .insert(name.to_owned(), callback.into_condition());
         self
@@ -340,7 +341,9 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         mut self,
         callback: impl Fn(&str) -> String + Send + Sync + 'static,
     ) -> Self {
-        self.0.extensions.prepare.push(Box::new(callback));
+        Arc::make_mut(&mut self.0.extensions)
+            .prepare
+            .push(Arc::new(callback));
         self
     }
 
@@ -349,7 +352,9 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         mut self,
         callback: impl Fn(&str) -> String + Send + Sync + 'static,
     ) -> Self {
-        self.0.extensions.precompilers.push(Box::new(callback));
+        Arc::make_mut(&mut self.0.extensions)
+            .precompilers
+            .push(Arc::new(callback));
         self
     }
 
@@ -359,8 +364,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         name: impl Into<String>,
         callback: impl Fn(&Value<'_>) -> String + Send + Sync + 'static,
     ) -> Self {
-        self.0
-            .extensions
+        Arc::make_mut(&mut self.0.extensions)
             .display
             .insert(name.into(), Arc::new(callback));
         self
@@ -377,8 +381,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         T: crate::Shape + serde::Serialize,
         F: for<'a> Fn(ViewData<'_, 'a>) -> T + Send + Sync + 'static,
     {
-        self.0
-            .extensions
+        Arc::make_mut(&mut self.0.extensions)
             .creators
             .extend(ViewEvent::register(patterns, callback));
         self
@@ -395,8 +398,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         T: crate::Shape + serde::Serialize,
         F: for<'a> Fn(ViewData<'_, 'a>) -> T + Send + Sync + 'static,
     {
-        self.0
-            .extensions
+        Arc::make_mut(&mut self.0.extensions)
             .composers
             .extend(ViewEvent::register(patterns, callback));
         self

@@ -15,7 +15,8 @@ use crate::{
 };
 
 use crate::render::components::{
-    ComponentRegistration, ComponentServices, MethodRegistration, RegisteredComponent,
+    ComponentContext, ComponentRegistration, ComponentServices, MethodRegistration, Output,
+    PrefixComponentRender, RegisteredComponent,
 };
 
 /// Per-render resource limits.
@@ -232,7 +233,7 @@ pub struct Environment<L> {
     pub(crate) debug_directives: bool,
     shared_layers: Option<usize>,
     pub(crate) directives: DirectiveTable,
-    pub(crate) extensions: crate::extend::Extensions,
+    pub(crate) extensions: Arc<crate::extend::Extensions>,
     pub(crate) aliases: indexmap::IndexMap<String, String>,
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
     pub(crate) injections: indexmap::IndexMap<String, Helper>,
@@ -501,6 +502,32 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self
     }
 
+    /// Handles tags of the form `<x-prefix-name>` with one callback.
+    ///
+    /// The callback receives the tag name without `x-`, the nonempty suffix after the prefix
+    /// and hyphen, the component context, and a bounded output buffer. The context exposes
+    /// supplied values as snake-case props, the full attribute bag, and the rendered slots.
+    /// Aliases and exact class registrations win first, then the longest matching prefix, then
+    /// anonymous views. Registering the same prefix again replaces its callback.
+    pub fn component_prefix(
+        mut self,
+        prefix: impl Into<String>,
+        render: impl Fn(
+            &str,
+            &str,
+            &ComponentContext<'_, '_>,
+            &mut Output,
+        ) -> Result<PrefixComponentRender>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Arc::make_mut(&mut self.0.extensions)
+            .component_prefixes
+            .insert(prefix.into(), Arc::new(render));
+        self
+    }
+
     /// Resolves a component alias to a registered class name or an exact view name.
     pub fn alias_component(
         mut self,
@@ -564,8 +591,9 @@ impl<L: Loader> EnvironmentBuilder<L> {
 
     /// Registers a custom block condition backed by a boolean helper.
     pub fn condition_helper(mut self, name: &str) -> Self {
-        self.0.extensions.conditions.shift_remove(name);
-        self.0.extensions.legacy_conditions.insert(name.to_owned());
+        let extensions = Arc::make_mut(&mut self.0.extensions);
+        extensions.conditions.shift_remove(name);
+        extensions.legacy_conditions.insert(name.to_owned());
         self.0.directives.register_condition(name);
         self
     }
@@ -581,6 +609,43 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Uses an application-supplied clock for date helpers.
     pub fn clock(mut self, clock: crate::eval::Clock) -> Self {
         self.0.clock = Some(clock);
+        self
+    }
+
+    /// Installs registrations from a reusable builder with another loader.
+    ///
+    /// The source supplies the compiler and component registries. Its helpers and services
+    /// override entries of the same name. The destination keeps its loader and render options.
+    #[doc(hidden)]
+    pub fn with_registrations_from<S: Loader>(
+        mut self,
+        registered: &EnvironmentBuilder<S>,
+    ) -> Self {
+        let Self(env) = &mut self;
+        let EnvironmentBuilder(source) = registered;
+        env.directives.clone_from(&source.directives);
+        env.extensions.clone_from(&source.extensions);
+        env.aliases.clone_from(&source.aliases);
+        Arc::make_mut(&mut env.helpers).extend(
+            source
+                .helpers
+                .iter()
+                .map(|(name, helper)| (name.clone(), Arc::clone(helper))),
+        );
+        env.injections.extend(source.injections.clone());
+        env.components.clone_from(&source.components);
+        env.component_aliases.clone_from(&source.component_aliases);
+        env.anonymous_component_namespaces
+            .clone_from(&source.anonymous_component_namespaces);
+        env.component_services
+            .clone_from(&source.component_services);
+        env.methods.clone_from(&source.methods);
+        if source.clock.is_some() {
+            env.clock.clone_from(&source.clock);
+        }
+        if source.translator.is_some() {
+            env.translator.clone_from(&source.translator);
+        }
         self
     }
 

@@ -12,8 +12,8 @@ use crate::{
     analysis::{CallSite, Fragment},
     calls::{fallback_expr, join},
     php::{
-        Config, Issue, Result, Translator, Ty, UNSUPPORTED, Value, closure_arity, direct,
-        identifier, literal_string, name, parse,
+        Config, Issue, Result, Translator, Ty, UNSUPPORTED, Value, check_php_calls, closure_arity,
+        direct, identifier, literal_string, name, parse,
     },
     reader::{self, Kind, Token},
     report::{FileReport, Todo, Warning},
@@ -176,6 +176,7 @@ impl Migration<'_> {
                         }
                         value.echo()
                     };
+                    check_php_calls(&code)?;
                     let replacement = preserve_padding(arg, &code);
                     Ok(replace(
                         raw,
@@ -212,12 +213,13 @@ impl Migration<'_> {
                     if let Some(group) = scope_group(&lower) {
                         self.scopes.push((group, previous));
                     }
-                    result.map(|code| {
-                        replace(
+                    result.and_then(|code| {
+                        check_php_calls(&code)?;
+                        Ok(replace(
                             raw,
                             args.clone(),
                             &preserve_padding(&raw[args.clone()], &code),
-                        )
+                        ))
                     })
                 } else {
                     self.scope_boundary(name);
@@ -340,7 +342,11 @@ impl Migration<'_> {
             output.push(quote);
             if key.starts_with(':') && !key.starts_with("::") {
                 self.translator.line = self.line(offset + start);
-                let result = expression(&mut self.translator, value, |t, e| t.expr(e));
+                let result =
+                    expression(&mut self.translator, value, |t, e| t.expr(e)).and_then(|value| {
+                        check_php_calls(&value.code)?;
+                        Ok(value)
+                    });
                 match result {
                     Ok(v) if !v.code.contains(quote) => {
                         output.push_str(&preserve_padding(value, &v.code));
@@ -438,7 +444,10 @@ impl Migration<'_> {
                         String::new()
                     })
                 } else {
-                    translator.statement(statement, 1)
+                    translator.statement(statement, 1).and_then(|code| {
+                        check_php_calls(&code)?;
+                        Ok(code)
+                    })
                 };
                 match translated {
                     Ok(line) if !line.is_empty() => lines.push(line),
@@ -572,6 +581,7 @@ impl Migration<'_> {
             let value = expression(&mut self.translator, &opening.raw[args.clone()], |t, e| {
                 t.expr(e)
             })?;
+            check_php_calls(&value.code)?;
             let mut operands = Vec::new();
             for (position, arg_start, raw) in &cases {
                 self.translator.line = self.line(position + arg_start);
@@ -598,6 +608,7 @@ impl Migration<'_> {
             } else {
                 discriminant.push_str("{ -1 }");
             }
+            check_php_calls(&discriminant)?;
             for (i, (pos, _, _)) in cases.iter().enumerate() {
                 self.case_numbers.insert(*pos, i);
             }
@@ -835,33 +846,35 @@ fn props<'a>(
 ) -> Result<String> {
     let mut props = Vec::new();
     for field in fields {
-        match field {
-            ArrayElement::Value(v) => {
-                let key = prop_name(v.value)?;
-                let annotation = t
-                    .variables
-                    .get(&key)
-                    .and_then(|ty| ty.prop_annotation())
-                    .map_or_else(String::new, |ty| format!(": {ty}"));
-                props.push(format!("{key}{annotation}"));
-            }
-            ArrayElement::KeyValue(kv) => {
-                let key = prop_name(kv.key)?;
-                let v = t.expr(kv.value)?;
-                let annotation = if v.ty == Ty::None {
-                    let ty = t.variables.get(&key).copied().unwrap_or(Ty::Unknown);
-                    t.variables.insert(key.clone(), ty.nullable());
-                    ty.prop_annotation()
-                        .map_or_else(String::new, |ty| format!(": Option<{ty}>"))
-                } else {
-                    t.variables.insert(key.clone(), v.ty);
-                    v.ty.prop_annotation()
-                        .map_or_else(String::new, |ty| format!(": {ty}"))
-                };
-                props.push(format!("{key}{annotation} = {}", v.code));
-            }
+        let (key, default) = match field {
+            ArrayElement::Value(v) => (prop_name(v.value)?, None),
+            ArrayElement::KeyValue(kv) => (prop_name(kv.key)?, Some(t.expr(kv.value)?)),
             _ => return Err(UNSUPPORTED),
-        }
+        };
+        let declared = t.config.types.get(&key).copied().unwrap_or(Ty::Unknown);
+        let nullable = default.as_ref().is_some_and(|value| value.ty == Ty::None);
+        t.variables.insert(
+            key.clone(),
+            if nullable {
+                declared.nullable()
+            } else {
+                declared
+            },
+        );
+        let annotation = match declared.prop_annotation() {
+            Some(ty) if nullable => format!(": Option<{ty}>"),
+            Some(ty) => format!(": {ty}"),
+            None => {
+                if default.is_some() && declared == Ty::Unknown {
+                    t.warn(format!(
+                        "Prop `{key}` stays untyped because its default does not establish a type. Declare its type in [types] if all callers agree.",
+                    ));
+                }
+                String::new()
+            }
+        };
+        let default = default.map_or_else(String::new, |value| format!(" = {}", value.code));
+        props.push(format!("{key}{annotation}{default}"));
     }
     Ok(props.join(", "))
 }

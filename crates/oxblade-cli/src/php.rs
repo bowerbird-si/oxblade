@@ -39,6 +39,8 @@ pub(crate) enum Ty {
     OptionalBool,
     #[serde(skip)]
     OptionalFloat,
+    #[serde(skip)]
+    PhpValue,
 }
 
 impl Ty {
@@ -75,6 +77,52 @@ impl Ty {
 
 pub(crate) struct Issue(pub(crate) &'static str, pub(crate) &'static str);
 pub(crate) type Result<T> = std::result::Result<T, Issue>;
+/// Validate paths in generated code, skipping quoted literals.
+pub(crate) fn check_php_calls(code: &str) -> Result<()> {
+    let source = code.as_bytes();
+    let mut at = 0;
+    while let Some(&next) = source.get(at) {
+        if matches!(next, b'\'' | b'"') {
+            at += 1;
+            while let Some(&byte) = source.get(at) {
+                at += 1;
+                if byte == next {
+                    break;
+                }
+                if byte == b'\\' {
+                    at += 1;
+                }
+            }
+        } else if source[at..].starts_with(b"php::")
+            && (at == 0 || !php_word(source[at - 1]) && source[at - 1] != b':')
+        {
+            let end = at
+                + 5
+                + source[at + 5..]
+                    .iter()
+                    .take_while(|&&byte| php_word(byte))
+                    .count();
+            let open = source[end..]
+                .iter()
+                .find(|byte| !byte.is_ascii_whitespace());
+            if open == Some(&b'(') && !oxblade::library::has_php_function(&code[at..end]) {
+                return Err(Issue(
+                    "php-function",
+                    "map the PHP call in [helpers] or pass its result from the view model. The oxblade runtime does not provide this function",
+                ));
+            }
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+    Ok(())
+}
+
+fn php_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 /// Generic remediation for unsupported PHP syntax.
 pub(crate) const UNSUPPORTED: Issue = Issue(
     "php-raw",
@@ -121,7 +169,7 @@ impl Value {
 
     pub(crate) fn echo(self) -> String {
         match self.ty {
-            Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat => {
+            Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat | Ty::PhpValue => {
                 format!("php::echo({})", self.code)
             }
             Ty::Collection => format!("php::json_encode({})", self.code),

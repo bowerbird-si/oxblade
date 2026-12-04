@@ -6,6 +6,18 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Register component families by tag prefix, with access to the tag name, props, attributes and slots.
+- Register a Laravel package's Blade extensions through its service provider for reuse across renders.
+
+### Fixed
+
+- Support the ten PHP helpers reported in [#31](https://github.com/bowerbird-si/oxblade/issues/31) and
+  report unavailable `php::` calls as pending migration work.
+- Preserve dynamic component prop values by applying types only when declared in migration configuration.
+- Preserve malformed or unterminated component-like text in templates, including JavaScript template literals.
+
 ## [0.1.0] - 2026-12-04
 
 First alpha release of oxblade.

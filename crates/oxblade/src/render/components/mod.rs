@@ -6,7 +6,7 @@ mod registration;
 
 pub use registration::*;
 
-use std::{borrow::Cow, collections::HashSet, rc::Rc};
+use std::{borrow::Cow, collections::HashSet, rc::Rc, sync::Arc};
 
 use crate::{
     ast::{
@@ -42,6 +42,7 @@ pub(super) enum Target {
     Anonymous(Rc<Source>),
     Legacy(Rc<Source>),
     Class(RegisteredComponent, String),
+    Prefix(PrefixComponent, Arc<str>, usize),
 }
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
@@ -209,6 +210,26 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if let Some(class) = self.env.components.get(name) {
             return Ok(Target::Class(class.clone(), name.to_owned()));
         }
+        let prefix = self
+            .env
+            .extensions
+            .component_prefixes
+            .iter()
+            .filter(|(prefix, _)| {
+                !prefix.is_empty()
+                    && name
+                        .strip_prefix(prefix.as_str())
+                        .and_then(|rest| rest.strip_prefix('-'))
+                        .is_some_and(|suffix| !suffix.is_empty())
+            })
+            .max_by_key(|(prefix, _)| prefix.len());
+        if let Some((prefix, render)) = prefix {
+            return Ok(Target::Prefix(
+                Arc::clone(render),
+                name.into(),
+                prefix.len() + 1,
+            ));
+        }
         if let Some((namespace, local)) = name.split_once("::") {
             for view in component_views(&format!("{namespace}::components.{local}")) {
                 if let Some(source) = self.env.loader.find(&view)? {
@@ -302,10 +323,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let incoming = Rc::new(incoming);
         let mut data = if let Some(instance) = &class {
             instance.data()?
+        } else if matches!(target, Target::Prefix(..)) {
+            incoming.as_ref().clone()
         } else {
             ValueMap::new()
         };
-        let bag = if class.is_some() {
+        let bag = if class.is_some() || matches!(target, Target::Prefix(..)) {
             markup.bag.clone()
         } else {
             std::mem::take(&mut markup.bag)
@@ -355,29 +378,25 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         }
                         data.insert(field, value);
                     }
-                    let context =
-                        ComponentContext::new(&markup.bag, &data, &self.env.component_services);
-                    let mut output = Output::new(self.budget.remaining_output());
-                    let result = instance.render(&context, &mut output)?;
-                    match result {
-                        ComponentRender::View(view) => {
-                            let source = self.env.loader.load(&view)?;
-                            eval.with_view(data, true, |eval| {
-                                self.view(&source, eval, Some(span), None)
-                            })?
-                        }
-                        ComponentRender::Template(template) => {
-                            let source =
-                                Source::new(format!("<component {component_name}>"), template);
-                            eval.with_view(data, true, |eval| {
-                                self.view(&source, eval, Some(span), None)
-                            })?
-                        }
-                        ComponentRender::Direct => Buffer {
-                            text: output.finish()?,
-                            parents: Vec::new(),
+                    let services = &self.env.component_services;
+                    self.render_registered_component(
+                        &component_name,
+                        eval,
+                        data,
+                        span,
+                        |data, output| {
+                            let context = ComponentContext::new(&markup.bag, data, services);
+                            instance.render(&context, output)
                         },
-                    }
+                    )?
+                }
+                (Target::Prefix(render, name, suffix_start), None) => {
+                    let services = &self.env.component_services;
+                    self.render_registered_component(&name, eval, data, span, |data, output| {
+                        let context = ComponentContext::new(&markup.bag, data, services);
+                        render(&name, &name[suffix_start..], &context, output)
+                            .map(ComponentRender::from)
+                    })?
                 }
                 _ => return Err(fault("component target and instance disagree")),
             };
@@ -385,6 +404,32 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         })();
         self.component_data.pop();
         result
+    }
+
+    fn render_registered_component(
+        &mut self,
+        name: &str,
+        eval: &mut Evaluator<'a>,
+        data: ValueMap<'a>,
+        span: Span,
+        render: impl FnOnce(&ValueMap<'a>, &mut Output) -> Result<ComponentRender>,
+    ) -> Result<Buffer> {
+        let mut output = Output::new(self.budget.remaining_output());
+        let source = match render(&data, &mut output)? {
+            ComponentRender::View(view) => self.env.loader.load(&view)?,
+            ComponentRender::Template(template) => {
+                Source::new(format!("<component {name}>"), template)
+            }
+            ComponentRender::Direct => {
+                return Ok(Buffer {
+                    text: output.finish()?,
+                    parents: Vec::new(),
+                });
+            }
+        };
+        eval.with_view(data, true, |eval| {
+            self.view(&source, eval, Some(span), None)
+        })
     }
 
     pub(super) fn legacy_component<'p>(

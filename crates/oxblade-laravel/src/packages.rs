@@ -1,0 +1,48 @@
+use std::sync::Arc;
+
+use laravel::config::Config;
+use oxblade::{
+    engine::{Environment, EnvironmentBuilder},
+    loader::MemoryLoader,
+};
+
+/// The loader-independent builder a package uses to register Blade extensions.
+///
+/// The adapter takes registrations from this builder. The app supplies render options
+/// through [`crate::BladeEngine`], and providers supply view paths through Laravel.
+pub type BladeExtensions = EnvironmentBuilder<MemoryLoader>;
+
+type Configure = Arc<dyn Fn(BladeExtensions, &Config) -> BladeExtensions + Send + Sync>;
+
+#[derive(Clone)]
+struct PackageExtensions(Vec<Configure>);
+
+/// Adds Blade registrations from a package's [service provider configuration hook].
+///
+/// The callback receives the application's final configuration and runs once when
+/// [`crate::BladeServiceProvider`] boots. Packages run in provider order, followed by
+/// the application's [`crate::BladeEngine::extend`] and other registrations. The builder
+/// registers extensions such as helpers, directives and components. View directories are
+/// registered separately through Laravel's registrar.
+///
+/// [service provider configuration hook]: laravel::foundation::ServiceProvider::config
+pub fn register_blade_extensions(
+    config: &mut Config,
+    configure: impl Fn(BladeExtensions, &Config) -> BladeExtensions + Send + Sync + 'static,
+) {
+    let configure = Arc::new(configure);
+    if let Some(extensions) = config.get_mut::<PackageExtensions>() {
+        extensions.0.push(configure);
+    } else {
+        config.set(PackageExtensions(vec![configure]));
+    }
+}
+
+pub(crate) fn build(config: &Config) -> Option<BladeExtensions> {
+    let extensions = config.get::<PackageExtensions>()?;
+    let mut builder = Environment::builder(MemoryLoader::new()).condition_helper("feature");
+    for configure in &extensions.0 {
+        builder = configure(builder, config);
+    }
+    Some(builder)
+}

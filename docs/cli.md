@@ -26,6 +26,16 @@ before using the converted views. Existing skeletons are kept.
 `--config` specifies the TOML mappings file. If you omit it, the command uses
 `oxblade-migrate.toml` in the current directory when present. `--report` writes a JSON report.
 
+A prop default supplies its value when omitted. For example, `@props(['size' => 40])` becomes
+`@props(size = 40)`, so `size="2rem"` remains valid. The report notes untyped defaults. To declare a
+scalar type when all callers agree, set the prop's name under `[types]` in `oxblade-migrate.toml`.
+
+A generated `php::` call must exist in the engine's built-in function table. Missing functions
+produce a `php-function` TODO and count as pending. The built-in `php::preg_match(pattern, subject)`
+returns PHP's match status. Calls that use PHP's by-reference captures argument also produce a
+TODO so the match and its captures can be supplied by the view model. The current PCRE adapter
+reports an error for the `A` and `D` modifiers.
+
 ```sh
 oxblade migrate legacy/views --out resources/views --report migration.json
 ```

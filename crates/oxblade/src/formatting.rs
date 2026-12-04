@@ -6,6 +6,7 @@
 mod arguments;
 mod dates;
 mod numbers;
+mod php_migration;
 mod php_strings;
 mod php_values;
 mod sprintf;

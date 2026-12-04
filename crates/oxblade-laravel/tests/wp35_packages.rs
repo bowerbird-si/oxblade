@@ -1,0 +1,112 @@
+#![allow(missing_docs, clippy::unwrap_used)]
+
+use std::{
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use laravel::{
+    Application,
+    config::{Config, Env},
+    foundation::ServiceProvider,
+    view::view,
+};
+use oxblade::{extend::PrefixComponentRender, value::Value};
+use oxblade_laravel::{BladeEngine, BladeServiceProvider, register_blade_extensions};
+
+struct Widgets {
+    label: &'static str,
+    builds: Arc<AtomicUsize>,
+}
+
+impl ServiceProvider for Widgets {
+    fn config(&self, config: &mut Config, _: &Env) {
+        let label = self.label;
+        let builds = Arc::clone(&self.builds);
+        register_blade_extensions(config, move |builder, config| {
+            builds.fetch_add(1, Ordering::SeqCst);
+            let name = config.app.name.clone();
+            builder
+                .component_prefix("widget", move |_, suffix, _, out| {
+                    out.escaped(label)?;
+                    out.raw(":")?;
+                    out.escaped(suffix)?;
+                    Ok(PrefixComponentRender::Direct)
+                })
+                .directive_fn("widget_label", move |_, out, _| out.escaped(label))
+                .helper("asset", Arc::new(move |_| Ok(Value::string(name.clone()))))
+        });
+    }
+}
+
+fn app(
+    root: &tempfile::TempDir,
+    builds: &Arc<AtomicUsize>,
+    engine: fn() -> BladeEngine,
+) -> Application {
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(
+        views.join("page.blade.html"),
+        "<x-widget-panel />|@widget_label()|{{ asset('app.css') }}",
+    )
+    .unwrap();
+
+    Application::configure()
+        .for_testing(root.path())
+        .with_config(|config, _| config.app.name = "Widgets app".to_owned())
+        .with_providers({
+            let builds = Arc::clone(builds);
+            move |providers| {
+                providers.add(Widgets {
+                    label: "first",
+                    builds: Arc::clone(&builds),
+                });
+                providers.add(BladeServiceProvider::new(move |_| engine()));
+                providers.add(Widgets {
+                    label: "last",
+                    builds,
+                });
+            }
+        })
+        .create()
+}
+
+async fn render(app: &Application) -> String {
+    app.scope(async || view("page", ()).render().unwrap().into_string())
+        .await
+}
+
+#[tokio::test]
+async fn package_extensions_build_once_in_provider_order_with_no_app_extension() {
+    let root = tempfile::tempdir().unwrap();
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = app(&root, &builds, BladeEngine::new);
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+    app.boot().await.unwrap();
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+    for _ in 0..2 {
+        assert_eq!(render(&app).await, "last:panel|last|Widgets app");
+    }
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn application_registrations_override_packages() {
+    let root = tempfile::tempdir().unwrap();
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = app(&root, &builds, || {
+        BladeEngine::new()
+            .component_prefix("widget", |_, suffix, _, out| {
+                out.escaped(suffix)?;
+                Ok(PrefixComponentRender::Direct)
+            })
+            .helper("asset", Arc::new(|_| Ok(Value::string("app helper"))))
+            .extend(|builder| builder.directive("widget_label", "app directive"))
+    });
+    assert_eq!(render(&app).await, "panel|app directive|app helper");
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+}

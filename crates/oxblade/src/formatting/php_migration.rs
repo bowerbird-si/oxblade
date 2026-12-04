@@ -1,0 +1,350 @@
+use super::{arguments::Args, dispatch, render_error};
+use crate::{
+    error::{Error, ErrorKind, Result},
+    library::{CallLimits, data_depth_error},
+    value::{Value, ValueMap, expansion_error},
+};
+use laravel_rust_format_core::{
+    ErrorKind as FormatErrorKind,
+    php::PhpKeyRef,
+    str::{Pattern, RegexLimits},
+};
+use serde_json::Value as Json;
+
+mod decode;
+pub(super) use decode::{contains_decoded_object, encode_decoded};
+
+pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
+    dispatch!(name, args, {
+        "is_array" => 1..=1, Ok(Value::Bool(is_array(args.value(0)?)));
+        "is_string" => 1..=1, Ok(Value::Bool(args.value(0)?.as_str().is_some()));
+        "is_null" => 1..=1, Ok(Value::Bool(args.value(0)?.is_null()));
+        "is_numeric" => 1..=1, Ok(Value::Bool(is_numeric(args.value(0)?)));
+        "array_key_exists" => 2..=2, array_key_exists(args);
+        "array_slice" => 2..=4, array_slice(args);
+        "array_fill" => 3..=3, array_fill(args);
+        "array_column" => 2..=3, array_column(args);
+        "json_decode" => 1..=4, decode::json_decode(args);
+        "preg_match" => 2..=2, preg_match(args);
+    })
+}
+
+fn is_numeric(value: &Value<'_>) -> bool {
+    if let Some(text) = value.as_str() {
+        return laravel_rust_format_core::PhpNumber::from_numeric_str(text).is_some();
+    }
+    match value {
+        Value::Object(object) => object.underlying().is_some_and(is_numeric),
+        _ => matches!(
+            value,
+            Value::Int(_) | Value::Float(_) | Value::Json(Json::Number(_))
+        ),
+    }
+}
+
+fn is_array(value: &Value<'_>) -> bool {
+    matches!(
+        value,
+        Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
+    )
+}
+
+fn preg_match<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let limits = RegexLimits {
+        max_subject_bytes: RegexLimits::default()
+            .max_subject_bytes
+            .min(args.limits.output),
+        max_matches: 1,
+        ..RegexLimits::default()
+    };
+    let pattern = scalar_string(args, 0)?;
+    let subject = scalar_string(args, 1)?;
+    match Pattern::with_limits(&pattern, limits).and_then(|pattern| pattern.is_match(&subject)) {
+        Ok(matched) => Ok(Value::Int(i64::from(matched))),
+        Err(error) if error.kind() == FormatErrorKind::LimitExceeded => {
+            Err(Error::new(ErrorKind::Limit, error.to_string(), None))
+        }
+        Err(error) if error.kind() == FormatErrorKind::Unsupported => {
+            Err(render_error(error.to_string()))
+        }
+        Err(_) => Ok(Value::Bool(false)),
+    }
+}
+
+fn scalar_string<'s>(args: Args<'s, '_, '_>, index: usize) -> Result<std::borrow::Cow<'s, str>> {
+    use laravel_rust_format_core::php::{self, PhpKind};
+    let value = args.value(index)?;
+    if let Some(text) = value.as_str() {
+        return Ok(text.into());
+    }
+    let kind = match value.scalar() {
+        Value::Null => PhpKind::Null,
+        Value::Bool(v) => PhpKind::Bool(v),
+        Value::Int(v) => PhpKind::Int(v),
+        Value::Float(v) => PhpKind::Float(v),
+        _ => return Err(args.invalid(index, "a string")),
+    };
+    Ok(php::strval(&super::php_values::PhpView::Scalar(kind)).into())
+}
+
+fn array_key(value: &Value<'_>) -> Result<String> {
+    Ok(match value.scalar() {
+        Value::Null => String::new(),
+        Value::Bool(value) => i64::from(value).to_string(),
+        Value::Int(value) => value.to_string(),
+        Value::Float(value) => float_key(value).to_string(),
+        Value::Str(value) => value.into_owned(),
+        _ => return Err(render_error("PHP array keys must be scalar or null")),
+    })
+}
+
+fn float_key(value: f64) -> i64 {
+    if !value.is_finite() {
+        return 0;
+    }
+    let value = value.trunc();
+    if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value) {
+        return value as i64;
+    }
+    let modulus = -(i64::MIN as f64) * 2.0;
+    ((value % modulus) as i128) as i64
+}
+
+fn array_key_exists<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let key = array_key(args.value(0)?)?;
+    let array = args.value(1)?;
+    let numeric_key = match PhpKeyRef::from_string(&key) {
+        PhpKeyRef::Int(key) => usize::try_from(key).ok(),
+        PhpKeyRef::String(_) => None,
+    };
+    Ok(Value::Bool(match array {
+        Value::List(values) => numeric_key.is_some_and(|key| key < values.len()),
+        Value::Json(Json::Array(values)) => numeric_key.is_some_and(|key| key < values.len()),
+        Value::Map(values) => values.contains_key(&key),
+        Value::Json(Json::Object(values)) => values.contains_key(&key),
+        _ => return Err(args.invalid(1, "an array")),
+    }))
+}
+
+fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+    let input = args.value(0)?;
+    if !is_array(input) {
+        return Err(args.invalid(0, "an array"));
+    }
+    if !input.owned_depth_within(args.limits.data_depth()) {
+        return Err(data_depth_error());
+    }
+    input.entries(args.limits.expansion)
+}
+
+fn array_slice<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let entries = array_entries(args)?;
+    let offset = weak_int(args, 1)?;
+    let available = entries.len();
+    let start = if offset < 0 {
+        available.saturating_sub(usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX))
+    } else {
+        index(offset).min(available)
+    };
+    let count = if args.is_null(2) {
+        available - start
+    } else {
+        let length = weak_int(args, 2)?;
+        if length < 0 {
+            (available - start)
+                .saturating_sub(usize::try_from(length.unsigned_abs()).unwrap_or(usize::MAX))
+        } else {
+            index(length).min(available - start)
+        }
+    };
+    let preserve = args.len() > 3 && weak_bool(args, 3)?;
+    let mut next = 0;
+    let mut fields = ValueMap::with_capacity(count);
+    for (key, value) in entries.into_iter().skip(start).take(count) {
+        let key = array_key(&key)?;
+        if !preserve && matches!(PhpKeyRef::from_string(&key), PhpKeyRef::Int(_)) {
+            fields.insert(next.to_string(), value);
+            next += 1;
+        } else {
+            fields.insert(key, value);
+        }
+    }
+    Ok(array_value(fields))
+}
+
+fn index(value: i64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+fn array_fill<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let start = weak_int(args, 0)?;
+    let count = weak_int(args, 1)?;
+    if !(0..=i64::from(i32::MAX)).contains(&count) {
+        return Err(args.invalid(1, "a count between 0 and 2147483647"));
+    }
+    if count == 0 {
+        return Ok(Value::List(Vec::new()));
+    }
+    start
+        .checked_add(count - 1)
+        .ok_or_else(|| render_error("PHP array index overflow"))?;
+    let value = args.value(2)?;
+    let count = index(count);
+    if count > args.limits.expansion {
+        return Err(expansion_error());
+    }
+    let mut limits = CallLimits {
+        output: args.limits.output / count,
+        expansion: args.limits.expansion / count - 1,
+        depth: args
+            .limits
+            .data_depth()
+            .checked_sub(1)
+            .ok_or_else(data_depth_error)?,
+    };
+    let depth = limits.depth;
+    fill_value_cost(value, &mut limits, depth)?;
+    Ok(if start == 0 {
+        Value::List(vec![value.clone(); count])
+    } else {
+        Value::Map(
+            (0..count)
+                .map(|offset| ((start + offset as i64).to_string(), value.clone()))
+                .collect(),
+        )
+    })
+}
+
+fn fill_value_cost(value: &Value<'_>, limits: &mut CallLimits, depth: usize) -> Result<()> {
+    match value {
+        Value::Str(text) | Value::Html(text) => {
+            limits.check_bytes(Some(text.len()))?;
+            limits.output -= text.len();
+        }
+        Value::List(values) => {
+            let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+            limits.expansion = limits
+                .expansion
+                .checked_sub(values.len())
+                .ok_or_else(expansion_error)?;
+            for item in values {
+                fill_value_cost(item, limits, depth)?;
+            }
+        }
+        Value::Map(fields) => {
+            let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+            limits.expansion = limits
+                .expansion
+                .checked_sub(fields.len())
+                .ok_or_else(expansion_error)?;
+            for (key, item) in fields {
+                limits.check_bytes(Some(key.len()))?;
+                limits.output -= key.len();
+                fill_value_cost(item, limits, depth)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn column_key(args: Args<'_, '_, '_>, index: usize) -> Result<Option<String>> {
+    if args.is_null(index) {
+        return Ok(None);
+    }
+    let value = args.value(index)?;
+    Ok(Some(match value.as_str() {
+        Some(text) => text.to_owned(),
+        None => weak_int(args, index)?.to_string(),
+    }))
+}
+
+fn column_value<'a>(row: &Value<'a>, field: &str) -> Option<Value<'a>> {
+    if let PhpKeyRef::Int(key) = PhpKeyRef::from_string(field)
+        && let Ok(index) = usize::try_from(key)
+    {
+        match row {
+            Value::List(values) => return values.get(index).cloned(),
+            Value::Json(Json::Array(values)) => return values.get(index).map(Value::Json),
+            _ => {}
+        }
+    }
+    row.field(field)
+}
+
+fn array_column<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let entries = array_entries(args)?;
+    let column = column_key(args, 1)?;
+    let index = column_key(args, 2)?;
+    let mut fields = ValueMap::new();
+    let mut latest = None;
+    for (_, row) in entries {
+        let Some(value) = (match &column {
+            Some(field) => column_value(&row, field),
+            None => Some(row.clone()),
+        }) else {
+            continue;
+        };
+        let key = if let Some(key) = index.as_deref().and_then(|field| column_value(&row, field)) {
+            array_key(&key)?
+        } else if let Some(latest) = latest {
+            let Some(next) = i64::checked_add(latest, 1) else {
+                continue;
+            };
+            next.to_string()
+        } else {
+            "0".into()
+        };
+        if let PhpKeyRef::Int(number) = PhpKeyRef::from_string(&key) {
+            latest = Some(latest.map_or(number, |latest: i64| latest.max(number)));
+        }
+        fields.insert(key, value);
+    }
+    Ok(array_value(fields))
+}
+
+fn array_value<'a>(fields: ValueMap<'a>) -> Value<'a> {
+    if fields
+        .keys()
+        .zip(0..)
+        .all(|(key, index)| PhpKeyRef::from_string(key) == PhpKeyRef::Int(index))
+    {
+        Value::List(fields.into_values().collect())
+    } else {
+        Value::Map(fields)
+    }
+}
+
+fn weak_int(args: Args<'_, '_, '_>, index: usize) -> Result<i64> {
+    use laravel_rust_format_core::PhpNumber;
+
+    let value = args.value(index)?;
+    if is_array(value) {
+        return Err(args.invalid(index, "an integer"));
+    }
+    let number = match value.scalar() {
+        Value::Int(value) => return Ok(value),
+        Value::Bool(value) => return Ok(i64::from(value)),
+        Value::Null => return Ok(0),
+        Value::Float(value) => Some(PhpNumber::Float(value)),
+        _ => value.as_str().and_then(PhpNumber::from_numeric_str),
+    };
+    match number {
+        Some(PhpNumber::Int(value)) => Ok(value),
+        Some(PhpNumber::Float(value)) if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value) => {
+            Ok(value as i64)
+        }
+        _ => Err(args.invalid(index, "an integer")),
+    }
+}
+
+fn weak_bool(args: Args<'_, '_, '_>, index: usize) -> Result<bool> {
+    let value = args.value(index)?;
+    if is_array(value) || matches!(value, Value::Object(_)) {
+        return Err(args.invalid(index, "a boolean"));
+    }
+    use laravel_rust_format_core::php;
+    Ok(php::boolval(&super::php_values::PhpView::bounded(
+        value, 0,
+    )?))
+}

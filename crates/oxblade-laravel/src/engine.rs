@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use laravel::{
     config::Config,
@@ -8,13 +12,14 @@ use laravel::{
 use oxblade::{
     engine::{Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RequestContext},
     eval::Helper,
+    extend::{ComponentContext, Output, PrefixComponentRender},
     value::{Value, ValueMap},
 };
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
 use crate::{
-    InjectedServices, RouteAliases, TRUST_KEY, TrustedNodes,
+    BladeExtensions, InjectedServices, RouteAliases, TRUST_KEY, TrustedNodes,
     commands::COMPILE_ONLY,
     finder::{Cache, FinderLoader, MailFormat, message},
     helpers::{self, fault, owned_json},
@@ -50,6 +55,7 @@ pub struct BladeEngine {
     services: BTreeMap<String, Helper>,
     helpers: BTreeMap<String, Helper>,
     extensions: Vec<Extension>,
+    package_extensions: OnceLock<BladeExtensions>,
     pub(crate) namespaces: BTreeMap<String, PathBuf>,
     pub(crate) locations: Vec<PathBuf>,
     pub(crate) catalogue: BTreeMap<String, &'static str>,
@@ -76,6 +82,7 @@ impl BladeEngine {
             services: BTreeMap::new(),
             helpers: BTreeMap::new(),
             extensions: Vec::new(),
+            package_extensions: OnceLock::new(),
             namespaces: BTreeMap::new(),
             locations: Vec::new(),
             catalogue: BTreeMap::new(),
@@ -167,8 +174,8 @@ impl BladeEngine {
 
     /// Configures core extensions, such as class components, composers or directives.
     ///
-    /// The callback runs when configuring a render. Compilation settings must be stable for
-    /// the lifetime of the engine so that cached programs can be reused.
+    /// The callback runs after package extensions when configuring a render. Compilation settings
+    /// must be stable for the lifetime of the engine so that cached programs can be reused.
     pub fn extend(
         mut self,
         configure: impl for<'a> Fn(
@@ -182,10 +189,48 @@ impl BladeEngine {
         self
     }
 
+    /// Registers an application handler for a component tag prefix.
+    ///
+    /// See [`EnvironmentBuilder::component_prefix`] for resolution order and handler inputs.
+    pub fn component_prefix(
+        self,
+        prefix: impl Into<String>,
+        render: impl Fn(
+            &str,
+            &str,
+            &ComponentContext<'_, '_>,
+            &mut Output,
+        ) -> oxblade::error::Result<PrefixComponentRender>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let prefix = prefix.into();
+        let render = Arc::new(render);
+        self.extend(move |builder| {
+            let render = Arc::clone(&render);
+            builder.component_prefix(&prefix, move |name, suffix, context, out| {
+                render(name, suffix, context, out)
+            })
+        })
+    }
+
+    pub(crate) fn boot_packages(&self, config: &Config) -> laravel::Result<()> {
+        if let Some(extensions) = crate::packages::build(config) {
+            self.package_extensions
+                .set(extensions)
+                .map_err(|_| crate::fail("Blade package extensions already booted"))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn configure<'a>(
         &self,
         mut builder: EnvironmentBuilder<FinderLoader<'a>>,
     ) -> EnvironmentBuilder<FinderLoader<'a>> {
+        if let Some(extensions) = self.package_extensions.get() {
+            builder = builder.with_registrations_from(extensions);
+        }
         for (name, helper) in &self.helpers {
             builder = builder.helper(name, Arc::clone(helper));
             if name == "vite" && !self.helpers.contains_key("@vite") {

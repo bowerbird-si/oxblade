@@ -54,6 +54,54 @@ Views live in `resources/views`, as `.blade.html` files. `route()`, `url()`, `as
 Register additional public values with `BladeEngine::allow_config`. A key outside the allow-list
 returns a render error.
 
+## Register component families
+
+Use `EnvironmentBuilder::component_prefix` to handle a family of tags with one callback.
+For example, a `badge` handler serves both `<x-badge-new />` and `<x-badge-sale />`.
+The callback receives the full name without `x-`, the suffix after the prefix and hyphen,
+and the component context. Read supplied values from `context.data()`, the attribute bag
+from `context.attributes()`, and rendered slots from `context.slots()`.
+
+The callback can write to the bounded output buffer and return `PrefixComponentRender::Direct`,
+or return `PrefixComponentRender::View` with a view name. The view receives the same props,
+attributes and slots. A dynamic component name follows the same resolution order.
+Exact aliases and class components take priority, followed by the longest matching prefix
+and then anonymous component views. An app can use the same callback with
+`BladeEngine::component_prefix`.
+
+## Extend Blade from a package
+
+Call `register_blade_extensions` from the package's service provider configuration hook.
+The callback receives the application's final configuration at boot.
+
+```rust
+use laravel::{config::{Config, Env}, foundation::ServiceProvider};
+use oxblade::extend::PrefixComponentRender;
+use oxblade_laravel::register_blade_extensions;
+
+pub struct BadgeProvider;
+
+impl ServiceProvider for BadgeProvider {
+    fn config(&self, config: &mut Config, _: &Env) {
+        register_blade_extensions(config, |blade, _| {
+            blade
+                .component_prefix("badge", |_, suffix, _, out| {
+                    out.raw("<strong>")?;
+                    out.escaped(suffix)?;
+                    out.raw("</strong>")?;
+                    Ok(PrefixComponentRender::Direct)
+                })
+                .directive("badge_label", "Badges")
+        });
+    }
+}
+```
+
+In an app that uses `BladeServiceProvider`, add `providers.add(BadgeProvider)` to use
+`<x-badge-new />` and `@badge_label()`. Blade builds package registrations once at boot
+in provider order. Later packages can replace named directives, components and helpers.
+The application's own `BladeEngine` registrations and `.extend(..)` callbacks apply last.
+
 ## Move PHP Blade views across
 
 The `oxblade` command converts `.blade.php` views to `.blade.html`, rewriting PHP expressions as Rust ones

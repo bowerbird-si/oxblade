@@ -1467,7 +1467,8 @@ Slot rules:
 - Before a component's children run, its incoming data is installed, so a child's `@aware` sees values
   passed explicitly; an explicit `None` is kept apart from an absent prop, and the nearest rendering component
   wins.
-- Resolution order is Blade's: registered aliases and class components first, then the anonymous lookup.
+- Registered aliases and exact class components take priority, followed by the longest matching
+  component prefix and then anonymous lookup.
 - If a component fails, the error carries the chain of components and the call site, and nothing of the
   failed render is written.
 
@@ -1864,6 +1865,7 @@ views today.
 | Constructor injection | `#[inject]` fields | Adjusted | Built services only, as for `@inject` |
 | Inline components (`render()` returns a string), and `render()` returning a closure over the data | `fn template() -> &'static str`, `fn render(&self, data) -> String` | Adjusted | |
 | `Blade::component`, `componentNamespace`, `anonymousComponentPath`, `anonymousComponentNamespace`, `aliasComponent`, `withoutComponentTags` | builder methods of the same names | Same | |
+| Component families built with prefixed `Blade::component` aliases | `EnvironmentBuilder::component_prefix`, `BladeEngine::component_prefix` | Adjusted | One registration handles a prefix followed by a hyphen and a nonempty suffix. The callback sees the full name, suffix, props, attributes and slots and can return bounded output or a named view. |
 
 **Translations, assets and debugging**
 
@@ -1885,6 +1887,7 @@ views today.
 | `View::nest`, `renderWhen`, `renderUnless`, `renderEach` | `nest`, `render_when`, `render_unless`, `render_each` | Adjusted | Uses the active request. Nesting attaches rendered child markup and repeated partials get isolated item scopes. The host `render_each` helper takes an owned `serde_json::Value` containing a list or map. Use `EachFallback::View(name)` to render a fallback view, or `EachFallback::Html(laravel::view::Html::raw(markup))` for explicitly trusted markup. For an HTML fallback, the partial name must resolve to a Blade view so its engine's render limits apply. The adapter does not interpret `raw\|` in host-supplied strings. |
 | `Blade::render($string, $data)`, `Blade::renderComponent` | `Environment::render_str`, `Environment::render_component` | Adjusted | Both methods use the loader and extensions on the existing environment. Component rendering accepts a prop map and uses an empty slot. |
 | `Blade::directive`, `bindDirective` | `.directive(..)`, `.directive_fn(..)` | Adjusted | [Extending](#extending-rust-blade): PHP directives return PHP code; ours expand to template source or run a Rust function |
+| Package service provider Blade extensions | `oxblade_laravel::register_blade_extensions` | Adjusted | Provider config hooks collect registrations. The Blade service provider builds them once at boot, in provider order, before application registrations. |
 | `prepareStringsForCompilationUsing` | `.prepare_source(..)` | Same | Sees the original source, as in Laravel |
 | `Blade::precompiler`, `Blade::extend` | `.precompiler(..)` | Adjusted | Laravel runs these after raw blocks are set aside and component tags compiled to PHP; here they see the source with `@verbatim`, `@php`/`@code` and comments masked. Extensions that rewrite PHP output have no equivalent |
 | `view:cache` | `blade:cache` | Adjusted | Compiles every view and fails on an error; compiled programs live in each process's memory, so there is nothing on disk to warm |
@@ -1932,8 +1935,10 @@ The adapter's `BladeEngine::helper` registers the runtime callback.
   first. They are synchronous and return a `Shape` type, so `check` knows what they add.
 - **Precompilers** run on the source before lexing, as Blade's do.
 
-A package does the same in its own service provider, and its directives, components and helpers are
-namespaced by the package's view namespace where Blade's are.
+A Laravel for Rust package calls `register_blade_extensions` from its provider's `config` hook. The
+adapter runs those callbacks at boot with the final configuration and reuses the registrations for
+renders. Later packages can replace named directives, components and helpers. The application's
+`BladeEngine` registrations and `.extend(..)` callbacks apply after package registrations.
 
 ## Where logic should go
 
@@ -2232,6 +2237,7 @@ only public framework API:
 | Session, CSRF, old input | `Template::session()` (token and old input), `Template::old_input()`; never the ambient `session::csrf_field()` |
 | URLs | `url::to`, `url::vendor_asset`, `url::route(handler, params)` (typed; the alias table calls it), and `url::route_named` with `url::Params` once [#828](https://github.com/laravel/rust-framework/pull/828) lands |
 | `@inject`, class components' `#[inject]` | services registered with `app.instance(..)`, taken at boot |
+| Package Blade extensions | `ServiceProvider::config` collects contributions in provider order, `ServiceProvider::boot` builds them once |
 | `@context` | `laravel::context` |
 | `@can` | the framework's policies, run by the handler into an abilities snapshot |
 | Vite, CSP nonce, head tags | `view::vite`, `view::csp_nonce`, `head::render` (`@js` is the engine's own: the framework's `view::js` always writes ``JSON.parse(`…`)`` with backticks, which isn't PHP's `Js::from`) |
@@ -2483,7 +2489,7 @@ scalar prop type the same way. Use `[helpers]` to map a pure item method, with a
 | `empty($x)`, `isset($x)` | `blank(x)`, `isset(x)` | Automatic |
 | `$loop->first`, `$loop->iteration` | `loop.first`, `loop.iteration` | Automatic |
 | `@foreach ($a as $k => [$x, $y])`, `@for ($i = 0; $i < $n; $i++)` | `@foreach ((k, [x, y]) in a)`, `@for (i in 0..n)` | Automatic for canonical `for` loops |
-| `@props(['a', 'b' => false])` | `@props(a, b: bool = false)` | Automatic; types from defaults |
+| `@props(['a', 'b' => false])` | `@props(a, b = false)` | Automatic. A default doesn't fix the prop's type, since callers may pass other types; declare a type in `[types]` to get `b: bool = false` |
 | `number_format`, `round`, `Str::*`, `Str::of()->…`, `Number::*`, `Carbon::parse(..)->…`, `now()` | the formatting helpers and methods | Automatic |
 | About 80 PHP functions (`sprintf`, `in_array`, `implode`, `ucfirst`, `str_replace`, `nl2br`, `array_*`) | methods or PHP-exact helpers | Automatic, from a built-in table |
 | `route('n', $p)` | `route('n', p)` | Automatic; names kept |
@@ -2495,6 +2501,8 @@ scalar prop type the same way. Use `[helpers]` to map a pure item method, with a
 | `request()->…`, `auth()->…`, `Feature::active(..)` | shared values named in the config | Automatic when mapped |
 | Queries, HTTP, cache and files inside `@php` or expressions | TODO | Manual: a view-model field |
 | `<?php … ?>`, PHP classes or functions with no mapping | TODO | Manual |
+
+Every `php::` call the CLI emits is checked against the runtime's function table; a function the runtime doesn't provide becomes a `php-function` TODO, counted as pending in the report.
 
 `oxblade-migrate.toml` holds the app's mappings:
 

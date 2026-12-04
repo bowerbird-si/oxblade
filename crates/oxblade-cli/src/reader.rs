@@ -1,6 +1,11 @@
 //! Temporary lossless Blade reader. All ranges refer to the unchanged input.
 
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
+
+use oxblade::{
+    lexer::{DirectiveTable, Mode, TokenKind, lex},
+    span::FileId,
+};
 
 pub(crate) struct Token<'a> {
     pub(crate) start: usize,
@@ -32,12 +37,16 @@ pub(crate) enum Kind<'a> {
 }
 
 pub(crate) fn read(source: &str) -> Vec<Token<'_>> {
+    let mut tags = component_tags(source);
     let mut tokens = Vec::new();
     let mut start = 0;
     let mut cursor = 0;
     while cursor < source.len() {
         let tail = &source[cursor..];
-        if let Some((len, kind)) = at(tail, source[..cursor].chars().next_back()) {
+        let token = tags
+            .remove(&cursor)
+            .or_else(|| at(tail, source[..cursor].chars().next_back()));
+        if let Some((len, kind)) = token {
             if cursor > start {
                 tokens.push(Token {
                     start,
@@ -100,21 +109,6 @@ pub(crate) fn at(s: &str, previous: Option<char>) -> Option<(usize, Kind<'_>)> {
         let end = outside_strings(s, 3, "?>").map_or(s.len(), |pos| pos + 2);
         return Some((end, Kind::RawPhp));
     }
-    if let Some((name_start, slot)) = tag_start(s) {
-        let attrs = name_start
-            + s[name_start..]
-                .find(|ch: char| ch.is_whitespace() || ch == '/' || ch == '>')
-                .unwrap_or(s.len() - name_start);
-        let end = tag_end(s, attrs);
-        return Some(end.map_or((s.len(), Kind::Incomplete), |end| {
-            let kind = if slot {
-                Kind::Slot { attributes: attrs }
-            } else {
-                Kind::Component { attributes: attrs }
-            };
-            (end, kind)
-        }));
-    }
     if !s.starts_with('@') || previous.is_some_and(|c| c.is_alphanumeric() || c == '_') {
         return None;
     }
@@ -170,44 +164,27 @@ fn find_word(s: &str, start: usize, word: &str) -> Option<usize> {
     (start..s.len()).find(|&index| s.get(index..).is_some_and(|tail| fixed_word(tail, word)))
 }
 
-fn tag_start(s: &str) -> Option<(usize, bool)> {
-    let start = if s.starts_with("</") {
-        2
-    } else if s.starts_with('<') {
-        1
-    } else {
-        return None;
-    };
-    let tail = &s[start..];
-    (tail.starts_with("x-") || tail.starts_with("x:")).then(|| {
-        (
-            start,
-            tail.starts_with("x-slot:") || fixed_word(tail, "x-slot"),
-        )
-    })
-}
-
-fn tag_end(s: &str, start: usize) -> Option<usize> {
-    let mut pos = start;
-    let mut quote = None;
-    while pos < s.len() {
-        let tail = s.get(pos..)?;
-        if tail.starts_with(['@', '{'])
-            && let Some((len, _)) = at(tail, s[..pos].chars().next_back())
-        {
-            pos += len;
-            continue;
-        }
-        let ch = tail.chars().next()?;
-        match quote {
-            Some(q) if ch == q => quote = None,
-            None if matches!(ch, '\'' | '"') => quote = Some(ch),
-            None if ch == '>' => return Some(pos + 1),
-            _ => {}
-        }
-        pos += ch.len_utf8();
+fn component_tags(source: &str) -> BTreeMap<usize, (usize, Kind<'_>)> {
+    if !source.contains("<x-") && !source.contains("<x:") {
+        return BTreeMap::new();
     }
-    None
+    lex(FileId(0), source, &DirectiveTable::new(), Mode::Lossless)
+        .tokens
+        .into_iter()
+        .filter_map(|token| {
+            let TokenKind::Tag(tag) = token.kind else {
+                return None;
+            };
+            let start = token.span.start as usize;
+            let attributes = tag.attributes.start as usize - start;
+            let kind = if tag.is_slot() {
+                Kind::Slot { attributes }
+            } else {
+                Kind::Component { attributes }
+            };
+            Some((start, (token.span.end as usize - start, kind)))
+        })
+        .collect()
 }
 
 pub(crate) fn balanced(s: &str, open: usize) -> Option<usize> {

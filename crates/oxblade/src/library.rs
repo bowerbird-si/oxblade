@@ -171,6 +171,14 @@ fn reborrow<'a, 'c>(args: &'c mut [Arg<'a, '_>]) -> Vec<Arg<'a, 'c>> {
         .collect()
 }
 
+/// Tests whether the engine dispatches the named built-in `php::` function.
+///
+/// Pass the full path, such as `php::is_numeric`. This checks the same dispatch used by
+/// templates. Application helpers are outside this registry.
+pub fn has_php_function(path: &str) -> bool {
+    path.starts_with("php::") && function(path, Vec::new()).is_some()
+}
+
 /// Dispatches a built-in function, then the collection and formatting libraries.
 pub fn function<'a>(path: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
     function_with_limits(path, args, CallLimits::default())

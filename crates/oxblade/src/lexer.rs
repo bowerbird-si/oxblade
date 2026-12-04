@@ -11,6 +11,7 @@ use crate::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod ends;
+mod tag_shape;
 use ends::{Ends, Scan};
 
 /// Registered names that extend the built-in directive inventory.
@@ -316,21 +317,34 @@ impl Lexer<'_> {
             let name_end = take_while(&self.masked, name_start, |b| {
                 word(b) || matches!(b, b'-' | b'.' | b':')
             });
-            if name_start == name_end {
+            if name_start == name_end
+                || !self
+                    .masked
+                    .get(name_end)
+                    .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+            {
                 continue;
             }
             let Some(end_at) = ends.find(&self.masked, name_end, Scan::Tag, self.mode, || {
                 tag_end(&self.masked, name_end, self.mode)
             }) else {
-                self.error(at, name_end, "unclosed component tag");
                 continue;
             };
             let closing = name_at != start;
             let self_closing = !closing && self.masked.get(end_at.wrapping_sub(1)) == Some(&b'/');
+            let attrs_end = end_at - usize::from(self_closing);
+            let attrs = &self.masked[name_end..attrs_end];
+            if if closing {
+                !attrs.iter().all(u8::is_ascii_whitespace)
+            } else {
+                !tag_shape::attributes(attrs, self.mode)
+            } {
+                continue;
+            }
             let name = self.source[name_start..name_end].to_owned();
             let tag = Tag {
                 name,
-                attributes: self.span(name_end, end_at - usize::from(self_closing)),
+                attributes: self.span(name_end, attrs_end),
                 closing,
                 self_closing,
             };

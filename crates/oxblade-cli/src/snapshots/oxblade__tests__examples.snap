@@ -212,11 +212,11 @@ expression: snapshot
 <x-demo-button variant="ghost" href="/help" type="submit" :data-count="3">Help</x-demo-button>
 
 === 39.1 Props and attribute merging ===
-@props(variant: String = 'primary', href = None)
+@props(variant = 'primary', href = None)
 @if (php::boolval(href))
-<a {{ attributes.merge({ class: 'btn btn-' + variant }).except('type') }} href="{{ href }}">{{ slot }}</a>
+<a {{ attributes.merge({ class: format('btn btn-{}', php::strval(variant)) }).except('type') }} href="{{ href }}">{{ slot }}</a>
 @else
-<button {{ attributes.merge({ type: 'button', class: 'btn btn-' + variant }) }}>{{ slot }}</button>
+<button {{ attributes.merge({ type: 'button', class: format('btn btn-{}', php::strval(variant)) }) }}>{{ slot }}</button>
 @endif
 
 === 40.0 Named slots and slot attributes ===
@@ -242,11 +242,11 @@ expression: snapshot
 </x-demo-menu>
 
 === 41.1 @aware: a child reads its parent's prop ===
-@props(color: String = 'gray')
+@props(color = 'gray')
 <ul class="menu menu-{{ color }}">{{ slot }}</ul>
 
 === 41.2 @aware: a child reads its parent's prop ===
-@aware(color: String = 'gray')
+@aware(color = 'gray')
 <li class="item text-{{ color }}">{{ slot }}</li>
 
 === 42.0 Index components ===
@@ -259,16 +259,16 @@ expression: snapshot
 <div class="tabs" role="tablist">{{ slot }}</div>
 
 === 42.2 Index components ===
-@props(active: bool = false)
-<button @class(['tab', 'is-active' => active]) role="tab">{{ slot }}</button>
+@props(active = false)
+<button @class(['tab', 'is-active' => php::boolval(active)]) role="tab">{{ slot }}</button>
 
 === 43.0 Shorthand, Alpine and bare attributes ===
 <x-demo-badge :$count pill x-show="open" ::class="{ 'is-new': fresh }" />
 <x-demo-badge :count="php::floatval(count) * 2.0" />
 
 === 43.1 Shorthand, Alpine and bare attributes ===
-@props(count: i64 = 0, pill: bool = false)
-<span {{ attributes.class(['badge', 'badge-pill' => pill]) }}>{{ count }}</span>
+@props(count = 0, pill = false)
+<span {{ attributes.class(['badge', 'badge-pill' => php::boolval(pill)]) }}>{{ count }}</span>
 
 === 44.0 Splitting the attribute bag ===
 <x-demo-input label="Email" class="field" name="email" required placeholder="you@example.com" />
@@ -288,8 +288,8 @@ expression: snapshot
 @endcomponent
 
 === 45.1 Dynamic and legacy components ===
-@props(type: String = 'info', title = None)
-<div {{ attributes.class(['alert', 'alert-' + type]) }}>@if (php::boolval(title))<b>{{ title }}</b> @endif{{ slot }}</div>
+@props(type = 'info', title = None)
+<div {{ attributes.class(['alert', format('alert-{}', php::strval(type))]) }}>@if (php::boolval(title))<b>{{ title }}</b> @endif{{ slot }}</div>
 
 === 46.0 A class component ===
 <x-alert type="error" message="Card declined" />

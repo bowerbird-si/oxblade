@@ -1,0 +1,3 @@
+@props(size = 40)
+@let(s = if php::is_numeric(size) { format('{}px', php::strval(size)) } else { size })
+<div style="width:{{ s }}"></div>
