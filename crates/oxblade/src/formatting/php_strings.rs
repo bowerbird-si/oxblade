@@ -1,6 +1,6 @@
-use super::arguments::{Args, formatted};
+use super::arguments::{Args, formatted, text_bytes, text_list};
 use super::php_values::{PhpView, from_php};
-use super::{dispatch, render_error};
+use super::{dispatch, string_search, upstream};
 use crate::error::Result;
 use crate::value::Value;
 use laravel_rust_format_core::php;
@@ -31,18 +31,32 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "substr" => 2..=3, text_bytes(php::substr(args.str(0)?, args.int(1)?, args.opt_int(2)?));
         "strlen" => 1..=1, Ok(Value::Int(upstream(php::strlen(&view(0)?))? as i64));
         "mb_substr" => 2..=3, formatted(upstream(php::mb_substr(args.str(0)?, args.int(1)?, args.opt_int(2)?))?.to_owned());
-        "mb_strlen" => 1..=1, Ok(Value::Int(php::mb_strlen(args.str(0)?) as i64));
+        "mb_strlen" => 1..=2, string_search::length(args.str(0)?, args.opt_str(1)?);
+        "mb_strpos" => 2..=4, string_search::position(args.str(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_str(3)?);
+        "substr_count" => 2..=4, string_search::count(args.str(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_int(3)?);
+        "mb_strtoupper" => 1..=1, formatted(laravel_rust_format_core::str::upper(args.str(0)?));
+        "mb_strtolower" => 1..=1, formatted(laravel_rust_format_core::str::lower(args.str(0)?));
         "mb_strwidth" => 1..=1, Ok(Value::Int(php::mb_strwidth(args.str(0)?) as i64));
         "mb_strimwidth" => 3..=4, formatted(upstream(php::mb_strimwidth(
             args.str(0)?, args.int(1)?, args.int(2)?, args.str_or(3, "")?
         ))?);
-        "mb_str_split" => 1..=2, Ok(strings(upstream(php::mb_str_split(args.str(0)?, args.int_or(1, 1)?))?));
-        "str_word_count" => 1..=2, Ok(Value::Int(php::str_word_count(args.str(0)?, args.opt_str(1)?) as i64));
+        "mb_str_split" => 1..=2, Ok(text_list(upstream(php::mb_str_split(args.str(0)?, args.int_or(1, 1)?))?));
+        "str_word_count" => 1..=3, {
+            let characters = if args.len() < 3 && (args.is_null(1) || super::arguments::string(args.value(1)?).is_some()) {
+                args.opt_str(1)?
+            } else {
+                if args.int_or(1, 0)? != 0 {
+                    return Err(args.invalid(1, "word-count mode 0"));
+                }
+                args.opt_str(2)?
+            };
+            Ok(Value::Int(php::str_word_count(args.str(0)?, characters) as i64))
+        };
         "implode" => 1..=2, {
             let (separator, parts) = if args.len() == 1 { ("", view(0)?) } else { (args.str(0)?, view(1)?) };
             formatted(upstream(php::implode(separator, &parts))?)
         };
-        "explode" => 2..=3, Ok(strings(upstream(php::explode(args.str(0)?, args.str(1)?, args.int_or(2, i64::MAX)?))?));
+        "explode" => 2..=3, Ok(text_list(upstream(php::explode(args.str(0)?, args.str(1)?, args.int_or(2, i64::MAX)?))?));
         "addslashes" => 1..=1, formatted(php::addslashes(args.str(0)?));
         "stripslashes" => 1..=1, formatted(php::stripslashes(args.str(0)?));
         "quotemeta" => 1..=1, formatted(php::quotemeta(args.str(0)?));
@@ -66,14 +80,16 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             let allowed = if args.len() == 1 { PhpView::from_value(&Value::Null)? } else { view(1)? };
             formatted(php::strip_tags(args.str(0)?, &allowed))
         };
-        "htmlspecialchars" | "htmlspecialchars_with" => 1..=3,
-            formatted(php::htmlspecialchars_with(args.str(0)?, flags(1)?, args.bool_or(2, true)?));
+        "htmlspecialchars" | "htmlspecialchars_with" => 1..=4,
+            formatted(php::htmlspecialchars_with(args.str(0)?, flags(1)?, double_encode(args)?));
         "htmlspecialchars_decode" | "htmlspecialchars_decode_with" => 1..=2,
             formatted(php::htmlspecialchars_decode_with(args.str(0)?, flags(1)?));
-        "html_entity_decode" | "html_entity_decode_with" => 1..=2,
-            formatted(php::html_entity_decode_with(args.str(0)?, flags(1)?));
-        "htmlentities" | "htmlentities_with" => 1..=3,
-            formatted(php::htmlentities_with(args.str(0)?, flags(1)?, args.bool_or(2, true)?));
+        "html_entity_decode" | "html_entity_decode_with" => 1..=3, {
+            utf8_encoding(args, 2)?;
+            formatted(php::html_entity_decode_with(args.str(0)?, flags(1)?))
+        };
+        "htmlentities" | "htmlentities_with" => 1..=4,
+            formatted(php::htmlentities_with(args.str(0)?, flags(1)?, double_encode(args)?));
         "e" | "e_with" => 1..=2, formatted(upstream(php::e_with(&view(0)?, args.bool_or(1, true)?))?);
     })
 }
@@ -101,21 +117,23 @@ fn trim<'a>(name: &str, value: &str, mask: Option<&str>) -> Result<Value<'a>> {
     )
 }
 
-fn text_bytes<'a>(bytes: impl AsRef<[u8]>) -> Result<Value<'a>> {
-    let text =
-        std::str::from_utf8(bytes.as_ref()).map_err(|error| render_error(error.to_string()))?;
-    formatted(text.to_owned())
+fn utf8_encoding(args: Args<'_, '_, '_>, index: usize) -> Result<()> {
+    match args.opt_str(index)? {
+        None => Ok(()),
+        Some(encoding) if encoding.eq_ignore_ascii_case("UTF-8") || encoding.is_empty() => Ok(()),
+        Some(_) => Err(args.invalid(index, "a UTF-8 encoding")),
+    }
 }
 
-fn strings<'a>(values: Vec<&str>) -> Value<'a> {
-    Value::List(
-        values
-            .into_iter()
-            .map(|value| Value::string(value.to_owned()))
-            .collect(),
-    )
-}
-
-fn upstream<T>(value: laravel_rust_format_core::Result<T>) -> Result<T> {
-    value.map_err(|error| render_error(error.to_string()))
+fn double_encode(args: Args<'_, '_, '_>) -> Result<bool> {
+    if args.len() == 3
+        && matches!(
+            args.value(2)?,
+            Value::Bool(_) | Value::Json(serde_json::Value::Bool(_))
+        )
+    {
+        return args.bool_or(2, true);
+    }
+    utf8_encoding(args, 2)?;
+    args.bool_or(3, true)
 }

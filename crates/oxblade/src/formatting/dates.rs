@@ -1,12 +1,14 @@
 use super::arguments::{Args, formatted};
-use super::{dispatch, render_error};
+use super::{dispatch, render_error, upstream};
 use crate::error::Result;
 use crate::value::{Object, Value};
 use jiff::civil::{Date, DateTime, Weekday};
 use jiff::fmt::temporal::DateTimeParser;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
-use laravel_rust_format_core::carbon::{self, CalendarUnit, DifferenceOptions, Locale, Relative};
+use laravel_rust_format_core::carbon::{
+    self, CalendarUnit, CarbonInput, DifferenceOptions, Locale, Relative,
+};
 use std::any::Any;
 
 #[derive(Debug)]
@@ -73,14 +75,10 @@ fn parse(input: &str) -> Result<ZonedDateTime> {
     }
     if !input.contains('[') {
         if let Ok(date) = input.parse::<DateTime>() {
-            return date
-                .to_zoned_datetime(TimeZone::UTC)
-                .map_err(|error| render_error(error.to_string()));
+            return upstream(CarbonInput::to_zoned_datetime(&date));
         }
         if let Ok(date) = input.parse::<Date>() {
-            return date
-                .to_zoned_datetime(TimeZone::UTC)
-                .map_err(|error| render_error(error.to_string()));
+            return upstream(CarbonInput::to_zoned_datetime(&date));
         }
     }
     Err(render_error(format!(
@@ -97,23 +95,23 @@ pub(super) fn method<'a>(
     let other = |index| date_arg(args, index);
     let date_result = |result| receiver.wrap_result(result);
     let optional_date_result = |result: laravel_rust_format_core::Result<Option<ZonedDateTime>>| {
-        Ok(convert(result)?.map_or(Value::Bool(false), |date| receiver.wrap(date)))
+        Ok(upstream(result)?.map_or(Value::Bool(false), |date| receiver.wrap(date)))
     };
     let now = || receiver.now.as_ref().ok_or_else(no_clock);
     let result = dispatch!(name, args, {
-        "format" => 1..=1, formatted(carbon::format(date, args.str(0)?));
-        "to_iso_string" => 0..=0, Ok(carbon::to_iso_string(date).map_or(Value::Null, Value::string));
-        "to_iso8601_string" => 0..=0, formatted(carbon::to_iso8601_string(date));
-        "to_date_string" => 0..=0, formatted(carbon::to_date_string(date));
-        "to_time_string" => 0..=0, formatted(carbon::to_time_string(date));
-        "to_date_time_string" => 0..=0, formatted(carbon::to_date_time_string(date));
-        "to_formatted_date_string" => 0..=0, formatted(carbon::to_formatted_date_string(date));
-        "to_day_date_time_string" => 0..=0, formatted(carbon::to_day_date_time_string(date));
-        "to_atom_string" => 0..=0, formatted(carbon::to_atom_string(date));
-        "to_cookie_string" => 0..=0, formatted(carbon::to_cookie_string(date));
-        "to_rfc2822_string" => 0..=0, formatted(carbon::to_rfc2822_string(date));
-        "to_rss_string" => 0..=0, formatted(carbon::to_rss_string(date));
-        "to_w3c_string" => 0..=0, formatted(carbon::to_w3c_string(date));
+        "format" => 1..=1, formatted(upstream(carbon::format(date, args.str(0)?))?);
+        "to_iso_string" => 0..=0, Ok(upstream(carbon::to_iso_string(date))?.map_or(Value::Null, Value::string));
+        "to_iso8601_string" => 0..=0, formatted(upstream(carbon::to_iso8601_string(date))?);
+        "to_date_string" => 0..=0, formatted(upstream(carbon::to_date_string(date))?);
+        "to_time_string" => 0..=0, formatted(upstream(carbon::to_time_string(date))?);
+        "to_date_time_string" | "to_datetime_string" => 0..=0, formatted(upstream(carbon::to_date_time_string(date))?);
+        "to_formatted_date_string" => 0..=0, formatted(upstream(carbon::to_formatted_date_string(date))?);
+        "to_day_date_time_string" => 0..=0, formatted(upstream(carbon::to_day_date_time_string(date))?);
+        "to_atom_string" => 0..=0, formatted(upstream(carbon::to_atom_string(date))?);
+        "to_cookie_string" => 0..=0, formatted(upstream(carbon::to_cookie_string(date))?);
+        "to_rfc2822_string" => 0..=0, formatted(upstream(carbon::to_rfc2822_string(date))?);
+        "to_rss_string" => 0..=0, formatted(upstream(carbon::to_rss_string(date))?);
+        "to_w3c_string" => 0..=0, formatted(upstream(carbon::to_w3c_string(date))?);
         "locale" => 0..=1, {
             if args.len() == 0 {
                 return Ok(Value::string(receiver.locale.code()));
@@ -124,15 +122,15 @@ pub(super) fn method<'a>(
                 locale: Locale::new(args.str(0)?),
             }))
         };
-        "iso_format" | "iso_format_in" => 1..=2, formatted(carbon::iso_format_in(
+        "iso_format" | "iso_format_in" => 1..=2, formatted(upstream(carbon::iso_format_in(
             args.opt_str(1)?.map_or(receiver.locale, Locale::new), date, args.str(0)?
-        ));
-        "translated_format" | "translated_format_in" => 1..=2, formatted(carbon::translated_format_in(
+        ))?);
+        "translated_format" | "translated_format_in" => 1..=2, formatted(upstream(carbon::translated_format_in(
             args.opt_str(1)?.map_or(receiver.locale, Locale::new), date, args.str(0)?
-        ));
-        "calendar" | "calendar_in" => 0..=2, formatted(carbon::calendar_in(
+        ))?);
+        "calendar" | "calendar_in" => 0..=2, formatted(upstream(carbon::calendar_in(
             args.opt_str(1)?.map_or(receiver.locale, Locale::new), date, other_or_now(receiver, args)?
-        ));
+        ))?);
         "diff_for_humans" | "diff_for_humans_in" => 0..=2, {
             let relative = if args.is_null(0) {
                 Relative::Now(receiver.now.as_ref().ok_or_else(no_clock)?.clone())
@@ -140,51 +138,51 @@ pub(super) fn method<'a>(
                 Relative::To(&as_date(args.value(0)?).ok_or_else(|| args.invalid(0, "a date"))?.date)
             };
             let locale = args.opt_str(1)?.map_or(receiver.locale, Locale::new);
-            formatted(carbon::diff_for_humans_in(locale, date, relative))
+            formatted(upstream(carbon::diff_for_humans_in(locale, date, relative))?)
         };
-        "is_past" => 0..=0, Ok(Value::Bool(carbon::is_past(date, now()?)));
-        "is_future" => 0..=0, Ok(Value::Bool(carbon::is_future(date, now()?)));
-        "is_now_or_past" => 0..=0, Ok(Value::Bool(carbon::is_now_or_past(date, now()?)));
-        "is_now_or_future" => 0..=0, Ok(Value::Bool(carbon::is_now_or_future(date, now()?)));
-        "is_today" => 0..=0, Ok(Value::Bool(carbon::is_today(date, now()?)));
-        "is_tomorrow" => 0..=0, Ok(Value::Bool(convert(carbon::is_tomorrow(date, now()?))?));
-        "is_yesterday" => 0..=0, Ok(Value::Bool(convert(carbon::is_yesterday(date, now()?))?));
-        "is_weekday" => 0..=0, Ok(Value::Bool(carbon::is_weekday(date)));
-        "is_weekend" => 0..=0, Ok(Value::Bool(carbon::is_weekend(date)));
-        "is_monday" => 0..=0, Ok(Value::Bool(carbon::is_monday(date)));
-        "is_tuesday" => 0..=0, Ok(Value::Bool(carbon::is_tuesday(date)));
-        "is_wednesday" => 0..=0, Ok(Value::Bool(carbon::is_wednesday(date)));
-        "is_thursday" => 0..=0, Ok(Value::Bool(carbon::is_thursday(date)));
-        "is_friday" => 0..=0, Ok(Value::Bool(carbon::is_friday(date)));
-        "is_saturday" => 0..=0, Ok(Value::Bool(carbon::is_saturday(date)));
-        "is_sunday" => 0..=0, Ok(Value::Bool(carbon::is_sunday(date)));
-        "is_leap_year" => 0..=0, Ok(Value::Bool(carbon::is_leap_year(date)));
-        "is_long_year" => 0..=0, Ok(Value::Bool(carbon::is_long_year(date)));
-        "is_long_iso_year" => 0..=0, Ok(Value::Bool(carbon::is_long_iso_year(date)));
-        "is_last_of_month" => 0..=0, Ok(Value::Bool(carbon::is_last_of_month(date)));
+        "is_past" => 0..=0, Ok(Value::Bool(upstream(carbon::is_past(date, now()?))?));
+        "is_future" => 0..=0, Ok(Value::Bool(upstream(carbon::is_future(date, now()?))?));
+        "is_now_or_past" => 0..=0, Ok(Value::Bool(upstream(carbon::is_now_or_past(date, now()?))?));
+        "is_now_or_future" => 0..=0, Ok(Value::Bool(upstream(carbon::is_now_or_future(date, now()?))?));
+        "is_today" => 0..=0, Ok(Value::Bool(upstream(carbon::is_today(date, now()?))?));
+        "is_tomorrow" => 0..=0, Ok(Value::Bool(upstream(carbon::is_tomorrow(date, now()?))?));
+        "is_yesterday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_yesterday(date, now()?))?));
+        "is_weekday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_weekday(date))?));
+        "is_weekend" => 0..=0, Ok(Value::Bool(upstream(carbon::is_weekend(date))?));
+        "is_monday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_monday(date))?));
+        "is_tuesday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_tuesday(date))?));
+        "is_wednesday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_wednesday(date))?));
+        "is_thursday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_thursday(date))?));
+        "is_friday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_friday(date))?));
+        "is_saturday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_saturday(date))?));
+        "is_sunday" => 0..=0, Ok(Value::Bool(upstream(carbon::is_sunday(date))?));
+        "is_leap_year" => 0..=0, Ok(Value::Bool(upstream(carbon::is_leap_year(date))?));
+        "is_long_year" => 0..=0, Ok(Value::Bool(upstream(carbon::is_long_year(date))?));
+        "is_long_iso_year" => 0..=0, Ok(Value::Bool(upstream(carbon::is_long_iso_year(date))?));
+        "is_last_of_month" => 0..=0, Ok(Value::Bool(upstream(carbon::is_last_of_month(date))?));
         "is_start_of_day" | "is_start_of_day_with_precision" => 0..=1,
-            Ok(Value::Bool(carbon::is_start_of_day_with_precision(date, args.bool_or(0, false)?)));
+            Ok(Value::Bool(upstream(carbon::is_start_of_day_with_precision(date, args.bool_or(0, false)?))?));
         "is_end_of_day" | "is_end_of_day_with_precision" => 0..=1,
-            Ok(Value::Bool(carbon::is_end_of_day_with_precision(date, args.bool_or(0, false)?)));
+            Ok(Value::Bool(upstream(carbon::is_end_of_day_with_precision(date, args.bool_or(0, false)?))?));
         "is_start_of_day_with_interval" => 1..=1,
-            Ok(Value::Bool(convert(carbon::is_start_of_day_with_interval(date, span_arg(args)?))?));
+            Ok(Value::Bool(upstream(carbon::is_start_of_day_with_interval(date, span_arg(args)?))?));
         "is_end_of_day_with_interval" => 1..=1,
-            Ok(Value::Bool(convert(carbon::is_end_of_day_with_interval(date, span_arg(args)?))?));
-        "eq" => 1..=1, Ok(Value::Bool(carbon::eq(date, other(0)?)));
-        "ne" => 1..=1, Ok(Value::Bool(carbon::ne(date, other(0)?)));
-        "lt" => 1..=1, Ok(Value::Bool(carbon::lt(date, other(0)?)));
-        "lte" => 1..=1, Ok(Value::Bool(carbon::lte(date, other(0)?)));
-        "gt" => 1..=1, Ok(Value::Bool(carbon::gt(date, other(0)?)));
-        "gte" => 1..=1, Ok(Value::Bool(carbon::gte(date, other(0)?)));
-        "min" => 0..=1, Ok(receiver.wrap(carbon::min(date, other_or_now(receiver, args)?)));
-        "max" => 0..=1, Ok(receiver.wrap(carbon::max(date, other_or_now(receiver, args)?)));
+            Ok(Value::Bool(upstream(carbon::is_end_of_day_with_interval(date, span_arg(args)?))?));
+        "eq" => 1..=1, Ok(Value::Bool(upstream(carbon::eq(date, other(0)?))?));
+        "ne" => 1..=1, Ok(Value::Bool(upstream(carbon::ne(date, other(0)?))?));
+        "lt" => 1..=1, Ok(Value::Bool(upstream(carbon::lt(date, other(0)?))?));
+        "lte" => 1..=1, Ok(Value::Bool(upstream(carbon::lte(date, other(0)?))?));
+        "gt" => 1..=1, Ok(Value::Bool(upstream(carbon::gt(date, other(0)?))?));
+        "gte" => 1..=1, Ok(Value::Bool(upstream(carbon::gte(date, other(0)?))?));
+        "min" => 0..=1, Ok(receiver.wrap(upstream(carbon::min(date, other_or_now(receiver, args)?))?));
+        "max" => 0..=1, Ok(receiver.wrap(upstream(carbon::max(date, other_or_now(receiver, args)?))?));
         "average" => 0..=1, date_result(carbon::average(date, other_or_now(receiver, args)?));
-        "is_birthday" => 0..=1, Ok(Value::Bool(carbon::is_birthday(date, other_or_now(receiver, args)?)));
-        "between" => 2..=3, Ok(Value::Bool(carbon::between(date, other(0)?, other(1)?, args.bool_or(2, true)?)));
-        "between_included" => 2..=2, Ok(Value::Bool(carbon::between_included(date, other(0)?, other(1)?)));
-        "between_excluded" => 2..=2, Ok(Value::Bool(carbon::between_excluded(date, other(0)?, other(1)?)));
-        "closest" => 2..=2, Ok(receiver.wrap(carbon::closest(date, other(0)?, other(1)?)));
-        "farthest" => 2..=2, Ok(receiver.wrap(carbon::farthest(date, other(0)?, other(1)?)));
+        "is_birthday" => 0..=1, Ok(Value::Bool(upstream(carbon::is_birthday(date, other_or_now(receiver, args)?))?));
+        "between" => 2..=3, Ok(Value::Bool(upstream(carbon::between(date, other(0)?, other(1)?, args.bool_or(2, true)?))?));
+        "between_included" => 2..=2, Ok(Value::Bool(upstream(carbon::between_included(date, other(0)?, other(1)?))?));
+        "between_excluded" => 2..=2, Ok(Value::Bool(upstream(carbon::between_excluded(date, other(0)?, other(1)?))?));
+        "closest" => 2..=2, Ok(receiver.wrap(upstream(carbon::closest(date, other(0)?, other(1)?))?));
+        "farthest" => 2..=2, Ok(receiver.wrap(upstream(carbon::farthest(date, other(0)?, other(1)?))?));
         "next" => 1..=1, date_result(carbon::next(date, weekday(args, 0)?));
         "previous" => 1..=1, date_result(carbon::previous(date, weekday(args, 0)?));
         "first_of_month" => 0..=1, date_result(carbon::first_of_month(date, optional_weekday(args)?));
@@ -205,23 +203,27 @@ pub(super) fn method<'a>(
         "set_iso_date" => 2..=3, date_result(carbon::set_iso_date(date, args.int(0)?, args.int(1)?, args.int_or(2, 1)?));
         "set_timezone" => 1..=1, {
             let zone = DateTimeParser::new().parse_time_zone(args.str(0)?).map_err(|error| render_error(error.to_string()))?;
-            Ok(receiver.wrap(carbon::set_timezone(date, zone)))
+            Ok(receiver.wrap(upstream(carbon::set_timezone(date, zone))?))
         };
-        "copy" => 0..=0, Ok(receiver.wrap(carbon::copy(date)));
+        "copy" => 0..=0, Ok(receiver.wrap(upstream(carbon::copy(date))?));
         "add_span" => 1..=1, date_result(carbon::add_span(date, span_arg(args)?));
         "sub_span" => 1..=1, date_result(carbon::sub_span(date, span_arg(args)?));
         "is_same_month_with_year" => 1..=2,
-            Ok(Value::Bool(carbon::is_same_month_with_year(date, other(0)?, args.bool_or(1, true)?)));
+            Ok(Value::Bool(upstream(carbon::is_same_month_with_year(date, other(0)?, args.bool_or(1, true)?))?));
         "is_same_quarter_with_year" => 1..=2,
-            Ok(Value::Bool(carbon::is_same_quarter_with_year(date, other(0)?, args.bool_or(1, true)?)));
-        "timestamp_ms" => 0..=0, Ok(Value::Int(carbon::timestamp_ms(date)));
-        "timestamp_float" => 0..=0, Ok(Value::Float(carbon::timestamp_float(date)));
-        "tz_abbreviation" => 0..=0, formatted(carbon::tz_abbreviation(date));
+            Ok(Value::Bool(upstream(carbon::is_same_quarter_with_year(date, other(0)?, args.bool_or(1, true)?))?));
+        "timestamp_ms" => 0..=0, Ok(Value::Int(upstream(carbon::timestamp_ms(date))?));
+        "timestamp_float" => 0..=0, Ok(Value::Float(upstream(carbon::timestamp_float(date))?));
+        "tz_abbreviation" => 0..=0, formatted(upstream(carbon::tz_abbreviation(date))?);
     });
     result.or_else(|| unit_method(name, receiver, args))
 }
 
 impl DateValue {
+    pub(super) fn timestamp(&self) -> Timestamp {
+        self.date.timestamp()
+    }
+
     fn wrap<'a>(&self, date: ZonedDateTime) -> Value<'a> {
         Value::object(Self {
             date,
@@ -234,12 +236,8 @@ impl DateValue {
         &self,
         value: laravel_rust_format_core::Result<ZonedDateTime>,
     ) -> Result<Value<'a>> {
-        convert(value).map(|date| self.wrap(date))
+        upstream(value).map(|date| self.wrap(date))
     }
-}
-
-fn convert<T>(value: laravel_rust_format_core::Result<T>) -> Result<T> {
-    value.map_err(|error| render_error(error.to_string()))
 }
 
 fn date_arg<'s>(args: Args<'s, '_, '_>, index: usize) -> Result<&'s ZonedDateTime> {
@@ -358,13 +356,13 @@ fn unit_method<'a>(
             let options = DifferenceOptions::default()
                 .absolute(args.bool_or(slot + 1, false)?)
                 .utc(args.bool_or(slot + 2, false)?);
-            Ok(Value::Float(convert(carbon::diff_in_unit(
+            Ok(Value::Float(upstream(carbon::diff_in_unit(
                 date, other, calendar, options,
             ))?))
         }
         "is_same_" => {
             args.check(slot + 1, slot + 1)?;
-            Ok(Value::Bool(convert(carbon::is_same_unit(
+            Ok(Value::Bool(upstream(carbon::is_same_unit(
                 date,
                 date_arg(args, slot)?,
                 resolve_unit()?,
@@ -374,7 +372,7 @@ fn unit_method<'a>(
             args.check(slot, slot)?;
             let calendar = resolve_unit()?;
             let now = receiver.now.as_ref().ok_or_else(no_clock)?;
-            Ok(Value::Bool(convert(match operation {
+            Ok(Value::Bool(upstream(match operation {
                 "is_current_" => carbon::is_current_unit(date, now, calendar),
                 "is_next_" => carbon::is_next_unit(date, now, calendar),
                 _ => carbon::is_last_unit(date, now, calendar),
@@ -410,10 +408,10 @@ pub(super) fn property<'a>(name: &str, receiver: &DateValue) -> Option<Result<Va
     macro_rules! properties {
         ($($prop:ident => $constructor:ident),+ $(,)?) => {
             match name {
-                $(stringify!($prop) => Ok(Value::$constructor(carbon::$prop(date).into())),)+
-                "timezone_name" => formatted(carbon::timezone_name(date)),
-                "age" => receiver.now.as_ref().ok_or_else(no_clock).and_then(|now| convert(carbon::age(date, now))).map(Value::Int),
-                "local" => Ok(Value::Bool(carbon::local(date, receiver.now.as_ref().map_or(&TimeZone::UTC, |now| now.time_zone())))),
+                $(stringify!($prop) => upstream(carbon::$prop(date)).map(|value| Value::$constructor(value.into())),)+
+                "timezone_name" => upstream(carbon::timezone_name(date)).and_then(formatted),
+                "age" => receiver.now.as_ref().ok_or_else(no_clock).and_then(|now| upstream(carbon::age(date, now))).map(Value::Int),
+                "local" => upstream(carbon::local(date, receiver.now.as_ref().map_or(&TimeZone::UTC, |now| now.time_zone()))).map(Value::Bool),
                 _ => return None,
             }
         };

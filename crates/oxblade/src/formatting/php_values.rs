@@ -1,8 +1,10 @@
 use super::arguments::{Args, formatted};
-use super::{dispatch, numbers, render_error};
+use super::{dispatch, numbers, render_error, upstream};
 use crate::error::Result;
 use crate::value::{Value, ValueMap};
-use laravel_rust_format_core::php::{self, AsPhpValue, JsonFlags, PhpArray, PhpKeyRef, PhpKind};
+use laravel_rust_format_core::php::{
+    self, AsPhpValue, JsonFlags, PhpArray, PhpKey, PhpKeyRef, PhpKind, PhpValue,
+};
 use serde_json::Value as Json;
 const UNBOUNDED: usize = usize::MAX;
 
@@ -81,6 +83,28 @@ impl<'s> PhpView<'s> {
         })
     }
 
+    pub(super) fn into_owned(self) -> Result<PhpValue> {
+        Ok(match self {
+            Self::Scalar(PhpKind::Null) => PhpValue::Null,
+            Self::Scalar(PhpKind::Bool(value)) => PhpValue::Bool(value),
+            Self::Scalar(PhpKind::Int(value)) => PhpValue::Int(value),
+            Self::Scalar(PhpKind::Float(value)) => PhpValue::Float(value),
+            Self::Scalar(PhpKind::String(value)) => PhpValue::String(value.to_owned()),
+            Self::Array(entries) => {
+                let mut array = PhpArray::default();
+                for (key, value) in entries {
+                    let key = match key {
+                        PhpKeyRef::Int(key) => PhpKey::Int(key),
+                        PhpKeyRef::String(key) => PhpKey::String(key.to_owned()),
+                    };
+                    array.insert(key, value.into_owned()?);
+                }
+                PhpValue::Array(array)
+            }
+            Self::Scalar(PhpKind::Array(_)) => return Err(render_error("invalid PHP array value")),
+        })
+    }
+
     fn from_json(value: &'s Json) -> Self {
         match value {
             Json::Null => Self::Scalar(PhpKind::Null),
@@ -127,7 +151,7 @@ impl AsPhpValue for PhpView<'_> {
 }
 
 fn array_result<'a>(result: laravel_rust_format_core::Result<PhpArray>) -> Result<Value<'a>> {
-    let array = result.map_err(|error| render_error(error.to_string()))?;
+    let array = upstream(result)?;
     Ok(from_php(&array))
 }
 

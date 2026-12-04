@@ -1,0 +1,10 @@
+<p>{{ format('{}|{}|{}', php::strlen(text), php::mb_strlen(text), php::mb_strwidth(text)) }}</p>
+<p>{{ php::substr(text, -3, 2) + '|' + php::mb_substr(text, -3, 2) }}</p>
+<p>{{ php::mb_strimwidth(text, 0, 3, '!') }}</p>
+<p>{{ php::json_encode(php::mb_str_split(text, 2), 256) }}</p>
+<p>{{ php::str_pad('é', -1, '.') + '|' + php::mb_str_pad('é', 4, '.-', 2) }}</p>
+<p>{{ php::wordwrap('aaa bb c', 3, '|') + '|' + php::str_repeat('é', 0) }}</p>
+<p>{{ php::implode(':', php::explode(',', 'one,two,three', -1)) }}</p>
+<p>{{ php::str_ireplace(['AL', 'TA'], ['X', 'Y'], 'Alfa Beta') }}</p>
+<p>{{ php::strtr('abc', {'ab': 'é', 'a': 'x'}) }}</p>
+<p>{{ php::ucfirst('école') + '|' + php::mb_strtoupper('école') }}</p>

@@ -1,17 +1,17 @@
 use super::arguments::{Args, formatted, from_number};
-use super::{dispatch, render_error};
+use super::{dispatch, render_error, upstream};
 use crate::error::Result;
 use crate::value::Value;
 use laravel_rust_format_core::{number, php};
 
 pub(super) fn php<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
     dispatch!(name, args, {
-        "number_format" | "number_format_with" => 1..=4, formatted(php::number_format_with(
+        "number_format" | "number_format_with" => 1..=4, formatted(upstream(php::number_format_with(
             args.number(0)?,
             precision_i32(args, 1)?,
             args.opt_str(2)?.unwrap_or("."),
             args.opt_str(3)?.unwrap_or(","),
-        ));
+        ))?);
         "round" => 1..=2, Ok(Value::Float(php::round(args.number(0)?, precision_i32(args, 1)?)));
     })
 }

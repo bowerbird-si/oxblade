@@ -1,0 +1,8 @@
+<p>{{ str::match(pattern, text) + '|' + text.match(pattern) }}</p>
+<p>{{ php::json_encode(str::match_all(pattern, text)) }}</p>
+<p>{{ php::json_encode(text.is_match(['/missing/u', pattern])) }}</p>
+<p>{{ str::replace_matches(pattern, '[$1]', text, 1) }}</p>
+<p>{{ text.replace_matches(pattern, |hit| '[' + hit[1] + ']') }}</p>
+<p>{{ str::replace_matches(['/a/', '/b/'], ['b', 'c'], 'aab', 1) }}</p>
+<p>{{ str::markdown('**é** <em>café</em>', {'html_input': 'strip'}) }}</p>
+<p>{{ '~~no~~ **yes**'.inline_markdown() }}</p>

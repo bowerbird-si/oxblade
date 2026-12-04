@@ -154,6 +154,30 @@ impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
             .collect()
     }
 
+    pub(super) fn optional_map(self, index: usize) -> Result<Options<'s, 'a, 'c>> {
+        let map = if self.is_null(index) {
+            None
+        } else {
+            let map = self.value(index)?;
+            if !matches!(map, Value::Map(_) | Value::Json(Json::Object(_))) {
+                return Err(self.invalid(index, "an options map"));
+            }
+            Some(map)
+        };
+        Ok(Options {
+            args: self,
+            index,
+            map,
+        })
+    }
+
+    pub(super) fn string_or_list(self, index: usize) -> Result<Vec<&'s str>> {
+        match string(self.value(index)?) {
+            Some(value) => Ok(vec![value]),
+            None => self.strings(index),
+        }
+    }
+
     pub(super) fn optional_strings(self, index: usize) -> Result<Vec<Option<&'s str>>> {
         let invalid = || self.invalid(index, "a list of strings or nulls");
         match self.value(index)? {
@@ -201,6 +225,60 @@ impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
     }
 }
 
+pub(super) struct Options<'s, 'a, 'c> {
+    args: Args<'s, 'a, 'c>,
+    index: usize,
+    map: Option<&'s Value<'a>>,
+}
+
+impl<'s, 'a> Options<'s, 'a, '_> {
+    pub(super) fn get(&self, key: &str) -> Option<Value<'a>> {
+        self.map?.field(key).filter(|value| !value.is_null())
+    }
+
+    pub(super) fn invalid(&self, key: &str, expected: &str) -> crate::error::Error {
+        self.args.invalid(
+            self.index,
+            &format!("an options map with {key:?} set to {expected}"),
+        )
+    }
+
+    pub(super) fn str_or(&self, key: &str, default: &'s str) -> Result<&'s str> {
+        let value = match self.map {
+            Some(Value::Map(fields)) => {
+                fields.get(key).filter(|value| !value.is_null()).map(string)
+            }
+            Some(Value::Json(Json::Object(fields))) => fields
+                .get(key)
+                .filter(|value| !value.is_null())
+                .map(Json::as_str),
+            _ => None,
+        };
+        match value {
+            Some(Some(value)) => Ok(value),
+            Some(None) => Err(self.invalid(key, "a string")),
+            None => Ok(default),
+        }
+    }
+
+    pub(super) fn bool_or(&self, key: &str, default: bool) -> Result<bool> {
+        match self.get(key).map(|value| value.scalar()) {
+            Some(Value::Bool(value)) => Ok(value),
+            Some(_) => Err(self.invalid(key, "a boolean")),
+            None => Ok(default),
+        }
+    }
+
+    pub(super) fn number_or(&self, key: &str, default: i64) -> Result<PhpNumber> {
+        match self.get(key).map(|value| value.scalar()) {
+            Some(Value::Int(value)) => Ok(PhpNumber::Int(value)),
+            Some(Value::Float(value)) => Ok(PhpNumber::Float(value)),
+            Some(_) => Err(self.invalid(key, "a number")),
+            None => Ok(PhpNumber::Int(default)),
+        }
+    }
+}
+
 pub(super) fn string<'s>(value: &'s Value<'_>) -> Option<&'s str> {
     match value {
         Value::Str(value) | Value::Html(value) => Some(value),
@@ -218,4 +296,19 @@ pub(super) fn from_number<'a>(value: PhpNumber) -> Value<'a> {
         PhpNumber::Int(value) => Value::Int(value),
         PhpNumber::Float(value) => Value::Float(value),
     }
+}
+
+pub(super) fn text_bytes<'a>(bytes: impl AsRef<[u8]>) -> Result<Value<'a>> {
+    let text =
+        std::str::from_utf8(bytes.as_ref()).map_err(|error| render_error(error.to_string()))?;
+    formatted(text.to_owned())
+}
+
+pub(super) fn text_list<'a>(values: impl IntoIterator<Item = impl Into<String>>) -> Value<'a> {
+    Value::List(
+        values
+            .into_iter()
+            .map(|value| Value::string(value.into()))
+            .collect(),
+    )
 }

@@ -3,15 +3,13 @@
 //! The evaluator supplies the render clock through [function_with_clock] and attaches call-site
 //! spans to errors returned here.
 //!
-//! TODO (GIN-3075): wire the upstream Str search and pattern helpers when they land, including
-//! `after`, `after_last`, `length`, and `markdown`. Fluent `append` also needs an upstream helper.
-//! The upstream `array_filter` currently exposes its callback-free form.
-
 mod arguments;
 mod dates;
 mod numbers;
 mod php_strings;
 mod php_values;
+mod string_patterns;
+mod string_search;
 mod strings;
 
 use crate::error::{Error, ErrorKind, Result};
@@ -50,13 +48,20 @@ pub fn method<'a>(
     } && matches!(
         name,
         "format"
+            | "format_with"
             | "file_size"
+            | "file_size_with"
             | "percentage"
+            | "percentage_with"
             | "currency"
+            | "currency_with"
             | "abbreviate"
+            | "abbreviate_with"
             | "for_humans"
+            | "for_humans_with"
             | "ordinal"
             | "spell"
+            | "spell_with"
             | "spell_ordinal"
     ) {
         args.insert(0, Arg::Value(receiver));
@@ -65,6 +70,9 @@ pub fn method<'a>(
     let subject = string(receiver)?;
     if name == "transliterate_strict" {
         return Some(strings::transliterate_strict(Some(subject), args));
+    }
+    if name == "replace_matches" {
+        return Some(string_patterns::replace_matches(Some(subject), args));
     }
     strings::method(name, subject, Args::new(name, &args))
 }
@@ -98,9 +106,13 @@ fn call<'a>(
     if path == "str::transliterate_strict" {
         return Some(strings::transliterate_strict(None, args));
     }
+    if path == "str::replace_matches" {
+        return Some(string_patterns::replace_matches(None, args));
+    }
     let args = Args::new(path, &args);
     match path.split_once("::") {
-        Some(("str", name)) => strings::function(name, args),
+        Some(("str", name)) => string_patterns::static_only(name, args, clock)
+            .or_else(|| strings::function(name, args)),
         Some(("number", name)) => numbers::number(name, args),
         Some(("php", name)) => php_values::function(name, args),
         None => match path {
@@ -114,4 +126,8 @@ fn call<'a>(
 
 fn render_error(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Render, message, None)
+}
+
+fn upstream<T>(value: laravel_rust_format_core::Result<T>) -> Result<T> {
+    value.map_err(|error| render_error(error.to_string()))
 }

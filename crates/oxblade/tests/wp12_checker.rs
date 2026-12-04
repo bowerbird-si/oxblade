@@ -80,6 +80,19 @@ fn errors(report: &Report) -> Vec<&str> {
 }
 
 #[test]
+fn checks_append_prepend_and_localized_calendar_calls() {
+    let (report, _) = check(concat!(
+        "{{ title.prepend('(', count).append(score, ')') }}",
+        "{{ title.append().prepend() }}",
+        "{{ date('2024-01-31').locale('fr').add_month_no_overflow().iso_format('LL') }}"
+    ));
+    assert!(errors(&report).is_empty(), "{:?}", report.diagnostics);
+
+    let (report, _) = check("{{ title.append(true) }}{{ title.prepend([1]) }}");
+    assert_eq!(errors(&report), ["argument-type", "argument-type"]);
+}
+
+#[test]
 fn reports_spec_examples_and_preserves_caller_spans() {
     let mut sources = SourceMap::new();
     let mut registry = TypeRegistry::default();

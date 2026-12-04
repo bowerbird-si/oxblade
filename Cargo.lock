@@ -2325,7 +2325,7 @@ dependencies = [
 [[package]]
 name = "laravel-rust-format-core"
 version = "0.1.0"
-source = "git+https://github.com/bowerbird-si/laravel-rust-format#ba5c360480067243d8d1be36839f895b0c196da9"
+source = "git+https://github.com/bowerbird-si/laravel-rust-format?rev=557cb5a831799612a702619d861612995dff3d5a#557cb5a831799612a702619d861612995dff3d5a"
 dependencies = [
  "comrak",
  "getrandom 0.4.3",

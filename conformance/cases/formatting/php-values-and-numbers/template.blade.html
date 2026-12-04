@@ -1,0 +1,5 @@
+<p>{{ php::number_format(huge) + '|' + number_format(-19449.5, -2) }}</p>
+<p>{{ php::sprintf('%05.1f', 7.66) + '|' + php::echo(round(-2.5)) + '|' + php::echo(0.1 + 0.2) }}</p>
+<p>{{ php::json_encode(php::array_filter(keyed), 256) }}</p>
+<p>{{ php::json_encode(php::array_values(php::array_filter(keyed)), 256) }}</p>
+<p>{{ php::json_encode([php::loose_eq('01', 1), php::boolval('0'), php::intval('12abc'), php::floatval('2e-2x'), php::strval(true)]) }}</p>
