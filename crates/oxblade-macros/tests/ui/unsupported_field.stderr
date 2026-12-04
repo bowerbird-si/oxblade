@@ -1,0 +1,5 @@
+error: Shape cannot model serde attribute `getter`; use #[shape(as = Type)] to describe its wire representation
+ --> tests/ui/unsupported_field.rs:5:13
+  |
+5 |     #[serde(getter = "read_value")]
+  |             ^^^^^^
