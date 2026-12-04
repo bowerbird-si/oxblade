@@ -29,20 +29,66 @@ pub(crate) enum Ty {
     String,
     List,
     Map,
+    Collection,
     None,
     Html,
     Attributes,
     Date,
     Callable,
+    #[serde(skip)]
+    OptionalBool,
+    #[serde(skip)]
+    OptionalFloat,
+}
+
+impl Ty {
+    /// Return the oxblade scalar type name used in component declarations.
+    pub(crate) fn prop_annotation(self) -> Option<&'static str> {
+        match self {
+            Self::Bool => Some("bool"),
+            Self::Int => Some("i64"),
+            Self::Float => Some("f64"),
+            Self::String => Some("String"),
+            _ => None,
+        }
+    }
+
+    /// Keep PHP echo formatting when a scalar prop also has a null default.
+    pub(crate) fn nullable(self) -> Self {
+        match self {
+            Self::Bool => Self::OptionalBool,
+            Self::Float => Self::OptionalFloat,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Identify types that the renderer can use as collections.
+    pub(crate) fn is_collection(self) -> bool {
+        matches!(self, Self::List | Self::Map | Self::Collection)
+    }
+
+    /// Check whether equality is identical under Rust and PHP's loose comparison.
+    pub(crate) fn same_scalar_equality(self, other: Self) -> bool {
+        self == other && matches!(self, Self::Bool | Self::Int | Self::Float | Self::None)
+    }
 }
 
 pub(crate) struct Issue(pub(crate) &'static str, pub(crate) &'static str);
 pub(crate) type Result<T> = std::result::Result<T, Issue>;
-pub(crate) const UNSUPPORTED: Issue = Issue("php-raw", "PHP syntax requires a manual port");
-pub(crate) const IO: Issue = Issue("io", "move I/O or PHP output to the view model");
+/// Generic remediation for unsupported PHP syntax.
+pub(crate) const UNSUPPORTED: Issue = Issue(
+    "php-raw",
+    "rewrite this construct in oxblade or provide its result from the view model. The converter cannot preserve this PHP syntax",
+);
+/// Remediation for I/O and PHP output that belong outside the template.
+pub(crate) const IO: Issue = Issue(
+    "io",
+    "move the query, side effect or output into application code and pass its result to the view. Templates cannot execute it safely",
+);
+/// Remediation for callbacks whose bindings cannot be preserved.
 pub(crate) const CLOSURE: Issue = Issue(
     "closure",
-    "only single-expression closures without references are supported",
+    "rewrite the callback as a single expression without references or port it to a helper. Oxblade closures cannot preserve these PHP bindings",
 );
 
 pub(crate) struct Value {
@@ -74,10 +120,12 @@ impl Value {
     }
 
     pub(crate) fn echo(self) -> String {
-        if matches!(self.ty, Ty::Bool | Ty::Float) {
-            format!("php::echo({})", self.code)
-        } else {
-            self.code
+        match self.ty {
+            Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat => {
+                format!("php::echo({})", self.code)
+            }
+            Ty::Collection => format!("php::json_encode({})", self.code),
+            _ => self.code,
         }
     }
 }
@@ -98,7 +146,10 @@ pub(crate) fn parse<T>(source: &str, run: impl FnOnce(&[Statement<'_>]) -> Resul
     let arena = LocalArena::new();
     let program = parse_file_content(&arena, FileId::new(b"blade.php"), source.as_bytes());
     if !program.errors.is_empty() {
-        return Err(Issue("php-raw", "Mago could not parse the PHP fragment"));
+        return Err(Issue(
+            "php-raw",
+            "check the fragment syntax and rewrite it manually if PHP accepts it. The static parser could not read it",
+        ));
     }
     run(program.statements.as_slice())
 }
@@ -129,7 +180,7 @@ pub(crate) fn string(value: &str, quote: char) -> String {
 }
 
 pub(crate) fn bytes(input: &[u8]) -> Result<&str> {
-    std::str::from_utf8(input).map_err(|_| Issue("php-raw", "PHP byte string is not UTF-8"))
+    std::str::from_utf8(input).map_err(|_| Issue("php-raw", "choose a UTF-8 encoding for this PHP byte string or convert it before rendering. Template strings require UTF-8"))
 }
 
 pub(crate) fn literal_string<'a>(e: &Expression<'a>) -> Option<&'a str> {
@@ -137,6 +188,52 @@ pub(crate) fn literal_string<'a>(e: &Expression<'a>) -> Option<&'a str> {
         return s.value.and_then(|v| std::str::from_utf8(v).ok());
     }
     None
+}
+
+/// Return the arity of an inline PHP callback when its declaration is available.
+pub(crate) fn closure_arity(mut expression: &Expression<'_>) -> Option<usize> {
+    while let Expression::Parenthesized(p) = expression {
+        expression = p.expression;
+    }
+    match expression {
+        Expression::ArrowFunction(f) => Some(f.parameter_list.parameters.len()),
+        Expression::Closure(f) => Some(f.parameter_list.parameters.len()),
+        _ => None,
+    }
+}
+
+/// Infer the element type of an inline array only when all values are scalar literals of one kind.
+pub(crate) fn literal_items(mut expression: &Expression<'_>) -> Ty {
+    while let Expression::Parenthesized(p) = expression {
+        expression = p.expression;
+    }
+    let elements = match expression {
+        Expression::Array(a) => &a.elements,
+        Expression::LegacyArray(a) => &a.elements,
+        _ => return Ty::Unknown,
+    };
+    let value_type = |element: &ArrayElement<'_>| {
+        let value = match element {
+            ArrayElement::Value(v) => v.value,
+            ArrayElement::KeyValue(kv) => kv.value,
+            _ => return Ty::Unknown,
+        };
+        match value {
+            Expression::Literal(Literal::False(_) | Literal::True(_)) => Ty::Bool,
+            Expression::Literal(Literal::Float(_)) => Ty::Float,
+            Expression::Literal(Literal::Integer(_)) => Ty::Int,
+            Expression::Literal(Literal::String(_)) => Ty::String,
+            _ => Ty::Unknown,
+        }
+    };
+    let Some(first) = elements.first().map(value_type) else {
+        return Ty::Unknown;
+    };
+    if elements.iter().all(|element| value_type(element) == first) {
+        first
+    } else {
+        Ty::Unknown
+    }
 }
 
 pub(crate) fn direct<'a>(e: &Expression<'a>) -> Option<&'a str> {
@@ -198,7 +295,10 @@ impl<'a> Translator<'a> {
         let binding = alias.unwrap_or(leaf);
         let path = Self::mapped(&self.config.classes, class);
         if path.is_none() && !is_builtin_class(class) {
-            return Err(Issue("static-call", "map the PHP import to a Rust path"));
+            return Err(Issue(
+                "static-call",
+                "add the imported PHP class to [classes]. Oxblade imports need a Rust path",
+            ));
         }
         self.aliases
             .insert(binding.to_ascii_lowercase(), class.to_owned());
@@ -221,11 +321,12 @@ impl<'a> Translator<'a> {
             Ty::Int => format!("{} != 0", value.wrap(41)),
             Ty::Float => format!("{} != 0.0", value.wrap(41)),
             Ty::List | Ty::Map => format!("filled({})", value.code),
+            Ty::Collection => format!("(|_| true)({})", value.code),
             Ty::None if value.code == "None" => "false".into(),
             ty => {
                 if ty == Ty::Unknown {
                     self.warn(format!(
-                        "Unknown type for {}; retained PHP truthiness.",
+                        "Declare the type of {} in [types] if known. This condition uses PHP truthiness.",
                         value.code
                     ));
                 }
@@ -297,7 +398,7 @@ impl<'a> Translator<'a> {
                 }
                 Err(Issue(
                     "static-call",
-                    "class string or class constant needs an app mapping",
+                    "map a fixed class constant in [helpers] or pass the resolved value from the view model. Rust cannot resolve PHP class strings at render time",
                 ))
             }
             Expression::Call(c) => self.call(c),
@@ -317,12 +418,14 @@ impl<'a> Translator<'a> {
             }
             Expression::Construct(Construct::Empty(e)) => {
                 let value = self.expr(e.value)?;
-                let condition = if matches!(value.ty, Ty::List | Ty::Map) {
+                let condition = if value.ty == Ty::Collection {
+                    format!("!({})", self.truth(value))
+                } else if matches!(value.ty, Ty::List | Ty::Map) {
                     format!("blank({} ?? None)", value.code)
                 } else {
                     if value.ty == Ty::Unknown {
                         self.warn(format!(
-                            "Unknown type for {}; retained PHP empty semantics.",
+                            "Declare the type of {} in [types] if known. This expression uses PHP empty semantics.",
                             value.code
                         ));
                     }
@@ -353,7 +456,7 @@ impl<'a> Translator<'a> {
             }
             Expression::Instantiation(_) | Expression::AnonymousClass(_) => Err(Issue(
                 "php-raw",
-                "object construction belongs in a helper or view model",
+                "port the constructor to a helper or pass its result from the view model. Templates cannot instantiate a PHP class",
             )),
             _ => Err(UNSUPPORTED),
         }
@@ -362,6 +465,45 @@ impl<'a> Translator<'a> {
     pub(crate) fn typed(&self, code: String, fallback: Ty) -> Value {
         let ty = self.variables.get(&code).copied().unwrap_or(fallback);
         Value::new(code, ty)
+    }
+
+    /// Look up the declared type of a field projected from a collection.
+    pub(crate) fn item_type(&self, collection: &Value, field: &str) -> Ty {
+        let field = field.split('.').map(name).collect::<Vec<_>>().join(".");
+        self.variables
+            .get(&format!("{}[].{field}", collection.code))
+            .copied()
+            .unwrap_or(Ty::Unknown)
+    }
+
+    /// Rebase collection element or key type hints onto a local binding.
+    pub(crate) fn bind_path(&mut self, local: &str, path: &str) {
+        let hints = self
+            .variables
+            .iter()
+            .filter_map(|(key, ty)| {
+                let suffix = key
+                    .strip_prefix(path)
+                    .filter(|suffix| suffix.is_empty() || suffix.starts_with(['.', '[']))?;
+                Some((format!("{local}{suffix}"), *ty))
+            })
+            .collect::<Vec<_>>();
+        self.variables.retain(|key, _| {
+            key.strip_prefix(local)
+                .is_none_or(|suffix| !suffix.is_empty() && !suffix.starts_with(['.', '[']))
+        });
+        self.variables.extend(hints);
+    }
+
+    /// Pick a generated variable that cannot shadow a normalized PHP variable.
+    pub(crate) fn fresh_binding(&self, prefix: &str) -> String {
+        let mut candidate = prefix.to_owned();
+        while self.source.contains(candidate.trim_start_matches('_'))
+            || self.variables.contains_key(&candidate)
+        {
+            candidate.push('_');
+        }
+        candidate
     }
 
     fn literal(&self, l: &Literal<'_>) -> Result<Value> {
@@ -400,7 +542,7 @@ impl<'a> Translator<'a> {
         if matches!(composite, CompositeString::Document(_)) {
             return Err(Issue(
                 "php-raw",
-                "heredoc and nowdoc indentation need manual conversion",
+                "convert the string with its original indentation or pass it in as a field. PHP strips indentation from these literals",
             ));
         }
         let mut pattern = String::new();
@@ -438,7 +580,11 @@ impl<'a> Translator<'a> {
         selector: &ClassLikeMemberSelector<'_>,
         arrow: &str,
     ) -> Result<Value> {
-        let member = name(member_name(selector)?);
+        if let Some(value) = self.proxy_property(object, selector, arrow == "?.")? {
+            return Ok(value);
+        }
+        let original = member_name(selector)?;
+        let member = name(original);
         if matches!(member.as_str(), "name" | "value")
             && let Expression::Access(Access::ClassConstant(_)) = object
         {
@@ -449,6 +595,7 @@ impl<'a> Translator<'a> {
             };
         }
         let value = self.expr(object)?;
+        self.reject_bare_proxy(&value, original)?;
         let ty = if member == "attributes" {
             Ty::Attributes
         } else if value.code == "loop" || value.code.starts_with("loop.parent") {
@@ -535,7 +682,12 @@ impl<'a> Translator<'a> {
             FloatCast(..) | DoubleCast(..) | RealCast(..) => self.cast(value, Ty::Float),
             BoolCast(..) | BooleanCast(..) => Value::new(self.truth(value), Ty::Bool).at(30),
             StringCast(..) | BinaryCast(..) => Value::new(self.php_string(value), Ty::String),
-            _ if u.operator.is_cast() => return Err(Issue("cast", "PHP cast has no equivalent")),
+            _ if u.operator.is_cast() => {
+                return Err(Issue(
+                    "cast",
+                    "normalize the value in the view model. Oxblade cannot reproduce this PHP cast",
+                ));
+            }
             _ => return Err(UNSUPPORTED),
         };
         Ok(result)
@@ -553,7 +705,7 @@ impl<'a> Translator<'a> {
         }
         if value.ty == Ty::Unknown {
             self.warn(format!(
-                "Unknown type for {}; retained PHP numeric conversion.",
+                "Declare the type of {} in [types] if known. This expression uses PHP numeric conversion.",
                 value.code
             ));
         }
@@ -575,7 +727,7 @@ impl<'a> Translator<'a> {
             _ => {
                 if value.ty == Ty::Unknown {
                     self.warn(format!(
-                        "Unknown type for {}; retained PHP string conversion.",
+                        "Declare the type of {} in [types] if known. This expression uses PHP string conversion.",
                         value.code
                     ));
                 }
@@ -592,7 +744,15 @@ impl<'a> Translator<'a> {
         let mut left = self.expr(b.lhs)?;
         let mut right = self.expr(b.rhs)?;
         let (op, ty, precedence) = match b.operator {
-            NullCoalesce(_) => ("??", common(left.ty, right.ty), 20),
+            NullCoalesce(_) => (
+                "??",
+                if left.ty == Ty::None {
+                    right.ty
+                } else {
+                    common(left.ty, right.ty)
+                },
+                20,
+            ),
             Identical(_) | NotIdentical(_) => {
                 let negate = matches!(b.operator, NotIdentical(_));
                 if left.ty != right.ty
@@ -609,7 +769,7 @@ impl<'a> Translator<'a> {
             | GreaterThanOrEqual(_)
             | Spaceship(_) => {
                 if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
-                    self.warn(format!("Verify operand types for {}.", self.raw(b)));
+                    self.warn(format!("Declare operand types for {} in [types]. Rust ordering needs compatible types.", self.raw(b)));
                 }
                 if matches!(left.ty, Ty::Int | Ty::Float)
                     && matches!(right.ty, Ty::Int | Ty::Float)
@@ -629,14 +789,12 @@ impl<'a> Translator<'a> {
             }
             Equal(_) | NotEqual(_) | AngledNotEqual(_) => {
                 let negated = !matches!(b.operator, Equal(_));
-                if left.ty == right.ty
-                    && matches!(left.ty, Ty::Bool | Ty::Int | Ty::Float | Ty::None)
-                {
+                if left.ty.same_scalar_equality(right.ty) {
                     (if negated { "!=" } else { "==" }, Ty::Bool, 40)
                 } else {
                     if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
                         self.warn(format!(
-                            "Unknown operands for {}; retained PHP loose equality.",
+                            "Declare operand types for {} in [types] if known. This comparison uses PHP loose equality.",
                             self.raw(b)
                         ));
                     }
@@ -668,10 +826,10 @@ impl<'a> Translator<'a> {
             }
             Addition(_) | Subtraction(_) | Multiplication(_) | Division(_) | Modulo(_)
             | Exponentiation(_) => {
-                if matches!(left.ty, Ty::List | Ty::Map) || matches!(right.ty, Ty::List | Ty::Map) {
+                if left.ty.is_collection() || right.ty.is_collection() {
                     return Err(Issue(
                         "php-raw",
-                        "PHP array arithmetic requires a manual port",
+                        "compute the array operation in the view model. Rust numeric operators do not implement PHP array union",
                     ));
                 }
                 let ty = if matches!(b.operator, Modulo(_))
@@ -685,7 +843,7 @@ impl<'a> Translator<'a> {
                 };
                 if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
                     self.warn(format!(
-                        "Verify numeric operands and integer precision for {}.",
+                        "Declare operand types for {} in [types]. Review how float coercion affects integer precision and numeric strings.",
                         self.raw(b)
                     ));
                 }
@@ -785,7 +943,7 @@ impl<'a> Translator<'a> {
                     if keyed && !conditions {
                         let key = automatic_key.ok_or(Issue(
                             "php-raw",
-                            "implicit key after computed PHP array key",
+                            "write out the array keys or construct it in the view model. The next implicit index depends on the computed key at runtime",
                         ))?;
                         automatic_key = key.checked_add(1);
                         Ok(format!("[{key}]: {value}"))
@@ -828,7 +986,7 @@ impl<'a> Translator<'a> {
                 }
                 _ => Err(Issue(
                     "php-raw",
-                    "PHP array unpacking or omitted entries require a manual port",
+                    "expand the entries in the view model. PHP unpacking determines the keys and can overwrite an earlier entry",
                 )),
             })
             .collect::<Result<Vec<_>>>()?;
@@ -899,7 +1057,7 @@ impl<'a> Translator<'a> {
                         if !matches!(condition, Expression::Literal(_)) {
                             return Err(Issue(
                                 "php-raw",
-                                "dynamic match arms require a manual port",
+                                "rewrite dynamic match arms as ordered conditions. Oxblade patterns cannot evaluate those PHP expressions",
                             ));
                         }
                         Ok(self.expr(condition)?.code)
@@ -938,7 +1096,7 @@ pub(crate) fn member_name<'a>(member: &ClassLikeMemberSelector<'a>) -> Result<&'
         ClassLikeMemberSelector::Identifier(id) => bytes(id.value),
         _ => Err(Issue(
             "php-raw",
-            "dynamic PHP method or property requires a manual port",
+            "choose a fixed Rust field or method or compute the lookup in the view model. PHP dynamic dispatch has no direct equivalent",
         )),
     }
 }

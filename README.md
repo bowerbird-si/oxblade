@@ -96,16 +96,18 @@ collection, string, number and date helpers are available under their Laravel na
 
 - Laravel 13's Blade: its directives, template inheritance, components (anonymous, class and inline),
   slots, `@aware`, stacks, `@once`, `@verbatim`, `@json`, `@js`, custom directives and conditions, view
-  composers, pagination views and the mail Markdown components. `@fonts` and rendering several fragments at
-  once wait on the framework. The [parity matrix](design/SPEC.md#blade-parity) lists every feature and how
+  composers, pagination views and the mail Markdown components. `@fonts` waits on the framework. The
+  [parity matrix](design/SPEC.md#blade-parity) lists every feature and how
   oxblade handles it.
-- **Translations:** Laravel's translation lookup, replacements and plural rules for 280 locales, as a Rust
-  API. The template helpers (`__()`, `@lang`, `@choice`) come next.
+- **Translations:** `__()`, `trans()`, `trans_choice()`, `@lang` and `@choice`, with Laravel's replacements
+  and plural rules for 280 locales. The adapter loads the app's `lang/` directory and uses the request's
+  locale.
 - **Laravel for Rust integration** in `oxblade-laravel`: a view engine and service provider, `route()`,
   `url()`, `asset()`, `@auth`/`@can`, CSRF and method fields, and `blade:check`.
 - **Type checking:** `check` validates templates against the Rust view models that render them, in CI.
 - **Migration from PHP Blade:** the `oxblade` command (`oxblade-cli`) converts `.blade.php` views,
-  marks what needs a person with `TODO` comments, and replays later PHP changes as diffs.
+  marks what needs a person with `TODO` comments, replays later PHP changes as diffs, and converts PHP
+  language files with `oxblade lang`.
 - **Limits:** output size, loop iterations, collection expansion and nesting depth are bounded per render,
   and templates can't read files, environment variables or configuration.
 
@@ -116,7 +118,7 @@ oxblade's output with those bytes. A Rust-only difference, such as stricter type
 its reason written down.
 
 <!-- kit:counts -->
-274 tests · 6 fuzz targets (counted by `kit readme`)
+302 tests · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Installation and configuration

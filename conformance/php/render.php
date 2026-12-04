@@ -16,6 +16,14 @@ use Illuminate\View\ViewException;
 require __DIR__.'/vendor/autoload.php';
 require __DIR__.'/fixtures.php';
 
+final class Wp23ParityDestination
+{
+    public function __invoke(): string
+    {
+        return '';
+    }
+}
+
 $case = $argc === 2 ? realpath($argv[1]) : false;
 if ($case === false || ! is_dir($case)) {
     fwrite(STDERR, "Usage: php render.php CASE_DIRECTORY\n");
@@ -46,19 +54,23 @@ try {
     $setup = is_file("$case/setup.json") ? fixtureObject("$case/setup.json") : new stdClass;
     $app = Application::configure(basePath: __DIR__)->create();
     $app->useBootstrapPath($compiled);
+    if (isset($setup->translation)) {
+        $app->useLangPath("$case/lang");
+    }
     $app->make(Kernel::class)->bootstrap();
     $app->instance('env', $setup->environment ?? 'production');
     config([
         'app.env' => $app->environment(),
         'app.debug' => false,
-        'app.locale' => 'en',
+        'app.locale' => $setup->translation->locale ?? 'en',
+        'app.fallback_locale' => $setup->translation->fallback ?? config('app.fallback_locale'),
         'app.timezone' => 'UTC',
         'session.driver' => 'array',
         'view.paths' => [],
         'view.compiled' => $compiled,
         'logging.default' => 'stderr',
     ]);
-    $app->setLocale('en');
+    $app->setLocale(config('app.locale'));
     Carbon::setTestNow('2026-12-04 10:00:00 UTC');
     \Carbon\CarbonImmutable::setTestNow(Carbon::getTestNow());
 
@@ -100,6 +112,13 @@ try {
         ]));
     }
     require __DIR__.'/registrations.php';
+    if (($setup->vite ?? null) === 'case-manifest') {
+        $app->usePublicPath("$case/public");
+    }
+    if (($setup->register ?? null) === 'wp23-urls') {
+        \Illuminate\Support\Facades\Route::get('/destination', Wp23ParityDestination::class);
+        \Illuminate\Support\Facades\Route::getRoutes()->refreshActionLookups();
+    }
     $data = array_map(fixtureValue(...), get_object_vars(fixtureObject("$case/data.json")));
     if (($setup->register ?? null) === 'methods') {
         $data = fixtureMethods($data);
@@ -123,9 +142,16 @@ $failure = null;
 $html = '';
 try {
     $view = View::file("$case/template.blade.php", $data);
-    $html = isset($setup->fragment)
-        ? $view->fragmentIf($setup->fragment_if ?? true, $setup->fragment)
-        : $view->render();
+    if ($setup->sections ?? false) {
+        $sections = $view->renderSections();
+        $html = json_encode(array_map(null, array_keys($sections), array_values($sections)), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    } elseif (property_exists($setup, 'fragments')) {
+        $html = $view->fragmentsIf($setup->fragment_if ?? true, $setup->fragments);
+    } else {
+        $html = isset($setup->fragment)
+            ? $view->fragmentIf($setup->fragment_if ?? true, $setup->fragment)
+            : $view->render();
+    }
 } catch (Throwable $error) {
     while ($error instanceof ViewException && $error->getPrevious() !== null) {
         $error = $error->getPrevious();

@@ -10,6 +10,7 @@ use oxblade::{
     error::{Error, ErrorKind},
     formatting,
     loader::{Loader, Source, missing_view},
+    translate::JsonTranslator,
     value::{Arg, Value, ValueMap},
 };
 use oxblade_laravel::pagination::{PaginationRuntime, builtin_view};
@@ -207,7 +208,22 @@ impl Renderer for EnvironmentRenderer {
             }
             _ => builder,
         };
-        let environment = helpers::configure(builder, setup).build();
+        let translation = setup.get("translation");
+        let locale = translation
+            .and_then(|settings| settings.get("locale"))
+            .and_then(Json::as_str);
+        let mut builder = helpers::configure(builder, setup);
+        if translation.is_some() && case.path.join("lang").is_dir() {
+            let fallback = translation
+                .and_then(|settings| settings.get("fallback"))
+                .and_then(Json::as_str)
+                .unwrap_or("en");
+            let translator = JsonTranslator::load(case.path.join("lang"), "en")
+                .map_err(|error| error.to_string())?
+                .with_fallback(fallback);
+            builder = builder.translator(translator);
+        }
+        let environment = builder.build();
         let request_path = helpers::request_url(setup)
             .split('?')
             .next()
@@ -215,6 +231,7 @@ impl Renderer for EnvironmentRenderer {
         let fixture = fixture_paginators(&Json::Object(case.data.clone()), request_path)?;
         let runtime = FixturePagination(&environment);
         let settings = RequestContext {
+            locale: locale.map(str::to_owned),
             environment: setup
                 .get("environment")
                 .and_then(Json::as_str)
@@ -258,7 +275,7 @@ impl Renderer for EnvironmentRenderer {
         {
             data.shift_remove("errors");
         }
-        match environment.render_layers("template", [data], &settings, fragment) {
+        match render_case_view(&environment, case, data, &settings, fragment) {
             Ok(output) => Ok(Expected::Html(output.into_bytes())),
             Err(error) => error_category(&error)
                 .map(|category| Expected::Error(category.to_owned()))
@@ -375,4 +392,32 @@ fn error_category(error: &Error) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn render_case_view<'a>(
+    environment: &Environment<CaseLoader<'_>>,
+    case: &Case,
+    data: ValueMap<'a>,
+    request: &RequestContext<'a>,
+    fragment: Option<&str>,
+) -> oxblade::error::Result<String> {
+    if case.setup.get("sections").and_then(Json::as_bool) == Some(true) {
+        let sections = environment.render_section_layers("template", [data], request)?;
+        return serde_json::to_string(&sections.into_iter().collect::<Vec<_>>())
+            .map_err(|error| Error::new(ErrorKind::Render, error.to_string(), None));
+    }
+    if case.setup.get("fragment_if").and_then(Json::as_bool) != Some(false)
+        && let Some(fragments) = case.setup.get("fragments")
+    {
+        let fragments = fragments
+            .as_array()
+            .map(|names| names.iter().filter_map(Json::as_str).collect::<Vec<_>>());
+        return environment.render_fragment_layers(
+            "template",
+            [data],
+            request,
+            fragments.as_deref(),
+        );
+    }
+    environment.render_layers("template", [data], request, fragment)
 }

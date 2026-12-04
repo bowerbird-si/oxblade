@@ -18,8 +18,9 @@ pub fn builtin_view(name: &str) -> Option<&'static str> {
         "bootstrap-5" => source!("bootstrap-5"),
         "simple-bootstrap-5" => source!("simple-bootstrap-5"),
         "bootstrap-4" => source!("bootstrap-4"),
-        "default" => source!("default"),
-        "simple-default" => source!("simple-default"),
+        "simple-bootstrap-4" => source!("simple-bootstrap-4"),
+        "default" | "bootstrap-3" => source!("default"),
+        "simple-default" | "simple-bootstrap-3" => source!("simple-default"),
         "semantic-ui" => source!("semantic-ui"),
         _ => return None,
     })

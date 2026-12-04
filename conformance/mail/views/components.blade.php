@@ -13,6 +13,14 @@ Laravel
 
 <x-mail::button url="https://example.test/error" color="error" align="right">Red</x-mail::button>
 
+<x-mail::button url="https://example.test/blue" color="blue">Blue</x-mail::button>
+
+<x-mail::button url="https://example.test/green" color="green">Legacy green</x-mail::button>
+
+<x-mail::button url="https://example.test/red" color="red">Legacy red</x-mail::button>
+
+<x-mail::button url="https://example.test/primary" color="primary">Explicit primary</x-mail::button>
+
 <x-mail::panel>
 **Panel** with [a link](https://example.test).
 

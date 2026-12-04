@@ -1,6 +1,6 @@
 use crate::{
     ast::{Component, ComponentAttr, ComponentAttrKind, Expr, ExprKind},
-    error::Result,
+    error::{ErrorKind, Result},
     extend::{matching, normalize},
     loader::{Loader, Source},
     span::Span,
@@ -21,16 +21,66 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         Ok(fragment
-            .and_then(|name| self.fragments.remove(name))
+            .and_then(|name| self.fragments.shift_remove(name))
             .unwrap_or(result.text))
+    }
+
+    pub(crate) fn render_fragments(
+        mut self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        fragments: Option<&[&str]>,
+    ) -> Result<String> {
+        if fragments.is_some_and(|names| names.len() > self.env.options.limits.expansion) {
+            return Err(Error::new(
+                ErrorKind::Limit,
+                "fragment selection limit exceeded",
+                None,
+            ));
+        }
+        let source = self.env.loader.load(name)?;
+        let mut eval = self.env.evaluator(layers, self.request);
+        let full = self
+            .named_view(name, &source, &mut eval, None, None)
+            .map_err(|error| self.diagnostic(error))?;
+        let mut output = String::new();
+        let mut append = |text: &str| {
+            if text.len() > self.remaining.saturating_sub(output.len()) {
+                return Err(Error::new(
+                    ErrorKind::Limit,
+                    "fragment output limit exceeded",
+                    None,
+                ));
+            }
+            output.push_str(text);
+            Ok(())
+        };
+        match fragments {
+            Some(names) => {
+                for name in names {
+                    append(
+                        self.fragments
+                            .get(*name)
+                            .map_or(full.text.as_str(), String::as_str),
+                    )?;
+                }
+            }
+            None => {
+                for text in self.fragments.values() {
+                    append(text)?;
+                }
+            }
+        }
+        Ok(output)
     }
 
     pub(crate) fn render_sections(
         mut self,
         name: &str,
-        source: Source,
-        mut eval: Evaluator<'a>,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<IndexMap<String, String>> {
+        let source = self.env.loader.load(name)?;
+        let mut eval = self.env.evaluator(layers, self.request);
         self.named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         Ok(self
@@ -87,10 +137,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         items: &Value<'a>,
         binding: &str,
         empty: Option<&str>,
-        eval: &Evaluator<'a>,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<String> {
         let mut out = Buffer::default();
-        let mut eval = eval.clone();
+        let mut eval = self.env.evaluator(layers, self.request);
         let entries = eval.entries(items)?;
         self.each_values((name, binding), entries, empty, &mut eval, &mut out, None)
             .map_err(|error| self.diagnostic(error))?;

@@ -2,8 +2,8 @@
 source: crates/oxblade-cli/src/tests.rs
 expression: "format!(\"{exact_examples}/{examples} complete examples exactly match\\n{exact_fragments}/{fragments} Blade fragments exactly match\\n\\n{comparisons}\")"
 ---
-35/63 complete examples exactly match
-47/75 Blade fragments exactly match
+34/63 complete examples exactly match
+46/75 Blade fragments exactly match
 
 04.0 Printing bools and floats: Rust's Display or PHP's echo
 EXPECTED
@@ -82,9 +82,9 @@ EXPECTED
 @foreach ((label, votes) in answers)
 <li>{{ label }}: {{ round(votes as f64 / total as f64 * 100.0) }}% ({{ votes / 10 }} tens, {{ votes % 10 }} left)</li>
 @endforeach
-GENERATED (0 TODOs)
+GENERATED (1 TODOs)
 @foreach ((label, votes) in answers)
-<li>{{ label }}: {{ php::echo(round(php::floatval(votes) / php::floatval(total) * 100.0)) }}% ({{ php::intdiv(votes, 10) }} tens, {{ php::intval(votes) % 10 }} left)</li>
+<li>{{ label }}: {{ php::echo(round(php::floatval(votes) / php::floatval(total) * 100.0)) }}% ({{ todo('php-function: declare both intdiv operands as int in [types] or precompute the division. Oxblade integer division requires integer operands\nintdiv($votes, 10)') }} tens, {{ php::intval(votes) % 10 }} left)</li>
 @endforeach
 
 19.0 Building strings
@@ -104,7 +104,7 @@ EXPECTED
 <p>{{ codes.map(|c| c.to_ascii_uppercase()).join(', ') }}</p>
 <p>{{ prices.map(|p, item| format('{item}: {p}')).join(' / ') }}</p>
 GENERATED (0 TODOs)
-<p>{{ php::array_map(|c| php::strtoupper(c), codes).join(', ') }}</p>
+<p>{{ codes.map(|c| php::strtoupper(c)).join(', ') }}</p>
 <p>{{ prices.map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).join(' / ') }}</p>
 
 24.0 PHP functions you meet in views
@@ -112,9 +112,9 @@ EXPECTED
 <p>{{ if codes.contains('pt') { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ word.ucfirst() }} · {{ slug.replace('-', ' ') }} · {{ padded.trim() }} · {{ if slug.contains('card') { 'card' } else { '' } }}</p>
 <p>{{ nums.sum() }} · {{ nums.max() }} · {{ nums.min() }} · {{ (-4).abs() }} · {{ 2.7.floor() }} · {{ 2.1.ceil() }}</p>
 <p>{!! nl2br(note) !!}</p>
-GENERATED (0 TODOs)
-<p>{{ if php::in_array('pt', codes) { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ php::ucfirst(word) }} · {{ php::str_replace('-', ' ', slug) }} · {{ php::trim(padded) }} · {{ if slug.contains('card') { 'card' } else { '' } }}</p>
-<p>{{ php::array_sum(nums) }} · {{ php::max(nums) }} · {{ php::min(nums) }} · {{ (-4).abs() }} · {{ php::echo(2.7.floor()) }} · {{ php::echo(2.1.ceil()) }}</p>
+GENERATED (3 TODOs)
+<p>{{ if (|_oxblade_needle, _oxblade_input| _oxblade_input.contains(|_oxblade_item| php::loose_eq(_oxblade_needle, _oxblade_item)))('pt', codes) { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ php::ucfirst(word) }} · {{ php::str_replace('-', ' ', slug) }} · {{ php::trim(padded) }} · {{ if slug.contains('card') { 'card' } else { '' } }}</p>
+<p>{{ todo('php-function: declare an integer element type (for example \'items[]\' = \'int\') in [types] or compute the aggregate in the view model. PHP comparison and numeric coercion differ from oxblade\narray_sum($nums)') }} · {{ todo('php-function: declare an integer element type (for example \'items[]\' = \'int\') in [types] or compute the aggregate in the view model. PHP comparison and numeric coercion differ from oxblade\nmax($nums)') }} · {{ todo('php-function: declare an integer element type (for example \'items[]\' = \'int\') in [types] or compute the aggregate in the view model. PHP comparison and numeric coercion differ from oxblade\nmin($nums)') }} · {{ (-4).abs() }} · {{ php::echo(2.7.floor()) }} · {{ php::echo(2.1.ceil()) }}</p>
 <p>{!! nl2br(note) !!}</p>
 
 25.0 Filter, sort, pluck, join
@@ -122,7 +122,7 @@ EXPECTED
 <p>{{ cities.where('country', 'Portugal').sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
 GENERATED (0 TODOs)
-<p>{{ cities.where_by(|_item| php::loose_eq(data_get(_item, 'country'), 'Portugal')).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
+<p>{{ php::array_filter(cities, |_oxblade_item| php::loose_eq(_oxblade_item.country ?? None, 'Portugal')).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
 
 27.0 Aggregates
@@ -138,6 +138,12 @@ EXPECTED
 GENERATED (0 TODOs)
 <script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
 <script>window.list = @json(nums.filter(|n| n > 1).values());</script>
+
+30.0 first, firstWhere, contains, isEmpty
+EXPECTED
+<p>{{ cities.first().name }} · {{ cities.first_where('slug', 'porto').name }} · {{ if cities.contains('slug', 'faro') { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
+GENERATED (0 TODOs)
+<p>{{ cities.first().name }} · {{ cities.first(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'porto')).name }} · {{ if cities.contains(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'faro')) { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
 
 37.0 A block that builds a list
 EXPECTED
@@ -257,7 +263,7 @@ GENERATED (0 TODOs)
 EXPECTED
 <div @class(['alert', 'alert-danger' => is_error()])>{{ message }}</div>
 GENERATED (1 TODOs)
-<div @class(todo('@class([\'alert\', \'alert-danger\' => $isError()])'))>{{ message }}</div>
+<div @class(todo('unknown-helper: add the component or view callable to [helpers], or declare it as callable in [types]. Its implementation belongs to the application\n@class([\'alert\', \'alert-danger\' => $isError()])'))>{{ message }}</div>
 
 48.0 Includes in every form
 EXPECTED
@@ -320,7 +326,7 @@ EXPECTED
 @can('edit-city')<a href="/admin/places/lisbon">Edit</a>@endcan
 @cannot('delete-city')<span>Can't delete</span>@endcannot
 GENERATED (1 TODOs)
-@auth<a href="/profile">{{ todo('auth()->user()->name') }}</a>@else<a href="/login">Sign in</a>@endauth
+@auth<a href="/profile">{{ todo('auth: expose the required auth result in the rendering context and map this access in [shared]. The converter cannot choose the user or guard\nauth()->user()->name') }}</a>@else<a href="/login">Sign in</a>@endauth
 @guest<p>Guests see the summary only.</p>@endguest
 @can('edit-city')<a href="/admin/places/lisbon">Edit</a>@endcan
 @cannot('delete-city')<span>Can't delete</span>@endcannot
@@ -394,7 +400,7 @@ GENERATED (0 TODOs)
         </ul>
         <p class="total">About €{{ number_format(monthly) }} a month ({{ php::echo(round(monthly / php::floatval(budget) * 100.0)) }}% of your budget)</p>
         @if (city.tags.len() != 0)
-            <p class="tags">{{ php::array_map('ucfirst', city.tags).join(' · ') }}</p>
+            <p class="tags">{{ city.tags.map(|_oxblade_item| php::ucfirst(_oxblade_item)).join(' · ') }}</p>
         @endif
         <footer>Updated {{ date(city.updated_at).diff_for_humans() }}</footer>
     </article>
@@ -409,14 +415,14 @@ EXPECTED
 {{-- RUST-BLADE-TODO(php-raw): `new NumberFormatter`; use number::currency(..) or a view-model field --}}
 {{-- RUST-BLADE-TODO(static-call): a class name held in a variable; pass the labels in the view model --}}
 GENERATED (3 TODOs)
-{{-- RUST-BLADE-TODO(io): move I/O or PHP output to the view model
+{{-- RUST-BLADE-TODO(io): move the query, side effect or output into application code and pass its result to the view. Templates cannot execute it safely
 @php
     $recent = \App\Models\Review::where('city_id', $city->id)->latest()->take(3)->get();
     $formatter = new \NumberFormatter('pt_PT', \NumberFormatter::CURRENCY);
     $labels = $labelsClass::OWNERSHIP;
 @endphp
---}}{{-- RUST-BLADE-TODO(php-raw): object construction belongs in a helper or view model
+--}}{{-- RUST-BLADE-TODO(php-raw): port the constructor to a helper or pass its result from the view model. Templates cannot instantiate a PHP class
 $formatter = new \NumberFormatter('pt_PT', \NumberFormatter::CURRENCY);
---}}{{-- RUST-BLADE-TODO(static-call): class string or class constant needs an app mapping
+--}}{{-- RUST-BLADE-TODO(static-call): map a fixed class constant in [helpers] or pass the resolved value from the view model. Rust cannot resolve PHP class strings at render time
 $labels = $labelsClass::OWNERSHIP;
 --}}

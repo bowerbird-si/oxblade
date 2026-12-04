@@ -69,6 +69,7 @@ fn mappings_and_types_control_conversion() {
         r#"
 [helpers]
 '\App\Icons::tint' = 'icon_tint'
+'$isError' = 'is_error'
 [classes]
 'App\Rates' = 'crate::services::Rates'
 [shared]
@@ -78,6 +79,7 @@ fn mappings_and_types_control_conversion() {
 'is_ready' = 'bool'
 'total' = 'int'
 'fee' = 'float'
+'is_error()' = 'bool'
 "#,
     )
     .unwrap();
@@ -86,6 +88,7 @@ fn mappings_and_types_control_conversion() {
 {{ \App\Icons::tint($camelName) }} {{ $fee / 10 }} {{ auth()->user()->name }}
 @endif
 @if(request()->routeIs('a.*')){{ route('a.show') }}@endif
+<div @class(['alert', 'alert-danger' => $isError()])></div>
 "#;
     let (output, file, _) = migration::migrate(input, "config.blade.php", &config);
     assert_eq!(file.pending, 0);
@@ -97,6 +100,7 @@ fn mappings_and_types_control_conversion() {
     assert!(output.contains("icon_tint(camel_name)"), "{output}");
     assert!(output.contains("php::echo(fee / 10.0)"), "{output}");
     assert!(output.contains("user.name"), "{output}");
+    assert!(output.contains("'alert-danger' => is_error()"), "{output}");
     assert!(
         output.contains("@if(php::boolval(route_is('a.*')))"),
         "{output}"
@@ -311,4 +315,222 @@ fn finds_inherited_methods_and_service_calls() {
         2
     );
     assert!(report.work_list["app\\city"].definition.is_some());
+}
+
+fn render_migrated(php: &str, config: &Config, data: oxblade::value::ValueMap<'_>) -> String {
+    use oxblade::loader::{Loader, Source};
+
+    struct Template(String);
+    impl Loader for Template {
+        fn load(&self, name: &str) -> oxblade::error::Result<Source> {
+            Ok(Source::new(name, self.0.as_str()))
+        }
+    }
+
+    let (generated, report, _) = migration::migrate(php, "example.blade.php", config);
+    assert_eq!(report.pending, 0, "{generated}");
+    oxblade::engine::Environment::builder(Template(generated.clone()))
+        .build()
+        .render("example", data)
+        .unwrap_or_else(|error| panic!("{error}\n{generated}"))
+}
+
+#[test]
+fn higher_order_proxies_render_and_preserve_php_filter_keys() {
+    use oxblade::value::Value;
+    let config = toml::from_str::<Config>(
+        r#"
+[types]
+items = "list"
+"items[].active" = "bool"
+"#,
+    )
+    .unwrap();
+    let input = r#"{{ $items->map->name }}|{{ $items->map->name->implode(', ') }}|@json($items->filter->active)|@json($items->filter->active->map->name)|@json($items->reject->tag)|{{ $items->contains->tag ? 'true' : 'false' }}|{{ collect($items)->last->active->name }}"#;
+    let rows = serde_json::json!([
+        {"name": "A", "active": false, "tag": "0"},
+        {"name": "B", "active": true, "tag": " "},
+        {"name": "C", "active": false, "tag": "1"}
+    ]);
+    assert_eq!(
+        render_migrated(
+            input,
+            &config,
+            [("items".into(), Value::Json(&rows))].into()
+        ),
+        r#"[&quot;A&quot;,&quot;B&quot;,&quot;C&quot;]|A, B, C|{"1":{"name":"B","active":true,"tag":" "}}|{"1":"B"}|[{"name":"A","active":false,"tag":"0"}]|true|B"#
+    );
+}
+
+#[test]
+fn explicit_collection_and_array_mapping_keep_empty_and_keyed_json_shapes() {
+    assert_eq!(
+        render_migrated(
+            "@json(collect(null)->filter->active)|@json(array_map(fn ($value) => strtoupper($value), [2 => 'a']))",
+            &Config::default(),
+            Default::default(),
+        ),
+        r#"[]|{"2":"A"}"#
+    );
+}
+
+#[test]
+fn proxy_todos_identify_required_app_decisions() {
+    let source = r#"{{ $items->map->name }}
+{{ collect($items)->each->delete() }}
+{{ collect($items)->filter->active() }}
+{{ collect($items)->map->label($name) }}
+{{ $items?->map->name }}
+{{ collect($items)->unique->name }}"#;
+    let config = toml::from_str::<Config>(
+        r#"
+[helpers]
+'items[]->label' = 'item_label'
+"#,
+    )
+    .unwrap();
+    let (generated, report, _) = migration::migrate(source, "proxies.blade.php", &config);
+    assert_eq!(report.pending, 6);
+    for (todo, hint) in report.todos.iter().zip([
+        "declare the receiver",
+        "stop early on false",
+        "map a pure item method",
+        "evaluates them once",
+        "nullable collection",
+        "different PHP semantics",
+    ]) {
+        assert_eq!(todo.kind, "collection-proxy");
+        assert!(todo.message.contains(hint), "{}", todo.message);
+        assert!(generated.contains(hint), "{generated}");
+    }
+}
+
+#[test]
+fn proxy_methods_require_an_explicit_pure_mapping() {
+    let config = toml::from_str::<Config>(
+        r#"
+[types]
+items = "list"
+"items[]->active()" = "bool"
+"model.map" = "map"
+[helpers]
+'items[]->label' = 'item_label'
+'items[]->active' = 'item_enabled'
+"#,
+    )
+    .unwrap();
+    let (output, file, _) = migration::migrate(
+        "{{ $items->map->label('full') }} @json($items->filter->active()) {{ $model->map->title }}",
+        "proxies.blade.php",
+        &config,
+    );
+    assert_eq!(file.pending, 0);
+    assert!(
+        output.contains("items.map(|_oxblade_item| item_label(_oxblade_item, 'full'))"),
+        "{output}"
+    );
+    assert!(
+        output.contains("php::array_filter(items, |_oxblade_item| item_enabled(_oxblade_item))"),
+        "{output}"
+    );
+    assert!(output.contains("model.map.title"), "{output}");
+}
+
+#[test]
+fn typed_properties_and_loop_values_use_php_echo_formatting() {
+    let config = toml::from_str::<Config>(
+        r#"
+[types]
+items = "list"
+"items[].flag" = "bool"
+"items[].price" = "float"
+title = "string"
+subtitle = "string"
+highlight = "bool"
+"#,
+    )
+    .unwrap();
+    let (output, file, _) = migration::migrate(
+        "@props(['title', 'subtitle' => null, 'highlight' => null]) @foreach($items as $index => $item) @if($item->flag){{ $item->price }}@endif @if($index){{ $index }}@endif @endforeach @if($subtitle){{ $subtitle }}@endif {{ $highlight }}",
+        "component.blade.php",
+        &config,
+    );
+    assert_eq!(file.pending, 0, "{output}");
+    for expected in [
+        "@props(title: String, subtitle: Option<String> = None, highlight: Option<bool> = None)",
+        "@if(item.flag){{ php::echo(item.price) }}",
+        "@if(index != 0){{ index }}",
+        "@if(php::boolval(subtitle)){{ subtitle }}",
+        "{{ php::echo(highlight) }}",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+}
+
+#[test]
+fn literal_collections_supply_local_types_without_app_configuration() {
+    assert_eq!(
+        render_migrated(
+            "@foreach([true, false] as $item){{ $item }}.@endforeach @foreach([2.0, 3.0] as $item){{ $item }}.@endforeach",
+            &Config::default(),
+            Default::default(),
+        ),
+        "1.. 2.3."
+    );
+}
+
+#[test]
+fn collection_and_array_comparisons_keep_php_coercion() {
+    use oxblade::value::Value;
+
+    let config = toml::from_str::<Config>(
+        r#"
+[types]
+"items[].active" = "bool"
+"#,
+    )
+    .unwrap();
+    let rows = serde_json::json!([
+        {"code": "01", "active": false, "name": "first"},
+        {"code": "1", "active": true, "name": "second"},
+        {"active": true, "name": "missing"}
+    ]);
+    let input = r#"{{ $items->where('active', true)->pluck('name')->implode(',') }}|{{ $items->firstWhere('code', '1')->name }}|{{ $items->contains('code', '0001') ? 'true' : 'false' }}|{{ in_array('01', [1]) ? 'true' : 'false' }}|{{ implode(',', array_map(fn ($value) => strtoupper($value), ['pt', 'éz'])) }}"#;
+    assert_eq!(
+        render_migrated(
+            input,
+            &config,
+            [("items".into(), Value::Json(&rows))].into(),
+        ),
+        "second,missing|first|true|true|PT,éZ"
+    );
+}
+
+#[test]
+fn lang_subcommand_routes_to_the_static_exporter() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("lang");
+    let destination = dir.path().join("export");
+    fs::create_dir_all(source.join("en")).unwrap();
+    fs::write(
+        source.join("en/messages.php"),
+        "<?php return ['welcome' => 'Welcome, :name!'];",
+    )
+    .unwrap();
+
+    let cli = Cli::try_parse_from([
+        std::ffi::OsStr::new("oxblade"),
+        std::ffi::OsStr::new("lang"),
+        source.as_os_str(),
+        std::ffi::OsStr::new("--out"),
+        destination.as_os_str(),
+    ])
+    .unwrap();
+    run(cli.command).unwrap();
+    let dictionary: serde_json::Value =
+        serde_json::from_slice(&fs::read(destination.join("en/messages.json")).unwrap()).unwrap();
+    assert_eq!(
+        dictionary,
+        serde_json::json!({"welcome": "Welcome, :name!"})
+    );
 }

@@ -55,7 +55,11 @@ and marking anything that needs a person with a `TODO` comment:
 ```sh
 cargo install --git https://github.com/bowerbird-si/oxblade oxblade-cli
 oxblade migrate resources/views --out resources/views
+oxblade lang lang --out lang
 ```
+
+`oxblade lang` converts PHP language files (`lang/{locale}/{group}.php`) into the JSON files the adapter
+loads.
 
 ## When something renders differently
 

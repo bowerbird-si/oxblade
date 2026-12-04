@@ -16,7 +16,11 @@ mod replacements;
 mod selector;
 mod table;
 
-use std::{borrow::Cow, path::Path, sync::Arc};
+use std::{
+    borrow::Cow,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
 use laravel_rust_format_core::{PhpNumber, php};
 use serde_json::Value;
@@ -49,7 +53,7 @@ pub enum Number {
 
 impl Number {
     /// The number as PHP holds it.
-    fn php(self) -> PhpNumber {
+    pub(crate) fn php(self) -> PhpNumber {
         match self {
             Self::Int(value) => PhpNumber::Int(value),
             Self::Float(value) => PhpNumber::Float(value),
@@ -103,6 +107,14 @@ impl From<f64> for Number {
     }
 }
 
+/// A translation returned to the template evaluator.
+pub enum TranslationLine {
+    /// Ordinary text, escaped in a Blade escaped echo.
+    Text(String),
+    /// An explicitly trusted static line supplied by the application's translator.
+    Trusted(&'static str),
+}
+
 /// Laravel's translator contract, as far as templates use it.
 ///
 /// `replace` holds the `(name, value)` pairs of Laravel's `$replace` array, in its order. A `locale`
@@ -121,6 +133,38 @@ pub trait Translator {
         replace: &[(&str, &str)],
         locale: Option<&str>,
     ) -> String;
+
+    /// Looks up a line for a template with an output byte limit.
+    ///
+    /// The default treats every line as plain text. Override to enforce the limit during
+    /// allocation, or to return explicitly trusted, application-owned static markup.
+    fn get_for_template(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<TranslationLine> {
+        let text = self.get(key, replace, locale);
+        check_bytes(text.len(), max_bytes)?;
+        Ok(TranslationLine::Text(text))
+    }
+
+    /// Chooses a plural form for a template with an output byte limit.
+    ///
+    /// Override to enforce the limit during allocation.
+    fn choice_for_template(
+        &self,
+        key: &str,
+        number: Number,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<String> {
+        let text = self.choice(key, number, replace, locale);
+        check_bytes(text.len(), max_bytes)?;
+        Ok(text)
+    }
 
     /// Laravel's `Lang::has()`: whether a translation exists for `key` in the locale or, when it
     /// has one, the fallback locale.
@@ -176,6 +220,23 @@ pub struct JsonTranslator {
     fallback: Option<String>,
 }
 
+pub(crate) static EMPTY: LazyLock<JsonTranslator> = LazyLock::new(|| JsonTranslator {
+    table: Arc::default(),
+    locale: "en".into(),
+    fallback: Some("en".into()),
+});
+
+fn check_bytes(size: usize, max_bytes: usize) -> Result<()> {
+    if size > max_bytes {
+        return Err(Error::new(
+            ErrorKind::Limit,
+            "render output limit exceeded while evaluating a translation",
+            None,
+        ));
+    }
+    Ok(())
+}
+
 impl JsonTranslator {
     /// Reads every translation file under `dir`, for the default `locale`.
     ///
@@ -225,10 +286,16 @@ impl JsonTranslator {
         self.exists(key, locale, false)
     }
 
+    /// Checks whether a dictionary supplies a line, even when its text equals the key.
+    pub fn contains_line(&self, key: &str, locale: Option<&str>) -> bool {
+        !matches!(self.resolve(key, locale, true).source, LineSource::Missing)
+    }
+
     /// Laravel's `has`: [`get`](Self::get) with the fallback locale, then the JSON check.
     fn exists(&self, key: &str, locale: Option<&str>, fallback: bool) -> bool {
-        let resolved = self.resolve(key, &[], locale, fallback);
-        resolved.json || !matches!(resolved.text, Some(text) if text == key)
+        let resolved = self.resolve(key, locale, fallback);
+        matches!(resolved.source, LineSource::Json)
+            || !matches!(resolved.text, Some(text) if text == key)
     }
 
     /// Laravel's `Translator::choice`.
@@ -238,7 +305,8 @@ impl JsonTranslator {
         number: Number,
         replace: &[(&str, &str)],
         locale: Option<&str>,
-    ) -> String {
+        max_bytes: usize,
+    ) -> Result<String> {
         // `localeForChoice`: the fallback locale pluralizes a key the requested locale lacks.
         let requested = self.locale_or_default(locale);
         let locale = if self.has_for_locale(key, Some(requested)) {
@@ -246,38 +314,37 @@ impl JsonTranslator {
         } else {
             self.fallback_locale()
         };
-        let resolved = self.resolve(key, &[], locale, true);
+        let resolved = self.resolve(key, locale, true);
         let chosen = selector::select(resolved.text.as_deref().unwrap_or(key), number, locale);
         if !chosen.contains(':') {
-            return chosen;
+            check_bytes(chosen.len(), max_bytes)?;
+            return Ok(chosen.to_owned());
         }
         let count = php::echo(number.php());
-        replacements::make_with_count(&chosen, replace, &count).into_owned()
+        replacements::make_with_count(chosen, replace, &count, max_bytes).map(Cow::into_owned)
+    }
+
+    fn translated(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<String> {
+        let resolved = self.resolve(key, locale, true);
+        replacements::make(resolved.text.as_deref().unwrap_or(key), replace, max_bytes)
+            .map(Cow::into_owned)
     }
 
     /// `Translator::get` for one locale, as far as a string can hold the result: `text` is `None`
     /// where Laravel returns an array.
-    fn resolve<'a>(
-        &'a self,
-        key: &'a str,
-        replace: &[(&str, &str)],
-        locale: Option<&str>,
-        fallback: bool,
-    ) -> Resolved<'a> {
+    fn resolve<'a>(&'a self, key: &'a str, locale: Option<&str>, fallback: bool) -> Resolved<'a> {
         let locale = self.locale_or_default(locale);
         // JSON translations are checked for the requested locale only: they never fall back.
         if let Some(value) = self.table.json_line(locale, key) {
-            // `makeReplacements($line ?: $key, $replace)`.
-            let text = match json_text(value) {
-                Some(Cow::Borrowed(text)) => replacements::make(text, replace),
-                Some(Cow::Owned(text)) => {
-                    Cow::Owned(replacements::make(&text, replace).into_owned())
-                }
-                None => replacements::make(key, replace),
-            };
             return Resolved {
-                text: Some(text),
-                json: true,
+                text: Some(json_text(value).unwrap_or(Cow::Borrowed(key))),
+                source: LineSource::Json,
             };
         }
         if let Some((group, item)) = parse_key(key) {
@@ -286,15 +353,15 @@ impl JsonTranslator {
                 match self.table.group(group, locale, item) {
                     Line::Text(line) => {
                         return Resolved {
-                            text: Some(replacements::make(line, replace)),
-                            json: false,
+                            text: Some(Cow::Borrowed(line)),
+                            source: LineSource::Group,
                         };
                     }
                     // Laravel returns the array and stops looking.
                     Line::Table => {
                         return Resolved {
                             text: None,
-                            json: false,
+                            source: LineSource::Group,
                         };
                     }
                     Line::Missing => {}
@@ -302,8 +369,8 @@ impl JsonTranslator {
             }
         }
         Resolved {
-            text: Some(replacements::make(key, replace)),
-            json: false,
+            text: Some(Cow::Borrowed(key)),
+            source: LineSource::Missing,
         }
     }
 
@@ -330,11 +397,8 @@ impl JsonTranslator {
 
 impl Translator for JsonTranslator {
     fn get(&self, key: &str, replace: &[(&str, &str)], locale: Option<&str>) -> String {
-        let resolved = self.resolve(key, replace, locale, true);
-        resolved
-            .text
-            .unwrap_or_else(|| replacements::make(key, replace))
-            .into_owned()
+        self.translated(key, replace, locale, usize::MAX)
+            .unwrap_or_default()
     }
 
     fn choice(
@@ -344,7 +408,30 @@ impl Translator for JsonTranslator {
         replace: &[(&str, &str)],
         locale: Option<&str>,
     ) -> String {
-        self.choose(key, number, replace, locale)
+        self.choose(key, number, replace, locale, usize::MAX)
+            .unwrap_or_default()
+    }
+
+    fn get_for_template(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<TranslationLine> {
+        self.translated(key, replace, locale, max_bytes)
+            .map(TranslationLine::Text)
+    }
+
+    fn choice_for_template(
+        &self,
+        key: &str,
+        number: Number,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<String> {
+        self.choose(key, number, replace, locale, max_bytes)
     }
 
     fn has(&self, key: &str, locale: Option<&str>) -> bool {
@@ -356,9 +443,14 @@ impl Translator for JsonTranslator {
 struct Resolved<'a> {
     /// The text, or `None` where Laravel returns an array.
     text: Option<Cow<'a, str>>,
-    /// The requested locale's JSON file holds the key, whatever its value: Laravel's `has` is
-    /// then `true`.
-    json: bool,
+    source: LineSource,
+}
+
+enum LineSource {
+    /// Laravel's `has` reports a JSON line as present even when it returns the key.
+    Json,
+    Group,
+    Missing,
 }
 
 /// Laravel's `$line ?: $key` for a value of a JSON file, as far as a string goes: a falsy value

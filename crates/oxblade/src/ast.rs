@@ -655,6 +655,8 @@ pub enum InlineKind {
     Vite,
     /// The @vitereactrefresh directive.
     ViteReactRefresh,
+    /// Vite font asset tags.
+    Fonts,
     /// The @dump directive.
     Dump,
     /// The @dd directive.
@@ -1001,6 +1003,8 @@ pub enum DirectiveName {
     Vite,
     /// The `@vitereactrefresh` directive.
     ViteReactRefresh,
+    /// Vite font asset tags.
+    Fonts,
     /// The `@dump` directive.
     Dump,
     /// The `@dd` directive.
@@ -1141,6 +1145,7 @@ impl DirectiveName {
             "choice" => Self::Choice,
             "vite" => Self::Vite,
             "vitereactrefresh" => Self::ViteReactRefresh,
+            "fonts" => Self::Fonts,
             "dump" => Self::Dump,
             "dd" => Self::Dd,
             _ => return None,
@@ -1271,6 +1276,7 @@ impl DirectiveName {
             Self::Choice => "choice".into(),
             Self::Vite => "vite".into(),
             Self::ViteReactRefresh => "vitereactrefresh".into(),
+            Self::Fonts => "fonts".into(),
             Self::Dump => "dump".into(),
             Self::Dd => "dd".into(),
             Self::Custom(name) | Self::Condition(name) => name.clone(),

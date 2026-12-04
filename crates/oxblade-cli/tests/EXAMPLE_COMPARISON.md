@@ -1,5 +1,8 @@
 # Comparison with the hand-written examples
 
+[WP24's current comparison](../../../docs/decisions/wp24.md#documentation-example-measurement)
+records all 63 examples. The earlier WP19 measurement follows.
+
 The default configuration is empty. The snapshot test extracts 63 examples and their component
 templates from `design/EXAMPLES.md`, for 75 Blade fragments in total. The
 [comparison snapshot](../src/snapshots/oxblade__tests__example_comparison.snap) shows every differing

@@ -3146,6 +3146,7 @@ version = "0.0.0"
 dependencies = [
  "laravel-rust",
  "laravel-rust-database",
+ "laravel-vite-rust",
  "oxblade",
  "oxblade-mail",
  "serde",

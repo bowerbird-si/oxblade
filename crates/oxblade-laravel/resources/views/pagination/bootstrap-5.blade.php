@@ -1,4 +1,4 @@
-{-- Ported from Illuminate/Pagination/resources/views/bootstrap-5.blade.php (MIT). --}@if (paginator.has_pages())
+{{-- Ported from Illuminate/Pagination/resources/views/bootstrap-5.blade.php (MIT). --}}@if (paginator.has_pages())
     <nav class="d-flex justify-items-center justify-content-between">
         <div class="d-flex justify-content-between flex-fill d-sm-none">
             <ul class="pagination">
@@ -28,13 +28,13 @@
 
         <div class="d-none flex-sm-fill d-sm-flex align-items-sm-center justify-content-sm-between">
             <div class="small text-muted">
-                {!! __('Showing') !!}
+                {{ __('Showing') }}
                 <span class="fw-semibold">{{ paginator.first_item() }}</span>
-                {!! __('to') !!}
+                {{ __('to') }}
                 <span class="fw-semibold">{{ paginator.last_item() }}</span>
-                {!! __('of') !!}
+                {{ __('of') }}
                 <span class="fw-semibold">{{ paginator.total() }}</span>
-                {!! __('results') !!}
+                {{ __('results') }}
             </div>
 
             <div>

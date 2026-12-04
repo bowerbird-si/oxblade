@@ -28,6 +28,7 @@ $app->useBootstrapPath($compiled);
 $app->make(Kernel::class)->bootstrap();
 config([
     'app.name' => 'Oxblade & Co.',
+    'app.url' => 'http://localhost',
     'view.compiled' => $compiled,
 ]);
 $app->setLocale('en_US');
@@ -63,6 +64,12 @@ foreach ($markdown as $name => $input) {
     $fixtures['markdown'][$name] = ['input' => $input, 'expected' => (string) Markdown::parse($input)];
 }
 
+$data = [
+    'body' => $markdown['body'],
+    'title' => 'Review "Café" & <details>',
+    'url' => 'https://example.test/?q=café&view=details#section',
+];
+
 foreach (glob(__DIR__.'/views/*.blade.php') as $path) {
     $name = basename($path, '.blade.php');
     $options = match ($name) {
@@ -70,19 +77,25 @@ foreach (glob(__DIR__.'/views/*.blade.php') as $path) {
         // single view here so regeneration is independent of the current year.
         'message' => ['paths' => [__DIR__.'/overrides']],
         'custom-theme' => ['theme' => 'custom'],
+        'published-theme' => ['theme' => 'mail::themes.brand', 'paths' => [__DIR__.'/overrides']],
         default => [],
     };
     $mail = new Markdown($views, $options);
-    $html = (string) $mail->render($name, ['body' => $markdown['body']], $inliner);
+    $html = (string) $mail->render($name, $data, $inliner);
+    $theme = match ($name) {
+        'custom-theme' => $views->make('mail.custom', $data)->render(),
+        'published-theme' => $views->make('mail::themes.brand', $data)->render(),
+        default => null,
+    };
     $views->flushFinderCache();
     $textInput = $views->replaceNamespace('mail', $mail->textComponentPaths())
-        ->make($name, ['body' => $markdown['body']])->render();
+        ->make($name, $data)->render();
     $fixtures['messages'][$name] = [
         'html_input' => $inliner->input,
         'html_expected' => $html,
-        'theme' => $name === 'custom-theme' ? $views->make('mail.custom')->render() : null,
+        'theme' => $theme,
         'text_input' => $textInput,
-        'text_expected' => (string) $mail->renderText($name, ['body' => $markdown['body']]),
+        'text_expected' => (string) $mail->renderText($name, $data),
     ];
 }
 
@@ -99,7 +112,14 @@ foreach ([
     ];
 }
 
-file_put_contents(
-    __DIR__.'/fixtures.json',
-    json_encode($fixtures, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n",
-);
+$path = __DIR__.'/fixtures.json';
+$bytes = json_encode($fixtures, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n";
+if (in_array('--check', array_slice($argv, 1), true)) {
+    if (file_get_contents($path) !== $bytes) {
+        throw new RuntimeException("Fixture drift in $path");
+    }
+} elseif (file_put_contents($path, $bytes) !== strlen($bytes)) {
+    throw new RuntimeException("Failed to write $path");
+}
+
+printf("%d Markdown cases, %d messages, %d text helpers\n", count($fixtures['markdown']), count($fixtures['messages']), count($fixtures['texts']));

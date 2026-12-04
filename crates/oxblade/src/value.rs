@@ -186,7 +186,7 @@ impl<'a> Value<'a> {
         matches!(self, Self::Object(object) if object.as_any().is_some_and(|object| object.is::<RejectedOwnedData>()))
     }
 
-    fn reject_if_too_deep(&mut self) {
+    pub(crate) fn reject_if_too_deep(&mut self) {
         if !self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
             std::mem::replace(self, Self::object(RejectedOwnedData)).discard_deep_owned();
         }

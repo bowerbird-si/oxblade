@@ -298,12 +298,26 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     Flow::Continue(depth)
                 });
             }
-            Lang | Choice | Vite | ViteReactRefresh | Custom(_) => {
+            Dump | Dd => {
+                if self.env.debug_directives {
+                    self.debug_directive(*kind == Dd, args, eval, out)?;
+                }
+            }
+            Lang | Choice => {
+                let name = if matches!(kind, Lang) {
+                    "__"
+                } else {
+                    "trans_choice"
+                };
+                let values = eval.arguments(args)?;
+                self.write(out, &eval.function(name, values)?.display()?)?;
+            }
+            Vite | ViteReactRefresh | Fonts | Custom(_) => {
                 let name = match kind {
-                    Lang => "__",
-                    Choice => "trans_choice",
+                    Vite if self.env.helpers.contains_key("@vite") => "@vite",
                     Vite => "vite",
                     ViteReactRefresh => "vite_react_refresh",
+                    Fonts => "fonts",
                     Custom(name) => name,
                     _ => return Err(fault("invalid directive")),
                 };

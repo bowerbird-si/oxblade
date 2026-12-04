@@ -3,9 +3,11 @@
 mod analysis;
 mod calls;
 mod diff;
+mod lang;
 mod merge;
 mod migration;
 mod php;
+mod proxies;
 mod reader;
 mod report;
 mod statements;
@@ -54,6 +56,14 @@ enum Command {
         #[arg(long)]
         report: Option<PathBuf>,
     },
+    /// Export a Laravel lang directory as oxblade JSON dictionaries.
+    Lang {
+        /// Laravel lang directory containing locale directories and JSON files.
+        src: PathBuf,
+        /// Destination for the exported dictionaries.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Print a Markdown summary for a JSON migration report.
     Report {
         /// JSON migration report created by migrate.
@@ -73,6 +83,10 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<(), Box<dyn Error>> {
     match command {
+        Command::Lang { src, out } => {
+            let count = lang::migrate(&src, &out)?;
+            eprintln!("{count} language file(s) exported");
+        }
         Command::Report { json } => {
             let report: Report = serde_json::from_slice(&read(&json)?)?;
             io::stdout()

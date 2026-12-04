@@ -1,0 +1,5 @@
+{
+  "Welcome, :name": "Welkom, :Name en :NAME",
+  "A label: :value": "<strong>:value</strong>",
+  "Block message": "<mark>Blok</mark>"
+}

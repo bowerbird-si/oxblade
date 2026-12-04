@@ -1,4 +1,4 @@
-{-- Ported from Illuminate/Pagination/resources/views/semantic-ui.blade.php (MIT). --}@if (paginator.has_pages())
+{{-- Ported from Illuminate/Pagination/resources/views/semantic-ui.blade.php (MIT). --}}@if (paginator.has_pages())
     <div class="ui pagination menu" role="navigation">
         {{-- Previous Page Link --}}
         @if (paginator.on_first_page())

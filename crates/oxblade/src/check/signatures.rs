@@ -121,8 +121,16 @@ fn helper(name: &str) -> Option<Builtin> {
             String,
         ),
         "round" | "php::round" => a(1, vec![number(), Int], Float),
-        "__" | "trans" => a(1, vec![String, Ty::map(String, Any), String], String),
-        "trans_choice" => a(2, vec![String, Int, Ty::map(String, Any), String], String),
+        "__" | "trans" => a(
+            1,
+            vec![String, Ty::map(String, Any), String.optional()],
+            String,
+        ),
+        "trans_choice" => a(
+            2,
+            vec![String, number(), Ty::map(String, Any), String.optional()],
+            String,
+        ),
         "php::echo" | "php::strval" => a(1, vec![Any], String),
         "php::boolval" => a(1, vec![Any], Bool),
         "php::intval" => a(1, vec![Any], Int),

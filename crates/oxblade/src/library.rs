@@ -1,5 +1,7 @@
 //! Built-in function and method dispatch.
 
+pub(crate) mod translations;
+
 pub use crate::value::{Arg, Callable};
 use crate::{
     encode::{JsonFlags, e, js, json},

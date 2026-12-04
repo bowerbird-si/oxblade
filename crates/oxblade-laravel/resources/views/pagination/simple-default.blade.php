@@ -1,4 +1,4 @@
-{-- Ported from Illuminate/Pagination/resources/views/simple-bootstrap-3.blade.php (MIT). --}@if (paginator.has_pages())
+{{-- Ported from Illuminate/Pagination/resources/views/simple-bootstrap-3.blade.php (MIT). --}}@if (paginator.has_pages())
     <nav>
         <ul class="pagination">
             {{-- Previous Page Link --}}

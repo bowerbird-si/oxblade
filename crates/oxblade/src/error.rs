@@ -23,6 +23,8 @@ pub enum ErrorKind {
     Render,
     /// A configured resource limit was exceeded.
     Limit,
+    /// Rendering deliberately stopped through a debug directive.
+    DebugAbort,
 }
 
 /// One step in the chain leading from a view to a nested render.

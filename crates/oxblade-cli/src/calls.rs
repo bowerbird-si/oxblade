@@ -3,8 +3,8 @@
 use mago_syntax::cst::*;
 
 use crate::php::{
-    IO, Issue, Result, Translator, Ty, UNSUPPORTED, Value, direct, identifier, literal_string,
-    member_name, name, string,
+    IO, Issue, Result, Translator, Ty, UNSUPPORTED, Value, closure_arity, direct, identifier,
+    literal_items, literal_string, member_name, name, string,
 };
 
 impl Translator<'_> {
@@ -22,7 +22,7 @@ impl Translator<'_> {
                 }
                 _ => Err(Issue(
                     "php-raw",
-                    "PHP argument unpacking requires a manual port",
+                    "write explicit positional or named arguments or call a helper. PHP unpacking can determine argument names and arity at runtime",
                 )),
             })
             .collect()
@@ -34,11 +34,8 @@ impl Translator<'_> {
                 if let Some(raw) = direct(f.function) {
                     let callable = name(raw);
                     if let Some(path) = Self::mapped(&self.config.helpers, raw) {
-                        return Ok(call_value(
-                            path,
-                            &self.arguments(&f.argument_list)?,
-                            Ty::Unknown,
-                        ));
+                        let args = self.arguments(&f.argument_list)?;
+                        return Ok(self.typed(format!("{path}({})", join(&args)), Ty::Unknown));
                     }
                     if self.variables.get(&callable) == Some(&Ty::Callable) {
                         return Ok(call_value(
@@ -49,15 +46,25 @@ impl Translator<'_> {
                     }
                     return Err(Issue(
                         "unknown-helper",
-                        "map the PHP callable to an oxblade helper",
+                        "add the component or view callable to [helpers], or declare it as callable in [types]. Its implementation belongs to the application",
                     ));
                 }
                 self.function(self.raw(f.function), &f.argument_list)
             }
             Call::Method(m) => {
+                if let Some(result) =
+                    self.proxy_method(m.object, &m.method, &m.argument_list, false)?
+                {
+                    return Ok(result);
+                }
                 self.method(m.object, member_name(&m.method)?, &m.argument_list, ".")
             }
             Call::NullSafeMethod(m) => {
+                if let Some(result) =
+                    self.proxy_method(m.object, &m.method, &m.argument_list, true)?
+                {
+                    return Ok(result);
+                }
                 self.method(m.object, member_name(&m.method)?, &m.argument_list, "?.")
             }
             Call::StaticMethod(s) => {
@@ -96,7 +103,7 @@ impl Translator<'_> {
                             _ => {
                                 return Err(Issue(
                                     "static-call",
-                                    "Carbon factory has no mapped date helper",
+                                    "map the Carbon factory in [helpers] or supply the date as a view field. The CLI has no equivalent date factory",
                                 ));
                             }
                         };
@@ -155,13 +162,13 @@ impl Translator<'_> {
                         if matches!(leaf, "Auth" | "Gate") {
                             return Err(Issue(
                                 "auth",
-                                "share the auth result through the rendering context",
+                                "expose the required auth result in the rendering context and map this access in [shared]. The converter cannot choose the user or guard",
                             ));
                         }
                         if leaf == "Request" {
                             return Err(Issue(
                                 "request",
-                                "share the request value through the rendering context",
+                                "expose the required request value from the rendering context and map this access in [shared]. Views have no PHP request object",
                             ));
                         }
                         if leaf == "Feature" && lower == "active" {
@@ -173,7 +180,7 @@ impl Translator<'_> {
                         }
                         return Err(Issue(
                             "static-call",
-                            "PHP class or static call needs an app mapping",
+                            "map the class in [classes] or register and map the specific call in [helpers]. Its implementation belongs to the application",
                         ));
                     }
                 };
@@ -229,7 +236,7 @@ impl Translator<'_> {
         let mapping = format!("{raw}{}{original}", if arrow == "." { "->" } else { "?->" });
         if let Some(mapped) = Self::mapped(&self.config.shared, &mapping) {
             let args = self.arguments(list)?;
-            return Ok(call_value(mapped, &args, Ty::Unknown));
+            return Ok(self.typed(format!("{mapped}({})", join(&args)), Ty::Unknown));
         }
         let receiver = self.expr(object)?;
         let normal = name(original);
@@ -261,19 +268,10 @@ impl Translator<'_> {
         {
             return Err(IO);
         }
-        if normal == "where"
-            && arrow == "."
-            && let [key, needle] = &args[..]
+        if arrow == "."
+            && let Some(value) = self.collection_comparison(&receiver, &normal, list, &args)?
         {
-            return Ok(Value::new(
-                format!(
-                    "{}.where_by(|_item| php::loose_eq(data_get(_item, {}), {}))",
-                    receiver.wrap(90),
-                    key.code,
-                    needle.code
-                ),
-                Ty::Unknown,
-            ));
+            return Ok(value);
         }
         let (method, negated) = match normal.as_str() {
             "count" => ("len", false),
@@ -362,6 +360,78 @@ impl Translator<'_> {
             .at(if negated { 80 } else { 100 }))
     }
 
+    fn collection_comparison(
+        &self,
+        receiver: &Value,
+        method: &str,
+        list: &ArgumentList<'_>,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        let (output, ty) = match method {
+            "where" => ("where_by", Ty::Collection),
+            "first_where" => ("first", Ty::Unknown),
+            "contains" | "some" | "doesnt_contain" => (method, Ty::Bool),
+            _ => return Ok(None),
+        };
+        // A two-argument call on a collection is a key and a loose equality
+        // comparison. Typed numeric/boolean fields can use native equality.
+        let [_, needle] = args else {
+            return Ok(None);
+        };
+        if receiver.ty != Ty::Unknown && !receiver.ty.is_collection() {
+            return Ok(None);
+        }
+        let [
+            Argument::Positional(selector),
+            Argument::Positional(expected),
+        ] = list.arguments.as_slice()
+        else {
+            return Ok(None);
+        };
+        let Some(field) =
+            literal_string(selector.value).filter(|field| field.split('.').all(identifier))
+        else {
+            return Err(Issue(
+                "loose-compare",
+                "choose a literal collection field or precompute the lookup in the view model. PHP data_get supports dynamic keys and wildcards",
+            ));
+        };
+        let strict = self
+            .item_type(receiver, field)
+            .same_scalar_equality(needle.ty);
+        if strict && method != "where" {
+            return Ok(Some(method_value(receiver, method, args, ty)));
+        }
+        let item = self.fresh_binding("_oxblade_item");
+        let project = format!("{item}.{field} ?? None");
+        let select = |input: &str, expected: &str| {
+            let comparison = if strict {
+                format!("({project}) == {expected}")
+            } else {
+                format!("php::loose_eq({project}, {expected})")
+            };
+            let callback = format!("|{item}| {comparison}");
+            if method == "where" {
+                format!("php::array_filter({input}, {callback})")
+            } else {
+                format!("{input}.{output}({callback})")
+            }
+        };
+        let value = if matches!(expected.value, Expression::Literal(_)) {
+            select(&receiver.wrap(90), &needle.code)
+        } else {
+            let input = self.fresh_binding("_oxblade_input");
+            let needle_binding = self.fresh_binding("_oxblade_needle");
+            format!(
+                "(|{input}, {needle_binding}| {})({}, {})",
+                select(&input, &needle_binding),
+                receiver.code,
+                needle.code
+            )
+        };
+        Ok(Some(Value::new(value, ty)))
+    }
+
     fn function(&mut self, raw: &str, list: &ArgumentList<'_>) -> Result<Value> {
         if let Some(mapped) = Self::mapped(&self.config.helpers, raw) {
             return Ok(call_value(mapped, &self.arguments(list)?, Ty::Unknown));
@@ -371,19 +441,19 @@ impl Translator<'_> {
             "request" => {
                 return Err(Issue(
                     "request",
-                    "share the request value through the rendering context",
+                    "expose the required request value from the rendering context and map this access in [shared]. Views have no PHP request object",
                 ));
             }
             "auth" => {
                 return Err(Issue(
                     "auth",
-                    "share the auth result through the rendering context",
+                    "expose the required auth result in the rendering context and map this access in [shared]. The converter cannot choose the user or guard",
                 ));
             }
             "view" => {
                 return Err(Issue(
                     "composer",
-                    "move view construction out of the template",
+                    "choose a Blade include or prepare the nested view in application code. Oxblade cannot construct a PHP view object",
                 ));
             }
             "file" | "fopen" | "fread" | "fwrite" | "file_get_contents" | "file_put_contents"
@@ -426,21 +496,61 @@ impl Translator<'_> {
                 }
                 return Err(Issue(
                     "static-call",
-                    "map the service to an injected view value",
+                    "map the service in [shared] or inject a Rust service with @inject. Oxblade cannot resolve a PHP container binding",
                 ));
             }
             _ => {}
         }
+        if matches!(
+            function.as_str(),
+            "array_map" | "in_array" | "intdiv" | "array_sum"
+        ) && list
+            .arguments
+            .iter()
+            .any(|arg| matches!(arg, Argument::Named(_)))
+        {
+            return Err(Issue(
+                "php-function",
+                "write the arguments in their PHP positional order or pass the computed result from the view model. The conversion does not bind their PHP names",
+            ));
+        }
         let args = self.arguments(list)?;
         let a = args.first();
         let method = match function.as_str() {
-            "count" | "sizeof" => Some(("len", Ty::Int)),
-            "strlen" => Some(("len", Ty::Int)),
+            "count" | "sizeof" if args.len() == 1 => Some(("len", Ty::Int)),
+            "strlen" if args.len() == 1 && a.is_some_and(|v| v.ty == Ty::String) => {
+                Some(("len", Ty::Int))
+            }
             "array_keys" if args.len() == 1 => Some(("keys", Ty::List)),
-            "array_values" => Some(("values", Ty::List)),
-            "array_sum" if a.is_some_and(|v| v.ty == Ty::List) => Some(("sum", Ty::Unknown)),
-            "max" | "min" if args.len() == 1 && a.is_some_and(|v| v.ty == Ty::List) => {
-                Some((function.as_str(), Ty::Unknown))
+            "array_values" if args.len() == 1 => Some(("values", Ty::List)),
+            "strtoupper" | "strtolower"
+                if args.len() == 1 && a.is_some_and(|v| v.ty == Ty::String) =>
+            {
+                Some((
+                    if function == "strtoupper" {
+                        "to_ascii_uppercase"
+                    } else {
+                        "to_ascii_lowercase"
+                    },
+                    Ty::String,
+                ))
+            }
+            "array_sum" | "max" | "min"
+                if args.len() == 1
+                    && a.is_some_and(|v| {
+                        self.variables.get(&format!("{}[]", v.code)) == Some(&Ty::Int)
+                            || matches!(list.arguments.first(), Some(Argument::Positional(p))
+                                if literal_items(p.value) == Ty::Int)
+                    }) =>
+            {
+                Some((
+                    if function == "array_sum" {
+                        "sum"
+                    } else {
+                        function.as_str()
+                    },
+                    Ty::Int,
+                ))
             }
             "abs" | "floor" | "ceil" if a.is_some_and(|v| matches!(v.ty, Ty::Int | Ty::Float)) => {
                 Some((
@@ -498,14 +608,44 @@ impl Translator<'_> {
                     Ty::Bool,
                 ));
             }
-            ("array_map", [callback, receiver])
-                if callback.code.starts_with('|') && receiver.ty == Ty::List =>
+            ("in_array", [needle, receiver] | [needle, receiver, _])
+                if args.len() == 2 || args[2].code == "false" =>
             {
+                let needle_binding = self.fresh_binding("_oxblade_needle");
+                let input_binding = self.fresh_binding("_oxblade_input");
+                let item_binding = self.fresh_binding("_oxblade_item");
+                return Ok(Value::new(
+                    format!(
+                        "(|{needle_binding}, {input_binding}| {input_binding}.contains(|{item_binding}| php::loose_eq({needle_binding}, {item_binding})))({}, {})",
+                        needle.code, receiver.code,
+                    ),
+                    Ty::Bool,
+                ));
+            }
+            ("array_map", [callback, receiver]) => {
+                let callback = if let Some(Argument::Positional(p)) = list.arguments.first()
+                    && closure_arity(p.value).is_some_and(|arity| arity <= 1)
+                {
+                    callback.code.clone()
+                } else if let Some(helper) = match callback.code.as_str() {
+                    "'ucfirst'" | "\"ucfirst\"" => Some("ucfirst"),
+                    "'strtoupper'" | "\"strtoupper\"" => Some("strtoupper"),
+                    "'strtolower'" | "\"strtolower\"" => Some("strtolower"),
+                    _ => None,
+                } {
+                    let item = self.fresh_binding("_oxblade_item");
+                    format!("|{item}| php::{helper}({item})")
+                } else {
+                    return Err(Issue(
+                        "closure",
+                        "map a single-array callback explicitly in the view model. Its PHP callable or arity cannot be inferred",
+                    ));
+                };
                 return Ok(method_value(
                     receiver,
                     "map",
-                    std::slice::from_ref(callback),
-                    Ty::List,
+                    &[Value::new(callback, Ty::Callable)],
+                    receiver.ty,
                 ));
             }
             ("nl2br", [escaped])
@@ -530,12 +670,36 @@ impl Translator<'_> {
             | "data_has" | "value" | "optional" | "rescue" | "once" | "dump" | "dd" => {
                 (function, Ty::Unknown)
             }
-            "boolval" | "in_array" | "array_key_exists" | "key_exists" | "is_array"
-            | "is_string" | "is_bool" | "is_int" | "is_integer" | "is_float" | "is_double"
-            | "is_null" | "is_numeric" | "is_scalar" | "is_countable" | "is_iterable" => {
+            "boolval" | "array_key_exists" | "key_exists" | "is_array" | "is_string"
+            | "is_bool" | "is_int" | "is_integer" | "is_float" | "is_double" | "is_null"
+            | "is_numeric" | "is_scalar" | "is_countable" | "is_iterable" => {
                 (format!("php::{function}"), Ty::Bool)
             }
-            "intval" | "intdiv" => (format!("php::{function}"), Ty::Int),
+            "intval" | "strlen" => (format!("php::{function}"), Ty::Int),
+            "intdiv" => {
+                return Err(Issue(
+                    "php-function",
+                    "declare both intdiv operands as int in [types] or precompute the division. Oxblade integer division requires integer operands",
+                ));
+            }
+            "array_sum" | "min" | "max" => {
+                return Err(Issue(
+                    "php-function",
+                    "declare an integer element type (for example 'items[]' = 'int') in [types] or compute the aggregate in the view model. PHP comparison and numeric coercion differ from oxblade",
+                ));
+            }
+            "in_array" => {
+                return Err(Issue(
+                    "php-function",
+                    "make the in_array strictness flag a literal or choose the comparison in the view model. It determines the equality rules",
+                ));
+            }
+            "array_map" => {
+                return Err(Issue(
+                    "closure",
+                    "map multiple arrays or dynamic callbacks in the view model. PHP pads and reindexes multi-array inputs",
+                ));
+            }
             "strpos" | "strrpos" | "mb_strpos" | "strcmp" | "strcasecmp" | "substr_count"
             | "mb_strlen" | "ord" | "crc32" => (format!("php::{function}"), Ty::Unknown),
             "floatval" | "doubleval" | "floor" | "ceil" | "sqrt" | "log" | "log10" | "exp"
@@ -547,7 +711,6 @@ impl Translator<'_> {
             | "rawurlencode" | "urldecode" | "rawurldecode" | "base64_encode" | "base64_decode"
             | "json_encode" | "nl2br" => (format!("php::{function}"), Ty::String),
             "array_filter"
-            | "array_map"
             | "array_slice"
             | "array_chunk"
             | "array_merge"
@@ -562,7 +725,6 @@ impl Translator<'_> {
             | "array_fill"
             | "array_pad"
             | "array_search"
-            | "array_sum"
             | "array_product"
             | "array_reduce"
             | "array_replace"
@@ -573,11 +735,14 @@ impl Translator<'_> {
             | "preg_replace"
             | "preg_match"
             | "json_decode"
-            | "min"
-            | "max"
             | "abs"
             | "pow" => (format!("php::{function}"), Ty::Unknown),
-            _ => return Err(Issue("php-function", "PHP function needs an app mapping")),
+            _ => {
+                return Err(Issue(
+                    "php-function",
+                    "register and map an equivalent in [helpers] or pass the result from the view model. No built-in conversion is known for this function",
+                ));
+            }
         };
         Ok(call_value(&helper, &args, ty))
     }
@@ -743,6 +908,8 @@ pub(crate) fn is_builtin_method(method: &str) -> bool {
     )
 }
 
-pub(crate) fn fallback_expr(raw: &str, quote: char) -> String {
-    format!("todo({})", string(raw.trim(), quote))
+/// Keep the action and original PHP together in the executable TODO.
+pub(crate) fn fallback_expr(raw: &str, issue: &Issue, quote: char) -> String {
+    let message = format!("{}: {}\n{}", issue.0, issue.1, raw.trim());
+    format!("todo({})", string(&message, quote))
 }

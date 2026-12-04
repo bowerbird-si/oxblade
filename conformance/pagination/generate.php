@@ -214,8 +214,8 @@ foreach ($cursorPages as $name => $paginator) {
     $methodCases[] = methodCase("cursor/$name", $paginator);
 }
 
-$htmlCases = [];
-$numberedPages = [
+$baselineCases = [];
+$baselineNumberedPages = [
     'single' => numbered(1, 1, 1),
     'first' => numbered(32, 2, 1),
     'middle' => numbered(123, 5, 12),
@@ -223,10 +223,10 @@ $numberedPages = [
     'past-end' => numbered(32, 2, 17),
 ];
 foreach (['tailwind', 'bootstrap-5', 'bootstrap-4', 'default', 'semantic-ui'] as $view) {
-    foreach ($numberedPages as $name => $paginator) {
+    foreach ($baselineNumberedPages as $name => $paginator) {
         configureUrls($paginator);
         $paginator = clone $paginator;
-        $htmlCases[] = [
+        $baselineCases[] = [
             'name' => "$view/$name",
             'view' => $view,
             'wire' => wire($paginator),
@@ -236,7 +236,7 @@ foreach (['tailwind', 'bootstrap-5', 'bootstrap-4', 'default', 'semantic-ui'] as
     }
 }
 
-$simplePages = [
+$baselineSimplePages = [
     'only' => simple(2, 1, 1),
     'first' => simple(2, 1, 3),
     'middle' => simple(2, 2, 3),
@@ -246,9 +246,9 @@ $simplePages = [
     'cursor-last' => $cursorPages['forward-last'],
 ];
 foreach (['simple-tailwind', 'simple-bootstrap-5', 'simple-default'] as $view) {
-    foreach ($simplePages as $name => $paginator) {
+    foreach ($baselineSimplePages as $name => $paginator) {
         configureUrls($paginator);
-        $htmlCases[] = [
+        $baselineCases[] = [
             'name' => "$view/$name",
             'view' => $view,
             'wire' => wire($paginator),
@@ -258,6 +258,94 @@ foreach (['simple-tailwind', 'simple-bootstrap-5', 'simple-default'] as $view) {
     }
 }
 
+function htmlCase(
+    string $name,
+    LengthAwarePaginator|Paginator|CursorPaginator $paginator,
+    ?string $view = null,
+    ?int $side = null,
+    array $data = [],
+): array {
+    $input = wire($paginator);
+    if ($side !== null) {
+        $paginator->onEachSide($side);
+    }
+
+    // The aliases retain the names Laravel used before renaming its Bootstrap 3 views.
+    $phpView = match ($view) {
+        null => null,
+        'default', 'simple-default' => "wp15::$view",
+        default => "pagination::$view",
+    };
+
+    return [
+        'name' => $name,
+        'view' => $view,
+        'wire' => $input,
+        'side' => $side,
+        'data' => $data,
+        'html' => $paginator->links($phpView, $data)->render(),
+    ];
+}
+
+$htmlCases = [];
+$numberedPages = [
+    'single' => [1, 1, 1, null],
+    'few-first' => [7, 2, 1, null],
+    'few-middle' => [7, 2, 2, null],
+    'few-last' => [7, 2, 4, null],
+    'many-first' => [32, 2, 1, null],
+    'many-middle' => [123, 5, 12, 1],
+    'many-middle-no-neighbors' => [123, 5, 12, 0],
+    'many-middle-wide' => [123, 5, 12, 5],
+    'many-last' => [32, 2, 16, 1],
+    'past-end' => [32, 2, 17, 1],
+];
+foreach ([null, 'tailwind', 'bootstrap-5', 'bootstrap-4', 'bootstrap-3', 'default', 'semantic-ui'] as $view) {
+    foreach ($numberedPages as $name => [$total, $perPage, $page, $side]) {
+        $paginator = numbered($total, $perPage, $page);
+        if (! str_starts_with($name, 'few-')) {
+            configureUrls($paginator);
+        }
+        $htmlCases[] = htmlCase(($view ?? 'implicit-numbered')."/$name", $paginator, $view, $side);
+    }
+}
+
+$simplePages = [
+    'only' => simple(2, 1, 1),
+    'first' => simple(2, 1, 3),
+    'middle' => simple(2, 2, 3),
+    'last' => simple(2, 3, 1),
+    'cursor-only' => $cursorPages['only'],
+    'cursor-first' => $cursorPages['first'],
+    'cursor-middle' => $cursorPages['forward-middle'],
+    'cursor-last' => $cursorPages['forward-last'],
+    'cursor-backward-middle' => $cursorPages['backward-middle'],
+    'cursor-backward-first' => $cursorPages['backward-first'],
+];
+foreach ([null, 'simple-tailwind', 'simple-bootstrap-5', 'simple-bootstrap-4', 'simple-bootstrap-3', 'simple-default'] as $view) {
+    foreach ($simplePages as $name => $paginator) {
+        if ($name !== 'middle') {
+            configureUrls($paginator);
+        }
+        $htmlCases[] = htmlCase(($view ?? 'implicit-simple')."/$name", $paginator, $view);
+    }
+}
+
+// Use the same namespace as Laravel's service provider, with the application's
+// published views ahead of the framework views.
+app('view')->prependNamespace('pagination', __DIR__.'/views/vendor/pagination');
+app('view')->flushFinderCache();
+$numberedOverride = numbered(123, 5, 12);
+configureUrls($numberedOverride);
+$data = ['label' => 'More <cities> & towns', 'paginator' => 'ignored', 'elements' => 'ignored'];
+$htmlCases[] = htmlCase('override/numbered', clone $numberedOverride, 'tailwind', 1, $data);
+$htmlCases[] = htmlCase('override/implicit-numbered', $numberedOverride);
+$data['elements'] = 'kept on simple and cursor pages';
+$htmlCases[] = htmlCase('override/simple', simple(2, 2, 3), 'simple-tailwind', data: $data);
+$htmlCases[] = htmlCase('override/implicit-simple', simple(2, 2, 3));
+$htmlCases[] = htmlCase('override/cursor', $cursorPages['first'], 'simple-tailwind', data: $data);
+
 printf("PHP %s, Laravel %s\n", PHP_VERSION, Composer\InstalledVersions::getPrettyVersion('laravel/framework'));
 writeCases('methods.jsonl', $methodCases, $check);
-writeCases('html.jsonl', $htmlCases, $check);
+writeCases('html.jsonl', $baselineCases, $check);
+writeCases('render.jsonl', $htmlCases, $check);

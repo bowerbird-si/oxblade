@@ -31,9 +31,29 @@ pub(super) fn configure<L: Loader>(
     let route_origin = origin.clone();
     let url_origin = origin.clone();
     let vite_origin = origin.clone();
+    let builder = if setup.get("register").and_then(Json::as_str) == Some("wp23-urls") {
+        register_url_parity(builder, &origin, setup.get("user"))
+    } else {
+        builder
+    };
     let hot = setup.get("vite").and_then(Json::as_str) == Some("hot");
     let builder = if setup.get("register").and_then(Json::as_str) == Some("extensions") {
         register_extensions(builder)
+    } else {
+        builder
+    };
+    let builder = if setup.get("translation").is_none() {
+        builder
+            .helper(
+                "__",
+                Arc::new(|args| {
+                    translate(arg_string(args.first())?, args.get(1)).map(Value::string)
+                }),
+            )
+            .helper(
+                "trans_choice",
+                Arc::new(|args| plural(args).map(Value::string)),
+            )
     } else {
         builder
     };
@@ -60,14 +80,6 @@ pub(super) fn configure<L: Loader>(
             Arc::new(move |args| route(&route_origin, args).map(Value::string)),
         )
         .helper(
-            "__",
-            Arc::new(|args| translate(arg_string(args.first())?, args.get(1)).map(Value::string)),
-        )
-        .helper(
-            "trans_choice",
-            Arc::new(|args| plural(args).map(Value::string)),
-        )
-        .helper(
             "vite",
             Arc::new(move |args| vite(hot, &vite_origin, args).map(Value::html)),
         )
@@ -75,6 +87,66 @@ pub(super) fn configure<L: Loader>(
             "vite_react_refresh",
             Arc::new(move |_| Ok(Value::html(if hot { refresh() } else { String::new() }))),
         )
+}
+
+fn register_url_parity<L: Loader>(
+    builder: EnvironmentBuilder<L>,
+    origin: &str,
+    user: Option<&Json>,
+) -> EnvironmentBuilder<L> {
+    let action_origin = origin.to_owned();
+    let secure_origin = origin.replacen("http://", "https://", 1);
+    let id = user.and_then(|user| user.get("id")).and_then(Json::as_i64);
+    builder
+        .helper(
+            "action",
+            Arc::new(move |args| route(&action_origin, args).map(Value::string)),
+        )
+        .helper(
+            "auth",
+            Arc::new(move |_| Ok(Value::object(FixtureAuth(id)))),
+        )
+        .helper(
+            "secure_url",
+            Arc::new(move |args| {
+                let path = arg_string(args.first())?;
+                if path.starts_with("http://") || path.starts_with("https://") {
+                    return Ok(Value::string(path.to_owned()));
+                }
+                let (path, query) = path
+                    .split_once('?')
+                    .map_or((path, None), |(path, query)| (path, Some(query)));
+                let mut url = url(&secure_origin, path);
+                if let Some(segments) = args.get(1) {
+                    for (_, segment) in segments.entries(128)? {
+                        url.push('/');
+                        url.push_str(&url_encode(&segment.display()?));
+                    }
+                }
+                if let Some(query) = query {
+                    url.push('?');
+                    url.push_str(query);
+                }
+                Ok(Value::string(url))
+            }),
+        )
+}
+
+#[derive(Debug)]
+struct FixtureAuth(Option<i64>);
+
+impl<'a> Object<'a> for FixtureAuth {
+    fn type_name(&self) -> &'static str {
+        "fixture authentication snapshot"
+    }
+
+    fn method(&self, name: &str, _: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        match name {
+            "id" => Some(Ok(self.0.map_or(Value::Null, Value::Int))),
+            "check" => Some(Ok(Value::Bool(self.0.is_some()))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(serde::Serialize, oxblade::Shape)]
@@ -140,6 +212,7 @@ fn route(origin: &str, args: &[Value<'_>]) -> Result<String> {
         "libraries.country" => "/libraries/{country}",
         "places.show" => "/places/{country}/{city}",
         "feedback.edit" => "/feedback/{review}/edit",
+        "destination" => "/destination",
         _ => return Err(error(format!("unknown fixture route `{name}`"))),
     };
     let mut params = match args.get(1) {
@@ -300,9 +373,19 @@ fn vite(hot: bool, origin: &str, args: &[Value<'_>]) -> Result<String> {
         }
         return Ok(output);
     }
-    let manifest: Json =
-        serde_json::from_str(include_str!("../../../php/public/build/manifest.json"))
-            .map_err(|err| error(err.to_string()))?;
+    let directory = args
+        .get(1)
+        .map(|value| arg_string(Some(value)))
+        .transpose()?
+        .unwrap_or("build");
+    let fixture = match directory {
+        "build" => include_str!("../../../php/public/build/manifest.json"),
+        "custom" => {
+            include_str!("../../../cases/wp23/vite-build-directory/public/custom/manifest.json")
+        }
+        _ => return Err(error(format!("missing Vite fixture directory {directory}"))),
+    };
+    let manifest: Json = serde_json::from_str(fixture).map_err(|err| error(err.to_string()))?;
     let mut tags = String::new();
     for entry in &entries {
         let name = arg_string(Some(entry))?;
@@ -316,7 +399,7 @@ fn vite(hot: bool, origin: &str, args: &[Value<'_>]) -> Result<String> {
             .flatten()
             .filter_map(Json::as_str)
         {
-            let css = e(&format!("{origin}/build/{css}"));
+            let css = e(&format!("{origin}/{directory}/{css}"));
             output.push_str(&format!(
                 "<link rel=\"preload\" as=\"style\" href=\"{css}\" />"
             ));
@@ -326,7 +409,7 @@ fn vite(hot: bool, origin: &str, args: &[Value<'_>]) -> Result<String> {
             .get("file")
             .and_then(Json::as_str)
             .ok_or_else(|| error("missing Vite file"))?;
-        let js = e(&format!("{origin}/build/{js}"));
+        let js = e(&format!("{origin}/{directory}/{js}"));
         output.push_str(&format!(
             "<link rel=\"modulepreload\" as=\"script\" href=\"{js}\" />"
         ));

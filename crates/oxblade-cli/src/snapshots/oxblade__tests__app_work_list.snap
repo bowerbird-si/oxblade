@@ -18,34 +18,34 @@ expression: report.markdown()
 
 ## places/show.blade.php
 
-Line 1 · **static-call** · map the PHP import to a Rust path
+Line 1 · **static-call** · add the imported PHP class to [classes]. Oxblade imports need a Rust path
 
     @use('App\Support\Badge', 'Badge')
 
-Line 3 · **io** · move I/O or PHP output to the view model
+Line 3 · **io** · move the query, side effect or output into application code and pass its result to the view. Templates cannot execute it safely
 
     $recentCities = \App\Models\City::latest()->get();
 
-Line 8 · **static-call** · PHP class or static call needs an app mapping
+Line 8 · **static-call** · map the class in [classes] or register and map the specific call in [helpers]. Its implementation belongs to the application
 
     {{ Badge::label($city->scoreFor('safety')) }}
 
-Line 18 · **php-raw** · object construction belongs in a helper or view model
+Line 18 · **php-raw** · port the constructor to a helper or pass its result from the view model. Templates cannot instantiate a PHP class
 
     {{ new \App\Support\Badge($score) }}
 
-- Line 2 · Unknown type for score; retained PHP numeric conversion.
-- Line 2 · Verify numeric operands and integer precision for $score + 1.
-- Line 7 · Unknown type for show_badge; retained PHP truthiness.
-- Line 11 · Verify PHP echo formatting if the value is a bool or float.
-- Line 14 · Verify PHP echo formatting if the value is a bool or float.
-- Line 16 · Unknown type for score; retained PHP numeric conversion.
-- Line 16 · Verify numeric operands and integer precision for $score + 2.
-- Line 16 · Unknown type for rate; retained PHP numeric conversion.
-- Line 16 · Verify numeric operands and integer precision for $rate * 2.5.
-- Line 16 · Verify PHP echo formatting if the value is a bool or float.
-- Line 17 · Verify PHP echo formatting if the value is a bool or float.
-- Line 17 · Verify PHP echo formatting if the value is a bool or float.
+- Line 2 · Declare operand types for $score + 1 in [types]. Review how float coercion affects integer precision and numeric strings.
+- Line 2 · Declare the type of score in [types] if known. This expression uses PHP numeric conversion.
+- Line 7 · Declare the type of show_badge in [types] if known. This condition uses PHP truthiness.
+- Line 11 · Declare the type of city.score_for('walkability') in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
+- Line 14 · Declare the type of subtitle in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
+- Line 16 · Declare operand types for $score + 2 in [types]. Review how float coercion affects integer precision and numeric strings.
+- Line 16 · Declare the type of score in [types] if known. This expression uses PHP numeric conversion.
+- Line 16 · Declare operand types for $rate * 2.5 in [types]. Review how float coercion affects integer precision and numeric strings.
+- Line 16 · Declare the type of rate in [types] if known. This expression uses PHP numeric conversion.
+- Line 16 · Declare the type of local in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
+- Line 17 · Declare the type of city.score_for('traffic') in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
+- Line 17 · Declare the type of person.score_for('traffic') in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
 
 ## App methods and classes to port
 

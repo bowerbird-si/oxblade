@@ -12,8 +12,8 @@ use crate::{
     analysis::{CallSite, Fragment},
     calls::{fallback_expr, join},
     php::{
-        Config, Issue, Result, Translator, Ty, UNSUPPORTED, Value, direct, identifier,
-        literal_string, name, parse,
+        Config, Issue, Result, Translator, Ty, UNSUPPORTED, Value, closure_arity, direct,
+        identifier, literal_string, name, parse,
     },
     reader::{self, Kind, Token},
     report::{FileReport, Todo, Warning},
@@ -136,9 +136,15 @@ impl Migration<'_> {
                     );
                     Ok(())
                 });
-                Err(Issue("php-raw", "literal PHP tags require a manual port"))
+                Err(Issue(
+                    "php-raw",
+                    "replace this PHP tag with an oxblade expression or move it to the view model. Templates cannot execute PHP",
+                ))
             }
-            Kind::Incomplete => Err(Issue("php-raw", "unclosed Blade construct")),
+            Kind::Incomplete => Err(Issue(
+                "php-raw",
+                "close the Blade construct before retrying migration. The reader cannot identify the PHP fragment boundary",
+            )),
             Kind::Php(body) => return self.php_block(raw, body, offset),
             Kind::Echo {
                 body,
@@ -147,7 +153,13 @@ impl Migration<'_> {
                 let arg = &raw[body.clone()];
                 self.translator.line = self.line(offset + body.start);
                 let expression = expression(&mut self.translator, arg, |t, e| t.expr(e));
-                expression.map(|value| {
+                expression.and_then(|value| {
+                    if *raw_echo && value.ty == Ty::Collection {
+                        return Err(Issue(
+                            "collection-echo",
+                            "choose explicit JSON encoding and its HTML trust in the view model. Raw PHP collection output can bypass escaping",
+                        ));
+                    }
                     let is_map = value.code.starts_with('{');
                     let code = if *raw_echo {
                         if !matches!(value.ty, Ty::Html | Ty::Attributes) {
@@ -157,14 +169,15 @@ impl Migration<'_> {
                         value.code
                     } else {
                         if value.ty == Ty::Unknown {
-                            self.translator.warn(
-                                "Verify PHP echo formatting if the value is a bool or float.",
-                            );
+                            self.translator.warn(format!(
+                                "Declare the type of {} in [types] if it can be bool or float. PHP echo formats these differently from oxblade.",
+                                value.code
+                            ));
                         }
                         value.echo()
                     };
                     let replacement = preserve_padding(arg, &code);
-                    replace(
+                    Ok(replace(
                         raw,
                         body.clone(),
                         &if is_map && replacement.starts_with('{') {
@@ -172,7 +185,7 @@ impl Migration<'_> {
                         } else {
                             replacement
                         },
-                    )
+                    ))
                 })
             }
             Kind::Directive { name, args } => {
@@ -223,13 +236,13 @@ impl Migration<'_> {
                     Kind::Echo { body, .. } => replace(
                         raw,
                         body.clone(),
-                        &format!(" {} ", fallback_expr(&raw[body.clone()], '\'')),
+                        &format!(" {} ", fallback_expr(&raw[body.clone()], &issue, '\'')),
                     ),
                     Kind::Directive {
                         name,
                         args: Some(args),
                     } => {
-                        let fallback = fallback_expr(raw, '\'');
+                        let fallback = fallback_expr(raw, &issue, '\'');
                         let lower = name.to_ascii_lowercase();
                         if matches!(
                             lower.as_str(),
@@ -336,12 +349,17 @@ impl Migration<'_> {
                     result => {
                         let issue = result.err().unwrap_or(Issue(
                             "php-raw",
-                            "bound expression would clash with the HTML attribute quote",
+                            "change the outer quote or move the value into the view model. The generated expression contains the attribute delimiter",
                         ));
                         let original_end = end + usize::from(end < raw.len());
                         self.issue(offset + pos, &raw[pos..original_end], &issue);
                         let inner_quote = if quote == '"' { '\'' } else { '"' };
-                        output.push_str(&fallback_expr_in_attribute(value, quote, inner_quote));
+                        output.push_str(&fallback_expr_in_attribute(
+                            value,
+                            &issue,
+                            quote,
+                            inner_quote,
+                        ));
                     }
                 }
             } else if slot && key == "name" && identifier(value) {
@@ -545,7 +563,10 @@ impl Migration<'_> {
         let position = offset + opening.start;
         let result = (|| {
             if end.is_none() {
-                return Err(Issue("php-raw", "unclosed switch"));
+                return Err(Issue(
+                    "php-raw",
+                    "close the PHP Blade switch before retrying migration. The case boundaries cannot be determined",
+                ));
             }
             self.translator.line = self.line(position + args.start);
             let value = expression(&mut self.translator, &opening.raw[args.clone()], |t, e| {
@@ -738,6 +759,9 @@ fn directive_args(
                 return Ok(v.code);
             }
             if directive == "empty" {
+                if v.ty == Ty::Collection {
+                    return Ok(format!("(|_| 'set')({})", v.code));
+                }
                 if matches!(v.ty, Ty::List | Ty::Map) {
                     return Ok(v.code);
                 }
@@ -778,7 +802,7 @@ fn directive_args(
             };
             t.import(class, alias)?.ok_or(Issue(
                 "static-call",
-                "use the built-in helper path directly",
+                "remove this import and use the built-in helper path directly. There is no Rust type to import for the PHP alias",
             ))
         }
         "inject" => {
@@ -796,7 +820,7 @@ fn directive_args(
                 .ok_or(UNSUPPORTED)?;
             let path = Translator::mapped(&t.config.classes, &t.class(class)).ok_or(Issue(
                 "static-call",
-                "map the injected PHP class to a Rust type",
+                "map the injected class in [classes] to a registered Rust service type. The converter cannot choose the application binding",
             ))?;
             t.declared.insert(name(binding));
             Ok(format!("{}: {path}", name(binding)))
@@ -812,20 +836,28 @@ fn props<'a>(
     let mut props = Vec::new();
     for field in fields {
         match field {
-            ArrayElement::Value(v) => props.push(prop_name(v.value)?),
+            ArrayElement::Value(v) => {
+                let key = prop_name(v.value)?;
+                let annotation = t
+                    .variables
+                    .get(&key)
+                    .and_then(|ty| ty.prop_annotation())
+                    .map_or_else(String::new, |ty| format!(": {ty}"));
+                props.push(format!("{key}{annotation}"));
+            }
             ArrayElement::KeyValue(kv) => {
                 let key = prop_name(kv.key)?;
                 let v = t.expr(kv.value)?;
-                let annotation = match v.ty {
-                    Ty::Bool => ": bool",
-                    Ty::Int => ": i64",
-                    Ty::Float => ": f64",
-                    Ty::String => ": String",
-                    _ => "",
+                let annotation = if v.ty == Ty::None {
+                    let ty = t.variables.get(&key).copied().unwrap_or(Ty::Unknown);
+                    t.variables.insert(key.clone(), ty.nullable());
+                    ty.prop_annotation()
+                        .map_or_else(String::new, |ty| format!(": Option<{ty}>"))
+                } else {
+                    t.variables.insert(key.clone(), v.ty);
+                    v.ty.prop_annotation()
+                        .map_or_else(String::new, |ty| format!(": {ty}"))
                 };
-                if v.ty != Ty::None {
-                    t.variables.entry(key.clone()).or_insert(v.ty);
-                }
                 props.push(format!("{key}{annotation} = {}", v.code));
             }
             _ => return Err(UNSUPPORTED),
@@ -838,24 +870,37 @@ fn prop_name(e: &Expression<'_>) -> Result<String> {
     literal_string(e)
         .map(name)
         .filter(|s| identifier(s))
-        .ok_or(Issue("php-raw", "prop names must be literal identifiers"))
+        .ok_or(Issue("php-raw", "list the props as literal identifiers or declare them in the component. The prop contract must be static"))
 }
 
 fn encoded(t: &mut Translator<'_>, e: &Expression<'_>) -> Result<String> {
-    if let Expression::Call(Call::Method(m)) = e
-        && matches!(t.raw(&m.method), "filter" | "reject")
-    {
-        let receiver = t.expr(m.object)?;
-        let args = t.arguments(&m.argument_list)?;
-        if t.raw(&m.method) == "filter" && args.len() <= 1 {
-            let suffix = if args.is_empty() {
-                String::new()
-            } else {
-                format!(", {}", join(&args))
-            };
-            return Ok(format!("php::array_filter({}{suffix})", receiver.code));
+    if let Expression::Call(Call::Method(m)) = e {
+        let method = t.raw(&m.method).to_ascii_lowercase();
+        if method == "filter" || method == "reject" {
+            let receiver = t.expr(m.object)?;
+            let args = t.arguments(&m.argument_list)?;
+            if method == "filter" && args.is_empty() {
+                return Ok(format!("php::array_filter({})", receiver.code));
+            }
+            if method == "filter"
+                && let [Argument::Positional(callback)] = m.argument_list.arguments.as_slice()
+            {
+                if matches!(callback.value, Expression::Literal(Literal::Null(_))) {
+                    return Ok(format!("php::array_filter({})", receiver.code));
+                }
+                if closure_arity(callback.value).is_some_and(|arity| arity <= 1) {
+                    return Ok(format!(
+                        "php::array_filter({}, {})",
+                        receiver.code,
+                        join(&args)
+                    ));
+                }
+            }
+            return Err(Issue(
+                "collection-keys",
+                "prepare this filtered collection in the view model and preserve its original keys or specify explicit reindexing. JSON shape depends on those keys",
+            ));
         }
-        return Err(Issue("php-raw", "preserve collection keys before encoding"));
     }
     Ok(t.expr(e)?.code)
 }
@@ -889,7 +934,7 @@ fn json_flags(t: &Translator<'_>, e: &Expression<'_>) -> Result<Vec<&'static str
                 _ => {
                     return Err(Issue(
                         "php-raw",
-                        "dynamic JSON encoding flags need a manual port",
+                        "choose supported literal encoding flags or encode the value in application code. The flag mask cannot be determined statically",
                     ));
                 }
             };
@@ -911,7 +956,7 @@ fn replace(raw: &str, range: Range<usize>, value: &str) -> String {
 fn marker(raw: &str, issue: &Issue) -> String {
     if raw.contains("--}}") {
         // A Blade comment cannot contain its own closer. A string keeps it intact.
-        return format!("{{{{ {} }}}}", fallback_expr(raw, '\''));
+        return format!("{{{{ {} }}}}", fallback_expr(raw, issue, '\''));
     }
     if raw.is_empty() {
         return format!("{{{{-- RUST-BLADE-TODO({}): {} --}}}}", issue.0, issue.1);
@@ -970,10 +1015,14 @@ fn attr_end(raw: &str, mut pos: usize, quote: char) -> usize {
     pos
 }
 
-fn fallback_expr_in_attribute(raw: &str, outer_quote: char, inner_quote: char) -> String {
-    let literal = crate::php::string(raw, inner_quote);
-    let literal = literal.replace(outer_quote, &format!("\\u{{{:x}}}", u32::from(outer_quote)));
-    format!("todo({literal})")
+fn fallback_expr_in_attribute(
+    raw: &str,
+    issue: &Issue,
+    outer_quote: char,
+    inner_quote: char,
+) -> String {
+    fallback_expr(raw, issue, inner_quote)
+        .replace(outer_quote, &format!("\\u{{{:x}}}", u32::from(outer_quote)))
 }
 
 fn scope_group(directive: &str) -> Option<&'static str> {
@@ -989,7 +1038,7 @@ fn import_statements(t: &mut Translator<'_>, items: &UseItems<'_>) -> Result<Str
     let UseItems::Sequence(sequence) = items else {
         return Err(Issue(
             "static-call",
-            "grouped and typed PHP imports need an app mapping",
+            "split the imports and map each required class in [classes] or call in [helpers]. Oxblade does not import PHP functions and constants",
         ));
     };
     let mut imports = String::new();

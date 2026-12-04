@@ -1,0 +1,11 @@
+<nav aria-label="{{ label ?? 'Navigation' }}">
+@foreach ((index, element) in elements)
+@if (element.is_gap())
+<span data-window="{{ index }}">...</span>
+@else
+@foreach ((page, url) in element.pages())
+<a data-window="{{ index }}" href="{{ url }}" @if (page == paginator.current_page()) aria-current="page" @endif>{{ page }}</a>
+@endforeach
+@endif
+@endforeach
+</nav>

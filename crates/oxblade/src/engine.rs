@@ -10,6 +10,7 @@ use crate::{
     lexer::DirectiveTable,
     loader::Loader,
     render::Renderer,
+    translate::Translator,
     value::{MAX_OWNED_DATA_DEPTH, Value, ValueMap, bounded_owned_layers},
 };
 
@@ -64,6 +65,8 @@ impl Default for Options {
 pub struct RequestContext<'a> {
     /// Current application environment.
     pub environment: String,
+    /// Locale used by translations without an explicit locale.
+    pub locale: Option<String>,
     /// Session values, including the optional CSRF token at `_token`.
     pub session: ValueMap<'a>,
     /// Previously submitted form fields.
@@ -98,6 +101,7 @@ impl<'a> RequestContext<'a> {
         };
         std::borrow::Cow::Owned(Self {
             environment: self.environment.clone(),
+            locale: self.locale.clone(),
             session: bounded(&self.session),
             old_input: bounded(&self.old_input),
             context: bounded(&self.context),
@@ -112,6 +116,7 @@ impl Default for RequestContext<'_> {
     fn default() -> Self {
         Self {
             environment: "production".into(),
+            locale: None,
             session: Default::default(),
             old_input: Default::default(),
             context: Default::default(),
@@ -128,6 +133,7 @@ pub struct Environment<L> {
     programs: programs::Programs,
     pub(crate) options: Options,
     pub(crate) plain_text: bool,
+    pub(crate) debug_directives: bool,
     shared_layers: Option<usize>,
     pub(crate) directives: DirectiveTable,
     pub(crate) extensions: crate::extend::Extensions,
@@ -140,6 +146,7 @@ pub struct Environment<L> {
     pub(crate) component_services: ComponentServices,
     methods: Arc<Vec<MethodRegistration>>,
     pub(crate) clock: Option<crate::eval::Clock>,
+    translator: Option<Arc<dyn Translator + Send + Sync>>,
 }
 
 impl<L: Loader> Environment<L> {
@@ -150,6 +157,7 @@ impl<L: Loader> Environment<L> {
             programs: Default::default(),
             options: Options::default(),
             plain_text: false,
+            debug_directives: false,
             shared_layers: None,
             directives: DirectiveTable::new(),
             extensions: Default::default(),
@@ -162,6 +170,7 @@ impl<L: Loader> Environment<L> {
             component_services: Default::default(),
             methods: Arc::default(),
             clock: None,
+            translator: None,
         })
     }
 
@@ -207,7 +216,64 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
-        let layers = bounded_owned_layers(layers);
+        self.with_view_layers(name, layers, request, |renderer, layers| {
+            renderer.render(name, layers, fragment)
+        })
+    }
+
+    /// Renders once and concatenates the selected fragments in the supplied order.
+    ///
+    /// Pass `None` to concatenate all fragments in capture order. An unknown fragment
+    /// contributes the complete view, as when selecting one fragment.
+    pub fn render_fragments<'a>(
+        &self,
+        name: &str,
+        data: ValueMap<'a>,
+        fragments: Option<&[&str]>,
+    ) -> Result<String> {
+        self.render_fragment_layers(name, [data], &RequestContext::default(), fragments)
+    }
+
+    /// Selects multiple fragments when the condition is true, or renders the complete view.
+    pub fn render_fragments_if<'a>(
+        &self,
+        condition: bool,
+        name: &str,
+        data: ValueMap<'a>,
+        fragments: Option<&[&str]>,
+    ) -> Result<String> {
+        if condition {
+            self.render_fragments(name, data, fragments)
+        } else {
+            self.render(name, data)
+        }
+    }
+
+    /// Renders multiple fragments with caller-supplied layers and request facts.
+    pub fn render_fragment_layers<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+        fragments: Option<&[&str]>,
+    ) -> Result<String> {
+        if fragments.is_some_and(<[&str]>::is_empty) {
+            drop(bounded_owned_layers(layers));
+            return Ok(String::new());
+        }
+        self.with_view_layers(name, layers, request, |renderer, layers| {
+            renderer.render_fragments(name, layers, fragments)
+        })
+    }
+
+    pub(crate) fn with_view_layers<'a, T>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+        render: impl FnOnce(Renderer<'_, 'a, L>, &mut dyn Iterator<Item = ValueMap<'a>>) -> Result<T>,
+    ) -> Result<T> {
+        let mut layers = bounded_owned_layers(layers);
         let request = request.bound_owned_inputs();
         let renderer = Renderer::new(self, &request);
         if !self.methods.is_empty()
@@ -215,13 +281,13 @@ impl<L: Loader> Environment<L> {
         {
             let mut types = crate::shape::TypeRegistry::default();
             let shape = (view.describe)(&mut types);
-            let mut layers: Vec<_> = layers.into_iter().collect();
+            let mut layers: Vec<_> = layers.collect();
             for data in &mut layers {
                 crate::render::components::annotate_methods(data, &shape, &types, &self.methods)?;
             }
-            return renderer.render(name, layers, fragment);
+            return render(renderer, &mut layers.into_iter());
         }
-        renderer.render(name, layers, fragment)
+        render(renderer, &mut layers)
     }
 
     pub(crate) fn evaluator<'a>(
@@ -238,6 +304,8 @@ impl<L: Loader> Environment<L> {
             old_input: request.old_input.clone(),
             context: request.context.clone(),
             clock: self.clock.clone(),
+            translator: self.translator.clone(),
+            locale: request.locale.as_deref().map(Arc::from),
         };
         Evaluator::configured(
             layers.into_iter().collect(),
@@ -258,6 +326,12 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Sets rendering options.
     pub fn options(mut self, options: Options) -> Self {
         self.0.options = options;
+        self
+    }
+
+    /// Enables template diagnostics with `@dump` and `@dd`. Off by default.
+    pub fn debug_directives(mut self, enabled: bool) -> Self {
+        self.0.debug_directives = enabled;
         self
     }
 
@@ -398,6 +472,14 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self.0.extensions.conditions.shift_remove(name);
         self.0.extensions.legacy_conditions.insert(name.to_owned());
         self.0.directives.register_condition(name);
+        self
+    }
+
+    /// Shares a translator across renders. A request can select its own locale.
+    ///
+    /// An explicitly registered helper with a translation name keeps precedence.
+    pub fn translator(mut self, translator: impl Translator + Send + Sync + 'static) -> Self {
+        self.0.translator = Some(Arc::new(translator));
         self
     }
 

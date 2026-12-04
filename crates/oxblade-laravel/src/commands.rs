@@ -16,14 +16,16 @@ use oxblade::{
     check::{
         Checker, ComponentDefinition, Diagnostic, DiagnosticKind, Report, Resolver, Signature,
     },
-    lexer::DirectiveTable,
-    loader::component_views,
-    parser,
+    engine::Environment,
+    loader::{Source, component_views},
     shape::{TypeDesc, TypeRegistry, shared_models, view_models},
-    span::SourceMap,
+    span::{SourceMap, Span},
 };
 
-use crate::{BladeEngine, RouteAliases, fail};
+use crate::{
+    BladeEngine, RouteAliases, fail,
+    finder::{FinderLoader, location_namespace},
+};
 
 pub(crate) const COMPILE_ONLY: &str = "__oxblade_compile_only";
 
@@ -32,6 +34,7 @@ pub fn check(app: &Application) -> BladeCheck<'_> {
     BladeCheck {
         app,
         aliases: None,
+        engine: None,
         namespaces: BTreeMap::new(),
     }
 }
@@ -40,6 +43,7 @@ pub fn check(app: &Application) -> BladeCheck<'_> {
 pub struct BladeCheck<'a> {
     app: &'a Application,
     aliases: Option<&'a RouteAliases>,
+    engine: Option<&'a BladeEngine>,
     namespaces: BTreeMap<String, PathBuf>,
 }
 
@@ -47,6 +51,12 @@ impl<'a> BladeCheck<'a> {
     /// Supplies the same alias table the render engine uses.
     pub fn routes(mut self, aliases: &'a RouteAliases) -> Self {
         self.aliases = Some(aliases);
+        self
+    }
+
+    /// Uses the render engine's extension registrations, routes and source catalogue.
+    pub fn engine(mut self, engine: &'a BladeEngine) -> Self {
+        self.engine = Some(engine);
         self
     }
 
@@ -60,30 +70,65 @@ impl<'a> BladeCheck<'a> {
 
     /// Checks the linked model roots and their includes and components.
     pub fn run(self) -> laravel::Result<CheckResult> {
-        let root = self.app.config().app.resource_path("views");
-        let files = discover(&root, &self.namespaces)?;
+        let config = self.app.config();
+        let base = &config.app.base_path;
+        let root = config.app.resource_path("views");
+        let engine = self.engine;
+        let locations = engine
+            .map(|engine| resolve_locations(base, engine))
+            .unwrap_or_default();
+        let mut namespaces = engine
+            .map(|engine| resolve_namespaces(base, engine))
+            .unwrap_or_default();
+        namespaces.extend(self.namespaces);
+        let files = discover(&root, &namespaces, &locations)?;
+        let mut inputs = BTreeMap::new();
+        if let Some(engine) = engine {
+            for (name, text) in &engine.catalogue {
+                inputs.insert(logical_name(name), Source::new(name, *text));
+            }
+        }
+        for (name, path) in files {
+            inputs.insert(
+                name,
+                Source::new(path.to_string_lossy(), fs::read_to_string(path.as_path())?),
+            );
+        }
         let mut sources = SourceMap::new();
         let mut parsed = Templates::default();
         let mut parse_failures = Vec::new();
-        let mut directives = DirectiveTable::new();
-        directives.register_condition("feature");
-        for (name, path) in files {
-            let text = fs::read_to_string(&path)?;
-            let id = sources
-                .add(path.to_string_lossy(), &text)
-                .ok_or_else(|| fail("view source exceeds span limits"))?;
-            let result = parser::parse(id, &text, &directives);
+        let builder = Environment::builder(FinderLoader::for_check())
+            .condition_helper("feature")
+            .debug_directives(config.app.debug);
+        let env = match engine {
+            Some(engine) => engine.configure(builder),
+            None => builder,
+        }
+        .build();
+        for (name, source) in inputs {
+            let result = match env.parse_source(&source, &mut sources) {
+                Ok(result) => result,
+                Err(error) => {
+                    let span = match error.span {
+                        Some(span) if sources.source(span.file).is_some() => span,
+                        _ => {
+                            let file = sources
+                                .add(source.name.as_str(), source.text.as_ref())
+                                .ok_or_else(|| fail("view source exceeds span limits"))?;
+                            Span::new(file, 0, 0)
+                        }
+                    };
+                    parse_failures.push(parse_diagnostic(&name, 0, span, error));
+                    continue;
+                }
+            };
             for (index, error) in result.errors.into_iter().enumerate() {
-                parse_failures.push(Diagnostic {
-                    id: format!("parse-{}-{index}", id.0),
-                    code: "parse",
-                    kind: DiagnosticKind::Error,
-                    span: error.span.unwrap_or(result.template.span),
-                    message: error.message,
-                    notes: error.help.into_iter().collect(),
-                    fix: None,
-                    callers: Vec::new(),
-                });
+                parse_failures.push(parse_diagnostic(
+                    &name,
+                    index,
+                    error.span.unwrap_or(result.template.span),
+                    error,
+                ));
             }
             parsed.0.insert(name, result.template);
         }
@@ -96,6 +141,11 @@ impl<'a> BladeCheck<'a> {
             .map(|model| (model.name, (model.describe)(&mut registry)))
             .collect();
         models.sort_by_key(|(name, _)| *name);
+        let callback_shapes: BTreeMap<_, _> = parsed
+            .0
+            .keys()
+            .map(|name| (name.clone(), env.view_shapes(name, &mut registry)))
+            .collect();
         let mut checker = Checker::new(&registry, &sources, &parsed);
         for shape in shared {
             let scope = checker.scope(shape);
@@ -106,7 +156,11 @@ impl<'a> BladeCheck<'a> {
             "feature".to_owned(),
             Signature::new(vec![TypeDesc::String], TypeDesc::Bool),
         );
-        if let Some(aliases) = self.aliases {
+        env.configure_checker(&mut checker);
+        if let Some(aliases) = self
+            .aliases
+            .or_else(|| engine.map(|engine| engine.routes.as_ref()))
+        {
             for (&alias, &(handler, keys)) in &aliases.metadata {
                 if let Some(route) = self
                     .app
@@ -149,7 +203,21 @@ impl<'a> BladeCheck<'a> {
             .into_iter()
             .filter_map(|(name, shape)| {
                 if let Some(template) = parsed.include(name) {
-                    Some((template, checker.scope(shape)))
+                    let mut scope = checker.scope(shape);
+                    for shape in callback_shapes
+                        .get(&logical_name(name))
+                        .into_iter()
+                        .flatten()
+                    {
+                        let added = checker.scope(shape.clone());
+                        for (name, ty) in added.bindings {
+                            scope.insert(name.clone(), ty);
+                            if added.absent.contains(&name) {
+                                scope.absent.insert(name);
+                            }
+                        }
+                    }
+                    Some((template, scope))
                 } else {
                     missing.push(format!(
                         "no Blade source available for registered view model '{name}'"
@@ -161,11 +229,36 @@ impl<'a> BladeCheck<'a> {
         let mut report =
             checker.check_views(roots.iter().map(|(template, scope)| (*template, scope)));
         report.diagnostics.splice(..0, parse_failures);
+        if !config.app.debug {
+            for diagnostic in &mut report.diagnostics {
+                if diagnostic.code == "debug-directive" {
+                    diagnostic.kind = DiagnosticKind::Error;
+                }
+            }
+        }
         Ok(CheckResult {
             report,
             sources,
             missing,
         })
+    }
+}
+
+fn parse_diagnostic(
+    name: &str,
+    index: usize,
+    span: Span,
+    error: oxblade::error::Error,
+) -> Diagnostic {
+    Diagnostic {
+        id: format!("parse-{name}-{index}"),
+        code: "parse",
+        kind: DiagnosticKind::Error,
+        span,
+        message: error.message,
+        notes: error.help.into_iter().collect(),
+        fix: None,
+        callers: Vec::new(),
     }
 }
 
@@ -224,11 +317,31 @@ fn logical_name(name: &str) -> String {
         .replace('/', ".")
 }
 
+fn resolve_namespaces(base: &Path, engine: &BladeEngine) -> BTreeMap<String, PathBuf> {
+    engine
+        .namespaces
+        .iter()
+        .map(|(name, path)| (name.clone(), base.join(path)))
+        .collect()
+}
+
+fn resolve_locations(base: &Path, engine: &BladeEngine) -> Vec<PathBuf> {
+    engine
+        .locations
+        .iter()
+        .map(|path| base.join(path))
+        .collect()
+}
+
 fn discover(
     root: &Path,
     namespaces: &BTreeMap<String, PathBuf>,
+    locations: &[PathBuf],
 ) -> laravel::Result<BTreeMap<String, PathBuf>> {
     let mut files = BTreeMap::new();
+    for path in locations.iter().rev() {
+        scan(path, path, None, &mut files)?;
+    }
     for (name, path) in namespaces {
         scan(path, path, Some(name), &mut files)?;
     }
@@ -292,11 +405,7 @@ impl CheckCommand {
         engine: Inject<CommandEngine>,
         console: &mut Console,
     ) -> laravel::Result<u8> {
-        let mut check = check(app).routes(&engine.0.routes);
-        for (name, directory) in &engine.0.namespaces {
-            check = check.namespace(name, app.config().app.base_path.join(directory));
-        }
-        let result = check.run()?;
+        let result = check(app).engine(&engine.0).run()?;
         let rendered = result.to_string();
         if !rendered.is_empty() {
             console.line(rendered);
@@ -330,17 +439,26 @@ impl CacheCommand {
 
 pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::Result<usize> {
     let root = app.config().app.resource_path("views");
-    let namespaces = engine
-        .namespaces
-        .iter()
-        .map(|(name, path)| (name.clone(), app.config().app.base_path.join(path)))
+    let base = &app.config().app.base_path;
+    let locations = resolve_locations(base, engine);
+    let namespaces = resolve_namespaces(base, engine);
+    let mut names: BTreeSet<_> = discover(&root, &namespaces, &locations)?
+        .into_keys()
         .collect();
-    let mut names: BTreeSet<_> = discover(&root, &namespaces)?.into_keys().collect();
+    names.extend(engine.catalogue.keys().map(|name| logical_name(name)));
     names.extend(view_models().map(|view| logical_name(view.name)));
     for name in &names {
         let view = name.replace('.', "/");
         let explicit = format!("{view}.blade.html");
-        let rendered = laravel::view::view(&explicit, ())
+        let lookup = if name.contains("::") || laravel::view::exists(&explicit) {
+            explicit.clone()
+        } else {
+            (0..locations.len())
+                .map(|index| format!("{}::{explicit}", location_namespace(index)))
+                .find(|name| laravel::view::exists(name))
+                .unwrap_or_else(|| explicit.clone())
+        };
+        let rendered = laravel::view::view(&lookup, ())
             .with_html(COMPILE_ONLY, Html::raw(""))
             .render()?;
         if !rendered.as_str().is_empty() {

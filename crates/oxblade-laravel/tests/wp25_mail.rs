@@ -1,0 +1,142 @@
+#![cfg(feature = "mail")]
+
+use std::{fs, path::Path};
+
+use laravel::{
+    Application,
+    mail::{self, Message},
+    view::{Html, view},
+};
+use oxblade_laravel::{BladeEngine, BladeServiceProvider, markdown_mail};
+use serde_json::{Value, json};
+
+const FIXTURES: &str = include_str!("../../../conformance/mail/fixtures.json");
+
+fn write(root: &Path, file: &str, text: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn assert_bytes(name: &str, format: &str, actual: &str, expected: &str) {
+    let divergence = actual
+        .bytes()
+        .zip(expected.bytes())
+        .position(|(actual, expected)| actual != expected);
+    if divergence.is_none() && actual.len() == expected.len() {
+        return;
+    }
+    let byte = divergence.unwrap_or(actual.len().min(expected.len()));
+    let line = expected.bytes().take(byte).filter(|&b| b == b'\n').count();
+    let excerpt = |body: &str| {
+        body.lines()
+            .skip(line.saturating_sub(1))
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    panic!(
+        "{name} {format} differs at byte {byte}, line {}\nactual:   {:?}\nexpected: {:?}",
+        line + 1,
+        excerpt(actual),
+        excerpt(expected),
+    );
+}
+
+#[tokio::test]
+async fn markdown_mail_matches_laravel_in_both_formats() {
+    let fixtures: Value = serde_json::from_str(FIXTURES).unwrap();
+    let messages = fixtures["messages"].as_object().unwrap();
+    let sources = [
+        (
+            "components",
+            include_str!("../../../conformance/mail/views/components.blade.html"),
+        ),
+        (
+            "custom-head",
+            include_str!("../../../conformance/mail/views/custom-head.blade.html"),
+        ),
+        (
+            "custom-theme",
+            include_str!("../../../conformance/mail/views/custom-theme.blade.html"),
+        ),
+        (
+            "layout-empty",
+            include_str!("../../../conformance/mail/views/layout-empty.blade.html"),
+        ),
+        (
+            "message",
+            include_str!("../../../conformance/mail/views/message.blade.html"),
+        ),
+        (
+            "published-theme",
+            include_str!("../../../conformance/mail/views/published-theme.blade.html"),
+        ),
+    ];
+    assert_eq!(messages.len(), sources.len());
+
+    for (name, source) in sources {
+        let fixture = &messages[name];
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "resources/views/message.blade.html", source);
+        if matches!(name, "message" | "published-theme") {
+            write(
+                root.path(),
+                "resources/views/vendor/mail/html/footer.blade.html",
+                include_str!("../../../conformance/mail/overrides/html/footer.blade.html"),
+            );
+            write(
+                root.path(),
+                "resources/views/vendor/mail/text/footer.blade.html",
+                include_str!("../../../conformance/mail/overrides/text/footer.blade.html"),
+            );
+        }
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_config(|config, _| {
+                config.app.name = "Oxblade & Co.".into();
+            })
+            .with_env("APP_URL", "http://localhost")
+            .with_views(|views, _| {
+                views.share("app_locale", "en_US");
+            })
+            .with_providers(|providers| {
+                providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+            })
+            .create();
+        app.scope(async || {
+            let mut data = json!({
+                "title": "Review \"Café\" & <details>",
+                "url": "https://example.test/?q=café&view=details#section",
+            });
+            let body = fixtures["markdown"]["body"]["input"].as_str().unwrap();
+            let assert_mail = |label, data: &Value| {
+                let mut view = view("message", data).with_html("body", Html::raw(body));
+                if let Some(css) = fixture["theme"].as_str() {
+                    view = view.with_html("__oxblade_mail_theme", Html::raw(css));
+                }
+                let email = mail::render(markdown_mail(Message::new(), view))
+                    .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                assert_bytes(
+                    label,
+                    "HTML",
+                    email.html().unwrap(),
+                    fixture["html_expected"].as_str().unwrap(),
+                );
+                assert_bytes(
+                    label,
+                    "text",
+                    email.text().unwrap(),
+                    fixture["text_expected"].as_str().unwrap(),
+                );
+            };
+
+            assert_mail(name, &data);
+            if name == "published-theme" {
+                data["app_name"] = json!("A view-local name");
+                assert_mail("published-theme with a view-local app_name", &data);
+            }
+        })
+        .await;
+    }
+}

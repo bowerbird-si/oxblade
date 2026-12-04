@@ -83,4 +83,8 @@ for names outside the route alias table.
   reading a rejected field receives `Limit` with its span and the message `owned render data depth limit exceeded`.
   Borrowed JSON uses the operation-specific depth limits.
 
+- Template renderers can select several fragments from one pass. Captures retain insertion order and named
+  duplication is checked against the final output limit. A debug-enabled render may end with
+  `ErrorKind::DebugAbort`, which carries bounded values and the original directive's source span.
+
 `design/STATUS.md` lists every work package, its Linear issue and its state.

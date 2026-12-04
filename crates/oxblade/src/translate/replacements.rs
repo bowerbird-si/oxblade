@@ -4,48 +4,44 @@ use std::borrow::Cow;
 
 use laravel_rust_format_core::str;
 
+use super::check_bytes;
+use crate::error::Result;
+
 /// Laravel's `Translator::makeReplacements`: each `:name` in `line` becomes the value, `:Name` the
 /// value with its first letter uppercased and `:NAME` the value in capitals.
-pub(super) fn make<'l, 'r>(line: &'l str, replace: &[(&'r str, &'r str)]) -> Cow<'l, str> {
-    replace_all(line, replace.len(), |index| replace[index])
+pub(super) fn make<'l>(
+    line: &'l str,
+    replace: &[(&str, &str)],
+    max_bytes: usize,
+) -> Result<Cow<'l, str>> {
+    replace_all(line, replace.iter().copied(), max_bytes)
 }
 
 /// The same after `Translator::choice` added the number as `:count`, unless `replace` already has
 /// a `count`. Laravel appends it, so its forms overwrite those of an earlier key that spell the same.
-pub(super) fn make_with_count<'l, 'r>(
+pub(super) fn make_with_count<'l>(
     line: &'l str,
-    replace: &[(&'r str, &'r str)],
-    count: &'r str,
-) -> Cow<'l, str> {
-    if replace.iter().any(|&(key, _)| key == "count") {
-        return make(line, replace);
-    }
-    replace_all(line, replace.len() + 1, |index| {
-        replace.get(index).copied().unwrap_or(("count", count))
-    })
+    replace: &[(&str, &str)],
+    count: &str,
+    max_bytes: usize,
+) -> Result<Cow<'l, str>> {
+    let count = (!replace.iter().any(|&(key, _)| key == "count")).then_some(("count", count));
+    replace_all(line, replace.iter().copied().chain(count), max_bytes)
 }
 
 fn replace_all<'l, 'r>(
     line: &'l str,
-    len: usize,
-    replacement: impl Fn(usize) -> (&'r str, &'r str),
-) -> Cow<'l, str> {
-    if len == 0 || !line.contains(':') {
-        return Cow::Borrowed(line);
+    replace: impl Iterator<Item = (&'r str, &'r str)>,
+    max_bytes: usize,
+) -> Result<Cow<'l, str>> {
+    if !line.contains(':') {
+        check_bytes(line.len(), max_bytes)?;
+        return Ok(Cow::Borrowed(line));
     }
+    let replace: indexmap::IndexMap<_, _> = replace.collect();
     // Laravel's `$shouldReplace`: the text after the colon, and what replaces it.
     let mut pairs = Vec::new();
-    for index in 0..len {
-        let (key, _) = replacement(index);
-        // `$replace` is a PHP array: a repeated key keeps its first position and takes its last value.
-        if (0..index).any(|before| replacement(before).0 == key) {
-            continue;
-        }
-        let value = (index..len)
-            .rev()
-            .map(&replacement)
-            .find_map(|(seen, value)| (seen == key).then_some(value))
-            .unwrap_or_default();
+    for (key, value) in replace {
         let first = ucfirst(key);
         let capitals = upper(key);
         if line.contains(first.as_ref()) {
@@ -58,10 +54,7 @@ fn replace_all<'l, 'r>(
             put(&mut pairs, Cow::Borrowed(key), Cow::Borrowed(value));
         }
     }
-    if pairs.is_empty() {
-        return Cow::Borrowed(line);
-    }
-    strtr(line, &pairs)
+    strtr(line, &pairs, max_bytes)
 }
 
 /// `$shouldReplace[$key] = $value`: a repeated key is overwritten where it stands.
@@ -74,10 +67,18 @@ fn put<'r>(pairs: &mut Vec<(Cow<'r, str>, Cow<'r, str>)>, key: Cow<'r, str>, val
 
 /// PHP's `strtr` with an array of pairs: every needle starts with a colon, the longest needle at a
 /// colon wins, and text that was replaced is not searched again.
-fn strtr<'l, 'r>(line: &'l str, pairs: &[(Cow<'r, str>, Cow<'r, str>)]) -> Cow<'l, str> {
+fn strtr<'l>(
+    line: &'l str,
+    pairs: &[(Cow<'_, str>, Cow<'_, str>)],
+    max_bytes: usize,
+) -> Result<Cow<'l, str>> {
+    if pairs.is_empty() {
+        check_bytes(line.len(), max_bytes)?;
+        return Ok(Cow::Borrowed(line));
+    }
     let bytes = line.as_bytes();
-    let mut output = String::with_capacity(line.len());
-    let (mut start, mut copied, mut replaced) = (0, 0, false);
+    let mut output = String::new();
+    let (mut start, mut copied) = (0, 0);
     while let Some(offset) = bytes[start..].iter().position(|&byte| byte == b':') {
         let at = start + offset;
         let rest = &bytes[at + 1..];
@@ -86,20 +87,27 @@ fn strtr<'l, 'r>(line: &'l str, pairs: &[(Cow<'r, str>, Cow<'r, str>)]) -> Cow<'
             .filter(|(needle, _)| rest.starts_with(needle.as_bytes()))
             .max_by_key(|(needle, _)| needle.len());
         if let Some((needle, value)) = longest {
+            check_bytes(
+                output
+                    .len()
+                    .saturating_add(at - copied)
+                    .saturating_add(value.len()),
+                max_bytes,
+            )?;
             output.push_str(&line[copied..at]);
             output.push_str(value);
             start = at + 1 + needle.len();
             copied = start;
-            replaced = true;
         } else {
             start = at + 1;
         }
     }
-    if !replaced {
-        return Cow::Borrowed(line);
+    check_bytes(output.len().saturating_add(line.len() - copied), max_bytes)?;
+    if copied == 0 {
+        return Ok(Cow::Borrowed(line));
     }
     output.push_str(&line[copied..]);
-    Cow::Owned(output)
+    Ok(Cow::Owned(output))
 }
 
 /// Laravel's `Str::ucfirst`: PHP titlecases the first character and copies the rest.
@@ -129,6 +137,14 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+
+    fn make<'l>(line: &'l str, replace: &[(&str, &str)]) -> Cow<'l, str> {
+        super::make(line, replace, usize::MAX).unwrap()
+    }
+
+    fn make_with_count<'l>(line: &'l str, replace: &[(&str, &str)], count: &str) -> Cow<'l, str> {
+        super::make_with_count(line, replace, count, usize::MAX).unwrap()
+    }
 
     fn made(line: &str, replace: &[(&str, &str)]) -> String {
         make(line, replace).into_owned()
@@ -243,7 +259,12 @@ mod tests {
         ));
         assert!(matches!(make("x :name", &[]), Cow::Borrowed(_)));
         assert!(matches!(
-            strtr("a:b", &[(Cow::Borrowed("x"), Cow::Borrowed("y"))]),
+            strtr(
+                "a:b",
+                &[(Cow::Borrowed("x"), Cow::Borrowed("y"))],
+                usize::MAX
+            )
+            .unwrap(),
             Cow::Borrowed(_)
         ));
     }

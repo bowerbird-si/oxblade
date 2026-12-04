@@ -1,0 +1,1 @@
+{{ secure_url('/topics?sort=recent', ['Å /']) }}|{{ secure_url('http://elsewhere.test/') }}|{{ action(Wp23ParityDestination::class, ['page' => 2], false) }}|{{ auth()->id() }}|{{ auth()->check() ? 'true' : 'false' }}

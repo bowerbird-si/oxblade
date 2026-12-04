@@ -44,6 +44,35 @@ impl<L: Loader> Environment<L> {
         )
     }
 
+    /// Parses a view for static checking using the configured directive and source hooks.
+    ///
+    /// Plain input keeps all parser diagnostics. Source transformation failures surface as
+    /// compilation diagnostics because the original text may no longer correspond to the spans.
+    pub fn parse_source(
+        &self,
+        source: &Source,
+        sources: &mut SourceMap,
+    ) -> Result<crate::parser::Parsed> {
+        if self.has_source_transforms() {
+            return self
+                .compile_source(source, sources)
+                .map(|program| crate::parser::Parsed {
+                    template: program.template().clone(),
+                    errors: Vec::new(),
+                });
+        }
+        let file = sources
+            .add(&source.name, source.text.as_ref())
+            .ok_or_else(|| {
+                Error::new(
+                    crate::error::ErrorKind::Limit,
+                    "view source exceeds span limits",
+                    None,
+                )
+            })?;
+        Ok(crate::parser::parse(file, &source.text, &self.directives))
+    }
+
     /// Compiles each supplied view and collects all load and compile failures for a cache check.
     ///
     /// The caller enumerates views through its application's loader or finder.
@@ -137,9 +166,23 @@ impl<L: Loader> Environment<L> {
         binding: &str,
         empty: Option<&str>,
     ) -> Result<String> {
-        let request = RequestContext::default();
-        let eval = self.evaluator([], &request);
-        Renderer::new(self, &request).render_each(name, &items, binding, empty, &eval)
+        self.render_each_layers(name, items, binding, empty, [], &RequestContext::default())
+    }
+
+    /// Renders repeated isolated views using the supplied shared layers and request facts.
+    pub fn render_each_layers<'a>(
+        &self,
+        name: &str,
+        mut items: Value<'a>,
+        binding: &str,
+        empty: Option<&str>,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+    ) -> Result<String> {
+        items.reject_if_too_deep();
+        self.with_view_layers(name, layers, request, |renderer, layers| {
+            renderer.render_each(name, &items, binding, empty, layers)
+        })
     }
 
     /// Renders a view and returns the completed section contents.
@@ -148,10 +191,19 @@ impl<L: Loader> Environment<L> {
         name: &str,
         data: ValueMap<'a>,
     ) -> Result<IndexMap<String, String>> {
-        let source = self.loader.load(name)?;
-        let request = RequestContext::default();
-        let eval = self.evaluator([data], &request);
-        Renderer::new(self, &request).render_sections(name, source, eval)
+        self.render_section_layers(name, [data], &RequestContext::default())
+    }
+
+    /// Captures every section using the supplied layers and request facts.
+    pub fn render_section_layers<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+    ) -> Result<IndexMap<String, String>> {
+        self.with_view_layers(name, layers, request, |renderer, layers| {
+            renderer.render_sections(name, layers)
+        })
     }
 
     /// Renders a Blade string using the environment's full extension configuration.

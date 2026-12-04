@@ -1,6 +1,7 @@
 //! Executes view programs with per-render layout, stack and component state.
 
 pub mod components;
+mod debug;
 mod directives;
 pub(crate) mod errors;
 mod extension_views;
@@ -118,10 +119,11 @@ pub(crate) struct Renderer<'e, 'a, L> {
     frames: Vec<Frame>,
     sections: IndexMap<String, Buffer>,
     stacks: HashMap<String, Stack>,
-    fragments: HashMap<String, String>,
+    fragments: IndexMap<String, String>,
     once: HashSet<OnceKey>,
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
+    translation_replacements: Option<Value<'a>>,
     projected_values: Vec<Value<'a>>,
     remaining: usize,
     buffers: Vec<Buffer>,
@@ -141,10 +143,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             frames: Vec::new(),
             sections: IndexMap::new(),
             stacks: HashMap::new(),
-            fragments: HashMap::new(),
+            fragments: IndexMap::new(),
             once: HashSet::new(),
             slots: Vec::new(),
             component_data: Vec::new(),
+            translation_replacements: None,
             projected_values: Vec::new(),
             remaining: env.options.limits.output,
             buffers: Vec::new(),
@@ -637,16 +640,14 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 BlockKind::Slot => return self.legacy_slot(args, body, eval, state),
                 BlockKind::Lang => {
+                    // Laravel's view factory shares one replacement list across nested blocks.
+                    self.translation_replacements = eval.arguments(args)?.into_iter().next();
                     let (captured, flow) = self.capture(body, eval, state)?;
-                    if let Some(helper) = self.env.helpers.get("__") {
-                        let mut values = vec![Value::string(
-                            captured.text.trim_matches(php_space).to_owned(),
-                        )];
-                        values.extend(eval.arguments(args)?);
-                        self.write(out, &helper(&values)?.display()?)?;
-                    } else {
-                        self.append(out, captured)?;
-                    }
+                    let mut values = vec![Value::string(
+                        captured.text.trim_matches(php_space).to_owned(),
+                    )];
+                    values.extend(self.translation_replacements.clone());
+                    self.write(out, &eval.function("__", values)?.display()?)?;
                     return Ok(flow);
                 }
             },

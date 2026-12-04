@@ -32,6 +32,8 @@ pub struct View {
 pub struct Case {
     /// The stable `group/name` identifier.
     pub id: String,
+    /// Location of case-local files such as language dictionaries.
+    pub path: PathBuf,
     /// The Rust Blade entry point, registered as `template`.
     pub template: String,
     /// Additional Rust Blade views local to this case.
@@ -160,6 +162,7 @@ fn load_case(path: &Path, id: String) -> Result<Case, String> {
 
     Ok(Case {
         id,
+        path: path.to_owned(),
         template,
         views,
         data,
@@ -309,6 +312,7 @@ mod tests {
         }
 
         let example = |id: &str, expected| Case {
+            path: std::path::PathBuf::new(),
             id: id.to_owned(),
             template: String::new(),
             views: Vec::new(),

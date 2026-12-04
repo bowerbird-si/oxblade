@@ -910,7 +910,7 @@ Both render:
 <script>window.list = [2,3];</script>
 ```
 
-Laravel's `filter` keeps the keys, so the JSON is an object; Rust Blade's `filter` returns a list. The CLI keeps PHP's shape with `php::array_filter` only where the keys reach the output, as in the first line.
+Laravel's `filter` keeps the keys. Numeric holes therefore come out as a JSON object unless the template explicitly calls `values()`. The CLI uses `php::array_filter` when JSON needs the original keys, and retains explicit reindexing after a filter.
 
 ### first, firstWhere, contains, isEmpty
 

@@ -2,14 +2,32 @@
 
 use mago_syntax::cst::*;
 
-use crate::php::{IO, Issue, Result, Translator, Ty, UNSUPPORTED, bytes, direct, name};
+use crate::php::{
+    IO, Issue, Result, Translator, Ty, UNSUPPORTED, bytes, direct, literal_items, name,
+};
 
 impl Translator<'_> {
     pub(crate) fn foreach(&mut self, node: &Foreach<'_>) -> Result<String> {
         let collection = self.expr(node.expression)?;
         let value = self.pattern(node.target.value())?;
+        if direct(node.target.value()).is_some() {
+            self.bind_path(&value, &format!("{}[]", collection.code));
+            let ty = literal_items(node.expression);
+            if ty != Ty::Unknown {
+                self.variables.insert(value.clone(), ty);
+            }
+        }
         let pattern = match node.target.key() {
-            Some(key) => format!("({}, {value})", self.pattern(key)?),
+            Some(key) => {
+                let key_pattern = self.pattern(key)?;
+                if direct(key).is_some() {
+                    self.bind_path(&key_pattern, &format!("{}[#]", collection.code));
+                    if collection.ty == Ty::List {
+                        self.variables.entry(key_pattern.clone()).or_insert(Ty::Int);
+                    }
+                }
+                format!("({key_pattern}, {value})")
+            }
             None => value,
         };
         Ok(format!("{pattern} in {}", collection.code))
@@ -19,7 +37,7 @@ impl Translator<'_> {
         let invalid = || {
             Issue(
                 "php-raw",
-                "noncanonical PHP for-loop requires a manual port",
+                "express the loop with a Rust range or rewrite the control flow manually. Its PHP bounds or step cannot be inferred",
             )
         };
         let (
@@ -122,7 +140,7 @@ impl Translator<'_> {
             {
                 Err(Issue(
                     "php-raw",
-                    "by-reference foreach requires a manual port",
+                    "perform the mutation in application code and pass the resulting iterable. Template loop bindings cannot preserve PHP references",
                 ))
             }
             _ => Err(UNSUPPORTED),

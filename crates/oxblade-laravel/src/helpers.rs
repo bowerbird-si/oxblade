@@ -4,13 +4,13 @@ use laravel::{context::Context, view::Template};
 use oxblade::{
     engine::EnvironmentBuilder,
     error::{Error, ErrorKind, Result},
-    value::Value,
+    value::{Arg, Object, Value},
 };
 use serde_json::Value as Json;
 
 use crate::{
-    RequestFacts, RouteArguments, engine::BladeEngine, facts::input_at, finder::FinderLoader,
-    routing::ROUTE_ALIAS_KEY, trust::data_field,
+    RequestFacts, RouteAliases, RouteArguments, engine::BladeEngine, facts::input_at,
+    finder::FinderLoader, routing::ROUTE_ALIAS_KEY, trust::data_field,
 };
 
 pub(crate) fn fault(message: impl Into<String>) -> Error {
@@ -68,7 +68,8 @@ pub(crate) fn register<'a>(
 ) -> EnvironmentBuilder<FinderLoader<'a>> {
     let layers = template.data_layers();
     let facts = RequestFacts::new(template);
-    let auth_user = data_field(layers, &engine.auth_user).cloned();
+    let auth_user = data_field(layers, &engine.auth_user).cloned().map(Arc::new);
+    let guard_snapshot = auth_user.clone();
     let features = data_field(layers, "features").cloned().unwrap_or_default();
     let snapshot = data_field(layers, "abilities").cloned().unwrap_or_default();
     let ability_keys = Arc::clone(&engine.ability_keys);
@@ -96,22 +97,16 @@ pub(crate) fn register<'a>(
 
     builder = builder
         .authentication(Arc::new(move |args| {
-            let selected = match args {
-                [] => auth_user.as_ref(),
-                [guard] => auth_user
-                    .as_ref()
-                    .and_then(|user| user.get(guard.as_str().unwrap_or_default())),
-                _ => {
-                    return Err(fault(
-                        "authentication expects zero arguments or a guard name",
-                    ));
-                }
-            };
-            if let [guard] = args {
-                string(guard)?;
-            }
-            Ok(Value::Bool(selected.is_some_and(|user| !user.is_null())))
+            let user = guard_user(auth_user.as_deref(), args)?;
+            Ok(Value::Bool(user.is_some()))
         }))
+        .helper(
+            "auth",
+            Arc::new(move |args| {
+                let user = guard_user(guard_snapshot.as_deref(), args)?;
+                Ok(Value::object(Auth(user.cloned())))
+            }),
+        )
         .authorization(Arc::new(move |args| {
             let (name, subject) = match args {
                 [name] => (string(name)?, None),
@@ -215,32 +210,36 @@ pub(crate) fn register<'a>(
         )
         .helper(
             "route",
-            Arc::new(move |args| {
-                let (name, params, absolute) = match args {
-                    [name] => (name, None, true),
-                    [name, params] => (name, Some(params), true),
-                    [name, params, flag] => match flag.scalar() {
-                        Value::Bool(absolute) => (name, Some(params), absolute),
-                        _ => return Err(fault("route absolute flag must be a boolean")),
-                    },
+            route_helper("route", Arc::clone(&routes), RouteAliases::route),
+        )
+        .helper(
+            "action",
+            route_helper("action", routes, RouteAliases::action),
+        )
+        .helper(
+            "secure_url",
+            Arc::new(|args| {
+                let (path, segments) = match args {
+                    [path] => (string(path)?, Vec::new()),
+                    [path, segments] => {
+                        let segments = if matches!(segments.type_name(), "list" | "map") {
+                            segments
+                                .entries(100_000)?
+                                .into_iter()
+                                .map(|(_, item)| url_segment(&item))
+                                .collect::<Result<_>>()?
+                        } else {
+                            vec![url_segment(segments)?]
+                        };
+                        (string(path)?, segments)
+                    }
                     _ => {
                         return Err(fault(
-                            "route expects a name, optional parameters, and optional absolute flag",
+                            "secure_url expects a path and optional path parameters",
                         ));
                     }
                 };
-                let params = params.map(encode_json).transpose()?.unwrap_or_default();
-                let url = match params {
-                    Json::Null => routes.route(string(name)?, RouteArguments::None, absolute),
-                    Json::Array(items) => {
-                        routes.route(string(name)?, RouteArguments::Positional(&items), absolute)
-                    }
-                    Json::Object(map) => {
-                        routes.route(string(name)?, RouteArguments::Named(&map), absolute)
-                    }
-                    value => routes.route(string(name)?, RouteArguments::One(&value), absolute),
-                };
-                framework(url).map(Value::string)
+                framework(crate::secure_url(path, &segments)).map(Value::string)
             }),
         )
         .helper(
@@ -269,24 +268,8 @@ pub(crate) fn register<'a>(
                 )))
             }),
         )
-        .helper(
-            "vite",
-            Arc::new(|args| {
-                context("vite")?;
-                let entries = match args {
-                    [list] if list.type_name() == "list" => list
-                        .entries(100_000)?
-                        .into_iter()
-                        .map(|(_, item)| Ok(string(&item)?.to_owned()))
-                        .collect::<Result<Vec<_>>>()?,
-                    args => args
-                        .iter()
-                        .map(|entry| Ok(string(entry)?.to_owned()))
-                        .collect::<Result<Vec<_>>>()?,
-                };
-                Ok(Value::html(laravel::view::vite(entries).into_string()))
-            }),
-        )
+        .helper("vite", Arc::new(vite))
+        .helper("@vite", Arc::new(vite_directive))
         .helper(
             "vite_react_refresh",
             zero("vite_react_refresh", || {
@@ -309,8 +292,7 @@ pub(crate) fn register<'a>(
                 context("csp_nonce")?;
                 Ok(laravel::view::csp_nonce().map_or(Value::Null, Value::string))
             }),
-        )
-        .helper("__", Arc::new(translate));
+        );
 
     // The engine is invoked inside a Laravel context by View::render and the mail renderer.
     if Context::current().is_some() {
@@ -346,37 +328,154 @@ pub(crate) fn register<'a>(
     builder
 }
 
-fn translate<'a>(args: &[Value<'a>]) -> Result<Value<'a>> {
-    let (key, replacements) = match args {
-        [key] => (string(key)?, None),
-        [key, replacements] => (string(key)?, Some(replacements)),
+fn guard_user<'a>(snapshot: Option<&'a Json>, args: &[Value<'_>]) -> Result<Option<&'a Json>> {
+    let user = match args {
+        [] => snapshot,
+        [guard] => {
+            let guard = string(guard)?;
+            snapshot.and_then(|user| user.get(guard))
+        }
         _ => {
             return Err(fault(
-                "__ expects a translation key and optional replacements",
+                "authentication expects zero arguments or a guard name",
             ));
         }
     };
-    let mut text = match key {
-        "pagination.previous" => "&laquo; Previous",
-        "pagination.next" => "Next &raquo;",
-        key => key,
+    Ok(user.filter(|user| !user.is_null()))
+}
+
+#[derive(Debug)]
+struct Auth(Option<Json>);
+
+impl<'a> Object<'a> for Auth {
+    fn type_name(&self) -> &'static str {
+        "authentication snapshot"
     }
-    .to_owned();
-    if let Some(replacements) = replacements {
-        for (key, value) in replacements.entries(100_000)? {
-            text = text.replace(&format!(":{}", key.display()?), &value.display()?);
+
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        if !args.is_empty() {
+            return Some(Err(fault(
+                "authentication snapshot methods accept no arguments",
+            )));
         }
+        Some(Ok(match name {
+            "user" => self.0.clone().map_or(Value::Null, owned_json),
+            "id" => self
+                .0
+                .as_ref()
+                .and_then(|user| user.get("id"))
+                .cloned()
+                .map_or(Value::Null, owned_json),
+            "check" => Value::Bool(self.0.is_some()),
+            "guest" => Value::Bool(self.0.is_none()),
+            _ => return None,
+        }))
     }
-    if replacements.is_none()
-        && matches!(
-            key,
-            "pagination.previous" | "pagination.next" | "Showing" | "to" | "of" | "results"
-        )
-    {
-        Ok(Value::html(text))
+}
+
+type UrlGenerator = fn(&RouteAliases, &str, RouteArguments<'_>, bool) -> laravel::Result<String>;
+
+fn route_helper(
+    name: &'static str,
+    routes: Arc<RouteAliases>,
+    generate: UrlGenerator,
+) -> oxblade::eval::Helper {
+    Arc::new(move |args| {
+        let (key, params, absolute) = match args {
+            [key] => (key, None, true),
+            [key, params] => (key, Some(params), true),
+            [key, params, flag] => match flag.scalar() {
+                Value::Bool(absolute) => (key, Some(params), absolute),
+                _ => return Err(fault(format!("{name} absolute flag must be a boolean"))),
+            },
+            _ => {
+                return Err(fault(format!(
+                    "{name} expects a name, optional parameters, and optional absolute flag"
+                )));
+            }
+        };
+        let key = string(key)?;
+        let params = params.map(encode_json).transpose()?.unwrap_or_default();
+        let args = match &params {
+            Json::Null => RouteArguments::None,
+            Json::Array(items) => RouteArguments::Positional(items),
+            Json::Object(map) => RouteArguments::Named(map),
+            value => RouteArguments::One(value),
+        };
+        framework(generate(&routes, key, args, absolute)).map(Value::string)
+    })
+}
+
+fn url_segment(value: &Value<'_>) -> Result<String> {
+    match value.type_name() {
+        "list" | "map" => Err(fault("URL path parameters must be scalar")),
+        _ => value.display(),
+    }
+}
+
+fn vite_entries(entries: &Value<'_>) -> Result<Vec<String>> {
+    if entries.type_name() == "list" {
+        entries
+            .entries(100_000)?
+            .into_iter()
+            .map(|(_, item)| string(&item).map(str::to_owned))
+            .collect()
     } else {
-        Ok(Value::string(text))
+        Ok(vec![string(entries)?.to_owned()])
     }
+}
+
+fn vite_directive<'a>(args: &[Value<'a>]) -> Result<Value<'a>> {
+    let (entries, directory) = match args {
+        [entries] => (entries, None),
+        [entries, directory] if directory.is_null() => (entries, None),
+        [entries, directory] => (entries, Some(string(directory)?)),
+        _ => {
+            return Err(fault(
+                "vite expects an entry or list and an optional build directory",
+            ));
+        }
+    };
+    vite_html(vite_entries(entries)?, directory).map(Value::html)
+}
+
+fn vite<'a>(args: &[Value<'a>]) -> Result<Value<'a>> {
+    if matches!(args, [entries, ..] if entries.type_name() == "list") {
+        return vite_directive(args);
+    }
+    let entries = args
+        .iter()
+        .map(|entry| string(entry).map(str::to_owned))
+        .collect::<Result<_>>()?;
+    vite_html(entries, None).map(Value::html)
+}
+
+fn vite_html(entries: Vec<String>, directory: Option<&str>) -> Result<String> {
+    context("vite")?;
+    let Some(directory) = directory else {
+        return Ok(laravel::view::vite(entries).into_string());
+    };
+    let directory = directory.trim_matches('/');
+    if directory
+        .split('/')
+        .any(|part| matches!(part, "." | "..") || part.contains(['\\', ':', '\0']))
+    {
+        return Err(fault(
+            "Vite build directory must be relative to the public directory",
+        ));
+    }
+    let config = laravel::config();
+    let mut assets = vite::Vite::with_public_dir(config.app.public_path(""))
+        .watch(config.app.debug)
+        .build_dir(directory);
+    if let Some(nonce) = laravel::view::csp_nonce() {
+        assets = assets.csp_nonce(nonce);
+    }
+    if config.app.debug && assets.is_running_hot() {
+        // Hot tags do not use the build directory. Use the framework's reload integration.
+        return Ok(laravel::view::vite(entries).into_string());
+    }
+    Ok(assets.tags(entries))
 }
 
 fn unary(

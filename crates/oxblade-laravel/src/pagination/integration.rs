@@ -6,7 +6,7 @@ use oxblade::{
 use serde_json::Value as Json;
 use std::fmt;
 
-use super::{InvalidPaginator, PageElement, PaginatorView};
+use super::{InvalidPaginator, PageElement, PaginatorKind, PaginatorView};
 /// Connects paginator views to the environment rendering the surrounding template.
 pub trait PaginationRuntime<'a> {
     /// Renders the selected link view with its paginator and pagination window.
@@ -70,14 +70,16 @@ impl<'a> PaginatorObject<'a> {
             }
         }
         fields.insert("paginator".to_owned(), Value::object(self.clone()));
-        let elements = links
-            .elements()
-            .map(|(key, element)| (key as i64, Value::object(Element(element))))
-            .collect();
-        fields.insert(
-            "elements".to_owned(),
-            Value::object(NumberedEntries(elements)),
-        );
+        if self.view.kind() == PaginatorKind::LengthAware {
+            let elements = links
+                .elements()
+                .map(|(key, element)| (key as i64, Value::object(Element(element))))
+                .collect();
+            fields.insert(
+                "elements".to_owned(),
+                Value::object(NumberedEntries(elements)),
+            );
+        }
         self.runtime.render_links(&name, fields).map(Value::html)
     }
 }

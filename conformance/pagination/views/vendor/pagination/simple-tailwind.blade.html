@@ -1,0 +1,5 @@
+<nav aria-label="{{ label ?? 'Navigation' }}" data-elements="{{ elements ?? '' }}">
+@if (paginator.has_more_pages())
+<a rel="next" href="{{ paginator.next_page_url() }}">More</a>
+@endif
+</nav>

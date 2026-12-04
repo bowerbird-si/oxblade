@@ -33,7 +33,7 @@ pub struct MessageSelector;
 impl MessageSelector {
     /// Laravel's `MessageSelector::choose`: the form of `line` for `number` in `locale`.
     pub fn choose(&self, line: &str, number: Number, locale: &str) -> String {
-        select(line, number, Some(locale))
+        select(line, number, Some(locale)).to_owned()
     }
 
     /// Laravel's `MessageSelector::getPluralIndex`: the index of the form a locale uses for a
@@ -49,18 +49,16 @@ impl MessageSelector {
 
 /// [`MessageSelector::choose`] without a locale: Laravel falls back to index 0 when the
 /// translator has no fallback locale to pluralize by.
-pub(super) fn select(line: &str, number: Number, locale: Option<&str>) -> String {
+pub(super) fn select<'a>(line: &'a str, number: Number, locale: Option<&str>) -> &'a str {
     for part in line.split('|') {
         if let Some(value) = extract(part, number) {
-            return value
-                .trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0b'))
-                .to_owned();
+            return value.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0b'));
         }
     }
     let index = locale.map_or(0, |locale| plural_index(locale, number));
     match line.split('|').map(strip).nth(index) {
-        Some(segment) => segment.to_owned(),
-        None => strip(line.split('|').next().unwrap_or_default()).to_owned(),
+        Some(segment) => segment,
+        None => strip(line.split('|').next().unwrap_or_default()),
     }
 }
 

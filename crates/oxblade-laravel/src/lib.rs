@@ -1,6 +1,7 @@
 //! The Laravel for Rust adapter for oxblade. Owner: WP11.
 
 pub mod pagination;
+pub mod translation;
 
 mod abilities;
 mod commands;
@@ -11,6 +12,7 @@ mod helpers;
 mod provider;
 mod routing;
 mod trust;
+mod views;
 
 pub use abilities::{Abilities, AbilityChecks, ability};
 pub use commands::{BladeCheck, CheckResult, check};
@@ -20,8 +22,14 @@ pub use engine::markdown_mail;
 pub use facts::{RequestFacts, method_field};
 pub use finder::FinderLoader;
 pub use provider::{BladeServiceProvider, InjectedServices};
-pub use routing::{RouteAliases, RouteArguments, asset, route_is, share_route_alias, url};
+pub use routing::{
+    RouteAliases, RouteArguments, asset, route_is, secure_url, share_route_alias, url,
+};
 pub use trust::{TRUST_KEY, TrustedNodes, ViewBuilder, prepare_view, view};
+pub use views::{
+    exists, first, fragments, fragments_if, nest, render_each, render_sections, render_unless,
+    render_when,
+};
 
 /// Implementation details used by the adapter's macros.
 #[doc(hidden)]

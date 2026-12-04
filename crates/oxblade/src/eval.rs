@@ -68,6 +68,8 @@ pub(crate) struct Services<'a> {
     pub(crate) old_input: ValueMap<'a>,
     pub(crate) context: ValueMap<'a>,
     pub(crate) clock: Option<Clock>,
+    pub(crate) translator: Option<Arc<dyn crate::translate::Translator + Send + Sync>>,
+    pub(crate) locale: Option<Arc<str>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -860,6 +862,15 @@ impl<'a> Evaluator<'a> {
         }
         if let Some(helper) = self.services.helpers.get(name) {
             return helper(&operands.0);
+        }
+        if let Some(result) = library::translations::call(
+            name,
+            &operands.0,
+            self.services.translator.as_deref(),
+            self.services.locale.as_deref(),
+            self.call_limits(),
+        ) {
+            return result;
         }
         let from = match name {
             "session" => Some(&self.services.session),

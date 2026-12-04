@@ -1,0 +1,13 @@
+@json(attributes.all(['data-editor', 'id', 'missing']))
+@json(attributes.all(None))
+@json(attributes.get_iterator())
+@json(attributes.json_serialize())
+@json(attributes.only_props({id: None}).all())
+@json(attributes.except_props({id: None}).all())
+{{ attributes.first(|| todo('called')) }}
+{{ attributes.get('missing', || 'fallback') }}
+{{ if attributes.offset_exists('id') { attributes.offset_get('id') } else { 'missing' } }}
+{{ attributes.when(true, |bag, _| bag.only('id')) }}
+{{ attributes.unless(|bag| bag.has('missing'), |bag, _| bag.except('id')) }}
+@let(mut updated = attributes.set_attributes({class: 'replacement', attributes: attributes}))
+@code updated = updated.offset_set('role', 'group'); updated = updated.offset_unset('id'); @endcode{{ updated() }}

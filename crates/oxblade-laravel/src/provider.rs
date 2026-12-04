@@ -90,6 +90,10 @@ where
             for (namespace, directory) in &blade.namespaces {
                 app.views().namespace(namespace, directory.clone());
             }
+            for (index, directory) in blade.locations.iter().enumerate() {
+                app.views()
+                    .namespace(&crate::finder::location_namespace(index), directory.clone());
+            }
             app.commands().add::<crate::commands::CheckCommand>();
             app.commands().add::<crate::commands::CacheCommand>();
             app.instance(crate::commands::CommandEngine(blade));

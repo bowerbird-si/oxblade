@@ -86,6 +86,31 @@ impl RouteAliases {
         Ok(if absolute { url } else { relative_url(&url) })
     }
 
+    /// Builds a URL for a handler registered by [`routes!`](crate::routes).
+    ///
+    /// The handler may be named by its full Rust path or an unambiguous `::` suffix.
+    pub fn action(
+        &self,
+        handler: &str,
+        params: RouteArguments<'_>,
+        absolute: bool,
+    ) -> laravel::Result<String> {
+        require_context("action()")?;
+        let mut matches = self.metadata.iter().filter(|(_, (path, _))| {
+            *path == handler
+                || path
+                    .strip_suffix(handler)
+                    .is_some_and(|prefix| prefix.ends_with("::"))
+        });
+        let Some((&name, &(path, _))) = matches.next() else {
+            return Err(fail(format!("unknown route handler '{handler}'")));
+        };
+        if matches.any(|(_, (other, _))| *other != path) {
+            return Err(fail(format!("ambiguous route handler '{handler}'")));
+        }
+        self.route(name, params, absolute)
+    }
+
     fn build_named(&self, name: &str, _params: RouteArguments<'_>) -> laravel::Result<String> {
         #[cfg(feature = "route-named")]
         if let Some(router) = &self.named_router {
@@ -104,6 +129,45 @@ impl RouteAliases {
 pub fn url(path: &str) -> laravel::Result<String> {
     require_context("url()")?;
     Ok(laravel::url::to(path))
+}
+
+/// Builds an HTTPS URL for a relative path, optionally appending percent-encoded segments.
+pub fn secure_url(path: &str, segments: &[String]) -> laravel::Result<String> {
+    require_context("secure_url()")?;
+    let origin = laravel::url::to("/");
+    let url = laravel::url::to(path);
+    if url == path {
+        return Ok(url);
+    }
+    let tail = url.strip_prefix(&origin).unwrap_or(&url);
+    let secure = origin
+        .split_once("://")
+        .map_or(origin.as_str(), |(_, host)| host);
+    let (path, query) = tail
+        .split_once('?')
+        .map_or((tail, None), |(path, query)| (path, Some(query)));
+    let mut result = format!("https://{secure}");
+    let path = path.trim_end_matches('/');
+    result.push_str(path);
+    for segment in segments {
+        result.push('/');
+        for byte in segment.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                result.push(char::from(byte));
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(result, "%{byte:02X}");
+            }
+        }
+    }
+    while result.ends_with('/') {
+        result.pop();
+    }
+    if let Some(query) = query {
+        result.push('?');
+        result.push_str(query);
+    }
+    Ok(result)
 }
 
 /// Builds a URL to an asset, using the application's resolver when provided.

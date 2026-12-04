@@ -821,6 +821,7 @@ fn inline(name: &D) -> Option<(InlineKind, Bounds)> {
         D::Choice => (I::Choice, (2, 4)),
         D::Vite => (I::Vite, (1, 2)),
         D::ViteReactRefresh => (I::ViteReactRefresh, (0, 0)),
+        D::Fonts => (I::Fonts, (0, 1)),
         D::Dump => (I::Dump, (0, usize::MAX)),
         D::Dd => (I::Dd, (0, usize::MAX)),
         D::Stack => (I::Stack, (1, 2)),

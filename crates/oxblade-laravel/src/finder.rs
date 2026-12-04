@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, PoisonError, RwLock, Weak},
 };
 
-use laravel::view::{Template, TemplateError, ViewError, ViewFinder};
+use laravel::view::{Template, TemplateError, ViewError, ViewFile, ViewFinder};
 use oxblade::{
     compile::Program,
     error::{Error, ErrorKind, Result},
@@ -56,7 +56,8 @@ struct Compiled {
 
 /// Resolves sources for one render using Laravel's registered view finder.
 pub struct FinderLoader<'a> {
-    finder: &'a ViewFinder,
+    finder: Option<&'a ViewFinder>,
+    locations: usize,
     debug: bool,
     root_name: &'a str,
     root: Option<Source>,
@@ -83,6 +84,7 @@ impl<'a> FinderLoader<'a> {
         template: &'a Template<'_>,
         cache: &Cache,
         mail: MailFormat,
+        locations: usize,
     ) -> laravel::Result<Self> {
         let finder = template.finder();
         let programs = cache.for_finder(finder);
@@ -101,7 +103,8 @@ impl<'a> FinderLoader<'a> {
                 })
         })?;
         Ok(Self {
-            finder,
+            finder: Some(finder),
+            locations,
             debug: template.debug(),
             root_name: template.name(),
             root,
@@ -111,23 +114,73 @@ impl<'a> FinderLoader<'a> {
         })
     }
 
-    fn resolve(&self, name: &str) -> Result<Option<Source>> {
-        match self.finder.find_with(name, EXTENSIONS) {
-            Ok(file) => {
-                let source = file.contents().map_err(|error| {
-                    Error::new(
-                        ErrorKind::Load,
-                        format!("{}: {error}", file.path.display()),
-                        None,
-                    )
-                })?;
-                return Ok(Some(Source::new(
-                    file.path.to_string_lossy(),
-                    source.as_ref(),
-                )));
+    pub(crate) fn for_check() -> Self {
+        Self {
+            finder: None,
+            locations: 0,
+            debug: true,
+            root_name: "",
+            root: None,
+            programs: Arc::default(),
+            status: Rc::default(),
+            mail: MailFormat::Html,
+        }
+    }
+
+    fn find_file(&self, name: &str) -> Result<Option<ViewFile>> {
+        let Some(finder) = self.finder else {
+            return Ok(None);
+        };
+        match finder.find_with(name, EXTENSIONS) {
+            Ok(file) => Ok(Some(file)),
+            Err(ViewError::NotFound { .. } | ViewError::UnknownNamespace { .. }) => Ok(None),
+            Err(error) => Err(Error::new(ErrorKind::Load, error.to_string(), None)),
+        }
+    }
+
+    fn locate(&self, name: &str) -> Result<Option<ViewFile>> {
+        #[cfg(feature = "mail")]
+        if let Some(component) = name.strip_prefix("mail::") {
+            let directory = match self.mail {
+                MailFormat::Html => "html",
+                MailFormat::Text => "text",
+            };
+            let separator = if component.ends_with(".blade.html") {
+                "/"
+            } else {
+                "."
+            };
+            if let Some(file) =
+                self.find_file(&format!("mail::{directory}{separator}{component}"))?
+            {
+                return Ok(Some(file));
             }
-            Err(ViewError::NotFound { .. } | ViewError::UnknownNamespace { .. }) => {}
-            Err(error) => return Err(Error::new(ErrorKind::Load, error.to_string(), None)),
+        }
+        let direct = self.find_file(name)?;
+        if direct.is_some() || name.contains("::") {
+            return Ok(direct);
+        }
+        for index in 0..self.locations {
+            if let Some(file) = self.find_file(&format!("{}::{name}", location_namespace(index)))? {
+                return Ok(Some(file));
+            }
+        }
+        Ok(None)
+    }
+
+    fn resolve(&self, name: &str) -> Result<Option<Source>> {
+        if let Some(file) = self.locate(name)? {
+            let source = file.contents().map_err(|error| {
+                Error::new(
+                    ErrorKind::Load,
+                    format!("{}: {error}", file.path.display()),
+                    None,
+                )
+            })?;
+            return Ok(Some(Source::new(
+                file.path.to_string_lossy(),
+                source.as_ref(),
+            )));
         }
         if let Some(name) = name.strip_prefix("pagination::") {
             return Ok(crate::pagination::builtin_view(name)
@@ -148,6 +201,10 @@ impl<'a> FinderLoader<'a> {
         }
         Ok(None)
     }
+}
+
+pub(crate) fn location_namespace(index: usize) -> String {
+    format!("oxblade-location-{index}")
 }
 
 impl Programs {
