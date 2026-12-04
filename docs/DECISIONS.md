@@ -65,3 +65,24 @@ reason.
 - **2026-12-04, WP15.** Laravel 13.39 defaults to the Tailwind views and ships the older Bootstrap 3
   markup under `bootstrap-3` and `simple-bootstrap-3`. The oxblade bundles named `default` and
   `simple-default` use those Bootstrap 3 sources.
+- **2026-12-04, WP16.** Use Comrak 0.57 (BSD-2-Clause) for Laravel's CommonMark core and tables. In the
+  initial seven PHP cases, Comrak matched five verbatim and pulldown-cmark 0.13 (MIT) matched two.
+  Comrak already matched multiline table markup, the legacy alignment attributes, and generated text
+  escaping. Keep raw HTML as Laravel does and customise Markdown link and image rendering to apply
+  League's URL policy and preserve newlines in alt text. Append the document's final newline when needed.
+- **2026-12-04, WP16.** Implement the ordered CSS cascade over MIT-licensed dom_query with cssparser
+  for tokenisation. css-inline 0.25 (MIT) changed the doctype, attribute order, table structure, and
+  declaration formatting in the PHP comparison. Laravel's inliner sorts rules by specificity and source
+  position, moves replaced declarations to the winning position, then appends the element's existing
+  inline declarations. Match that ordering explicitly. Preserve embedded style elements and skip at-rules
+  when inlining. Serialize the mail tree with the legacy HTML formatting and UTF-8 output measured
+  against PHP's DOMDocument. HTML5 tree repair can differ from libxml on arbitrary raw markup.
+- **2026-12-04, WP16.** Expose Markdown parsing at the same slot boundaries as Laravel and finish HTML
+  or text after the component render. The caller selects the format and supplies the shared mail metadata
+  and helper bindings. The Laravel for Rust adapter still needs an explicit mail-format signal before
+  wiring these stages. `Template::is_plain_text()` alone does not distinguish the two Markdown mail renders.
+- **2026-12-04, WP16 (orchestrator).** `oxblade-mail` depends, unmodified, on four MPL-2.0 crates from Servo
+  (`cssparser`, `cssparser-macros`, `selectors`, `dtoa-short`), pulled in by `dom_query`. MPL-2.0 is file-level
+  copyleft: it applies only to changes in those crates' own files, so distributing oxblade under MIT OR
+  Apache-2.0 is unaffected. The licence rule for dependencies is therefore MIT, Apache-2.0, BSD, ISC, Zlib, or
+  MPL-2.0 used unmodified. `CREDITS.md` lists them.

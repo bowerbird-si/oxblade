@@ -1,0 +1,9 @@
+{!! mail::strip_tags(header ?? '') !!}
+
+{!! mail::strip_tags(slot) !!}
+@isset(subcopy)
+
+{!! mail::strip_tags(subcopy) !!}
+@endisset
+
+{!! mail::strip_tags(footer ?? '') !!}

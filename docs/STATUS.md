@@ -20,7 +20,7 @@ packages update their own row in their pull request.
 | WP13 | Translations | GIN-3070 | WP09 | queued |
 | WP14 | Extension points (directives, conditions, composers, precompilers, stringable) | GIN-3074 | WP09 | queued |
 | WP15 | Pagination views | GIN-3070 | WP11 | paginator model done; HTML comparison waits for WP09 |
-| WP16 | Mail Markdown components | GIN-3071 | WP11 | queued |
+| WP16 | Mail Markdown components | GIN-3071 | WP11 | pipeline done; engine wiring and a larger corpus left |
 | WP17 | Speed, fuzzing, security | GIN-2935 | WP09 | queued |
 | WP18 | README, guides, demo app, credits | GIN-2939 | all | queued |
 | WP19 | Migration CLI, second stage (skeletons, diff mode) | GIN-2937 | WP06 | queued |
