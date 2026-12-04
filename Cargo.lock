@@ -359,6 +359,7 @@ name = "oxblade-laravel"
 version = "0.0.0"
 dependencies = [
  "oxblade",
+ "serde_json",
 ]
 
 [[package]]
