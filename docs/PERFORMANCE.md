@@ -13,8 +13,8 @@ framework's serialization boundary.
   case selects 750 of 1,000 rows, sorts by rank, groups into 10 groups, and
   renders the selected rows.
 - **Warm** reuses an environment after a successful render. MiniJinja retains
-  compiled templates between calls. oxblade currently compiles each distinct
-  template once per render, including with a reused environment.
+  compiled templates between calls. In WP17a, oxblade compiled each distinct
+  template once per render. WP20 adds an environment cache for plain sources.
 - **Cold** uses a fresh environment per iteration. The timer includes loading
   sources from memory, compiling the entry template and its dependencies, and
   rendering. Environment construction and destruction are outside the timer.
@@ -23,7 +23,7 @@ framework's serialization boundary.
   MiniJinja path includes converting the JSON to MiniJinja's native value tree.
   Both paths use HTML escaping and include the normal output string allocation.
 
-## Render medians
+## WP17a baseline render medians
 
 Times are in microseconds per render. The ratio is oxblade divided by
 MiniJinja. Pass means the unrounded ratio is at most 1.30. The spec asks for
@@ -47,7 +47,51 @@ estimate is close to the cutoff. The individual 95% median intervals were
 10.98–12.87 µs for oxblade and 8.41–8.84 µs for MiniJinja. Results are from
 one run on a shared host.
 
-## Conformance compilation and memory
+## WP20 render medians
+
+The benchmark fixtures, HTML comparisons, and timing boundaries are the same as
+WP17a. Each row reports warm and cold medians in microseconds on rz. The current
+run shared the host with other builds. MiniJinja also moved between the two runs,
+so the gate uses the paired measurements from WP20.
+
+| Scenario | Warm oxblade (µs) | Warm MiniJinja (µs) | Warm ratio | Cold oxblade (µs) | Cold MiniJinja (µs) | Cold ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain text | 0.272 | 0.573 | 0.47× **pass** | 2.647 | 2.258 | 1.17× |
+| Interpolation | 2.116 | 1.398 | 1.51× fail | 5.385 | 3.601 | 1.50× |
+| Conditionals | 2.889 | 1.068 | 2.71× fail | 13.761 | 6.144 | 2.24× |
+| 1,000-row loop | 348.361 | 587.535 | 0.59× **pass** | 328.405 | 500.807 | 0.66× |
+| 1,000 includes | 1,192.646 | 759.910 | 1.57× fail | 1,235.404 | 773.235 | 1.60× |
+| Layout | 3.413 | 1.550 | 2.20× fail | 15.803 | 11.603 | 1.36× |
+| 1,000 components | 4,406.808 | 1,535.319 | 2.87× fail | 4,615.930 | 3,229.296 | 1.43× |
+| 1,000 components with named slots | 5,404.938 | 5,032.265 | 1.07× **pass** | 4,751.476 | 4,041.549 | 1.18× |
+| Collection pipeline, 1,000 input rows | 1,693.524 | 817.589 | 2.07× fail | 1,521.382 | 1,183.206 | 1.29× |
+| Rust struct to HTML, 1,000 rows | 1,048.963 | 1,764.053 | 0.59× (report only) | 1,003.093 | 1,898.506 | 0.53× |
+
+Three of the nine warm render scenarios reach 1.30× in this run. The two
+largest oxblade reductions were plain text (1.924 to 0.272 µs) and the
+1,000-row loop (2,647.922 to 348.361 µs). The whole struct-to-HTML path
+took 1,048.963 µs, including its JSON boundary. Cold runs still compile
+and retain programs and have their own results above.
+
+### What still costs time
+
+The final profiling run sampled each warm oxblade case at 999 Hz for three
+seconds. The cases below yielded 340 to 527 retained samples each.
+Percentages are inclusive sampled CPU, so categories can overlap.
+
+| Warm path above 1.30× | Remaining work seen in the profile |
+| --- | --- |
+| Interpolation and conditionals | Interpolation still sets up a view evaluator and reads open-ended data layers. Scoped branch evaluation accounted for 44% of conditional samples. Blade branches can introduce bindings, and composers and helpers must see the correct layer. |
+| Includes | Include dispatch accounted for 72%, including execution of the child view. Reused programs and borrowed frames save copying, while each include still has its own view scope, whitespace and output budget. |
+| Layout | Expression evaluation accounted for 14%, and section insertion for 8%. Layout dispatch keeps deferred evaluation and the section ordering and capture semantics. |
+| Components | Attribute evaluation accounted for 27%, and component invocation for 62%. The next reduction needs a compiled representation that lowers component props and attribute bags while preserving dynamic tags, prop coercion, forwarded bags, awareness, capture, and lifecycle hooks. |
+| Collection pipeline | Sort dispatch accounted for 33%, group/transform dispatch for 24%, and selector traversal for 18%. The next reduction is in the collection module's sort keys and selector traversal. The renderer work package leaves that module outside its edit scope. |
+
+The render ratios therefore fall short of the all-scenarios gate. This pass
+keeps dynamic data lookup, resource accounting, and Blade's byte-parity
+oracle in place across the remaining paths.
+
+## WP17a conformance compilation and memory
 
 The measured `conformance/cases` contained 1,221 oxblade sources
 (104,695 bytes), including nested layouts, partials and components. The
@@ -66,7 +110,17 @@ The spec's compile and memory targets for 490 Nomad views require
 measurement with the Nomad views themselves. A frozen copy of this corpus
 returned the same retained byte count and a 10.83 ms median.
 
-## Profiles
+## WP20 conformance compilation and memory
+
+The updated corpus contained 1,226 sources (105,149 bytes).
+Compilation attempts took a median of **11.49 ms** (95% interval
+11.40–12.16 ms). The 1,225 successful programs retained
+**4,580,213 bytes (4.37 MiB)** and released all tracked bytes on drop.
+The corpus includes a switch fixture that intentionally fails to compile
+because non-ASCII whitespace appears before its first arm. The two corpus runs
+used different source sets, so their deltas include the fixture changes.
+
+## WP17a profiles
 
 pprof sampled the same optimized render executable used for the timings.
 Each scenario below yielded 1,041–1,614 retained CPU samples. Percentages
@@ -84,7 +138,7 @@ wall-clock savings directly.
 | Collection pipeline | Predicate closure calls accounted for 21%, sorting for 11% and grouping for 8%. The closure clones its captured evaluator on each invocation, and the single-selector sort allocates a key vector for every selected row. | Borrow captured frames and give the predicate a small parameter frame. Store the single sort key inline and keep the existing stable ordering. |
 | Struct to HTML | Loop metadata accounted for 31%, lexical binding and lookup for 16%, and JSON serialization for 6%. | Prioritize the loop and frame changes before changing the framework's serialization boundary. |
 
-### Deferred optimizations
+### Optimizations proposed by WP17a
 
 - **Frame-slot lowering.** The binding and lookup stacks account for 16% of
   loop samples, about 10–11% for includes and components, and 8% for named
@@ -118,6 +172,10 @@ nice -n 10 cargo bench -p oxblade-benches --bench corpus --features memory -j 6
 nice -n 10 cargo bench -p oxblade-benches --bench render --features profile -j 6 -- \
   '^(plain|conditionals|layout|loop|includes|components|named_slots|collections|struct_to_html)/warm/oxblade$' --profile-time 8
 ```
+
+For WP20, substitute `target/wp20` for `target/wp17a`. The WP20 timing
+run used the same Criterion options. The WP20 profile run used
+`--profile-time 3` and also included interpolation.
 
 Criterion writes the median point estimates, in nanoseconds, to each benchmark's
 `new/estimates.json` under `target/wp17a/criterion`. The time estimates printed by

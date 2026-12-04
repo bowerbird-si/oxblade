@@ -169,9 +169,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .aliases
             .get(name)
             .ok_or_else(|| fault("missing include alias"))?;
-        let source = self.env.loader.load(view)?;
+        let source = self.include_source(view)?;
         let data = self.data_arg(args.first(), eval)?;
-        let rendered = self.named_view(view, source, eval.nested(data, false), Some(span), None)?;
+        let rendered = eval.with_view(data, false, |eval| {
+            self.named_view(view, source, eval, Some(span), None)
+        })?;
         self.append(out, rendered)
     }
 
@@ -186,10 +188,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         match kind {
             Yield => {
                 let name = self.name_arg(args.first(), eval)?;
-                if let Some(section) = self.sections.get(&name) {
-                    self.write(out, &section.text.clone())?;
-                } else if let Some(default) = args.get(1) {
-                    self.write(out, &self.echo(EchoKind::Escaped, &eval.eval(default)?)?)?;
+                if !self.write_section(out, &name)?
+                    && let Some(default) = args.get(1)
+                {
+                    self.echo(out, EchoKind::Escaped, &eval.eval(default)?)?;
                 }
             }
             Parent => {
@@ -348,30 +350,47 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             });
             return Ok(());
         }
-        let name = eval.eval(name)?;
-        let (name, source) = match kind {
-            IncludeFirst => self.required_first_view(&name, eval)?,
-            IncludeIf => {
-                let name = string(&name)?;
-                let Some(source) = self.env.loader.find(name)? else {
-                    return Ok(());
-                };
-                (name.to_owned(), source)
+        let evaluated;
+        let name = if *kind != IncludeFirst
+            && let ExprKind::Literal(Literal::String(text)) = &name.kind
+        {
+            eval.check_value_bytes(Some(text.len()))
+                .map_err(|error| crate::eval::at(error, name.span))?;
+            text.as_str()
+        } else {
+            evaluated = eval.eval(name)?;
+            if *kind == IncludeFirst {
+                let (name, source) = self.required_first_view(&evaluated, eval)?;
+                let data = self.data_arg(args.get(1), eval)?;
+                let rendered = eval.with_view(data, false, |eval| {
+                    self.named_view(&name, source, eval, Some(span), None)
+                })?;
+                return self.append(out, rendered);
             }
-            _ => {
-                let name = string(&name)?;
-                (name.to_owned(), self.env.loader.load(name)?)
-            }
+            string(&evaluated)?
+        };
+        let source = if *kind == IncludeIf {
+            let Some(source) = self.env.loader.find(name)? else {
+                return Ok(());
+            };
+            source
+        } else {
+            self.include_source(name)?
         };
         let data = self.data_arg(args.get(1), eval)?;
-        let rendered = self.named_view(
-            &name,
-            source,
-            eval.nested(data, *kind == IncludeIsolated),
-            Some(span),
-            None,
-        )?;
+        let rendered = eval.with_view(data, *kind == IncludeIsolated, |eval| {
+            self.named_view(name, source, eval, Some(span), None)
+        })?;
         self.append(out, rendered)
+    }
+
+    fn include_source(&mut self, name: &str) -> Result<Source> {
+        if let Some(source) = self.included.get(name) {
+            return Ok(source.clone());
+        }
+        let source = self.env.loader.load(name)?;
+        self.included.insert(name.to_owned(), source.clone());
+        Ok(source)
     }
 
     pub(super) fn layout(&mut self, layout: Layout, eval: &mut Evaluator<'a>) -> Result<Buffer> {
@@ -385,7 +404,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 (name.to_owned(), self.env.loader.load(name)?)
             };
             let data = self.data_arg(layout.data.as_ref(), eval)?;
-            self.named_view(&name, source, eval.nested(data, false), Some(span), None)
+            eval.with_view(data, false, |eval| {
+                self.named_view(&name, source, eval, Some(span), None)
+            })
         })()
         .map_err(|error| crate::eval::at(error, span))
     }
@@ -448,7 +469,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         (view, item): (&str, &str),
         entries: Vec<(Value<'a>, Value<'a>)>,
         fallback: Option<&str>,
-        eval: &Evaluator<'a>,
+        eval: &mut Evaluator<'a>,
         out: &mut Buffer,
         span: Option<Span>,
     ) -> Result<()> {
@@ -458,13 +479,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     self.write(out, raw)?;
                 } else {
                     let source = self.env.loader.load(name)?;
-                    let rendered = self.named_view(
-                        name,
-                        source,
-                        eval.nested(ValueMap::new(), true),
-                        span,
-                        None,
-                    )?;
+                    let rendered = eval.with_view(ValueMap::new(), true, |eval| {
+                        self.named_view(name, source, eval, span, None)
+                    })?;
                     self.append(out, rendered)?;
                 }
             }
@@ -481,8 +498,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let data = [("key".to_owned(), key), (item.to_owned(), value)]
                     .into_iter()
                     .collect();
-                let rendered =
-                    self.named_view(view, source.clone(), eval.nested(data, true), span, None)?;
+                let rendered = eval.with_view(data, true, |eval| {
+                    self.named_view(view, source.clone(), eval, span, None)
+                })?;
                 self.append(out, rendered)?;
             }
         }
@@ -500,7 +518,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 
     pub(super) fn name_arg(&self, expr: Option<&Expr>, eval: &mut Evaluator<'a>) -> Result<String> {
         let value = eval.eval(required(expr)?)?;
-        Ok(string(&value)?.to_owned())
+        match value {
+            Value::Str(text) => Ok(text.into_owned()),
+            _ => Ok(string(&value)?.to_owned()),
+        }
     }
 
     fn data_arg(&self, expr: Option<&Expr>, eval: &mut Evaluator<'a>) -> Result<ValueMap<'a>> {

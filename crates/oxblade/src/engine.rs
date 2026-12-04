@@ -1,5 +1,7 @@
 //! Public configuration and entry points for the template engine.
 
+mod programs;
+
 use std::sync::Arc;
 
 use crate::{
@@ -93,6 +95,7 @@ impl Default for RequestContext<'_> {
 /// An environment with its own view loader, registry and rendering options.
 pub struct Environment<L> {
     pub(crate) loader: L,
+    programs: programs::Programs,
     pub(crate) options: Options,
     pub(crate) plain_text: bool,
     shared_layers: Option<usize>,
@@ -115,6 +118,7 @@ impl<L: Loader> Environment<L> {
     pub fn builder(loader: L) -> EnvironmentBuilder<L> {
         EnvironmentBuilder(Self {
             loader,
+            programs: Default::default(),
             options: Options::default(),
             plain_text: false,
             shared_layers: None,
@@ -148,18 +152,19 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
-        let mut layers: Vec<_> = layers.into_iter().collect();
+        let renderer = Renderer::new(self, request);
         if !self.methods.is_empty()
             && let Some(view) = crate::shape::view_models().find(|view| view.name == name)
         {
             let mut types = crate::shape::TypeRegistry::default();
             let shape = (view.describe)(&mut types);
+            let mut layers: Vec<_> = layers.into_iter().collect();
             for data in &mut layers {
                 crate::render::components::annotate_methods(data, &shape, &types, &self.methods)?;
             }
+            return renderer.render(name, || self.evaluator(layers, request), fragment);
         }
-        let eval = self.evaluator(layers, request);
-        Renderer::new(self, request).render(name, eval, fragment)
+        renderer.render(name, || self.evaluator(layers, request), fragment)
     }
 
     pub(crate) fn evaluator<'a>(
@@ -167,18 +172,11 @@ impl<L: Loader> Environment<L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         request: &RequestContext<'a>,
     ) -> Evaluator<'a> {
-        let mut shared = ValueMap::new();
-        shared.insert(
-            "errors".into(),
-            crate::render::errors::error_bag(request.errors.clone(), "default"),
-        );
-        if let Some(user) = &request.user {
-            shared.insert("user".into(), user.clone());
-        }
-        let layers = std::iter::once(shared).chain(layers).collect();
         let services = Services {
             helpers: Arc::clone(&self.helpers),
             methods: Arc::clone(&self.methods),
+            errors: Some(request.errors.clone()),
+            user: request.user.clone(),
             session: request.session.clone(),
             old_input: request.old_input.clone(),
             context: request.context.clone(),
@@ -186,16 +184,13 @@ impl<L: Loader> Environment<L> {
             clock: self.clock.clone(),
         };
         Evaluator::configured(
-            layers,
+            layers.into_iter().collect(),
             services,
             self.options.limits.iterations,
             self.options.limits.expansion,
             self.options.limits.output,
         )
-        .retain_shared_layers(
-            self.shared_layers
-                .map_or(0, |count| count.saturating_add(1)),
-        )
+        .retain_shared_layers(self.shared_layers)
     }
 }
 

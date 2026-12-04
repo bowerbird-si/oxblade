@@ -70,6 +70,17 @@ pub(super) fn binary<'a>(op: &BinaryOp, left: &Value<'a>, right: &Value<'a>) -> 
 }
 
 pub(crate) fn equal(left: &Value<'_>, right: &Value<'_>) -> Result<bool> {
+    equal_at(left, right, 0)
+}
+
+fn equal_at(left: &Value<'_>, right: &Value<'_>, depth: usize) -> Result<bool> {
+    if depth >= 128 {
+        return Err(crate::error::Error::new(
+            crate::error::ErrorKind::Limit,
+            "value comparison depth limit exceeded",
+            None,
+        ));
+    }
     if left.type_name() != right.type_name() {
         return Err(incompatible(left, right));
     }
@@ -88,7 +99,7 @@ pub(crate) fn equal(left: &Value<'_>, right: &Value<'_>) -> Result<bool> {
                 return Ok(false);
             }
             for ((_, left), (_, right)) in left.iter().zip(&right) {
-                if !equal(left, right)? {
+                if !equal_at(left, right, depth + 1)? {
                     return Ok(false);
                 }
             }
@@ -109,7 +120,7 @@ pub(crate) fn equal(left: &Value<'_>, right: &Value<'_>) -> Result<bool> {
                 let Some(other) = right.field(&key) else {
                     return Ok(false);
                 };
-                if !equal(&value, &other)? {
+                if !equal_at(&value, &other, depth + 1)? {
                     return Ok(false);
                 }
             }

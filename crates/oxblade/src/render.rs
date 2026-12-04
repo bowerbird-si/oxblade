@@ -7,6 +7,7 @@ mod extension_views;
 
 use std::{
     collections::{HashMap, HashSet},
+    fmt::Write as _,
     sync::Arc,
 };
 
@@ -14,13 +15,13 @@ use indexmap::IndexMap;
 
 use crate::{
     ast::{BlockKind, EchoKind, LoopKind, Node, NodeKind, SectionEnd},
-    compile::Program,
+    compile::{Program, RowOp},
     engine::{Environment, RequestContext},
     error::{Error, ErrorKind, Frame, Result},
     eval::{Evaluator, at, equal},
     library::{boolean, fault, php_space},
     loader::{Loader, Source},
-    span::{SourceMap, Span},
+    span::{FileId, SourceMap, Span},
     value::{Value, ValueMap},
 };
 
@@ -51,6 +52,9 @@ struct Buffer {
 impl Buffer {
     fn trim_view(&mut self) {
         let start = self.text.len() - self.text.trim_start_matches(php_space).len();
+        if start == 0 {
+            return;
+        }
         self.text.drain(..start);
         for position in &mut self.parents {
             *position = position.saturating_sub(start);
@@ -84,6 +88,7 @@ impl Stack {
 #[derive(Default)]
 struct ViewState<'a> {
     layouts: Vec<Layout>,
+    program: Option<Arc<Program>>,
     props: Option<components::Markup<'a>>,
 }
 
@@ -104,7 +109,10 @@ pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
     sources: SourceMap,
+    plain_sources: Vec<Source>,
     programs: HashMap<String, Arc<Program>>,
+    included: HashMap<String, Source>,
+    component_targets: HashMap<String, components::Target>,
     frames: Vec<Frame>,
     sections: IndexMap<String, Buffer>,
     stacks: HashMap<String, Stack>,
@@ -113,6 +121,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
     remaining: usize,
+    buffers: Vec<Buffer>,
     nesting: usize,
 }
 
@@ -122,7 +131,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             env,
             request,
             sources: SourceMap::new(),
+            plain_sources: Vec::new(),
             programs: HashMap::new(),
+            included: HashMap::new(),
+            component_targets: HashMap::new(),
             frames: Vec::new(),
             sections: IndexMap::new(),
             stacks: HashMap::new(),
@@ -131,24 +143,56 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             slots: Vec::new(),
             component_data: Vec::new(),
             remaining: env.options.limits.output,
+            buffers: Vec::new(),
             nesting: 0,
         }
     }
 
     pub(crate) fn render(
-        self,
+        mut self,
         name: &str,
-        eval: Evaluator<'a>,
+        evaluator: impl FnOnce() -> Evaluator<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
         let source = self.env.loader.load(name)?;
-        self.render_source(name, source, eval, fragment)
+        if !self.env.has_source_transforms()
+            && self.env.extensions.creators.is_empty()
+            && self.env.extensions.composers.is_empty()
+            && self.env.options.limits.depth > 0
+        {
+            let program = match self.env.cached_program(&source, FileId(0)) {
+                Ok(program) => program,
+                Err(mut error) => {
+                    if error.chain.is_empty() {
+                        error.chain.push(Frame {
+                            name: source.name.clone(),
+                            span: None,
+                        });
+                    }
+                    self.plain_sources.push(source);
+                    return Err(self.diagnostic(error));
+                }
+            };
+            if let [
+                Node {
+                    kind: NodeKind::Text(text),
+                    ..
+                },
+            ] = program.template.nodes.as_slice()
+                && text.len() <= self.remaining
+            {
+                return Ok(text.trim_start_matches(php_space).to_owned());
+            }
+            self.programs.insert(source.name.clone(), program);
+            self.plain_sources.push(source.clone());
+        }
+        self.render_source(name, source, evaluator(), fragment)
     }
 
     fn view(
         &mut self,
         source: Source,
-        eval: Evaluator<'a>,
+        eval: &mut Evaluator<'a>,
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
@@ -160,7 +204,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         &mut self,
         name: &str,
         source: Source,
-        mut eval: Evaluator<'a>,
+        eval: &mut Evaluator<'a>,
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
@@ -175,8 +219,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 call,
             ))
         } else {
-            self.apply_view_events(name, &mut eval)
-                .and_then(|()| self.run_view(source, &mut eval, props))
+            self.apply_view_events(name, eval)
+                .and_then(|()| self.run_view(source, eval, props))
         };
         let result = result.map_err(|mut error| {
             if error.chain.is_empty() {
@@ -194,16 +238,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         eval: &mut Evaluator<'a>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
-        let program = if let Some(program) = self.programs.get(&source.name) {
-            program.clone()
-        } else {
-            let program = self.env.compile_source(&source, &mut self.sources)?;
-            self.programs.insert(source.name, program.clone());
-            program
-        };
-        let mut output = Buffer::default();
+        let program = self.program(source)?;
+        let mut output = self.buffers.pop().unwrap_or_default();
         let mut state = ViewState {
             layouts: Vec::new(),
+            program: Some(Arc::clone(&program)),
             props,
         };
         if self.nodes(&program.template.nodes, eval, &mut state, &mut output)? != Flow::Normal {
@@ -221,6 +260,24 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         }
         output.trim_view();
         Ok(output)
+    }
+
+    fn program(&mut self, source: Source) -> Result<Arc<Program>> {
+        if let Some(program) = self.programs.get(&source.name) {
+            return Ok(Arc::clone(program));
+        }
+        let program = if self.env.has_source_transforms() {
+            self.env.compile_source(&source, &mut self.sources)?
+        } else {
+            let id = u32::try_from(self.plain_sources.len()).map_err(|_| {
+                Error::new(ErrorKind::Limit, "view source exceeds span limits", None)
+            })?;
+            let result = self.env.cached_program(&source, FileId(id));
+            self.plain_sources.push(source.clone());
+            result?
+        };
+        self.programs.insert(source.name, Arc::clone(&program));
+        Ok(program)
     }
 
     fn nodes(
@@ -288,7 +345,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             }
             NodeKind::Slot(slot) => self.slot(slot, eval, state, out),
             NodeKind::While { .. } | NodeKind::Loop { .. } | NodeKind::Switch { .. } => {
-                self.iteration_node(&node.kind, eval, state, out)
+                self.iteration_node(node, eval, state, out)
             }
             NodeKind::Section { .. } | NodeKind::Block { .. } | NodeKind::PushIf(_) => {
                 self.capture_node(node, eval, state, out)
@@ -335,7 +392,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             NodeKind::Use(tree) => eval.import(tree),
             NodeKind::Echo(kind, expr) => {
                 let value = eval.eval(expr)?;
-                self.write(out, &self.echo(*kind, &value)?)?;
+                self.echo(out, *kind, &value)?;
             }
             NodeKind::Code(statements) => eval.execute(statements)?,
             NodeKind::Props(props) => self.component_props(props, eval, state)?,
@@ -356,12 +413,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
 
     fn iteration_node(
         &mut self,
-        kind: &NodeKind,
+        node: &Node,
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a>,
         out: &mut Buffer,
     ) -> Result<Flow> {
-        match kind {
+        match &node.kind {
             NodeKind::Loop {
                 kind,
                 pattern,
@@ -370,6 +427,37 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 empty,
             } => {
                 let value = eval.eval(iterable)?;
+                if let Some(row) = state
+                    .program
+                    .as_ref()
+                    .and_then(|program| program.row_programs.get(&node.span))
+                    && !eval.has_alias(&row.name)
+                    && self.nesting < 128
+                {
+                    match &value {
+                        Value::Json(serde_json::Value::Array(items)) if !items.is_empty() => {
+                            eval.check_expansion(items.len())?;
+                            return self.row_output(
+                                eval,
+                                out,
+                                body,
+                                &row.output,
+                                items.iter().map(Value::Json),
+                            );
+                        }
+                        Value::List(items) if !items.is_empty() => {
+                            eval.check_expansion(items.len())?;
+                            return self.row_output(
+                                eval,
+                                out,
+                                body,
+                                &row.output,
+                                items.iter().cloned(),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 let entries = eval.entries(&value)?;
                 let count = entries.len();
                 if count == 0
@@ -377,20 +465,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 {
                     return self.scoped_nodes(empty, eval, state, out);
                 }
-                let parent = eval.lookup("loop").unwrap_or(Value::Null);
-                let depth = match parent.field("depth") {
-                    Some(Value::Int(depth)) => depth.saturating_add(1),
-                    _ => 1,
-                };
+                let parent = (*kind != LoopKind::For).then(|| eval.inherited_loop());
                 for (index, (key, value)) in entries.into_iter().enumerate() {
                     eval.charge_iteration()?;
                     let flow = eval.scoped(|eval| {
-                        if *kind != LoopKind::For {
-                            eval.bind(
-                                "loop".into(),
-                                loop_value(index, count, depth, parent.clone()),
-                                false,
-                            );
+                        if let Some(parent) = &parent {
+                            eval.bind_loop(parent.iteration(index, count));
                         }
                         eval.loop_binding(pattern, key, value, *kind != LoopKind::For)?;
                         self.nodes(body, eval, state, out)
@@ -438,6 +518,52 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(Flow::Normal)
     }
 
+    fn row_output(
+        &mut self,
+        eval: &Evaluator<'a>,
+        out: &mut Buffer,
+        body: &[Node],
+        ops: &[RowOp],
+        items: impl Iterator<Item = Value<'a>>,
+    ) -> Result<Flow> {
+        for item in items {
+            eval.charge_iteration()?;
+            for op in ops {
+                match op {
+                    RowOp::Text(index) => {
+                        if let Some(Node {
+                            kind: NodeKind::Text(text),
+                            span,
+                        }) = body.get(*index)
+                        {
+                            self.write(out, text).map_err(|error| at(error, *span))?;
+                        }
+                    }
+                    RowOp::Slot {
+                        kind,
+                        field,
+                        receiver,
+                        expression,
+                    } => {
+                        eval.check_value(&item)
+                            .map_err(|error| at(error, *receiver))?;
+                        let result = match field {
+                            None => self.echo(out, *kind, &item),
+                            Some(field) => {
+                                Evaluator::read_field(&item, field, false).and_then(|value| {
+                                    eval.check_value(&value)?;
+                                    self.echo(out, *kind, &value)
+                                })
+                            }
+                        };
+                        result.map_err(|error| at(error, *expression))?;
+                    }
+                }
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
     fn capture_node(
         &mut self,
         node: &Node,
@@ -454,18 +580,15 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             } => {
                 let name = self.name_arg(Some(name), eval)?;
                 let (captured, flow) = if let Some(content) = content {
-                    let text = self.echo(EchoKind::Escaped, &eval.eval(content)?)?;
                     let mut capture = Buffer::default();
-                    self.write(&mut capture, &text)?;
+                    self.echo(&mut capture, EchoKind::Escaped, &eval.eval(content)?)?;
                     (capture, Flow::Normal)
                 } else {
                     self.capture(body, eval, state)?
                 };
                 self.section(&name, captured, end)?;
-                if *end == SectionEnd::Show
-                    && let Some(section) = self.sections.get(&name)
-                {
-                    self.write(out, &section.text.clone())?;
+                if *end == SectionEnd::Show {
+                    self.write_section(out, &name)?;
                 }
                 return Ok(flow);
             }
@@ -549,11 +672,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn charge(&mut self, bytes: usize) -> Result<()> {
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "render output limit exceeded", None))?;
-        Ok(())
+        charge(&mut self.remaining, bytes)
     }
 
     fn write(&mut self, out: &mut Buffer, text: &str) -> Result<()> {
@@ -562,27 +681,52 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(())
     }
 
-    fn append(&mut self, out: &mut Buffer, buffer: Buffer) -> Result<()> {
+    fn append(&mut self, out: &mut Buffer, mut buffer: Buffer) -> Result<()> {
         self.charge(buffer.text.len())?;
-        out.append(buffer);
+        let offset = out.text.len();
+        out.text.push_str(&buffer.text);
+        out.parents
+            .extend(buffer.parents.drain(..).map(|pos| pos + offset));
+        buffer.text.clear();
+        // Keep only small reusable buffers. Large captures are charged but should not
+        // pin their peak capacity for the rest of the render.
+        if buffer.text.capacity() <= 4_096 {
+            self.buffers.push(buffer);
+        }
         Ok(())
     }
 
-    fn echo(&self, kind: EchoKind, value: &Value<'a>) -> Result<String> {
-        if value.is_trusted_html() || value.is_null() {
-            return value.display();
-        }
-        if kind == EchoKind::Raw {
+    fn echo(&mut self, out: &mut Buffer, kind: EchoKind, value: &Value<'a>) -> Result<()> {
+        let trusted = value.is_trusted_html();
+        if kind == EchoKind::Raw && !trusted && !value.is_null() {
             return Err(fault("raw echo requires trusted HTML"));
         }
-        let text = value.display()?;
-        if self.env.plain_text {
-            return Ok(text);
+        match value {
+            Value::Null | Value::Json(serde_json::Value::Null) => Ok(()),
+            Value::Bool(value) | Value::Json(serde_json::Value::Bool(value)) => {
+                self.write(out, if *value { "true" } else { "false" })
+            }
+            Value::Int(value) => self.write_number(out, *value),
+            Value::Float(value) => self.write_number(out, *value),
+            Value::Json(serde_json::Value::Number(number)) => {
+                if let Some(value) = number.as_i64() {
+                    self.write_number(out, value)
+                } else {
+                    self.write_number(out, number.as_f64().unwrap_or(f64::INFINITY))
+                }
+            }
+            _ => {
+                let escape = (!trusted && !value.is_null() && !self.env.plain_text)
+                    .then_some(self.env.options.double_encode);
+                value.write_text(escape, |part| self.write(out, part))
+            }
         }
-        Ok(crate::encode::e_with_double_encode(
-            &text,
-            self.env.options.double_encode,
-        ))
+    }
+
+    fn write_number(&mut self, out: &mut Buffer, value: impl std::fmt::Display) -> Result<()> {
+        let start = out.text.len();
+        let _ = write!(out.text, "{value}");
+        self.charge(out.text.len() - start)
     }
 
     fn push(&mut self, name: String, buffer: Buffer, prepend: bool) {
@@ -609,11 +753,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(self.once.insert(key))
     }
 
+    fn write_section(&mut self, out: &mut Buffer, name: &str) -> Result<bool> {
+        let Some(section) = self.sections.get(name) else {
+            return Ok(false);
+        };
+        charge(&mut self.remaining, section.text.len())?;
+        out.text.push_str(&section.text);
+        Ok(true)
+    }
+
     fn section(&mut self, name: &str, capture: Buffer, end: &SectionEnd) -> Result<()> {
-        let position = self
-            .sections
-            .get_index_of(name)
-            .unwrap_or(self.sections.len());
+        let Some(position) = self.sections.get_index_of(name) else {
+            self.sections.insert(name.to_owned(), capture);
+            return Ok(());
+        };
         let existing = self.sections.shift_remove(name);
         let capture = match (end, existing) {
             (SectionEnd::Append, Some(mut existing)) => {
@@ -640,22 +793,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 }
 
-fn loop_value<'a>(index: usize, count: usize, depth: i64, parent: Value<'a>) -> Value<'a> {
-    Value::Map(
-        [
-            ("index", Value::Int(index as i64)),
-            ("iteration", Value::Int(index as i64 + 1)),
-            ("remaining", Value::Int((count - index - 1) as i64)),
-            ("count", Value::Int(count as i64)),
-            ("first", Value::Bool(index == 0)),
-            ("last", Value::Bool(index + 1 == count)),
-            ("even", Value::Bool(!index.is_multiple_of(2))),
-            ("odd", Value::Bool(index.is_multiple_of(2))),
-            ("depth", Value::Int(depth)),
-            ("parent", parent),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect(),
-    )
+fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(bytes)
+        .ok_or_else(|| Error::new(ErrorKind::Limit, "render output limit exceeded", None))?;
+    Ok(())
 }

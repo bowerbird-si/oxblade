@@ -6,7 +6,7 @@ mod registration;
 
 pub use registration::*;
 
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet, rc::Rc};
 
 use crate::{
     ast::{
@@ -33,11 +33,12 @@ pub(super) struct Markup<'a> {
 }
 
 pub(super) struct Incoming<'a> {
-    values: ValueMap<'a>,
+    values: Rc<ValueMap<'a>>,
     literals: HashSet<String>,
 }
 
-enum Target {
+#[derive(Clone)]
+pub(super) enum Target {
     Anonymous(Source),
     Legacy(Source),
     Class(RegisteredComponent, String),
@@ -61,18 +62,33 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     .ok_or_else(|| fault("dynamic component requires a component name"))?;
                 markup.bag.offset_unset("component");
                 markup.literals.remove("component");
-                string(&name)?.to_owned()
+                Some(name)
             } else {
-                component.name.clone()
+                None
             };
-            let target = renderer.component_target(&name)?;
+            let name = name
+                .as_ref()
+                .map(string)
+                .transpose()?
+                .unwrap_or(&component.name);
+            let target = renderer.component_target(name)?;
             renderer.invoke_component(target, markup, &component.body, eval, state, span)
         })?;
         self.append(out, buffer)?;
         Ok(flow)
     }
 
-    fn component_target(&self, name: &str) -> Result<Target> {
+    fn component_target(&mut self, name: &str) -> Result<Target> {
+        if let Some(target) = self.component_targets.get(name) {
+            return Ok(target.clone());
+        }
+        let target = self.resolve_component(name)?;
+        self.component_targets
+            .insert(name.to_owned(), target.clone());
+        Ok(target)
+    }
+
+    fn resolve_component(&self, name: &str) -> Result<Target> {
         if let Some(alias) = self.env.component_aliases.get(name) {
             if let Some(class) = self.env.components.get(alias) {
                 return Ok(Target::Class(class.clone(), alias.clone()));
@@ -154,24 +170,40 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         };
         let mut incoming = ValueMap::new();
         for (name, value) in markup.bag.all() {
-            incoming.insert(snake_case(name), value_from_attribute(value));
+            let value = markup
+                .supplied
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| value_from_attribute(value));
+            incoming.insert(snake_case(name).into_owned(), value);
         }
         for (name, value) in &markup.supplied {
-            incoming.insert(snake_case(name), value.clone());
+            let normalized = snake_case(name);
+            if let Some(binding) = incoming.get_mut(normalized.as_ref()) {
+                *binding = value.clone();
+            } else {
+                incoming.insert(normalized.into_owned(), value.clone());
+            }
         }
 
+        let incoming = Rc::new(incoming);
         let mut data = if let Some(instance) = &class {
             instance.data()?
         } else {
-            incoming.clone()
+            ValueMap::new()
         };
-        data.insert("attributes".into(), Value::object(Bag(markup.bag.clone())));
+        let bag = if class.is_some() {
+            markup.bag.clone()
+        } else {
+            std::mem::take(&mut markup.bag)
+        };
+        data.insert("attributes".into(), Value::object(Bag(bag)));
         self.component_data.push(Incoming {
-            values: incoming,
+            values: Rc::clone(&incoming),
             literals: markup
                 .literals
                 .iter()
-                .map(|name| snake_case(name))
+                .map(|name| snake_case(name).into_owned())
                 .collect(),
         });
         let result = (|| {
@@ -189,9 +221,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             data.insert("slot".into(), slot_value(captured, AttributeBag::default()));
             data.extend(slots);
             let buffer = match (target, class) {
-                (Target::Anonymous(source) | Target::Legacy(source), None) => {
-                    self.view(source, eval.nested(data, true), Some(span), Some(markup))?
-                }
+                (Target::Anonymous(source) | Target::Legacy(source), None) => eval
+                    .with_component_view(data, incoming, |eval| {
+                        self.view(source, eval, Some(span), Some(markup))
+                    })?,
                 (Target::Class(_, component_name), Some(instance)) => {
                     let context =
                         ComponentContext::new(&markup.bag, &data, &self.env.component_services);
@@ -210,12 +243,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     match result {
                         ComponentRender::View(view) => {
                             let source = self.env.loader.load(&view)?;
-                            self.view(source, eval.nested(data, true), Some(span), None)?
+                            eval.with_view(data, true, |eval| {
+                                self.view(source, eval, Some(span), None)
+                            })?
                         }
                         ComponentRender::Template(template) => {
                             let source =
                                 Source::new(format!("<component {component_name}>"), template);
-                            self.view(source, eval.nested(data, true), Some(span), None)?
+                            eval.with_view(data, true, |eval| {
+                                self.view(source, eval, Some(span), None)
+                            })?
                         }
                         ComponentRender::Direct => Buffer {
                             text: output.finish()?,
@@ -338,7 +375,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         self.slots
             .last_mut()
             .ok_or_else(|| fault("slot outside a component invocation"))?
-            .insert(snake_case(name), value);
+            .insert(snake_case(name).into_owned(), value);
         Ok(())
     }
 
@@ -351,8 +388,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let name = snake_case(&field.name);
             let supplied = self.component_data.iter().rev().find_map(|data| {
                 data.values
-                    .get(&name)
-                    .map(|value| (value.clone(), data.literals.contains(&name)))
+                    .get(name.as_ref())
+                    .map(|value| (value.clone(), data.literals.contains(name.as_ref())))
             });
             let value = match supplied {
                 Some((value, true)) => decode::coerce_declared(value, field.ty.as_deref())?,
@@ -374,10 +411,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a>,
     ) -> Result<()> {
-        let mut attributes = eval
-            .lookup("attributes")
-            .and_then(|value| Bag::extract(&value).cloned())
-            .unwrap_or_default();
+        let bag = eval.lookup("attributes");
+        let mut removed = Vec::new();
         for field in declarations {
             let normalized = snake_case(&field.name);
             let existing = eval
@@ -402,13 +437,18 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
                 None => field_default(field, eval)?,
             };
-            attributes = attributes.filter(|_, name| snake_case(name) != normalized);
+            removed.push(normalized);
             let value = match &field.ty {
                 Some(ty) => eval.typed_receiver(ty, value)?,
                 None => value,
             };
             eval.bind(field.name.clone(), value, false);
         }
+        let attributes = bag
+            .as_ref()
+            .and_then(Bag::extract)
+            .map(|bag| bag.filter(|_, name| !removed.contains(&snake_case(name))))
+            .unwrap_or_default();
         eval.bind("attributes".into(), Value::object(Bag(attributes)), false);
         Ok(())
     }
@@ -517,7 +557,19 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
                 AttributePart::Echo(kind, expr) => {
                     let value = eval.eval(expr)?;
-                    rendered.push_str(&self.echo(*kind, &value)?);
+                    let passthrough = value.is_trusted_html() || value.is_null();
+                    if !passthrough && *kind == crate::ast::EchoKind::Raw {
+                        return Err(fault("raw echo requires trusted HTML"));
+                    }
+                    let text = value.display()?;
+                    if passthrough || self.env.plain_text {
+                        rendered.push_str(&text);
+                    } else {
+                        rendered.push_str(&crate::encode::e_with_double_encode(
+                            &text,
+                            self.env.options.double_encode,
+                        ));
+                    }
                     supplied.push_str(&value.display()?);
                 }
             }
@@ -538,6 +590,9 @@ impl<'a> Object<'a> for SlotValue {
     }
     fn display(&self) -> Result<String> {
         Ok(self.html.clone())
+    }
+    fn display_text(&self) -> Option<&str> {
+        Some(&self.html)
     }
     fn is_trusted_html(&self) -> bool {
         true
@@ -598,9 +653,16 @@ fn field_default<'a>(field: &FieldDecl, eval: &mut Evaluator<'a>) -> Result<Valu
         .map_or(Ok(Value::Null), |expr| eval.eval(expr))
 }
 
-fn slot_value<'a>(buffer: Buffer, attributes: AttributeBag) -> Value<'a> {
+fn slot_value<'a>(mut buffer: Buffer, attributes: AttributeBag) -> Value<'a> {
+    buffer
+        .text
+        .truncate(buffer.text.trim_end_matches(php_space).len());
+    let start = buffer.text.len() - buffer.text.trim_start_matches(php_space).len();
+    if start != 0 {
+        buffer.text.drain(..start);
+    }
     Value::object(SlotValue {
-        html: buffer.text.trim_matches(php_space).to_owned(),
+        html: buffer.text,
         attributes,
     })
 }
@@ -617,8 +679,16 @@ fn bag_from_value(value: &Value<'_>) -> Result<AttributeBag> {
     Ok(AttributeBag::new(attributes))
 }
 
-pub(super) fn snake_case(name: &str) -> String {
-    let mut result = String::new();
+pub(super) fn snake_case(name: &str) -> Cow<'_, str> {
+    if name
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        && !name.starts_with('_')
+        && !name.contains("__")
+    {
+        return Cow::Borrowed(name);
+    }
+    let mut result = String::with_capacity(name.len());
     let mut previous_lowercase = false;
     for ch in name.chars() {
         if matches!(ch, '-' | '_' | ' ') {
@@ -633,5 +703,5 @@ pub(super) fn snake_case(name: &str) -> String {
         }
         previous_lowercase = ch.is_lowercase() || ch.is_ascii_digit();
     }
-    result
+    Cow::Owned(result)
 }

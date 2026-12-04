@@ -14,8 +14,35 @@ use crate::{
 };
 
 pub(super) fn from_value<T: DeserializeOwned>(value: &Value<'_>) -> Result<T> {
+    if !within_depth(value, 128) {
+        return Err(crate::error::Error::new(
+            crate::error::ErrorKind::Limit,
+            "component or method input depth limit exceeded",
+            None,
+        ));
+    }
     T::deserialize(Input(value))
         .map_err(|error| fault(format!("invalid {}: {error}", std::any::type_name::<T>())))
+}
+
+fn within_depth(value: &Value<'_>, depth: usize) -> bool {
+    fn json(value: &serde_json::Value, depth: usize) -> bool {
+        match value {
+            serde_json::Value::Array(items) => {
+                depth > 0 && items.iter().all(|item| json(item, depth - 1))
+            }
+            serde_json::Value::Object(items) => {
+                depth > 0 && items.values().all(|item| json(item, depth - 1))
+            }
+            _ => true,
+        }
+    }
+    match value {
+        Value::Json(value) => json(value, depth),
+        Value::List(items) => depth > 0 && items.iter().all(|item| within_depth(item, depth - 1)),
+        Value::Map(items) => depth > 0 && items.values().all(|item| within_depth(item, depth - 1)),
+        _ => true,
+    }
 }
 
 struct Input<'a, 'v>(&'a Value<'v>);
