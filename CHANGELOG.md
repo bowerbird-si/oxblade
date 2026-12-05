@@ -40,7 +40,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 ### Migration from 0.2.0
 
 To keep the literal class token `00`, change `@class({ '00': true })` to `@class(['00'])`.
-If the token is conditional, use `@if(enabled) @class(['00']) @endif`.
+If the token is conditional, use the list form `@class(['00' => enabled])`: inside a list, `'00' => enabled`
+is a conditional entry, not a map key.
 
 ## [0.2.0] - 2026-12-05
 
