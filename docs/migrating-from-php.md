@@ -141,8 +141,15 @@ An explicit `collect(...)` tells `migrate` the result is a collection even when 
 no declared type. Null becomes an empty collection, a scalar becomes one item, and lists and
 keyed arrays retain their shape. For a collection supplied by the view model, declare it as
 `"collection"` in `[types]`. The converter JSON-encodes the selected collection in an escaped
-echo, including in ternaries, `??` and `?:`. If a branch selects null instead of a collection,
-the echo is empty.
+echo, including in ternaries, `??` and `?:`. Collection-returning methods such as `values()`,
+`map()`, `filter()`, `sortBy()`, `keys()` and `merge()` keep that distinction through the chain.
+If a branch selects null instead, the echo is empty.
+
+An item selected by `first()`, `last()`, `get()` or an index is a value, not a collection.
+Escaped echoes of untyped values use `php::echo`, so a selected `false` prints nothing and a
+float keeps PHP's precision. Declare known scalar or collection types in `[types]` when you can.
+A value using a PHP-registered display handler may need an equivalent Rust handler and an
+explicit mapping. Raw echoes still require trusted HTML.
 
 The converter follows PHP 8.4 when it assigns implicit integer keys. In
 `@class([-3 => 'head', 'auto', -2 => 'replaced'])`, the implicit key is `-2` and the later entry
@@ -152,9 +159,10 @@ model if a computed key would determine the next implicit index.
 In `@class`, `@style` and the attribute bag's `class()` and `style()`, numeric **string** keys
 are positional too. Re-run the converter for a PHP template such as
 `@class(['00' => 'first', '1e3' => 'second'])`. An older migration can render `class="00 1e3"`.
-The new migration preserves those keys in a map and renders `class="first second"`. If the
-converter can't decide whether a computed CSS key is numeric, use a literal or prepare the CSS
-text in the view model.
+The new migration preserves those keys in a map and renders `class="first second"`. A fixed
+nonnumeric fragment in a computed key, such as `"text-{$color}"` or `"{$color}-dark"`, lets the
+converter keep the key as a named condition. If the role is ambiguous, use a literal or prepare
+the CSS text in the view model.
 
 ## 4. Write the view model
 

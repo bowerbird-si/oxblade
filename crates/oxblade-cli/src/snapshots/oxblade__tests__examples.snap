@@ -3,11 +3,11 @@ source: crates/oxblade-cli/src/tests.rs
 expression: snapshot
 ---
 === 01.0 Escaped and raw echoes ===
-<h1>{{ name }}</h1>
-<p title="{{ name }}">{!! bio !!}</p>
+<h1>{{ php::echo(name) }}</h1>
+<p title="{{ php::echo(name) }}">{!! bio !!}</p>
 
 === 02.0 Missing values and defaults ===
-<p>{{ nickname ?? 'No nickname' }} · {{ city?.name }} · {{ meta['title'] ?? 'Untitled' }} · {{ user.nickname ?? user.name }}</p>
+<p>{{ php::echo(nickname ?? 'No nickname') }} · {{ php::echo(city?.name) }} · {{ php::echo(arr::get(meta ?? None, 'title') ?? 'Untitled') }} · {{ php::echo(user.nickname ?? user.name) }}</p>
 
 === 03.0 Comments, literal braces and @verbatim ===
 {{-- This comment never reaches the page --}}
@@ -17,20 +17,20 @@ expression: snapshot
 @endverbatim
 
 === 04.0 Printing bools and floats: Rust's Display or PHP's echo ===
-<p>{{ flag }}|{{ off }}|{{ third }}|{{ half }}|{{ big }}</p>
+<p>{{ php::echo(flag) }}|{{ php::echo(off) }}|{{ php::echo(third) }}|{{ php::echo(half) }}|{{ php::echo(big) }}</p>
 
 === 05.0 if, elseif, else on strings ===
 @if (php::boolval(title))
-<h2>{{ title }}</h2>
+<h2>{{ php::echo(title) }}</h2>
 @elseif (php::boolval(fallback))
-<h2>{{ fallback }}</h2>
+<h2>{{ php::echo(fallback) }}</h2>
 @else
 <h2>Untitled</h2>
 @endif
 
 === 06.0 unless, isset, empty ===
 @unless (php::boolval(hidden))<p>Visible</p>@endunless
-@isset(subtitle)<p>{{ subtitle }}</p>@endisset
+@isset(subtitle)<p>{{ php::echo(subtitle) }}</p>@endisset
 @empty(if php::boolval((tags ?? None)) { 'set' } else { None })<p>No tags yet</p>@endempty
 
 === 07.0 switch ===
@@ -47,32 +47,32 @@ expression: snapshot
 
 === 08.0 match ===
 @foreach (tone in tones)
-<span class="{{ match tone { 'ok' => 'green', 'warn' | 'bad' => 'red', _ => 'grey' } }}">{{ tone }}</span>
+<span class="{{ match tone { 'ok' => 'green', 'warn' | 'bad' => 'red', _ => 'grey' } }}">{{ php::echo(tone) }}</span>
 @endforeach
 
 === 09.0 Numbers in conditions ===
 @if (php::boolval(count))
-<p>{{ count }} {{ if count > 1 { 'cities' } else { 'city' } }}</p>
+<p>{{ php::echo(count) }} {{ if count > 1 { 'cities' } else { 'city' } }}</p>
 @else
 <p>No cities</p>
 @endif
 
 === 10.0 Nested ternaries ===
 @foreach (score in scores)
-<li>{{ score }}: {{ if score >= 80 { 'great' } else if score >= 60 { 'good' } else { 'needs work' } }}</li>
+<li>{{ php::echo(score) }}: {{ if score >= 80 { 'great' } else if score >= 60 { 'good' } else { 'needs work' } }}</li>
 @endforeach
 
 === 11.0 The loop variable ===
 <ol>
 @foreach (city in cities)
-    <li @class(['first' => loop.first, 'last' => loop.last, 'even' => loop.even])>{{ loop.iteration }}/{{ loop.count }} {{ city }} ({{ loop.remaining }} left)</li>
+    <li @class(['first' => loop.first, 'last' => loop.last, 'even' => loop.even])>{{ loop.iteration }}/{{ loop.count }} {{ php::echo(city) }} ({{ loop.remaining }} left)</li>
 @endforeach
 </ol>
 
 === 12.0 forelse ===
 <ul>
 @forelse (event in events)
-    <li>{{ event }}</li>
+    <li>{{ php::echo(event) }}</li>
 @empty
     <li>Nothing planned</li>
 @endforelse
@@ -81,13 +81,13 @@ expression: snapshot
 === 13.0 Keys and values ===
 <dl>
 @foreach ((item, price) in costs)
-    <dt>{{ item }}</dt><dd>€{{ number_format(price, 2) }}</dd>
+    <dt>{{ php::echo(item) }}</dt><dd>€{{ number_format(price, 2) }}</dd>
 @endforeach
 </dl>
 
 === 14.0 Destructuring each element ===
 @foreach ([label, icon] in tabs)
-<a href="#{{ icon }}">{{ label }}</a>
+<a href="#{{ php::echo(icon) }}">{{ php::echo(label) }}</a>
 @endforeach
 
 === 15.0 for, while, break and continue ===
@@ -97,24 +97,24 @@ expression: snapshot
 @foreach (id in ids)
 @continue(id == 2)
 @break(id > 4)
-<u>{{ id }}</u>
+<u>{{ php::echo(id) }}</u>
 @endforeach
 
 === 16.0 Nested loops and loop.parent ===
 @foreach ((region, cities) in regions)
-<h4>{{ loop.iteration }}. {{ region }}</h4>
+<h4>{{ loop.iteration }}. {{ php::echo(region) }}</h4>
 @foreach (city in cities)
-<p>{{ loop.parent.iteration }}.{{ loop.iteration }} {{ city }} (depth {{ loop.depth }})</p>
+<p>{{ loop.parent.iteration }}.{{ loop.iteration }} {{ php::echo(city) }} (depth {{ loop.depth }})</p>
 @endforeach
 @endforeach
 
 === 17.0 Ranges ===
-<p>@foreach (n in 1..=5){{ n }}{{ if loop.last { '' } else { ', ' } }}@endforeach</p>
-<p>@foreach (n in (1..=3).rev()){{ n }}@endforeach</p>
+<p>@foreach (n in 1..=5){{ php::echo(n) }}{{ if loop.last { '' } else { ', ' } }}@endforeach</p>
+<p>@foreach (n in (1..=3).rev()){{ php::echo(n) }}@endforeach</p>
 
 === 18.0 Percentages and integer division ===
 @foreach ((label, votes) in answers)
-<li>{{ label }}: {{ php::echo(round(php::floatval(votes) / php::floatval(total) * 100.0)) }}% ({{ todo('php-function: declare both intdiv operands as int in [types] or precompute the division. Oxblade integer division requires integer operands\nintdiv($votes, 10)') }} tens, {{ php::intval(votes) % 10 }} left)</li>
+<li>{{ php::echo(label) }}: {{ php::echo(round(php::floatval(votes) / php::floatval(total) * 100.0)) }}% ({{ todo('php-function: declare both intdiv operands as int in [types] or precompute the division. Oxblade integer division requires integer operands\nintdiv($votes, 10)') }} tens, {{ php::intval(votes) % 10 }} left)</li>
 @endforeach
 
 === 19.0 Building strings ===
@@ -127,7 +127,7 @@ expression: snapshot
 <p>{{ php::intval(size) }} · {{ php::intval('12abc') }} · {{ php::echo(php::floatval(price)) }} · {{ if php::boolval(zero) { 'yes' } else { 'no' } }} · {{ php::strval(count) }}</p>
 
 === 22.0 Nested data and optional chains ===
-<p>{{ city.country.name }} · {{ city.mayor?.name ?? 'No mayor listed' }} · {{ city.stats['population'] ?? 'unknown' }} · {{ city.tags[0] ?? 'untagged' }}</p>
+<p>{{ php::echo(city.country.name) }} · {{ php::echo(city.mayor?.name ?? 'No mayor listed') }} · {{ php::echo(arr::get(city.stats ?? None, 'population') ?? 'unknown') }} · {{ php::echo(city.tags[0] ?? 'untagged') }}</p>
 
 === 23.0 Closures ===
 <p>{{ codes.map(|c| php::strtoupper(c)).join(', ') }}</p>
@@ -139,22 +139,22 @@ expression: snapshot
 <p>{!! nl2br(note) !!}</p>
 
 === 25.0 Filter, sort, pluck, join ===
-<p>{{ php::array_filter(cities, |_oxblade_item| php::loose_eq(_oxblade_item.country ?? None, 'Portugal')).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
+<p>{{ php::array_filter(cities, |_oxblade_item| php::loose_eq(_oxblade_item.country ?? None, 'Portugal')).map_with_keys(|_oxblade_item, _oxblade_key| ({ [_oxblade_key]: _oxblade_item })).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
 
 === 26.0 Group, key and map with keys ===
 @foreach ((country, group) in cities.group_by('country'))
-<h4>{{ country }} ({{ group.len() }})</h4>
+<h4>{{ php::echo(country) }} ({{ group.len() }})</h4>
 @endforeach
 <p>{{ cities.key_by('slug').keys().join(', ') }}</p>
 <p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
 
 === 27.0 Aggregates ===
-<p>Total {{ costs.sum('amount') }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ costs.max('amount') }} · min {{ costs.min('amount') }} · {{ costs.sum(|c| php::floatval(c.amount) * 12.0) }}/year</p>
+<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| php::floatval(c.amount) * 12.0)) }}/year</p>
 
 === 28.0 Chunks for a grid ===
 @foreach (row in photos.chunk(2))
-<div class="row">@foreach (photo in row)<img src="{{ photo }}">@endforeach</div>
+<div class="row">@foreach (photo in row)<img src="{{ php::echo(photo) }}">@endforeach</div>
 @endforeach
 
 === 29.0 Kept keys: where Rust and PHP differ ===
@@ -162,7 +162,7 @@ expression: snapshot
 <script>window.list = @json(nums.filter(|n| n > 1).values());</script>
 
 === 30.0 first, firstWhere, contains, isEmpty ===
-<p>{{ cities.first().name }} · {{ cities.first(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'porto')).name }} · {{ if cities.contains(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'faro')) { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
+<p>{{ php::echo(cities.first().name) }} · {{ php::echo(cities.first(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'porto')).name) }} · {{ if cities.contains(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'faro')) { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
 
 === 31.0 unique, take, skip, reverse ===
 <p>{{ tags.unique().join(', ') }} · {{ tags.take(2).join(', ') }} · {{ tags.skip(3).join(', ') }} · {{ tags.rev().join(', ') }}</p>
@@ -182,7 +182,7 @@ expression: snapshot
 
 === 36.0 One-line @php ===
 @let(label = if count == 1 { 'mission' } else { 'missions' })
-<p>{{ count }} {{ label }}</p>
+<p>{{ php::echo(count) }} {{ label }}</p>
 
 === 37.0 A block that builds a list ===
 @code
@@ -195,7 +195,7 @@ expression: snapshot
     }
     let summary = format('{} of {} sections', links.len(), sections.len());
 @endcode
-<nav aria-label="{{ summary }}">@foreach (link in links)<a href="{{ link['href'] }}">{{ link['label'] }}</a>@endforeach</nav>
+<nav aria-label="{{ summary }}">@foreach (link in links)<a href="{{ php::echo(link['href']) }}">{{ php::echo(link['label']) }}</a>@endforeach</nav>
 
 === 38.0 A block with match and a class list ===
 @code
@@ -205,7 +205,7 @@ expression: snapshot
         classes.push('is-highlighted');
     }
 @endcode
-<b class="{{ classes.join(' ') }}">{{ score }}</b>
+<b class="{{ classes.join(' ') }}">{{ php::echo(score) }}</b>
 
 === 39.0 Props and attribute merging ===
 <x-demo-button class="is-wide" wire:click="save" disabled>Save</x-demo-button>
@@ -214,7 +214,7 @@ expression: snapshot
 === 39.1 Props and attribute merging ===
 @props(variant = 'primary', href = None)
 @if (php::boolval(href))
-<a {{ attributes.merge({ class: format('btn btn-{}', php::strval(variant)) }).except('type') }} href="{{ href }}">{{ slot }}</a>
+<a {{ attributes.merge({ class: format('btn btn-{}', php::strval(variant)) }).except('type') }} href="{{ php::echo(href) }}">{{ slot }}</a>
 @else
 <button {{ attributes.merge({ type: 'button', class: format('btn btn-{}', php::strval(variant)) }) }}>{{ slot }}</button>
 @endif
@@ -229,10 +229,10 @@ expression: snapshot
 === 40.1 Named slots and slot attributes ===
 @props(title = None)
 <article {{ attributes.class(['card']) }}>
-    @isset(header)<header {{ header.attributes.class(['card-head']) }}>{{ header }}</header>@endisset
-    @if (php::boolval(title))<h3>{{ title }}</h3>@endif
+    @isset(header)<header {{ header.attributes.class(['card-head']) }}>{{ php::echo(header) }}</header>@endisset
+    @if (php::boolval(title))<h3>{{ php::echo(title) }}</h3>@endif
     <div class="card-body">{{ slot }}</div>
-    @isset(footer)<footer>{{ footer }}</footer>@endisset
+    @isset(footer)<footer>{{ php::echo(footer) }}</footer>@endisset
 </article>
 
 === 41.0 @aware: a child reads its parent's prop ===
@@ -243,11 +243,11 @@ expression: snapshot
 
 === 41.1 @aware: a child reads its parent's prop ===
 @props(color = 'gray')
-<ul class="menu menu-{{ color }}">{{ slot }}</ul>
+<ul class="menu menu-{{ php::echo(color) }}">{{ slot }}</ul>
 
 === 41.2 @aware: a child reads its parent's prop ===
 @aware(color = 'gray')
-<li class="item text-{{ color }}">{{ slot }}</li>
+<li class="item text-{{ php::echo(color) }}">{{ slot }}</li>
 
 === 42.0 Index components ===
 <x-demo-tabs>
@@ -268,14 +268,14 @@ expression: snapshot
 
 === 43.1 Shorthand, Alpine and bare attributes ===
 @props(count = 0, pill = false)
-<span {{ attributes.class(['badge', 'badge-pill' => php::boolval(pill)]) }}>{{ count }}</span>
+<span {{ attributes.class(['badge', 'badge-pill' => php::boolval(pill)]) }}>{{ php::echo(count) }}</span>
 
 === 44.0 Splitting the attribute bag ===
 <x-demo-input label="Email" class="field" name="email" required placeholder="you@example.com" />
 
 === 44.1 Splitting the attribute bag ===
 @props(label)
-<label {{ attributes.only('class') }}>{{ label }}
+<label {{ attributes.only('class') }}>{{ php::echo(label) }}
     <input {{ attributes.except('class').merge({ type: 'text' }) }}>
     @if (attributes.has('required'))<abbr title="required">*</abbr>@endif
 </label>
@@ -289,13 +289,13 @@ expression: snapshot
 
 === 45.1 Dynamic and legacy components ===
 @props(type = 'info', title = None)
-<div {{ attributes.class(['alert', format('alert-{}', php::strval(type))]) }}>@if (php::boolval(title))<b>{{ title }}</b> @endif{{ slot }}</div>
+<div {{ attributes.class(['alert', format('alert-{}', php::strval(type))]) }}>@if (php::boolval(title))<b>{{ php::echo(title) }}</b> @endif{{ slot }}</div>
 
 === 46.0 A class component ===
 <x-alert type="error" message="Card declined" />
 
 === 46.1 A class component ===
-<div @class(todo('unknown-helper: add the component or view callable to [helpers], or declare it as callable in [types]. Its implementation belongs to the application\n@class([\'alert\', \'alert-danger\' => $isError()])'))>{{ message }}</div>
+<div @class(todo('unknown-helper: add the component or view callable to [helpers], or declare it as callable in [types]. Its implementation belongs to the application\n@class([\'alert\', \'alert-danger\' => $isError()])'))>{{ php::echo(message) }}</div>
 
 === 47.0 Template inheritance ===
 @extends('demo-layout')
@@ -305,7 +305,7 @@ expression: snapshot
     <p>City links</p>
 @endsection
 @section('content')
-    <h1>{{ name }}</h1>
+    <h1>{{ php::echo(name) }}</h1>
 @endsection
 
 === 48.0 Includes in every form ===
@@ -349,8 +349,8 @@ expression: snapshot
 <form method="POST" action="/feedback">
     @csrf
     @method('PATCH')
-    <input name="email" value="{{ old('email', email) }}" @class(['input', 'is-invalid' => errors.has('email')])>
-    @error('email')<p class="error">{{ message }}</p>@enderror
+    <input name="email" value="{{ php::echo(old('email', email)) }}" @class(['input', 'is-invalid' => errors.has('email')])>
+    @error('email')<p class="error">{{ php::echo(message) }}</p>@enderror
     <select name="months">@foreach (m in [1, 3, 6])<option value="{{ m }}" @selected(php::loose_eq(old('months', 3), m))>{{ m }}</option>@endforeach</select>
     <input type="checkbox" name="remote" @checked(php::boolval(old('remote')))>
 </form>
@@ -364,7 +364,7 @@ expression: snapshot
 === 53.0 Environment and session flashes ===
 @env('local')<p>Local build</p>@endenv
 @production<script defer src="/js/site.js"></script>@endproduction
-@session('status')<p class="flash">{{ value }}</p>@endsession
+@session('status')<p class="flash">{{ php::echo(value) }}</p>@endsession
 
 === 54.0 @json and @js ===
 <script type="application/json" id="data">@json(payload)</script>
@@ -374,9 +374,9 @@ expression: snapshot
 === 55.0 An Alpine and htmx widget ===
 <div x-data="{ open: false, tab: @js(tabs[0]) }" class="widget">
     @foreach (tab in tabs)
-    <button @click="tab = '{{ tab }}'" :class="{ 'is-active': tab === '{{ tab }}' }">{{ php::ucfirst(tab) }}</button>
+    <button @click="tab = '{{ php::echo(tab) }}'" :class="{ 'is-active': tab === '{{ php::echo(tab) }}' }">{{ php::ucfirst(tab) }}</button>
     @endforeach
-    <div hx-get="/places/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
+    <div hx-get="/places/{{ php::echo(slug) }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
 
@@ -392,15 +392,15 @@ expression: snapshot
 <ul id="results">
     @fragment('results')
         @foreach (user in users)
-            <li>{{ user.name }}</li>
+            <li>{{ php::echo(user.name) }}</li>
         @endforeach
     @endfragment
 </ul>
 
 === 59.0 Pagination ===
 <p>Showing {{ cities.first_item() }} to {{ cities.last_item() }} of {{ cities.total() }}</p>
-@foreach (city in cities)<a href="{{ route('places.show', city) }}">{{ city.name }}</a>@endforeach
-@if (cities.has_pages()){{ cities.on_each_side(1).links() }}@endif
+@foreach (city in cities)<a href="{{ route('places.show', city) }}">{{ php::echo(city.name) }}</a>@endforeach
+@if (cities.has_pages()){{ todo('io: move the query, side effect or output into application code and pass its result to the view. Templates cannot execute it safely\n$cities->onEachSide(1)->links()') }}@endif
 
 === 60.0 Dumping while debugging ===
 @dump(city)
@@ -414,9 +414,9 @@ expression: snapshot
         let tone = if score >= 8.0 { 'ok' } else if score >= 6.0 { 'warn' } else { 'bad' };
         let monthly = php::floatval(city.costs['rent']) + php::floatval(city.costs['food']) + php::floatval(city.costs['coworking']);
     @endcode
-    <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ city.slug }}">
+    <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ php::echo(city.slug) }}">
         <header>
-            <h3>{{ loop.iteration }}. {{ city.name }}, {{ city.country }}</h3>
+            <h3>{{ loop.iteration }}. {{ php::echo(city.name) }}, {{ php::echo(city.country) }}</h3>
             @if (php::boolval(city.badge))<span class="badge">{{ str::upper(city.badge) }}</span>@endif
         </header>
         <p class="score">{{ number_format(score, 1) }} / 10 · {{ str::plural('review', city.reviews) }}: {{ number_format(city.reviews) }}</p>
@@ -442,7 +442,7 @@ expression: snapshot
     @method('PUT')
     <x-demo-card title="Profile">
         <x-demo-input label="Display name" class="field" name="name" :value="old('name', user.name)" required />
-        @error('name')<p class="error">{{ message }}</p>@enderror
+        @error('name')<p class="error">{{ php::echo(message) }}</p>@enderror
         <x-demo-input label="Website" class="field" name="website" type="url" :value="old('website', user.website)" />
         <x-slot name="footer">
             <label><input type="checkbox" name="public" @checked(php::boolval(old('public', user.public)))> Public profile</label>
@@ -451,7 +451,7 @@ expression: snapshot
     <x-demo-card title="Home base">
         <select name="city">
             @foreach ((slug, name) in cities)
-                <option value="{{ slug }}" @selected(old('city', user.city) == slug)>{{ name }}</option>
+                <option value="{{ php::echo(slug) }}" @selected(old('city', user.city) == slug)>{{ php::echo(name) }}</option>
             @endforeach
         </select>
         <p>{{ trans_choice('{0} No saved cities|{1} One saved city|[2,*] :count saved cities', user.saved.len()) }}</p>

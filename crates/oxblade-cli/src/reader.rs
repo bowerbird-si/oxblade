@@ -188,6 +188,12 @@ fn component_tags(source: &str) -> BTreeMap<usize, (usize, Kind<'_>)> {
 }
 
 pub(crate) fn balanced(s: &str, open: usize) -> Option<usize> {
+    let opener = *s.as_bytes().get(open)?;
+    let closer = match opener {
+        b'(' => b')',
+        b'[' => b']',
+        _ => return None,
+    };
     let mut depth = 1;
     let mut pos = open + 1;
     while pos < s.len() {
@@ -196,8 +202,8 @@ pub(crate) fn balanced(s: &str, open: usize) -> Option<usize> {
             continue;
         }
         match s.as_bytes()[pos] {
-            b'(' => depth += 1,
-            b')' => {
+            byte if byte == opener => depth += 1,
+            byte if byte == closer => {
                 depth -= 1;
                 if depth == 0 {
                     return Some(pos);

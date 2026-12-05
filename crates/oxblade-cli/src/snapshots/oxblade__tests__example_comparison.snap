@@ -2,14 +2,28 @@
 source: crates/oxblade-cli/src/tests.rs
 expression: "format!(\"{exact_examples}/{examples} complete examples exactly match\\n{exact_fragments}/{fragments} Blade fragments exactly match\\n\\n{comparisons}\")"
 ---
-32/63 complete examples exactly match
-42/75 Blade fragments exactly match
+12/63 complete examples exactly match
+22/75 Blade fragments exactly match
+
+01.0 Escaped and raw echoes
+EXPECTED
+<h1>{{ name }}</h1>
+<p title="{{ name }}">{!! bio !!}</p>
+GENERATED (0 TODOs)
+<h1>{{ php::echo(name) }}</h1>
+<p title="{{ php::echo(name) }}">{!! bio !!}</p>
+
+02.0 Missing values and defaults
+EXPECTED
+<p>{{ nickname ?? 'No nickname' }} · {{ city?.name }} · {{ meta['title'] ?? 'Untitled' }} · {{ user.nickname ?? user.name }}</p>
+GENERATED (0 TODOs)
+<p>{{ php::echo(nickname ?? 'No nickname') }} · {{ php::echo(city?.name) }} · {{ php::echo(arr::get(meta ?? None, 'title') ?? 'Untitled') }} · {{ php::echo(user.nickname ?? user.name) }}</p>
 
 04.0 Printing bools and floats: Rust's Display or PHP's echo
 EXPECTED
 <p>{{ php::echo(flag) }}|{{ php::echo(off) }}|{{ php::echo(third) }}|{{ half }}|{{ php::echo(big) }}</p>
 GENERATED (0 TODOs)
-<p>{{ flag }}|{{ off }}|{{ third }}|{{ half }}|{{ big }}</p>
+<p>{{ php::echo(flag) }}|{{ php::echo(off) }}|{{ php::echo(third) }}|{{ php::echo(half) }}|{{ php::echo(big) }}</p>
 
 05.0 if, elseif, else on strings
 EXPECTED
@@ -22,9 +36,9 @@ EXPECTED
 @endif
 GENERATED (0 TODOs)
 @if (php::boolval(title))
-<h2>{{ title }}</h2>
+<h2>{{ php::echo(title) }}</h2>
 @elseif (php::boolval(fallback))
-<h2>{{ fallback }}</h2>
+<h2>{{ php::echo(fallback) }}</h2>
 @else
 <h2>Untitled</h2>
 @endif
@@ -36,7 +50,7 @@ EXPECTED
 @empty(tags)<p>No tags yet</p>@endempty
 GENERATED (0 TODOs)
 @unless (php::boolval(hidden))<p>Visible</p>@endunless
-@isset(subtitle)<p>{{ subtitle }}</p>@endisset
+@isset(subtitle)<p>{{ php::echo(subtitle) }}</p>@endisset
 @empty(if php::boolval((tags ?? None)) { 'set' } else { None })<p>No tags yet</p>@endempty
 
 07.0 switch
@@ -63,6 +77,16 @@ GENERATED (0 TODOs)
         <b>Free</b>
 @endswitch
 
+08.0 match
+EXPECTED
+@foreach (tone in tones)
+<span class="{{ match tone { 'ok' => 'green', 'warn' | 'bad' => 'red', _ => 'grey' } }}">{{ tone }}</span>
+@endforeach
+GENERATED (0 TODOs)
+@foreach (tone in tones)
+<span class="{{ match tone { 'ok' => 'green', 'warn' | 'bad' => 'red', _ => 'grey' } }}">{{ php::echo(tone) }}</span>
+@endforeach
+
 09.0 Numbers in conditions
 EXPECTED
 @if (count != 0)
@@ -72,10 +96,120 @@ EXPECTED
 @endif
 GENERATED (0 TODOs)
 @if (php::boolval(count))
-<p>{{ count }} {{ if count > 1 { 'cities' } else { 'city' } }}</p>
+<p>{{ php::echo(count) }} {{ if count > 1 { 'cities' } else { 'city' } }}</p>
 @else
 <p>No cities</p>
 @endif
+
+10.0 Nested ternaries
+EXPECTED
+@foreach (score in scores)
+<li>{{ score }}: {{ if score >= 80 { 'great' } else if score >= 60 { 'good' } else { 'needs work' } }}</li>
+@endforeach
+GENERATED (0 TODOs)
+@foreach (score in scores)
+<li>{{ php::echo(score) }}: {{ if score >= 80 { 'great' } else if score >= 60 { 'good' } else { 'needs work' } }}</li>
+@endforeach
+
+11.0 The loop variable
+EXPECTED
+<ol>
+@foreach (city in cities)
+    <li @class(['first' => loop.first, 'last' => loop.last, 'even' => loop.even])>{{ loop.iteration }}/{{ loop.count }} {{ city }} ({{ loop.remaining }} left)</li>
+@endforeach
+</ol>
+GENERATED (0 TODOs)
+<ol>
+@foreach (city in cities)
+    <li @class(['first' => loop.first, 'last' => loop.last, 'even' => loop.even])>{{ loop.iteration }}/{{ loop.count }} {{ php::echo(city) }} ({{ loop.remaining }} left)</li>
+@endforeach
+</ol>
+
+12.0 forelse
+EXPECTED
+<ul>
+@forelse (event in events)
+    <li>{{ event }}</li>
+@empty
+    <li>Nothing planned</li>
+@endforelse
+</ul>
+GENERATED (0 TODOs)
+<ul>
+@forelse (event in events)
+    <li>{{ php::echo(event) }}</li>
+@empty
+    <li>Nothing planned</li>
+@endforelse
+</ul>
+
+13.0 Keys and values
+EXPECTED
+<dl>
+@foreach ((item, price) in costs)
+    <dt>{{ item }}</dt><dd>€{{ number_format(price, 2) }}</dd>
+@endforeach
+</dl>
+GENERATED (0 TODOs)
+<dl>
+@foreach ((item, price) in costs)
+    <dt>{{ php::echo(item) }}</dt><dd>€{{ number_format(price, 2) }}</dd>
+@endforeach
+</dl>
+
+14.0 Destructuring each element
+EXPECTED
+@foreach ([label, icon] in tabs)
+<a href="#{{ icon }}">{{ label }}</a>
+@endforeach
+GENERATED (0 TODOs)
+@foreach ([label, icon] in tabs)
+<a href="#{{ php::echo(icon) }}">{{ php::echo(label) }}</a>
+@endforeach
+
+15.0 for, while, break and continue
+EXPECTED
+@for (i in (0..10).step_by(2))<b>{{ i }}</b>@endfor
+@let(mut n = 1)
+@while (n < 100)<i>{{ n }}</i>@code(n *= 3)@endwhile
+@foreach (id in ids)
+@continue(id == 2)
+@break(id > 4)
+<u>{{ id }}</u>
+@endforeach
+GENERATED (0 TODOs)
+@for (i in (0..10).step_by(2))<b>{{ i }}</b>@endfor
+@let(mut n = 1)
+@while (n < 100)<i>{{ n }}</i>@code(n *= 3)@endwhile
+@foreach (id in ids)
+@continue(id == 2)
+@break(id > 4)
+<u>{{ php::echo(id) }}</u>
+@endforeach
+
+16.0 Nested loops and loop.parent
+EXPECTED
+@foreach ((region, cities) in regions)
+<h4>{{ loop.iteration }}. {{ region }}</h4>
+@foreach (city in cities)
+<p>{{ loop.parent.iteration }}.{{ loop.iteration }} {{ city }} (depth {{ loop.depth }})</p>
+@endforeach
+@endforeach
+GENERATED (0 TODOs)
+@foreach ((region, cities) in regions)
+<h4>{{ loop.iteration }}. {{ php::echo(region) }}</h4>
+@foreach (city in cities)
+<p>{{ loop.parent.iteration }}.{{ loop.iteration }} {{ php::echo(city) }} (depth {{ loop.depth }})</p>
+@endforeach
+@endforeach
+
+17.0 Ranges
+EXPECTED
+<p>@foreach (n in 1..=5){{ n }}{{ if loop.last { '' } else { ', ' } }}@endforeach</p>
+<p>@foreach (n in (1..=3).rev()){{ n }}@endforeach</p>
+GENERATED (0 TODOs)
+<p>@foreach (n in 1..=5){{ php::echo(n) }}{{ if loop.last { '' } else { ', ' } }}@endforeach</p>
+<p>@foreach (n in (1..=3).rev()){{ php::echo(n) }}@endforeach</p>
 
 18.0 Percentages and integer division
 EXPECTED
@@ -84,7 +218,7 @@ EXPECTED
 @endforeach
 GENERATED (1 TODOs)
 @foreach ((label, votes) in answers)
-<li>{{ label }}: {{ php::echo(round(php::floatval(votes) / php::floatval(total) * 100.0)) }}% ({{ todo('php-function: declare both intdiv operands as int in [types] or precompute the division. Oxblade integer division requires integer operands\nintdiv($votes, 10)') }} tens, {{ php::intval(votes) % 10 }} left)</li>
+<li>{{ php::echo(label) }}: {{ php::echo(round(php::floatval(votes) / php::floatval(total) * 100.0)) }}% ({{ todo('php-function: declare both intdiv operands as int in [types] or precompute the division. Oxblade integer division requires integer operands\nintdiv($votes, 10)') }} tens, {{ php::intval(votes) % 10 }} left)</li>
 @endforeach
 
 19.0 Building strings
@@ -98,6 +232,12 @@ EXPECTED
 <p>{{ size.parse::<i64>()? }} · {{ php::intval('12abc') }} · {{ price.parse::<f64>()? }} · {{ if php::boolval(zero) { 'yes' } else { 'no' } }} · {{ count.to_string() }}</p>
 GENERATED (0 TODOs)
 <p>{{ php::intval(size) }} · {{ php::intval('12abc') }} · {{ php::echo(php::floatval(price)) }} · {{ if php::boolval(zero) { 'yes' } else { 'no' } }} · {{ php::strval(count) }}</p>
+
+22.0 Nested data and optional chains
+EXPECTED
+<p>{{ city.country.name }} · {{ city.mayor?.name ?? 'No mayor listed' }} · {{ city.stats['population'] ?? 'unknown' }} · {{ city.tags[0] ?? 'untagged' }}</p>
+GENERATED (0 TODOs)
+<p>{{ php::echo(city.country.name) }} · {{ php::echo(city.mayor?.name ?? 'No mayor listed') }} · {{ php::echo(arr::get(city.stats ?? None, 'population') ?? 'unknown') }} · {{ php::echo(city.tags[0] ?? 'untagged') }}</p>
 
 23.0 Closures
 EXPECTED
@@ -122,14 +262,38 @@ EXPECTED
 <p>{{ cities.where('country', 'Portugal').sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
 GENERATED (0 TODOs)
-<p>{{ php::array_filter(cities, |_oxblade_item| php::loose_eq(_oxblade_item.country ?? None, 'Portugal')).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
+<p>{{ php::array_filter(cities, |_oxblade_item| php::loose_eq(_oxblade_item.country ?? None, 'Portugal')).map_with_keys(|_oxblade_item, _oxblade_key| ({ [_oxblade_key]: _oxblade_item })).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
+
+26.0 Group, key and map with keys
+EXPECTED
+@foreach ((country, group) in cities.group_by('country'))
+<h4>{{ country }} ({{ group.len() }})</h4>
+@endforeach
+<p>{{ cities.key_by('slug').keys().join(', ') }}</p>
+<p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
+GENERATED (0 TODOs)
+@foreach ((country, group) in cities.group_by('country'))
+<h4>{{ php::echo(country) }} ({{ group.len() }})</h4>
+@endforeach
+<p>{{ cities.key_by('slug').keys().join(', ') }}</p>
+<p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
 
 27.0 Aggregates
 EXPECTED
 <p>Total {{ costs.sum('amount') }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ costs.max('amount') }} · min {{ costs.min('amount') }} · {{ costs.sum(|c| c.amount * 12) }}/year</p>
 GENERATED (0 TODOs)
-<p>Total {{ costs.sum('amount') }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ costs.max('amount') }} · min {{ costs.min('amount') }} · {{ costs.sum(|c| php::floatval(c.amount) * 12.0) }}/year</p>
+<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| php::floatval(c.amount) * 12.0)) }}/year</p>
+
+28.0 Chunks for a grid
+EXPECTED
+@foreach (row in photos.chunk(2))
+<div class="row">@foreach (photo in row)<img src="{{ photo }}">@endforeach</div>
+@endforeach
+GENERATED (0 TODOs)
+@foreach (row in photos.chunk(2))
+<div class="row">@foreach (photo in row)<img src="{{ php::echo(photo) }}">@endforeach</div>
+@endforeach
 
 29.0 Kept keys: where Rust and PHP differ
 EXPECTED
@@ -143,7 +307,15 @@ GENERATED (0 TODOs)
 EXPECTED
 <p>{{ cities.first().name }} · {{ cities.first_where('slug', 'porto').name }} · {{ if cities.contains('slug', 'faro') { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
 GENERATED (0 TODOs)
-<p>{{ cities.first().name }} · {{ cities.first(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'porto')).name }} · {{ if cities.contains(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'faro')) { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
+<p>{{ php::echo(cities.first().name) }} · {{ php::echo(cities.first(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'porto')).name) }} · {{ if cities.contains(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'faro')) { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
+
+36.0 One-line @php
+EXPECTED
+@let(label = if count == 1 { 'mission' } else { 'missions' })
+<p>{{ count }} {{ label }}</p>
+GENERATED (0 TODOs)
+@let(label = if count == 1 { 'mission' } else { 'missions' })
+<p>{{ php::echo(count) }} {{ label }}</p>
 
 37.0 A block that builds a list
 EXPECTED
@@ -169,7 +341,7 @@ GENERATED (0 TODOs)
     }
     let summary = format('{} of {} sections', links.len(), sections.len());
 @endcode
-<nav aria-label="{{ summary }}">@foreach (link in links)<a href="{{ link['href'] }}">{{ link['label'] }}</a>@endforeach</nav>
+<nav aria-label="{{ summary }}">@foreach (link in links)<a href="{{ php::echo(link['href']) }}">{{ php::echo(link['label']) }}</a>@endforeach</nav>
 
 38.0 A block with match and a class list
 EXPECTED
@@ -193,7 +365,7 @@ GENERATED (0 TODOs)
         classes.push('is-highlighted');
     }
 @endcode
-<b class="{{ classes.join(' ') }}">{{ score }}</b>
+<b class="{{ classes.join(' ') }}">{{ php::echo(score) }}</b>
 
 39.1 Props and attribute merging
 EXPECTED
@@ -206,7 +378,7 @@ EXPECTED
 GENERATED (0 TODOs)
 @props(variant = 'primary', href = None)
 @if (php::boolval(href))
-<a {{ attributes.merge({ class: format('btn btn-{}', php::strval(variant)) }).except('type') }} href="{{ href }}">{{ slot }}</a>
+<a {{ attributes.merge({ class: format('btn btn-{}', php::strval(variant)) }).except('type') }} href="{{ php::echo(href) }}">{{ slot }}</a>
 @else
 <button {{ attributes.merge({ type: 'button', class: format('btn btn-{}', php::strval(variant)) }) }}>{{ slot }}</button>
 @endif
@@ -223,10 +395,10 @@ EXPECTED
 GENERATED (0 TODOs)
 @props(title = None)
 <article {{ attributes.class(['card']) }}>
-    @isset(header)<header {{ header.attributes.class(['card-head']) }}>{{ header }}</header>@endisset
-    @if (php::boolval(title))<h3>{{ title }}</h3>@endif
+    @isset(header)<header {{ header.attributes.class(['card-head']) }}>{{ php::echo(header) }}</header>@endisset
+    @if (php::boolval(title))<h3>{{ php::echo(title) }}</h3>@endif
     <div class="card-body">{{ slot }}</div>
-    @isset(footer)<footer>{{ footer }}</footer>@endisset
+    @isset(footer)<footer>{{ php::echo(footer) }}</footer>@endisset
 </article>
 
 41.1 @aware: a child reads its parent's prop
@@ -235,7 +407,7 @@ EXPECTED
 <ul class="menu menu-{{ color }}">{{ slot }}</ul>
 GENERATED (0 TODOs)
 @props(color = 'gray')
-<ul class="menu menu-{{ color }}">{{ slot }}</ul>
+<ul class="menu menu-{{ php::echo(color) }}">{{ slot }}</ul>
 
 41.2 @aware: a child reads its parent's prop
 EXPECTED
@@ -243,7 +415,7 @@ EXPECTED
 <li class="item text-{{ color }}">{{ slot }}</li>
 GENERATED (0 TODOs)
 @aware(color = 'gray')
-<li class="item text-{{ color }}">{{ slot }}</li>
+<li class="item text-{{ php::echo(color) }}">{{ slot }}</li>
 
 42.2 Index components
 EXPECTED
@@ -267,7 +439,7 @@ EXPECTED
 <span {{ attributes.class(['badge', 'badge-pill' => pill]) }}>{{ count }}</span>
 GENERATED (0 TODOs)
 @props(count = 0, pill = false)
-<span {{ attributes.class(['badge', 'badge-pill' => php::boolval(pill)]) }}>{{ count }}</span>
+<span {{ attributes.class(['badge', 'badge-pill' => php::boolval(pill)]) }}>{{ php::echo(count) }}</span>
 
 44.1 Splitting the attribute bag
 EXPECTED
@@ -278,7 +450,7 @@ EXPECTED
 </label>
 GENERATED (0 TODOs)
 @props(label)
-<label {{ attributes.only('class') }}>{{ label }}
+<label {{ attributes.only('class') }}>{{ php::echo(label) }}
     <input {{ attributes.except('class').merge({ type: 'text' }) }}>
     @if (attributes.has('required'))<abbr title="required">*</abbr>@endif
 </label>
@@ -289,13 +461,35 @@ EXPECTED
 <div {{ attributes.class(['alert', 'alert-' + type]) }}>@if (filled(title))<b>{{ title }}</b> @endif{{ slot }}</div>
 GENERATED (0 TODOs)
 @props(type = 'info', title = None)
-<div {{ attributes.class(['alert', format('alert-{}', php::strval(type))]) }}>@if (php::boolval(title))<b>{{ title }}</b> @endif{{ slot }}</div>
+<div {{ attributes.class(['alert', format('alert-{}', php::strval(type))]) }}>@if (php::boolval(title))<b>{{ php::echo(title) }}</b> @endif{{ slot }}</div>
 
 46.1 A class component
 EXPECTED
 <div @class(['alert', 'alert-danger' => is_error()])>{{ message }}</div>
 GENERATED (1 TODOs)
-<div @class(todo('unknown-helper: add the component or view callable to [helpers], or declare it as callable in [types]. Its implementation belongs to the application\n@class([\'alert\', \'alert-danger\' => $isError()])'))>{{ message }}</div>
+<div @class(todo('unknown-helper: add the component or view callable to [helpers], or declare it as callable in [types]. Its implementation belongs to the application\n@class([\'alert\', \'alert-danger\' => $isError()])'))>{{ php::echo(message) }}</div>
+
+47.0 Template inheritance
+EXPECTED
+@extends('demo-layout')
+@section('title', 'Lisbon')
+@section('sidebar')
+    @parent
+    <p>City links</p>
+@endsection
+@section('content')
+    <h1>{{ name }}</h1>
+@endsection
+GENERATED (0 TODOs)
+@extends('demo-layout')
+@section('title', 'Lisbon')
+@section('sidebar')
+    @parent
+    <p>City links</p>
+@endsection
+@section('content')
+    <h1>{{ php::echo(name) }}</h1>
+@endsection
 
 48.0 Includes in every form
 EXPECTED
@@ -345,8 +539,8 @@ GENERATED (0 TODOs)
 <form method="POST" action="/feedback">
     @csrf
     @method('PATCH')
-    <input name="email" value="{{ old('email', email) }}" @class(['input', 'is-invalid' => errors.has('email')])>
-    @error('email')<p class="error">{{ message }}</p>@enderror
+    <input name="email" value="{{ php::echo(old('email', email)) }}" @class(['input', 'is-invalid' => errors.has('email')])>
+    @error('email')<p class="error">{{ php::echo(message) }}</p>@enderror
     <select name="months">@foreach (m in [1, 3, 6])<option value="{{ m }}" @selected(php::loose_eq(old('months', 3), m))>{{ m }}</option>@endforeach</select>
     <input type="checkbox" name="remote" @checked(php::boolval(old('remote')))>
 </form>
@@ -363,6 +557,16 @@ GENERATED (1 TODOs)
 @can('edit-city')<a href="/admin/places/lisbon">Edit</a>@endcan
 @cannot('delete-city')<span>Can't delete</span>@endcannot
 
+53.0 Environment and session flashes
+EXPECTED
+@env('local')<p>Local build</p>@endenv
+@production<script defer src="/js/site.js"></script>@endproduction
+@session('status')<p class="flash">{{ value }}</p>@endsession
+GENERATED (0 TODOs)
+@env('local')<p>Local build</p>@endenv
+@production<script defer src="/js/site.js"></script>@endproduction
+@session('status')<p class="flash">{{ php::echo(value) }}</p>@endsession
+
 55.0 An Alpine and htmx widget
 EXPECTED
 <div x-data="{ open: false, tab: @js(tabs[0]) }" class="widget">
@@ -375,11 +579,39 @@ EXPECTED
 GENERATED (0 TODOs)
 <div x-data="{ open: false, tab: @js(tabs[0]) }" class="widget">
     @foreach (tab in tabs)
-    <button @click="tab = '{{ tab }}'" :class="{ 'is-active': tab === '{{ tab }}' }">{{ php::ucfirst(tab) }}</button>
+    <button @click="tab = '{{ php::echo(tab) }}'" :class="{ 'is-active': tab === '{{ php::echo(tab) }}' }">{{ php::ucfirst(tab) }}</button>
     @endforeach
-    <div hx-get="/places/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
+    <div hx-get="/places/{{ php::echo(slug) }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
+
+58.0 Fragments for htmx
+EXPECTED
+<ul id="results">
+    @fragment('results')
+        @foreach (user in users)
+            <li>{{ user.name }}</li>
+        @endforeach
+    @endfragment
+</ul>
+GENERATED (0 TODOs)
+<ul id="results">
+    @fragment('results')
+        @foreach (user in users)
+            <li>{{ php::echo(user.name) }}</li>
+        @endforeach
+    @endfragment
+</ul>
+
+59.0 Pagination
+EXPECTED
+<p>Showing {{ cities.first_item() }} to {{ cities.last_item() }} of {{ cities.total() }}</p>
+@foreach (city in cities)<a href="{{ route('places.show', city) }}">{{ city.name }}</a>@endforeach
+@if (cities.has_pages()){{ cities.on_each_side(1).links() }}@endif
+GENERATED (1 TODOs)
+<p>Showing {{ cities.first_item() }} to {{ cities.last_item() }} of {{ cities.total() }}</p>
+@foreach (city in cities)<a href="{{ route('places.show', city) }}">{{ php::echo(city.name) }}</a>@endforeach
+@if (cities.has_pages()){{ todo('io: move the query, side effect or output into application code and pass its result to the view. Templates cannot execute it safely\n$cities->onEachSide(1)->links()') }}@endif
 
 61.0 A city card in a loop
 EXPECTED
@@ -419,9 +651,9 @@ GENERATED (0 TODOs)
         let tone = if score >= 8.0 { 'ok' } else if score >= 6.0 { 'warn' } else { 'bad' };
         let monthly = php::floatval(city.costs['rent']) + php::floatval(city.costs['food']) + php::floatval(city.costs['coworking']);
     @endcode
-    <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ city.slug }}">
+    <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ php::echo(city.slug) }}">
         <header>
-            <h3>{{ loop.iteration }}. {{ city.name }}, {{ city.country }}</h3>
+            <h3>{{ loop.iteration }}. {{ php::echo(city.name) }}, {{ php::echo(city.country) }}</h3>
             @if (php::boolval(city.badge))<span class="badge">{{ str::upper(city.badge) }}</span>@endif
         </header>
         <p class="score">{{ number_format(score, 1) }} / 10 · {{ str::plural('review', city.reviews) }}: {{ number_format(city.reviews) }}</p>
@@ -440,6 +672,52 @@ GENERATED (0 TODOs)
     <p>No cities match your filters.</p>
 @endforelse
 </section>
+
+62.0 A settings form with components, errors and old input
+EXPECTED
+<form method="POST" action="/settings" class="settings">
+    @csrf
+    @method('PUT')
+    <x-demo-card title="Profile">
+        <x-demo-input label="Display name" class="field" name="name" :value="old('name', user.name)" required />
+        @error('name')<p class="error">{{ message }}</p>@enderror
+        <x-demo-input label="Website" class="field" name="website" type="url" :value="old('website', user.website)" />
+        <x-slot name="footer">
+            <label><input type="checkbox" name="public" @checked(php::boolval(old('public', user.public)))> Public profile</label>
+        </x-slot>
+    </x-demo-card>
+    <x-demo-card title="Home base">
+        <select name="city">
+            @foreach ((slug, name) in cities)
+                <option value="{{ slug }}" @selected(old('city', user.city) == slug)>{{ name }}</option>
+            @endforeach
+        </select>
+        <p>{{ trans_choice('{0} No saved cities|{1} One saved city|[2,*] :count saved cities', user.saved.len()) }}</p>
+    </x-demo-card>
+    <x-demo-button type="submit" :disabled="errors.any()">Save</x-demo-button>
+</form>
+GENERATED (0 TODOs)
+<form method="POST" action="/settings" class="settings">
+    @csrf
+    @method('PUT')
+    <x-demo-card title="Profile">
+        <x-demo-input label="Display name" class="field" name="name" :value="old('name', user.name)" required />
+        @error('name')<p class="error">{{ php::echo(message) }}</p>@enderror
+        <x-demo-input label="Website" class="field" name="website" type="url" :value="old('website', user.website)" />
+        <x-slot name="footer">
+            <label><input type="checkbox" name="public" @checked(php::boolval(old('public', user.public)))> Public profile</label>
+        </x-slot>
+    </x-demo-card>
+    <x-demo-card title="Home base">
+        <select name="city">
+            @foreach ((slug, name) in cities)
+                <option value="{{ php::echo(slug) }}" @selected(old('city', user.city) == slug)>{{ php::echo(name) }}</option>
+            @endforeach
+        </select>
+        <p>{{ trans_choice('{0} No saved cities|{1} One saved city|[2,*] :count saved cities', user.saved.len()) }}</p>
+    </x-demo-card>
+    <x-demo-button type="submit" :disabled="errors.any()">Save</x-demo-button>
+</form>
 
 63.0 Queries, objects and class strings in a view
 EXPECTED

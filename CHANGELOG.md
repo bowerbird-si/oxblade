@@ -36,6 +36,14 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Preserve positional integer entries in migrated mixed arrays used by Blade CSS attribute helpers.
 - Preserve explicit `collect(...)` for scalar, null and untyped inputs so escaped branch echoes use Laravel's collection JSON format.
 - Append after the largest integer key, including negative keys, in migrated PHP 8.4 array literals.
+- Keep collection identity through migrated collection-returning methods and use PHP formatting
+  for selected items and other untyped escaped echoes.
+- Recognize interpolated CSS keys such as `"text-{$color}"` as named conditions when the literal
+  text rules out a numeric key.
+- Preserve PHP's break and continue depths, escaped method fields, coalescing array reads,
+  and local bindings written through an index in migrated views.
+- Report session-object operations and paginator mutations as pending instead of generating
+  calls with different runtime behavior.
 
 ### Migration from 0.2.0
 

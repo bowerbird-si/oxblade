@@ -14,7 +14,7 @@ expression: report.markdown()
 
 | File | Converted | Pending | Warnings |
 | --- | ---: | ---: | ---: |
-| places/show.blade.php | 13 | 4 | 12 |
+| places/show.blade.php | 13 | 4 | 7 |
 
 ## places/show.blade.php
 
@@ -37,15 +37,10 @@ Line 18 · **php-raw** · port the constructor to a helper or pass its result fr
 - Line 2 · Declare operand types for $score + 1 in [types]. Review how float coercion affects integer precision and numeric strings.
 - Line 2 · Declare the type of score in [types] if known. This expression uses PHP numeric conversion.
 - Line 7 · Declare the type of show_badge in [types] if known. This condition uses PHP truthiness.
-- Line 11 · Declare the type of city.score_for('walkability') in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
-- Line 14 · Declare the type of subtitle in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
 - Line 16 · Declare operand types for $score + 2 in [types]. Review how float coercion affects integer precision and numeric strings.
 - Line 16 · Declare the type of score in [types] if known. This expression uses PHP numeric conversion.
 - Line 16 · Declare operand types for $rate * 2.5 in [types]. Review how float coercion affects integer precision and numeric strings.
 - Line 16 · Declare the type of rate in [types] if known. This expression uses PHP numeric conversion.
-- Line 16 · Declare the type of local in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
-- Line 17 · Declare the type of city.score_for('traffic') in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
-- Line 17 · Declare the type of person.score_for('traffic') in [types] if it can be bool or float. PHP echo formats these differently from oxblade.
 
 ## App methods and classes to port
 

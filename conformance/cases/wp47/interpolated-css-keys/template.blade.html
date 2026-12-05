@@ -1,0 +1,2 @@
+<div @class([format('text-{}', php::strval(color)) => php::boolval(active), format('{}-light', php::strval(color)) => php::boolval(inactive), format('{}-dark', php::strval(color)) => php::boolval(active), 'base'])></div>
+<div @style([format('color: {}', php::strval(color)) => php::boolval(active), format('--{}-shade: solid', php::strval(shade)) => php::boolval(active)])></div>

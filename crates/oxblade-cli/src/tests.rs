@@ -188,7 +188,10 @@ fn nullable_defaults_and_php_class_aliases() {
         output.contains("@let(label = str::upper('lisbon'))"),
         "{output}"
     );
-    assert!(output.contains("{{ format_rate(label) }}"), "{output}");
+    assert!(
+        output.contains("{{ php::echo(format_rate(label)) }}"),
+        "{output}"
+    );
 }
 
 #[test]
@@ -460,7 +463,7 @@ highlight = "bool"
         "@props(title: String, subtitle: Option<String> = None, highlight: Option<bool> = None)",
         "@if(item.flag){{ php::echo(item.price) }}",
         "@if(index != 0){{ index }}",
-        "@if(php::boolval(subtitle)){{ subtitle }}",
+        "@if(php::boolval(subtitle)){{ php::echo(subtitle) }}",
         "{{ php::echo(highlight) }}",
     ] {
         assert!(output.contains(expected), "{output}");
@@ -635,6 +638,7 @@ fn issue_31_script_literals_stay_text_during_migration() {
         include_str!(
             "../../../conformance/cases/issue-31/script-component-text/template.blade.html"
         )
+        .replace("{{ greeting }}", "{{ php::echo(greeting) }}")
     );
 }
 
@@ -825,4 +829,53 @@ fn computed_css_key_with_unknown_role_is_pending() {
             .message
             .contains("PHP treats numeric keys as positional")
     );
+}
+
+mod corpus;
+
+#[test]
+fn migrated_collection_methods_match_laravel() {
+    assert_eq!(
+        render_migrated(
+            include_str!(
+                "../../../conformance/cases/wp47/collection-method-echo/template.blade.php"
+            ),
+            &Config::default(),
+            Default::default(),
+        ),
+        include_str!("../../../conformance/cases/wp47/collection-method-echo/expected.html")
+    );
+}
+
+#[test]
+fn interpolated_named_css_keys_match_laravel() {
+    use oxblade::value::Value;
+
+    let fixture = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../../../conformance/cases/wp47/interpolated-css-keys/data.json"
+    ))
+    .unwrap();
+    let data = fixture
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::Json(value)))
+        .collect();
+    assert_eq!(
+        render_migrated(
+            include_str!(
+                "../../../conformance/cases/wp47/interpolated-css-keys/template.blade.php"
+            ),
+            &Config::default(),
+            data,
+        ),
+        include_str!("../../../conformance/cases/wp47/interpolated-css-keys/expected.html")
+    );
+
+    let (_, report, _) = migration::migrate(
+        r#"<div @class(["0${key}" => 'maybe-numeric'])></div>"#,
+        "ambiguous.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.pending, 1);
 }

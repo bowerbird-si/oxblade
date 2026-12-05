@@ -62,6 +62,7 @@ impl Ty {
         match self {
             Self::Bool => Self::OptionalBool,
             Self::Float => Self::OptionalFloat,
+            Self::Collection | Self::OptionalCollection => Self::OptionalCollection,
             _ => Self::Unknown,
         }
     }
@@ -199,7 +200,12 @@ impl Value {
             return echo;
         }
         match self.ty {
-            Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat | Ty::PhpValue => {
+            Ty::Bool
+            | Ty::Float
+            | Ty::OptionalBool
+            | Ty::OptionalFloat
+            | Ty::PhpValue
+            | Ty::Unknown => {
                 format!("php::echo({})", self.code)
             }
             Ty::Collection => format!("php::json_encode({})", self.code),
@@ -893,6 +899,23 @@ impl<'a> Translator<'a> {
         let mut right = self.expr(b.rhs)?;
         let (op, ty, precedence) = match b.operator {
             NullCoalesce(_) => {
+                if let Expression::ArrayAccess(access) = ungroup(b.lhs)
+                    && let Some(key) = literal_string(ungroup(access.index))
+                    && !key.contains('.')
+                {
+                    let array = self.expr(access.array)?;
+                    if matches!(array.ty, Ty::Unknown | Ty::List) {
+                        // PHP treats a named key on a positional array as missing here.
+                        left = Value::new(
+                            format!(
+                                "arr::get({} ?? None, {})",
+                                array.wrap(21),
+                                string(key, '\'')
+                            ),
+                            left.ty,
+                        );
+                    }
+                }
                 let ty = if left.ty == Ty::None {
                     right.ty
                 } else {
@@ -1358,23 +1381,28 @@ fn known_named_css_key(expr: &Expression<'_>) -> bool {
     if literal_string(expr).is_some_and(|text| !oxblade::attributes::is_numeric_css_key(text)) {
         return true;
     }
-    // A fixed nonnumeric fragment (such as 'card-') makes the concatenated key
-    // named regardless of the runtime value of its other operands.
+    // A byte outside PHP's numeric syntax cannot be made numeric by a
+    // concatenated operand or an interpolated value.
+    fn nonnumeric(fragment: &[u8]) -> bool {
+        fragment.iter().any(|&byte| {
+            !matches!(byte, b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E' | b' ' | b'\t'..=b'\r')
+        })
+    }
+
     fn has_nonnumeric_fragment(expr: &Expression<'_>) -> bool {
         let expr = ungroup(expr);
         match expr {
             Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::StringConcat(_)) => {
                 has_nonnumeric_fragment(binary.lhs) || has_nonnumeric_fragment(binary.rhs)
             }
-            _ => literal_string(expr).is_some_and(|text| {
-                text.bytes().any(|byte| {
-                    !matches!(byte, b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E' | b' ' | b'\t'..=b'\r')
-                })
+            Expression::CompositeString(CompositeString::Interpolated(text)) => text.parts.iter().any(|part| {
+                matches!(part, StringPart::Literal(literal) if literal.value.is_some_and(nonnumeric))
             }),
+            _ => literal_string(expr).is_some_and(|text| nonnumeric(text.as_bytes())),
         }
     }
-    matches!(expr, Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::StringConcat(_)))
-        && has_nonnumeric_fragment(expr)
+
+    has_nonnumeric_fragment(expr)
 }
 
 fn is_read(e: &Expression<'_>) -> bool {

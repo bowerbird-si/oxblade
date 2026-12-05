@@ -160,6 +160,12 @@ impl Migration<'_> {
                             "choose explicit JSON encoding and its HTML trust in the view model. Raw PHP collection output can bypass escaping",
                         ));
                     }
+                    if matches!(value.ty, Ty::List | Ty::Map) && !value.echoes_collection() {
+                        return Err(Issue(
+                            "array-echo",
+                            "choose explicit text or JSON encoding. A PHP array is not a printable Blade value",
+                        ));
+                    }
                     let is_map = value.code.starts_with('{');
                     let code = if *raw_echo {
                         if !matches!(value.ty, Ty::Html | Ty::Attributes) {
@@ -168,12 +174,6 @@ impl Migration<'_> {
                         }
                         value.code
                     } else {
-                        if value.ty == Ty::Unknown && !value.echoes_collection() {
-                            self.translator.warn(format!(
-                                "Declare the type of {} in [types] if it can be bool or float. PHP echo formats these differently from oxblade.",
-                                value.code
-                            ));
-                        }
                         value.echo()
                     };
                     check_php_calls(&code)?;
@@ -764,10 +764,16 @@ fn directive_args(
         {
             let v = t.expr(arg(0)?)?;
             if matches!(directive, "break" | "continue")
-                && v.ty == Ty::Int
-                && matches!(arg(0)?, Expression::Literal(_))
+                && let Ok(depth) = v.code.parse::<i64>()
+                && {
+                    let raw = t.raw(arg(0)?);
+                    raw.strip_prefix('-')
+                        .unwrap_or(raw)
+                        .bytes()
+                        .all(|b| b.is_ascii_digit())
+                }
             {
-                return Ok(v.code);
+                return Ok(depth.max(1).to_string());
             }
             if directive == "empty" {
                 if v.ty == Ty::Collection {
@@ -815,6 +821,19 @@ fn directive_args(
                 "static-call",
                 "remove this import and use the built-in helper path directly. There is no Rust type to import for the PHP alias",
             ))
+        }
+        "method" if args.arguments.len() == 1 => {
+            let input = arg(0)?;
+            if let Expression::Call(Call::Function(call)) = input
+                && t.raw(call.function).eq_ignore_ascii_case("e")
+                && Translator::mapped(&t.config.helpers, "e").is_none()
+                && let [Argument::Positional(value)] = call.argument_list.arguments.as_slice()
+                && value.ellipsis.is_none()
+            {
+                // Oxblade's @method escapes its argument; in PHP that escape is explicit.
+                return Ok(t.expr(value.value)?.code);
+            }
+            Ok(t.expr(input)?.code)
         }
         "inject" => {
             let binding = literal_string(arg(0)?).ok_or(UNSUPPORTED)?;
@@ -1001,15 +1020,23 @@ fn mutable_bindings(source: &str) -> BTreeSet<String> {
         let binding = name(&tail[..len]);
         let rest = tail[len..].trim_start();
         let prefix = source[..pos].trim_end();
-        if ["+=", "-=", "*=", "/=", "%=", ".=", "??=", "++", "--", "[]"]
-            .iter()
-            .any(|op| rest.starts_with(op))
+        let mut after_index = rest;
+        while after_index.starts_with('[') {
+            let Some(close) = reader::balanced(after_index, 0) else {
+                break;
+            };
+            after_index = after_index[close + 1..].trim_start();
+        }
+        let plain_assignment = |rest: &str| {
+            rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>")
+        };
+        if (after_index.len() < rest.len() && plain_assignment(after_index))
+            || ["+=", "-=", "*=", "/=", "%=", ".=", "??=", "++", "--", "[]"]
+                .iter()
+                .any(|op| rest.starts_with(op))
             || prefix.ends_with("++")
             || prefix.ends_with("--")
-            || (rest.starts_with('=')
-                && !rest.starts_with("==")
-                && !rest.starts_with("=>")
-                && !seen.insert(binding.clone()))
+            || (plain_assignment(rest) && !seen.insert(binding.clone()))
         {
             mutable.insert(binding);
         }

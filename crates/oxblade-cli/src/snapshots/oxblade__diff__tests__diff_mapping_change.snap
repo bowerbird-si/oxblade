@@ -4,4 +4,4 @@ expression: merged.unwrap()
 ---
 <header>Hand edit</header>
 
-{{ icon_label(icon) }}
+{{ php::echo(icon_label(icon)) }}

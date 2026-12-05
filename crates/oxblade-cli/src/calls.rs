@@ -253,6 +253,46 @@ impl Translator<'_> {
             } else {
                 self.arguments(list)?
             };
+        let collection = matches!(receiver.ty, Ty::Collection | Ty::OptionalCollection);
+        if receiver.ty == Ty::Unknown
+            && (matches!(normal.as_str(), "appends" | "on_each_side")
+                || (normal == "fragment" && !args.is_empty()))
+        {
+            return Err(IO);
+        }
+        if collection
+            && matches!(
+                normal.as_str(),
+                "pop" | "shift" | "pull" | "splice" | "get_or_put" | "offset_set" | "offset_unset"
+            )
+        {
+            return Err(Issue(
+                "collection-mutation",
+                "move this mutation into the view model. PHP changes the collection in place and the call does not return the replacement collection",
+            ));
+        }
+        if collection && arrow == "." && normal == "filter" {
+            let code = match list.arguments.as_slice() {
+                [] => format!("php::array_filter({})", receiver.code),
+                [Argument::Positional(p)]
+                    if matches!(p.value, Expression::Literal(Literal::Null(_))) =>
+                {
+                    format!("php::array_filter({})", receiver.code)
+                }
+                [Argument::Positional(p)]
+                    if closure_arity(p.value).is_some_and(|arity| arity <= 1) =>
+                {
+                    format!("php::array_filter({}, {})", receiver.code, join(&args))
+                }
+                _ => {
+                    return Err(Issue(
+                        "collection-keys",
+                        "prepare the filtered collection in the view model. This callback cannot use the key-preserving PHP filter",
+                    ));
+                }
+            };
+            return Ok(self.typed(code, Ty::Collection));
+        }
         if matches!(
             normal.as_str(),
             "save"
@@ -284,6 +324,10 @@ impl Translator<'_> {
             _ => (&*normal, false),
         };
         let ty = match method {
+            _ if collection && returns_collection(method) => Ty::Collection,
+            "all" | "to_array" | "json_serialize" | "reduce_spread" | "mode" if collection => {
+                Ty::List
+            }
             "len" | "first_item" | "last_item" | "total" | "current_page" | "last_page"
             | "per_page" => Ty::Int,
             "is_empty" | "is_not_empty" | "is_past" | "is_today" | "is_future"
@@ -291,7 +335,8 @@ impl Translator<'_> {
             | "missing" | "any" | "contains" | "contains_strict" | "starts_with" | "ends_with" => {
                 Ty::Bool
             }
-            "join" | "implode" | "to_json" | "format" | "translated_format" | "iso_format"
+            "join" | "implode" | "to_json" | "to_pretty_json" | "to_css_classes"
+            | "to_css_styles" | "query" | "format" | "translated_format" | "iso_format"
             | "to_date_string" | "to_iso_string" | "diff_for_humans" | "to_uppercase"
             | "to_lowercase" => Ty::String,
             "to_html" | "links" => Ty::Html,
@@ -333,6 +378,21 @@ impl Translator<'_> {
                 "pluck"
             };
             format!("{}{arrow}{projection}({})", receiver.wrap(90), field.code)
+        } else if collection
+            && arrow == "."
+            && matches!(
+                method,
+                "sort" | "sort_desc" | "sort_by" | "sort_by_desc" | "rev"
+            )
+        {
+            // Oxblade reindexes lists in these operations. A keyed receiver
+            // keeps Laravel's indices, even when those indices are reordered.
+            let item = self.fresh_binding("_oxblade_item");
+            let key = self.fresh_binding("_oxblade_key");
+            format!(
+                "{}.map_with_keys(|{item}, {key}| ({{ [{key}]: {item} }}))",
+                receiver.wrap(90)
+            )
         } else if matches!(
             method,
             "format"
@@ -342,6 +402,7 @@ impl Translator<'_> {
                 | "to_date_string"
                 | "to_iso_string"
         ) && receiver.ty == Ty::Unknown
+            && receiver.code != "date"
             && arrow == "."
         {
             format!("date({})", receiver.code)
@@ -352,12 +413,16 @@ impl Translator<'_> {
             args.push(Value::new("''", Ty::String));
         }
         let prefix = if negated { "!" } else { "" };
-        Ok(self
-            .typed(
-                format!("{prefix}{receiver}{arrow}{method}({})", join(&args)),
-                if arrow == "?." { Ty::Unknown } else { ty },
-            )
-            .at(if negated { 80 } else { 100 }))
+        let mut code = format!("{prefix}{receiver}{arrow}{method}({})", join(&args));
+        if collection && method == "keys" {
+            // Oxblade maps store keys as strings; PHP preserves integer keys.
+            let k = self.fresh_binding("_oxblade_key");
+            code.push_str(&format!(
+                "{arrow}map(|{k}| if php::strval({k}) == php::strval(php::intval({k})) {{ php::intval({k}) }} else {{ {k} }})"
+            ));
+        }
+        let ty = if arrow == "?." { ty.nullable() } else { ty };
+        Ok(self.typed(code, ty).at(if negated { 80 } else { 100 }))
     }
 
     fn collection_comparison(
@@ -579,6 +644,12 @@ impl Translator<'_> {
             return Ok(method_value(receiver, method, &args[1..], ty));
         }
         match (function.as_str(), &args[..]) {
+            ("session", []) => {
+                return Err(Issue(
+                    "session",
+                    "use a key to read session data or move the session operation to application code. Oxblade does not expose a session object",
+                ));
+            }
             ("collect", [v]) => return Ok(Value::collect(v)),
             ("collect", []) => return Ok(Value::new("[]", Ty::Collection)),
             ("range", [start, end]) if ascending_literals(start, end) => {
@@ -723,6 +794,114 @@ impl Translator<'_> {
         };
         Ok(call_value(&helper, &args, ty))
     }
+}
+
+// These Laravel methods return another collection, not an array or a selected
+// value. The renderer uses the same list/map types for both representations.
+fn returns_collection(method: &str) -> bool {
+    matches!(
+        method,
+        "filter"
+            | "reject"
+            | "where"
+            | "where_by"
+            | "where_strict"
+            | "where_null"
+            | "where_not_null"
+            | "where_in"
+            | "where_in_strict"
+            | "where_not_in"
+            | "where_not_in_strict"
+            | "where_between"
+            | "where_not_between"
+            | "where_instance_of"
+            | "partition"
+            | "ensure"
+            | "diff"
+            | "diff_using"
+            | "diff_assoc"
+            | "diff_assoc_using"
+            | "diff_keys"
+            | "diff_keys_using"
+            | "intersect"
+            | "intersect_using"
+            | "intersect_assoc"
+            | "intersect_assoc_using"
+            | "intersect_by_keys"
+            | "collect"
+            | "to_base"
+            | "map"
+            | "transform"
+            | "map_spread"
+            | "map_to_dictionary"
+            | "map_to_groups"
+            | "map_with_keys"
+            | "flat_map"
+            | "pluck"
+            | "key_by"
+            | "group_by"
+            | "count_by"
+            | "keys"
+            | "values"
+            | "divide"
+            | "flip"
+            | "select"
+            | "rev"
+            | "sort"
+            | "sort_desc"
+            | "sort_by"
+            | "sort_by_desc"
+            | "sort_keys"
+            | "sort_keys_desc"
+            | "sort_keys_using"
+            | "sort_recursive"
+            | "sort_recursive_desc"
+            | "unique"
+            | "unique_strict"
+            | "duplicates"
+            | "duplicates_strict"
+            | "chunk"
+            | "chunk_while"
+            | "split"
+            | "split_in"
+            | "sliding"
+            | "take"
+            | "take_until"
+            | "take_while"
+            | "skip"
+            | "skip_until"
+            | "skip_while"
+            | "slice"
+            | "for_page"
+            | "nth"
+            | "flatten"
+            | "collapse"
+            | "collapse_with_keys"
+            | "dot"
+            | "undot"
+            | "zip"
+            | "cross_join"
+            | "push"
+            | "add"
+            | "unshift"
+            | "prepend"
+            | "put"
+            | "forget"
+            | "merge"
+            | "merge_recursive"
+            | "replace"
+            | "replace_recursive"
+            | "concat"
+            | "union"
+            | "combine"
+            | "multiply"
+            | "pad"
+            | "prepend_keys_with"
+            | "only"
+            | "except"
+            | "only_values"
+            | "except_values"
+    )
 }
 
 const PHP_FUNCTIONS: &[(Ty, &[&str])] = &[

@@ -1,0 +1,6 @@
+{{ php::json_encode(collect('blue').values()) }}|{{ php::json_encode(php::array_filter([false, 'green'].map(|n| n)).values()) }}
+{{ php::json_encode([{ n: 2 }, { n: 1 }].sort_by('n').pluck('n')) }}|{{ php::json_encode({ tag: 'green' }.keys().merge(['blue'])) }}
+L{{ php::echo(collect(false).first()) }}R|{{ php::echo(collect(true).last()) }}|{{ php::echo([0.1 + 0.2].get(0)) }}|{{ php::echo([{ on: false }].pluck('on')[0] ?? 'fallback') }}
+{{ php::json_encode({ [0]: 2, [1]: 1 }.sort_by(|value| value)) }}|{{ php::json_encode(php::array_filter([false, 'green'])) }}
+{{ php::json_encode(['blue']) }}|fallback
+{{ php::json_encode([1, 0]) }}|{{ php::json_encode([5, '00']) }}
