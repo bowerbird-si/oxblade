@@ -16,13 +16,21 @@ region body. View finalization applies Blade's byte-based left trim and skips
 bypassed layouts. Inline callers resume after the region, and a selected entry
 returns only its own output. Nested region bodies get independent flags.
 
-A lazy callback can forward its captured prefix once without a second output
-charge, or skip the capture entirely. The completion request does not refund
-charges or roll back completed work. If an outer lazy callback catches an error,
-failed capture bytes are discarded, but completed effects and a pending region
-completion survive. With a shared `RenderState`, completed pushes and once
-claims remain on that handle for later renders. Plain-text mode prohibits
-region body capture even for opted-in regions.
+Completion is only valid for a directive writing directly to the region body's
+output. Control flow such as `@if` and `@foreach` still writes to that output.
+Stacks, sections, fragments, component slots, separate view buffers and eager
+or lazy block bodies use captures instead. A request there errors at the
+directive's span without setting the completion flag. Interrupted captures
+cannot be safely published as stack entries, sections, slots or fragments, or
+handed to a callback that can replace their bytes.
+
+A top-level lazy callback can render its body and forward the captured HTML
+once without charging it again, then request completion. It can also skip the
+capture entirely. Calling `Body::render()` after the request returns an error
+without evaluating the body or clearing the request. A caught capture error
+discards the failed output but does not refund work already charged. With a
+shared `RenderState`, completed pushes and once claims remain on the handle.
+Plain-text mode prohibits region body capture even for opted-in regions.
 
 The opt-in is part of the existing region registration in `CompileConfig` and
 affects shared compilation, precompile and selection compatibility. The callback

@@ -189,6 +189,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     request: self.callback_request(self.region_state.is_some()),
                     region_state: self.region_state.as_ref(),
                     region_completion: self.region_completion.as_deref(),
+                    region_output: out.region_output,
+                    span,
                     helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(0),
                 };
@@ -227,6 +229,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     ));
                 }
                 let (captured, flow) = self.capture(nodes, eval, state)?;
+                if flow == Flow::CompleteRegion {
+                    return Ok(flow);
+                }
                 let body = crate::Html::new(captured.text);
                 let budget = CapturedBodyBudget {
                     budget: &self.budget,
@@ -243,6 +248,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     request: self.callback_request(self.region_state.is_some()),
                     region_state: self.region_state.as_ref(),
                     region_completion: self.region_completion.as_deref(),
+                    region_output: out.region_output,
+                    span,
                     helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(0),
                 };
@@ -274,6 +281,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     request: effective_request.as_deref().unwrap_or(self.request),
                     region_state: region_state.as_ref(),
                     region_completion: completion.as_deref(),
+                    region_output: out.region_output,
+                    span,
                     helper_call: &|name, values| {
                         eval.try_borrow()
                             .map_err(|_| {
@@ -290,6 +299,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 };
                 let mut flow = Flow::Normal;
                 let mut render = || {
+                    if self.region_completed() {
+                        return Err(crate::eval::at(
+                            fault("cannot render a block body after requesting region completion"),
+                            span,
+                        ));
+                    }
                     if self.env.plain_text {
                         return Err(fault(
                             "a block directive cannot capture HTML in a plain-text render",
@@ -298,15 +313,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     let mut eval = eval.try_borrow_mut().map_err(|_| {
                         fault("cannot render a directive body during a directive helper call")
                     })?;
-                    // A request made by this callback takes effect after it returns.
-                    // Defer that request through the capture, but honor any new
-                    // request from a nested callback within the body.
-                    let pending = completion.as_deref().filter(|flag| flag.replace(false));
-                    let captured = self.capture(nodes, &mut eval, state);
-                    if let Some(flag) = pending {
-                        flag.set(true);
-                    }
-                    let (captured, body_flow) = captured?;
+                    let (captured, body_flow) = self.capture(nodes, &mut eval, state)?;
                     flow = body_flow;
                     let text = Arc::new(captured.text);
                     budget

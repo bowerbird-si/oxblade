@@ -130,8 +130,9 @@ impl<'r> Body<'r> {
     ///
     /// Catching a body error discards its captured output but does not roll back
     /// completed effects such as stack pushes or recorded `@once` keys. Work
-    /// already charged to the render budget stays charged. A region completion
-    /// requested before the error also survives.
+    /// already charged to the render budget stays charged. A top-level callback
+    /// must render its body before requesting region completion. Trying to render
+    /// afterward returns an error without clearing the completion request.
     pub fn render(&self) -> Result<Html> {
         self.render
             .take()
@@ -350,6 +351,8 @@ pub struct DirectiveContext<'r, 'a> {
     pub(crate) request: &'r RequestContext<'a>,
     pub(crate) region_state: Option<&'r crate::region::RegionState>,
     pub(crate) region_completion: Option<&'r Cell<bool>>,
+    pub(crate) region_output: bool,
+    pub(crate) span: Span,
     pub(crate) helper_call: &'r DirectiveHelperCall<'r, 'a>,
     pub(crate) stacks: StackContext<'r>,
 }
@@ -392,8 +395,13 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// and completed effects remain. If the callback returns an error, the request
     /// still takes effect if an enclosing callback catches that error and recovers.
     ///
-    /// Returns a render error outside a region body or when the region did not opt
-    /// in through [`crate::region::Registration::allow_early_completion`].
+    /// The directive must write directly to the region body's output. Ordinary
+    /// control flow is allowed, but captures and separately rendered views are not.
+    /// A top-level lazy callback can render its body and then request completion.
+    ///
+    /// Returns a render error at the directive outside a region body, inside a
+    /// capture, or when the region did not opt in through
+    /// [`crate::region::Registration::allow_early_completion`].
     ///
     /// ```
     /// # fn main() -> oxblade::error::Result<()> {
@@ -424,12 +432,16 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// # }
     /// ```
     pub fn complete_region(&self) -> Result<()> {
+        let error = |message| Error::new(ErrorKind::Render, message, Some(self.span));
         if self.region_state.is_none() {
-            return Err(fault("cannot complete a region outside a region body"));
+            return Err(error("cannot complete a region outside a region body"));
+        }
+        if !self.region_output {
+            return Err(error("cannot complete a region inside a capture"));
         }
         let completion = self
             .region_completion
-            .ok_or_else(|| fault("this region does not allow early completion"))?;
+            .ok_or_else(|| error("this region does not allow early completion"))?;
         completion.set(true);
         Ok(())
     }

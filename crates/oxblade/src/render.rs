@@ -56,6 +56,9 @@ impl Flow {
 struct Buffer {
     text: String,
     parents: Vec<usize>,
+    // Only the active region body writes directly to this buffer. Captures and
+    // separately rendered views always start with this flag unset.
+    region_output: bool,
 }
 
 impl Buffer {
@@ -413,6 +416,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
+        if self.region_completed() {
+            return Ok(Flow::CompleteRegion);
+        }
         for node in nodes {
             let flow = self
                 .node(node, eval, state, out)
@@ -698,6 +704,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 } else {
                     self.capture(body, eval, state)?
                 };
+                if flow == Flow::CompleteRegion {
+                    return Ok(flow);
+                }
                 self.section(&name, captured, end)?;
                 if *end == SectionEnd::Show {
                     self.write_section(out, &name)?;
@@ -716,6 +725,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 BlockKind::Fragment => {
                     let name = self.name_arg(args.first(), eval)?;
                     let (captured, flow) = self.capture(body, eval, state)?;
+                    if flow == Flow::CompleteRegion {
+                        return Ok(flow);
+                    }
                     self.fragments.insert(name, captured.text.clone());
                     self.append(out, captured)?;
                     return Ok(flow);
@@ -746,6 +758,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     // Laravel's view factory shares one replacement list across nested blocks.
                     self.translation_replacements = eval.arguments(args)?.into_iter().next();
                     let (captured, flow) = self.capture(body, eval, state)?;
+                    if flow == Flow::CompleteRegion {
+                        return Ok(flow);
+                    }
                     let mut values = vec![Value::string(
                         captured.text.trim_matches(php_space).to_owned(),
                     )];
@@ -855,6 +870,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         self.stacks
             .read(|state| state.reserve_capture(name, &self.budget))?;
         let (buffer, flow) = self.capture(nodes, eval, state)?;
+        if flow == Flow::CompleteRegion {
+            return Ok(flow);
+        }
         let depth = self.stack_depth(0);
         self.stacks
             .update(|state| state.add(depth, name, buffer, prepend));

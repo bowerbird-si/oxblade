@@ -1711,7 +1711,7 @@ fn completing_an_inner_region_does_not_complete_or_enable_its_caller() {
 }
 
 #[test]
-fn caught_nested_callback_error_does_not_undo_completion_or_completed_effects() {
+fn caught_capture_error_keeps_completed_effects_without_completing_the_region() {
     let source = concat!(
         "@part()<prefix/>@recover()",
         "@push('items')<stack/>@endpush\n",
@@ -1725,28 +1725,24 @@ fn caught_nested_callback_error_does_not_undo_completion_or_completed_effects() 
         .unwrap()
         .block_directive_fn_lazy("finishHere", "endfinishHere", |_, _, out, cx| {
             cx.complete_region()?;
-            out.raw("<charged/>")?;
-            Err(oxblade::error::Error::new(
-                ErrorKind::Render,
-                "inner failure",
-                None,
-            ))
+            out.raw("<unexpected/>")
         })
         .unwrap()
         .block_directive_fn_lazy("recover", "endrecover", |_, body, out, cx| {
             let error = body.render().unwrap_err();
-            assert_eq!(error.message, "inner failure");
+            assert_eq!(error.kind, ErrorKind::Render);
+            assert!(error.message.contains("inside a capture"), "{error}");
             assert!(error.span.is_some());
             assert_eq!(
                 cx.request().budget.as_ref().unwrap().remaining_output(),
-                "<fallback/><stack/>".len()
+                "<fallback/><region-tail/><stack/>".len()
             );
             out.raw("<fallback/>")
         })
         .unwrap()
         .build();
     let budget = RenderBudget::new(Limits {
-        output: "<prefix/>items<stack/>seen<discarded/><charged/><fallback/><stack/>".len(),
+        output: "<prefix/>items<stack/>seen<discarded/><fallback/><region-tail/><stack/>".len(),
         ..Limits::default()
     });
     let request = RequestContext {
@@ -1755,7 +1751,7 @@ fn caught_nested_callback_error_does_not_undo_completion_or_completed_effects() 
     };
     assert_eq!(
         env.render_layers("page", [], &request, None).unwrap(),
-        "<prefix/><fallback/><stack/>"
+        "<prefix/><fallback/><region-tail/><stack/>"
     );
     assert_eq!(budget.remaining_output(), 0);
 }
@@ -1887,17 +1883,15 @@ fn checker_checks_arguments_and_body_even_for_completing_callbacks() {
 }
 
 #[test]
-fn completing_an_included_view_keeps_its_prefix_and_stops_the_region_not_its_caller() {
+fn included_views_do_not_write_directly_to_the_region_output() {
+    let child = "<child/>@finishHere()@endfinishHere\n<child-tail/>";
     let env = Environment::builder(
         MemoryLoader::new()
             .view(
                 "page",
                 "<main>@part()@include('child')<region-tail/>@endpart</main>",
             )
-            .view(
-                "child",
-                "<child/>@extends('not_loaded')@finishHere()@endfinishHere\n<child-tail/>",
-            ),
+            .view("child", child),
     )
     .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
     .unwrap()
@@ -1907,31 +1901,33 @@ fn completing_an_included_view_keeps_its_prefix_and_stops_the_region_not_its_cal
     })
     .unwrap()
     .build();
-    assert_eq!(
-        env.render("page", ValueMap::new()).unwrap(),
-        "<main><child/><finished/></main>"
-    );
+    let error = env.render("page", ValueMap::new()).unwrap_err();
+    assert_capture_completion_error(&error, child);
 }
 
 #[test]
-fn completion_requested_before_capture_waits_for_the_callback_to_finish() {
+fn catching_a_late_body_error_does_not_undo_top_level_completion() {
     let env = Environment::builder(MemoryLoader::new())
         .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
         .unwrap()
         .block_directive_fn_lazy("finishHere", "endfinishHere", |_, body, out, cx| {
             cx.complete_region()?;
-            out.raw(body.render()?.as_str())?;
+            let error = body.render().unwrap_err();
+            assert!(
+                error.message.contains("after requesting region completion"),
+                "{error}"
+            );
             out.raw("<finished/>")
         })
         .unwrap()
         .build();
     assert_eq!(
         env.render_str(
-            "@part()@finishHere()<a/>{{ 'b' }}<c/>@endfinishHere\n<tail/>@endpart",
+            "@part()<prefix/>@finishHere(){{ not_run() }}@endfinishHere\n<tail/>@endpart",
             ValueMap::new()
         )
         .unwrap(),
-        "<a/>b<c/><finished/>"
+        "<prefix/><finished/>"
     );
 }
 
@@ -1978,5 +1974,241 @@ fn early_completion_preserves_only_completed_effects_on_the_shared_handle() {
             .render_layers("layout", [], &request(), None)
             .unwrap(),
         "<before/><placeholder/><fresh/>"
+    );
+}
+
+fn assert_capture_completion_error(error: &oxblade::error::Error, source: &str) {
+    assert_eq!(error.kind, ErrorKind::Render);
+    assert!(error.message.contains("inside a capture"), "{error}");
+    assert!(
+        error
+            .span
+            .unwrap()
+            .slice(source)
+            .unwrap()
+            .starts_with("@finishHere"),
+        "{error}"
+    );
+}
+
+#[test]
+fn rejected_completion_does_not_run_post_capture_callbacks_or_rewrite_the_prefix() {
+    for wrapper in [
+        "@eager()<inside/>@finishHere()<tail/>@endeager",
+        "@lang({})<inside/>@finishHere()<tail/>@endlang",
+    ] {
+        let template =
+            format!("@part()<prefix/>@recover(){wrapper}\n@endrecover\n<after/>@endpart<caller/>");
+        let source = template.clone();
+        let env = Environment::builder(MemoryLoader::new().view("page", template))
+            .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+            .unwrap()
+            .directive_fn("finishHere", |_, out, cx| {
+                cx.complete_region()?;
+                out.raw("<unexpected/>")
+            })
+            .unwrap()
+            .block_directive_fn("eager", "endeager", |_, _, _, _| {
+                panic!("an interrupted eager block must not invoke its callback")
+            })
+            .unwrap()
+            .helper(
+                "__",
+                Arc::new(|_| panic!("an interrupted lang block must not translate")),
+            )
+            .block_directive_fn_lazy("recover", "endrecover", move |_, body, out, _| {
+                assert_capture_completion_error(&body.render().unwrap_err(), &source);
+                out.raw("<recovered/>")
+            })
+            .unwrap()
+            .build();
+        assert_eq!(
+            env.render("page", ValueMap::new()).unwrap(),
+            "<prefix/><recovered/><after/><caller/>"
+        );
+    }
+}
+
+#[test]
+fn rejected_completion_never_publishes_partial_pushes_sections_or_fragments() {
+    use oxblade::engine::RenderState;
+
+    for capture in [
+        "@push('s')<inside/>@finishHere()<tail/>@endpush",
+        "@prepend('s')<inside/>@finishHere()<tail/>@endprepend",
+        "@pushOnce('s')<inside/>@finishHere()<tail/>@endpushOnce",
+        "@section('s')<inside/>@finishHere()<tail/>@append",
+        "@fragment('f')<inside/>@finishHere()<tail/>@endfragment",
+    ] {
+        let template = format!(
+            "@section('s')<original-section/>@stop\n@fragment('f')<original-fragment/>@endfragment\n\
+             @part()<prefix/>@recover(){capture}\n@endrecover\n@endpart<caller/>@stack('s')@yield('s')"
+        );
+        let source = template.clone();
+        let env = Environment::builder(MemoryLoader::new().view("page", template))
+            .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+            .unwrap()
+            .directive_fn("finishHere", |_, out, cx| {
+                cx.complete_region()?;
+                out.raw("<unexpected/>")
+            })
+            .unwrap()
+            .block_directive_fn_lazy("recover", "endrecover", move |_, body, _, _| {
+                assert_capture_completion_error(&body.render().unwrap_err(), &source);
+                Ok(())
+            })
+            .unwrap()
+            .build();
+        let request = || RequestContext {
+            budget: Some(
+                RenderBudget::new(Limits::default()).with_render_state(RenderState::new()),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            env.render_layers("page", [], &request(), None).unwrap(),
+            "<original-fragment/><prefix/><caller/><original-section/>"
+        );
+        assert_eq!(
+            env.render_layers("page", [], &request(), Some("f"))
+                .unwrap(),
+            "<original-fragment/>"
+        );
+    }
+}
+
+#[test]
+fn rejected_completion_does_not_publish_named_or_default_component_slots() {
+    for component in [
+        "<x-card><body/><x-slot:heading><inside/>@finishHere()<tail/></x-slot:heading></x-card>",
+        "<x-card><inside/>@finishHere()<tail/></x-card>",
+        "@component('components.card')<body/>@slot('heading')<inside/>@finishHere()<tail/>@endslot\n@endcomponent",
+    ] {
+        let template =
+            format!("@part()<prefix/>@recover(){component}\n@endrecover\n@endpart<caller/>");
+        let source = template.clone();
+        let env = Environment::builder(MemoryLoader::new().view("page", template).view(
+            "components.card",
+            "<wrapper>{{ never_render_component() }}</wrapper>",
+        ))
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .directive_fn("finishHere", |_, out, cx| {
+            cx.complete_region()?;
+            out.raw("<unexpected/>")
+        })
+        .unwrap()
+        .block_directive_fn_lazy("recover", "endrecover", move |_, body, out, _| {
+            assert_capture_completion_error(&body.render().unwrap_err(), &source);
+            out.raw("<recovered/>")
+        })
+        .unwrap()
+        .build();
+        assert_eq!(
+            env.render("page", ValueMap::new()).unwrap(),
+            "<prefix/><recovered/><caller/>"
+        );
+    }
+}
+
+#[test]
+fn top_level_completion_inside_if_and_foreach_keeps_exactly_the_prefix() {
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .directive_fn("finishHere", |_, out, cx| {
+            cx.complete_region()?;
+            out.raw("<finished/>")
+        })
+        .unwrap()
+        .directive_fn("neverInline", |_, _, _| {
+            panic!("inline callback ran after completion")
+        })
+        .unwrap()
+        .block_directive_fn("neverEager", "endneverEager", |_, _, _, _| {
+            panic!("eager callback ran after completion")
+        })
+        .unwrap()
+        .block_directive_fn_lazy("neverLazy", "endneverLazy", |_, _, _, _| {
+            panic!("lazy callback ran after completion")
+        })
+        .unwrap()
+        .helper(
+            "__",
+            Arc::new(|_| panic!("translation ran after completion")),
+        )
+        .helper(
+            "neverExpr",
+            Arc::new(|_| panic!("expression ran after completion")),
+        )
+        .build();
+    let tail = concat!(
+        "@neverEager()<bad/>@endneverEager\n",
+        "@neverLazy()<bad/>@endneverLazy\n",
+        "@lang({})<bad/>@endlang\n",
+        "@neverInline(){{ neverExpr() }}"
+    );
+    for (body, prefix) in [
+        (format!("@if(true)<if/>@finishHere(){tail}@endif"), "<if/>"),
+        (
+            format!(
+                "@foreach(n in [1, 2, 3])<i>{{{{ n }}}}</i>@if(n == 2)@finishHere(){tail}@endif\n@endforeach"
+            ),
+            "<i>1</i><i>2</i>",
+        ),
+    ] {
+        let source = format!("@part()<prefix/>{body}\n{tail}@endpart<caller/>");
+        assert_eq!(
+            env.render_str(&source, ValueMap::new()).unwrap(),
+            format!("<prefix/>{prefix}<finished/><caller/>")
+        );
+    }
+}
+
+#[test]
+fn completion_composes_with_explicit_request_inheritance_and_nest() {
+    let child = Environment::builder(MemoryLoader::new().view("child", "<child/>")).build();
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                "@part(){{ label }}@finishHere(){{ never_run() }}@endpart",
+            )
+            .view("parent", "<main>{{ embedded }}</main>"),
+    )
+    .region_fn("part", "endpart", REG.allow_early_completion(), |region| {
+        let captured = region.render_body_plain(scope("label", "<a>&"))?;
+        region.out().write_body(captured)
+    })
+    .unwrap()
+    .directive_fn("finishHere", move |_, out, cx| {
+        out.raw(&child.render_layers("child", [], cx.request(), None)?)?;
+        cx.complete_region()
+    })
+    .unwrap()
+    .build();
+
+    let prefix = "&lt;a&gt;&amp;";
+    let child_bytes = "<child/>";
+    let budget = RenderBudget::new(Limits {
+        output: prefix.len() + 2 * child_bytes.len(),
+        ..Limits::default()
+    });
+    let request = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("page", [], &request, None).unwrap(),
+        format!("{prefix}{child_bytes}")
+    );
+    assert_eq!(budget.remaining_output(), 0);
+
+    let mut parent = ValueMap::new();
+    env.nest(&mut parent, "embedded", "page", ValueMap::new())
+        .unwrap();
+    assert_eq!(
+        env.render("parent", parent).unwrap(),
+        format!("<main>{prefix}{child_bytes}</main>")
     );
 }

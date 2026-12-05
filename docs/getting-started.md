@@ -251,12 +251,17 @@ let html = blade.render_str(
 assert_eq!(html, "<loading/>");
 ```
 
-The callback can also skip the placeholder body. The caller of the region still
-continues, and output already written and completed effects remain in the region.
-If an enclosing callback catches a body error, an already requested completion
-still takes effect. Calling `complete_region()` outside a region body or without
-the opt-in returns a render error. The checker still checks block arguments and
-body expressions. It does not interpret Rust callbacks to detect early completion.
+The callback can also skip the placeholder body. The region's caller continues,
+and output written and effects completed before stopping remain. A directive can
+request completion inside control flow, such as an `@if` or `@foreach`, as long
+as it writes directly to the region body. Captures such as stacks, sections,
+fragments, slots and block bodies cannot request completion. A top-level lazy
+callback must render its body before requesting completion, if it renders it
+at all.
+
+An invalid request returns a render error at the directive. The checker still
+checks block arguments and body expressions. It does not interpret Rust
+callbacks to detect early completion.
 Region bodies can only be captured in an HTML render. The completion opt-in
 does not change that requirement. A region registration can still skip the
 body entirely in a plain-text render.

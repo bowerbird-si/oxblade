@@ -348,7 +348,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let mut slots = self.slots.pop().unwrap_or_default();
             let flow = flow?;
             if flow == Flow::CompleteRegion {
-                return Ok((captured, flow));
+                return Ok((Buffer::default(), flow));
             }
 
             let default = slot_value(
@@ -470,7 +470,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             ComponentRender::Direct => {
                 return Ok(Buffer {
                     text: output.finish()?,
-                    parents: Vec::new(),
+                    ..Buffer::default()
                 });
             }
         };
@@ -594,6 +594,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     ) -> Result<Flow> {
         let mut captured = Buffer::default();
         let flow = self.nodes(body, eval, state, &mut captured)?;
+        if flow == Flow::CompleteRegion {
+            return Ok(flow);
+        }
         self.store_slot(
             name,
             slot_value(captured, attributes, eval, !self.env.plain_text),

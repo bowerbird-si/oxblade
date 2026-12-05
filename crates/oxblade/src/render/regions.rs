@@ -252,6 +252,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let translation_replacements = self.translation_replacements.take();
         let result = (|| {
             let mut out = self.buffers.pop().unwrap_or_default();
+            out.region_output = true;
             let mut view = ViewState {
                 program: Some(owner),
                 rows: Some(&body.rows),
@@ -259,6 +260,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 ..ViewState::default()
             };
             let flow = self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
+            out.region_output = false;
             if matches!(flow, Flow::Break(_) | Flow::Continue(_)) {
                 return Err(fault("break or continue crosses a region boundary"));
             }
