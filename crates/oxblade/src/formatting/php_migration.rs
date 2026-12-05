@@ -15,6 +15,9 @@ mod arrays_math;
 mod decode;
 pub(super) use decode::{contains_decoded_object, encode_decoded};
 
+/// Upper arity bound for PHP functions that take any number of arguments.
+const UNBOUNDED: usize = usize::MAX;
+
 pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
     dispatch!(name, args, {
         "is_array" => 1..=1, Ok(Value::Bool(is_array(args.value(0)?)));
@@ -24,7 +27,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "descending_range" => 2..=2, descending_range(args);
         "numeric_cmp" => 2..=2, numeric_cmp(args);
         "pow" => 2..=2, arrays_math::pow(args);
-        "array_merge" => 0..=usize::MAX, arrays_math::array_merge(args);
+        "array_merge" => 0..=UNBOUNDED, arrays_math::array_merge(args);
         "array_unique" => 1..=2, arrays_math::array_unique(args);
         "array_search" => 2..=3, arrays_math::array_search(args);
         "is_numeric" => 1..=1, Ok(Value::Bool(is_numeric(args.value(0)?)));
