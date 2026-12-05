@@ -25,7 +25,7 @@ concurrency:
 jobs:
   corpus:
     name: Pinned Blade migration and byte parity
-    runs-on: jog-4vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       PCRE2_SYS_STATIC: "1"
