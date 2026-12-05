@@ -4,9 +4,11 @@
 //! spans to errors returned here.
 //!
 mod arguments;
+mod character_offsets;
 mod dates;
 mod numbers;
 mod php_migration;
+mod php_replacement;
 mod php_strings;
 mod php_values;
 mod sprintf;

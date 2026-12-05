@@ -350,6 +350,12 @@ pub(super) fn equal<'a>(
     if is_collection(a) || is_collection(b) {
         return Ok(false);
     }
+    if let (Some(a), Some(b)) = (a.as_str(), b.as_str()) {
+        return limits.equal_text(a, b);
+    }
+    if let (Value::Html(a), Value::Html(b)) = (a, b) {
+        return limits.equal_text(a, b);
+    }
     limits.charge_copy(a)?;
     limits.charge_copy(b)?;
     Ok(match (normalized(a), normalized(b)) {
@@ -358,8 +364,7 @@ pub(super) fn equal<'a>(
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => a == b,
         (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => {
-            limits.charge_comparison(&a, &b)?;
-            a == b
+            limits.equal_text(&a, &b)?
         }
         (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(&a, &b),
         _ => false,

@@ -644,6 +644,22 @@ impl<'s> PhpView<'s> {
         })
     }
 
+    pub(super) fn charge_text_tree(&self, limits: CallLimits<'_>) -> Result<()> {
+        match self {
+            Self::Scalar(PhpKind::String(text)) => limits.charge_work(text.len())?,
+            Self::Array(entries) => {
+                for (key, value) in entries {
+                    if let PhpKeyRef::String(key) = key {
+                        limits.charge_work(key.len())?;
+                    }
+                    value.charge_text_tree(limits)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn into_owned(self) -> Result<PhpValue> {
         Ok(match self {
             Self::Scalar(PhpKind::Null) => PhpValue::Null,

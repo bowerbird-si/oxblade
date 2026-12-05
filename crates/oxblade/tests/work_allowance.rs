@@ -430,3 +430,290 @@ fn error_bag_checks_do_not_collect_messages() {
     assert_eq!(render("check").unwrap(), "true:true:false:invalid");
     work_error("collecting all messages", render("all").unwrap_err());
 }
+
+#[test]
+fn tiny_output_does_not_hide_traversal_cost() {
+    let source = json!({
+        "text": "a".repeat(8192) + "z",
+        "spaces": " ".repeat(8192) + "z",
+        "utf8": "é".repeat(8192) + "z",
+        "json_text": " ".repeat(8192) + "false",
+        "identifiers": "a".repeat(8192),
+        "list": (0..512).collect::<Vec<_>>(),
+        "array": (0..512).rev().collect::<Vec<_>>(),
+        "rows": (0..512).map(|id| json!({"id": id, "value": id})).collect::<Vec<_>>(),
+        "false_row": (0..512).map(|i| i + usize::from(i == 511)).collect::<Vec<_>>(),
+        "map": (0..512).map(|i| (format!("item{i}"), json!(i))).collect::<serde_json::Map<_, _>>(),
+        "nested": { "nested key": { "key": "<&".repeat(4096) } },
+        "needle": "a".repeat(2048),
+        "dictionary": { "aa": "x", "aaaa": "y" },
+        "noop_terms": vec!["no"; 20],
+        "slug_terms": (0..20).map(|id| (format!("no{id}"), json!("x"))).collect::<serde_json::Map<_,_>>(),
+        "noop_regex": vec!["/no/"; 20],
+        "short": "a".repeat(128),
+        "replacement": "a".repeat(480),
+        "growing_terms": ["x", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+    });
+    let cases = [
+        // Traversals that compute a position or count rather than emit the input.
+        (
+            "PHP mb_substr forward",
+            "php::mb_substr(utf8, 8192, 1)",
+            400,
+        ),
+        (
+            "PHP mb_substr backward",
+            "php::mb_substr(utf8, -8192, 1)",
+            400,
+        ),
+        (
+            "PHP mb_strimwidth",
+            "php::mb_strimwidth(utf8, 8192, 1)",
+            400,
+        ),
+        ("PHP mb_strlen", "php::mb_strlen(utf8)", 400),
+        ("PHP mb_strpos", "php::mb_strpos(utf8, 'z')", 400),
+        ("PHP mb_strwidth", "php::mb_strwidth(utf8)", 400),
+        (
+            "PHP mb_str_split",
+            "php::mb_str_split(utf8, 100000).len()",
+            400,
+        ),
+        ("PHP substr_count", "php::substr_count(text, 'z')", 400),
+        ("PHP str_word_count", "php::str_word_count(text)", 400),
+        (
+            "Laravel substring forward",
+            "str::substr(utf8, 8192, 1)",
+            400,
+        ),
+        (
+            "Laravel substring negative length",
+            "str::substr(utf8, 0, -8192)",
+            400,
+        ),
+        (
+            "UTF-8 alias slice",
+            "str::substr(utf8, 8192, 1, 'UTF8')",
+            400,
+        ),
+        (
+            "UTF-16 decoding",
+            "str::substr(utf8, 0, 0, 'UTF-16LE').len()",
+            400,
+        ),
+        ("fluent character offset", "utf8.char_at(8192)", 400),
+        (
+            "positive and negative take",
+            "utf8.take(8192).take(-8192).len()",
+            400,
+        ),
+        ("Laravel character length", "str::length(utf8)", 400),
+        ("Laravel position", "utf8.position('z')", 400),
+        (
+            "Laravel substring replacement",
+            "text.substr_replace('', 0).len()",
+            400,
+        ),
+        (
+            "Laravel limit walks whitespace",
+            "spaces.limit(8192, '').len()",
+            400,
+        ),
+        (
+            "Laravel limit strips markup/whitespace",
+            "spaces.limit(1, '', true).len()",
+            400,
+        ),
+        ("Laravel word limit", "spaces.words(1, '').len()", 400),
+        ("prefix/suffix work", "text.unwrap(needle).len()", 400),
+        ("before", "text.before('z').len()", 400),
+        ("after", "text.after('z').len()", 400),
+        ("between", "text.between('?', 'z').len()", 400),
+        ("excerpt", "text.excerpt('z', {radius: 0}).len()", 400),
+        ("contains", "str::contains(text, 'absent')", 400),
+        ("contains_all", "text.contains_all(['a', 'z'])", 400),
+        ("starts_with", "str::starts_with(text, needle)", 400),
+        ("ends_with", "str::ends_with(text, needle)", 400),
+        ("wildcard", "str::is('z*', text)", 400),
+        ("is_json", "str::is_json(json_text)", 400),
+        ("is_ascii", "str::is_ascii(identifiers)", 400),
+        ("regex is_match", "text.is_match('/z/')", 400),
+        ("regex match_first", "text.match('/z/')", 400),
+        ("regex match_all", "text.match_all('/z/').len()", 400),
+        (
+            "regex callback replacement",
+            "text.replace_matches(['/a+/', '/z/'], |_| '').len()",
+            400,
+        ),
+        // The per-pass allowance is larger than one input, so these rows
+        // detect missing late or no-match passes rather than the first debit.
+        (
+            "PHP str_replace no-match list",
+            "php::str_replace(noop_terms, '', short).len()",
+            1900,
+        ),
+        (
+            "PHP str_ireplace no-match list",
+            "php::str_ireplace(noop_terms, '', short).len()",
+            1900,
+        ),
+        (
+            "PHP str_replace intermediate growth",
+            "php::str_replace(growing_terms, [replacement], 'x').len()",
+            3000,
+        ),
+        (
+            "PHP str_ireplace intermediate growth",
+            "php::str_ireplace(growing_terms, [replacement], 'X').len()",
+            3000,
+        ),
+        (
+            "PHP strtr dictionary",
+            "php::strtr(text, dictionary).len()",
+            400,
+        ),
+        (
+            "Laravel replace passes",
+            "str::replace(noop_terms, '', short).len()",
+            1900,
+        ),
+        (
+            "Laravel replace insensitive",
+            "str::replace(noop_terms, 'x', short, false).len()",
+            1900,
+        ),
+        (
+            "Laravel remove passes",
+            "str::remove(noop_terms, short).len()",
+            1900,
+        ),
+        (
+            "Laravel deduplicate passes",
+            "short.deduplicate_with(noop_terms).len()",
+            1900,
+        ),
+        ("Laravel swap", "text.swap(dictionary).len()", 400),
+        (
+            "slug dictionary passes",
+            "short.slug('-', None, slug_terms).len()",
+            1900,
+        ),
+        ("regex pattern attempts", "short.is_match(noop_regex)", 1900),
+        (
+            "regex replacement stages",
+            "short.replace_matches(noop_regex, '').len()",
+            1900,
+        ),
+        // Formatter construction and encoders. Render only length or count.
+        ("repeat", "str::repeat('a', 8192).len()", 400),
+        ("PHP repeat", "php::str_repeat('a', 8192).len()", 400),
+        ("padding", "str::pad_right('a', 8192).len()", 400),
+        ("PHP padding", "php::str_pad('a', 8192).len()", 400),
+        (
+            "sprintf produced width",
+            "php::sprintf('%8192s','a').len()",
+            400,
+        ),
+        ("append", "'x'.append(text).len()", 400),
+        ("prepend", "'x'.prepend(text).len()", 400),
+        ("case transform", "text.upper().len()", 400),
+        ("trim", "spaces.trim().len()", 400),
+        ("Markdown", "str::markdown(text).len()", 400),
+        ("base64", "php::base64_encode(text).len()", 400),
+        ("URL encoding", "php::urlencode(utf8).len()", 400),
+        ("escaping", "php::htmlspecialchars(text).len()", 400),
+        ("CRC32", "php::crc32(text)", 400),
+        ("json encoding", "json(text).to_string().len()", 400),
+        ("js encoding", "js(text).to_string().len()", 400),
+        (
+            "PHP query encoding",
+            "php::http_build_query(nested).len()",
+            400,
+        ),
+        ("query path and encoding", "nested.query().len()", 400),
+        (
+            "translation replacements",
+            "__(':key', {key: text}).len()",
+            400,
+        ),
+        // Collection materialization, recursive comparison, selection, ordering,
+        // transforms, aggregation, callbacks, mutation and construction.
+        ("late unequal item", "list == false_row", 120),
+        ("recursive equivalence", "list == array.sort()", 120),
+        ("deduplicate", "list.unique().len()", 120),
+        ("set comparisons", "list.diff(array).len()", 120),
+        ("sort", "array.sort().len()", 120),
+        ("flatten", "rows.flatten().len()", 120),
+        ("group", "rows.group_by('id').len()", 120),
+        ("select", "rows.where('id', 511).len()", 120),
+        ("pluck", "rows.pluck('value').len()", 120),
+        ("map callback", "list.map(|i| i + 1).len()", 120),
+        ("filter callback", "list.filter(|i| i == 511).len()", 120),
+        (
+            "reduce callback",
+            "list.reduce(|total, i| total + i, 0)",
+            120,
+        ),
+        ("ordinary aggregation", "list.sum()", 120),
+        ("join", "list.join(',').len()", 120),
+        ("PHP implode", "php::implode(',', list).len()", 120),
+        ("native collection JSON", "rows.to_json().len()", 120),
+        ("dot paths", "map.dot().len()", 120),
+        ("range", "collection::range(0, 8192).len()", 400),
+        ("times", "collection::times(8192).len()", 400),
+        ("PHP array fill", "php::array_fill(0, 8192, 'a').len()", 400),
+    ];
+    for (helper, expression, limit) in cases {
+        let template = format!("{{{{ {expression} }}}}");
+        let loader = || MemoryLoader::new().view("page", template.clone());
+        let ordinary = Environment::builder(loader())
+            .build()
+            .render_json("page", &source)
+            .unwrap_or_else(|error| panic!("{helper} ({expression}): {error}"));
+        assert!(ordinary.len() <= 16, "{helper}: {ordinary}");
+        let restricted = Environment::builder(loader())
+            .work_limit(limit)
+            .build()
+            .render_json("page", &source)
+            .unwrap_err();
+        work_error(helper, restricted);
+    }
+}
+
+#[test]
+fn metadata_and_nearby_boundaries_do_not_scan_the_input() {
+    let input = "a".repeat(65_536) + "z";
+    let rows = (0..16_384).collect::<Vec<_>>();
+    let other = std::iter::once(-1).chain(1..16_384).collect::<Vec<_>>();
+    let source = json!({"text": input, "rows": rows, "different_first": other, "text_other": "b".to_owned() + &"a".repeat(65_535) + "z"});
+    for (expression, expected) in [
+        ("text.len()", "65537"),
+        ("php::strlen(text)", "65537"),
+        ("str::length(text, '8bit')", "65537"),
+        ("rows.len()", "16384"),
+        ("rows.is_empty()", "false"),
+        ("rows.first()", "0"),
+        ("rows.last()", "16383"),
+        ("rows == different_first", "false"),
+        ("rows == [0]", "false"),
+        ("text == 'a'", "false"),
+        ("text == text_other", "false"),
+        ("php::substr(text, -1, 1)", "z"),
+        ("str::substr(text, 0, 1, '8bit')", "a"),
+        ("str::substr(text, -1, 1)", "z"),
+        ("text.char_at(-1)", "z"),
+        ("text.take(1)", "a"),
+        ("php::mb_substr(text, -1, 1)", "z"),
+        ("php::mb_strimwidth(text, 0, 1)", "a"),
+    ] {
+        let template = format!("{{{{ {expression} }}}}");
+        let env = Environment::builder(MemoryLoader::new().view("page", template))
+            .work_limit(128)
+            .build();
+        assert_eq!(
+            env.render_json("page", &source).unwrap(),
+            expected,
+            "{expression}"
+        );
+    }
+}

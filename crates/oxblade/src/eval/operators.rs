@@ -108,12 +108,25 @@ fn equal_at(
         return Err(incompatible(left, right));
     }
     if crate::collections::is_collection(left) && crate::collections::is_collection(right) {
-        if crate::collections::size(left) > 100_000 || crate::collections::size(right) > 100_000 {
+        let left_len = crate::collections::size(left);
+        let right_len = crate::collections::size(right);
+        // The old map comparison reads the right size without enumerating it.
+        // Keep the legacy entry cap on the left, and on both sides for lists.
+        if left_len <= 100_000 && left.type_name() == "map" && left_len != right_len {
+            return Ok(false);
+        }
+        if left_len > 100_000 || right_len > 100_000 {
             return Err(crate::value::expansion_error());
         }
         return crate::collections::equal_collection(left, right, limits, |left, right| {
             equal_at(left, right, depth + 1, limits)
         });
+    }
+    if let (Some(a), Some(b)) = (left.as_str(), right.as_str()) {
+        return limits.equal_text(a, b);
+    }
+    if let (Value::Html(a), Value::Html(b)) = (left, right) {
+        return limits.equal_text(a, b);
     }
     limits.charge_copy(left)?;
     limits.charge_copy(right)?;
@@ -123,8 +136,7 @@ fn equal_at(
         (Value::Int(left), Value::Int(right)) => left == right,
         (Value::Float(left), Value::Float(right)) => left == right,
         (Value::Str(left), Value::Str(right)) | (Value::Html(left), Value::Html(right)) => {
-            limits.charge_comparison(&left, &right)?;
-            left == right
+            limits.equal_text(&left, &right)?
         }
         _ if left.type_name() == "list" => {
             if let Some(budget) = limits.work {

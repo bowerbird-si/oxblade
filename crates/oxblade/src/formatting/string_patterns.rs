@@ -372,6 +372,26 @@ fn expand_template(
     Ok(output)
 }
 
+// Slug separator runs use PHP replacement syntax with only capture zero.
+pub(super) fn expand_run_separator(
+    template: &str,
+    run: &str,
+    output: &mut String,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<()> {
+    limits.charge_work(template.len())?;
+    template_parts(template, |part| {
+        let text = match part {
+            TemplatePart::Text(text) => text,
+            TemplatePart::Capture(0) => run,
+            TemplatePart::Capture(_) => "",
+        };
+        limits.charge_work(text.len())?;
+        output.push_str(text);
+        Ok(())
+    })
+}
+
 enum TemplatePart<'s> {
     Text(&'s str),
     Capture(usize),
@@ -537,9 +557,12 @@ fn replace_bytes<'a>(
             if let Some(callback) = callback.as_deref_mut() {
                 let mut values = Vec::new();
                 let groups = captures.get(captured_to + 1..boundary).unwrap_or_default();
-                let groups = groups.iter().map_while(|part| match part {
-                    laravel::SplitPart::Offset(bytes, offset) if *offset >= 0 => Some(*bytes),
-                    _ => None,
+                // Delimiter captures already omit unmatched trailing groups.
+                // Interior gaps are emitted as empty captures at offset -1.
+                let groups = groups.iter().map(|part| match part {
+                    laravel::SplitPart::Text(bytes) | laravel::SplitPart::Offset(bytes, _) => {
+                        *bytes
+                    }
                 });
                 for bytes in std::iter::once(whole).chain(groups) {
                     let capture = std::str::from_utf8(bytes)

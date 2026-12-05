@@ -51,6 +51,24 @@ impl CallLimits<'_> {
         self.charge_work(left.len().min(right.len()))
     }
 
+    pub(crate) fn equal_text(self, a: &str, b: &str) -> Result<bool> {
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        if self.work.is_none() {
+            return Ok(a == b);
+        }
+        // Compare small chunks to keep the fast length check and early exit,
+        // without replacing the standard library's byte comparison.
+        for (a, b) in a.as_bytes().chunks(64).zip(b.as_bytes().chunks(64)) {
+            self.charge_work(a.len())?;
+            if a != b {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn build_text(self, bytes: Option<usize>) -> Result<()> {
         self.check_bytes(bytes)?;
         self.charge_work(bytes.unwrap_or_default())

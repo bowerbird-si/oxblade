@@ -1,6 +1,6 @@
 use super::arguments::{Args, formatted, slice_bytes, string, text_list};
 use super::php_values::{PhpView, from_php};
-use super::{dispatch, upstream};
+use super::{character_offsets, dispatch, upstream};
 use crate::error::Result;
 use crate::value::Value;
 use laravel_rust_format_core::{php::PhpValue, str as laravel};
@@ -30,7 +30,13 @@ pub(super) fn subject_first<'a>(
         "start" => 1..=1, formatted(laravel::start(scan()?, args.str(0)?));
         "finish" => 1..=1, formatted(laravel::finish(scan()?, args.str(0)?));
         "wrap" => 1..=2, formatted(laravel::wrap_with(scan()?, args.str(0)?, args.opt_str(1)?.unwrap_or(args.str(0)?)));
-        "unwrap" => 1..=2, slice_bytes(laravel::unwrap_with(subject.clone()?, args.str(0)?, args.opt_str(1)?.unwrap_or(args.str(0)?)), args.limits);
+        "unwrap" => 1..=2, {
+            let text = subject.clone()?;
+            let start = args.str(0)?;
+            let end = args.opt_str(1)?.unwrap_or(start);
+            args.limits.charge_work(start.len().min(text.len()).saturating_add(end.len().min(text.len())))?;
+            slice_bytes(laravel::unwrap_with(text, start, end), args.limits)
+        };
         "counted" => 1..=1, formatted(laravel::counted(scan()?, args.number(0)?));
         "is_ascii" => 0..=0, Ok(Value::Bool(laravel::is_ascii(scan()?)));
         "is_json" => 0..=0, Ok(Value::Bool(laravel::is_json(scan()?)));
@@ -52,25 +58,36 @@ pub(super) fn subject_first<'a>(
             Ok(laravel::excerpt_with(scan()?, args.str_or(0, "")?, radius, omission)
                 .map_or(Value::Null, Value::string))
         };
-        "length" => 0..=1, length(scan()?, args.opt_str(0)?);
+        "length" => 0..=1, length(subject.clone()?, args.opt_str(0)?, args.limits);
         "position" => 1..=3, position(scan()?, args.str(0)?, args.int_or(1, 0)?, args.opt_str(2)?);
         "substr" => 1..=3, {
             let subject = subject.clone()?;
             let start = args.int(0)?;
             let count = args.opt_int(1)?;
             match args.opt_str(2)? {
-                Some(encoding) => slice_bytes(upstream(laravel::substr_encoded(subject, start, count, encoding))?, args.limits),
-                None => slice_bytes(laravel::substr_with(subject, start, count), args.limits),
+                Some(encoding) if !character_offsets::utf8(encoding, args.limits)? => {
+                    let bytes = character_offsets::encoded_substring(subject, start, count, encoding, args.limits)?;
+                    slice_bytes(bytes, args.limits)
+                }
+                _ => slice_bytes(character_offsets::substring(subject, start, count, args.limits)?, args.limits),
             }
         };
         "char_at" => 1..=1, {
-            let character = laravel::char_at(subject.clone()?, args.int(0)?);
+            let text = subject.clone()?;
+            let position = args.int(0)?;
+            let character = character_offsets::boundary(text, position, args.limits)?
+                .and_then(|offset| text[offset..].chars().next().map(|ch| &text[offset..offset + ch.len_utf8()]));
             character.map_or_else(|| {
                 args.limits.charge_work(1)?;
                 Ok(Value::Bool(false))
             }, |text| slice_bytes(text, args.limits))
         };
-        "take" => 1..=1, slice_bytes(laravel::take(subject.clone()?, args.int(0)?), args.limits);
+        "take" => 1..=1, {
+            let text = subject.clone()?;
+            let n = args.int(0)?;
+            let (start, count) = if n < 0 { (n, None) } else { (0, Some(n)) };
+            slice_bytes(character_offsets::substring(text, start, count, args.limits)?, args.limits)
+        };
         "substr_count" => 1..=3, count(scan()?, args.str(0)?, args.int_or(1, 0)?, args.opt_int(2)?);
         "explode" => 1..=2, Ok(text_list(upstream(laravel_rust_format_core::php::explode(
             args.str(0)?, scan()?, args.int_or(1, i64::MAX)?
@@ -161,9 +178,10 @@ pub(super) fn wildcard<'a>(
 ) -> Option<Result<Value<'a>>> {
     Some((|| {
         args.check(options, options + 1)?;
+        let patterns = args.string_or_list(pattern)?;
         let text = subject?;
         let sensitive = args.bool_or(options, false)?;
-        for pattern in args.string_or_list(pattern)? {
+        for pattern in patterns {
             args.limits.charge_work(
                 1usize
                     .saturating_add(pattern.len())
@@ -200,11 +218,16 @@ pub(super) fn substr_replace<'a>(
             if args.is_null(index) {
                 Ok(PhpValue::Null)
             } else {
-                PhpView::bounded(args.value(index)?, &mut limits)?.into_owned()
+                let value = PhpView::bounded(args.value(index)?, &mut limits)?;
+                value.charge_text_tree(limits)?;
+                value.into_owned()
             }
         };
         let subject = match receiver {
-            Some(receiver) => PhpValue::String(receiver.to_owned()),
+            Some(receiver) => {
+                args.limits.charge_work(receiver.len())?;
+                PhpValue::String(receiver.to_owned())
+            }
             None => php_value(0)?,
         };
         let result = upstream(laravel::substr_replace_values(
@@ -217,10 +240,22 @@ pub(super) fn substr_replace<'a>(
     })())
 }
 
-pub(super) fn length<'a>(subject: &str, encoding: Option<&str>) -> Result<Value<'a>> {
+pub(super) fn length<'a>(
+    subject: &str,
+    encoding: Option<&str>,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<Value<'a>> {
     let len = match encoding {
-        Some(encoding) => upstream(laravel::length_with(subject, encoding))?,
-        None => laravel::length(subject),
+        Some(encoding) => {
+            if character_offsets::utf8(encoding, limits)? || character_offsets::utf16(encoding) {
+                limits.charge_work(subject.len())?;
+            }
+            upstream(laravel::length_with(subject, encoding))?
+        }
+        None => {
+            limits.charge_work(subject.len())?;
+            laravel::length(subject)
+        }
     };
     Ok(Value::Int(len as i64))
 }

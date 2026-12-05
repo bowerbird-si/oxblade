@@ -1,6 +1,6 @@
 use super::arguments::{Args, formatted, slice_bytes, text_bytes, text_list};
 use super::php_values::{PhpView, from_php};
-use super::{dispatch, string_search, upstream};
+use super::{character_offsets, dispatch, php_replacement, string_search, upstream};
 use crate::error::Result;
 use crate::value::Value;
 use laravel_rust_format_core::php::{self, AsPhpValue, PhpKind};
@@ -27,17 +27,24 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "strrev" => 1..=1, text_bytes(php::strrev(args.scan(0)?));
         "substr" => 2..=3, slice_bytes(php::substr(args.str(0)?, args.int(1)?, args.opt_int(2)?), args.limits);
         "strlen" => 1..=1, Ok(Value::Int(upstream(php::strlen(&view(0)?))? as i64));
-        "mb_substr" => 2..=3, slice_bytes(upstream(php::mb_substr(args.str(0)?, args.int(1)?, args.opt_int(2)?))?, args.limits);
-        "mb_strlen" => 1..=2, string_search::length(args.scan(0)?, args.opt_str(1)?);
+        "mb_substr" => 2..=3, {
+            let text = args.str(0)?;
+            let start = args.int(1)?;
+            let count = args.opt_int(2)?;
+            // Preserve upstream's argument checks without scanning the subject.
+            upstream(php::mb_substr("", start, count))?;
+            slice_bytes(character_offsets::substring(text, start, count, args.limits)?, args.limits)
+        };
+        "mb_strlen" => 1..=2, string_search::length(args.str(0)?, args.opt_str(1)?, args.limits);
         "mb_strpos" => 2..=4, string_search::position(args.scan(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_str(3)?);
         "substr_count" => 2..=4, string_search::count(args.scan(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_int(3)?);
         "mb_strtoupper" => 1..=1, formatted(laravel_rust_format_core::str::upper(args.scan(0)?));
         "mb_strtolower" => 1..=1, formatted(laravel_rust_format_core::str::lower(args.scan(0)?));
         "mb_strwidth" => 1..=1, Ok(Value::Int(php::mb_strwidth(args.scan(0)?) as i64));
         "mb_strimwidth" => 3..=4, {
-            let output = upstream(php::mb_strimwidth(
-                args.str(0)?, args.int(1)?, args.int(2)?, args.str_or(3, "")?
-            ))?;
+            let output = character_offsets::trim_width(
+                args.str(0)?, args.int(1)?, args.int(2)?, args.str_or(3, "")?, args.limits
+            )?;
             args.limits.charge_work(output.len().saturating_add(1))?;
             formatted(output)
         };
@@ -75,18 +82,25 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "rawurlencode" => 1..=1, formatted(php::rawurlencode(args.scan(0)?));
         "urldecode" => 1..=1, text_bytes(php::urldecode(args.scan(0)?));
         "rawurldecode" => 1..=1, text_bytes(php::rawurldecode(args.scan(0)?));
-        "http_build_query" | "http_build_query_with" => 1..=4, formatted(upstream(php::http_build_query_with(
-            &view(0)?, args.str_or(1, "")?, args.opt_str(2)?.unwrap_or("&"),
-            php::QueryEncoding::from_php(args.int_or(3, 1)?)
-        ))?);
+        "http_build_query" | "http_build_query_with" => 1..=4, {
+            let value = view(0)?;
+            let prefix = args.str_or(1, "")?;
+            let separator = args.opt_str(2)?.unwrap_or("&");
+            let mode = php::QueryEncoding::from_php(args.int_or(3, 1)?);
+            value.charge_text_tree(args.limits)?;
+            let output = upstream(php::http_build_query_with(&value, prefix, separator, mode))?;
+            args.limits.charge_work(output.len())?;
+            formatted(output)
+        };
         "base64_encode" => 1..=1, formatted(php::base64_encode(args.scan(0)?));
         "base64_decode" | "base64_decode_with" => 1..=2,
             php::base64_decode_with(args.scan(0)?, args.bool_or(1, false)?).map_or(Ok(Value::Bool(false)), text_bytes);
         "bin2hex" => 1..=1, formatted(php::bin2hex(args.scan(0)?));
         "crc32" => 1..=1, Ok(Value::Int(php::crc32(args.scan(0)?).into()));
-        "strtr" => 2..=2, formatted(upstream(php::strtr(args.scan(0)?, &view(1)?))?);
-        "str_replace" => 3..=3, Ok(from_php(&upstream(php::str_replace(&view(0)?, &view(1)?, &view(2)?))?.0));
-        "str_ireplace" => 3..=3, Ok(from_php(&upstream(php::str_ireplace(&view(0)?, &view(1)?, &view(2)?))?.0));
+        "strtr" => 2..=2, formatted(php_replacement::translate(args.str(0)?, &view(1)?, args.limits)?);
+        "str_replace" | "str_ireplace" => 3..=3, Ok(from_php(&php_replacement::replace(
+            &view(0)?, &view(1)?, &view(2)?, name == "str_ireplace", args.limits
+        )?));
         "strip_tags" => 1..=2, {
             let allowed = if args.len() == 1 { PhpView::Scalar(php::PhpKind::Null) } else { view(1)? };
             formatted(php::strip_tags(args.scan(0)?, &allowed))

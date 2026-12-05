@@ -179,6 +179,8 @@ fn differential_helper_table() {
             "tight output typed display" => Some("0123456789abcdef20"),
             "tight output slot" => Some("0123456789abcdef30"),
             "callbacks with raw regex intermediates" => Some("é"),
+            "interior unmatched regex capture" => Some("b||b"),
+            "unequal map sizes" => Some("false"),
             "errors" => Some(
                 "2|true|true|false|&lt;first&gt;||&lt;first&gt;,other|&lt;first&gt;,other,last|&lt;first&gt;",
             ),
@@ -218,6 +220,35 @@ fn differential_helper_table() {
         "bad_capture": [r"/\xC3/", r"/\xA9/"],
         "bad_output": [r"/^(?=.)/", r"/(?=\xA9)/"],
     });
+    let long_map = (0..100_001)
+        .map(|index| (format!("key{index}"), json!(index)))
+        .collect::<serde_json::Map<_, _>>();
+    let map_data = json!({"small": {"one": 1}, "large": long_map});
+    let map_options = Options {
+        limits: Limits {
+            expansion: 210_000,
+            ..Limits::default()
+        },
+        ..Options::default()
+    };
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("map-size", "{{ small == large }}")
+            .view("map-size-legacy-left-cap", "{{ large == small }}"),
+    )
+    .options(map_options)
+    .build();
+    record(
+        "unequal map sizes",
+        env.render_json("map-size", &map_data),
+        false,
+    );
+    record(
+        "legacy left map entry cap",
+        env.render_json("map-size-legacy-left-cap", &map_data),
+        true,
+    );
+
     let cases = [
         ("raw PHP substr", r"php::substr(large, 0, 1)"),
         ("Laravel substr", r"str::substr(large, 0, 1)"),
@@ -307,6 +338,47 @@ fn differential_helper_table() {
     }
 
     for (name, template, error) in [
+        (
+            "interior unmatched regex capture",
+            "{{ 'b'.replace_matches(['/(a)?(b)/','/z/'], |hit| hit.join('|')) }}",
+            false,
+        ),
+        ("wildcard checks pattern first", "{{ str::is(1, 2) }}", true),
+        (
+            "wildcard checks subject before flags",
+            "{{ str::is('*', 2, 'invalid') }}",
+            true,
+        ),
+        (
+            "native regex checks subject before pattern",
+            "{{ str::is_match(1, 2) }}",
+            true,
+        ),
+        (
+            "replace checks subject before flags",
+            "{{ str::replace(1, 2, 3, 'invalid') }}",
+            true,
+        ),
+        (
+            "PHP replacement scalar/list validation",
+            "{{ php::str_replace('a', ['b'], 'a') }}",
+            true,
+        ),
+        (
+            "PHP staged replacements preserve ordering and coercion",
+            "{{ json(php::str_replace(['a', 'b', '', 3], ['b', 'C', '!'], {'0': 'ab3', '08': false, 'k': [1]})) }}|{{ php::str_ireplace(['é', 'a', 'B'], ['b', 'b', '!'], 'Aé Éb') }}",
+            false,
+        ),
+        (
+            "PHP multibyte offset range error",
+            "{{ php::mb_substr('é', -9223372036854775807 - 1, 1) }}",
+            true,
+        ),
+        (
+            "signed and encoded slice parity",
+            "{{ json(['é猫z'.substr(-7, -1), 'é猫z'.substr(2, -2), 'é猫z'.char_at(-4), 'é猫z'.char_at(-3), str::substr('é猫z', -1, 1, 'UTF8'), php::mb_substr('é猫z', -2, -1), php::mb_strimwidth('é猫z', -2, -1), str::limit(' <b>Tea</b> time', 7, '!', true)]) }}",
+            false,
+        ),
         (
             "callbacks with raw regex intermediates",
             "{{ subject.replace_matches(colon, |hit| if hit[0] == '' { ':' } else { '' }) }}",

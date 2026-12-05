@@ -186,6 +186,65 @@ async fn css_inlining_spends_the_remaining_mail_render_budget() {
 }
 
 #[tokio::test]
+async fn ordinary_mail_keeps_legacy_output_with_extension_ceiling() {
+    use oxblade::engine::{Limits, Options};
+
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/message.blade.html",
+        "<x-mail::layout />",
+    );
+    write(
+        root.path(),
+        "resources/views/vendor/mail/html/layout.blade.html",
+        &"<p>x</p>".repeat(32),
+    );
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| {
+                    builder.options(Options {
+                        limits: Limits {
+                            output: 1_000,
+                            ..Limits::default()
+                        },
+                        ..Options::default()
+                    })
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let family = "test".repeat(50);
+        let css = format!("p {{ font-family: {family}; }}");
+        let html = view("message", ())
+            .with_html("__oxblade_mail_theme", Html::raw(css))
+            .render()
+            .unwrap();
+        let actual = html.as_str();
+        assert_eq!(actual.len(), 7_558);
+        let paragraph = format!("<p style=\"font-family: {family};\">x</p>");
+        let expected = format!(
+            concat!(
+                "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.0 Transitional//EN\" ",
+                "\"http://www.w3.org/TR/REC-html40/loose.dtd\">\n",
+                "<html><body>\n{}\n</body></html>"
+            ),
+            [paragraph.as_str(); 32].join("\n")
+        );
+        assert_bytes(
+            "ordinary mail with an extension ceiling",
+            "HTML",
+            actual,
+            &expected,
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn mail_finalization_respects_a_tighter_extension_ceiling_with_shared_budget() {
     use oxblade::engine::{Limits, Options, RenderBudget, RequestContext, SharedBudget};
     use oxblade_laravel::render_view_with_request;
@@ -236,8 +295,6 @@ async fn mail_finalization_respects_a_tighter_extension_ceiling_with_shared_budg
         request.budget = Some(probe.clone());
         let css = format!("p {{ font-family: {}; }}", "test".repeat(50));
         let expanded = view("message", ()).with_html("__oxblade_mail_theme", Html::raw(css));
-        // Ordinary mail keeps its adapter output ceiling as in v0.3.2.
-        assert!(expanded.render().unwrap().as_str().contains("font-family"));
         let Err(error) = render_view_with_request(&expanded, &request) else {
             panic!("mail finalization escaped the extension ceiling");
         };

@@ -1,5 +1,5 @@
 use super::arguments::{Args, formatted, from_number, string, text_bytes, text_list};
-use super::{dispatch, render_error, string_patterns, string_search, upstream};
+use super::{character_offsets, dispatch, render_error, string_patterns, string_search, upstream};
 use crate::error::Result;
 use crate::value::{Arg, Value};
 use laravel_rust_format_core::str as laravel;
@@ -65,8 +65,6 @@ fn subject_first<'a>(
                 | "prepend"
                 | "limit"
                 | "limit_with"
-                | "words"
-                | "words_with"
                 | "pad_both"
                 | "pad_both_with"
                 | "pad_left"
@@ -98,22 +96,46 @@ fn subject_first<'a>(
         "ascii" | "ascii_with" => 0..=1, formatted(laravel::ascii_with(subject()?, args.str_or(0, "en")?));
         "slug" | "slug_with" => 0..=3, {
             let subject = subject()?;
-            let mut slug = laravel::Slug::new().separator(args.str_or(0, "-")?);
-            if args.len() >= 2 {
-                slug = slug.language(args.opt_str(1)?);
-            }
+            let separator = args.str_or(0, "-")?;
+            let mut slug = laravel::Slug::new().separator(separator);
+            let language = if args.len() >= 2 {
+                let language = args.opt_str(1)?;
+                slug = slug.language(language);
+                language
+            } else {
+                Some("en")
+            };
             if args.len() == 3 {
-                slug = slug.dictionary(args.string_map(2)?);
+                let dictionary = args.string_map(2)?;
+                meter_slug_dictionary(subject, separator, language, &dictionary, args)?;
+                slug = slug.dictionary(dictionary);
             }
             formatted(slug.apply(subject))
         };
         "limit" | "limit_with" => 0..=3, {
-            let limit = count(args, 0, 100)?;
-            let mut limit = laravel::Limit::new(limit).end(args.str_or(1, "...")?);
-            if args.bool_or(2, false)? {
+            let width = count(args, 0, 100)?;
+            let end = args.str_or(1, "...")?;
+            let preserve_words = args.bool_or(2, false)?;
+            let text = subject()?;
+            let probe_count = i64::try_from(width).unwrap_or(i64::MAX).saturating_add(1);
+            let boundary = character_offsets::boundary(text, probe_count, args.limits)?;
+            let probe = boundary.map_or(text, |index| &text[..index]);
+            let mut limit = laravel::Limit::new(width).end(end);
+            let input = if preserve_words {
                 limit = limit.preserve_words();
-            }
-            let output = limit.apply(subject()?);
+                args.limits.charge_work(probe.len())?;
+                // This prefix is unaffected by strip_tags, trimming or line
+                // collapse, and already contains the scalar after the cut.
+                if boundary.is_some() && probe.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+                    probe
+                } else {
+                    text
+                }
+            } else {
+                probe
+            };
+            args.limits.charge_work(input.len())?;
+            let output = limit.apply(input);
             args.limits.charge_work(output.len().saturating_add(1))?;
             formatted(output)
         };
@@ -320,7 +342,7 @@ fn deduplicate_with(
     Ok(current)
 }
 
-fn swap(
+pub(super) fn swap(
     map: &[(&str, &str)],
     subject: &str,
     limits: crate::library::CallLimits<'_>,
@@ -364,6 +386,63 @@ fn swap(
         tail = &tail[length..];
     }
     Ok(output)
+}
+
+// Stage a custom dictionary for accounting only. The upstream Slug still
+// supplies the result and owns all lowercasing, filtering and trimming.
+fn meter_slug_dictionary(
+    subject: &str,
+    separator: &str,
+    language: Option<&str>,
+    dictionary: &[(&str, &str)],
+    args: Args<'_, '_, '_>,
+) -> Result<()> {
+    use std::borrow::Cow;
+
+    if args.limits.work.is_none() || dictionary.is_empty() {
+        return Ok(());
+    }
+
+    let text = match language {
+        Some(language) if !matches!(language, "" | "0") => {
+            args.limits.charge_work(subject.len())?;
+            Cow::Owned(laravel::ascii_with(subject, language))
+        }
+        _ => Cow::Borrowed(subject),
+    };
+    args.limits.charge_work(text.len())?;
+    let flip = if separator == "-" { '_' } else { '-' };
+    let mut current = Cow::Borrowed(text.as_ref());
+    if text.contains(flip) {
+        let mut output = String::new();
+        let mut rest = text.as_ref();
+        while let Some(index) = rest.find(flip) {
+            let (prefix, run) = rest.split_at(index);
+            let tail = run.trim_start_matches(flip);
+            args.limits.charge_work(prefix.len())?;
+            output.push_str(prefix);
+            string_patterns::expand_run_separator(
+                separator,
+                &run[..run.len() - tail.len()],
+                &mut output,
+                args.limits,
+            )?;
+            rest = tail;
+        }
+        args.limits.charge_work(rest.len())?;
+        output.push_str(rest);
+        current = Cow::Owned(output);
+    }
+    for &(from, to) in dictionary {
+        if from.is_empty() {
+            continue;
+        }
+        args.limits
+            .charge_work(separator.len().saturating_mul(2).saturating_add(to.len()))?;
+        let replacement = format!("{separator}{to}{separator}");
+        current = Cow::Owned(replace_one(args, from, &replacement, &current, true)?);
+    }
+    args.limits.charge_work(current.len())
 }
 
 fn replace_one(
