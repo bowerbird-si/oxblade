@@ -4,6 +4,7 @@ use crate::{
     ast::{Condition, ConditionKind, EchoKind, Expr, ExprKind, InlineKind, Literal},
     error::Result,
     eval::Evaluator,
+    extend::DirectiveArgs,
     library::{self, boolean, fault, integer, key, string},
     value::{Value, ValueMap},
 };
@@ -153,7 +154,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             | Extends | ExtendsFirst => self.include(kind, args, eval, state, out, span)?,
             Each => self.each(args, eval, out, span)?,
             Custom(name) if self.env.extensions.function_directives.contains_key(name) => {
-                let values = eval.arguments(args)?;
+                let args = eval.directive_arguments(args)?;
                 let directive = &self.env.extensions.function_directives[name];
                 let mut output = crate::extend::DirectiveOutput {
                     text: &mut out.text,
@@ -165,7 +166,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     evaluator: eval,
                     stacks: self.stack_context(self.frames.len()),
                 };
-                directive(crate::extend::DirectiveArgs(&values), &mut output, &context)?;
+                directive(args.as_args(), &mut output, &context)?;
             }
             Custom(name) if self.env.aliases.contains_key(name) => {
                 self.include_alias(name, args, eval, out, span)?;
@@ -178,7 +179,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn block_directive(
         &self,
         name: &str,
-        values: &[Value<'a>],
+        args: DirectiveArgs<'_, 'a>,
         body: String,
         eval: &Evaluator<'a>,
         out: &mut Buffer,
@@ -205,12 +206,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             evaluator: eval,
             stacks: self.stack_context(self.frames.len()),
         };
-        callback(
-            crate::extend::DirectiveArgs(values),
-            &body,
-            &mut output,
-            &context,
-        )
+        callback(args, &body, &mut output, &context)
     }
 
     fn include_alias(

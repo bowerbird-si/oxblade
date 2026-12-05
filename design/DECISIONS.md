@@ -160,6 +160,7 @@ reason.
   every conformance case in a round-trip test against Laravel's bytes. See [WP47](decisions/wp47.md).
 - **2026-12-05, WP43.** [Regions](decisions/wp43.md) compile into separately enterable template bodies
   with explicit scope and trusted loader keys.
+  [Phase 2](decisions/wp43-phase2.md) makes labels and argument spans visible to directive callbacks.
 - **2026-12-05, WP40.** Compile registered tag namespaces as WP35 components with strict source
   tag pairing, and expose explicit request facts to components. See [WP40](decisions/wp40.md).
 - **2026-12-05, WP41.** Register paired Rust callbacks over evaluated arguments and a rendered

@@ -588,9 +588,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             }
             NodeKind::Block { kind, args, body } => match kind {
                 BlockKind::Custom(name) => {
-                    let values = eval.arguments(args)?;
+                    let args = eval.directive_arguments(args)?;
                     let (captured, flow) = self.capture(body, eval, state)?;
-                    self.block_directive(name, &values, captured.text, eval, out)?;
+                    self.block_directive(name, args.as_args(), captured.text, eval, out)?;
                     return Ok(flow);
                 }
                 BlockKind::Once => {

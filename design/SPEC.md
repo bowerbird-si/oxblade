@@ -1999,6 +1999,19 @@ through `ComponentContext::request()`, just as function directives can through
 `RequestContext`. Standalone render entry points that do not take a context use
 the default. The Laravel adapter supplies its existing render facts.
 
+### Function directive argument labels
+
+Inline and block function directives accept an optional `name: expression` label
+on each argument. For example, `@badge('status', text: title + '!')` passes two
+values in source order. `DirectiveArgs::iter_labeled()` yields each value with
+`None` or `Some(label)`. `DirectiveArgs::iter_spanned()` also gives the argument's
+byte range in the compiled source, including any label and colon.
+
+Positional and labeled arguments can be mixed, and repeated labels are preserved.
+Labels do not bind names or reorder arguments. Existing positional accessors and
+checker signatures still use the original order. A callback can choose how to
+interpret its labels.
+
 ### Function block directives
 
 Register a paired directive with `EnvironmentBuilder::block_directive_fn(name, end, callback)`.

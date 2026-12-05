@@ -16,6 +16,7 @@ use crate::{
         BinaryOp, Block, CallArgs, Expr, ExprKind, Literal, MapKey, Pattern, PatternKind, UnaryOp,
     },
     error::{Error, ErrorKind, Result},
+    extend::EvaluatedDirectiveArgs,
     library::{self, boolean, fault, integer, key},
     span::Span,
     value::{Arg, Callable, Object, Value, ValueMap, expansion_error},
@@ -806,6 +807,24 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn arguments(&mut self, expressions: &[Expr]) -> Result<Vec<Value<'a>>> {
         expressions.iter().map(|expr| self.eval(expr)).collect()
+    }
+
+    pub(crate) fn directive_arguments<'p>(
+        &mut self,
+        expressions: &'p [Expr],
+    ) -> Result<EvaluatedDirectiveArgs<'p, 'a>> {
+        let values = expressions
+            .iter()
+            .map(|expr| match &expr.kind {
+                // A top-level directive label is metadata, not another evaluation step.
+                ExprKind::NamedArgument { value, .. } => self.eval(value),
+                _ => self.eval(expr),
+            })
+            .collect::<Result<_>>()?;
+        Ok(EvaluatedDirectiveArgs {
+            values,
+            expressions,
+        })
     }
 
     pub(crate) fn encoding_arguments(&mut self, args: &[Expr]) -> Result<Vec<Value<'a>>> {

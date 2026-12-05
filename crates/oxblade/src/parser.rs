@@ -279,6 +279,11 @@ impl Parser<'_> {
         })
     }
 
+    fn labeled_arguments(&mut self, args: Option<Span>) -> Vec<Expr> {
+        args.and_then(|span| self.record(syntax::parse_labeled_arguments(self.source, span)))
+            .unwrap_or_default()
+    }
+
     fn required(&mut self, args: Option<Span>, opening: Span) -> Option<Span> {
         if args.is_none() {
             let at = Span::new(opening.file, opening.end, opening.end);
@@ -308,7 +313,9 @@ impl Parser<'_> {
             return Some(self.block(span, raw, kind, end, bounds));
         }
         if let Some((kind, bounds)) = inline(&name) {
-            let args = if bounds == (0, 0) {
+            let args = if matches!(kind, InlineKind::Custom(_)) {
+                self.labeled_arguments(raw)
+            } else if bounds == (0, 0) {
                 Vec::new()
             } else {
                 self.operands(span, raw, bounds)
@@ -322,7 +329,7 @@ impl Parser<'_> {
 
         match name {
             D::CustomBlock(name, end) => {
-                let args = self.operands(span, raw, (0, usize::MAX));
+                let args = self.labeled_arguments(raw);
                 let stops = vec![D::EndCustomBlock(end).into()];
                 let body = self.nodes(stops.clone());
                 if let Some(Token {

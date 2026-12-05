@@ -14,6 +14,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   render's request context, including defaults. Shared loaders can cache compiled views by the opaque
   `CompileConfig`.
 - Register Rust block directives that receive evaluated arguments and a trusted rendered body.
+- Read optional argument labels and source spans in registered Rust function directives with
+  `DirectiveArgs::iter_labeled` and `DirectiveArgs::iter_spanned`. Positional access is unchanged.
 
 ### Changed
 

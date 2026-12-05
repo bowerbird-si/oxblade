@@ -62,6 +62,11 @@ pub fn parse_arguments(source: &str, span: Span) -> Result<Vec<Expr>> {
     parse_with(source, span, |parser| parser.sequence("", |p| p.expr(0)))
 }
 
+/// Parses arguments for a registered directive, allowing a label on each expression.
+pub(crate) fn parse_labeled_arguments(source: &str, span: Span) -> Result<Vec<Expr>> {
+    parse_with(source, span, |parser| parser.sequence("", Parser::argument))
+}
+
 /// Parses a single binding or destructuring pattern.
 pub fn parse_pattern(source: &str, span: Span) -> Result<Pattern> {
     parse_with(source, span, |parser| parser.binding_pattern())
@@ -699,23 +704,22 @@ impl<'a, 'e> Parser<'a, 'e> {
             Vec::new()
         };
         self.expect("(")?;
-        let values = self.sequence(")", |parser| {
-            if parser.current().kind == Kind::Identifier
-                && parser
-                    .tokens
-                    .get(parser.at + 1)
-                    .is_some_and(|t| t.text == ":")
-            {
-                let start = parser.current().span;
-                let name = parser.name()?;
-                parser.expect(":")?;
-                let value = Box::new(parser.expr(0)?);
-                Ok(parser.expression(start, ExprKind::NamedArgument { name, value }))
-            } else {
-                parser.expr(0)
-            }
-        })?;
+        let values = self.sequence(")", Self::argument)?;
         Ok(CallArgs { types, values })
+    }
+
+    fn argument(&mut self) -> Result<Expr> {
+        if self.current().kind == Kind::Identifier
+            && self.tokens.get(self.at + 1).is_some_and(|t| t.text == ":")
+        {
+            let start = self.current().span;
+            let name = self.name()?;
+            self.expect(":")?;
+            let value = Box::new(self.expr(0)?);
+            Ok(self.expression(start, ExprKind::NamedArgument { name, value }))
+        } else {
+            self.expr(0)
+        }
     }
 
     fn source_between(&self, start: usize) -> String {

@@ -85,6 +85,9 @@ crate root.
   closing token. The parser lowers it to `NodeKind::Block` with `BlockKind::Custom` so compiler
   passes and the checker still visit its nested nodes. The opaque `CompileConfig` carries the
   opener/closer pairs so shared loaders partition the program cache by block syntax.
+- Custom function directives reuse the call parser's `ExprKind::NamedArgument`. The evaluator
+  pairs the original expression slice with ordered values for the callback, so labels and spans
+  are available without adding metadata to `Value` or changing evaluator dispatch.
 - `Value<'a>` borrows JSON nodes, uses `Cow<str>` for plain strings and trusted HTML, keeps lists in vectors and maps in insertion-ordered maps, and holds render-local objects behind `Rc`.
 - The Laravel adapter represents numbered pagination entries as render objects. The checker
   tracks the URL range's integer keys and string values without treating it as an ordinary map.

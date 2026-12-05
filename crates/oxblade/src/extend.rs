@@ -11,11 +11,13 @@ use std::sync::Arc;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::{
+    ast::{Expr, ExprKind},
     engine::{RenderBudget, RequestContext},
     error::{Error, ErrorKind, Result},
     eval::Helper,
     library::{boolean, fault, integer, string},
     shape::{Html, TypeDesc},
+    span::Span,
     value::Value,
 };
 
@@ -65,18 +67,85 @@ type BlockDirective = Arc<
         + Sync,
 >;
 
-/// Evaluated arguments of a registered function directive.
-pub struct DirectiveArgs<'r, 'a>(pub(crate) &'r [Value<'a>]);
+/// Evaluated arguments of a registered inline or block function directive.
+pub struct DirectiveArgs<'r, 'a> {
+    // Borrow both fields of the backing storage through thin references so this
+    // remains the size and alignment of the original slice reference.
+    values: &'r Vec<Value<'a>>,
+    expressions: &'r &'r [Expr],
+}
+
+pub(crate) struct EvaluatedDirectiveArgs<'p, 'a> {
+    pub(crate) values: Vec<Value<'a>>,
+    pub(crate) expressions: &'p [Expr],
+}
+
+impl<'a> EvaluatedDirectiveArgs<'_, 'a> {
+    pub(crate) fn as_args(&self) -> DirectiveArgs<'_, 'a> {
+        DirectiveArgs {
+            values: &self.values,
+            expressions: &self.expressions,
+        }
+    }
+}
 
 impl<'r, 'a> DirectiveArgs<'r, 'a> {
     /// Returns all evaluated arguments in source order.
     pub fn values(&self) -> &'r [Value<'a>] {
-        self.0
+        self.values
+    }
+
+    /// Iterates over each optional label and its evaluated value in source order.
+    ///
+    /// Positional arguments have no label. Repeated labels are returned separately,
+    /// and labels never affect argument positions or evaluation order.
+    ///
+    /// ```
+    /// # fn main() -> oxblade::error::Result<()> {
+    /// use oxblade::{engine::Environment, loader::MemoryLoader};
+    ///
+    /// let blade = Environment::builder(MemoryLoader::new())
+    ///     .directive_fn("badge", |args, out, _| {
+    ///         for (label, value) in args.iter_labeled() {
+    ///             if label == Some("text") {
+    ///                 out.escaped(&value.display()?)?;
+    ///             }
+    ///         }
+    ///         Ok(())
+    ///     })?
+    ///     .build();
+    ///
+    /// assert_eq!(
+    ///     blade.render_str("@badge(text: '<new>')", Default::default())?,
+    ///     "&lt;new&gt;"
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn iter_labeled(&self) -> impl Iterator<Item = (Option<&'r str>, &'r Value<'a>)> {
+        self.iter_spanned().map(|(label, value, _)| (label, value))
+    }
+
+    /// Iterates as in [`Self::iter_labeled`], also returning each argument's span.
+    ///
+    /// The span is in the compiled template source and includes the label and colon,
+    /// if present. For `@badge(text: 'new')` it covers `text: 'new'`.
+    pub fn iter_spanned(&self) -> impl Iterator<Item = (Option<&'r str>, &'r Value<'a>, Span)> {
+        self.expressions
+            .iter()
+            .zip(self.values)
+            .map(|(expr, value)| {
+                let label = match &expr.kind {
+                    ExprKind::NamedArgument { name, .. } => Some(name.as_str()),
+                    _ => None,
+                };
+                (label, value, expr.span)
+            })
     }
 
     /// Returns an argument or a render error reporting its position.
     pub fn get(&self, index: usize) -> Result<&'r Value<'a>> {
-        self.0
+        self.values
             .get(index)
             .ok_or_else(|| fault(format!("missing directive argument {index}")))
     }
@@ -304,6 +373,8 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
 
     /// Registers a function directive that writes output with access to the request and helpers.
     ///
+    /// Use [`DirectiveArgs::iter_labeled`] to read optional labels such as `text: 'new'`.
+    ///
     /// Returns an error if the name is reserved as a block directive's closer.
     pub fn directive_fn<F>(mut self, name: &str, callback: F) -> Result<Self>
     where
@@ -327,6 +398,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// Registers matching case-sensitive block directives, without their leading `@`.
     ///
     /// The callback receives the evaluated arguments, rendered body, output writer and context.
+    /// Use [`DirectiveArgs::iter_labeled`] to read optional labels on the opener.
     /// Openers and closers consume the following newline like inline function directives.
     ///
     /// Returns an error if the closer is already an opener or another kind of directive,
@@ -362,6 +434,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// Registers a block function directive with an explicit argument signature for the checker.
     ///
     /// The function writes its output directly, so the signature's return type is not used.
+    /// The signature checks argument positions. Labels are metadata for the callback.
     /// Returns the same registration errors as [`Self::block_directive_fn`].
     pub fn block_directive_fn_with_signature<F>(
         mut self,
