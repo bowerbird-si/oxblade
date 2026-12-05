@@ -4,15 +4,13 @@
 after 0.3.3 ships. [WP63][work] is a prerequisite for the runtime work below, regardless
 of which release first ships it.
 
-A host such as a Livewire-compatible renderer needs to decorate executed Blade structures
-and derive child identities from executed mount sites and loop/attribute facts. A source
-transform cannot distinguish a taken exit from an untaken one or reuse an attribute's
-evaluated value. Keep those facts in oxblade. The host owns marker strings, its key
-composition and precedence rules, child discovery, replay validation and all protocol names.
-The native attribute bag also needs a separately registered runtime method surface.
-The acceptance contract is byte-identical markers and keys against native
-Livewire 4.4.11, with the same client. Do not repair upstream marker or key
-behavior. Unregistered renders retain stock Blade output and cost.
+Oxblade exposes marker writes, mount-site identities, key-frame facts and
+runtime attribute-bag methods. Given equivalent inputs and the **same execution
+order**, the marker writes and key facts used by the native composer match
+Livewire 4.4.11. Oxblade does not choose the host's execution order or own its
+protocol names. Unregistered renders retain stock Blade output and cost.
+[Oxwire decision 0011][consumer] describes the consumer; its differential
+harness lives in Oxwire.
 
 ## Public surface
 
@@ -165,6 +163,28 @@ to create one per child. The sink gets borrowed facts, no mutable context,
 budget, writer, or return channel. Reject state mutation re-entry from observer
 delivery, including through a captured copy of the handle.
 
+### Invocation-bound RecordedView attachment
+
+Add the following to the Laravel adapter:
+
+```rust
+impl RecordedView {
+    pub fn into_response_with_extension<T: 'static>(
+        self, extension: T,
+    ) -> laravel::http::Response;
+}
+```
+
+Supply the typed value at conversion, not on the stored `RecordedView`,
+`SharedBudget` or recipe. This preserves `RecordedView`'s 0.3.2 auto-traits,
+including `Send`, and leaves ordinary `IntoResponse` unchanged. The first
+matching engine invocation in the existing request-validated, exact-live-view
+scope consumes it and attaches it to the effective local budget. If that
+budget is shared-backed, attach it after creating the local handle, without
+resetting or widening its limits. A different view or request cannot claim it.
+Drop unclaimed values with the invocation scope. Any subsequent render of a
+recorded recipe gets extensions only from the budget supplied to that call.
+
 ## One compile plan
 
 Lower a private plan in the existing compiler walk over the prepared parse. The parser
@@ -247,25 +267,17 @@ child's HTML attribute escaping.
 The two-row mount used a wrapper key recipe of `row-` plus each row's escaped
 echo. Rows were `a&b` and `c`. With base `lw-3346338268-0` for that temporary
 source, the two memo keys were the base plus `-0-row-a&amp;b` and
-`-0-row-c`. The branch, empty-loop, switch and exit recordings in the
-[consumer's decision][consumer] motivated the exact transfer fixtures below.
-A separate call to `SupportCompiledWireKeys::compile` confirmed the quoted,
-single-quote, unquoted, script-text and free-text cases described above.
-The final B′ render must yield the following ordered trace for this shape,
-with mount observations taken from the inline directive or component callback.
-The discovery pass is not the key oracle:
+`-0-row-c`. A separate call to `SupportCompiledWireKeys::compile`
+confirmed the quoted, single-quote, unquoted, script-text and free-text
+cases described above.
 
-```text
-Enter
-IterationStart(index=0) -> Attribute(row-a&amp;b) -> Mount(site=0, suffix=-0-row-a&amp;b) -> NormalTail
-IterationStart(index=1) -> Attribute(row-c)       -> Mount(site=0, suffix=-0-row-c)       -> NormalTail
-Leave(Exhausted)
-```
-
-The child output between the two attribute events must not affect recognition of
-the second site. Normal-tail clears the first row's frame attribute. Asserting
-both the authored attribute events and the mount suffixes rules out either an
-index fallback or accidental reuse of the first row's key.
+**Cross-renderer section observation.** In the same native CLI harness, the
+parent yielded a section with fallback `missing`, synchronously mounted a
+child that set the section to `from-child ` and yielded it, then yielded the
+section again. With transport attributes stripped, Livewire 4.4.11 produced
+`<main><span>missing</span><i> from-child </i><p>from-child </p></main>`.
+Native shares the section across these component renders. This is an
+observation, not a WP66 API change.
 
 Compile one zero-based ordinal sequence per program, including sites with explicit keys.
 Visit inline function directives in execution/lowering order, branches and switch arms in
@@ -355,7 +367,7 @@ the non-null key, otherwise its set index, then its set count. Preserve native
 scalar conversion, delimiter and null/empty handling, and explicit mount-key
 precedence. No isolated loop frames, alternate key namespace, hidden isolation
 ordinal, deduplication or remount fallback. Native duplicates remain duplicates.
-Any duplicate-key diagnostic belongs in Oxwire, separately from oxblade's model.
+Duplicate-key diagnostics are outside oxblade's model.
 
 ## Runtime order and isolation
 
@@ -400,45 +412,14 @@ Any duplicate-key diagnostic belongs in Oxwire, separately from oxblade's model.
   pre-dispatch snapshot, not an alias to the mutable body renderer. Lend metadata
   directly where possible. If a lazy or component callback overlaps re-entry, shallow
   copy the frame metadata and share immutable attribute payloads for that callback
-  only. No event log or mutable handle leaves the renderer.
-## Host contract for B′
-
-Discovery prepares the tree. Render to collect pending mount addresses, run
-async mounts concurrently where independent, and recurse for grandchildren.
-Discovery markup, keys, once claims and stacks are scratch output. Do not sign
-them, use them as final identity, or deliver them to lifecycle callbacks.
-Discovery needs no structural frame extension on `RecordedView`; its
-auto-traits and discovery allowance path are unchanged.
-
-In the final render, resolve each mount address through the existing
-`Direct` prefix handler and synchronously render that prepared child **inline**,
-at the mount point. Use one fresh response budget, shared `RenderState` and
-host-owned `StructuralFrameState` across the whole tree. Compute the key from
-the live callback frames before entering the child. Execute child Blade hooks
-under those same frames. Shared once claims, pushes, sections, and yields
-take effect at native execution positions. Do not sort calls by their eventual
-output offsets or publish captured markup from discovery. Work in a captured
-section executes where captured, even if its bytes are yielded later. A
-prepared-address or input mismatch fails closed instead of silently mounting
-again. [Discovery plan][collector] · [B′][replay-order]
-
-The host must run `mount` and `with()`/view-data once during preparation and
-reuse their completed state in the final inline render. Compute properties
-at most once per component instance per request, even when both Blade
-passes read them. Discovery must not dispatch final lifecycle callbacks or
-repeat native-observable user work. Run `rendered` exactly once, in the final
-render only, with the completed descendant markup, before dehydration and
-signing. oxblade provides synchronous rendering, borrowed structural facts
-and shared state handles. The host owns async preparation, memoization,
-lifecycle scheduling and the decision to publish a response.
-
-On updates, choose reuse from the prior signed memo using the live key at
-the mount point. A reused stub does not run child Blade, claim anything or
-change frames. Children that render do so inline with their completed state,
-as on the initial final render. Do not use throwaway discovery keys to
-authorize reuse or run observable mount work for a reused stub. No captured
-frame state or effect log is applied on either pass or carried into another
-request.
+  only. No mutable frame reference is exposed. To share live frame state
+  across nested synchronous render calls, forward the same request-owned
+  handle on the active budget. Do not retain it across requests.
+- **Sections and shared state.** `RenderState` shares stacks and once keys
+  across render calls. Section definitions and yields share state only within
+  one renderer. A separate nested renderer does not publish sections back
+  to its caller, even on the same `RenderState` or frame handle. WP66 leaves
+  this boundary unchanged.
 
 ## Work and failure accounting
 
@@ -505,43 +486,9 @@ contract. The helper does not expose a native template bag constructor. For inpu
 bag forwarding, including its type and name validation. A custom result object is not
 a native spreadable bag. A public native constructor is deferred.
 
-## Native differential acceptance gate
+## Native byte examples
 
-Run the consumer harness against native Livewire 4.4.11 before accepting
-either capability. Compare exact marker output bytes and the **ordered sequence
-of mount-entry calls**, including duplicate keys. Record at entry, before keyed
-stores or the memo can overwrite an occurrence. Compare that sequence separately
-for native and Oxwire's final inline pass. Discovery entries are for
-preparation only and are excluded from parity comparison. Then compare memo contents and child reuse/identity across updates as
-separate assertions. Use the same source-identity bytes for native base
-construction and a fresh compiler sequence for each fixture. Do not rewrite
-suffixes or normalize the generated keys. Compare failures as well as successful
-results. Keep protocol fixtures in Oxwire.
-
-Retain all key fixtures above and the round 3–7 cases as named seeds. The
-short names below identify the input shapes, with native expectations
-recorded in the harness, not a separate table of engine exceptions.
-
-| Seed | Required coverage |
-| --- | --- |
-| Two keyed rows and a child mount | Escaped wrapper key and following row, compared at final mount entry. |
-| Whole script loop, opener-only split, closer-only split, both ends split | Mounts inside and after the loops. Include flag toggles, zero rows, repeated sites and the script-split keyed row reorder. |
-| Forelse populated, empty, missing or excluded bare empty | Native arm hooks, later child key, and the excluded-empty insertion update. For a syntax-only native error record it as such rather than inventing a key. |
-| Includes of split loops | Two different loops including the same mount partial, and two includes of the same partial containing a split loop. Keep the second seed's native `base-0-0` and `base-0-0-0-0` observations. |
-| Exit through unpaired loop, nested continue, two-level switch break | Key-hook skips, depths and subsequent mounts. Compare marker bytes including skipped or repeated closes. |
-| Nested child changes sibling key | Use the actual B′ collector. Render A inline to set `inside`, then compare B's live `base-inside` against native at B's mount entry. Vary discovery completion order. |
-| Rendered hook reads descendant key | Prepare B concurrently. B's final `rendered` saves C's root key from its HTML argument. Assert it matches C's published key, survives dehydration, and the callback ran exactly once. |
-| Update reuses A, renders B | First render A and B. On update reuse A as a stub and render B inline. Compare B at native mount entry. No A body or frame effects on update. |
-| Shared once across children | A and B use `@once('shared')`. B's guarded body would set `inside`. In the final pass B skips the body as native does. Compare B's bytes and C's live key. |
-| Captured mount before later sibling | Capture A in a section, mount B, then yield A. Compare native mount-entry order A then B and B's inherited `base-inside`, regardless of output order. |
-
-Generate combinations of loops, forelse/empty, break/continue, conditionals,
-script/style ranges splitting boundaries, repeated and nested includes,
-components and slots. Reorder and insert keyed rows across updates. Compare
-every generated case against native at final mount entry.
-Keep minimized failing combinations as additional seeds.
-
-**Native marker byte seeds.** Re-ran the same CLI harness on 4.4.11 with one
+**Native marker recording.** Re-ran the same CLI harness on 4.4.11 with one
 row, a true stop condition and a trusted echo containing a list-item closer.
 O and C stand for the full native opener and closer, and concatenation adds
 no whitespace. Pin these bytes, not a browser repair or reserialization.
@@ -555,9 +502,8 @@ no whitespace. Pin these bytes, not a browser repair or reserialization.
 | Round 5 orphan seed, foreach opens in an authored tag and an eligible conditional breaks | `"<div >"` O C C `<span>A</span></div>` |
 
 The trusted echo changes where DOM parents end up, never the compiled writes.
-Reuse these source seeds for sibling-append updates through the native client.
-An upstream orphan can hit the client's existing null-end append path. Record
-that outcome as an upstream limitation, not a reason to emit different bytes.
+An upstream orphan can hit the client's existing null-end append path.
+That limitation does not change the marker bytes oxblade writes.
 [Block discovery][client-discovery] · [Block append][client-append]
 
 ## Verification and delivery
@@ -580,15 +526,16 @@ that outcome as an upstream limitation, not a reason to emit different bytes.
    writer/work exhaustion at opener, closer and taken-exit writes. Verify baseline conformance bytes
    with no registration and with flags off. This PR adds the planner and marker part of
    the public registration without a placeholder smart-key API that does nothing.
-2. **Smart keys on the same walk and registration.** Pass the native differential
-   acceptance gate above. Also test cache identity and reuse, site ordinals,
-   immutable snapshots, and budget exhaustion before each hook or bag lookup.
-   On one worker, run two B′ responses and verify each final render starts
-   with fresh request frames, with none of the first response's effects in
-   the second. Keep the existing deferred-conversion test and a compile-time
+2. **Smart keys on the same walk and registration.** Verify native facts with
+   the same execution order, cache reuse, source identity and ordinals.
+   Test read-only snapshots, disabled hooks, and metering before a hook or bag
+   lookup. Forward the same handle through nested synchronous renders and
+   assert the caller sees the child's new frame facts. Test that section
+   yields see definitions in one renderer but not in a separate renderer
+   on the same `RenderState`. Run two requests on one worker through the
+   invocation-bound attachment and confirm no extensions or frames cross
+   requests. Keep the existing deferred-conversion test and a compile-time
    `Send` assertion for `RecordedView`.
-   Check equivalent optimized and reference paths, error recovery, and
-   no additional key work when the capability is disabled.
 3. **Attribute-bag method registration.** Separate PR, no compile-plan dependency.
    Test duplicate/reserved names (both registration orders), bad arity and closures,
    wrong receiver, absent signature, return method typing, chain preservation through
@@ -619,10 +566,7 @@ migration-preset changes ship from it.
 [keys]: https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportCompiledWireKeys/SupportCompiledWireKeys.php#L46
 [key-runtime]: https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportCompiledWireKeys/SupportCompiledWireKeys.php#L149
 [mount-tags]: https://github.com/livewire/livewire/blob/v4.4.11/src/Mechanisms/CompileLivewireTags/LivewireTagPrecompiler.php#L54
-[consumer]: https://github.com/bowerbird-si/oxwire/pull/41
+[consumer]: https://github.com/bowerbird-si/oxwire/blob/main/design/decisions/0011-laravel-stack-order.md
 
 [client-discovery]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10460
 [client-append]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10624
-
-[collector]: https://github.com/bowerbird-si/oxwire/pull/41
-[replay-order]: https://github.com/bowerbird-si/oxwire/blob/main/design/decisions/0011-laravel-stack-order.md
