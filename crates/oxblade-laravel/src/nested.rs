@@ -87,7 +87,7 @@ pub fn render_view_with_request(
         .map_err(|_| crate::fail("explicit Blade invocation identities exhausted"))?;
     let carrier = format!("<!--oxblade:explicit-render:{invocation}-->");
     let pending = PendingRender {
-        target: view.name().as_ptr(),
+        target: LiveViewIdentity::of(&view),
         budget: request.budget.clone(),
         result: Rc::clone(&result),
         carrier: carrier.clone(),
@@ -116,7 +116,7 @@ thread_local! {
 }
 
 pub(crate) struct PendingRender {
-    target: *const u8,
+    target: LiveViewIdentity,
     pub(crate) budget: Option<RenderBudget>,
     result: Rc<Cell<Option<RenderedView>>>,
     carrier: String,
@@ -129,16 +129,27 @@ impl PendingRender {
     }
 }
 
-pub(crate) fn take_pending_render(name: &str) -> Option<PendingRender> {
-    // Empty strings need not have distinct allocations.
-    if name.is_empty() {
-        return None;
+// Laravel borrows the exact live View's name buffer for Template::name.
+// Compare allocation identity, never the name's text or a dereferenced pointer.
+pub(crate) struct LiveViewIdentity(*const u8);
+
+impl LiveViewIdentity {
+    pub(crate) fn of(view: &View) -> Self {
+        Self(view.name().as_ptr())
     }
+
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        // Empty strings need not have distinct allocations.
+        !name.is_empty() && std::ptr::eq(self.0, name.as_ptr())
+    }
+}
+
+pub(crate) fn take_pending_render(name: &str) -> Option<PendingRender> {
     PENDING.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot
             .as_ref()
-            .is_some_and(|pending| std::ptr::eq(pending.target, name.as_ptr()))
+            .is_some_and(|pending| pending.target.matches(name))
         {
             slot.take()
         } else {

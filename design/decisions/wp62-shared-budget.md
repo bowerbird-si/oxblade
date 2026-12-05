@@ -113,14 +113,15 @@ WP58's explicit-request inheritance carries the active, constrained local
 budget and its attachments into callbacks. The adapter's
 `render_view_with_request` uses that same handle and applies its own limits
 before core rendering and adapter-side metered writes. A callback that chooses
-the default request is not enrolled implicitly. WP62 does not broaden the
-existing name-based Laravel handoff or change that handoff's documented
-reentrancy limitation.
+the default request is not enrolled implicitly. [WP64](wp64.md) binds the
+explicit Laravel handoff to the exact private view for that invocation, so
+reentrant same-name renders cannot take the budget.
 
 WP60's `RecordedView::new(view, &request)` also clones an optional
 `SharedBudget` HTTP request extension. Pass it through the synchronous
-exact-live-view handoff, alongside but independent of capture authority. Use the
-same weak request-local identity as the recipe to constrain the handoff to the
+exact-live-view handoff, alongside but independent of capture authority. It uses
+the same invocation matcher as WP64. A different live view with the same name
+cannot claim it. Use the same weak request-local identity as the recipe to constrain the handoff to the
 originating request, even without a capture marker. A wrapper converted elsewhere
 uses the ordinary fresh budget. The matching Blade engine entry consumes the
 handoff once, constructs the local budget, and bounds it by both adapter and

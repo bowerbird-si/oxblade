@@ -19,7 +19,10 @@ use oxblade::{
 };
 use serde_json::{Map, Value};
 
-use crate::{BladeEngine, RenderedView, engine::request_context, fail, trust::Layers};
+use crate::{
+    BladeEngine, RenderedView, engine::request_context, fail, nested::LiveViewIdentity,
+    trust::Layers,
+};
 
 /// Request extension enabling capture of one successful [RecordedView] render.
 ///
@@ -191,7 +194,7 @@ impl IntoResponse for RecordedView {
         } = self;
         let _discovery = discovery
             .filter(|discovery| current_request_slot(&discovery.origin).is_some())
-            .map(|discovery| DiscoveryScope::enter(view.name(), discovery.budget));
+            .map(|discovery| DiscoveryScope::enter(&view, discovery.budget));
         let Some(recipes) = marker.as_ref().and_then(CaptureRenderRecipe::current_slot) else {
             return view.into_response();
         };
@@ -202,7 +205,7 @@ impl IntoResponse for RecordedView {
         // Laravel borrows exactly this live View's name buffer during response conversion.
         ACTIVE.with(|active| {
             active.replace(Some(Pending {
-                target: view.name().as_ptr(),
+                target: LiveViewIdentity::of(&view),
                 slot: Arc::downgrade(&recipes),
                 key: Some(Arc::clone(&key)),
             }));
@@ -215,10 +218,10 @@ impl IntoResponse for RecordedView {
 }
 
 // Discovery belongs to the exact live view, even when capture is unavailable.
-// Laravel borrows the live view's name buffer. The pointer is only compared,
-// never dereferenced. Restoring the previous slot handles nested wrappers and unwinding.
+// RecordedView owns its view, like the private clone in an explicit render.
+// Restoring the previous slot handles nested wrappers and unwinding.
 struct Discovery {
-    target: *const u8,
+    target: LiveViewIdentity,
     shared: Option<SharedBudget>,
 }
 
@@ -229,9 +232,9 @@ thread_local! {
 struct DiscoveryScope(Option<Discovery>);
 
 impl DiscoveryScope {
-    fn enter(name: &str, shared: SharedBudget) -> Self {
+    fn enter(view: &View, shared: SharedBudget) -> Self {
         Self(DISCOVERY.replace(Some(Discovery {
-            target: name.as_ptr(),
+            target: LiveViewIdentity::of(view),
             shared: Some(shared),
         })))
     }
@@ -244,13 +247,10 @@ impl Drop for DiscoveryScope {
 }
 
 pub(crate) fn claim_budget(name: &str) -> Option<RenderBudget> {
-    if name.is_empty() {
-        return None;
-    }
     let shared = DISCOVERY.with_borrow_mut(|discovery| {
         discovery
             .as_mut()
-            .filter(|pending| std::ptr::eq(pending.target, name.as_ptr()))?
+            .filter(|pending| pending.target.matches(name))?
             .shared
             .take()
     })?;
@@ -300,7 +300,7 @@ impl Drop for Attempt {
 }
 
 struct Pending {
-    target: *const u8,
+    target: LiveViewIdentity,
     slot: Weak<RequestRecipes>,
     key: Option<Arc<()>>,
 }
@@ -316,14 +316,11 @@ pub(crate) struct Capture {
 }
 
 pub(crate) fn claim(name: &str) -> Option<Capture> {
-    if name.is_empty() {
-        return None;
-    }
     let capture = ACTIVE.with(|active| {
         let mut active = active.borrow_mut();
         let pending = active
             .as_mut()
-            .filter(|pending| std::ptr::eq(pending.target, name.as_ptr()))?;
+            .filter(|pending| pending.target.matches(name))?;
         Some(Capture {
             slot: pending.slot.upgrade()?,
             key: pending.key.take()?,
@@ -684,25 +681,70 @@ mod tests {
 
     #[test]
     fn discovery_handoff_matches_exact_live_view_names_and_is_scoped() {
-        let original = String::from("page");
+        let original = view("page", ());
         let equal_but_unrelated = original.clone();
         let shared = SharedBudget::new(phase_limits(6));
         let outer = DiscoveryScope::enter(&original, shared.clone());
-        assert!(claim_budget(&equal_but_unrelated).is_none());
+        assert!(claim_budget(equal_but_unrelated.name()).is_none());
         {
             let inner = DiscoveryScope::enter(&equal_but_unrelated, shared.clone());
-            assert!(claim_budget(&original).is_none());
-            claim_budget(&equal_but_unrelated)
+            assert!(claim_budget(original.name()).is_none());
+            claim_budget(equal_but_unrelated.name())
                 .unwrap()
                 .charge_output(2)
                 .unwrap();
-            assert!(claim_budget(&equal_but_unrelated).is_none());
+            assert!(claim_budget(equal_but_unrelated.name()).is_none());
             drop(inner);
         }
-        let budget = claim_budget(&original).unwrap();
+        let budget = claim_budget(original.name()).unwrap();
         assert_eq!(budget.remaining_output(), 4);
         drop(outer);
-        assert!(claim_budget(&original).is_none());
+        assert!(claim_budget(original.name()).is_none());
+    }
+
+    struct SameNameReentrantEngine(BladeEngine);
+
+    impl laravel::view::Engine for SameNameReentrantEngine {
+        fn render(&self, template: &laravel::view::Template<'_>) -> laravel::Result<Html> {
+            // The outer view has armed discovery, but Blade has not claimed it yet.
+            if template.data_layers().view["text"] == "root" {
+                let inner = view(template.name(), serde_json::json!({"text": "aside"}));
+                assert_eq!(inner.render()?.as_str(), "aside");
+            }
+            self.0.render(template)
+        }
+    }
+
+    #[tokio::test]
+    async fn same_name_nested_render_cannot_claim_recorded_discovery() {
+        let root = tempfile::tempdir().unwrap();
+        let views = root.path().join("resources/views");
+        fs::create_dir_all(&views).unwrap();
+        fs::write(views.join("phase.blade.html"), "{{ text }}").unwrap();
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_views(|views, _| {
+                views.engine("blade.html", SameNameReentrantEngine(phase_engine(6)));
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    routes.get("/phase", |mut request: Request| async move {
+                        let shared = SharedBudget::new(phase_limits(4));
+                        request.extensions_mut().insert(shared.clone());
+                        let outer = view("phase", serde_json::json!({"text": "root"}));
+                        let response = RecordedView::new(outer, &request).into_response();
+                        // The inner result is larger than the entire discovery allowance,
+                        // but only the intended result spent that allowance.
+                        assert_eq!(RenderBudget::from_shared(&shared).remaining_output(), 0);
+                        response
+                    });
+                });
+            })
+            .create();
+
+        let response = app.get("/phase").await;
+        response.assert_ok();
+        assert_eq!(response.text(), "root");
     }
 
     struct DeferredDiscovery {
