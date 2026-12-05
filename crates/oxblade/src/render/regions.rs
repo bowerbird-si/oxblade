@@ -235,6 +235,17 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 state: &mut state,
             })?;
         }
+        let (_, registration) = self
+            .env
+            .directives
+            .compile_config
+            .regions()
+            .get(&body.syntax.kind)
+            .ok_or_else(invalid_selection)?;
+        let completion = registration
+            .early_completion_allowed()
+            .then(|| Rc::new(Cell::new(false)));
+        let previous_completion = mem::replace(&mut self.region_completion, completion);
         let previous_state = self.region_state.replace(state);
         let slots = mem::take(&mut self.slots);
         let component_data = mem::take(&mut self.component_data);
@@ -247,10 +258,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 directive_source: Some(directive_source),
                 ..ViewState::default()
             };
-            if self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)? != Flow::Normal {
+            let flow = self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
+            if matches!(flow, Flow::Break(_) | Flow::Continue(_)) {
                 return Err(fault("break or continue crosses a region boundary"));
             }
-            self.finalize_view(out, view, body.layout_separator, &mut eval)
+            self.finalize_view(out, view, body.layout_separator, &mut eval, flow)
                 .map(|buffer| RenderedBody {
                     html: Html::new(buffer.text),
                     parents: buffer.parents,
@@ -261,6 +273,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         self.component_data = component_data;
         self.slots = slots;
         self.region_state = previous_state;
+        self.region_completion = previous_completion;
         result
     }
 

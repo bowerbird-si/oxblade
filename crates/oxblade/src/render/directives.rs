@@ -188,6 +188,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     opener: directive_opener(state, span)?,
                     request: self.callback_request(),
                     region_state: self.region_state.as_ref(),
+                    region_completion: self.region_completion.as_deref(),
                     helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(0),
                 };
@@ -241,6 +242,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     opener,
                     request: self.callback_request(),
                     region_state: self.region_state.as_ref(),
+                    region_completion: self.region_completion.as_deref(),
                     helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(0),
                 };
@@ -252,6 +254,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 // the deferred body has mutable access to it.
                 let effective_request = self.callback_request_owner().cloned();
                 let region_state = self.region_state.clone();
+                let completion = self.region_completion.clone();
                 let stacks = self.stacks.clone();
                 let shared_budget = self.budget.clone();
                 let double_encode = self.env.options.double_encode;
@@ -270,6 +273,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     opener,
                     request: effective_request.as_deref().unwrap_or(self.request),
                     region_state: region_state.as_ref(),
+                    region_completion: completion.as_deref(),
                     helper_call: &|name, values| {
                         eval.try_borrow()
                             .map_err(|_| {
@@ -294,7 +298,15 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     let mut eval = eval.try_borrow_mut().map_err(|_| {
                         fault("cannot render a directive body during a directive helper call")
                     })?;
-                    let (captured, body_flow) = self.capture(nodes, &mut eval, state)?;
+                    // A request made by this callback takes effect after it returns.
+                    // Defer that request through the capture, but honor any new
+                    // request from a nested callback within the body.
+                    let pending = completion.as_deref().filter(|flag| flag.replace(false));
+                    let captured = self.capture(nodes, &mut eval, state);
+                    if let Some(flag) = pending {
+                        flag.set(true);
+                    }
+                    let (captured, body_flow) = captured?;
                     flow = body_flow;
                     let text = Arc::new(captured.text);
                     budget
@@ -687,6 +699,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     self.named_view(view, &source, eval, span, None)
                 })?;
                 self.append(out, rendered)?;
+                if self.region_completed() {
+                    break;
+                }
             }
         }
         Ok(())

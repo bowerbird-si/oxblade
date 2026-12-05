@@ -713,6 +713,7 @@ fn shared_cache_key_includes_each_registration_field_and_only_effective_pairs() 
         .insert("test".into(), "<p>Same bytes</p>");
     for (open, close, reg) in [
         ("part", "endpart", REG),
+        ("part", "endpart", REG.allow_early_completion()),
         (
             "part",
             "endpart",
@@ -726,12 +727,13 @@ fn shared_cache_key_includes_each_registration_field_and_only_effective_pairs() 
             .region_fn(open, close, reg, passthrough)
             .unwrap()
             .build();
+        assert!(env.compile_views(["test"]).is_empty());
         assert_eq!(
             env.render("test", ValueMap::new()).unwrap(),
             "<p>Same bytes</p>"
         );
     }
-    assert_eq!(loader.compiled.borrow().len(), 5);
+    assert_eq!(loader.compiled.borrow().len(), 6);
     let replaced = Environment::builder(loader.clone())
         .region_fn("part", "endother", REG, passthrough)
         .unwrap()
@@ -744,7 +746,7 @@ fn shared_cache_key_includes_each_registration_field_and_only_effective_pairs() 
         replaced.render("test", ValueMap::new()).unwrap(),
         "<p>Same bytes</p>"
     );
-    assert_eq!(loader.compiled.borrow().len(), 5);
+    assert_eq!(loader.compiled.borrow().len(), 6);
 }
 
 #[test]
@@ -902,7 +904,11 @@ fn saved_selection_rejects_changed_closer_and_compile_config() {
         .condition("unused_condition", || true)
         .unwrap()
         .build();
-    for env in [moved, unrelated] {
+    let completable = build()
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .build();
+    for env in [moved, unrelated, completable] {
         assert_eq!(
             env.render_region(
                 &selection,
@@ -1586,4 +1592,390 @@ fn default_request_charges_both_region_opener_evaluation_sites() {
     .unwrap()
     .build();
     assert_eq!(env.render("page", ValueMap::new()).unwrap(), "");
+}
+
+#[test]
+fn placeholder_completes_inline_and_standalone_with_labels_and_a_shared_budget() {
+    const SOURCE: &str = concat!(
+        "<main>@part()  <before/>",
+        "@let(title = 'local')",
+        "@extends('not_loaded')",
+        "@foreach(n in [1, 2])@switch(n)@case(1)",
+        "@placeholder(render: true, 'unused'){{ title }}{{ n }}@endplaceholder\n",
+        "@endswitch<after-loop-item/>@endforeach",
+        "<after-part/>@endpart</main>",
+    );
+    let selection = Arc::new(Mutex::new(None));
+    let saved = Arc::clone(&selection);
+    let env = Environment::builder(MemoryLoader::new().view("page", SOURCE))
+        .region_view("page")
+        .region_fn(
+            "part",
+            "endpart",
+            REG.allow_early_completion(),
+            move |region| {
+                if region.mode() == RegionMode::Inline {
+                    *saved.lock().unwrap() = region.selection().cloned();
+                }
+                passthrough(region)
+            },
+        )
+        .unwrap()
+        .block_directive_fn_lazy("placeholder", "endplaceholder", |args, body, out, cx| {
+            assert_eq!(
+                args.iter_labeled()
+                    .map(|(label, _)| label)
+                    .collect::<Vec<_>>(),
+                [Some("render"), None]
+            );
+            assert_eq!(args.string(1)?, "unused");
+            if matches!(args.get(0)?, Value::Bool(true)) {
+                let html = body.render()?;
+                out.raw(html.as_str())?;
+            }
+            cx.complete_region()
+        })
+        .unwrap()
+        .build();
+    let request = |output| RequestContext {
+        budget: Some(RenderBudget::new(Limits {
+            output,
+            iterations: 1,
+            ..Limits::default()
+        })),
+        ..RequestContext::default()
+    };
+    let inline = request("  <main><before/>local1</main>".len());
+    assert_eq!(
+        env.render_layers("page", [], &inline, None).unwrap(),
+        "<main><before/>local1</main>"
+    );
+    assert_eq!(inline.budget.unwrap().remaining_output(), 0);
+    let selection = selection.lock().unwrap().take().unwrap();
+    let standalone = request("  <before/>local1".len());
+    assert_eq!(
+        env.render_region(&selection, &RegionState::default(), &standalone)
+            .unwrap(),
+        "<before/>local1"
+    );
+    assert_eq!(standalone.budget.unwrap().remaining_output(), 0);
+}
+
+#[test]
+fn completing_an_inner_region_does_not_complete_or_enable_its_caller() {
+    let source = concat!(
+        "@outerPart()<outer-before/>",
+        "@innerPart()<inner-before/>@finishHere()<ignored/>@endfinishHere\n",
+        "<inner-after/>@endinnerPart\n",
+        "@disabledPart()@checkDenied()@enddisabledPart\n",
+        "<outer-after/>@endouterPart",
+    );
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn(
+            "outerPart",
+            "endouterPart",
+            REG.allow_early_completion(),
+            passthrough,
+        )
+        .unwrap()
+        .region_fn(
+            "innerPart",
+            "endinnerPart",
+            REG.allow_early_completion(),
+            passthrough,
+        )
+        .unwrap()
+        .region_fn("disabledPart", "enddisabledPart", REG, passthrough)
+        .unwrap()
+        .block_directive_fn_lazy("finishHere", "endfinishHere", |_, _, out, cx| {
+            cx.complete_region()?;
+            out.raw("<finished/>")
+        })
+        .unwrap()
+        .directive_fn("checkDenied", |_, out, cx| {
+            assert!(
+                cx.complete_region()
+                    .unwrap_err()
+                    .message
+                    .contains("does not allow")
+            );
+            out.raw("<denied/>")
+        })
+        .unwrap()
+        .build();
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "<outer-before/><inner-before/><finished/><denied/><outer-after/>"
+    );
+}
+
+#[test]
+fn caught_nested_callback_error_does_not_undo_completion_or_completed_effects() {
+    let source = concat!(
+        "@part()<prefix/>@recover()",
+        "@push('items')<stack/>@endpush\n",
+        "@once('seen')<discarded/>@endonce\n",
+        "@finishHere()@endfinishHere\n<unreachable/>@endrecover\n",
+        "<region-tail/>@endpart\n",
+        "@stack('items')@once('seen')<duplicate/>@endonce",
+    );
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .block_directive_fn_lazy("finishHere", "endfinishHere", |_, _, out, cx| {
+            cx.complete_region()?;
+            out.raw("<charged/>")?;
+            Err(oxblade::error::Error::new(
+                ErrorKind::Render,
+                "inner failure",
+                None,
+            ))
+        })
+        .unwrap()
+        .block_directive_fn_lazy("recover", "endrecover", |_, body, out, cx| {
+            let error = body.render().unwrap_err();
+            assert_eq!(error.message, "inner failure");
+            assert!(error.span.is_some());
+            assert_eq!(
+                cx.request().budget.as_ref().unwrap().remaining_output(),
+                "<fallback/><stack/>".len()
+            );
+            out.raw("<fallback/>")
+        })
+        .unwrap()
+        .build();
+    let budget = RenderBudget::new(Limits {
+        output: "<prefix/>items<stack/>seen<discarded/><charged/><fallback/><stack/>".len(),
+        ..Limits::default()
+    });
+    let request = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("page", [], &request, None).unwrap(),
+        "<prefix/><fallback/><stack/>"
+    );
+    assert_eq!(budget.remaining_output(), 0);
+}
+
+#[test]
+fn completion_requires_an_active_opted_in_region_and_reports_the_block_span() {
+    const BLOCK: &str = "@finishHere()@endfinishHere";
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn("part", "endpart", REG, passthrough)
+        .unwrap()
+        .block_directive_fn_lazy("finishHere", "endfinishHere", |_, _, _, cx| {
+            cx.complete_region()
+        })
+        .unwrap()
+        .build();
+    for (source, message) in [
+        (BLOCK.to_owned(), "outside a region body"),
+        (
+            format!("@part(){BLOCK}\n@endpart"),
+            "does not allow early completion",
+        ),
+    ] {
+        let error = env.render_str(&source, ValueMap::new()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Render);
+        assert!(error.message.contains(message), "{error}");
+        assert!(
+            error
+                .span
+                .unwrap()
+                .slice(&source)
+                .unwrap()
+                .starts_with("@finishHere")
+        );
+    }
+}
+
+#[test]
+fn opting_in_to_completion_does_not_allow_plain_text_region_bodies() {
+    let env = Environment::builder(MemoryLoader::new())
+        .plain_text(true)
+        .region_fn("part", "endpart", REG.allow_early_completion(), |region| {
+            if matches!(region.eval_caller_args()?.args().get(0)?, Value::Bool(true)) {
+                passthrough(region)
+            } else {
+                region.out().raw("skipped")
+            }
+        })
+        .unwrap()
+        .block_directive_fn_lazy("placeholder", "endplaceholder", |_, _, _, _| {
+            panic!("a plain-text region must reject the body before invoking its directives")
+        })
+        .unwrap()
+        .build();
+    let text = |render| format!("@part({render})@placeholder()@endplaceholder\n@endpart");
+    assert_eq!(
+        env.render_str(&text(false), ValueMap::new()).unwrap(),
+        "skipped"
+    );
+    let error = env.render_str(&text(true), ValueMap::new()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Render);
+    assert!(
+        error
+            .message
+            .contains("a region cannot capture HTML in a plain-text render"),
+        "{error}"
+    );
+}
+
+#[test]
+fn checker_checks_arguments_and_body_even_for_completing_callbacks() {
+    use oxblade::{
+        ast::Template,
+        check::{Checker, ComponentDefinition, Resolver, Scope, Signature},
+        shape::{TypeDesc, TypeRegistry},
+    };
+    struct Checks(Signature);
+    impl Resolver for Checks {
+        fn include(&self, _: &str) -> Option<&Template> {
+            None
+        }
+        fn component(&self, _: &str) -> Option<ComponentDefinition<'_>> {
+            None
+        }
+        fn function_directive_signature(&self, name: &str) -> Option<&Signature> {
+            (name == "placeholder").then_some(&self.0)
+        }
+    }
+    let signature = Signature::new(vec![TypeDesc::String], TypeDesc::Null);
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .block_directive_fn_lazy_with_signature(
+            "placeholder",
+            "endplaceholder",
+            |_, _, _, cx| cx.complete_region(),
+            signature.clone(),
+        )
+        .unwrap()
+        .build();
+    let types = TypeRegistry::default();
+    let checks = Checks(signature);
+    for text in [
+        "@placeholder(label: 7){{ missing_body }}@endplaceholder",
+        "@part()@placeholder(label: 7){{ missing_body }}@endplaceholder\n@endpart",
+    ] {
+        let mut sources = SourceMap::new();
+        let parsed = env
+            .parse_source(&Source::new("page", text), &mut sources)
+            .unwrap();
+        assert!(parsed.errors.is_empty());
+        let report = Checker::new(&types, &sources, &checks).check(&parsed.template, &Scope::new());
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|issue| issue.code == "argument-type"),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|issue| issue.message.contains("missing_body")),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn completing_an_included_view_keeps_its_prefix_and_stops_the_region_not_its_caller() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                "<main>@part()@include('child')<region-tail/>@endpart</main>",
+            )
+            .view(
+                "child",
+                "<child/>@extends('not_loaded')@finishHere()@endfinishHere\n<child-tail/>",
+            ),
+    )
+    .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+    .unwrap()
+    .block_directive_fn_lazy("finishHere", "endfinishHere", |_, _, out, cx| {
+        cx.complete_region()?;
+        out.raw("<finished/>")
+    })
+    .unwrap()
+    .build();
+    assert_eq!(
+        env.render("page", ValueMap::new()).unwrap(),
+        "<main><child/><finished/></main>"
+    );
+}
+
+#[test]
+fn completion_requested_before_capture_waits_for_the_callback_to_finish() {
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .block_directive_fn_lazy("finishHere", "endfinishHere", |_, body, out, cx| {
+            cx.complete_region()?;
+            out.raw(body.render()?.as_str())?;
+            out.raw("<finished/>")
+        })
+        .unwrap()
+        .build();
+    assert_eq!(
+        env.render_str(
+            "@part()@finishHere()<a/>{{ 'b' }}<c/>@endfinishHere\n<tail/>@endpart",
+            ValueMap::new()
+        )
+        .unwrap(),
+        "<a/>b<c/><finished/>"
+    );
+}
+
+#[test]
+fn early_completion_preserves_only_completed_effects_on_the_shared_handle() {
+    use oxblade::engine::RenderState;
+
+    let producer = Environment::builder(MemoryLoader::new().view(
+        "page",
+        concat!(
+            "@part()@once('claimed')@push('scripts')<before/>@endpush\n@endonce\n",
+            "@placeholder()@endplaceholder\n",
+            "@once('later')@push('scripts')<after/>@endpush\n@endonce\n",
+            "{{ not_run() }}@endpart"
+        ),
+    ))
+    .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+    .unwrap()
+    .block_directive_fn_lazy("placeholder", "endplaceholder", |_, _, _, cx| {
+        cx.stacks()
+            .push("scripts", |capture| capture.raw("<placeholder/>"))?;
+        cx.complete_region()
+    })
+    .unwrap()
+    .build();
+    let consumer = Environment::builder(MemoryLoader::new().view(
+        "layout",
+        "@stack('scripts')@once('claimed')<duplicate/>@endonce\n@once('later')<fresh/>@endonce",
+    ))
+    .build();
+    let shared = RenderState::new();
+    let request = || RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(shared.clone())),
+        ..Default::default()
+    };
+    assert_eq!(
+        producer
+            .render_layers("page", [], &request(), None)
+            .unwrap(),
+        ""
+    );
+    assert_eq!(
+        consumer
+            .render_layers("layout", [], &request(), None)
+            .unwrap(),
+        "<before/><placeholder/><fresh/>"
+    );
 }

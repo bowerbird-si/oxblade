@@ -218,6 +218,49 @@ the view containing the opener, not the view that called it. A view without a
 known loader name uses its diagnostic name, such as `<inline>` for `render_str`. Treat
 the key as opaque. An edit can change it even if the opener stays in place.
 
+## Finish a region body early
+
+Opt a region in with `Registration::allow_early_completion()`. An ordinary lazy
+block can then call `cx.complete_region()` to stop the active region body after
+the callback. This is useful for a placeholder that takes the place of the
+rest of that region.
+
+```rust
+use oxblade::{engine::Environment, loader::MemoryLoader, region::Registration};
+
+let blade = Environment::builder(MemoryLoader::new())
+    .region_fn(
+        "panel", "endpanel",
+        Registration::new("example.panel", "1").allow_early_completion(),
+        |region| {
+            let capture = region.render_body_plain(Default::default())?;
+            region.out().write_body(capture)
+        },
+    )?
+    .block_directive_fn_lazy("placeholder", "endplaceholder", |_, body, out, cx| {
+        let html = body.render()?;
+        out.raw(html.as_str())?;
+        cx.complete_region()
+    })?
+    .build();
+
+let html = blade.render_str(
+    "@panel()@placeholder()<loading/>@endplaceholder\n<expensive/>@endpanel",
+    Default::default(),
+)?;
+assert_eq!(html, "<loading/>");
+```
+
+The callback can also skip the placeholder body. The caller of the region still
+continues, and output already written and completed effects remain in the region.
+If an enclosing callback catches a body error, an already requested completion
+still takes effect. Calling `complete_region()` outside a region body or without
+the opt-in returns a render error. The checker still checks block arguments and
+body expressions. It does not interpret Rust callbacks to detect early completion.
+Region bodies can only be captured in an HTML render. The completion opt-in
+does not change that requirement. A region registration can still skip the
+body entirely in a plain-text render.
+
 ## Extend Blade from a package
 
 Call `register_blade_extensions` from the package's service provider configuration hook.

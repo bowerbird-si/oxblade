@@ -21,12 +21,29 @@ use crate::{
 pub struct Registration {
     id: &'static str,
     version: &'static str,
+    early_completion: bool,
 }
 
 impl Registration {
     /// Identifies a region extension and the version of its compilation rules.
     pub const fn new(id: &'static str, version: &'static str) -> Self {
-        Self { id, version }
+        Self {
+            id,
+            version,
+            early_completion: false,
+        }
+    }
+
+    /// Allows function directives to finish this region body early.
+    ///
+    /// This capability is off by default and participates in the compile cache key.
+    pub const fn allow_early_completion(mut self) -> Self {
+        self.early_completion = true;
+        self
+    }
+
+    pub(crate) const fn early_completion_allowed(&self) -> bool {
+        self.early_completion
     }
 
     /// The package-qualified identity of the extension.
