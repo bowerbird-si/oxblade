@@ -73,11 +73,13 @@ impl StructuralFrame {
 
 #[non_exhaustive]
 pub enum ObservedAttribute<'r> {
-    Bare,
-    /// Exact rendered bytes of a proven, delimited ordinary attribute value.
-    Text(&'r str),
+    /// Evaluated authored text, with the original quote form.
+    #[non_exhaustive]
+    Text { value: &'r str, quote: AttributeQuote },
     Bag(&'r AttributeValue),
 }
+#[non_exhaustive]
+pub enum AttributeQuote { Double, Single }
 #[non_exhaustive]
 pub enum StructuralLoop { Foreach, Forelse, For, While }
 #[non_exhaustive]
@@ -131,7 +133,13 @@ registration, a smart selection with no sites, or an invalid name. Treat repeate
 as a set. Prefix IDs and directive names are case-sensitive and use their existing grammars,
 without a tag namespace or an `@` sigil. Attribute names use existing attribute-name validation. A second `observe_attribute` on
 the same selection replaces the name. Prefix IDs are explicit, not substring matches. The registration owns the bytes and has no
-per-compilation callback. Empty marker strings are allowed and still count as writes.
+per-compilation callback. Validate each marker at builder registration before installing either capability.
+It must be exactly one complete HTML comment: the bytes `<!--`, a payload, then
+`-->`, with no other bytes. Reject `--` in the payload, a payload starting with
+`>` or `->`, or a payload ending in `<!-`. The payload may be empty. Report an
+invalid registration rather than accepting fragments, adjacent comments, tags or
+whitespace outside the delimiters. A valid marker is context-neutral in HTML
+data. Its payload is opaque and remains host-supplied.
 
 Attach `StructuralRender` with `RenderBudget::with_extension` on the existing
 `RequestContext::budget` path, including an explicit budget derived from `SharedBudget` if
@@ -157,103 +165,139 @@ their existing parsing and argument scopes. An arbitrary registered block is not
 registered condition. [Tag namespaces](wp40.md) already canonicalize before selection.
 [WP47](wp47.md) and [WP48](wp48.md) migration/corpus behavior is unchanged.
 
-**HTML boundaries.** The lexer already masks Blade comments and raw/code/verbatim blocks,
-shapes component tags with the existing quote, echo, tag-end and attribute rules, and splits
-ordinary echoes/directives from surrounding text. The compiler consumes those tokens but
-does not classify ordinary HTML tag/value interiors or raw-text elements. A component tag
-test alone would miss `title=">"`, directives between ordinary attributes and script/style
-bodies. The smallest extension is private context metadata in the lexer/compiler pipeline:
+**Lexical placement.** Use source spans, not what the destination buffer happens to
+contain. The marker plan asks whether each opener, closer or exit is lexically
+outside an authored tag interior, a paired script/style range and protected
+source. Apply those checks independently at each original token, as the
+precompiler does. A protected or escaped directive has no executable token. A
+well-formed block with both boundaries eligible gets its outer pair even if
+its branch never executes. If only one boundary is eligible, do not relocate it
+or synthesize its counterpart. An exit at an eligible location gets a close
+only when taken. No runtime HTML state, branch-context joins, output proofs, or
+callee summaries. Trusted or raw output, prior mounts, and previous rows
+do not affect compiled sites. Plain-text mode still disables HTML instrumentation.
 
-- Reuse protected ranges and token/quote/echo/tag-end machinery. Extend that same tag
-  boundary recognizer to ordinary authored start/end tags for instrumentation only, even
-  with component tags off. Emit a single stream of boundary facts from that recognizer,
-  not a parallel HTML tokenizer. Consume the facts alongside the existing Blade tokens. Keep data, tag
-  interior (name, between attributes, quoted or unquoted value), HTML comment/declaration,
-  raw/RCDATA (script, style, textarea and title), protected and unknown contexts. Raw
-  element names/end boundaries follow HTML ASCII case and name-boundary rules. Protected
-  tokens and Blade expressions are opaque to HTML parsing. No phase re-lexes their internals.
-- Use these transitions in the existing control structure. Join only agreeing
-  reachable contexts, including the untaken path, switch fallthrough and taken
-  transfers. A loop back edge must agree with the loop-entry context. Do not
-  reinterpret ambiguous/malformed markup as a new template error. The planner
-  emits a pair only when, given proven data at the opener, every normal path to
-  the matching closer proves data there too. At execution the opener and closer
-  still require the appropriate proof. A taken exit needs proven data at its own
-  span. Source-spanning constructs are not pairs.
-- The same ordinary-tag metadata identifies statically authored occurrences of the chosen
-  name (ASCII case-insensitive for ordinary HTML, exact lookup in component bags). Keep
-  name/value boundaries and existing literal/echo pieces, with the original scopes.
-  A selected attribute in an executed conditional attribute list counts if its delimiters
-  are known. An attribute manufactured by a raw echo, helper, include or directive is
-  not authored at the injection site. An include can still observe its own authored
-  attributes when called in HTML data context. Skip ambiguous/dynamically assembled names or
-  delimiters and raw/RCDATA/protected contents. This is classification of template
-  source, not a claim about the DOM after arbitrary trusted HTML output.
+Reuse the lexer's existing protected ranges, component tag recognition and
+quote/echo/tag-end helpers. At present they do not classify ordinary HTML
+tag interiors or remember paired script/style ranges. Extend the existing tag
+recognizer to emit private source-boundary facts for ordinary tag-shaped input
+(including Blade component tags already represented by tokens), even with
+component tags disabled. The same recognizer skips over quoted `>`, Blade
+echo delimiters and directive arguments, and records the existing parser token
+spans against those facts. The marker-only paired ranges use ASCII-insensitive
+script/style names. Do not treat iframe or textarea bodies as excluded HTML
+states. Protected payloads do not end, start, or extend an exclusion range in
+surrounding source. No additional HTML tokenizer or rendered-byte scan.
 
-**Outgoing proof.** Every output operation has a context transfer. No output is
-identity. Classified authored text uses the recognizer's transition. Ordinary
-escaped string output preserves data or a proven quoted value. Opaque output,
-including an emitted verbatim payload and unknown trusted HTML, has unknown
-outgoing context unless its emitted form has an existing compile-time proof.
-This includes output from directives, components, layouts, deferred insertions
-and capture forwards. Do not tokenize their output or infer harmlessness from
-its length. A separate capture can establish its own context but publishing the
-capture into the caller requires a proof for its final bytes, not just for its
-body before substitution.
+**Authored attribute facts.** Reuse the same tag-boundary facts to recognize the
+host's exact, case-sensitive name on ordinary lexical tag shapes. Observe only
+single- or double-quoted assignments with statically authored names and delimiters,
+whose recipes consist of literals and existing Blade echo expressions. No bare
+or unquoted ordinary assignments, names manufactured by output, or deferred
+insertion recipes. Do not apply marker-only script/style ranges to this plan.
+An authored tag-shaped assignment in such a range can qualify. A lookalike
+assignment in free text or protected source does not. Component bags instead
+use their normal evaluated effective entry, including forwarded values and
+non-string types. Selected prefix mount arguments go through their normal
+component path and are not ordinary attribute events.
 
-Each compiled callee may certify a context-neutral data-to-data path. For v1
-certify this only if every reachable output path, including any layout, emitted
-capture, replacement or early return, is proven to end in data. An unresolved
-nested output operation prevents certification. A synchronous include in proven
-data preserves data when the actual callee's compiled program carries that
-certificate and executes in the certified mode. Otherwise an executed include
-makes the caller unknown. Apply the same rule to other compiled callees and
-treat host-produced output as unknown. Use only a summary from the existing
-load/execute path, with no speculative load or second evaluation. A structure
-containing an unproven output operation on a normal path to its closer does
-not get a pair. A subsequent structure can have a conditional entry proof,
-so a balanced include followed by an otherwise eligible conditional can keep
-its pair. An include that leaves a raw-text element open cannot do so.
+For a static ordinary value, borrow the authored text between quotes. For an
+interpolated value, use the same parsed expressions, evaluation and echo formatting
+as normal rendering, including entity escaping for ordinary escaped echoes and
+unchanged text for raw echoes. In the existing echo path, evaluate and format once.
+Pass the formatted contributions to both the ordinary writer and a bounded
+attribute value accumulator, not to an HTML parser. Finish the value and publish
+at the end of that authored occurrence before the next executable operation.
+Borrow from the accumulator or static text, never from rendered output. No extra
+entity decoding, conversion, trust gate, duplicate formatting, or second
+evaluation. Trust affects normal echo formatting, never site eligibility.
+`Text` describes the evaluated authored recipe, not an assertion about
+where a browser would place a delimiter after raw output. Preserve empty text,
+source order of distinct occurrences, and the original quote form for hosts
+that emulate a quote-specific upstream quirk. Ordinary rendering continues to
+use its existing writer and error paths. A failed evaluation publishes nothing.
 
-Unknown is absorbing on the same output stream in v1. Neither a literal
-`>`, a closing tag, a return from an include, nor the end of a capture restores
-it. At a control-flow join proof resumes only if all reachable predecessors
-agree on a known context, for example when the unknown path transferred away
-without reaching the join. Otherwise the next proven point is entry to an
-independent HTML output domain proven to start in data, such as a new root
-render or standalone HTML region. A fresh capture can classify its own bytes
-from its own entry but cannot override an enclosing exclusion gate or make the
-caller known. Unknown suppresses marker writes and attribute events at that
-destination. Loop execution and mount metadata do not depend on this proof.
+## Livewire 4.4.11 source and recordings
 
-**Attribute values.** `ObservedAttribute::Text` promises the exact rendered bytes
-of one proven, delimited attribute value. Lower boundaries against normal output
-after existing whitespace decisions:
+**Verified lexical recognition.** `SupportMorphAwareBladeCompilation::compileDirectives`
+matches source directives and skips escaped ones and the paired script/style
+ranges found by `findIgnoredTagRanges`. The open, close and taken-exit handlers
+use `replaceMatchIfNotInsideAHtmlTag`. Its `isInsideHtmlTag` and
+`hasClosingBracketInSegment` check a candidate source tag and track quotes and
+Blade expression delimiters. The emitted PHP checks active component scope,
+and for an exit whether control transfers. It never uses render output to decide
+placement. Laravel `BladeCompiler::compileString` stores protected blocks and
+compiles Blade comments before running these precompilers. [Marker placement][morph]
+· [Tag and range checks][morph-ranges] · [Blade pipeline][blade-compiler]
 
-- A static quoted or static unquoted value can be observed if the recognizer
-  proves its boundaries. A dynamic unquoted value is never observed, even if a
-  particular evaluation happens to contain no whitespace.
-- For a quoted value, carry one validity bit for the active authored occurrence.
-  Use the existing echo/writer path's format and trust decisions as each piece
-  is written. Ordinary string output through the escaping path is eligible.
-  Raw or trusted echo output that can emit the active quote invalidates the
-  occurrence. In v1 treat those write paths as unproven unless their existing
-  emission metadata already proves the delimiter cannot occur. Do not search
-  the piece, format it again or call an object hook again to decide.
-- Values containing a deferred insertion, including `@parent`, are excluded
-  even if a particular substitution turns out to be safe. Never publish a
-  pre-substitution value and do not replay events at substitution. This is
-  per occurrence, not a ban on otherwise proven adjacent attributes.
-- Once an eligible value completes, borrow its slice from the normal output
-  buffer using recorded offsets and publish before the next executable
-  operation. Publish a proven bare attribute after its name. No duplicate
-  expression evaluation, extra escape, entity decoding or rendered-byte scan.
-  Empty text and bare are distinct. A partially evaluated or unproven value
-  publishes nothing and does not raise an instrumentation error.
+`SupportCompiledWireKeys::compile` searches compiler text for quoted assignments
+after masking self-closing Livewire tags for that search. It injects a PHP key
+assignment before the authored spelling. `compileKeyExpression` concatenates
+literal segments with `Blade::compileEchos` products, so a double-quoted ordinary
+escaped echo contributes its escaped string, not a decoded attribute value.
+`processComponentKey` reads the installed Blade component bag. `generateKey`
+uses those facts and the loop frames, not rendered HTML. There is a legacy
+`processElementKey` fallback through `Blade::render` for pre-v4.2 cached views.
+It is not the path emitted by this version. `LivewireTagPrecompiler::__invoke`
+calls its opening/closing/self-closing tag compilers, which extract the explicit
+mount key from parsed source attributes and emit PHP or a mount directive.
+[Key recognition and formatting][keys] · [Bag and key composition][key-runtime]
+· [Mount-tag lowering][mount-tags]
 
-Keep ordinary duplicates in execution order. Component bags use their existing
-merge order and publish at most one effective entry per invocation. Use the bag's
-stored value, not a second conversion or serialization.
+The smart-key regex has no raw-element or tag-interior gate of its own. It can
+match lookalikes in free text, repeats matching source spellings by replacement,
+and passes only the double-quote capture to `compileKeyExpression`. In the
+single-quote case the PHP assignment is therefore the empty string, even when
+the authored value contains an echo. The generic API reports only authored
+assignments, once per executing occurrence, and preserves quote form and the
+evaluated recipe. A host matching that PHP quirk maps the single-quote fact to
+the empty string. The engine does not copy regex false positives or evaluate
+the same Rust expression twice to imitate PHP injecting a separate assignment.
+Unquoted assignments are not selected by either compiler. [Key precompiler][keys]
+
+**Native CLI recording.** Booted the conformance PHP app with the installed
+Composer lock (Laravel 13.39.0, Livewire 4.4.11 at
+`53f6c77b796cd7eb310300875afa877cfdf86bf5`). Registered parent and child
+components, wrote temporary Blade sources under a fresh compiled-view directory,
+flushed Livewire state between cases and ran `app('livewire')->mount(...)`.
+No server or Docker. The table strips the outer root's transport attributes.
+`O` and `C` represent the complete upstream comment bytes, with no added
+whitespace. The key column below the table records the parent memo, not the
+child's HTML attribute escaping.
+
+| Authored source or case | Recorded bytes inside the root |
+| --- | --- |
+| `<iframe>@if(true)X @endif</iframe>` | `<iframe>` O `"X "` C `</iframe>` |
+| `<textarea>@if(true)X @endif</textarea>` | `<textarea>` O `"X "` C `</textarea>` |
+| `<script>@if(true)X @endif</script>` | `<script>X </script>` |
+| `<style>@if(true)X @endif</style>` | `<style>X </style>` |
+| `@verbatim<script>@if(true)X @endif@endverbatim\|@if(true)Y @endif` | `"<script>@if(true)X @endif\|"` O `"Y "` C |
+| `<b title=">" @if(true)hidden @endif>Y</b>` | `<b title=">" hidden >Y</b>` |
+| Untaken conditional containing an echo of trusted HTML with an open textarea tag | O C |
+| Section has `@if(true)X @endif`, then gets yielded into a quoted title | `<div title="` O `"X "` C `"></div>` |
+
+The two-row mount used a wrapper key recipe of `row-` plus each row's escaped
+echo. Rows were `a&b` and `c`. With base `lw-3346338268-0` for that temporary
+source, the two memo keys were the base plus `-0-row-a&amp;b` and
+`-0-row-c`. The branch, empty-loop, switch and exit recordings in the
+[consumer's decision][consumer] motivated the exact transfer fixtures below.
+A separate call to `SupportCompiledWireKeys::compile` confirmed the quoted,
+single-quote, unquoted, script-text and free-text cases described above.
+Replay is an oxblade consumer contract, not part of this PHP probe. Both
+discovery and replay must yield the following ordered trace for this shape,
+with mount observations taken from the directive or component callback:
+
+```text
+Enter
+IterationStart(index=0) -> Attribute(row-a&amp;b) -> Mount(site=0, suffix=-0-row-a&amp;b) -> NormalTail
+IterationStart(index=1) -> Attribute(row-c)       -> Mount(site=0, suffix=-0-row-c)       -> NormalTail
+Leave(Exhausted)
+```
+
+The child output between the two attribute events must not affect recognition of
+the second site. Normal-tail clears the first row's frame attribute. Asserting
+both the authored attribute events and the mount suffixes rules out either an
+index fallback or accidental reuse of the first row's key.
 
 Compile one zero-based ordinal sequence per program, including sites with explicit keys.
 Visit inline function directives in execution/lowering order, branches and switch arms in
@@ -335,8 +379,8 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
   restored parent snapshot. Use the actual post-transition state, never infer an
   index from collection keys. Switch is a transfer boundary, not a loop frame.
 - **Attributes and mounts.** An executed attribute replaces the current frame's attribute
-  fact without introducing element scope. Unknown context at the observation destination
-  suppresses the event. A missing entry leaves the frame alone. A
+  fact without introducing element scope. Only compiled authored sites and
+  effective bag hits update it. A missing entry leaves it alone. A
   present null publishes a null bag value so the host can choose its fallback. For class
   and prefix components use the effective caller bag after prop extraction, forwarding
   and class `with_attributes`, at installation before slot capture. For anonymous/legacy
@@ -351,14 +395,12 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
 - **Views and captures.** A synchronous include (including isolated data) inherits active
   structural frames and gating, and borrows its own source identity. The same holds for
   synchronous component bodies and layouts on the renderer. Caller-side slots inherit
-  the caller's live frames and program, even when never echoed. Carry static output
-  context eligibility across call sites, so a callee in a tag, attribute, raw, or
-  unknown context cannot inject HTML markers or observe ordinary HTML attributes there.
-  The gate concerns HTML operations, not mount ordinals or actual loop execution.
-  Apply the outgoing-proof rules at each append or substitution. Fresh HTML buffers
-  start their own classification domain but cannot bypass an enclosing exclusion gate. Eager/lazy
-  blocks, sections, fragments, pushes and slots execute instrumentation when their
-  bodies run, not when captured bytes are forwarded, duplicated, yielded or discarded.
+  the caller's live frames and program, even when never echoed. The callee's
+  placements are compiled in its own source, never gated or recategorized by
+  caller, capture, or eventual destination. Eager/lazy blocks, sections, fragments,
+  pushes and slots execute the same operations when their bodies run. Markers are
+  ordinary metered writes into that buffer. Forwarding, duplicating, yielding or
+  discarding it does not reevaluate a placement or deliver a second event.
   Use the existing buffer credit, capture lifetime and deferred parent-marker paths
   ([WP58](wp58.md), [WP59](wp59.md)). A lazy callback's borrowed context is a
   pre-dispatch snapshot, not an alias to the mutable body renderer. Lend metadata
@@ -384,7 +426,7 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
 Apply the work charges to the **effective active** WP63 budget so local ceilings and the
 optional atomic shared allowance apply. Existing base node/expression, iteration,
 expansion and output charges remain. Skip marker and event dispatch work when disabled
-or excluded. An enabled render may bypass read-only, projected-component and row-output
+or lexically excluded. An enabled render may bypass read-only, projected-component and row-output
 shortcuts unless the shortcut executes the identical structural plan and debits; never
 let an optimized component warmup or cached row bypass an event.
 
@@ -393,7 +435,7 @@ let an optimized component warmup or cached row bypass an event.
 | Open, normal close, taken-exit close | One dispatch unit plus marker UTF-8 byte length for the copy, immediately before calling the existing metered writer at that span. The writer debits normal output bytes before append. No unmetered side channel, advance reservation or second structural dispatch when a capture is forwarded. |
 | Each loop event | One unit before changing frame state or delivering the corresponding event, even without a sink. Iteration charge stays before iteration-start. No host call during error cleanup. |
 | Effective bag lookup | Before probing, including a miss, debit one unit plus the selector's UTF-8 byte length. Precompute its hash only if compatible with the bag's existing hasher. Use the ordinary lookup, not a bag scan or a new allocation. A miss does not debit event or retained-copy work. |
-| Evaluated attribute | One unit at the completed ordinary value or effective bag lookup hit, before replacing the current frame and delivering the event. Borrow the original for delivery. Meter any retained copy before allocation by bytes plus visited entries/nodes using WP63's bounded owned-copy path, including nested attribute values. Existing output charging remains on each value piece. No copy of the rest of the tag/bag. |
+| Evaluated attribute | One unit at the completed ordinary value or effective bag lookup hit, before replacing the current frame and delivering the event. Borrow the evaluated attribute for delivery. Before construction or copy, debit bytes appended to the ordinary key accumulator and bytes plus entries/nodes visited for retained facts, using WP63's bounded owned-copy path for nested bag values. Never scan or copy the output buffer or the rest of the tag/bag. Ordinary output byte charging is unchanged. |
 | Mount identity and callback snapshot | Borrow the ordinal/name with no scan or new dispatch. If a callback needs a shallow snapshot, debit the frame count before copying entries, share immutable payloads, and keep it only for that callback. Snapshot access and event delivery borrow the already available data. |
 | Registered bag method | One dispatch unit once a registered method is selected on a native bag, after eager arguments are evaluated and before argument validation/callback entry. Do not double debit expression dispatch. For `render_entry`, debit validation/serialization work by visited entries and bytes before construction/copy, bounded by the current remaining output. Writing the result to a template uses the normal output meter. |
 
@@ -470,12 +512,15 @@ The second leave sees the root (no index, nested-loop ordinal zero).
 1. **Markers and shared walk.** Compare exact bytes for each opted-in structure, zero
    iterations, empty/untaken branches, nested conditions, boolean and numeric exits,
    switch break/fallthrough, skipped closers and CRLF/whitespace. Check single/double/unquoted
-   tags and quoted `>`, conditional attributes, comments, escaped directives, protected
-   spans, raw/RCDATA, malformed/ambiguous joins, includes called in excluded contexts and
-   plain text. After `@verbatim<script>@endverbatim`, a following conditional gets no
-   marker. After an include that leaves `<textarea>` open, a following conditional gets
-   no marker. Run the same caller with a certified balanced include and assert its
-   following conditional emits the exact marker pair. Exercise captures, unchanged forwarding, region completion and metered
+   tags and quoted `>`, conditional attributes, escaped directives and protected
+   spans. Run the five lexical tag/protected fixtures above, including the marker
+   after the unclosed verbatim payload. A callee containing an unclosed textarea
+   does not suppress later lexical markers in its caller. An untaken conditional
+   around an echo still emits the pair, independent of the value's trust. Test
+   valid complete comments and reject wrong delimiters, internal `--`, premature
+   closures, tags, multiple comments and exterior bytes. Reproduce the capture
+   yielded into an attribute without relocating or suppressing its compiled writes.
+   Exercise unchanged forwarding, region completion and metered
    writer/work exhaustion on all three kinds of marker. Verify baseline conformance bytes
    with no registration and with flags off. This PR adds the planner and marker part of
    the public registration without a placeholder smart-key API that does nothing.
@@ -484,15 +529,20 @@ The second leave sees the root (no index, nested-loop ordinal zero).
    explicit-key ordinals, expansions, included-source identity, independent flags and
    empty/unvisited branches. Probe event and mount order for all loops, zero entries,
    forelse transition, skipped normal tails, multi-level exits, switch transfer and error
-   recovery, including the exact traces above. Assert that quoted ordinary-string
-   input `a&b` emits `Text("a&amp;b")`; a static unquoted value publishes; unquoted
-   `data-k={{ v }}` with `a b` does not; a raw echo and a trusted echo able to emit
-   the active quote each suppress the event. In a section put a deferred `@parent`
-   interpolation in a selected attribute immediately after a proven occurrence of the
-   same name. Only the proven neighbor publishes, before substitution, and no event
-   appears on substitution. Check duplicates, dynamic-name exclusions and one
-   evaluation with a counting helper. Assert shared and local budget exhaustion before
-   an effective bag miss probes and no event/copy charge on a successful miss. Cover typed/null effective bags, prop filtering, forwarding,
+   recovery, including the exact traces above. Require a two-row keyed wrapper
+   with a host-produced mounted child on each row, in both discovery and replay.
+   Assert matching mount identities in both passes, with the first escaped
+   suffix `-0-row-a&amp;b` and second authored suffix `-0-row-c`, not an index
+   fallback. Assert that quoted ordinary-string input `a&b` yields evaluated text
+   `a&amp;b`; test static and dynamic quoted values, preserved quote form,
+   quoted raw/trusted values and suppression of unquoted or free-text lookalikes.
+   Test that marker-only script/style ranges are not a smart-key gate. In a
+   section put a deferred `@parent` in a selected attribute immediately after a
+   recognized occurrence of the same name. Only the neighbor publishes and no
+   event appears at substitution. Check duplicates, dynamic-name exclusions
+   and one evaluation with a counting helper. Assert shared and local budget
+   exhaustion before an effective bag miss probes and no event/copy charge on a
+   successful miss. Cover typed/null effective bags, prop filtering, forwarding,
    anonymous/class timing, slots twice echoed, lazy failure, independent region entry,
    nested render and discovery/replay. Assert budget failure before observer delivery and
    compare optimized paths to the instrumented evaluator. Keep any consuming protocol's
@@ -515,3 +565,11 @@ migration-preset changes ship from it.
 [state]: wp57-shared-render-state.md
 [budget]: wp62-shared-budget.md
 [selected]: https://github.com/bowerbird-si/oxblade/blob/be09aa9f75e39a97532df0ea6917f52417fed9ec/design/decisions/wp65.md
+
+[morph]: https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportMorphAwareBladeCompilation/SupportMorphAwareBladeCompilation.php#L70
+[morph-ranges]: https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportMorphAwareBladeCompilation/SupportMorphAwareBladeCompilation.php#L424
+[blade-compiler]: https://github.com/laravel/framework/blob/v13.39.0/src/Illuminate/View/Compilers/BladeCompiler.php#L285
+[keys]: https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportCompiledWireKeys/SupportCompiledWireKeys.php#L46
+[key-runtime]: https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportCompiledWireKeys/SupportCompiledWireKeys.php#L149
+[mount-tags]: https://github.com/livewire/livewire/blob/v4.4.11/src/Mechanisms/CompileLivewireTags/LivewireTagPrecompiler.php#L54
+[consumer]: https://github.com/bowerbird-si/oxwire/pull/41
