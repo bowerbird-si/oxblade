@@ -169,3 +169,9 @@ reason.
   compile and byte-parity counts. Run third-party Blade PHP in an isolated oracle. See [WP48](decisions/wp48.md).
 - **2026-12-05, WP49.** Fix the corpus's migration findings: no zero-pending compile failures remain,
   and CSS at-rules and unknown directives stay literal. See [WP49](decisions/wp49.md).
+- **2026-12-05, WP50.** Fix the third review's migration findings: translated collection methods keep
+  PHP keys or report pending, named slots keep PHP truthiness, and every zero-pending migrated case
+  must pass `blade:check`. No migration exception skips a whole case. See [WP50](decisions/wp50.md).
+- **2026-12-05, WP51.** Fix the third review's checker findings: missing class views, collection
+  union types, `@use` aliases and loop depths. The checker corpus compares the exact multiset of
+  expected errors. See [WP51](decisions/wp51.md).
