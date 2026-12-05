@@ -38,8 +38,8 @@ mod select;
 mod support;
 mod transform;
 
-pub(crate) use support::data_get;
-use support::{Args, is_collection};
+use support::Args;
+pub(crate) use support::{data_get, equal_collection, is_collection, size};
 
 /// Dispatches a collection method for a list, map, or borrowed JSON collection.
 ///
@@ -248,7 +248,7 @@ pub(crate) fn method_with_limits<'a>(
     name: &str,
     receiver: &Value<'a>,
     args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     if !is_collection(receiver) {
         return None;
@@ -299,7 +299,7 @@ pub(crate) fn array_arity(name: &str) -> Option<(usize, usize)> {
 pub(crate) fn function_with_limits<'a>(
     name: &str,
     args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     arrays::function(name, args, limits)
 }

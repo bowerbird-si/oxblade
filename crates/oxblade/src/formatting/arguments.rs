@@ -10,7 +10,7 @@ pub(super) struct Args<'s, 'a, 'c> {
     name: &'s str,
     values: &'s [Arg<'a, 'c>],
     offset: usize,
-    pub(super) limits: CallLimits,
+    pub(super) limits: CallLimits<'s>,
 }
 
 impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
@@ -23,7 +23,7 @@ impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
         }
     }
 
-    pub(super) fn with_limits(self, limits: CallLimits) -> Self {
+    pub(super) fn with_limits(self, limits: CallLimits<'s>) -> Self {
         Self { limits, ..self }
     }
 
@@ -74,6 +74,12 @@ impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
 
     pub(super) fn str(self, index: usize) -> Result<&'s str> {
         string(self.value(index)?).ok_or_else(|| self.invalid(index, "a string"))
+    }
+
+    pub(super) fn scan(self, index: usize) -> Result<&'s str> {
+        let text = self.str(index)?;
+        self.limits.charge_work(text.len())?;
+        Ok(text)
     }
 
     pub(super) fn str_or(self, index: usize, default: &'s str) -> Result<&'s str> {
@@ -187,7 +193,9 @@ impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
 
     pub(super) fn optional_strings(self, index: usize) -> Result<Vec<Option<&'s str>>> {
         let invalid = || self.invalid(index, "a list of strings or nulls");
-        match self.value(index)? {
+        let value = self.value(index)?;
+        self.limits.charge_work(crate::collections::size(value))?;
+        match value {
             Value::List(values) => values
                 .iter()
                 .map(|value| match value {
@@ -209,7 +217,9 @@ impl<'s, 'a, 'c> Args<'s, 'a, 'c> {
 
     pub(super) fn string_map(self, index: usize) -> Result<Vec<(&'s str, &'s str)>> {
         let invalid = || self.invalid(index, "a map of strings");
-        match self.value(index)? {
+        let value = self.value(index)?;
+        self.limits.charge_work(crate::collections::size(value))?;
+        match value {
             Value::Map(values) => values
                 .iter()
                 .map(|(key, value)| {

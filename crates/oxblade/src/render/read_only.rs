@@ -137,7 +137,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         Some(self.read_child(
             source,
             &program.template.nodes,
-            &|name| eval.lookup(name).map(Cow::Owned),
+            &|name| eval.lookup_ref(name),
             span,
         ))
     }
@@ -186,6 +186,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             ));
         }
         for node in nodes {
+            if !matches!(node.kind, NodeKind::Text(_) | NodeKind::Comment) {
+                self.budget
+                    .charge_work(1)
+                    .map_err(|error| at(error, node.span))?;
+            }
             let result = match &node.kind {
                 NodeKind::Text(text) => self.write(out, text),
                 NodeKind::Comment => Ok(()),
@@ -280,6 +285,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         'a: 'l,
     {
         let read_name = |expr: &Expr| {
+            self.budget.charge_work(1)?;
             let name =
                 read_only::name(expr).ok_or_else(|| fault("invalid read-only expression"))?;
             let value = lookup(name)
@@ -289,7 +295,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         };
         if let ExprKind::Field { receiver, name, .. } = &expr.kind {
             let value = read_name(receiver).map_err(|error| at(error, receiver.span))?;
-            return Evaluator::read_field(&value, name, false)
+            return Evaluator::read_field(&value, name, false, &self.budget)
                 .and_then(|value| {
                     self.check_read_value(&value)?;
                     Ok(Cow::Owned(value))

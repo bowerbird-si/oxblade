@@ -141,14 +141,13 @@ pub(crate) struct Renderer<'e, 'a, L> {
 
 impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn new(env: &'e Environment<L>, request: &'e RequestContext<'a>) -> Self {
-        let constrained = request
+        let base = request
             .budget
-            .as_ref()
-            .and_then(|budget| budget.constrained(env.options.limits));
-        let constrained_budget = constrained.is_some();
-        let budget = constrained
-            .or_else(|| request.budget.clone())
+            .clone()
             .unwrap_or_else(|| crate::engine::RenderBudget::new(env.options.limits));
+        let constrained = env.constrained_budget(&base);
+        let constrained_budget = constrained.is_some();
+        let budget = constrained.unwrap_or(base);
         Self {
             env,
             request,
@@ -177,24 +176,24 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         }
     }
 
-    fn callback_request_owner(
-        &self,
-        inherit_local_budget: bool,
-    ) -> Option<&Rc<RequestContext<'a>>> {
-        (self.constrained_budget || (inherit_local_budget && self.request.budget.is_none())).then(
-            || {
-                self.effective_request.get_or_init(|| {
-                    let mut request = self.request.clone();
-                    request.budget = Some(self.budget.clone());
-                    Rc::new(request)
-                })
-            },
-        )
+    fn callback_request_owner(&self) -> Result<Option<&Rc<RequestContext<'a>>>> {
+        if !self.constrained_budget && self.request.budget.is_some() {
+            return Ok(None);
+        }
+        if self.effective_request.get().is_none() {
+            self.request.charge_copy(&self.budget)?;
+        }
+        Ok(Some(self.effective_request.get_or_init(|| {
+            let mut request = self.request.clone();
+            request.budget = Some(self.budget.clone());
+            Rc::new(request)
+        })))
     }
 
-    fn callback_request(&self, inherit_local_budget: bool) -> &RequestContext<'a> {
-        self.callback_request_owner(inherit_local_budget)
-            .map_or(self.request, Rc::as_ref)
+    fn callback_request(&self) -> Result<&RequestContext<'a>> {
+        Ok(self
+            .callback_request_owner()?
+            .map_or(self.request, Rc::as_ref))
     }
 
     pub(crate) fn render(
@@ -457,6 +456,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
+        if !matches!(node.kind, NodeKind::Text(_) | NodeKind::Comment) {
+            self.budget.charge_work(1)?;
+        }
         match &node.kind {
             NodeKind::Inline { kind, args, .. } => {
                 self.inline(kind, args, eval, state, out, node.span)
@@ -571,6 +573,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         }
                         Value::List(items) if !items.is_empty() => {
                             eval.check_expansion(items.len())?;
+                            value.charge_copy(&self.budget)?;
                             return self.row_output(
                                 eval,
                                 out,
@@ -618,7 +621,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 let mut default = None;
                 for (index, arm) in arms.iter().enumerate() {
                     if let Some(test) = &arm.test {
-                        if equal(&value, &eval.eval(test)?).map_err(|error| at(error, arm.span))? {
+                        if equal(&value, &eval.eval(test)?, eval.call_limits())
+                            .map_err(|error| at(error, arm.span))?
+                        {
                             selected = Some(index);
                             break;
                         }
@@ -670,16 +675,18 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         receiver,
                         expression,
                     } => {
+                        self.budget
+                            .charge_work(1 + usize::from(field.is_some()))
+                            .map_err(|error| at(error, *expression))?;
                         eval.check_value(&item)
                             .map_err(|error| at(error, *receiver))?;
                         let result = match field {
                             None => self.echo(out, *kind, &item),
-                            Some(field) => {
-                                Evaluator::read_field(&item, field, false).and_then(|value| {
+                            Some(field) => Evaluator::read_field(&item, field, false, &self.budget)
+                                .and_then(|value| {
                                     eval.check_value(&value)?;
                                     self.echo(out, *kind, &value)
-                                })
-                            }
+                                }),
                         };
                         result.map_err(|error| at(error, *expression))?;
                     }

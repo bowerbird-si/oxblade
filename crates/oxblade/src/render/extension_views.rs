@@ -113,6 +113,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
     ) -> Result<String> {
         let span = Span::default();
+        self.budget
+            .charge_work(1)
+            .map_err(|error| at(error, span))?;
         for name in props.keys() {
             crate::attributes::validate_name(name).map_err(|error| fault(error.to_string()))?;
         }
@@ -191,12 +194,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         for event in
             matching(&extensions.creators, &name).chain(matching(&extensions.composers, &name))
         {
-            for (name, value) in event.run(
-                &name,
-                eval,
-                self.callback_request(true),
-                &extensions.display,
-            )? {
+            for (name, value) in
+                event.run(&name, eval, self.callback_request()?, &extensions.display)?
+            {
                 eval.bind(name, value, false);
             }
         }

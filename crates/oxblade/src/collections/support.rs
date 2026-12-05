@@ -4,7 +4,7 @@ use crate::{
     value::{Arg, Callable, Value, ValueMap},
 };
 use serde_json::Value as Json;
-use std::{cmp::Ordering, rc::Rc};
+use std::{borrow::Cow, cmp::Ordering, rc::Rc};
 
 pub(super) type Row<'a> = (Value<'a>, Value<'a>);
 
@@ -28,11 +28,11 @@ pub(super) fn is_list(value: &Value<'_>) -> bool {
     matches!(value, Value::List(_) | Value::Json(Json::Array(_)))
 }
 
-pub(super) fn is_collection(value: &Value<'_>) -> bool {
+pub(crate) fn is_collection(value: &Value<'_>) -> bool {
     is_list(value) || is_map(value)
 }
 
-pub(super) fn size(value: &Value<'_>) -> usize {
+pub(crate) fn size(value: &Value<'_>) -> usize {
     match value {
         Value::List(items) => items.len(),
         Value::Map(items) => items.len(),
@@ -42,13 +42,47 @@ pub(super) fn size(value: &Value<'_>) -> usize {
     }
 }
 
+pub(super) fn endpoint<'a>(
+    value: &Value<'a>,
+    last: bool,
+    limits: CallLimits<'_>,
+) -> Result<Option<Value<'a>>> {
+    fn end<T>(mut iter: impl DoubleEndedIterator<Item = T>, last: bool) -> Option<T> {
+        if last { iter.next_back() } else { iter.next() }
+    }
+    let owned = match value {
+        Value::List(items) => end(items.iter(), last),
+        Value::Map(items) => end(items.values(), last),
+        Value::Json(Json::Array(items)) => {
+            return Ok(end(items.iter(), last).map(|value| Value::Json(value).scalar()));
+        }
+        Value::Json(Json::Object(items)) => {
+            return Ok(end(items.values(), last).map(|value| Value::Json(value).scalar()));
+        }
+        _ => None,
+    };
+    owned
+        .map(|value| {
+            limits.charge_copy(value)?;
+            Ok(if matches!(value, Value::Json(_)) {
+                value.scalar()
+            } else {
+                value.clone()
+            })
+        })
+        .transpose()
+}
+
 pub(super) fn index<'a>(n: usize) -> Value<'a> {
     Value::Int(n as i64)
 }
 
-pub(super) fn rows<'a>(value: &Value<'a>) -> Result<Vec<Row<'a>>> {
+pub(super) fn rows<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Vec<Row<'a>>> {
     if !is_collection(value) {
         return Err(error("expected a list or map"));
+    }
+    if let Some(budget) = limits.work {
+        value.charge_entries_work(budget)?;
     }
     let mut entries = value.entries(usize::MAX)?;
     for (_, value) in &mut entries {
@@ -59,8 +93,8 @@ pub(super) fn rows<'a>(value: &Value<'a>) -> Result<Vec<Row<'a>>> {
     Ok(entries)
 }
 
-pub(super) fn values<'a>(value: &Value<'a>) -> Result<Vec<Value<'a>>> {
-    Ok(rows(value)?.into_iter().map(|(_, v)| v).collect())
+pub(super) fn values<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Vec<Value<'a>>> {
+    Ok(rows(value, limits)?.into_iter().map(|(_, v)| v).collect())
 }
 
 pub(super) fn collection<'a>(keyed: bool, rows: impl IntoIterator<Item = Row<'a>>) -> Value<'a> {
@@ -91,9 +125,9 @@ pub(super) fn key(value: &Value<'_>) -> Result<String> {
     }
 }
 
-pub(super) fn keys(value: &Value<'_>) -> Result<Vec<String>> {
+pub(super) fn keys(value: &Value<'_>, limits: CallLimits<'_>) -> Result<Vec<String>> {
     if is_collection(value) {
-        values(value)?.iter().map(key).collect()
+        values(value, limits)?.iter().map(key).collect()
     } else {
         Ok(vec![key(value)?])
     }
@@ -132,15 +166,34 @@ pub(super) fn magnitude(n: i64) -> usize {
     usize::try_from(n.unsigned_abs()).unwrap_or(usize::MAX)
 }
 
-pub(super) fn get_key<'a>(value: &Value<'a>, key: &str) -> Option<Value<'a>> {
-    let list_index = || key.parse::<usize>().ok().filter(|n| n.to_string() == key);
-    match value {
-        Value::List(items) => items.get(list_index()?).cloned(),
-        Value::Json(Json::Array(items)) => items
-            .get(list_index()?)
-            .map(|v| normalized(&Value::Json(v))),
-        _ => value.field(key).map(|v| normalized(&v)),
+fn key_ref<'v, 'a>(value: &'v Value<'a>, key: &str) -> Option<Cow<'v, Value<'a>>> {
+    if is_list(value) {
+        let index = key.parse::<usize>().ok().filter(|n| n.to_string() == key)?;
+        list_item(value, index)
+    } else if is_map(value) {
+        map_item(value, key)
+    } else {
+        value.field(key).map(Cow::Owned)
     }
+}
+
+pub(super) fn get_key<'a>(
+    value: &Value<'a>,
+    key: &str,
+    limits: CallLimits<'_>,
+) -> Result<Option<Value<'a>>> {
+    limits.charge_work(1 + key.len())?;
+    let owned_list = matches!(value, Value::List(_));
+    key_ref(value, key)
+        .map(|value| {
+            limits.charge_copy(&value)?;
+            Ok(if owned_list {
+                value.into_owned()
+            } else {
+                value.scalar()
+            })
+        })
+        .transpose()
 }
 
 /// Laravel's data_get descends each path segment and does not prefer a literal dotted key.
@@ -148,96 +201,166 @@ pub(crate) fn data_get<'a>(
     value: &Value<'a>,
     path: &str,
     depth: usize,
+    limits: CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
-    fn descend<'a>(value: &Value<'a>, path: &[&str], depth: usize) -> Result<Option<Value<'a>>> {
-        let mut current = value.clone();
+    fn descend<'a>(
+        value: &Value<'a>,
+        path: &[&str],
+        depth: usize,
+        limits: CallLimits<'_>,
+    ) -> Result<Option<Value<'a>>> {
+        let mut current = Cow::Borrowed(value);
         for (i, segment) in path.iter().enumerate() {
             let next = match *segment {
-                "*" => {
-                    let Ok(children) = values(&current) else {
-                        return Ok(None);
-                    };
+                "*" if is_collection(&current) => {
                     let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
                     let rest = &path[i + 1..];
                     let flatten = rest.contains(&"*");
                     let mut found = Vec::new();
-                    for child in children {
-                        let hit = descend(&child, rest, depth)?.unwrap_or(Value::Null);
-                        if flatten {
-                            found.extend(values(&hit).unwrap_or_default());
-                        } else {
+                    for child in values(&current, limits)? {
+                        let hit = descend(&child, rest, depth, limits)?.unwrap_or(Value::Null);
+                        if !flatten {
                             found.push(hit);
+                        } else if is_collection(&hit) {
+                            found.extend(values(&hit, limits)?);
                         }
                     }
                     return Ok(Some(Value::List(found)));
                 }
-                "{first}" => rows(&current)
-                    .ok()
-                    .and_then(|rows| rows.into_iter().next())
-                    .map(|(_, item)| item),
-                "{last}" => rows(&current)
-                    .ok()
-                    .and_then(|rows| rows.into_iter().next_back())
-                    .map(|(_, item)| item),
-                "\\*" | "\\{first}" | "\\{last}" => get_key(&current, &segment[1..]),
-                segment => get_key(&current, segment),
+                "*" => return Ok(None),
+                "{first}" | "{last}" => endpoint(&current, *segment == "{last}", limits)?,
+                "\\*" | "\\{first}" | "\\{last}" => get_key(&current, &segment[1..], limits)?,
+                segment => get_key(&current, segment, limits)?,
             };
             let Some(next) = next else {
                 return Ok(None);
             };
-            current = next;
+            current = Cow::Owned(next);
         }
+        limits.charge_copy(&current)?;
         Ok(Some(current.scalar()))
     }
-    descend(value, &path.split('.').collect::<Vec<_>>(), depth)
+    limits.charge_work(path.len())?;
+    descend(value, &path.split('.').collect::<Vec<_>>(), depth, limits)
 }
 
-pub(super) fn get_path<'a>(value: &Value<'a>, path: &str) -> Option<Value<'a>> {
-    get_key(value, path).or_else(|| {
-        let (first, rest) = path.split_once('.')?;
-        let mut current = get_key(value, first)?;
-        for segment in rest.split('.') {
-            current = get_key(&current, segment)?;
-        }
-        Some(current)
-    })
+pub(super) fn get_path<'a>(
+    value: &Value<'a>,
+    path: &str,
+    limits: CallLimits<'_>,
+) -> Result<Option<Value<'a>>> {
+    if let Some(value) = get_key(value, path, limits)? {
+        return Ok(Some(value));
+    }
+    let Some((first, rest)) = path.split_once('.') else {
+        return Ok(None);
+    };
+    let Some(mut current) = get_key(value, first, limits)? else {
+        return Ok(None);
+    };
+    for segment in rest.split('.') {
+        let Some(next) = get_key(&current, segment, limits)? else {
+            return Ok(None);
+        };
+        current = next;
+    }
+    Ok(Some(current))
 }
 
-pub(super) fn equal<'a>(a: &Value<'a>, b: &Value<'a>, depth: usize) -> Result<bool> {
-    if is_map(a) && is_map(b) {
-        if size(a) != size(b) {
-            return Ok(false);
+fn list_item<'v, 'a>(value: &'v Value<'a>, index: usize) -> Option<Cow<'v, Value<'a>>> {
+    match value {
+        Value::List(items) => items.get(index).map(Cow::Borrowed),
+        Value::Json(Json::Array(items)) => {
+            items.get(index).map(|item| Cow::Owned(Value::Json(item)))
         }
-        let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
-        for (k, v) in rows(a)? {
-            let Some(other) = get_key(b, &key(&k)?) else {
+        _ => None,
+    }
+}
+
+fn map_item<'v, 'a>(value: &'v Value<'a>, key: &str) -> Option<Cow<'v, Value<'a>>> {
+    match value {
+        Value::Map(fields) => fields.get(key).map(Cow::Borrowed),
+        Value::Json(Json::Object(fields)) => {
+            fields.get(key).map(|item| Cow::Owned(Value::Json(item)))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn equal_collection<'a, 'b>(
+    a: &Value<'a>,
+    b: &Value<'b>,
+    limits: CallLimits<'_>,
+    mut compare: impl FnMut(&Value<'a>, &Value<'b>) -> Result<bool>,
+) -> Result<bool> {
+    if size(a) != size(b) {
+        return Ok(false);
+    }
+    if is_list(a) && is_list(b) {
+        for index in 0..size(a) {
+            let (Some(a), Some(b)) = (list_item(a, index), list_item(b, index)) else {
                 return Ok(false);
             };
-            if !equal(&v, &other, depth)? {
+            if !compare(&a, &b)? {
                 return Ok(false);
             }
         }
         return Ok(true);
     }
-    if is_list(a) && is_list(b) {
+
+    let mut field = |key: &str, value: &Value<'a>| {
+        // Lookup hashes or compares the key. It does not copy the mapped value.
+        limits.charge_work(1 + key.len())?;
+        map_item(b, key).map_or(Ok(false), |other| compare(value, &other))
+    };
+    match a {
+        Value::Map(fields) if is_map(b) => {
+            for (key, value) in fields {
+                if !field(key, value)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Value::Json(Json::Object(fields)) if is_map(b) => {
+            for (key, value) in fields {
+                if !field(key, &Value::Json(value))? {
+                    return Ok(false);
+                }
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+pub(super) fn equal<'a>(
+    a: &Value<'a>,
+    b: &Value<'a>,
+    depth: usize,
+    limits: CallLimits<'_>,
+) -> Result<bool> {
+    limits.charge_work(1)?;
+    if is_map(a) && is_map(b) || is_list(a) && is_list(b) {
         if size(a) != size(b) {
             return Ok(false);
         }
         let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
-        let a = values(a)?;
-        let b = values(b)?;
-        return any_match(a.iter().zip(&b), |(a, b)| Ok(!equal(a, b, depth)?))
-            .map(|different| !different);
+        return equal_collection(a, b, limits, |a, b| equal(a, b, depth, limits));
     }
     if is_collection(a) || is_collection(b) {
         return Ok(false);
     }
+    limits.charge_copy(a)?;
+    limits.charge_copy(b)?;
     Ok(match (normalized(a), normalized(b)) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => a == b,
-        (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => a == b,
+        (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => {
+            limits.charge_comparison(&a, &b)?;
+            a == b
+        }
         (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(&a, &b),
         _ => false,
     })
@@ -255,7 +378,12 @@ pub(super) fn any_match<T>(
     Ok(false)
 }
 
-pub(super) fn compare(a: &Value<'_>, b: &Value<'_>, depth: usize) -> Result<Ordering> {
+pub(super) fn compare(
+    a: &Value<'_>,
+    b: &Value<'_>,
+    depth: usize,
+    limits: CallLimits<'_>,
+) -> Result<Ordering> {
     fn unwrapped<'v, 'a>(mut value: &'v Value<'a>) -> &'v Value<'a> {
         while let Value::Object(object) = value {
             let Some(inner) = object.underlying() else {
@@ -266,23 +394,27 @@ pub(super) fn compare(a: &Value<'_>, b: &Value<'_>, depth: usize) -> Result<Orde
         value
     }
 
+    limits.charge_work(1)?;
     let (a, b) = (unwrapped(a), unwrapped(b));
     if is_list(a) && is_list(b) {
         let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
-        let a = values(a)?;
-        let b = values(b)?;
-        for (a, b) in a.iter().zip(&b) {
-            let order = compare(a, b, depth)?;
+        for index in 0..size(a).min(size(b)) {
+            let (Some(a), Some(b)) = (list_item(a, index), list_item(b, index)) else {
+                break;
+            };
+            let order = compare(&a, &b, depth, limits)?;
             if order != Ordering::Equal {
                 return Ok(order);
             }
         }
-        return Ok(a.len().cmp(&b.len()));
+        return Ok(size(a).cmp(&size(b)));
     }
     let incompatible = || error("collection ordering requires values of the same ordered type");
     if is_collection(a) || is_collection(b) {
         return Err(incompatible());
     }
+    limits.charge_copy(a)?;
+    limits.charge_copy(b)?;
     match (normalized(a), normalized(b)) {
         (Value::Null, Value::Null) => Ok(Ordering::Equal),
         (Value::Int(a), Value::Int(b)) => Ok(a.cmp(&b)),
@@ -290,14 +422,17 @@ pub(super) fn compare(a: &Value<'_>, b: &Value<'_>, depth: usize) -> Result<Orde
             a.partial_cmp(&b).ok_or_else(|| error("cannot order NaN"))
         }
         (Value::Bool(a), Value::Bool(b)) => Ok(a.cmp(&b)),
-        (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => Ok(a.cmp(&b)),
+        (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => {
+            limits.charge_comparison(&a, &b)?;
+            Ok(a.cmp(&b))
+        }
         _ => Err(incompatible()),
     }
 }
 
-pub(super) struct Args<'a, 'c>(pub(super) Vec<Arg<'a, 'c>>, pub(super) CallLimits);
+pub(super) struct Args<'a, 'c, 'b>(pub(super) Vec<Arg<'a, 'c>>, pub(super) CallLimits<'b>);
 
-impl<'a, 'c> Args<'a, 'c> {
+impl<'a, 'c> Args<'a, 'c, '_> {
     pub(super) fn count(&self, name: &str, min: usize, max: usize) -> Result<()> {
         if (min..=max).contains(&self.0.len()) {
             Ok(())
@@ -311,7 +446,10 @@ impl<'a, 'c> Args<'a, 'c> {
 
     pub(super) fn value(&self, i: usize) -> Result<Value<'a>> {
         match self.0.get(i) {
-            Some(Arg::Value(v)) => Ok(normalized(v)),
+            Some(Arg::Value(v)) => {
+                self.1.charge_copy(v)?;
+                Ok(normalized(v))
+            }
             Some(Arg::Closure(_)) => Err(error("expected a value, received a closure")),
             None => Ok(Value::Null),
         }
@@ -350,6 +488,17 @@ impl<'a, 'c> Args<'a, 'c> {
         self.closure(i)?.call(args)
     }
 
+    pub(super) fn call_pair(
+        &mut self,
+        i: usize,
+        a: &Value<'a>,
+        b: &Value<'a>,
+    ) -> Result<Value<'a>> {
+        self.1.charge_copy(a)?;
+        self.1.charge_copy(b)?;
+        self.call(i, &[a.clone(), b.clone()])
+    }
+
     pub(super) fn default(&mut self, i: usize) -> Result<Value<'a>> {
         if self.has_closure(i) {
             self.call(i, &[])
@@ -360,18 +509,25 @@ impl<'a, 'c> Args<'a, 'c> {
 
     pub(super) fn selector(&mut self, i: usize, (k, v): &Row<'a>) -> Result<Value<'a>> {
         if self.has_closure(i) {
-            return self.call(i, &[v.clone(), k.clone()]);
+            return self.call_pair(i, v, k);
         }
         let selector = self.value(i)?;
         if is_null(&selector) {
+            self.1.charge_copy(v)?;
             Ok(normalized(v))
         } else {
-            Ok(data_get(v, &key(&selector)?, self.1.data_depth())?.unwrap_or(Value::Null))
+            Ok(data_get(v, &key(&selector)?, self.1.data_depth(), self.1)?.unwrap_or(Value::Null))
         }
     }
 }
 
-pub(super) fn json(value: &Value<'_>, depth: usize) -> Result<Json> {
+pub(super) fn json(value: &Value<'_>, depth: usize, limits: CallLimits<'_>) -> Result<Json> {
+    limits.charge_work(1)?;
+    if let Some(text) = value.as_str() {
+        limits.charge_work(text.len())?;
+    } else if let Value::Html(text) = value {
+        limits.charge_work(text.len())?;
+    }
     let child_depth = || depth.checked_sub(1).ok_or_else(data_depth_error);
     match value {
         Value::Json(Json::Array(values)) => {
@@ -379,7 +535,7 @@ pub(super) fn json(value: &Value<'_>, depth: usize) -> Result<Json> {
             Ok(Json::Array(
                 values
                     .iter()
-                    .map(|value| json(&Value::Json(value), depth))
+                    .map(|value| json(&Value::Json(value), depth, limits))
                     .collect::<Result<_>>()?,
             ))
         }
@@ -388,7 +544,10 @@ pub(super) fn json(value: &Value<'_>, depth: usize) -> Result<Json> {
             Ok(Json::Object(
                 values
                     .iter()
-                    .map(|(key, value)| Ok((key.clone(), json(&Value::Json(value), depth)?)))
+                    .map(|(key, value)| {
+                        limits.charge_work(key.len())?;
+                        Ok((key.clone(), json(&Value::Json(value), depth, limits)?))
+                    })
                     .collect::<Result<_>>()?,
             ))
         }
@@ -403,14 +562,19 @@ pub(super) fn json(value: &Value<'_>, depth: usize) -> Result<Json> {
         Value::List(v) => {
             let depth = child_depth()?;
             Ok(Json::Array(
-                v.iter().map(|v| json(v, depth)).collect::<Result<_>>()?,
+                v.iter()
+                    .map(|v| json(v, depth, limits))
+                    .collect::<Result<_>>()?,
             ))
         }
         Value::Map(v) => {
             let depth = child_depth()?;
             Ok(Json::Object(
                 v.iter()
-                    .map(|(k, v)| Ok((k.clone(), json(v, depth)?)))
+                    .map(|(k, v)| {
+                        limits.charge_work(k.len())?;
+                        Ok((k.clone(), json(v, depth, limits)?))
+                    })
                     .collect::<Result<_>>()?,
             ))
         }

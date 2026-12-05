@@ -8,20 +8,26 @@ use crate::{
 pub(super) fn run<'a>(
     name: &str,
     receiver: &Value<'a>,
-    args: &mut Args<'a, '_>,
+    args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
     Ok(match name {
         "get" | "arr_get" | "offset_get" | "array" | "boolean" | "float" | "integer" | "string" => {
             let item_key = args.value(0)?;
             let found = if is_null(&item_key) && !matches!(name, "get" | "offset_get") {
-                Some(receiver.clone())
+                {
+                    args.1.charge_copy(receiver)?;
+                    Some(receiver.clone())
+                }
             } else if matches!(name, "get" | "offset_get") {
-                get_key(receiver, &key(&item_key)?)
+                get_key(receiver, &key(&item_key)?, args.1)?
             } else {
-                get_path(receiver, &key(&item_key)?)
+                get_path(receiver, &key(&item_key)?, args.1)?
             };
             let value = match found {
-                Some(value) => normalized(&value),
+                Some(value) => {
+                    args.1.charge_copy(&value)?;
+                    normalized(&value)
+                }
                 None => args.default(1)?,
             };
             let valid = match name {
@@ -40,9 +46,9 @@ pub(super) fn run<'a>(
         "value" => {
             let path = key(&args.value(0)?)?;
             let depth = args.1.data_depth();
-            let found = rows(receiver)?
+            let found = rows(receiver, args.1)?
                 .iter()
-                .find_map(|(_, value)| data_get(value, &path, depth).transpose())
+                .find_map(|(_, value)| data_get(value, &path, depth, args.1).transpose())
                 .transpose()?;
             match found {
                 Some(v) => v,
@@ -50,22 +56,22 @@ pub(super) fn run<'a>(
             }
         }
         "contains_key" | "exists" | "offset_exists" => {
-            let item = get_key(receiver, &key(&args.value(0)?)?);
+            let item = get_key(receiver, &key(&args.value(0)?)?, args.1)?;
             Value::Bool(item.is_some_and(|v| name != "offset_exists" || !v.is_null()))
         }
         "offset_set" => {
-            let mut out = collection(is_map(receiver), rows(receiver)?);
+            let mut out = collection(is_map(receiver), rows(receiver, args.1)?);
             let k = args.value(0)?;
             if is_null(&k) {
-                mutate::append_values(&mut out, [args.value(1)?], true)?;
+                mutate::append_values(&mut out, [args.value(1)?], true, args.1)?;
             } else {
-                mutate::set_key(&mut out, &key(&k)?, args.value(1)?)?;
+                mutate::set_key(&mut out, &key(&k)?, args.value(1)?, args.1)?;
             }
             out
         }
         "offset_unset" => {
-            let mut out = collection(is_map(receiver), rows(receiver)?);
-            mutate::remove_key(&mut out, &key(&args.value(0)?)?)?;
+            let mut out = collection(is_map(receiver), rows(receiver, args.1)?);
+            mutate::remove_key(&mut out, &key(&args.value(0)?)?, args.1)?;
             out
         }
         "has" | "has_all" | "has_any" => has(name, receiver, args, false)?,
@@ -74,11 +80,13 @@ pub(super) fn run<'a>(
         "only" | "except" => {
             let requested = args.value(0)?;
             if is_null(&requested) {
+                args.1.charge_copy(receiver)?;
                 return Ok(receiver.clone());
             }
-            let keys = keys(&requested)?;
+            let keys: std::collections::HashSet<_> =
+                keys(&requested, args.1)?.into_iter().collect();
             let include = name == "only";
-            let selected = rows(receiver)?
+            let selected = rows(receiver, args.1)?
                 .into_iter()
                 .filter(|(k, _)| key(k).is_ok_and(|k| keys.contains(&k) == include));
             collection(is_map(receiver), selected)
@@ -90,7 +98,7 @@ pub(super) fn run<'a>(
 fn has<'a>(
     name: &str,
     receiver: &Value<'a>,
-    args: &Args<'a, '_>,
+    args: &Args<'a, '_, '_>,
     nested: bool,
 ) -> Result<Value<'a>> {
     let mut requested = Vec::new();
@@ -99,26 +107,31 @@ fn has<'a>(
         if is_null(&v) {
             return Ok(Value::Bool(false));
         }
-        requested.extend(keys(&v)?);
+        requested.extend(keys(&v, args.1)?);
     }
-    let mut hits = requested.iter().map(|k| {
+    if nested && requested.is_empty() {
+        return Ok(Value::Bool(false));
+    }
+    let hits = requested.iter().map(|k| {
         if nested {
-            get_path(receiver, k).is_some()
+            get_path(receiver, k, args.1).map(|value| value.is_some())
         } else {
-            get_key(receiver, k).is_some()
+            get_key(receiver, k, args.1).map(|value| value.is_some())
         }
     });
-    Ok(Value::Bool(if name == "has_any" {
-        hits.any(|found| found)
-    } else {
-        (!nested || !requested.is_empty()) && hits.all(|found| found)
-    }))
+    let any = name == "has_any";
+    for hit in hits {
+        if hit? == any {
+            return Ok(Value::Bool(any));
+        }
+    }
+    Ok(Value::Bool(!any))
 }
 
 pub(super) fn function<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     if path == "collect" {
         return Some(constructor("make", Args(args, limits)));
@@ -139,7 +152,7 @@ pub(super) fn function<'a>(
 fn array_function<'a>(
     name: &str,
     args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     let (min, max) = array_arity(name)?;
     if name == "cross_join" && args.is_empty() {
@@ -178,18 +191,20 @@ pub(super) fn array_arity(name: &str) -> Option<(usize, usize)> {
     })
 }
 
-fn run_array<'a>(name: &str, receiver: Value<'a>, mut args: Args<'a, '_>) -> Result<Value<'a>> {
+fn run_array<'a>(name: &str, receiver: Value<'a>, mut args: Args<'a, '_, '_>) -> Result<Value<'a>> {
     match name {
         "accessible" | "arrayable" => Ok(Value::Bool(is_collection(&receiver))),
         "is_list" | "is_assoc" if !is_collection(&receiver) => Ok(Value::Bool(false)),
         "wrap" => Ok(mutate::wrap(receiver)),
-        "from" => Ok(collection(is_map(&receiver), rows(&receiver)?)),
-        "to_css_classes" | "to_css_styles" => transform::css(name, rows(&mutate::wrap(receiver))?),
+        "from" => Ok(collection(is_map(&receiver), rows(&receiver, args.1)?)),
+        "to_css_classes" | "to_css_styles" => {
+            transform::css(name, rows(&mutate::wrap(receiver), args.1)?, args.1)
+        }
         "add" => {
             let mut out = receiver;
             let k = key(&args.value(0)?)?;
-            if get_path(&out, &k).is_none_or(|v| is_null(&v)) {
-                mutate::set_path(&mut out, &k, args.value(1)?)?;
+            if get_path(&out, &k, args.1)?.is_none_or(|v| is_null(&v)) {
+                mutate::set_path(&mut out, &k, args.value(1)?, args.1)?;
             }
             Ok(out)
         }
@@ -197,7 +212,7 @@ fn run_array<'a>(name: &str, receiver: Value<'a>, mut args: Args<'a, '_>) -> Res
             let mut out = receiver;
             let paths = args.value(0)?;
             if !is_null(&paths) {
-                mutate::forget_paths(&mut out, &keys(&paths)?)?;
+                mutate::forget_paths(&mut out, &keys(&paths, args.1)?, args.1)?;
             }
             Ok(out)
         }
@@ -206,16 +221,19 @@ fn run_array<'a>(name: &str, receiver: Value<'a>, mut args: Args<'a, '_>) -> Res
             let k = args.value(0)?;
             let k = if is_null(&k) { None } else { Some(key(&k)?) };
             let target = match k.as_deref() {
-                Some(k) => get_path(&out, k).unwrap_or_else(|| Value::List(vec![])),
-                None => out.clone(),
+                Some(k) => get_path(&out, k, args.1)?.unwrap_or_else(|| Value::List(vec![])),
+                None => {
+                    args.1.charge_copy(&out)?;
+                    out.clone()
+                }
             };
-            let mut target = collection(is_map(&target), rows(&target)?);
+            let mut target = collection(is_map(&target), rows(&target, args.1)?);
             let values = (1..args.0.len())
                 .map(|i| args.value(i))
                 .collect::<Result<Vec<_>>>()?;
-            mutate::append_values(&mut target, values, true)?;
+            mutate::append_values(&mut target, values, true, args.1)?;
             if let Some(k) = k {
-                mutate::set_path(&mut out, &k, target)?;
+                mutate::set_path(&mut out, &k, target, args.1)?;
                 Ok(out)
             } else {
                 Ok(target)
@@ -255,7 +273,7 @@ fn run_array<'a>(name: &str, receiver: Value<'a>, mut args: Args<'a, '_>) -> Res
     }
 }
 
-fn constructor<'a>(name: &str, mut args: Args<'a, '_>) -> Result<Value<'a>> {
+fn constructor<'a>(name: &str, mut args: Args<'a, '_, '_>) -> Result<Value<'a>> {
     let (min, max) = match name {
         "empty" => (0, 0),
         "make" => (0, 1),

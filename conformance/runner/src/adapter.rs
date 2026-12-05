@@ -181,45 +181,51 @@ fn frozen_clock() -> Result<jiff::ZonedDateTime, String> {
 
 impl Renderer for EnvironmentRenderer {
     fn render(&self, case: &Case) -> Result<Expected, String> {
-        with_fixture(
-            case,
-            |environment, data, settings, fragment| match render_case_view(
-                environment,
-                case,
-                data,
-                settings,
-                fragment,
-            ) {
-                Ok(output) => Ok(Expected::Html(output.into_bytes())),
-                Err(error)
-                    if case.setup.contains_key("expected_render_error")
-                        && error.kind == ErrorKind::Render =>
-                {
-                    Ok(Expected::Error(error.message))
-                }
-                Err(error) => error_category(&error)
-                    .map(|category| Expected::Error(category.to_owned()))
-                    .filter(|_| {
-                        matches!(case.expected, Expected::Error(_))
-                            && !case.setup.contains_key("expected_render_error")
-                    })
-                    .ok_or_else(|| {
-                        let chain = error
-                            .chain
-                            .iter()
-                            .map(|frame| frame.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" -> ");
-                        format!("{:?}: {} ({chain})", error.kind, error.message)
-                    }),
-            },
-        )
+        render_at_work_limit(case, None)
     }
+}
+
+fn render_at_work_limit(case: &Case, work_limit: Option<usize>) -> Result<Expected, String> {
+    with_fixture(
+        case,
+        work_limit,
+        |environment, data, settings, fragment| match render_case_view(
+            environment,
+            case,
+            data,
+            settings,
+            fragment,
+        ) {
+            Ok(output) => Ok(Expected::Html(output.into_bytes())),
+            Err(error)
+                if case.setup.contains_key("expected_render_error")
+                    && error.kind == ErrorKind::Render =>
+            {
+                Ok(Expected::Error(error.message))
+            }
+            Err(error) => error_category(&error)
+                .map(|category| Expected::Error(category.to_owned()))
+                .filter(|_| {
+                    matches!(case.expected, Expected::Error(_))
+                        && !case.setup.contains_key("expected_render_error")
+                })
+                .ok_or_else(|| {
+                    let chain = error
+                        .chain
+                        .iter()
+                        .map(|frame| frame.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" -> ");
+                    format!("{:?}: {} ({chain})", error.kind, error.message)
+                }),
+        },
+    )
 }
 
 // Share the actual configured environment and data conversion with the checker test.
 fn with_fixture<T>(
     case: &Case,
+    work_limit: Option<usize>,
     run: impl for<'data> FnOnce(
         &Environment<CaseLoader<'_>>,
         ValueMap<'data>,
@@ -283,6 +289,9 @@ fn with_fixture<T>(
                 |_| panic!("conformance fixtures must not invoke the unused registration"),
             )
             .map_err(|error| error.to_string())?;
+    }
+    if let Some(work_limit) = work_limit {
+        builder = builder.work_limit(work_limit);
     }
     let environment = builder.build();
     let request_path = helpers::request_url(setup)
@@ -481,4 +490,19 @@ fn render_case_view<'a>(
         );
     }
     environment.render_layers("template", [data], request, fragment)
+}
+
+#[cfg(test)]
+#[test]
+fn conformance_corpus_fits_within_one_percent_of_the_default_work_limit() -> Result<(), String> {
+    struct TightRenderer;
+
+    impl Renderer for TightRenderer {
+        fn render(&self, case: &Case) -> Result<Expected, String> {
+            render_at_work_limit(case, Some(oxblade::engine::DEFAULT_WORK_LIMIT / 100))
+        }
+    }
+
+    let cases = crate::load_cases(&crate::default_cases_dir())?;
+    crate::check(&cases, &TightRenderer)
 }

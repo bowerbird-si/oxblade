@@ -1,14 +1,19 @@
 use crate::{
     ast::BinaryOp,
     error::Result,
-    library::{boolean, fault},
+    library::{CallLimits, boolean, fault},
     value::Value,
 };
 
-pub(super) fn binary<'a>(op: &BinaryOp, left: &Value<'a>, right: &Value<'a>) -> Result<Value<'a>> {
+pub(super) fn binary<'a>(
+    op: &BinaryOp,
+    left: &Value<'a>,
+    right: &Value<'a>,
+    limits: CallLimits<'_>,
+) -> Result<Value<'a>> {
     use BinaryOp::*;
     Ok(match op {
-        Eq | Ne => Value::Bool(equal(left, right)? == (*op == Eq)),
+        Eq | Ne => Value::Bool(equal(left, right, limits)? == (*op == Eq)),
         And => Value::Bool(boolean(left)? && boolean(right)?),
         Or => Value::Bool(boolean(left)? || boolean(right)?),
         Xor => Value::Bool(boolean(left)? ^ boolean(right)?),
@@ -22,6 +27,10 @@ pub(super) fn binary<'a>(op: &BinaryOp, left: &Value<'a>, right: &Value<'a>) -> 
                     _ => false,
                 }
             }
+            limits.charge_text(left)?;
+            limits.charge_text(right)?;
+            limits.charge_copy(left)?;
+            limits.charge_copy(right)?;
             Value::Bool(match (left.scalar(), right.scalar()) {
                 (Value::Int(left), Value::Int(right)) => apply(op, left, right),
                 (Value::Float(left), Value::Float(right)) => apply(op, left, right),
@@ -29,54 +38,65 @@ pub(super) fn binary<'a>(op: &BinaryOp, left: &Value<'a>, right: &Value<'a>) -> 
                 _ => return Err(incompatible(left, right)),
             })
         }
-        Add | Sub | Mul | Div | Rem => match (left.scalar(), right.scalar()) {
-            (Value::Str(left), Value::Str(right)) if *op == Add => {
-                let mut text = left.into_owned();
-                text.push_str(&right);
-                Value::string(text)
-            }
-            (Value::Int(left), Value::Int(right)) => {
-                if matches!(op, Div | Rem) && right == 0 {
-                    return Err(fault("division by zero"));
+        Add | Sub | Mul | Div | Rem => {
+            limits.charge_copy(left)?;
+            limits.charge_copy(right)?;
+            match (left.scalar(), right.scalar()) {
+                (Value::Str(left), Value::Str(right)) if *op == Add => {
+                    limits.charge_work(left.len().saturating_add(right.len()))?;
+                    let mut text = left.into_owned();
+                    text.push_str(&right);
+                    Value::string(text)
                 }
-                let value = match op {
-                    Add => left.checked_add(right),
-                    Sub => left.checked_sub(right),
-                    Mul => left.checked_mul(right),
-                    Div => left.checked_div(right),
-                    Rem => left.checked_rem(right),
-                    _ => None,
-                };
-                Value::Int(value.ok_or_else(|| fault("integer overflow"))?)
-            }
-            (Value::Float(left), Value::Float(right)) => {
-                if matches!(op, Div | Rem) && right == 0.0 {
-                    return Err(fault("division by zero"));
+                (Value::Int(left), Value::Int(right)) => {
+                    if matches!(op, Div | Rem) && right == 0 {
+                        return Err(fault("division by zero"));
+                    }
+                    let value = match op {
+                        Add => left.checked_add(right),
+                        Sub => left.checked_sub(right),
+                        Mul => left.checked_mul(right),
+                        Div => left.checked_div(right),
+                        Rem => left.checked_rem(right),
+                        _ => None,
+                    };
+                    Value::Int(value.ok_or_else(|| fault("integer overflow"))?)
                 }
-                let value = match op {
-                    Add => left + right,
-                    Sub => left - right,
-                    Mul => left * right,
-                    Div => left / right,
-                    Rem => left % right,
-                    _ => return Err(fault("invalid float operation")),
-                };
-                if !value.is_finite() {
-                    return Err(fault("float overflow"));
+                (Value::Float(left), Value::Float(right)) => {
+                    if matches!(op, Div | Rem) && right == 0.0 {
+                        return Err(fault("division by zero"));
+                    }
+                    let value = match op {
+                        Add => left + right,
+                        Sub => left - right,
+                        Mul => left * right,
+                        Div => left / right,
+                        Rem => left % right,
+                        _ => return Err(fault("invalid float operation")),
+                    };
+                    if !value.is_finite() {
+                        return Err(fault("float overflow"));
+                    }
+                    Value::Float(value)
                 }
-                Value::Float(value)
+                _ => return Err(incompatible(left, right)),
             }
-            _ => return Err(incompatible(left, right)),
-        },
+        }
         Coalesce => return Err(fault("invalid eager coalesce")),
     })
 }
 
-pub(crate) fn equal(left: &Value<'_>, right: &Value<'_>) -> Result<bool> {
-    equal_at(left, right, 0)
+pub(crate) fn equal(left: &Value<'_>, right: &Value<'_>, limits: CallLimits<'_>) -> Result<bool> {
+    equal_at(left, right, 0, limits)
 }
 
-fn equal_at(left: &Value<'_>, right: &Value<'_>, depth: usize) -> Result<bool> {
+fn equal_at(
+    left: &Value<'_>,
+    right: &Value<'_>,
+    depth: usize,
+    limits: CallLimits<'_>,
+) -> Result<bool> {
+    limits.charge_work(1)?;
     if depth >= 128 {
         return Err(crate::error::Error::new(
             crate::error::ErrorKind::Limit,
@@ -87,28 +107,46 @@ fn equal_at(left: &Value<'_>, right: &Value<'_>, depth: usize) -> Result<bool> {
     if left.type_name() != right.type_name() {
         return Err(incompatible(left, right));
     }
+    if crate::collections::is_collection(left) && crate::collections::is_collection(right) {
+        if crate::collections::size(left) > 100_000 || crate::collections::size(right) > 100_000 {
+            return Err(crate::value::expansion_error());
+        }
+        return crate::collections::equal_collection(left, right, limits, |left, right| {
+            equal_at(left, right, depth + 1, limits)
+        });
+    }
+    limits.charge_copy(left)?;
+    limits.charge_copy(right)?;
     Ok(match (left.scalar(), right.scalar()) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(left), Value::Bool(right)) => left == right,
         (Value::Int(left), Value::Int(right)) => left == right,
         (Value::Float(left), Value::Float(right)) => left == right,
         (Value::Str(left), Value::Str(right)) | (Value::Html(left), Value::Html(right)) => {
+            limits.charge_comparison(&left, &right)?;
             left == right
         }
         _ if left.type_name() == "list" => {
+            if let Some(budget) = limits.work {
+                left.charge_entries_work(budget)?;
+                right.charge_entries_work(budget)?;
+            }
             let left = left.entries(100_000)?;
             let right = right.entries(100_000)?;
             if left.len() != right.len() {
                 return Ok(false);
             }
             for ((_, left), (_, right)) in left.iter().zip(&right) {
-                if !equal_at(left, right, depth + 1)? {
+                if !equal_at(left, right, depth + 1, limits)? {
                     return Ok(false);
                 }
             }
             true
         }
         _ if left.type_name() == "map" => {
+            if let Some(budget) = limits.work {
+                left.charge_entries_work(budget)?;
+            }
             let entries = left.entries(100_000)?;
             let count = match right {
                 Value::Map(map) => map.len(),
@@ -120,10 +158,16 @@ fn equal_at(left: &Value<'_>, right: &Value<'_>, depth: usize) -> Result<bool> {
             }
             for (field, value) in entries {
                 let key = crate::library::key(&field)?;
+                limits.charge_work(key.len())?;
+                if let Value::Map(fields) = right
+                    && let Some(value) = fields.get(&key)
+                {
+                    limits.charge_copy(value)?;
+                }
                 let Some(other) = right.field(&key) else {
                     return Ok(false);
                 };
-                if !equal_at(&value, &other, depth + 1)? {
+                if !equal_at(&value, &other, depth + 1, limits)? {
                     return Ok(false);
                 }
             }

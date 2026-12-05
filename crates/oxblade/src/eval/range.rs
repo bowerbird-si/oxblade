@@ -7,7 +7,11 @@ use crate::{
 };
 
 /// Parse range operands without truncating decimal numeric strings.
-pub(crate) fn bound(value: &Value<'_>, limits: CallLimits, allow_float: bool) -> Result<PhpNumber> {
+pub(crate) fn bound(
+    value: &Value<'_>,
+    limits: CallLimits<'_>,
+    allow_float: bool,
+) -> Result<PhpNumber> {
     if let Some(text) = value.as_str() {
         limits.check_bytes(Some(text.len()))?;
         return PhpNumber::from_numeric_str(text).ok_or_else(|| {

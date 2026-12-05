@@ -6,14 +6,15 @@ pub(super) fn relation<'a>(
     operator: &str,
     b: &Value<'a>,
     depth: usize,
+    limits: crate::library::CallLimits<'_>,
 ) -> Result<bool> {
     Ok(match operator {
-        "=" | "==" | "===" => equal(a, b, depth)?,
-        "!=" | "!==" | "<>" => !equal(a, b, depth)?,
-        "<" => compare(a, b, depth)?.is_lt(),
-        ">" => compare(a, b, depth)?.is_gt(),
-        "<=" => compare(a, b, depth)?.is_le(),
-        ">=" => compare(a, b, depth)?.is_ge(),
+        "=" | "==" | "===" => equal(a, b, depth, limits)?,
+        "!=" | "!==" | "<>" => !equal(a, b, depth, limits)?,
+        "<" => compare(a, b, depth, limits)?.is_lt(),
+        ">" => compare(a, b, depth, limits)?.is_gt(),
+        "<=" => compare(a, b, depth, limits)?.is_le(),
+        ">=" => compare(a, b, depth, limits)?.is_ge(),
         _ => {
             return Err(error(format!(
                 "unknown collection comparison operator {operator:?}"
@@ -22,12 +23,12 @@ pub(super) fn relation<'a>(
     })
 }
 
-pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) -> Result<bool> {
+pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_, '_>, row: &Row<'a>) -> Result<bool> {
     let (key_value, value) = row;
     let n = args.0.len();
-    let depth = args.1.data_depth();
-    let call =
-        |args: &mut Args<'a, '_>| boolean(&args.call(0, &[value.clone(), key_value.clone()])?);
+    let limits = args.1;
+    let depth = limits.data_depth();
+    let call = |args: &mut Args<'a, '_, '_>| boolean(&args.call_pair(0, value, key_value)?);
 
     match name {
         "filter" | "where_by" => {
@@ -41,13 +42,13 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
             if args.has_closure(0) {
                 Ok(!call(args)?)
             } else if n == 0 {
-                Ok(!equal(value, &Value::Bool(true), depth)?)
+                Ok(!equal(value, &Value::Bool(true), depth, limits)?)
             } else {
-                Ok(!equal(value, &args.value(0)?, depth)?)
+                Ok(!equal(value, &args.value(0)?, depth, limits)?)
             }
         }
         "first" | "last" | "contains_one_item" | "contains_many_items" => {
-            if is_null(&args.value(0).unwrap_or(Value::Bool(false))) {
+            if !args.has_closure(0) && is_null(&args.value(0)?) {
                 Ok(true)
             } else {
                 call(args)
@@ -59,27 +60,29 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
         "where_in" | "where_in_strict" | "where_not_in" | "where_not_in_strict" => {
             args.bool(2, true)?;
             let target = args.selector(0, row)?;
-            let present = any_match(values(&args.value(1)?)?, |v| equal(&v, &target, depth))?;
+            let present = any_match(values(&args.value(1)?, limits)?, |v| {
+                equal(&v, &target, depth, limits)
+            })?;
             Ok(present != name.starts_with("where_not"))
         }
         "where_between" | "where_not_between" => {
             let target = args.selector(0, row)?;
-            let bounds = values(&args.value(1)?)?;
+            let bounds = values(&args.value(1)?, limits)?;
             let [lower, upper] = bounds.as_slice() else {
                 return Err(error("where_between expects exactly two bounds"));
             };
-            let inside =
-                compare(&target, lower, depth)?.is_ge() && compare(&target, upper, depth)?.is_le();
+            let inside = compare(&target, lower, depth, limits)?.is_ge()
+                && compare(&target, upper, depth, limits)?.is_le();
             Ok(inside == (name == "where_between"))
         }
-        "where_instance_of" => Ok(type_matches(value, &keys(&args.value(0)?)?, true)),
+        "where_instance_of" => Ok(type_matches(value, &keys(&args.value(0)?, limits)?, true)),
         "search" | "before" | "after" | "take_until" | "take_while" | "skip_until"
         | "skip_while" => {
             args.bool(1, true)?;
             if args.has_closure(0) {
                 call(args)
             } else {
-                equal(value, &args.value(0)?, depth)
+                equal(value, &args.value(0)?, depth, limits)
             }
         }
         "contains" | "contains_strict" | "some" | "doesnt_contain" | "doesnt_contain_strict"
@@ -88,7 +91,7 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
             if args.has_closure(0) {
                 call(args)
             } else {
-                equal(value, &args.value(0)?, depth)
+                equal(value, &args.value(0)?, depth, limits)
             }
         }
         _ if n == 0 => Ok(true),
@@ -97,9 +100,15 @@ pub(super) fn matches<'a>(name: &str, args: &mut Args<'a, '_>, row: &Row<'a>) ->
         _ => {
             let left = args.selector(0, row)?;
             if n == 2 {
-                relation(&left, "==", &args.value(1)?, depth)
+                relation(&left, "==", &args.value(1)?, depth, limits)
             } else {
-                relation(&left, &string(&args.value(1)?)?, &args.value(2)?, depth)
+                relation(
+                    &left,
+                    &string(&args.value(1)?)?,
+                    &args.value(2)?,
+                    depth,
+                    limits,
+                )
             }
         }
     }
@@ -135,10 +144,11 @@ fn set_op<'a>(
     name: &str,
     keyed: bool,
     input: Vec<Row<'a>>,
-    args: &mut Args<'a, '_>,
+    args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
-    let other = rows(&args.value(0)?)?;
-    let depth = args.1.data_depth();
+    let limits = args.1;
+    let other = rows(&args.value(0)?, limits)?;
+    let depth = limits.data_depth();
     if name.ends_with("_using") {
         args.closure(1)?;
     }
@@ -151,14 +161,16 @@ fn set_op<'a>(
         let mut found = false;
         for (ok, ov) in &other {
             let hit = match name {
-                "diff_keys" | "intersect_by_keys" => equal(&k, ok, depth)?,
+                "diff_keys" | "intersect_by_keys" => equal(&k, ok, depth, limits)?,
                 "diff_keys_using" => same_using(args, &k, ok)?,
-                "diff_assoc" | "intersect_assoc" => equal(&k, ok, depth)? && equal(&v, ov, depth)?,
+                "diff_assoc" | "intersect_assoc" => {
+                    equal(&k, ok, depth, limits)? && equal(&v, ov, depth, limits)?
+                }
                 "diff_assoc_using" | "intersect_assoc_using" => {
-                    equal(&v, ov, depth)? && same_using(args, &k, ok)?
+                    equal(&v, ov, depth, limits)? && same_using(args, &k, ok)?
                 }
                 "diff_using" | "intersect_using" => same_using(args, &v, ov)?,
-                _ => equal(&v, ov, depth)?,
+                _ => equal(&v, ov, depth, limits)?,
             };
             if hit {
                 found = true;
@@ -172,20 +184,27 @@ fn set_op<'a>(
     Ok(collection(keyed, out))
 }
 
-fn same_using<'a>(args: &mut Args<'a, '_>, a: &Value<'a>, b: &Value<'a>) -> Result<bool> {
-    Ok(integer(&args.call(1, &[a.clone(), b.clone()])?)? == 0)
+fn same_using<'a>(args: &mut Args<'a, '_, '_>, a: &Value<'a>, b: &Value<'a>) -> Result<bool> {
+    Ok(integer(&args.call_pair(1, a, b)?)? == 0)
 }
 
 pub(super) fn run<'a>(
     name: &str,
     receiver: &Value<'a>,
-    args: &mut Args<'a, '_>,
+    args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
+    let limits = args.1;
     let len = size(receiver);
     match name {
         "len" => return Ok(index(len)),
         "is_empty" => return Ok(Value::Bool(len == 0)),
         "is_not_empty" => return Ok(Value::Bool(len != 0)),
+        "contains_one_item" if args.0.is_empty() => return Ok(Value::Bool(len == 1)),
+        "contains_many_items" if args.0.is_empty() => return Ok(Value::Bool(len > 1)),
+        "first" | "last" if args.0.is_empty() => {
+            return Ok(endpoint(receiver, name == "last", limits)?.unwrap_or(Value::Null));
+        }
+
         "where_by" | "percentage" => {
             args.closure(0)?;
         }
@@ -196,11 +215,11 @@ pub(super) fn run<'a>(
         }
         _ => {}
     }
-    let mut input = rows(receiver)?;
+    let mut input = rows(receiver, limits)?;
     let keyed = is_map(receiver);
     match name {
         "ensure" => {
-            let types = keys(&args.value(0)?)?;
+            let types = keys(&args.value(0)?, limits)?;
             for (k, v) in &input {
                 if !type_matches(v, &types, false) {
                     return Err(error(format!(
@@ -210,6 +229,7 @@ pub(super) fn run<'a>(
                     )));
                 }
             }
+            limits.charge_copy(receiver)?;
             return Ok(receiver.clone());
         }
         "first" | "last" | "first_where" | "first_or_fail" => {

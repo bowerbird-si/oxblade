@@ -555,15 +555,23 @@ mod tests {
             } else {
                 6
             };
-            let shared = phase_engine(output).shared_budget();
+            let work = if path == "/explicit-shared-replay" {
+                12
+            } else {
+                10
+            };
+            let shared = phase_engine(output).shared_budget().with_work_limit(work);
             if path != "/without-extension" {
                 request.extensions_mut().insert(shared.clone());
             }
             let mut response = next.run(request).await;
             let remaining = |shared| RenderBudget::from_shared(shared).remaining_output();
+            let remaining_work = |shared| RenderBudget::from_shared(shared).remaining_work();
             if path == "/without-extension" {
+                assert_eq!(remaining_work(&shared), work);
                 assert_eq!(remaining(&shared), output);
             } else {
+                assert_eq!(remaining_work(&shared), work - 6);
                 assert_eq!(
                     remaining(&shared),
                     output - 4,
@@ -589,13 +597,14 @@ mod tests {
                         );
                         assert_eq!(remaining(&shared), 0);
                         // No third page render and no borrowing from discovery.
-                        let final_budget = RenderBudget::new(phase_limits(6));
+                        let final_budget = RenderBudget::new(phase_limits(6)).with_work_limit(6);
                         request.budget = Some(final_budget.clone());
                         assert_eq!(
                             recipe.render(&request)?,
                             RenderedView::Html(Html::raw("page"))
                         );
                         assert_eq!(final_budget.remaining_output(), 2);
+                        assert_eq!(final_budget.remaining_work(), 0);
                     } else {
                         // Explicit opt-in can spend even the original discovery pool.
                         request.budget = Some(RenderBudget::from_shared(&shared));
@@ -605,6 +614,7 @@ mod tests {
                         );
                     }
                     assert_eq!(remaining(&shared), 0);
+                    assert_eq!(remaining_work(&shared), 0);
                     Ok::<_, laravel::Error>(())
                 })??;
             }
@@ -629,8 +639,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let views = root.path().join("resources/views");
         fs::create_dir_all(&views).unwrap();
-        fs::write(views.join("phase.blade.html"), "page").unwrap();
-        fs::write(views.join("child.blade.html"), "go").unwrap();
+        fs::write(views.join("phase.blade.html"), "{{ 'page' }}").unwrap();
+        fs::write(views.join("child.blade.html"), "{{ 'go' }}").unwrap();
         let renders = Arc::new(AtomicUsize::new(0));
         let app = Application::configure()
             .for_testing(root.path())

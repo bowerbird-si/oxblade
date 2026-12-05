@@ -96,7 +96,8 @@ U+2028 and U+2029, NUL, control characters, attribute breakouts and template syn
 ### Limits
 
 Every limit failure is an `oxblade::Error` of kind `ErrorKind::Limit` with the chain of views that led to it.
-Set them through `Options { limits: Limits { .. }, .. }`.
+Set structural limits through `Options { limits: Limits { .. }, .. }` and evaluation work through
+`EnvironmentBuilder::work_limit` or a narrower local or shared budget handle.
 
 | Limit | Default | Stops |
 | --- | --- | --- |
@@ -104,6 +105,7 @@ Set them through `Options { limits: Limits { .. }, .. }`.
 | `output` | 8 MiB | Bytes written, including captured slots, sections and stacks nobody prints, and strings a method would build (`repeat`, `replace`) |
 | `iterations` | 100,000 | Loop iterations across the whole render: endless `@while`, nested `@foreach`, huge ranges |
 | `expansion` | 100,000 | Items in a collection a method creates or iterates (`sliding`, `cross_join`, `multiply`, `pad`, `flat_map`) |
+| evaluation work | 67,108,864 units | Repeated engine dispatch, scans, recursive comparisons and known-size value construction |
 
 The Laravel adapter shares the render budget across pagination subviews and repeated views.
 Markdown mail post-processing charges for its final output and bounds CSS inlining work.
@@ -173,7 +175,7 @@ chain. A panic is a bug; report it.
   that builds paths from the name itself has to validate it.
 - **Error pages.** Errors can carry paths, source positions and template identifiers. The adapter
   attaches template source in framework debug mode. Show these diagnostics only to developers.
-- **Resource limits are approximate.** They bound output, iterations, depth and expansion, not wall-clock
+- **Resource limits are approximate.** They bound output, iterations, depth, expansion and metered engine work, not wall-clock
   time or every intermediate value.
 
 ## Testing

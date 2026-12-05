@@ -5,7 +5,12 @@ use laravel_rust_format_core::php::{self, AsPhpValue, PhpKind};
 /// Match the upstream parameter grammar to bound each conversion before invoking
 /// it. Forward the flags and specifier verbatim and use sequential parameters in
 /// the forwarded conversion. The upstream formatter still owns conversion.
-pub(super) fn bounded(format: &str, args: &[PhpView<'_>], limits: CallLimits) -> Result<Vec<u8>> {
+pub(super) fn bounded(
+    format: &str,
+    args: &[PhpView<'_>],
+    limits: CallLimits<'_>,
+) -> Result<Vec<u8>> {
+    limits.charge_work(format.len())?;
     let mut parser = Format {
         rest: format.as_bytes(),
         args,
@@ -59,6 +64,10 @@ pub(super) fn bounded(format: &str, args: &[PhpView<'_>], limits: CallLimits) ->
             _ => 0,
         };
         limits.check_bytes(output.len().checked_add(width.max(text_bytes)))?;
+        let known_bytes = width
+            .max(text_bytes)
+            .max(precision.unwrap_or(0).max(0) as usize);
+        limits.charge_work(known_bytes)?;
         let spec = std::str::from_utf8(&conversion).map_err(|_| invalid_format())?;
         // Every initialized parameter is referenced exactly once by the
         // normalized conversion.
@@ -69,6 +78,7 @@ pub(super) fn bounded(format: &str, args: &[PhpView<'_>], limits: CallLimits) ->
         let bytes = php::sprintf_bytes(spec, &sequential[..count + 1])
             .map_err(|error| render_error(error.to_string()))?;
         limits.check_bytes(output.len().checked_add(bytes.len()))?;
+        limits.charge_work(bytes.len().saturating_sub(known_bytes))?;
         output.extend_from_slice(&bytes);
     }
     limits.check_bytes(output.len().checked_add(parser.rest.len()))?;

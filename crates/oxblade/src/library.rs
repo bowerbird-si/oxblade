@@ -10,23 +10,47 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-pub(crate) struct CallLimits {
+pub(crate) struct CallLimits<'b> {
     pub(crate) output: usize,
     pub(crate) expansion: usize,
     pub(crate) depth: usize,
+    pub(crate) work: Option<&'b crate::engine::RenderBudget>,
 }
 
-impl Default for CallLimits {
+impl Default for CallLimits<'_> {
     fn default() -> Self {
         Self {
             output: 8 * 1024 * 1024,
             expansion: 100_000,
             depth: 64,
+            work: None,
         }
     }
 }
 
-impl CallLimits {
+impl CallLimits<'_> {
+    pub(crate) fn charge_work(self, amount: usize) -> Result<()> {
+        self.work
+            .map_or(Ok(()), |budget| budget.charge_work(amount))
+    }
+
+    pub(crate) fn charge_copy(self, value: &Value<'_>) -> Result<()> {
+        self.work.map_or(Ok(()), |budget| value.charge_copy(budget))
+    }
+
+    pub(crate) fn charge_comparison(self, left: &str, right: &str) -> Result<()> {
+        self.charge_work(left.len().min(right.len()))
+    }
+
+    pub(crate) fn build_text(self, bytes: Option<usize>) -> Result<()> {
+        self.check_bytes(bytes)?;
+        self.charge_work(bytes.unwrap_or_default())
+    }
+
+    pub(crate) fn charge_text(self, value: &Value<'_>) -> Result<()> {
+        self.charge_work(value.as_str().map_or(0, str::len))
+    }
+
     pub(crate) fn check_bytes(self, bytes: Option<usize>) -> Result<()> {
         if bytes.is_none_or(|bytes| bytes > self.output) {
             return Err(Error::new(
@@ -39,10 +63,12 @@ impl CallLimits {
     }
 
     pub(crate) fn charge_entries(&mut self, entries: usize) -> Result<()> {
-        self.expansion = self
+        let remaining = self
             .expansion
             .checked_sub(entries)
             .ok_or_else(expansion_error)?;
+        self.charge_work(entries)?;
+        self.expansion = remaining;
         Ok(())
     }
 
@@ -114,7 +140,7 @@ pub(crate) fn php_space(ch: char) -> bool {
 pub(crate) fn encode(
     name: &str,
     values: &[Value<'_>],
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<(String, usize)> {
     let [value, rest @ ..] = values else {
         return Err(fault("encoding requires a value"));
@@ -170,11 +196,17 @@ fn one<'a>(args: Vec<Arg<'a, '_>>) -> Result<Value<'a>> {
     Err(fault("expected one value argument"))
 }
 
-fn reborrow<'a, 'c>(args: &'c mut [Arg<'a, '_>]) -> Vec<Arg<'a, 'c>> {
+fn reborrow<'a, 'c>(
+    args: &'c mut [Arg<'a, '_>],
+    limits: CallLimits<'_>,
+) -> Result<Vec<Arg<'a, 'c>>> {
     args.iter_mut()
         .map(|arg| match arg {
-            Arg::Value(value) => Arg::Value(value.clone()),
-            Arg::Closure(closure) => Arg::Closure(&mut **closure),
+            Arg::Value(value) => {
+                limits.charge_copy(value)?;
+                Ok(Arg::Value(value.clone()))
+            }
+            Arg::Closure(closure) => Ok(Arg::Closure(&mut **closure)),
         })
         .collect()
 }
@@ -195,7 +227,7 @@ pub fn function<'a>(path: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'
 pub(crate) fn function_with_limits<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     dispatch_function(path, args, limits, None)
 }
@@ -204,7 +236,7 @@ pub(crate) fn function_with_clock_and_limits<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
     clock: &dyn Fn() -> jiff::ZonedDateTime,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     dispatch_function(path, args, limits, Some(clock))
 }
@@ -212,7 +244,7 @@ pub(crate) fn function_with_clock_and_limits<'a>(
 fn dispatch_function<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
     clock: Option<&dyn Fn() -> jiff::ZonedDateTime>,
 ) -> Option<Result<Value<'a>>> {
     let path = if path == "sprintf" {
@@ -226,11 +258,8 @@ fn dispatch_function<'a>(
     if let Some(result) = builtin_function(path, &args, limits) {
         return Some(result);
     }
-    let mut args = args;
-    if let Some(result) =
-        crate::collections::function_with_limits(path, reborrow(&mut args), limits)
-    {
-        return Some(result);
+    if path == "collect" || path.starts_with("arr::") || path.starts_with("collection::") {
+        return crate::collections::function_with_limits(path, args, limits);
     }
     crate::formatting::call(path, args, clock, limits)
 }
@@ -238,7 +267,7 @@ fn dispatch_function<'a>(
 fn builtin_function<'a>(
     path: &str,
     args: &[Arg<'a, '_>],
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     Some(match path {
         "blank" | "filled" | "isset" | "empty" | "e" | "Some" => {
@@ -246,10 +275,14 @@ fn builtin_function<'a>(
                 return Some(Err(fault("expected one value argument")));
             };
             match path {
-                "blank" | "empty" => Ok(Value::Bool(blank(value))),
-                "filled" => Ok(Value::Bool(!blank(value))),
+                "blank" | "empty" => limits
+                    .charge_text(value)
+                    .map(|()| Value::Bool(blank(value))),
+                "filled" => limits
+                    .charge_text(value)
+                    .map(|()| Value::Bool(!blank(value))),
                 "isset" => Ok(Value::Bool(!value.is_null())),
-                "Some" => Ok(value.clone()),
+                "Some" => limits.charge_copy(value).map(|()| value.clone()),
                 _ => value.display().map(|text| {
                     Value::html(if value.is_trusted_html() {
                         text
@@ -294,11 +327,15 @@ pub(crate) fn method_with_limits<'a>(
     name: &str,
     receiver: &Value<'a>,
     args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     if let Value::Object(object) = receiver {
         let mut args = args;
-        if let Some(result) = object.method(name, reborrow(&mut args)) {
+        let borrowed = match reborrow(&mut args, limits) {
+            Ok(args) => args,
+            Err(error) => return Some(Err(error)),
+        };
+        if let Some(result) = object.method(name, borrowed) {
             return Some(result);
         }
         return native_method(name, receiver, args, limits);
@@ -310,7 +347,7 @@ fn native_method<'a>(
     name: &str,
     receiver: &Value<'a>,
     args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     match name {
         "is_some" | "is_none" | "to_string" if args.is_empty() => {
@@ -320,18 +357,19 @@ fn native_method<'a>(
             });
         }
         "unwrap_or" => {
-            return Some(one(args).map(|default| {
+            return Some(one(args).and_then(|default| {
                 if receiver.is_null() {
-                    default
+                    Ok(default)
                 } else {
-                    receiver.clone()
+                    limits.charge_copy(receiver)?;
+                    Ok(receiver.clone())
                 }
             }));
         }
         _ => {}
     }
     if let Some(text) = receiver.as_str()
-        && let Some(result) = string_method(name, text, &args)
+        && let Some(result) = string_method(name, text, &args, limits)
     {
         return Some(result);
     }
@@ -341,35 +379,57 @@ fn native_method<'a>(
         return Some(result);
     }
     if matches!(receiver.type_name(), "list" | "map")
-        && let Some(result) = container_method(name, receiver, &args)
+        && let Some(result) = container_method(name, receiver, &args, limits)
     {
         return Some(result);
     }
-    let mut args = args;
-    if let Some(result) =
-        crate::collections::method_with_limits(name, receiver, reborrow(&mut args), limits)
+    if crate::collections::is_collection(receiver)
+        && crate::collections::method_arity(name).is_some()
     {
-        return Some(result);
+        return crate::collections::method_with_limits(name, receiver, args, limits);
     }
     crate::formatting::method_with_limits(name, receiver, args, limits)
 }
 
-fn string_method<'a>(name: &str, text: &str, args: &[Arg<'a, '_>]) -> Option<Result<Value<'a>>> {
+fn string_method<'a>(
+    name: &str,
+    text: &str,
+    args: &[Arg<'a, '_>],
+    limits: CallLimits<'_>,
+) -> Option<Result<Value<'a>>> {
     Some(match (name, args) {
         ("len", []) => Ok(Value::Int(text.len() as i64)),
         ("is_empty", []) => Ok(Value::Bool(text.is_empty())),
         ("is_not_empty", []) => Ok(Value::Bool(!text.is_empty())),
-        ("to_lowercase", []) => Ok(Value::string(text.to_lowercase())),
-        ("to_uppercase", []) => Ok(Value::string(text.to_uppercase())),
-        ("to_ascii_uppercase", []) => Ok(Value::string(text.to_ascii_uppercase())),
-        ("to_ascii_lowercase", []) => Ok(Value::string(text.to_ascii_lowercase())),
-        ("trim", []) => Ok(Value::string(text.trim().to_owned())),
-        ("trim_start", []) => Ok(Value::string(text.trim_start().to_owned())),
-        ("trim_end", []) => Ok(Value::string(text.trim_end().to_owned())),
+        ("to_lowercase", []) => limits
+            .charge_work(text.len())
+            .map(|()| Value::string(text.to_lowercase())),
+        ("to_uppercase", []) => limits
+            .charge_work(text.len())
+            .map(|()| Value::string(text.to_uppercase())),
+        ("to_ascii_uppercase", []) => limits
+            .charge_work(text.len())
+            .map(|()| Value::string(text.to_ascii_uppercase())),
+        ("to_ascii_lowercase", []) => limits
+            .charge_work(text.len())
+            .map(|()| Value::string(text.to_ascii_lowercase())),
+        ("trim", []) => limits
+            .charge_work(text.len())
+            .map(|()| Value::string(text.trim().to_owned())),
+        ("trim_start", []) => limits
+            .charge_work(text.len())
+            .map(|()| Value::string(text.trim_start().to_owned())),
+        ("trim_end", []) => limits
+            .charge_work(text.len())
+            .map(|()| Value::string(text.trim_end().to_owned())),
         (
             "starts_with" | "ends_with" | "contains" | "split" | "split_once" | "cmp",
             [Arg::Value(value)],
         ) => string(value).and_then(|operand| {
+            limits.charge_work(match name {
+                "starts_with" | "ends_with" | "cmp" => text.len().min(operand.len()),
+                _ => text.len().saturating_add(operand.len()),
+            })?;
             Ok(match name {
                 "starts_with" => Value::Bool(text.starts_with(operand)),
                 "ends_with" => Value::Bool(text.ends_with(operand)),
@@ -486,6 +546,7 @@ fn container_method<'a>(
     name: &str,
     receiver: &Value<'a>,
     args: &[Arg<'a, '_>],
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     let len = match receiver {
         Value::List(values) => values.len(),
@@ -498,14 +559,15 @@ fn container_method<'a>(
         ("len", []) => Ok(Value::Int(len as i64)),
         ("is_empty", []) => Ok(Value::Bool(len == 0)),
         ("is_not_empty", []) => Ok(Value::Bool(len != 0)),
-        ("get" | "contains_key", [Arg::Value(value)]) => crate::eval::lookup_index(receiver, value)
-            .map(|entry| {
+        ("get" | "contains_key", [Arg::Value(value)]) => {
+            crate::eval::lookup_index(receiver, value, limits).map(|entry| {
                 if name == "get" {
                     entry.unwrap_or(Value::Null)
                 } else {
                     Value::Bool(entry.is_some())
                 }
-            }),
+            })
+        }
         _ => return None,
     })
 }
@@ -517,12 +579,15 @@ fn safe_nl2br<'a>(value: &Value<'_>) -> Result<Value<'a>> {
         .and_then(|output| output.display().map(Value::html))
 }
 
-fn filter_php<'a>(mut args: Vec<Arg<'a, '_>>, limits: CallLimits) -> Result<Value<'a>> {
+fn filter_php<'a>(mut args: Vec<Arg<'a, '_>>, limits: CallLimits<'_>) -> Result<Value<'a>> {
     let [Arg::Value(input), Arg::Closure(callback)] = args.as_mut_slice() else {
         return Err(fault("php::array_filter expects a collection and closure"));
     };
     let mut kept = Vec::new();
 
+    if let Some(budget) = limits.work {
+        input.charge_entries_work(budget)?;
+    }
     if !input.owned_depth_within(limits.data_depth()) {
         return Err(data_depth_error());
     }

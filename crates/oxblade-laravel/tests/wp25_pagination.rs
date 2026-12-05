@@ -159,6 +159,40 @@ async fn pagination_subviews_share_the_outer_render_iteration_budget() {
     .await;
 }
 
+#[tokio::test]
+async fn pagination_keeps_the_environment_work_ceiling() {
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(views.join("single.blade.html"), "{{ p.links('links') }}").unwrap();
+    fs::write(
+        views.join("double.blade.html"),
+        "{{ p.links('links') }}{{ p.links('links') }}",
+    )
+    .unwrap();
+    fs::write(views.join("links.blade.html"), "{{ 1 }}".repeat(20)).unwrap();
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| builder.work_limit(75))
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let wire: Value = serde_json::from_str(BASELINE.lines().next().unwrap()).unwrap();
+        let data = json!({"p": wire["wire"]});
+        assert_eq!(
+            view("single", &data).render().unwrap().as_str(),
+            "1".repeat(20)
+        );
+        let error = view("double", &data).render().unwrap_err().to_string();
+        assert!(error.contains("render work limit exceeded"), "{error}");
+    })
+    .await;
+}
+
 #[test]
 fn checked_paginator_methods_render_with_the_declared_types() {
     use oxblade::{

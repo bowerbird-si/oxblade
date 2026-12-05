@@ -11,9 +11,10 @@ use crate::{
 pub(super) fn run<'a>(
     name: &str,
     receiver: &Value<'a>,
-    args: &mut Args<'a, '_>,
+    args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
-    let mut input = rows(receiver)?;
+    let limits = args.1;
+    let mut input = rows(receiver, limits)?;
     let keyed = is_map(receiver);
     let len = input.len();
 
@@ -30,7 +31,7 @@ pub(super) fn run<'a>(
                 let item = args.value(0)?;
                 let mut mapped = map();
                 mapped.insert(item_key, item);
-                for (k, v) in rows(&out)? {
+                for (k, v) in rows(&out, limits)? {
                     mapped.entry(key(&k)?).or_insert(v);
                 }
                 Value::Map(mapped)
@@ -38,7 +39,7 @@ pub(super) fn run<'a>(
                 let n = if name == "prepend" { 1 } else { args.0.len() };
                 let append = matches!(name, "push" | "add");
                 let pending = (0..n).map(|i| args.value(i)).collect::<Result<Vec<_>>>()?;
-                append_values(&mut out, pending, append)?;
+                append_values(&mut out, pending, append, limits)?;
                 out
             }
         }
@@ -50,14 +51,15 @@ pub(super) fn run<'a>(
             let key = key(&key_value)?;
             let mut out = collection(keyed, input);
             if name == "set" {
-                set_path(&mut out, &key, args.value(1)?)?;
-            } else if name == "put" || get_key(&out, &key).is_none() {
-                set_key(&mut out, &key, args.default(1)?)?;
+                set_path(&mut out, &key, args.value(1)?, limits)?;
+            } else if name == "put" || get_key(&out, &key, limits)?.is_none() {
+                set_key(&mut out, &key, args.default(1)?, limits)?;
             }
             out
         }
         "forget" | "pull" => {
-            let removed = keys(&args.value(0)?)?;
+            let removed: std::collections::HashSet<_> =
+                keys(&args.value(0)?, limits)?.into_iter().collect();
             input.retain(|(k, _)| key(k).is_ok_and(|k| !removed.contains(&k)));
             collection(keyed, input)
         }
@@ -85,7 +87,7 @@ pub(super) fn run<'a>(
             let replacement = if is_null(&replacement) {
                 vec![]
             } else {
-                values(&replacement)?
+                values(&replacement, limits)?
             };
             let range = slice_range(len, offset, length);
             let mut working = collection(keyed, input);
@@ -109,7 +111,7 @@ pub(super) fn run<'a>(
                 }
                 _ => return Err(error("expected a collection")),
             };
-            let mut rows = rows(&working)?;
+            let mut rows = rows(&working, limits)?;
             rows.splice(range, new_rows);
             collection(keyed, rows)
         }
@@ -127,30 +129,30 @@ pub(super) fn run<'a>(
         )?,
         "concat" => {
             let mut out = collection(keyed, input);
-            append_values(&mut out, values(&args.value(0)?)?, true)?;
+            append_values(&mut out, values(&args.value(0)?, limits)?, true, limits)?;
             out
         }
         "union" => {
             let right = args.value(0)?;
             if !keyed && is_list(&right) {
                 let mut out = collection(false, input);
-                let mut right = values(&right)?;
+                let mut right = values(&right, limits)?;
                 if right.len() > len {
-                    append_values(&mut out, right.split_off(len), true)?;
+                    append_values(&mut out, right.split_off(len), true, limits)?;
                 }
                 out
             } else {
                 let Value::Map(mut left) = collection(true, input) else {
                     return Err(error("expected a map"));
                 };
-                for (k, v) in rows(&right)? {
+                for (k, v) in rows(&right, limits)? {
                     left.entry(key(&k)?).or_insert(v);
                 }
                 Value::Map(left)
             }
         }
         "combine" => {
-            let other = values(&args.value(0)?)?;
+            let other = values(&args.value(0)?, limits)?;
             if len != other.len() {
                 return Err(error("combine requires equal lengths"));
             }
@@ -169,6 +171,11 @@ pub(super) fn run<'a>(
             if len == 0 || repeats == 0 {
                 Value::List(vec![])
             } else {
+                for _ in 0..repeats {
+                    for (_, value) in &input {
+                        limits.charge_copy(value)?;
+                    }
+                }
                 collection(false, (0..repeats).flat_map(|_| input.iter().cloned()))
             }
         }
@@ -178,7 +185,10 @@ pub(super) fn run<'a>(
             expansion(pad, 1)?;
             let value = args.value(1)?;
             let mut out = collection(keyed, input);
-            append_values(&mut out, std::iter::repeat_n(value, pad), size >= 0)?;
+            for _ in 0..pad {
+                limits.charge_copy(&value)?;
+            }
+            append_values(&mut out, std::iter::repeat_n(value, pad), size >= 0, limits)?;
             out
         }
         "prepend_keys_with" => {
@@ -186,7 +196,11 @@ pub(super) fn run<'a>(
             Value::Map(
                 input
                     .into_iter()
-                    .map(|(k, v)| Ok((format!("{prefix}{}", key(&k)?), v)))
+                    .map(|(k, v)| {
+                        let key = key(&k)?;
+                        limits.charge_work(prefix.len().saturating_add(key.len()))?;
+                        Ok((format!("{prefix}{key}"), v))
+                    })
                     .collect::<Result<_>>()?,
             )
         }
@@ -198,7 +212,12 @@ pub(super) fn append_values<'a>(
     out: &mut Value<'a>,
     pending: impl IntoIterator<Item = Value<'a>>,
     append: bool,
+    limits: CallLimits<'_>,
 ) -> Result<()> {
+    let pending = pending.into_iter();
+    if let Some(len) = pending.size_hint().1 {
+        limits.charge_work(len)?;
+    }
     match out {
         Value::List(items) if append => items.extend(pending),
         Value::List(items) => {
@@ -209,6 +228,7 @@ pub(super) fn append_values<'a>(
             if pending.peek().is_none() {
                 return Ok(());
             }
+            limits.charge_work(items.len())?;
             let start = next_index(items)?;
             let new = pending.enumerate().map(|(i, v)| {
                 let k = start
@@ -245,10 +265,15 @@ fn next_index(items: &ValueMap<'_>) -> Result<i64> {
     }
 }
 
-pub(super) fn set_key<'a>(out: &mut Value<'a>, k: &str, item: Value<'a>) -> Result<()> {
+pub(super) fn set_key<'a>(
+    out: &mut Value<'a>,
+    k: &str,
+    item: Value<'a>,
+    limits: CallLimits<'_>,
+) -> Result<()> {
     if !matches!(out, Value::List(_) | Value::Map(_)) {
         *out = if is_collection(out) {
-            collection(is_map(out), rows(out)?)
+            collection(is_map(out), rows(out, limits)?)
         } else {
             Value::Map(map())
         };
@@ -278,17 +303,27 @@ pub(super) fn set_key<'a>(out: &mut Value<'a>, k: &str, item: Value<'a>) -> Resu
     Ok(())
 }
 
-pub(super) fn set_path<'a>(out: &mut Value<'a>, path: &str, item: Value<'a>) -> Result<()> {
-    fn set<'a>(out: &mut Value<'a>, segments: &[&str], item: Value<'a>) -> Result<()> {
+pub(super) fn set_path<'a>(
+    out: &mut Value<'a>,
+    path: &str,
+    item: Value<'a>,
+    limits: CallLimits<'_>,
+) -> Result<()> {
+    fn set<'a>(
+        out: &mut Value<'a>,
+        segments: &[&str],
+        item: Value<'a>,
+        limits: CallLimits<'_>,
+    ) -> Result<()> {
         let Some((segment, rest)) = segments.split_first() else {
             return Ok(());
         };
         if rest.is_empty() {
-            set_key(out, segment, item)
+            set_key(out, segment, item, limits)
         } else {
-            let mut child = get_key(out, segment).unwrap_or_else(|| Value::List(vec![]));
-            set(&mut child, rest, item)?;
-            set_key(out, segment, child)
+            let mut child = get_key(out, segment, limits)?.unwrap_or_else(|| Value::List(vec![]));
+            set(&mut child, rest, item, limits)?;
+            set_key(out, segment, child, limits)
         }
     }
 
@@ -296,12 +331,13 @@ pub(super) fn set_path<'a>(out: &mut Value<'a>, path: &str, item: Value<'a>) -> 
     if segments.len() > 128 {
         return Err(error("collection path exceeds 128 segments"));
     }
-    set(out, &segments, item)
+    limits.charge_work(path.len())?;
+    set(out, &segments, item, limits)
 }
 
-pub(super) fn remove_key(out: &mut Value<'_>, k: &str) -> Result<()> {
+pub(super) fn remove_key(out: &mut Value<'_>, k: &str, limits: CallLimits<'_>) -> Result<()> {
     if !matches!(out, Value::List(_) | Value::Map(_)) && is_collection(out) {
-        *out = collection(is_map(out), rows(out)?);
+        *out = collection(is_map(out), rows(out, limits)?);
     }
     match out {
         Value::Map(items) => {
@@ -321,10 +357,14 @@ pub(super) fn remove_key(out: &mut Value<'_>, k: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn forget_paths(out: &mut Value<'_>, paths: &[String]) -> Result<()> {
+pub(super) fn forget_paths(
+    out: &mut Value<'_>,
+    paths: &[String],
+    limits: CallLimits<'_>,
+) -> Result<()> {
     // Match indices of the original list before compacting it.
     if is_list(out) {
-        let mut entries = rows(out)?;
+        let mut entries = rows(out, limits)?;
         for path in paths {
             let (first, rest) = path
                 .split_once('.')
@@ -338,7 +378,7 @@ pub(super) fn forget_paths(out: &mut Value<'_>, paths: &[String]) -> Result<()> 
                     .position(|(k, _)| matches!(k, Value::Int(n) if *n == i as i64))
             {
                 if let Some(rest) = rest {
-                    remove_path(&mut entries[pos].1, rest)?;
+                    remove_path(&mut entries[pos].1, rest, limits)?;
                 } else {
                     entries.remove(pos);
                 }
@@ -347,37 +387,37 @@ pub(super) fn forget_paths(out: &mut Value<'_>, paths: &[String]) -> Result<()> 
         *out = collection(false, entries);
     } else {
         for path in paths {
-            remove_path(out, path)?;
+            remove_path(out, path, limits)?;
         }
     }
     Ok(())
 }
 
-fn remove_path(out: &mut Value<'_>, path: &str) -> Result<()> {
-    if get_key(out, path).is_some() {
-        remove_key(out, path)
+fn remove_path(out: &mut Value<'_>, path: &str, limits: CallLimits<'_>) -> Result<()> {
+    if get_key(out, path, limits)?.is_some() {
+        remove_key(out, path, limits)
     } else if let Some((first, rest)) = path.split_once('.')
-        && let Some(mut item) = get_key(out, first)
+        && let Some(mut item) = get_key(out, first, limits)?
         && is_collection(&item)
     {
-        remove_segments(&mut item, rest)?;
-        set_key(out, first, item)
+        remove_segments(&mut item, rest, limits)?;
+        set_key(out, first, item, limits)
     } else {
         Ok(())
     }
 }
 
-fn remove_segments(out: &mut Value<'_>, path: &str) -> Result<()> {
+fn remove_segments(out: &mut Value<'_>, path: &str, limits: CallLimits<'_>) -> Result<()> {
     if let Some((first, rest)) = path.split_once('.') {
-        if let Some(mut item) = get_key(out, first)
+        if let Some(mut item) = get_key(out, first, limits)?
             && is_collection(&item)
         {
-            remove_segments(&mut item, rest)?;
-            set_key(out, first, item)?;
+            remove_segments(&mut item, rest, limits)?;
+            set_key(out, first, item, limits)?;
         }
         Ok(())
     } else {
-        remove_key(out, path)
+        remove_key(out, path, limits)
     }
 }
 
@@ -385,7 +425,7 @@ pub(super) fn merge<'a>(
     left: Value<'a>,
     right: Value<'a>,
     recursive: bool,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     merge_many([Ok(left), Ok(right)], recursive, limits)
 }
@@ -393,7 +433,7 @@ pub(super) fn merge<'a>(
 pub(super) fn merge_many<'a>(
     inputs: impl IntoIterator<Item = Result<Value<'a>>>,
     recursive: bool,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     let mut out = Value::List(vec![]);
     let mut next = 0i64;
@@ -406,17 +446,17 @@ pub(super) fn merge_many<'a>(
         if len > limits.expansion || (is_list(&input) && len > limits.expansion - size(&out)) {
             return Err(expansion_error());
         }
-        for (k, v) in rows(&input)? {
+        for (k, v) in rows(&input, limits)? {
             if matches!(k, Value::Int(_)) {
                 if let Value::List(list) = &mut out {
                     list.push(v);
                 } else {
-                    while get_key(&out, &next.to_string()).is_some() {
+                    while get_key(&out, &next.to_string(), limits)?.is_some() {
                         next = next
                             .checked_add(1)
                             .ok_or_else(|| error("collection key overflow"))?;
                     }
-                    set_key(&mut out, &next.to_string(), v)?;
+                    set_key(&mut out, &next.to_string(), v, limits)?;
                 }
                 next = next
                     .checked_add(1)
@@ -424,7 +464,7 @@ pub(super) fn merge_many<'a>(
             } else {
                 let k = key(&k)?;
                 let item = if recursive {
-                    if let Some(previous) = get_key(&out, &k) {
+                    if let Some(previous) = get_key(&out, &k, limits)? {
                         merge(wrap(previous), wrap(v), true, descend(limits)?)?
                     } else {
                         v
@@ -433,7 +473,7 @@ pub(super) fn merge_many<'a>(
                     v
                 };
                 if !is_map(&out) {
-                    out = collection(true, rows(&out)?);
+                    out = collection(true, rows(&out, limits)?);
                 }
                 if size(&out) >= limits.expansion
                     && let Value::Map(fields) = &out
@@ -441,11 +481,11 @@ pub(super) fn merge_many<'a>(
                 {
                     return Err(expansion_error());
                 }
-                set_key(&mut out, &k, item)?;
+                set_key(&mut out, &k, item, limits)?;
             }
         }
         if is_map(&input) && !is_map(&out) {
-            out = collection(true, rows(&out)?);
+            out = collection(true, rows(&out, limits)?);
         }
     }
     Ok(out)
@@ -455,7 +495,7 @@ pub(super) fn replace<'a>(
     left: Value<'a>,
     right: Value<'a>,
     recursive: bool,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     replace_many([left, right], recursive, limits)
 }
@@ -463,17 +503,17 @@ pub(super) fn replace<'a>(
 pub(super) fn replace_many<'a>(
     inputs: impl IntoIterator<Item = Value<'a>>,
     recursive: bool,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     let mut out = Value::List(vec![]);
     for input in inputs {
         if is_map(&input) && !is_map(&out) {
-            out = collection(true, rows(&out)?);
+            out = collection(true, rows(&out, limits)?);
         }
-        for (k, v) in rows(&input)? {
+        for (k, v) in rows(&input, limits)? {
             let k = key(&k)?;
             let item = if recursive && is_collection(&v) {
-                if let Some(previous) = get_key(&out, &k).filter(is_collection) {
+                if let Some(previous) = get_key(&out, &k, limits)?.filter(is_collection) {
                     replace(previous, v, true, descend(limits)?)?
                 } else {
                     v
@@ -481,13 +521,13 @@ pub(super) fn replace_many<'a>(
             } else {
                 v
             };
-            set_key(&mut out, &k, item)?;
+            set_key(&mut out, &k, item, limits)?;
         }
     }
     Ok(out)
 }
 
-fn descend(limits: CallLimits) -> Result<CallLimits> {
+fn descend(limits: CallLimits<'_>) -> Result<CallLimits<'_>> {
     let depth = limits
         .data_depth()
         .checked_sub(1)

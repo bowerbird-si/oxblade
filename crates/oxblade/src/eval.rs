@@ -96,7 +96,7 @@ pub struct Evaluator<'a> {
     view_start: usize,
     undo: Vec<Undo<'a>>,
     undo_start: usize,
-    services: Services<'a>,
+    services: Rc<Services<'a>>,
     method_cache: Rc<crate::render::components::MethodCache<'a>>,
     aliases: indexmap::IndexMap<String, String>,
     budget: crate::engine::RenderBudget,
@@ -138,7 +138,7 @@ impl<'a> Evaluator<'a> {
             view_start: 0,
             undo: Vec::new(),
             undo_start: 0,
-            services,
+            services: Rc::new(services),
             method_cache: Rc::default(),
             budget,
             shared_budget,
@@ -149,6 +149,32 @@ impl<'a> Evaluator<'a> {
             aliases: Default::default(),
             flow: CodeFlow::Normal,
         }
+    }
+
+    fn charge_snapshot(&self) -> Result<()> {
+        for layer in &self.layers {
+            for (key, value) in layer {
+                self.budget.charge_work(key.len())?;
+                value.charge_copy(&self.budget)?;
+            }
+        }
+        for scope in &self.scopes {
+            self.budget.charge_work(1)?;
+            for (name, binding) in &scope.bindings {
+                self.budget.charge_work(name.len())?;
+                if let Some(binding) = binding {
+                    binding.value.charge_copy(&self.budget)?;
+                }
+            }
+            for (key, value) in &scope.data {
+                self.budget.charge_work(key.len())?;
+                value.charge_copy(&self.budget)?;
+            }
+        }
+        for undo in &self.undo {
+            undo.value.charge_copy(&self.budget)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn retain_shared_layers(mut self, count: Option<usize>) -> Self {
@@ -246,36 +272,52 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn lookup(&self, name: &str) -> Option<Value<'a>> {
+        self.lookup_ref(name).map(std::borrow::Cow::into_owned)
+    }
+
+    pub(crate) fn lookup_ref(&self, name: &str) -> Option<std::borrow::Cow<'_, Value<'a>>> {
+        use std::borrow::Cow::{Borrowed, Owned};
         for scope in self.scopes[self.scope_start..].iter().rev() {
             if let Some(binding) = scope.bindings.get(name) {
-                return binding.as_ref().map(|binding| binding.value.clone());
+                return binding.as_ref().map(|binding| Borrowed(&binding.value));
             }
             if let Some(value) = scope.view_value(name) {
-                return Some(value.clone());
+                return Some(Borrowed(value));
             }
             if name == "loop"
                 && let Some(state) = &scope.loop_state
             {
-                return Some(state.materialize());
+                return Some(Owned(state.materialize()));
             }
         }
         let value = self.layers[..self.layer_count]
             .iter()
             .rev()
             .find_map(|layer| layer.get(name))
-            .cloned();
+            .map(Borrowed);
         if value.is_none() && self.facts_visible {
             return match name {
-                "user" => self.services.user.clone(),
-                "errors" => self
-                    .services
-                    .errors
-                    .as_ref()
-                    .map(|errors| crate::render::errors::error_bag(errors.clone(), "default")),
+                "user" => self.services.user.as_ref().map(Borrowed),
+                "errors" => self.services.errors.as_ref().map(|errors| {
+                    Owned(crate::render::errors::error_bag(errors.clone(), "default"))
+                }),
                 _ => None,
             };
         }
         value
+    }
+
+    pub(crate) fn copy_binding(&self, name: &str) -> Result<Option<Value<'a>>> {
+        self.lookup_ref(name)
+            .map(|value| match value {
+                std::borrow::Cow::Borrowed(value) => {
+                    self.budget.charge_work(name.len())?;
+                    value.charge_copy(&self.budget)?;
+                    Ok(value.clone())
+                }
+                std::borrow::Cow::Owned(value) => Ok(value),
+            })
+            .transpose()
     }
 
     pub(crate) fn bind(&mut self, name: String, value: Value<'a>, mutable: bool) {
@@ -429,11 +471,16 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn charge_iteration(&self) -> Result<()> {
+        self.budget.charge_work(1)?;
         self.budget.charge_iteration()
     }
 
     pub(crate) fn entries<'v>(&self, value: &Value<'v>) -> Result<Vec<(Value<'v>, Value<'v>)>> {
+        value.charge_entries_work(&self.budget)?;
         let entries = value.entries(self.expansion_limit())?;
+        if matches!(value, Value::Object(_)) {
+            self.budget.charge_work(entries.len())?;
+        }
         self.charge_expansion(entries.len())?;
         Ok(entries)
     }
@@ -475,6 +522,7 @@ impl<'a> Evaluator<'a> {
         mutable: bool,
     ) -> Result<()> {
         if let PatternKind::Binding(name) = &pattern.kind {
+            value.charge_copy(&self.budget)?;
             self.bind(name.clone(), value.clone(), mutable);
             return Ok(());
         }
@@ -524,17 +572,36 @@ impl<'a> Evaluator<'a> {
                 expr.span,
             ));
         }
+        self.budget
+            .charge_work(1)
+            .map_err(|error| at(error, expr.span))?;
         self.depth.set(depth + 1);
         let result = self.inner(expr, missing).and_then(|value| {
-            if !value.owned_depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
+            if matches!(value, Value::List(_) | Value::Map(_))
+                && let Err(error) = value.check_owned_work(&self.budget)
+            {
                 value.discard_deep_owned();
-                return Err(crate::value::owned_data_depth_error());
+                return Err(error);
             }
             self.check_value(&value)?;
             Ok(value)
         });
         self.depth.set(depth);
         result.map_err(|error| at(error, expr.span))
+    }
+
+    fn check_borrowed_receiver(&self, receiver: &Expr, value: &Value<'a>) -> Result<()> {
+        if self.depth.get() >= 48 {
+            return Err(Error::new(
+                ErrorKind::Limit,
+                "expression depth limit exceeded",
+                receiver.span,
+            ));
+        }
+        self.budget
+            .charge_work(1)
+            .and_then(|()| self.check_value(value))
+            .map_err(|error| at(error, receiver.span))
     }
 
     pub(crate) fn check_value(&self, value: &Value<'a>) -> Result<()> {
@@ -552,12 +619,20 @@ impl<'a> Evaluator<'a> {
         receiver: &Value<'a>,
         name: &str,
         nullable: bool,
+        budget: &crate::engine::RenderBudget,
     ) -> Result<Value<'a>> {
         if nullable && receiver.is_null() {
             return Ok(Value::Null);
         }
         if let Some(result) = crate::formatting::property(name, receiver) {
             return result;
+        }
+        budget.charge_work(name.len())?;
+        if let Value::Map(fields) = receiver
+            && let Some(value) = fields.get(name)
+        {
+            value.charge_copy(budget)?;
+            return Ok(value.clone());
         }
         if let Some(value) = receiver.field(name) {
             return Ok(value);
@@ -591,10 +666,15 @@ impl<'a> Evaluator<'a> {
 
     fn inner(&mut self, expr: &Expr, missing: bool) -> Result<Value<'a>> {
         match &expr.kind {
-            ExprKind::Literal(value) => Ok(literal(value)),
+            ExprKind::Literal(value) => {
+                if let Literal::String(text) = value {
+                    self.budget.charge_work(text.len())?;
+                }
+                Ok(literal(value))
+            }
             ExprKind::Path(path) => {
                 let name = self.path_name(path);
-                if let Some(value) = self.lookup(&name) {
+                if let Some(value) = self.copy_binding(&name)? {
                     return Ok(value);
                 }
                 if missing {
@@ -613,7 +693,10 @@ impl<'a> Evaluator<'a> {
                 let mut map = ValueMap::new();
                 for (field, value) in items {
                     let field = match field {
-                        MapKey::Static(field) => field.clone(),
+                        MapKey::Static(field) => {
+                            self.budget.charge_work(field.len())?;
+                            field.clone()
+                        }
                         MapKey::Computed(expr) => key(&self.eval(expr)?)?,
                     };
                     map.insert(field, self.eval(value)?);
@@ -645,8 +728,14 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 let nullable = missing || *optional;
+                if let ExprKind::Path(path) = &receiver.kind
+                    && let Some(value) = self.lookup_ref(&self.path_name(path))
+                {
+                    self.check_borrowed_receiver(receiver, &value)?;
+                    return Self::read_field(&value, name, nullable, &self.budget);
+                }
                 let receiver = self.evaluate(receiver, nullable)?;
-                Self::read_field(&receiver, name, nullable)
+                Self::read_field(&receiver, name, nullable, &self.budget)
             }
             ExprKind::Index {
                 receiver,
@@ -659,7 +748,7 @@ impl<'a> Evaluator<'a> {
                     return Ok(Value::Null);
                 }
                 let index = self.eval(index)?;
-                lookup_index(&receiver, &index)?.map_or_else(
+                lookup_index(&receiver, &index, self.call_limits())?.map_or_else(
                     || {
                         if nullable {
                             Ok(Value::Null)
@@ -680,6 +769,24 @@ impl<'a> Evaluator<'a> {
                 optional,
                 args,
             } => {
+                // Metadata methods need neither ownership of the receiver nor a depth walk.
+                if args.values.is_empty()
+                    && matches!(
+                        name.as_str(),
+                        "len" | "is_empty" | "is_not_empty" | "first" | "last"
+                    )
+                    && let ExprKind::Path(path) = &receiver.kind
+                    && let Some(value) = self.lookup_ref(&self.path_name(path))
+                    && matches!(value.type_name(), "list" | "map")
+                    && !matches!(&*value, Value::Object(_))
+                {
+                    self.check_borrowed_receiver(receiver, &value)?;
+                    if let Some(result) =
+                        library::method_with_limits(name, &value, vec![], self.call_limits())
+                    {
+                        return result;
+                    }
+                }
                 let value = self.evaluate(receiver, *optional || missing)?;
                 if value.is_null() && (*optional || missing) {
                     return Ok(Value::Null);
@@ -696,7 +803,7 @@ impl<'a> Evaluator<'a> {
                 library::method_with_limits(
                     name,
                     &value,
-                    operands.borrow(&mut operands.closures()),
+                    operands.borrow(&mut operands.closures(), self.call_limits())?,
                     self.call_limits(),
                 )
                 .unwrap_or_else(|| self.registered_method(&value, name, &operands.0))
@@ -736,7 +843,7 @@ impl<'a> Evaluator<'a> {
                     }
                     BinaryOp::And if !boolean(&left)? => Ok(Value::Bool(false)),
                     BinaryOp::Or if boolean(&left)? => Ok(Value::Bool(true)),
-                    _ => binary(op, &left, &self.eval(right)?),
+                    _ => binary(op, &left, &self.eval(right)?, self.call_limits()),
                 }
             }
             ExprKind::Range {
@@ -812,10 +919,12 @@ impl<'a> Evaluator<'a> {
                         receiver: receiver.span,
                         body: body.span,
                         depth: Rc::clone(&self.depth),
+                        budget: self.budget.clone(),
                         expansion: self.expansion,
                         value_bytes: self.value_bytes,
                     }));
                 }
+                self.charge_snapshot()?;
                 Ok(Value::object(Closure {
                     captured: self.clone(),
                     params: params.clone(),
@@ -874,7 +983,7 @@ impl<'a> Evaluator<'a> {
     fn call(&mut self, callee: &Expr, args: &CallArgs) -> Result<Value<'a>> {
         if let ExprKind::Path(path) = &callee.kind {
             let name = self.resolve_path(path);
-            if self.lookup(&name).is_none() {
+            if self.lookup_ref(&name).is_none() {
                 if name == "format" {
                     return self.format(&args.values);
                 }
@@ -920,7 +1029,7 @@ impl<'a> Evaluator<'a> {
         }
         let operands = Operands(values);
         let mut closures = operands.closures();
-        let args = operands.borrow(&mut closures);
+        let args = operands.borrow(&mut closures, self.call_limits())?;
         let result = if let Some(clock) = &self.services.clock {
             library::function_with_clock_and_limits(name, args, clock.as_ref(), self.call_limits())
         } else {
@@ -984,11 +1093,12 @@ impl<'a> Evaluator<'a> {
         Err(fault(format!("unknown function `{name}`")))
     }
 
-    pub(crate) fn call_limits(&self) -> library::CallLimits {
+    pub(crate) fn call_limits(&self) -> library::CallLimits<'_> {
         library::CallLimits {
             output: self.budget.remaining_output(),
             expansion: self.expansion_limit(),
             depth: self.data_depth,
+            work: Some(&self.budget),
         }
     }
 
@@ -1024,6 +1134,7 @@ impl<'a> Evaluator<'a> {
                 if let (Some(from), Some(to)) = (from.as_str(), to.as_str())
                     && to.len() > from.len()
                 {
+                    self.budget.charge_work(text.len())?;
                     let bytes = text
                         .matches(from)
                         .count()
@@ -1051,21 +1162,31 @@ impl<'a> Evaluator<'a> {
         let values = self.arguments(operands)?;
         let mut output = String::new();
         let mut position = 0;
+        self.budget.charge_work(format.len())?;
         for piece in format_pieces(format)? {
             match piece {
-                FormatPiece::Text(text) => output.push_str(text),
+                FormatPiece::Text(text) => {
+                    self.budget.charge_work(text.len())?;
+                    output.push_str(text);
+                }
                 FormatPiece::Positional => {
                     let value = values
                         .get(position)
                         .ok_or_else(|| fault("missing positional format argument"))?;
-                    output.push_str(&value.display()?);
+                    self.call_limits().charge_text(value)?;
+                    let text = value.display()?;
+                    self.budget.charge_work(text.len())?;
+                    output.push_str(&text);
                     position += 1;
                 }
                 FormatPiece::Named(name) => {
                     let value = self
-                        .lookup(name)
+                        .lookup_ref(name)
                         .ok_or_else(|| fault(format!("undefined format variable `{name}`")))?;
-                    output.push_str(&value.display()?);
+                    self.call_limits().charge_text(&value)?;
+                    let text = value.display()?;
+                    self.budget.charge_work(text.len())?;
+                    output.push_str(&text);
                 }
             }
         }
@@ -1095,20 +1216,23 @@ impl<'a> Evaluator<'a> {
     ) -> Result<bool> {
         Ok(match &pattern.kind {
             PatternKind::Binding(name) => {
+                value.charge_copy(&self.budget)?;
                 bindings.insert(name.clone(), value.clone());
                 true
             }
             PatternKind::Wildcard => true,
             PatternKind::Literal(expected) => {
                 let expected = literal(expected);
-                value.type_name() == expected.type_name() && equal(value, &expected)?
+                value.type_name() == expected.type_name()
+                    && equal(value, &expected, self.call_limits())?
             }
             PatternKind::Path(path) => {
                 let name = self.resolve_path(path);
                 let expected = self
-                    .lookup(&name)
+                    .lookup_ref(&name)
                     .ok_or_else(|| at(fault(format!("unknown constant `{name}`")), pattern.span))?;
-                value.type_name() == expected.type_name() && equal(value, &expected)?
+                value.type_name() == expected.type_name()
+                    && equal(value, &expected, self.call_limits())?
             }
             PatternKind::Tuple(patterns) | PatternKind::List(patterns) => {
                 if value.type_name() != "list" {
@@ -1166,17 +1290,30 @@ fn literal<'a>(value: &Literal) -> Value<'a> {
 pub(crate) fn lookup_index<'a>(
     receiver: &Value<'a>,
     index: &Value<'a>,
+    limits: library::CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
+    limits.charge_text(index)?;
     Ok(match receiver {
         Value::List(values) => usize::try_from(integer(index)?)
             .ok()
             .and_then(|index| values.get(index))
-            .cloned(),
+            .map(|value| {
+                limits.charge_copy(value)?;
+                Ok(value.clone())
+            })
+            .transpose()?,
+        Value::Map(fields) => fields
+            .get(&key(index)?)
+            .map(|value| {
+                limits.charge_copy(value)?;
+                Ok(value.clone())
+            })
+            .transpose()?,
         Value::Json(serde_json::Value::Array(values)) => usize::try_from(integer(index)?)
             .ok()
             .and_then(|index| values.get(index))
             .map(Value::Json),
-        Value::Map(_) | Value::Json(serde_json::Value::Object(_)) | Value::Object(_) => {
+        Value::Json(serde_json::Value::Object(_)) | Value::Object(_) => {
             receiver.field(&key(index)?)
         }
         _ => return Err(fault(format!("cannot index {}", receiver.type_name()))),
@@ -1270,6 +1407,7 @@ struct FieldClosure {
     receiver: Span,
     body: Span,
     depth: Rc<Cell<usize>>,
+    budget: crate::engine::RenderBudget,
     expansion: usize,
     value_bytes: usize,
 }
@@ -1306,8 +1444,11 @@ impl<'a> Object<'a> for FieldClosure {
             }
             check_value(item, self.expansion, self.value_bytes)
                 .map_err(|error| at(error, self.receiver))?;
+            self.budget
+                .charge_work(2)
+                .map_err(|error| at(error, self.body))?;
             self.depth.set(depth + 1);
-            let result = Evaluator::read_field(item, &self.name, self.optional);
+            let result = Evaluator::read_field(item, &self.name, self.optional, &self.budget);
             self.depth.set(depth);
             let value = result.map_err(|error| at(error, self.body))?;
             check_value(&value, self.expansion, self.value_bytes)
@@ -1341,6 +1482,7 @@ impl<'a> Object<'a> for Closure<'a> {
             if args.len() < self.params.len() {
                 return Err(fault("too few arguments for closure"));
             }
+            self.captured.charge_snapshot()?;
             let mut env = self.captured.clone();
             for (pattern, value) in self.params.iter().zip(args) {
                 env.bind_pattern(pattern, value, false)?;
@@ -1372,13 +1514,20 @@ impl<'a> Operands<'a> {
             })
             .collect()
     }
-    fn borrow<'c>(&self, callbacks: &'c mut [Option<Callback<'a>>]) -> Vec<Arg<'a, 'c>> {
+    fn borrow<'c>(
+        &self,
+        callbacks: &'c mut [Option<Callback<'a>>],
+        limits: library::CallLimits<'_>,
+    ) -> Result<Vec<Arg<'a, 'c>>> {
         self.0
             .iter()
             .zip(callbacks)
             .map(|(value, callback)| match callback {
-                Some(callback) => Arg::Closure(callback),
-                None => Arg::Value(value.clone()),
+                Some(callback) => Ok(Arg::Closure(callback)),
+                None => {
+                    limits.charge_copy(value)?;
+                    Ok(Arg::Value(value.clone()))
+                }
             })
             .collect()
     }

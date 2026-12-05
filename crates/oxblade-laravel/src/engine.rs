@@ -579,11 +579,10 @@ impl BladeEngine {
             .transpose()?;
         // Extensions can tighten the environment limits. Keep that ceiling on
         // the adapter handle too, including for mail finalization after render.
-        let budget = match inherited_budget {
+        let budget = env.constrain_budget(&match inherited_budget {
             Some(budget) => budget.with_ceiling(self.options.limits),
             None => RenderBudget::new(self.options.limits),
-        }
-        .with_ceiling(env.limits());
+        });
         let each = if matches!(operation, Some(Operation::Each)) {
             Some(take_each_input().ok_or_else(|| fault("missing repeated view data"))?)
         } else {

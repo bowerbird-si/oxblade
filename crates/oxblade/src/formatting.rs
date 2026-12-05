@@ -47,7 +47,7 @@ pub(crate) fn method_with_limits<'a>(
     name: &str,
     receiver: &Value<'a>,
     mut args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     if let Some(date) = dates::as_date(receiver) {
         return dates::method(name, date, Args::new(name, &args).with_limits(limits));
@@ -84,7 +84,11 @@ pub(crate) fn method_with_limits<'a>(
         return Some(strings::transliterate_strict(Some(subject), args));
     }
     if name == "replace_matches" {
-        return Some(string_patterns::replace_matches(Some(subject), args));
+        return Some(string_patterns::replace_matches(
+            Some(subject),
+            args,
+            limits,
+        ));
     }
     strings::method(name, subject, Args::new(name, &args).with_limits(limits))
 }
@@ -119,13 +123,13 @@ pub(crate) fn call<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
     clock: Option<&dyn Fn() -> ZonedDateTime>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     if path == "str::transliterate_strict" {
         return Some(strings::transliterate_strict(None, args));
     }
     if path == "str::replace_matches" {
-        return Some(string_patterns::replace_matches(None, args));
+        return Some(string_patterns::replace_matches(None, args, limits));
     }
     let args = Args::new(path, &args).with_limits(limits);
     match path.split_once("::") {

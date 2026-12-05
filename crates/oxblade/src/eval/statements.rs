@@ -33,6 +33,7 @@ impl<'a> Evaluator<'a> {
     }
 
     fn statement(&mut self, statement: &Stmt) -> Result<()> {
+        self.budget.charge_work(1)?;
         match &statement.kind {
             StmtKind::Let {
                 pattern,
@@ -46,6 +47,11 @@ impl<'a> Evaluator<'a> {
             StmtKind::Assign { target, op, value } => {
                 let (name, keys) = self.place(target)?;
                 let value = self.eval(value)?;
+                let budget = self.budget.clone();
+                let limits = super::library::CallLimits {
+                    work: Some(&budget),
+                    ..self.call_limits()
+                };
                 self.update(&name, &keys, |old| {
                     let op = match op {
                         AssignOp::Set => return Ok(value),
@@ -57,7 +63,7 @@ impl<'a> Evaluator<'a> {
                         AssignOp::Xor => BinaryOp::Xor,
                     };
                     let old = old.ok_or_else(|| fault("assignment target does not exist"))?;
-                    binary(&op, old, &value)
+                    binary(&op, old, &value, limits)
                 })?;
             }
             StmtKind::Expr(expr) => {
@@ -104,24 +110,32 @@ impl<'a> Evaluator<'a> {
         let (name, keys) = self.place(receiver)?;
         let args = self.arguments(args)?;
         let limit = self.expansion;
-        let call_limits = self.call_limits();
+        let budget = self.budget.clone();
+        let call_limits = super::library::CallLimits {
+            work: Some(&budget),
+            ..self.call_limits()
+        };
         let mut result = Value::Null;
         self.update(&name, &keys, |old| {
             let old = old.ok_or_else(|| fault("mutation target does not exist"))?;
             if !matches!(method, "insert" | "retain") {
+                for arg in &args {
+                    arg.charge_copy(&budget)?;
+                }
                 let operands = super::Operands(args.clone());
                 let mut callbacks = operands.closures();
-                let args = operands.borrow(&mut callbacks);
+                let args = operands.borrow(&mut callbacks, call_limits)?;
                 if let Some(updated) =
                     crate::collections::method_with_limits(method, old, args, call_limits)
                 {
                     let updated = updated?;
-                    if matches!(updated.type_name(), "list" | "map") {
-                        updated.entries(limit)?;
+                    if crate::collections::size(&updated) > limit {
+                        return Err(expansion_error());
                     }
                     return Ok(updated);
                 }
             }
+            old.charge_entries_work(&budget)?;
             match (old.type_name(), method, args.as_slice()) {
                 ("list", "push" | "prepend", [item]) => {
                     let mut list = old
@@ -132,6 +146,7 @@ impl<'a> Evaluator<'a> {
                     if list.len() >= limit {
                         return Err(expansion_error());
                     }
+                    item.charge_copy(&budget)?;
                     if method == "push" {
                         list.push(item.clone());
                     } else {
@@ -152,6 +167,7 @@ impl<'a> Evaluator<'a> {
                         .ok()
                         .filter(|index| *index <= list.len())
                         .ok_or_else(|| fault("list insertion index is out of range"))?;
+                    item.charge_copy(&budget)?;
                     list.insert(index, item.clone());
                     Ok(Value::List(list))
                 }
@@ -175,6 +191,7 @@ impl<'a> Evaluator<'a> {
                 }
                 ("map", "insert", [field, value]) => {
                     let mut map = as_map(old, limit)?;
+                    value.charge_copy(&budget)?;
                     result = map
                         .insert(key(field)?, value.clone())
                         .unwrap_or(Value::Null);
@@ -186,6 +203,8 @@ impl<'a> Evaluator<'a> {
                 ("map", "retain", [Value::Object(callback)]) => {
                     let mut map = indexmap::IndexMap::new();
                     for (field, item) in old.entries(limit)? {
+                        field.charge_copy(&budget)?;
+                        item.charge_copy(&budget)?;
                         if retain(callback.as_ref(), &[field.clone(), item.clone()])? {
                             map.insert(key(&field)?, item);
                         }
@@ -266,7 +285,13 @@ impl<'a> Evaluator<'a> {
             .as_mut()
             .filter(|binding| binding.mutable)
             .ok_or_else(missing)?;
-        let updated = replace(Some(&binding.value), keys, self.expansion, change)?;
+        let updated = replace(
+            Some(&binding.value),
+            keys,
+            self.expansion,
+            &self.budget,
+            change,
+        )?;
         let previous = std::mem::replace(&mut binding.value, updated);
         if scope < self.view_start
             && !self.undo[self.undo_start..]
@@ -303,14 +328,20 @@ fn replace<'a>(
     value: Option<&Value<'a>>,
     keys: &[Value<'a>],
     limit: usize,
+    budget: &crate::engine::RenderBudget,
     change: impl FnOnce(Option<&Value<'a>>) -> Result<Value<'a>>,
 ) -> Result<Value<'a>> {
     let Some((index, rest)) = keys.split_first() else {
         return change(value);
     };
     let value = value.ok_or_else(|| fault("assignment target does not exist"))?;
-    let old = lookup_index(value, index)?;
-    let next = replace(old.as_ref(), rest, limit, change)?;
+    let limits = super::library::CallLimits {
+        work: Some(budget),
+        ..Default::default()
+    };
+    let old = lookup_index(value, index, limits)?;
+    let next = replace(old.as_ref(), rest, limit, budget, change)?;
+    value.charge_entries_work(budget)?;
     match value.type_name() {
         "list" => {
             let mut list = value

@@ -1,10 +1,10 @@
 use super::{mutate, support::*};
-use crate::{error::Result, value::Value};
+use crate::{error::Result, library::CallLimits, value::Value};
 
 pub(super) fn run<'a>(
     name: &str,
     receiver: &Value<'a>,
-    args: &mut Args<'a, '_>,
+    args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
     match name {
         "map" | "transform" | "map_spread" | "map_with_keys" | "map_to_dictionary"
@@ -13,12 +13,13 @@ pub(super) fn run<'a>(
         }
         _ => {}
     }
-    let input = rows(receiver)?;
+    let limits = args.1;
+    let input = rows(receiver, limits)?;
     let keyed = is_map(receiver);
     Ok(match name {
         "all" | "collect" | "to_base" | "to_array" | "json_serialize" => collection(keyed, input),
         "to_json" | "to_pretty_json" => {
-            let json = json(receiver, args.1.data_depth())?;
+            let json = json(receiver, args.1.data_depth(), limits)?;
             let encoded = if name == "to_json" {
                 serde_json::to_string(&json).map_err(|e| error(e.to_string()))?
             } else {
@@ -35,10 +36,12 @@ pub(super) fn run<'a>(
             let mut out = Vec::with_capacity(input.len());
             for (k, v) in input {
                 let item = if name == "map_spread" {
-                    let mut spread = values(&v)?;
+                    let mut spread = values(&v, limits)?;
+                    limits.charge_copy(&k)?;
                     spread.push(k.clone());
                     args.call(0, &spread)?
                 } else {
+                    limits.charge_copy(&k)?;
                     args.call(0, &[v, k.clone()])?
                 };
                 out.push((k, item));
@@ -49,7 +52,7 @@ pub(super) fn run<'a>(
             let mut out = map();
             for (k, v) in input {
                 let mapped = args.call(0, &[v, k])?;
-                let mut entries = rows(&mapped)?.into_iter();
+                let mut entries = rows(&mapped, limits)?.into_iter();
                 if name == "map_with_keys" {
                     for (k, v) in entries {
                         out.insert(key(&k)?, v);
@@ -61,7 +64,6 @@ pub(super) fn run<'a>(
             Value::Map(out)
         }
         "flat_map" => {
-            let limits = args.1;
             let nested = input
                 .into_iter()
                 .filter_map(|(k, v)| match args.call(0, &[v, k]) {
@@ -79,7 +81,8 @@ pub(super) fn run<'a>(
                     input
                         .into_iter()
                         .map(|(_, value)| {
-                            data_get(&value, &path, depth).map(|value| value.unwrap_or(Value::Null))
+                            data_get(&value, &path, depth, limits)
+                                .map(|value| value.unwrap_or(Value::Null))
                         })
                         .collect::<Result<_>>()?,
                 )
@@ -87,10 +90,10 @@ pub(super) fn run<'a>(
                 let key_path = key(&key_path)?;
                 let mut out = map();
                 for (_, v) in input {
-                    let item_key = data_get(&v, &key_path, depth)?.unwrap_or(Value::Null);
+                    let item_key = data_get(&v, &key_path, depth, limits)?.unwrap_or(Value::Null);
                     out.insert(
                         group_key(&item_key)?,
-                        data_get(&v, &path, depth)?.unwrap_or(Value::Null),
+                        data_get(&v, &path, depth, limits)?.unwrap_or(Value::Null),
                     );
                 }
                 Value::Map(out)
@@ -109,12 +112,18 @@ pub(super) fn run<'a>(
             if !args.has_closure(0) && is_list(&args.value(0)?) {
                 group_paths(
                     &input,
-                    &values(&args.value(0)?)?,
+                    &values(&args.value(0)?, limits)?,
                     keyed && preserve,
                     args.1.data_depth(),
+                    limits,
                 )?
             } else {
-                group(&input, keyed && preserve, |row| args.selector(0, row))?
+                group(
+                    &input,
+                    keyed && preserve,
+                    |row| args.selector(0, row),
+                    limits,
+                )?
             }
         }
         "count_by" => {
@@ -139,17 +148,19 @@ pub(super) fn run<'a>(
             Value::Map(out)
         }
         "select" => {
-            let fields = keys(&args.value(0)?)?;
-            collection(
-                keyed,
-                input.into_iter().map(|(k, v)| {
-                    let fields = fields
-                        .iter()
-                        .filter_map(|field| get_key(&v, field).map(|v| (field.clone(), v)))
-                        .collect();
-                    (k, Value::Map(fields))
-                }),
-            )
+            let fields = keys(&args.value(0)?, limits)?;
+            let mut rows = Vec::with_capacity(input.len());
+            for (key, value) in input {
+                let mut selected = map();
+                for field in &fields {
+                    if let Some(value) = get_key(&value, field, limits)? {
+                        limits.charge_work(field.len())?;
+                        selected.insert(field.clone(), value);
+                    }
+                }
+                rows.push((key, Value::Map(selected)));
+            }
+            collection(keyed, rows)
         }
         "sum" | "avg" | "average" | "min" | "max" | "median" | "mode" => {
             aggregate(name, input, args)?
@@ -171,14 +182,15 @@ pub(super) fn run<'a>(
                 if !is_list(&next) {
                     return Err(error("reduce_spread expects a list from its reducer"));
                 }
-                acc = values(&next)?;
+                acc = values(&next, limits)?;
             }
             Value::List(acc)
         }
         "pipe" => args.call(0, std::slice::from_ref(receiver))?,
         "pipe_through" => {
+            limits.charge_copy(receiver)?;
             let mut value = receiver.clone();
-            for callback in values(&args.value(0)?)? {
+            for callback in values(&args.value(0)?, limits)? {
                 let Value::Object(object) = callback else {
                     return Err(error("pipe_through expects a list of closures"));
                 };
@@ -207,6 +219,7 @@ pub(super) fn run<'a>(
             };
             let condition = test != invert;
             let chosen = start + usize::from(!condition);
+            limits.charge_copy(receiver)?;
             if chosen < args.0.len() && (args.has_closure(chosen) || !is_null(&args.value(chosen)?))
             {
                 let result = args.call(
@@ -217,6 +230,7 @@ pub(super) fn run<'a>(
                     ],
                 )?;
                 if is_null(&result) {
+                    limits.charge_copy(receiver)?;
                     receiver.clone()
                 } else {
                     result
@@ -234,27 +248,50 @@ pub(super) fn run<'a>(
                 string(&last)?
             };
             let last = if last.is_empty() { &separator } else { &last };
-            let parts = input
-                .iter()
-                .map(|(_, v)| v.display())
-                .collect::<Result<Vec<_>>>()?;
-            let out = match parts.split_last() {
-                Some((tail, before)) if !before.is_empty() => before.join(&separator) + last + tail,
-                Some((tail, _)) => tail.clone(),
-                None => String::new(),
-            };
+            let mut out = String::new();
+            let len = input.len();
+            for (index, (_, value)) in input.into_iter().enumerate() {
+                let separator = if index == 0 {
+                    ""
+                } else if index + 1 == len {
+                    last
+                } else {
+                    &separator
+                };
+                let fallback;
+                let text = match &value {
+                    Value::Html(text) => text.as_ref(),
+                    _ => {
+                        if let Some(text) = value.as_str() {
+                            text
+                        } else {
+                            fallback = value.display()?;
+                            &fallback
+                        }
+                    }
+                };
+                limits.charge_work(separator.len().saturating_add(text.len()))?;
+                out.push_str(separator);
+                out.push_str(text);
+            }
             Value::string(out)
         }
-        "to_css_classes" | "to_css_styles" => css(name, input)?,
-        "query" => query(receiver)?,
+        "to_css_classes" | "to_css_styles" => css(name, input, limits)?,
+        "query" => query(receiver, limits)?,
         _ => return Err(error("unknown collection transformation")),
     })
 }
 
-pub(super) fn css<'a>(name: &str, input: Vec<Row<'a>>) -> Result<Value<'a>> {
+pub(super) fn css<'a>(
+    name: &str,
+    input: Vec<Row<'a>>,
+    limits: CallLimits<'_>,
+) -> Result<Value<'a>> {
     let styles = name == "to_css_styles";
     let mut parts = Vec::new();
     for (k, v) in input {
+        limits.charge_text(&k)?;
+        limits.charge_text(&v)?;
         let part = match k {
             Value::Int(_) => v.display()?,
             _ if boolean(&v)? => key(&k)?,
@@ -266,10 +303,17 @@ pub(super) fn css<'a>(name: &str, input: Vec<Row<'a>>) -> Result<Value<'a>> {
             parts.push(part);
         }
     }
+    limits.charge_work(
+        parts
+            .iter()
+            .fold(parts.len().saturating_sub(1), |bytes, part| {
+                bytes.saturating_add(part.len())
+            }),
+    )?;
     Ok(Value::string(parts.join(" ")))
 }
 
-fn query<'a>(value: &Value<'a>) -> Result<Value<'a>> {
+fn query<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value<'a>> {
     fn encode(value: &str) -> String {
         use std::fmt::Write;
         let mut output = String::new();
@@ -283,16 +327,21 @@ fn query<'a>(value: &Value<'a>) -> Result<Value<'a>> {
         output
     }
 
-    fn collect(value: &Value<'_>, path: &str, out: &mut Vec<String>) -> Result<()> {
+    fn collect(
+        value: &Value<'_>,
+        path: &str,
+        out: &mut Vec<String>,
+        limits: CallLimits<'_>,
+    ) -> Result<()> {
         if is_collection(value) {
-            for (k, v) in rows(value)? {
+            for (k, v) in rows(value, limits)? {
                 let k = key(&k)?;
                 let next = if path.is_empty() {
                     k
                 } else {
                     format!("{path}[{k}]")
                 };
-                collect(&v, &next, out)?;
+                collect(&v, &next, out, limits)?;
             }
         } else if !is_null(value) {
             let text = match normalized(value) {
@@ -311,7 +360,7 @@ fn query<'a>(value: &Value<'a>) -> Result<Value<'a>> {
     }
 
     let mut parts = Vec::new();
-    collect(value, "", &mut parts)?;
+    collect(value, "", &mut parts, limits)?;
     Ok(Value::string(parts.join("&")))
 }
 
@@ -333,9 +382,10 @@ fn group<'a>(
     input: &[Row<'a>],
     keyed: bool,
     select: impl FnMut(&Row<'a>) -> Result<Value<'a>>,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     Ok(Value::Map(
-        group_rows(input, select)?
+        group_rows(input, select, limits)?
             .into_iter()
             .map(|(key, rows)| (key, collection(keyed, rows)))
             .collect(),
@@ -345,11 +395,14 @@ fn group<'a>(
 fn group_rows<'a>(
     input: &[Row<'a>],
     mut select: impl FnMut(&Row<'a>) -> Result<Value<'a>>,
+    limits: CallLimits<'_>,
 ) -> Result<indexmap::IndexMap<String, Vec<Row<'a>>>> {
     let mut groups = indexmap::IndexMap::<String, Vec<Row<'a>>>::new();
     for row in input {
         let label = select(row)?;
         let mut add = |label: &Value<'_>| -> Result<()> {
+            limits.charge_copy(&row.0)?;
+            limits.charge_copy(&row.1)?;
             groups
                 .entry(group_key(label)?)
                 .or_default()
@@ -357,7 +410,7 @@ fn group_rows<'a>(
             Ok(())
         };
         if is_collection(&label) {
-            for label in &values(&label)? {
+            for label in &values(&label, limits)? {
                 add(label)?;
             }
         } else {
@@ -372,27 +425,38 @@ fn group_paths<'a>(
     paths: &[Value<'a>],
     keyed: bool,
     depth: usize,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     if paths.len() > 128 {
         return Err(error("group_by accepts up to 128 path levels"));
     }
     let Some((path, rest)) = paths.split_first() else {
+        for (key, value) in input {
+            limits.charge_copy(key)?;
+            limits.charge_copy(value)?;
+        }
         return Ok(collection(keyed, input.iter().cloned()));
     };
     let path = key(path)?;
     // Keep original keys across every level, compacting only at the leaves.
-    let groups = group_rows(input, |row| {
-        data_get(&row.1, &path, depth).map(|value| value.unwrap_or(Value::Null))
-    })?;
+    let groups = group_rows(
+        input,
+        |row| data_get(&row.1, &path, depth, limits).map(|value| value.unwrap_or(Value::Null)),
+        limits,
+    )?;
     Ok(Value::Map(
         groups
             .into_iter()
-            .map(|(k, rows)| Ok((k, group_paths(&rows, rest, keyed, depth)?)))
+            .map(|(k, rows)| Ok((k, group_paths(&rows, rest, keyed, depth, limits)?)))
             .collect::<Result<_>>()?,
     ))
 }
 
-fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Result<Value<'a>> {
+fn aggregate<'a>(
+    name: &str,
+    input: Vec<Row<'a>>,
+    args: &mut Args<'a, '_, '_>,
+) -> Result<Value<'a>> {
     let mut items = Vec::with_capacity(input.len());
     for row in input {
         let selected = normalized(&args.selector(0, &row)?);
@@ -400,7 +464,8 @@ fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Re
             items.push(selected);
         }
     }
-    let depth = args.1.data_depth();
+    let limits = args.1;
+    let depth = limits.data_depth();
     let Some(first) = items.first() else {
         return Ok(if name == "sum" {
             Value::Int(0)
@@ -412,7 +477,7 @@ fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Re
         "min" | "max" => {
             let mut best = first;
             for item in &items[1..] {
-                let order = compare(item, best, depth)?;
+                let order = compare(item, best, depth, limits)?;
                 if name == "min" && order.is_lt() || name == "max" && order.is_gt() {
                     best = item;
                 }
@@ -423,7 +488,7 @@ fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Re
             let mut counts: Vec<(Value<'a>, usize)> = Vec::new();
             for item in items {
                 let found = any_match(&mut counts, |(value, count)| {
-                    if equal(value, &item, depth)? {
+                    if equal(value, &item, depth, limits)? {
                         *count += 1;
                         Ok(true)
                     } else {
@@ -448,7 +513,7 @@ fn aggregate<'a>(name: &str, input: Vec<Row<'a>>, args: &mut Args<'a, '_>) -> Re
         }
         "median" => {
             let mut numbers = items;
-            super::arrange::stable_sort(&mut numbers, |a, b| compare(a, b, depth))?;
+            super::arrange::stable_sort(&mut numbers, |a, b| compare(a, b, depth, limits))?;
             let mid = numbers.len() / 2;
             if numbers.len() % 2 == 1 {
                 numbers.swap_remove(mid)

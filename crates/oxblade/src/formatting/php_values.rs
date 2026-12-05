@@ -126,7 +126,11 @@ enum Offset {
 }
 
 impl Offset {
-    fn result<'a>(self, found: Option<&Value<'a>>, mut limits: CallLimits) -> Result<Value<'a>> {
+    fn result<'a>(
+        self,
+        found: Option<&Value<'a>>,
+        mut limits: CallLimits<'_>,
+    ) -> Result<Value<'a>> {
         Ok(match self {
             Self::Isset => Value::Bool(found.is_some_and(|v| !v.is_null())),
             Self::Empty => Value::Bool(!found.is_some_and(php_truth)),
@@ -147,7 +151,7 @@ impl Offset {
 // before cloning so a single offset cannot duplicate an unbounded subtree.
 fn bound_owned(
     value: &Value<'_>,
-    limits: &mut CallLimits,
+    limits: &mut CallLimits<'_>,
     bytes: &mut usize,
     depth: usize,
 ) -> Result<()> {
@@ -176,7 +180,7 @@ fn bound_owned(
     }
 }
 
-fn charge_offset_bytes(limits: &CallLimits, bytes: &mut usize, size: usize) -> Result<()> {
+fn charge_offset_bytes(limits: &CallLimits<'_>, bytes: &mut usize, size: usize) -> Result<()> {
     let total = bytes.checked_add(size);
     limits.check_bytes(total)?;
     *bytes = total.unwrap_or(usize::MAX);
@@ -187,7 +191,7 @@ fn offset<'a>(
     mut receiver: &Value<'a>,
     index: &Value<'a>,
     mode: Offset,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     let mut remaining = limits.data_depth();
     while let Value::Object(object) = receiver {
@@ -253,7 +257,7 @@ fn offset<'a>(
     mode.result(found, limits)
 }
 
-fn offset_array_key<'s>(index: &'s Value<'_>, limits: CallLimits) -> Result<Cow<'s, str>> {
+fn offset_array_key<'s>(index: &'s Value<'_>, limits: CallLimits<'_>) -> Result<Cow<'s, str>> {
     if let Some(text) = index.as_str() {
         limits.check_bytes(Some(text.len()))?;
         return Ok(Cow::Borrowed(text));
@@ -274,7 +278,7 @@ fn offset_array_key<'s>(index: &'s Value<'_>, limits: CallLimits) -> Result<Cow<
     })
 }
 
-fn offset_integer(index: &Value<'_>, mut limits: CallLimits) -> Result<i64> {
+fn offset_integer(index: &Value<'_>, mut limits: CallLimits<'_>) -> Result<i64> {
     Ok(php::intval(&PhpView::bounded(index, &mut limits)?))
 }
 
@@ -282,7 +286,7 @@ fn string_offset<'a>(
     text: &str,
     index: &Value<'_>,
     mode: Offset,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     let key = match index {
         Value::Html(text) => Some(text.as_ref()),
@@ -398,9 +402,12 @@ fn collection_pluck<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     }
 }
 
-fn project<'a>(value: &Value<'a>, path: &str, limits: CallLimits) -> Result<Value<'a>> {
+fn project<'a>(value: &Value<'a>, path: &str, limits: CallLimits<'_>) -> Result<Value<'a>> {
     limits.check_bytes(Some(path.len()))?;
-    Ok(crate::collections::data_get(value, path, limits.data_depth())?.unwrap_or(Value::Null))
+    Ok(
+        crate::collections::data_get(value, path, limits.data_depth(), limits)?
+            .unwrap_or(Value::Null),
+    )
 }
 
 fn collection_join<'a>(args: Args<'_, 'a, '_>, implode: bool) -> Result<Value<'a>> {
@@ -449,7 +456,11 @@ fn collection_join<'a>(args: Args<'_, 'a, '_>, implode: bool) -> Result<Value<'a
     Ok(Value::string(output))
 }
 
-fn append_join_value(output: &mut String, value: &Value<'_>, mut limits: CallLimits) -> Result<()> {
+fn append_join_value(
+    output: &mut String,
+    value: &Value<'_>,
+    mut limits: CallLimits<'_>,
+) -> Result<()> {
     match value {
         Value::Str(text) | Value::Html(text) => append_text(output, text, limits),
         Value::Json(Json::String(text)) => append_text(output, text, limits),
@@ -462,8 +473,9 @@ fn append_join_value(output: &mut String, value: &Value<'_>, mut limits: CallLim
     }
 }
 
-fn append_text(output: &mut String, fragment: &str, limits: CallLimits) -> Result<()> {
+fn append_text(output: &mut String, fragment: &str, limits: CallLimits<'_>) -> Result<()> {
     limits.check_bytes(output.len().checked_add(fragment.len()))?;
+    limits.charge_work(fragment.len())?;
     output.push_str(fragment);
     Ok(())
 }
@@ -500,6 +512,9 @@ fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
     ) {
         return Err(args.invalid(0, "an array"));
+    }
+    if let Some(budget) = args.limits.work {
+        value.charge_entries_work(budget)?;
     }
     if !value.owned_depth_within(args.limits.data_depth()) {
         return Err(data_depth_error());
@@ -572,11 +587,15 @@ pub(super) enum PhpView<'s> {
 }
 
 impl<'s> PhpView<'s> {
-    pub(super) fn bounded(value: &'s Value<'_>, limits: &mut CallLimits) -> Result<Self> {
+    pub(super) fn bounded(value: &'s Value<'_>, limits: &mut CallLimits<'_>) -> Result<Self> {
         Self::from_value(value, limits.data_depth(), limits)
     }
 
-    fn from_value(value: &'s Value<'_>, remaining: usize, limits: &mut CallLimits) -> Result<Self> {
+    fn from_value(
+        value: &'s Value<'_>,
+        remaining: usize,
+        limits: &mut CallLimits<'_>,
+    ) -> Result<Self> {
         let child_depth = || remaining.checked_sub(1).ok_or_else(data_depth_error);
         Ok(match value {
             Value::Null => Self::Scalar(PhpKind::Null),
@@ -647,7 +666,7 @@ impl<'s> PhpView<'s> {
         })
     }
 
-    fn from_json(value: &'s Json, remaining: usize, limits: &mut CallLimits) -> Result<Self> {
+    fn from_json(value: &'s Json, remaining: usize, limits: &mut CallLimits<'_>) -> Result<Self> {
         let child_depth = || remaining.checked_sub(1).ok_or_else(data_depth_error);
         Ok(match value {
             Json::Null => Self::Scalar(PhpKind::Null),

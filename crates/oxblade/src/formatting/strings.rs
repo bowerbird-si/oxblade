@@ -55,7 +55,25 @@ fn subject_first<'a>(
     subject: Result<&str>,
     args: Args<'_, 'a, '_>,
 ) -> Option<Result<Value<'a>>> {
-    let subject = || subject.clone();
+    let source = subject;
+    let subject = || {
+        let subject = source.clone()?;
+        if !matches!(
+            name,
+            "repeat"
+                | "append"
+                | "prepend"
+                | "pad_both"
+                | "pad_both_with"
+                | "pad_left"
+                | "pad_left_with"
+                | "pad_right"
+                | "pad_right_with"
+        ) {
+            args.limits.charge_work(subject.len())?;
+        }
+        Ok(subject)
+    };
     const VARIADIC: usize = usize::MAX;
     dispatch!(name, args, {
         "append" | "prepend" => 0..=VARIADIC, concatenate(name, subject()?, args);
@@ -146,33 +164,38 @@ fn subject_first<'a>(
         "pad_both" | "pad_both_with" => 1..=2, super::php_strings::bounded_pad(subject()?, args.int(0)?, args.str_or(1, " ")?, laravel_rust_format_core::php::Pad::Both, args.limits, true);
         "pad_left" | "pad_left_with" => 1..=2, super::php_strings::bounded_pad(subject()?, args.int(0)?, args.str_or(1, " ")?, laravel_rust_format_core::php::Pad::Left, args.limits, true);
         "pad_right" | "pad_right_with" => 1..=2, super::php_strings::bounded_pad(subject()?, args.int(0)?, args.str_or(1, " ")?, laravel_rust_format_core::php::Pad::Right, args.limits, true);
-        "repeat" => 1..=1, format_result(laravel::repeat(subject()?, args.int(0)?));
+        "repeat" => 1..=1, { let text = subject()?; let count = args.int(0)?; super::php_strings::charge_repeat(text, count, args.limits)?; format_result(laravel::repeat(text, count)) };
         "word_count" | "word_count_with" => 0..=1, Ok(Value::Int(laravel::word_count_with(subject()?, args.str_or(0, "")?.as_bytes()) as i64));
         "word_wrap" | "word_wrap_with" => 0..=3, format_result(laravel::word_wrap_with(
             subject()?, args.int_or(0, 75)?, args.str_or(1, "\n")?, args.bool_or(2, false)?
         ));
     })
-    .or_else(|| string_search::subject_first(name, subject(), args))
-    .or_else(|| string_patterns::markdown(name, subject(), args))
+    .or_else(|| string_search::subject_first(name, source.clone(), args))
+    .or_else(|| string_patterns::markdown(name, source, args))
 }
 
 fn concatenate<'a>(name: &str, subject: &str, args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     let mut output = String::new();
     if name == "append" {
+        args.limits.charge_work(subject.len())?;
         output.push_str(subject);
     }
     for index in 0..args.len() {
         let value = args.value(index)?;
         if let Some(text) = string(value) {
+            args.limits.charge_work(text.len())?;
             output.push_str(text);
         } else {
             let number = args
                 .number(index)
                 .map_err(|_| args.invalid(index, "a string, character, or number"))?;
-            output.push_str(&from_number(number).display()?);
+            let text = from_number(number).display()?;
+            args.limits.charge_work(text.len())?;
+            output.push_str(&text);
         }
     }
     if name == "prepend" {
+        args.limits.charge_work(subject.len())?;
         output.push_str(subject);
     }
     formatted(output)
@@ -192,13 +215,16 @@ fn replace<'a>(
         )?;
         let subject = subject?;
         let replacement = || args.str(1);
-        let search = || args.str(0);
+        let search = || args.scan(0);
+        if !matches!(name, "replace" | "replace_with" | "replace_many") {
+            args.limits.charge_work(subject.len())?;
+        }
         formatted(match name {
             "replace" | "replace_with" | "replace_many" => {
                 let sensitive = args.bool_or(optional, true)?;
                 match (string(args.value(0)?), string(args.value(1)?)) {
                     (Some(search), Some(replacement)) => {
-                        laravel::replace_with(search, replacement, subject, sensitive)
+                        replace_one(args, search, replacement, subject, sensitive)?
                     }
                     (search, replacement) => {
                         let searches = if let Some(search) = search {
@@ -213,7 +239,7 @@ fn replace<'a>(
                             replacements = args.strings(1)?;
                             laravel::Replacements::Each(&replacements)
                         };
-                        laravel::replace_many(&searches, replacement, subject, sensitive)
+                        replace_many(args, &searches, replacement, subject, sensitive)?
                     }
                 }
             }
@@ -243,15 +269,68 @@ fn remove_or_swap<'a>(
         args.check(optional, optional + usize::from(name != "swap"))?;
         let subject = subject?;
         if name == "swap" {
-            return formatted(laravel::swap(&args.string_map(0)?, subject));
+            let map = args.string_map(0)?;
+            args.limits
+                .charge_work(subject.len().saturating_mul(map.len().max(1)))?;
+            return formatted(laravel::swap(&map, subject));
         }
         let sensitive = args.bool_or(optional, true)?;
         formatted(if let Some(search) = string(args.value(0)?) {
-            laravel::remove_with(&[search], subject, sensitive)
+            replace_one(args, search, "", subject, sensitive)?
         } else {
-            laravel::remove_with(&args.strings(0)?, subject, sensitive)
+            replace_many(
+                args,
+                &args.strings(0)?,
+                laravel::Replacements::All(""),
+                subject,
+                sensitive,
+            )?
         })
     })())
+}
+
+fn replace_one(
+    args: Args<'_, '_, '_>,
+    search: &str,
+    replacement: &str,
+    subject: &str,
+    sensitive: bool,
+) -> Result<String> {
+    args.limits
+        .charge_work(subject.len().saturating_add(search.len()))?;
+    if sensitive && !search.is_empty() && replacement.len() > search.len() {
+        let bytes = subject
+            .matches(search)
+            .count()
+            .saturating_mul(replacement.len() - search.len())
+            .saturating_add(subject.len());
+        args.limits.charge_work(bytes)?;
+    }
+    Ok(laravel::replace_with(
+        search,
+        replacement,
+        subject,
+        sensitive,
+    ))
+}
+
+fn replace_many(
+    args: Args<'_, '_, '_>,
+    searches: &[&str],
+    replacement: laravel::Replacements<'_>,
+    subject: &str,
+    sensitive: bool,
+) -> Result<String> {
+    args.limits.charge_work(subject.len())?;
+    let mut output = subject.to_owned();
+    for (index, search) in searches.iter().enumerate() {
+        let replacement = match replacement {
+            laravel::Replacements::All(text) => text,
+            laravel::Replacements::Each(text) => text.get(index).copied().unwrap_or_default(),
+        };
+        output = replace_one(args, search, replacement, &output, sensitive)?;
+    }
+    Ok(output)
 }
 
 fn count(args: Args<'_, '_, '_>, index: usize, default: i64) -> Result<usize> {

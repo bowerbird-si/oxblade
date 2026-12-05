@@ -13,7 +13,7 @@ pub(crate) fn call<'a>(
     args: &[Value<'a>],
     translator: Option<&(dyn Translator + Send + Sync)>,
     request_locale: Option<&str>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     let plural = match name {
         "__" | "trans" => false,
@@ -36,7 +36,7 @@ fn translate<'a>(
     args: &[Value<'a>],
     translator: Option<&(dyn Translator + Send + Sync)>,
     request_locale: Option<&str>,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     let (message, number, optional) = match (plural, args) {
         (false, [message, optional @ ..]) if optional.len() <= 2 => (message, None, optional),

@@ -150,6 +150,75 @@ impl Value<'_> {
         }
     }
 
+    pub(crate) fn charge_copy(
+        &self,
+        budget: &crate::engine::RenderBudget,
+    ) -> crate::error::Result<()> {
+        self.charge_owned_walk(budget, MAX_OWNED_DATA_DEPTH, true)
+    }
+
+    pub(crate) fn check_owned_work(
+        &self,
+        budget: &crate::engine::RenderBudget,
+    ) -> crate::error::Result<()> {
+        self.charge_owned_walk(budget, MAX_OWNED_DATA_DEPTH, false)
+    }
+
+    fn charge_owned_walk(
+        &self,
+        budget: &crate::engine::RenderBudget,
+        remaining: usize,
+        copying: bool,
+    ) -> crate::error::Result<()> {
+        use std::borrow::Cow::Owned;
+
+        budget.charge_work(1)?;
+        match self {
+            Self::List(items) => {
+                let depth = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                for value in items {
+                    value.charge_owned_walk(budget, depth, copying)?;
+                }
+            }
+            Self::Map(fields) => {
+                let depth = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                for (key, value) in fields {
+                    if copying {
+                        budget.charge_work(key.len())?;
+                    }
+                    value.charge_owned_walk(budget, depth, copying)?;
+                }
+            }
+            Self::Str(Owned(text)) | Self::Html(Owned(text)) if copying => {
+                budget.charge_work(text.len())?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn charge_entries_work(
+        &self,
+        budget: &crate::engine::RenderBudget,
+    ) -> crate::error::Result<()> {
+        match self {
+            Self::List(_) | Self::Map(_) => self.charge_copy(budget),
+            Self::Json(serde_json::Value::Object(fields)) => {
+                budget.charge_work(fields.len())?;
+                for key in fields.keys() {
+                    budget.charge_work(key.len())?;
+                }
+                Ok(())
+            }
+            Self::Json(serde_json::Value::Array(items)) => budget.charge_work(items.len()),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn discard_deep_owned(self) {
         let mut pending = vec![self];
         while let Some(value) = pending.pop() {

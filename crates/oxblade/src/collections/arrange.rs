@@ -77,9 +77,9 @@ fn positive(value: i64, label: &str) -> Result<usize> {
 pub(super) fn run<'a>(
     name: &str,
     receiver: &Value<'a>,
-    args: &mut Args<'a, '_>,
+    args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
-    let mut input = rows(receiver)?;
+    let mut input = rows(receiver, args.1)?;
     let keyed = is_map(receiver);
     let len = input.len();
     let limits = args.1;
@@ -94,8 +94,9 @@ pub(super) fn run<'a>(
             let mut out = Vec::new();
             for row in input {
                 let item = args.selector(0, &row)?;
-                let exists = any_match(&seen, |v| equal(v, &item, limits.data_depth()))?;
+                let exists = any_match(&seen, |v| equal(v, &item, limits.data_depth(), limits))?;
                 if !exists {
+                    limits.charge_copy(&item)?;
                     seen.push(item.clone());
                 }
                 if exists == duplicates {
@@ -162,12 +163,13 @@ pub(super) fn run<'a>(
                 let step = positive(args.int(1, 1)?, "step")?;
                 if size <= len {
                     expansion((len - size) / step + 1, size)?;
-                    result.extend(
-                        input
-                            .windows(size)
-                            .step_by(step)
-                            .map(|w| collection(keyed, w.iter().cloned())),
-                    );
+                    for window in input.windows(size).step_by(step) {
+                        for (key, value) in window {
+                            limits.charge_copy(key)?;
+                            limits.charge_copy(value)?;
+                        }
+                        result.push(collection(keyed, window.iter().cloned()));
+                    }
                 }
             } else {
                 let size = if name == "split_in" {
@@ -209,8 +211,14 @@ pub(super) fn run<'a>(
                 };
                 if !chunk.is_empty() {
                     let same = if name == "chunk_by" {
-                        equal(&selected, &previous, limits.data_depth())?
+                        equal(&selected, &previous, limits.data_depth(), limits)?
                     } else {
+                        for (key, value) in &chunk {
+                            limits.charge_copy(key)?;
+                            limits.charge_copy(value)?;
+                        }
+                        limits.charge_copy(&row.1)?;
+                        limits.charge_copy(&row.0)?;
                         let group = collection(keyed, chunk.iter().cloned());
                         boolean(&args.call(0, &[row.1.clone(), row.0.clone(), group])?)?
                     };
@@ -230,7 +238,7 @@ pub(super) fn run<'a>(
             let mut result = Vec::new();
             let depth = args.int(0, i64::MAX)?.max(1);
             for (_, v) in input {
-                flatten(v, depth, limits.data_depth(), limits.expansion, &mut result)?;
+                flatten(v, depth, limits.data_depth(), limits, &mut result)?;
             }
             Value::List(result)
         }
@@ -246,29 +254,28 @@ pub(super) fn run<'a>(
         "undot" => {
             let mut out = Value::Map(map());
             for (k, v) in input {
-                mutate::set_path(&mut out, &key(&k)?, v)?;
+                mutate::set_path(&mut out, &key(&k)?, v, limits)?;
             }
             out
         }
         "zip" | "cross_join" => {
             let inputs = std::iter::once(Ok(input.into_iter().map(|(_, v)| v).collect()))
-                .chain((0..args.0.len()).map(|i| values(&args.value(i)?)))
+                .chain((0..args.0.len()).map(|i| values(&args.value(i)?, limits)))
                 .collect::<Result<Vec<_>>>()?;
             if name == "zip" {
                 let height = inputs.iter().map(Vec::len).max().unwrap_or_default();
                 expansion(height, inputs.len())?;
-                Value::List(
-                    (0..height)
-                        .map(|i| {
-                            Value::List(
-                                inputs
-                                    .iter()
-                                    .map(|column| column.get(i).cloned().unwrap_or(Value::Null))
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                )
+                let mut output = Vec::with_capacity(height);
+                for i in 0..height {
+                    let mut row = Vec::with_capacity(inputs.len());
+                    for column in &inputs {
+                        let value = column.get(i).unwrap_or(&Value::Null);
+                        limits.charge_copy(value)?;
+                        row.push(value.clone());
+                    }
+                    output.push(Value::List(row));
+                }
+                Value::List(output)
             } else {
                 if inputs.iter().any(Vec::is_empty) {
                     return Ok(Value::List(vec![]));
@@ -279,16 +286,19 @@ pub(super) fn run<'a>(
                 expansion(height, inputs.len())?;
                 let mut out = vec![Vec::new()];
                 for column in inputs {
-                    out = out
-                        .into_iter()
-                        .flat_map(|row| {
-                            column.iter().map(move |item| {
-                                let mut row = row.clone();
-                                row.push(item.clone());
-                                row
-                            })
-                        })
-                        .collect();
+                    let mut next = Vec::new();
+                    for row in out {
+                        for item in &column {
+                            for value in &row {
+                                limits.charge_copy(value)?;
+                            }
+                            limits.charge_copy(item)?;
+                            let mut row = row.clone();
+                            row.push(item.clone());
+                            next.push(row);
+                        }
+                    }
+                    out = next;
                 }
                 Value::List(out.into_iter().map(Value::List).collect())
             }
@@ -309,24 +319,22 @@ fn flatten<'a>(
     item: Value<'a>,
     depth: i64,
     remaining_depth: usize,
-    expansion: usize,
+    limits: CallLimits<'_>,
     output: &mut Vec<Value<'a>>,
 ) -> Result<()> {
     if depth > 0 && is_collection(&item) {
         let remaining_depth = remaining_depth
             .checked_sub(1)
             .ok_or_else(data_depth_error)?;
-        for (_, child) in item.entries(expansion)? {
-            flatten(
-                child.scalar(),
-                depth - 1,
-                remaining_depth,
-                expansion,
-                output,
-            )?;
+        if let Some(budget) = limits.work {
+            item.charge_entries_work(budget)?;
+        }
+        for (_, child) in item.entries(limits.expansion)? {
+            limits.charge_copy(&child)?;
+            flatten(child.scalar(), depth - 1, remaining_depth, limits, output)?;
         }
     } else {
-        if output.len() >= expansion {
+        if output.len() >= limits.expansion {
             return Err(expansion_error());
         }
         output.push(item);
@@ -338,23 +346,26 @@ pub(super) fn dot<'a>(
     receiver: &Value<'a>,
     prefix: &str,
     depth: i64,
-    limits: CallLimits,
+    limits: CallLimits<'_>,
 ) -> Result<crate::value::ValueMap<'a>> {
     fn add<'a>(
         receiver: &Value<'a>,
         prefix: &str,
         depth: i64,
-        limits: CallLimits,
+        limits: CallLimits<'_>,
         out: &mut crate::value::ValueMap<'a>,
     ) -> Result<()> {
-        for (k, v) in receiver.entries(limits.expansion)? {
+        if size(receiver) > limits.expansion {
+            return Err(expansion_error());
+        }
+        for (k, v) in rows(receiver, limits)? {
             let v = if matches!(v, Value::Json(_)) {
                 v.scalar()
             } else {
                 v
             };
             let k = key(&k)?;
-            limits.check_bytes(prefix.len().checked_add(k.len()))?;
+            limits.build_text(prefix.len().checked_add(k.len()))?;
             let path = format!("{prefix}{k}");
             if depth > 0 && is_collection(&v) && size(&v) != 0 {
                 let depth_left = limits.depth.checked_sub(1).ok_or_else(data_depth_error)?;
@@ -394,11 +405,17 @@ pub(super) fn dot<'a>(
     Ok(out)
 }
 
-fn compare_direction(a: &Value<'_>, b: &Value<'_>, desc: bool, depth: usize) -> Result<Ordering> {
+fn compare_direction(
+    a: &Value<'_>,
+    b: &Value<'_>,
+    desc: bool,
+    depth: usize,
+    limits: CallLimits<'_>,
+) -> Result<Ordering> {
     if desc {
-        compare(b, a, depth)
+        compare(b, a, depth, limits)
     } else {
-        compare(a, b, depth)
+        compare(a, b, depth, limits)
     }
 }
 
@@ -406,17 +423,18 @@ fn sort<'a>(
     name: &str,
     receiver: &Value<'a>,
     mut input: Vec<Row<'a>>,
-    args: &mut Args<'a, '_>,
+    args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
     let keyed = is_map(receiver);
     let descending = name.ends_with("_desc");
-    let depth = args.1.data_depth();
+    let limits = args.1;
+    let depth = limits.data_depth();
     match name {
         "sort_by" | "sort_by_desc" => {
             regular(args, 1)?;
             let descending = descending || args.bool(2, false)?;
             let selectors = if !args.has_closure(0) && is_list(&args.value(0)?) {
-                Some(sort_selectors(&args.value(0)?, descending)?)
+                Some(sort_selectors(&args.value(0)?, descending, limits)?)
             } else {
                 None
             };
@@ -424,12 +442,15 @@ fn sort<'a>(
                 None => sort_selected(
                     input,
                     |row| args.selector(0, row),
-                    |a, b| compare_direction(a, b, descending, depth),
+                    |a, b| compare_direction(a, b, descending, depth, limits),
                 )?,
                 Some([(path, descending)]) => sort_selected(
                     input,
-                    |row| data_get(&row.1, path, depth).map(|value| value.unwrap_or(Value::Null)),
-                    |a, b| compare_direction(a, b, *descending, depth),
+                    |row| {
+                        data_get(&row.1, path, depth, limits)
+                            .map(|value| value.unwrap_or(Value::Null))
+                    },
+                    |a, b| compare_direction(a, b, *descending, depth, limits),
                 )?,
                 Some(selectors) => sort_selected(
                     input,
@@ -437,14 +458,14 @@ fn sort<'a>(
                         selectors
                             .iter()
                             .map(|(path, _)| {
-                                data_get(&row.1, path, depth)
+                                data_get(&row.1, path, depth, limits)
                                     .map(|value| value.unwrap_or(Value::Null))
                             })
                             .collect::<Result<Vec<_>>>()
                     },
                     |a, b| {
                         for ((a, b), (_, descending)) in a.iter().zip(b).zip(selectors) {
-                            let order = compare_direction(a, b, *descending, depth)?;
+                            let order = compare_direction(a, b, *descending, depth, limits)?;
                             if !order.is_eq() {
                                 return Ok(order);
                             }
@@ -455,29 +476,29 @@ fn sort<'a>(
             };
         }
         "sort_keys_using" => stable_sort(&mut input, |(a, _), (b, _)| {
-            Ok(integer(&args.call(0, &[a.clone(), b.clone()])?)?.cmp(&0))
+            Ok(integer(&args.call_pair(0, a, b)?)?.cmp(&0))
         })?,
         "sort_keys" | "sort_keys_desc" => {
             regular(args, 0)?;
             let desc = descending || args.bool(1, false)?;
             stable_sort(&mut input, |(a, _), (b, _)| {
-                compare_direction(a, b, desc, depth)
+                compare_direction(a, b, desc, depth, limits)
             })?;
         }
         "sort_recursive" | "sort_recursive_desc" => {
             regular(args, 0)?;
             let descending = descending || args.bool(1, false)?;
-            return recursive_sort(receiver, descending, depth);
+            return recursive_sort(receiver, descending, depth, limits);
         }
         "sort" if args.has_closure(0) => {
             stable_sort(&mut input, |(_, a), (_, b)| {
-                Ok(integer(&args.call(0, &[a.clone(), b.clone()])?)?.cmp(&0))
+                Ok(integer(&args.call_pair(0, a, b)?)?.cmp(&0))
             })?;
         }
         _ => {
             regular(args, 0)?;
             stable_sort(&mut input, |(_, a), (_, b)| {
-                compare_direction(a, b, descending, depth)
+                compare_direction(a, b, descending, depth, limits)
             })?;
         }
     }
@@ -497,7 +518,7 @@ fn sort_selected<'a, K>(
     Ok(decorated.into_iter().map(|(_, row)| row).collect())
 }
 
-fn regular(args: &Args<'_, '_>, index: usize) -> Result<()> {
+fn regular(args: &Args<'_, '_, '_>, index: usize) -> Result<()> {
     if args.int(index, 0)? == 0 {
         Ok(())
     } else {
@@ -505,8 +526,13 @@ fn regular(args: &Args<'_, '_>, index: usize) -> Result<()> {
     }
 }
 
-fn recursive_sort<'a>(receiver: &Value<'a>, descending: bool, depth: usize) -> Result<Value<'a>> {
-    let mut input = rows(receiver)?;
+fn recursive_sort<'a>(
+    receiver: &Value<'a>,
+    descending: bool,
+    depth: usize,
+    limits: CallLimits<'_>,
+) -> Result<Value<'a>> {
+    let mut input = rows(receiver, limits)?;
     let keyed = is_map(receiver);
     for (_, value) in &mut input {
         if is_collection(value) {
@@ -514,24 +540,29 @@ fn recursive_sort<'a>(receiver: &Value<'a>, descending: bool, depth: usize) -> R
                 value,
                 descending,
                 depth.checked_sub(1).ok_or_else(data_depth_error)?,
+                limits,
             )?;
         }
     }
     stable_sort(&mut input, |(ak, av), (bk, bv)| {
         let (a, b) = if keyed { (ak, bk) } else { (av, bv) };
-        compare_direction(a, b, descending, depth)
+        compare_direction(a, b, descending, depth, limits)
     })?;
     Ok(collection(keyed, input))
 }
 
-fn sort_selectors(value: &Value<'_>, descending: bool) -> Result<Vec<(String, bool)>> {
-    values(value)?
+fn sort_selectors(
+    value: &Value<'_>,
+    descending: bool,
+    limits: CallLimits<'_>,
+) -> Result<Vec<(String, bool)>> {
+    values(value, limits)?
         .into_iter()
         .map(|v| {
             if !is_list(&v) {
                 return Ok((key(&v)?, descending));
             }
-            let fields = values(&v)?;
+            let fields = values(&v, limits)?;
             match fields.as_slice() {
                 [path] => Ok((key(path)?, descending)),
                 [path, direction] => {

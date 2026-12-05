@@ -54,16 +54,19 @@ impl Default for Limits {
     }
 }
 
+/// Default evaluation allowance, in units of engine work per render chain.
+pub const DEFAULT_WORK_LIMIT: usize = 64 * 1024 * 1024;
+
 type RequestExtensions = HashMap<TypeId, Rc<dyn Any>>;
 
 /// An opt-in resource allowance that can be shared across threads and async tasks.
 ///
-/// Clones share the remaining output, iterations and expansion. Each synchronous
+/// Clones share the remaining output, iterations, expansion and evaluation work. Each synchronous
 /// root creates a budget with [RenderBudget::from_shared] for use in [RequestContext::budget].
 /// Active view depth and request attachments stay on that local budget. There is
 /// no reset or way to increase a shared allowance.
 #[derive(Clone, Debug)]
-pub struct SharedBudget(Arc<SharedCounters>);
+pub struct SharedBudget(Arc<SharedCounters>, usize);
 
 #[derive(Debug)]
 struct SharedCounters {
@@ -71,17 +74,33 @@ struct SharedCounters {
     output: AtomicUsize,
     iterations: AtomicUsize,
     expansion: AtomicUsize,
+    work: AtomicUsize,
 }
 
 impl SharedBudget {
     /// Starts a new shared allowance with the supplied limits.
     pub fn new(limits: Limits) -> Self {
-        Self(Arc::new(SharedCounters {
-            limits,
-            output: AtomicUsize::new(limits.output),
-            iterations: AtomicUsize::new(limits.iterations),
-            expansion: AtomicUsize::new(limits.expansion),
-        }))
+        Self(
+            Arc::new(SharedCounters {
+                limits,
+                output: AtomicUsize::new(limits.output),
+                iterations: AtomicUsize::new(limits.iterations),
+                expansion: AtomicUsize::new(limits.expansion),
+                work: AtomicUsize::new(DEFAULT_WORK_LIMIT),
+            }),
+            0,
+        )
+    }
+
+    /// Returns a handle with at most this much work available from the current shared pool.
+    ///
+    /// The absolute ceiling is inherited by clones and local roots. It does not reserve
+    /// work or increase the allowance, even if the pool is already exhausted.
+    pub fn with_work_limit(&self, work: usize) -> Self {
+        Self(
+            Arc::clone(&self.0),
+            self.1.max(self.0.work.load(Relaxed).saturating_sub(work)),
+        )
     }
 }
 
@@ -100,6 +119,7 @@ pub struct RenderBudget {
     counters: Rc<BudgetCounters>,
     extensions: Rc<RequestExtensions>,
     ceiling: Option<Rc<BudgetCeiling>>,
+    work_floor: usize,
 }
 
 #[derive(Debug)]
@@ -126,6 +146,7 @@ struct BudgetCounters {
     output: Cell<usize>,
     iterations: Cell<usize>,
     expansion: Cell<usize>,
+    work: Cell<usize>,
     depth: Cell<usize>,
     shared: Option<SharedBudget>,
 }
@@ -151,11 +172,13 @@ impl RenderBudget {
                 output: Cell::new(limits.output),
                 iterations: Cell::new(limits.iterations),
                 expansion: Cell::new(limits.expansion),
+                work: Cell::new(DEFAULT_WORK_LIMIT),
                 depth: Cell::new(0),
                 shared,
             }),
             extensions: Rc::default(),
             ceiling: None,
+            work_floor: 0,
         }
     }
 
@@ -230,7 +253,42 @@ impl RenderBudget {
             counters: Rc::clone(&self.counters),
             extensions: Rc::clone(&self.extensions),
             ceiling: Some(Rc::new(ceiling)),
+            work_floor: self.work_floor,
         })
+    }
+
+    /// Returns a handle that can spend at most this much additional evaluation work.
+    ///
+    /// The handle shares counters and inherits all existing ceilings. This neither
+    /// resets the allowance nor reserves work against other handles.
+    pub fn with_work_limit(&self, work: usize) -> Self {
+        Self {
+            work_floor: self
+                .work_floor
+                .max(self.counters.work.get().saturating_sub(work)),
+            ..self.clone()
+        }
+    }
+
+    /// Returns work still available to this handle, as a snapshot rather than a reservation.
+    pub fn remaining_work(&self) -> usize {
+        let local = self.counters.work.get().saturating_sub(self.work_floor);
+        self.counters.shared.as_ref().map_or(local, |shared| {
+            local.min(shared.0.work.load(Relaxed).saturating_sub(shared.1))
+        })
+    }
+
+    pub(crate) fn charge_work(&self, amount: usize) -> Result<()> {
+        consume(
+            &self.counters.work,
+            self.counters
+                .shared
+                .as_ref()
+                .map(|shared| (&shared.0.work, shared.1)),
+            self.work_floor,
+            amount,
+            "render work limit exceeded",
+        )
     }
 
     fn output_floor(&self) -> usize {
@@ -270,7 +328,10 @@ impl RenderBudget {
     pub fn charge_output(&self, bytes: usize) -> Result<()> {
         consume(
             &self.counters.output,
-            self.counters.shared.as_ref().map(|shared| &shared.0.output),
+            self.counters
+                .shared
+                .as_ref()
+                .map(|shared| (&shared.0.output, 0)),
             self.output_floor(),
             bytes,
             "render output limit exceeded",
@@ -314,7 +375,7 @@ impl RenderBudget {
             self.counters
                 .shared
                 .as_ref()
-                .map(|shared| &shared.0.expansion),
+                .map(|shared| (&shared.0.expansion, 0)),
             self.expansion_floor(),
             entries,
             "collection expansion limit exceeded",
@@ -333,7 +394,7 @@ impl RenderBudget {
             self.counters
                 .shared
                 .as_ref()
-                .map(|shared| &shared.0.iterations),
+                .map(|shared| (&shared.0.iterations, 0)),
             self.iteration_floor(),
             1,
             "loop iteration limit exceeded",
@@ -360,7 +421,7 @@ impl RenderBudget {
 
 fn consume(
     counter: &Cell<usize>,
-    shared: Option<&AtomicUsize>,
+    shared: Option<(&AtomicUsize, usize)>,
     floor: usize,
     amount: usize,
     message: &'static str,
@@ -369,9 +430,12 @@ fn consume(
     // Check the thread-local ceiling first. Commit locally only after any
     // shared debit succeeds. Relaxed is sufficient for independent counters.
     if amount > remaining.saturating_sub(floor)
-        || shared.is_some_and(|shared| {
+        || shared.is_some_and(|(shared, floor)| {
             shared
-                .try_update(Relaxed, Relaxed, |left| left.checked_sub(amount))
+                .try_update(Relaxed, Relaxed, |left| {
+                    left.checked_sub(amount)
+                        .filter(|remaining| *remaining >= floor)
+                })
                 .is_err()
         })
     {
@@ -453,6 +517,22 @@ impl<'a> RequestContext<'a> {
             .downcast_ref()
     }
 
+    pub(crate) fn charge_copy(&self, budget: &RenderBudget) -> Result<()> {
+        for fields in [&self.session, &self.old_input, &self.context, &self.errors] {
+            for (key, value) in fields {
+                budget.charge_work(key.len())?;
+                value.charge_copy(budget)?;
+            }
+        }
+        if let Some(user) = &self.user {
+            user.charge_copy(budget)?;
+        }
+        for key in self.abilities.keys() {
+            budget.charge_work(1 + key.len())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn bound_owned_inputs(&self) -> std::borrow::Cow<'_, Self> {
         if self
             .session
@@ -505,6 +585,7 @@ pub struct Environment<L> {
     pub(crate) loader: L,
     programs: programs::Programs,
     pub(crate) options: Options,
+    work_limit: usize,
     pub(crate) plain_text: bool,
     pub(crate) debug_directives: bool,
     shared_layers: Option<usize>,
@@ -529,6 +610,7 @@ impl<L: Loader> Environment<L> {
             loader,
             programs: Default::default(),
             options: Options::default(),
+            work_limit: DEFAULT_WORK_LIMIT,
             plain_text: false,
             debug_directives: false,
             shared_layers: None,
@@ -583,6 +665,22 @@ impl<L: Loader> Environment<L> {
     /// any work they perform after rendering respects the same limits.
     pub fn limits(&self) -> Limits {
         self.options.limits
+    }
+
+    /// Applies this environment's resource ceilings to an existing render budget.
+    ///
+    /// Adapters can retain this handle for nested renders and finalization.
+    pub fn constrain_budget(&self, budget: &RenderBudget) -> RenderBudget {
+        self.constrained_budget(budget)
+            .unwrap_or_else(|| budget.clone())
+    }
+
+    pub(crate) fn constrained_budget(&self, budget: &RenderBudget) -> Option<RenderBudget> {
+        if let Some(narrower) = budget.constrained(self.options.limits) {
+            return Some(narrower.with_work_limit(self.work_limit));
+        }
+        let narrower = budget.with_work_limit(self.work_limit);
+        (narrower.work_floor != budget.work_floor).then_some(narrower)
     }
 
     /// Returns whether this environment renders values as plain text rather than HTML.
@@ -736,6 +834,15 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Sets rendering options.
     pub fn options(mut self, options: Options) -> Self {
         self.0.options = options;
+        self
+    }
+
+    /// Caps evaluation work for this environment without widening any inherited budget.
+    ///
+    /// Defaults to [DEFAULT_WORK_LIMIT]. Work counts engine operations, not wall-clock time
+    /// or the cost of application callbacks.
+    pub fn work_limit(mut self, work: usize) -> Self {
+        self.0.work_limit = work;
         self
     }
 

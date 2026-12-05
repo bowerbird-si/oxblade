@@ -360,12 +360,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             } else {
                 data.extend(std::mem::take(&mut slots));
             }
-            let effective = (class.is_some() || matches!(target, Target::Prefix(..)))
-                .then(|| {
-                    self.callback_request_owner(self.region_state.is_some())
-                        .cloned()
-                })
-                .flatten();
+            let effective = if class.is_some() || matches!(target, Target::Prefix(..)) {
+                self.callback_request_owner()?.cloned()
+            } else {
+                None
+            };
             let request = effective.as_deref().unwrap_or(self.request);
             let opener = state.directive_source.map(|source| (source, span.start));
             let buffer = match (target, class) {

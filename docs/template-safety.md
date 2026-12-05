@@ -37,6 +37,26 @@ allowlist if the requested fragment controls what a caller may see.
 
 ## Resource limits
 
+The evaluation allowance defaults to 67,108,864 units per render chain. Expressions and
+dispatch have a base cost. Collection traversal and comparisons, text processing, and
+known-size constructions also spend work. Reading stored collection length or emptiness
+does not scan the collection. Exhaustion returns a source-positioned `ErrorKind::Limit`
+with the message `render work limit exceeded`.
+
+Use `Environment::builder(loader).work_limit(units)` to tighten the ceiling for a
+specific environment. In Laravel, configure the builder with
+`BladeEngine::extend(|builder| builder.work_limit(units))`. The shape of `Limits` is unchanged.
+
+Use `RenderBudget::with_work_limit(units)` to narrow an explicit request budget, or
+`SharedBudget::with_work_limit(units)` to narrow a shared allowance across synchronous
+roots. Both return handles to the original counters. They do not reset, increase, or
+reserve work. Nested renders and recipe replays use the same allowance when the host
+passes the active request from a component or directive callback. Earlier work is not
+refunded when a render fails.
+
+This is defense in depth, not a sandbox, a memory quota, or a wall-clock deadline. It
+does not bound application callback execution, compilation, or request and recipe preparation.
+
 The Laravel adapter shares the render budget across pagination subviews and repeated views.
 Markdown mail post-processing charges for its final output and bounds CSS inlining work.
 The adapter rejects JSON fields nested more than 128 containers deep before building view layers.

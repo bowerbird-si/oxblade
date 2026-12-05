@@ -12,6 +12,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   async suspension points with `engine::SharedBudget`. A Laravel `RecordedView` charges
   its initial render to that allowance when it is installed as a request extension.
 
+- Add a cumulative evaluation work allowance for engine dispatch, collection operations and
+  text construction. Environments and request budgets can narrow it without changing `Limits`.
+  Component and directive callbacks inherit the active allowance, even on implicit-budget renders.
+
 ## [0.3.2] - 2026-12-05
 
 ### Added

@@ -103,10 +103,16 @@ fn default_callbacks_do_not_bypass_a_smaller_child_limit() {
 }
 
 #[test]
-fn default_callbacks_do_not_spend_parent_allowance_on_child_work() {
+fn default_callbacks_spend_parent_allowance_on_child_work() {
     for eager in [false, true] {
         assert_eq!(
-            render_forwarding_default_request(eager, 2, 16).unwrap(),
+            render_forwarding_default_request(eager, 4, 16)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Limit
+        );
+        assert_eq!(
+            render_forwarding_default_request(eager, 5, 16).unwrap(),
             "!"
         );
     }
@@ -207,20 +213,24 @@ fn direct_prefix_handler_forwards_explicit_budget_and_render_state() {
 }
 
 #[test]
-fn direct_prefix_handler_with_default_request_uses_child_limits() {
-    let child = Environment::builder(MemoryLoader::new().view("page", "long")).build();
-    let parent = Environment::builder(MemoryLoader::new().view("page", "<x-forward-child />"))
-        .options(output_limit(2))
-        .component_prefix("forward", move |_, _, cx, out| {
-            assert_eq!(render(&child, "page", cx.request())?, "long");
-            out.raw("!")?;
-            Ok(PrefixComponentRender::Direct)
-        })
-        .build();
-    assert_eq!(
-        render(&parent, "page", &RequestContext::default()).unwrap(),
-        "!"
-    );
+fn direct_prefix_handler_with_default_request_spends_parent_allowance() {
+    for limit in [4, 5] {
+        let child = Environment::builder(MemoryLoader::new().view("page", "long")).build();
+        let parent = Environment::builder(MemoryLoader::new().view("page", "<x-forward-child />"))
+            .options(output_limit(limit))
+            .component_prefix("forward", move |_, _, cx, out| {
+                assert_eq!(render(&child, "page", cx.request())?, "long");
+                out.raw("!")?;
+                Ok(PrefixComponentRender::Direct)
+            })
+            .build();
+        let result = render(&parent, "page", &RequestContext::default());
+        if limit == 4 {
+            assert_eq!(result.unwrap_err().kind, ErrorKind::Limit);
+        } else {
+            assert_eq!(result.unwrap(), "!");
+        }
+    }
 }
 
 #[test]

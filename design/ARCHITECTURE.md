@@ -120,9 +120,9 @@ crate root.
   of renderer-local file IDs. Compile cache keys do not include runtime state.
   See [WP57](decisions/wp57-shared-render-state.md).
 - A synchronous render chain can start its local budget from a `SharedBudget`. Output, iterations
-  and expansion then also debit an atomic pool shared across threads. Active depth and child ceilings
+  expansion and evaluation work then also debit an atomic pool shared across threads. Active depth and child ceilings
   stay local. The Laravel response wrapper can opt its initial render into that pool.
-  See [WP62](decisions/wp62-shared-budget.md).
+  See [WP62](decisions/wp62-shared-budget.md) and [WP63](decisions/wp63.md).
 - The Laravel adapter passes an explicit budget through the framework's synchronous
   `View::render` using a one-shot handoff, consumed before any Blade callbacks run. See
   [nested Laravel views](decisions/laravel-nested-views.md).

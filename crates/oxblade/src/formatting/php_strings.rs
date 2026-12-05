@@ -3,7 +3,7 @@ use super::php_values::{PhpView, from_php};
 use super::{dispatch, string_search, upstream};
 use crate::error::Result;
 use crate::value::Value;
-use laravel_rust_format_core::php;
+use laravel_rust_format_core::php::{self, AsPhpValue, PhpKind};
 
 pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
     let mut limits = args.limits;
@@ -15,29 +15,29 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         )
     };
     dispatch!(name, args, {
-        "nl2br" | "nl2br_with" => 1..=2, formatted(php::nl2br_with(args.str(0)?, args.bool_or(1, true)?));
+        "nl2br" | "nl2br_with" => 1..=2, formatted(php::nl2br_with(args.scan(0)?, args.bool_or(1, true)?));
         "str_pad" | "str_pad_with" | "mb_str_pad" | "mb_str_pad_with" => 2..=4,
             bounded_pad(args.str(0)?, args.int(1)?, args.str_or(2, " ")?, pad(args)?, args.limits, name.starts_with("mb_"));
         "wordwrap" | "wordwrap_with" => 1..=4, text_bytes(upstream(php::wordwrap_with(
-            args.str(0)?, args.int_or(1, 75)?, args.str_or(2, "\n")?, args.bool_or(3, false)?
+            args.scan(0)?, args.int_or(1, 75)?, args.str_or(2, "\n")?, args.bool_or(3, false)?
         ))?);
         "trim" | "trim_with" | "ltrim" | "ltrim_with" | "rtrim" | "rtrim_with" => 1..=2,
-            trim(name, args.str(0)?, args.opt_str(1)?);
-        "str_repeat" => 2..=2, formatted(upstream(php::str_repeat(args.str(0)?, args.int(1)?))?);
-        "strrev" => 1..=1, text_bytes(php::strrev(args.str(0)?));
-        "substr" => 2..=3, text_bytes(php::substr(args.str(0)?, args.int(1)?, args.opt_int(2)?));
+            trim(name, args.scan(0)?, args.opt_str(1)?);
+        "str_repeat" => 2..=2, { let text = args.str(0)?; let count = args.int(1)?; charge_repeat(text, count, args.limits)?; formatted(upstream(php::str_repeat(text, count))?) };
+        "strrev" => 1..=1, text_bytes(php::strrev(args.scan(0)?));
+        "substr" => 2..=3, text_bytes(php::substr(args.scan(0)?, args.int(1)?, args.opt_int(2)?));
         "strlen" => 1..=1, Ok(Value::Int(upstream(php::strlen(&view(0)?))? as i64));
-        "mb_substr" => 2..=3, formatted(upstream(php::mb_substr(args.str(0)?, args.int(1)?, args.opt_int(2)?))?.to_owned());
-        "mb_strlen" => 1..=2, string_search::length(args.str(0)?, args.opt_str(1)?);
-        "mb_strpos" => 2..=4, string_search::position(args.str(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_str(3)?);
-        "substr_count" => 2..=4, string_search::count(args.str(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_int(3)?);
-        "mb_strtoupper" => 1..=1, formatted(laravel_rust_format_core::str::upper(args.str(0)?));
-        "mb_strtolower" => 1..=1, formatted(laravel_rust_format_core::str::lower(args.str(0)?));
-        "mb_strwidth" => 1..=1, Ok(Value::Int(php::mb_strwidth(args.str(0)?) as i64));
+        "mb_substr" => 2..=3, formatted(upstream(php::mb_substr(args.scan(0)?, args.int(1)?, args.opt_int(2)?))?.to_owned());
+        "mb_strlen" => 1..=2, string_search::length(args.scan(0)?, args.opt_str(1)?);
+        "mb_strpos" => 2..=4, string_search::position(args.scan(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_str(3)?);
+        "substr_count" => 2..=4, string_search::count(args.scan(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_int(3)?);
+        "mb_strtoupper" => 1..=1, formatted(laravel_rust_format_core::str::upper(args.scan(0)?));
+        "mb_strtolower" => 1..=1, formatted(laravel_rust_format_core::str::lower(args.scan(0)?));
+        "mb_strwidth" => 1..=1, Ok(Value::Int(php::mb_strwidth(args.scan(0)?) as i64));
         "mb_strimwidth" => 3..=4, formatted(upstream(php::mb_strimwidth(
-            args.str(0)?, args.int(1)?, args.int(2)?, args.str_or(3, "")?
+            args.scan(0)?, args.int(1)?, args.int(2)?, args.str_or(3, "")?
         ))?);
-        "mb_str_split" => 1..=2, Ok(text_list(upstream(php::mb_str_split(args.str(0)?, args.int_or(1, 1)?))?));
+        "mb_str_split" => 1..=2, Ok(text_list(upstream(php::mb_str_split(args.scan(0)?, args.int_or(1, 1)?))?));
         "str_word_count" => 1..=3, {
             let characters = if args.len() < 3 && (args.is_null(1) || super::arguments::string(args.value(1)?).is_some()) {
                 args.opt_str(1)?
@@ -47,46 +47,56 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
                 }
                 args.opt_str(2)?
             };
-            Ok(Value::Int(php::str_word_count(args.str(0)?, characters) as i64))
+            Ok(Value::Int(php::str_word_count(args.scan(0)?, characters) as i64))
         };
         "implode" => 1..=2, {
             let (separator, parts) = if args.len() == 1 { ("", view(0)?) } else { (args.str(0)?, view(1)?) };
+            if let PhpKind::Array(len) = parts.kind() {
+                args.limits.charge_work(separator.len().saturating_mul(len.saturating_sub(1)))?;
+                for (_, value) in parts.entries() {
+                    let bytes = match value.kind() {
+                        PhpKind::String(text) => text.len(),
+                        _ => php::strval(value).len(),
+                    };
+                    args.limits.charge_work(bytes)?;
+                }
+            }
             formatted(upstream(php::implode(separator, &parts))?)
         };
-        "explode" => 2..=3, Ok(text_list(upstream(php::explode(args.str(0)?, args.str(1)?, args.int_or(2, i64::MAX)?))?));
-        "addslashes" => 1..=1, formatted(php::addslashes(args.str(0)?));
-        "stripslashes" => 1..=1, formatted(php::stripslashes(args.str(0)?));
-        "quotemeta" => 1..=1, formatted(php::quotemeta(args.str(0)?));
-        "urlencode" => 1..=1, formatted(php::urlencode(args.str(0)?));
-        "rawurlencode" => 1..=1, formatted(php::rawurlencode(args.str(0)?));
-        "urldecode" => 1..=1, text_bytes(php::urldecode(args.str(0)?));
-        "rawurldecode" => 1..=1, text_bytes(php::rawurldecode(args.str(0)?));
+        "explode" => 2..=3, Ok(text_list(upstream(php::explode(args.scan(0)?, args.str(1)?, args.int_or(2, i64::MAX)?))?));
+        "addslashes" => 1..=1, formatted(php::addslashes(args.scan(0)?));
+        "stripslashes" => 1..=1, formatted(php::stripslashes(args.scan(0)?));
+        "quotemeta" => 1..=1, formatted(php::quotemeta(args.scan(0)?));
+        "urlencode" => 1..=1, formatted(php::urlencode(args.scan(0)?));
+        "rawurlencode" => 1..=1, formatted(php::rawurlencode(args.scan(0)?));
+        "urldecode" => 1..=1, text_bytes(php::urldecode(args.scan(0)?));
+        "rawurldecode" => 1..=1, text_bytes(php::rawurldecode(args.scan(0)?));
         "http_build_query" | "http_build_query_with" => 1..=4, formatted(upstream(php::http_build_query_with(
             &view(0)?, args.str_or(1, "")?, args.opt_str(2)?.unwrap_or("&"),
             php::QueryEncoding::from_php(args.int_or(3, 1)?)
         ))?);
-        "base64_encode" => 1..=1, formatted(php::base64_encode(args.str(0)?));
+        "base64_encode" => 1..=1, formatted(php::base64_encode(args.scan(0)?));
         "base64_decode" | "base64_decode_with" => 1..=2,
-            php::base64_decode_with(args.str(0)?, args.bool_or(1, false)?).map_or(Ok(Value::Bool(false)), text_bytes);
-        "bin2hex" => 1..=1, formatted(php::bin2hex(args.str(0)?));
-        "crc32" => 1..=1, Ok(Value::Int(php::crc32(args.str(0)?).into()));
-        "strtr" => 2..=2, formatted(upstream(php::strtr(args.str(0)?, &view(1)?))?);
+            php::base64_decode_with(args.scan(0)?, args.bool_or(1, false)?).map_or(Ok(Value::Bool(false)), text_bytes);
+        "bin2hex" => 1..=1, formatted(php::bin2hex(args.scan(0)?));
+        "crc32" => 1..=1, Ok(Value::Int(php::crc32(args.scan(0)?).into()));
+        "strtr" => 2..=2, formatted(upstream(php::strtr(args.scan(0)?, &view(1)?))?);
         "str_replace" => 3..=3, Ok(from_php(&upstream(php::str_replace(&view(0)?, &view(1)?, &view(2)?))?.0));
         "str_ireplace" => 3..=3, Ok(from_php(&upstream(php::str_ireplace(&view(0)?, &view(1)?, &view(2)?))?.0));
         "strip_tags" => 1..=2, {
             let allowed = if args.len() == 1 { PhpView::Scalar(php::PhpKind::Null) } else { view(1)? };
-            formatted(php::strip_tags(args.str(0)?, &allowed))
+            formatted(php::strip_tags(args.scan(0)?, &allowed))
         };
         "htmlspecialchars" | "htmlspecialchars_with" => 1..=4,
-            formatted(php::htmlspecialchars_with(args.str(0)?, flags(1)?, double_encode(args)?));
+            formatted(php::htmlspecialchars_with(args.scan(0)?, flags(1)?, double_encode(args)?));
         "htmlspecialchars_decode" | "htmlspecialchars_decode_with" => 1..=2,
-            formatted(php::htmlspecialchars_decode_with(args.str(0)?, flags(1)?));
+            formatted(php::htmlspecialchars_decode_with(args.scan(0)?, flags(1)?));
         "html_entity_decode" | "html_entity_decode_with" => 1..=3, {
             utf8_encoding(args, 2)?;
-            formatted(php::html_entity_decode_with(args.str(0)?, flags(1)?))
+            formatted(php::html_entity_decode_with(args.scan(0)?, flags(1)?))
         };
         "htmlentities" | "htmlentities_with" => 1..=4,
-            formatted(php::htmlentities_with(args.str(0)?, flags(1)?, double_encode(args)?));
+            formatted(php::htmlentities_with(args.scan(0)?, flags(1)?, double_encode(args)?));
         "e" | "e_with" => 1..=2, formatted(upstream(php::e_with(&view(0)?, args.bool_or(1, true)?))?);
     })
 }
@@ -140,10 +150,11 @@ pub(super) fn bounded_pad<'a>(
     length: i64,
     pattern: &str,
     mode: php::Pad,
-    limits: crate::library::CallLimits,
+    limits: crate::library::CallLimits<'_>,
     multibyte: bool,
 ) -> Result<Value<'a>> {
     let count = if multibyte {
+        limits.charge_work(subject.len())?;
         subject.chars().count()
     } else {
         subject.len()
@@ -151,7 +162,8 @@ pub(super) fn bounded_pad<'a>(
     let target = usize::try_from(length.max(0)).ok();
     limits.check_bytes(target.map(|target| target.max(subject.len())))?;
     let padding = target.unwrap_or(count).saturating_sub(count);
-    if multibyte && padding != 0 && !pattern.is_empty() {
+    let bytes = if multibyte && padding != 0 && !pattern.is_empty() {
+        limits.charge_work(pattern.len())?;
         let pattern_chars = pattern.chars().count();
         let byte_count = |count| {
             let prefix: usize = pattern
@@ -171,8 +183,11 @@ pub(super) fn bounded_pad<'a>(
         } else {
             byte_count(padding)
         };
-        limits.check_bytes(padding_bytes.and_then(|bytes| bytes.checked_add(subject.len())))?;
-    }
+        padding_bytes.and_then(|bytes| bytes.checked_add(subject.len()))
+    } else {
+        target.map(|target| target.max(subject.len()))
+    };
+    limits.build_text(bytes)?;
     if multibyte {
         formatted(upstream(php::mb_str_pad_with(
             subject, length, pattern, mode,
@@ -180,4 +195,17 @@ pub(super) fn bounded_pad<'a>(
     } else {
         text_bytes(upstream(php::str_pad_with(subject, length, pattern, mode))?)
     }
+}
+
+pub(super) fn charge_repeat(
+    text: &str,
+    count: i64,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<()> {
+    if limits.work.is_some()
+        && let Ok(count) = usize::try_from(count)
+    {
+        limits.build_text(text.len().checked_mul(count))?;
+    }
+    Ok(())
 }

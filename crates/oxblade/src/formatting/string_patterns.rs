@@ -64,6 +64,7 @@ pub(super) fn markdown<'a>(
                 .allow_unsafe_links(options.bool_or("allow_unsafe_links", true)?)
                 .soft_break(renderer.str_or("soft_break", "\n")?);
             let subject = subject?;
+            args.limits.charge_work(subject.len())?;
             formatted(if name == "markdown" {
                 laravel::markdown_with(subject, &settings)
             } else {
@@ -87,19 +88,44 @@ pub(super) fn regex<'a>(
             Some(receiver) => receiver,
             None => args.str(1)?,
         };
+        let attempt = |pattern: &str| {
+            args.limits.charge_work(
+                1usize
+                    .saturating_add(pattern.len())
+                    .saturating_add(subject.len()),
+            )
+        };
         match name {
-            "match_all" => Ok(text_list(upstream(laravel::match_all(
-                args.str(0)?,
-                subject,
-            ))?)),
+            "match_all" => {
+                let pattern = args.str(0)?;
+                attempt(pattern)?;
+                let matches = upstream(laravel::match_all(pattern, subject))?;
+                for text in &matches {
+                    args.limits.charge_work(1 + text.len())?;
+                }
+                Ok(text_list(matches))
+            }
             "is_match" => {
                 let patterns = args.string_or_list(0)?;
-                Ok(Value::Bool(upstream(laravel::is_match(
-                    patterns.as_slice(),
-                    subject,
-                ))?))
+                if patterns.len() > 128 {
+                    return upstream(laravel::is_match(patterns.as_slice(), subject))
+                        .map(Value::Bool);
+                }
+                for pattern in patterns {
+                    attempt(pattern)?;
+                    if upstream(laravel::is_match(pattern, subject))? {
+                        return Ok(Value::Bool(true));
+                    }
+                }
+                Ok(Value::Bool(false))
             }
-            _ => formatted(upstream(laravel::match_first(args.str(0)?, subject))?.to_owned()),
+            _ => {
+                let pattern = args.str(0)?;
+                attempt(pattern)?;
+                let text = upstream(laravel::match_first(pattern, subject))?;
+                args.limits.charge_work(text.len())?;
+                formatted(text.to_owned())
+            }
         }
     })())
 }
@@ -107,19 +133,29 @@ pub(super) fn regex<'a>(
 pub(super) fn replace_matches<'a>(
     receiver: Option<&str>,
     mut arguments: Vec<Arg<'a, '_>>,
+    limits: crate::library::CallLimits<'_>,
 ) -> Result<Value<'a>> {
     let name = "replace_matches";
-    let args = Args::new(name, &arguments);
+    let args = Args::new(name, &arguments).with_limits(limits);
     let required = 2 + usize::from(receiver.is_none());
     args.check(required, required + 1)?;
     let limit = args.int_or(required, -1)?;
     let replacement = std::mem::replace(&mut arguments[1], Arg::Value(Value::Null));
-    let args = Args::new(name, &arguments);
+    let args = Args::new(name, &arguments).with_limits(limits);
     let subject = match receiver {
         Some(receiver) => receiver,
         None => args.str(2)?,
     };
     let patterns = args.string_or_list(0)?;
+    // The formatting library owns the replacement sequence and its cumulative match cap.
+    // Charge each planned attempt before handing it the sequence.
+    for pattern in &patterns {
+        limits.charge_work(
+            1usize
+                .saturating_add(pattern.len())
+                .saturating_add(if limit == 0 { 0 } else { subject.len() }),
+        )?;
+    }
 
     match replacement {
         Arg::Value(value) => {
@@ -137,7 +173,9 @@ pub(super) fn replace_matches<'a>(
                     );
                 }
                 let replacement = [Arg::Value(value)];
-                let replacements = Args::new(name, &replacement).strings(0)?;
+                let replacements = Args::new(name, &replacement)
+                    .with_limits(limits)
+                    .strings(0)?;
                 formatted(upstream(laravel::replace_matches_many(
                     &patterns,
                     &replacements,

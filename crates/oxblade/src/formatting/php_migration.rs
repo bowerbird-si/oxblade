@@ -101,6 +101,11 @@ fn preg_match<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     };
     let pattern = scalar_string(args, 0)?;
     let subject = scalar_string(args, 1)?;
+    args.limits.charge_work(
+        1usize
+            .saturating_add(pattern.len())
+            .saturating_add(subject.len()),
+    )?;
     match Pattern::with_limits(&pattern, limits).and_then(|pattern| pattern.is_match(&subject)) {
         Ok(matched) => Ok(Value::Int(i64::from(matched))),
         Err(error) if error.kind() == FormatErrorKind::LimitExceeded => {
@@ -236,6 +241,7 @@ fn array_fill<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         return Err(expansion_error());
     }
     let mut limits = CallLimits {
+        work: args.limits.work,
         output: args.limits.output / count,
         expansion: args.limits.expansion / count - 1,
         depth: args
@@ -257,7 +263,7 @@ fn array_fill<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     })
 }
 
-fn fill_value_cost(value: &Value<'_>, limits: &mut CallLimits, depth: usize) -> Result<()> {
+fn fill_value_cost(value: &Value<'_>, limits: &mut CallLimits<'_>, depth: usize) -> Result<()> {
     let mut charge_text = |text: &str| {
         limits.check_bytes(Some(text.len()))?;
         limits.output -= text.len();
