@@ -40,7 +40,25 @@ pub(crate) fn migrate(
         case_numbers: BTreeMap::new(),
     };
     migration.translator.mutable = mutable_bindings(source);
-    let output = migration.fragment(source, 0);
+    let mut output = migration.fragment(source, 0);
+    // A previous TODO may have replaced a structural token. Diagnose a
+    // missing closer only after the remaining migration is clean.
+    if migration.report.pending == 0
+        && let Some(scope) = migration
+            .scopes
+            .iter()
+            .rev()
+            .find(|scope| conditional_closer(scope.closer))
+    {
+        let start = scope.start;
+        let original = &source[start..scope.end];
+        let issue = Issue(
+            "blade-block",
+            "close the Blade conditional or escape the opening @ if it is literal text",
+        );
+        migration.issue(start, original, &issue);
+        output.push_str(&marker(original, &issue));
+    }
     let mut findings = std::mem::take(&mut migration.translator.findings);
     let calls = std::mem::take(&mut findings.calls);
     migration.report.skeleton = findings.skeleton(path, &migration.report.todos, config);
@@ -52,8 +70,15 @@ struct Migration<'a> {
     line_starts: Vec<usize>,
     translator: Translator<'a>,
     report: FileReport,
-    scopes: Vec<(&'static str, Scope)>,
+    scopes: Vec<TemplateScope>,
     case_numbers: BTreeMap<usize, usize>,
+}
+
+struct TemplateScope {
+    closer: &'static str,
+    state: Scope,
+    start: usize,
+    end: usize,
 }
 
 impl Migration<'_> {
@@ -190,6 +215,28 @@ impl Migration<'_> {
                 })
             }
             Kind::Directive { name, args } => {
+                let lower = name.to_ascii_lowercase();
+                if !reader::laravel_directive(&lower) {
+                    if args.as_ref().is_some_and(|args| {
+                        let args = &raw[args.clone()];
+                        args.contains("{{") || args.contains("{!!")
+                    }) {
+                        self.issue(
+                            offset,
+                            raw,
+                            &Issue(
+                                "blade-directive",
+                                "review this unregistered directive or migrate the Blade echo within its arguments manually",
+                            ),
+                        );
+                    }
+                    // The bare Laravel compiler leaves these alone, but the
+                    // target grammar recognizes them as code directives.
+                    if matches!(lower.as_str(), "let" | "code" | "endcode") {
+                        return format!("@{raw}");
+                    }
+                    return raw.into();
+                }
                 if let Some(args) = args {
                     if name.eq_ignore_ascii_case("php") {
                         return self.php_block(raw, &raw[args.clone()], offset);
@@ -200,7 +247,6 @@ impl Migration<'_> {
                         self.report.converted += 1;
                         return replace(raw, args.clone(), &n.to_string());
                     }
-                    let lower = name.to_ascii_lowercase();
                     if lower == "elseif" {
                         self.scope_boundary(&lower);
                     }
@@ -210,8 +256,13 @@ impl Migration<'_> {
                     if lower == "error" {
                         self.translator.declared.insert("message".into());
                     }
-                    if let Some(group) = scope_group(&lower) {
-                        self.scopes.push((group, previous));
+                    if let Some(closer) = scope_closer(&lower) {
+                        self.scopes.push(TemplateScope {
+                            closer,
+                            state: previous,
+                            start: offset,
+                            end: offset + raw.len(),
+                        });
                     }
                     result.and_then(|code| {
                         check_php_calls(&code)?;
@@ -222,7 +273,13 @@ impl Migration<'_> {
                         ))
                     })
                 } else {
-                    self.scope_boundary(name);
+                    let closer = self.scope_boundary(&lower);
+                    if let Some(closer) = closer
+                        && closer != lower
+                    {
+                        self.report.converted += 1;
+                        return format!("@{closer}");
+                    }
                     return raw.into();
                 }
             }
@@ -282,6 +339,14 @@ impl Migration<'_> {
             }
             if matches!(ch, '@' | '{')
                 && let Some((len, kind)) = reader::at(tail, raw[..pos].chars().next_back())
+                && match &kind {
+                    Kind::Directive { name, args } => {
+                        reader::laravel_directive(name)
+                            && (args.is_some()
+                                || !tail[len..].trim_start().starts_with(['=', '.', '-', ':']))
+                    }
+                    _ => true,
+                }
             {
                 let token = Token {
                     start: pos,
@@ -384,21 +449,22 @@ impl Migration<'_> {
         output
     }
 
-    fn scope_boundary(&mut self, name: &str) {
-        let lower = name.to_ascii_lowercase();
-        let group = match lower.as_str() {
-            "elseif" | "else" | "endif" | "endunless" => "conditional",
-            "enderror" => "error",
-            "endforeach" | "endforelse" | "endfor" | "endwhile" | "empty" => "loop",
-            _ => return,
+    fn scope_boundary(&mut self, name: &str) -> Option<&'static str> {
+        let scope = self.scopes.last()?;
+        let closes =
+            scope.closer == name || conditional_closer(name) && conditional_closer(scope.closer);
+        let branches = match name {
+            "elseif" | "else" => conditional_closer(scope.closer),
+            "empty" => scope.closer == "endforelse",
+            _ => false,
         };
-        if let Some((active, state)) = self.scopes.last()
-            && *active == group
-        {
-            self.translator.restore(state.clone());
-            if lower.starts_with("end") {
-                self.scopes.pop();
-            }
+        if closes || branches {
+            self.translator.restore(scope.state.clone());
+        }
+        if closes {
+            self.scopes.pop().map(|scope| scope.closer)
+        } else {
+            None
         }
     }
 
@@ -489,7 +555,7 @@ impl Migration<'_> {
             };
             self.translator.variables = translator.variables;
             self.translator.declared = translator.declared;
-            if let Some(binding) = line.strip_prefix("let ") {
+            if let Some(binding) = line.strip_prefix("let ").filter(|_| !line.contains('\n')) {
                 Ok(format!("{imports}@let({})", binding.trim_end_matches(';')))
             } else {
                 if original.starts_with("@php(") || original[..body_start].trim_end().ends_with('(')
@@ -1071,13 +1137,23 @@ fn fallback_expr_in_attribute(
         .replace(outer_quote, &format!("\\u{{{:x}}}", u32::from(outer_quote)))
 }
 
-fn scope_group(directive: &str) -> Option<&'static str> {
-    match directive {
-        "if" | "unless" => Some("conditional"),
-        "error" => Some("error"),
-        "for" | "foreach" | "forelse" | "while" => Some("loop"),
-        _ => None,
-    }
+fn conditional_closer(name: &str) -> bool {
+    matches!(name, "endif" | "endunless" | "endisset" | "endempty")
+}
+
+fn scope_closer(directive: &str) -> Option<&'static str> {
+    Some(match directive {
+        "if" | "hassection" | "sectionmissing" | "hasstack" => "endif",
+        "unless" => "endunless",
+        "isset" => "endisset",
+        "empty" => "endempty",
+        "error" => "enderror",
+        "for" => "endfor",
+        "foreach" => "endforeach",
+        "forelse" => "endforelse",
+        "while" => "endwhile",
+        _ => return None,
+    })
 }
 
 fn import_statements(t: &mut Translator<'_>, items: &UseItems<'_>) -> Result<String> {

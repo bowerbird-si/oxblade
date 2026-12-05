@@ -14,7 +14,7 @@ expression: report.markdown()
 
 | File | Converted | Pending | Warnings |
 | --- | ---: | ---: | ---: |
-| places/show.blade.php | 13 | 4 | 7 |
+| places/show.blade.php | 13 | 4 | 5 |
 
 ## places/show.blade.php
 
@@ -34,11 +34,9 @@ Line 18 · **php-raw** · port the constructor to a helper or pass its result fr
 
     {{ new \App\Support\Badge($score) }}
 
-- Line 2 · Declare operand types for $score + 1 in [types]. Review how float coercion affects integer precision and numeric strings.
-- Line 2 · Declare the type of score in [types] if known. This expression uses PHP numeric conversion.
+- Line 2 · Declare numeric operand types in [types] if known. Review numeric string coercion for score + 1.
 - Line 7 · Declare the type of show_badge in [types] if known. This condition uses PHP truthiness.
-- Line 16 · Declare operand types for $score + 2 in [types]. Review how float coercion affects integer precision and numeric strings.
-- Line 16 · Declare the type of score in [types] if known. This expression uses PHP numeric conversion.
+- Line 16 · Declare numeric operand types in [types] if known. Review numeric string coercion for score + 2.
 - Line 16 · Declare operand types for $rate * 2.5 in [types]. Review how float coercion affects integer precision and numeric strings.
 - Line 16 · Declare the type of rate in [types] if known. This expression uses PHP numeric conversion.
 

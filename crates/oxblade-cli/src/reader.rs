@@ -120,19 +120,20 @@ pub(crate) fn at(s: &str, previous: Option<char>) -> Option<(usize, Kind<'_>)> {
     if name.is_empty() || !name.as_bytes()[0].is_ascii_alphabetic() {
         return None;
     }
-    let args_at = end + s[end..].len() - s[end..].trim_start().len();
+    let args_at = end + s[end..].len() - s[end..].trim_start_matches([' ', '\t']).len();
     if s[args_at..].starts_with('(') {
-        return Some(
-            balanced(s, args_at).map_or((s.len(), Kind::Incomplete), |close| {
-                (
-                    close + 1,
-                    Kind::Directive {
-                        name,
-                        args: Some(args_at + 1..close),
-                    },
-                )
-            }),
-        );
+        if let Some(close) = balanced(s, args_at) {
+            return Some((
+                close + 1,
+                Kind::Directive {
+                    name,
+                    args: Some(args_at + 1..close),
+                },
+            ));
+        }
+        if laravel_directive(name) {
+            return Some((s.len(), Kind::Incomplete));
+        }
     }
     if name.eq_ignore_ascii_case("verbatim") {
         return Some(
@@ -149,6 +150,135 @@ pub(crate) fn at(s: &str, previous: Option<char>) -> Option<(usize, Kind<'_>)> {
         );
     }
     Some((end, Kind::Directive { name, args: None }))
+}
+
+/// Template directives recognized by the bare Laravel 13 compiler.
+pub(crate) fn laravel_directive(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "append"
+            | "auth"
+            | "aware"
+            | "bool"
+            | "break"
+            | "can"
+            | "canany"
+            | "cannot"
+            | "case"
+            | "checked"
+            | "choice"
+            | "class"
+            | "component"
+            | "componentfirst"
+            | "context"
+            | "continue"
+            | "csrf"
+            | "dd"
+            | "default"
+            | "disabled"
+            | "dump"
+            | "each"
+            | "else"
+            | "elseauth"
+            | "elsecan"
+            | "elsecanany"
+            | "elsecannot"
+            | "elseguest"
+            | "elseif"
+            | "elsepush"
+            | "elsepushif"
+            | "empty"
+            | "endauth"
+            | "endcan"
+            | "endcanany"
+            | "endcannot"
+            | "endcomponent"
+            | "endcomponentclass"
+            | "endcomponentfirst"
+            | "endcontext"
+            | "endempty"
+            | "endenv"
+            | "enderror"
+            | "endfor"
+            | "endforeach"
+            | "endforelse"
+            | "endfragment"
+            | "endguest"
+            | "endif"
+            | "endisset"
+            | "endlang"
+            | "endonce"
+            | "endphp"
+            | "endprepend"
+            | "endprependonce"
+            | "endproduction"
+            | "endpush"
+            | "endpushif"
+            | "endpushonce"
+            | "endsection"
+            | "endsession"
+            | "endslot"
+            | "endswitch"
+            | "endunless"
+            | "endverbatim"
+            | "endwhile"
+            | "env"
+            | "error"
+            | "extends"
+            | "extendsfirst"
+            | "fonts"
+            | "for"
+            | "foreach"
+            | "forelse"
+            | "fragment"
+            | "guest"
+            | "hassection"
+            | "hasstack"
+            | "if"
+            | "include"
+            | "includefirst"
+            | "includeif"
+            | "includeisolated"
+            | "includeunless"
+            | "includewhen"
+            | "inject"
+            | "isset"
+            | "js"
+            | "json"
+            | "lang"
+            | "method"
+            | "once"
+            | "overwrite"
+            | "parent"
+            | "php"
+            | "prepend"
+            | "prependonce"
+            | "production"
+            | "props"
+            | "push"
+            | "pushif"
+            | "pushonce"
+            | "readonly"
+            | "required"
+            | "section"
+            | "sectionmissing"
+            | "selected"
+            | "session"
+            | "show"
+            | "slot"
+            | "stack"
+            | "stop"
+            | "style"
+            | "switch"
+            | "unless"
+            | "unset"
+            | "use"
+            | "verbatim"
+            | "vite"
+            | "vitereactrefresh"
+            | "while"
+            | "yield"
+    )
 }
 
 fn fixed_word(s: &str, word: &str) -> bool {

@@ -1,0 +1,9 @@
+@let(label = 'set')
+@isset(label)
+    @unless(false){{ label }}@endunless
+@else
+    missing
+@endisset
+<div @isset(label)title="{{ label }}"@endisset></div>
+@empty('')empty @endempty
+@if(true)plain @endif

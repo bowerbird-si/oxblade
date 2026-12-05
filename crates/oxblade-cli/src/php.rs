@@ -936,12 +936,32 @@ impl<'a> Translator<'a> {
             Identical(_) | NotIdentical(_) => {
                 let negate = matches!(b.operator, NotIdentical(_));
                 if left.ty != right.ty
-                    && matches!(b.lhs, Expression::Literal(_))
-                    && matches!(b.rhs, Expression::Literal(_))
+                    && matches!(ungroup(b.lhs), Expression::Literal(_))
+                    && matches!(ungroup(b.rhs), Expression::Literal(_))
                 {
                     return Ok(Value::new(negate.to_string(), Ty::Bool));
                 }
-                (if negate { "!=" } else { "==" }, Ty::Bool, 40)
+                if left.ty == right.ty
+                    && matches!(
+                        left.ty,
+                        Ty::Int | Ty::Float | Ty::Bool | Ty::String | Ty::None
+                    )
+                {
+                    (if negate { "!=" } else { "==" }, Ty::Bool, 40)
+                } else {
+                    // Collection membership compares types before values, unlike the
+                    // strict Rust operator, which errors on a mixed-type comparison.
+                    return Ok(Value::new(
+                        format!(
+                            "{}[{}].contains_strict({})",
+                            if negate { "!" } else { "" },
+                            left.code,
+                            right.code
+                        ),
+                        Ty::Bool,
+                    )
+                    .at(if negate { 80 } else { 90 }));
+                }
             }
             LessThan(_)
             | LessThanOrEqual(_)
@@ -1012,6 +1032,13 @@ impl<'a> Translator<'a> {
                         "compute the array operation in the view model. Rust numeric operators do not implement PHP array union",
                     ));
                 }
+                if matches!(b.operator, Addition(_) | Subtraction(_) | Multiplication(_))
+                    && matches!(left.ty, Ty::Int | Ty::Unknown | Ty::PhpValue)
+                    && matches!(right.ty, Ty::Int | Ty::Unknown | Ty::PhpValue)
+                    && (left.ty != Ty::Int || right.ty != Ty::Int)
+                {
+                    return Ok(self.dynamic_arithmetic(self.raw(&b.operator), &left, &right));
+                }
                 let ty = if matches!(b.operator, Modulo(_))
                     || (!matches!(b.operator, Division(_))
                         && left.ty == Ty::Int
@@ -1057,6 +1084,29 @@ impl<'a> Translator<'a> {
             ty,
         )
         .at(precedence))
+    }
+
+    fn dynamic_arithmetic(&mut self, op: &str, left: &Value, right: &Value) -> Value {
+        let lhs = self.fresh_binding("__blade_lhs");
+        let rhs = self.fresh_binding("__blade_rhs");
+        let test = [(&lhs, left.ty), (&rhs, right.ty)]
+            .into_iter()
+            .filter(|(_, ty)| *ty != Ty::Int)
+            .map(|(binding, _)| format!("[{binding}].contains_strict(php::intval({binding}))"))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        self.warn(format!(
+            "Declare numeric operand types in [types] if known. Review numeric string coercion for {} {op} {}.",
+            left.code, right.code,
+        ));
+        Value::new(
+            format!(
+                "(|{lhs}, {rhs}| if {test} {{ php::intval({lhs}) {op} php::intval({rhs}) }} else {{ php::floatval({lhs}) {op} php::floatval({rhs}) }})({}, {})",
+                left.code, right.code
+            ),
+            Ty::PhpValue,
+        )
+        .at(90)
     }
 
     fn concat(&mut self, root: &Binary<'_>) -> Result<Value> {
@@ -1252,7 +1302,13 @@ impl<'a> Translator<'a> {
                     .collect::<Result<Vec<_>>>()?
                     .join(" | "),
             };
-            arms.push(format!("{pattern} => {}", v.code));
+            let value = if v.code.starts_with('{') {
+                // In an arm, a leading brace starts a statement block, not a map.
+                format!("({})", v.code)
+            } else {
+                v.code
+            };
+            arms.push(format!("{pattern} => {value}"));
         }
         Ok(Value::new(
             format!(
@@ -1324,7 +1380,7 @@ fn common(a: Ty, b: Ty) -> Ty {
 
 /// The shared type for two alternatives. A collection can retain its type across
 /// a null branch; heterogeneous values can carry their own echo expression.
-fn branch(a: Ty, b: Ty) -> Ty {
+pub(crate) fn branch(a: Ty, b: Ty) -> Ty {
     let php_echo = |ty: Ty| {
         matches!(
             ty,

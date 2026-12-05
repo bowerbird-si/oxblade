@@ -567,11 +567,11 @@ fn issue_31_php_calls_follow_the_runtime_table() {
 
     let config = toml::from_str::<Config>("[helpers]\nlocal = 'php::missing'\n").unwrap();
     let source = r#"{{ array_chunk($rows, 2) }}
-@if(local($subject))yes@endif
+@if(local($subject))yes @endif
 <x-card :item="local($subject)" />
 @php $value = local($subject); @endphp
 @switch (local($subject)) @case (1) yes @break @endswitch
-@if (preg_match($pattern, $subject, $matches))yes@endif
+@if (preg_match($pattern, $subject, $matches))yes @endif
 {{ json_decode($text, flags: 1) }}
 {{ 'php::missing()' }}
 "#;

@@ -90,6 +90,14 @@ fn exception(id: &str) -> Option<&'static str> {
         "examples/h07-dynamic-and-legacy-components" | "spec-by-example/e13-dynamic" => Some(
             "PHP's named slot is an object tested for truthiness. The Rust fixture uses a slot object and filled().",
         ),
+        "examples/l02-custom-directives-and-conditions" | "spec-by-example/e17-directives" => Some(
+            "The fixtures register directives and conditions in both engines. Default migration preserves their PHP arguments verbatim.",
+        ),
+        "compiler/include-alias-nested-data"
+        | "directives/include-alias"
+        | "extensions/include-alias" => Some(
+            "These fixtures register a custom include directive. Default migration preserves the alias arguments verbatim.",
+        ),
         "extensions/source-hooks" => Some(
             "The Rust precompiler protects @code, while the registered PHP precompiler replaces text inside @php.",
         ),
@@ -98,4 +106,78 @@ fn exception(id: &str) -> Option<&'static str> {
         ),
         _ => None,
     }
+}
+
+fn check_wp49(name: &str) {
+    let id = format!("wp49/{name}");
+    let mut case = load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .find(|case| case.id == id)
+        .unwrap();
+    let migrate = |path: &Path| {
+        let input = fs::read_to_string(path).unwrap();
+        let (output, report, _) =
+            migration::migrate(&input, path.to_str().unwrap(), &Config::default());
+        assert_eq!(report.pending, 0, "{output}");
+        output
+    };
+    case.template = migrate(&case.path.join("template.blade.php"));
+    for view in &mut case.views {
+        view.template = migrate(
+            &case
+                .path
+                .join("views")
+                .join(view.path.with_extension("php")),
+        );
+    }
+    let rendered = EnvironmentRenderer.render(&case);
+    assert!(
+        rendered.as_ref().is_ok_and(|value| *value == case.expected),
+        "expected {}, got {}\n{}",
+        describe(&case.expected),
+        rendered.map_or_else(|error| error, |actual| describe(&actual)),
+        case.template
+    );
+}
+
+#[test]
+fn wp49_match_array_arms_compile() {
+    check_wp49("match-map");
+}
+
+#[test]
+fn wp49_php_conditional_closers_compile() {
+    check_wp49("conditional-closers");
+}
+
+#[test]
+fn wp49_component_event_attributes_migrate_echoes() {
+    check_wp49("component-events");
+}
+
+#[test]
+fn wp49_complete_branches_share_php_variables() {
+    check_wp49("branch-assignments");
+}
+
+#[test]
+fn wp49_strict_arithmetic_preserves_runtime_numeric_types() {
+    check_wp49("strict-arithmetic");
+}
+
+#[test]
+fn wp49_unknown_directives_and_css_stay_literal() {
+    check_wp49("literal-directives");
+}
+
+#[test]
+fn wp49_unclosed_if_is_pending() {
+    let (_, report, _) = migration::migrate(
+        "Example: `@if(true)`",
+        "example.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.pending, 1);
+    assert_eq!(report.todos[0].original, "@if(true)");
 }

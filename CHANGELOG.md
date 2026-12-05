@@ -49,6 +49,13 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Report session-object operations and paginator mutations as pending instead of generating
   calls with different runtime behavior.
 
+- Make map-valued PHP `match` arms compile after migration.
+- Normalize PHP Blade conditional closers and report unclosed conditionals as pending.
+- Migrate Blade echoes inside quoted event attributes on components.
+- Keep PHP locals that are initialized on every branch of a migrated `if`.
+- Preserve integer arithmetic and strict integer-versus-float comparisons in migrated views.
+- Preserve CSS at-rules and unregistered directive arguments as literal source.
+
 ### Migration from 0.2.0
 
 To keep the literal class token `00`, change `@class({ '00': true })` to `@class(['00'])`.
