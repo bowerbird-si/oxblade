@@ -75,16 +75,18 @@ the candidate body, and yields a recipe once only if the original nonempty rende
 survive. A status change alone does not affect the match. Use
 `recipe.with_request_context(|mut context| { ... })` to access the recorded facts, set the
 budget to share counters or stacks, and call `recipe.render(&context)`. The result is a
-`RenderedView` tagged as trusted HTML or plain text. Use `write_to` in a component callback
-to escape the plain-text variant. Replay uses the recipe's request facts and takes the
-budget and its extensions from the supplied context.
+`RenderedView` tagged as trusted HTML or plain text, the same type returned by
+`render_view_with_request`. Use `write_to` in a component callback to escape the plain-text
+variant. Both APIs share the same response budget and stack state when given the same
+budget handle. Replay still uses the recipe's recorded request facts.
 
 The recipe preserves the fragment and data layers, including trusted markup. Ordinary strings
 stay plain. Creators and composers run again on replay and should be side-effect-free.
 Recording uses an extra copy of the input data, markup and request facts, held until the
 originating request ends. Retaining a marker or recipe handle does not keep its inputs
-alive. Nothing is copied for recording without a marker. Returning a bare `View` or rendering a partial never records a
-recipe. Laravel 0.2 does not let the adapter distinguish a bare response view from a partial.
+alive. Nothing is copied for recording without a marker. Returning a bare `View` or
+rendering a partial never records a recipe. Laravel 0.2 does not let the adapter distinguish
+a bare response view from a partial.
 
 ## Register component families
 

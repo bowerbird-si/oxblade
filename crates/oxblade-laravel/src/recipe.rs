@@ -359,7 +359,7 @@ impl RenderRecipe {
     /// Fails outside of the original Laravel request, or if the new render fails.
     pub fn render(&self, request: &RequestContext<'_>) -> laravel::Result<RenderedView> {
         let recipe = self.current()?;
-        recipe.engine.replay(&recipe.data, request)
+        recipe.engine.render_recipe(&recipe.data, request)
     }
 }
 
@@ -503,13 +503,10 @@ mod tests {
                         ),
                         ..request
                     };
-                    Environment::builder(oxblade::loader::MemoryLoader::new().view(
-                        "push",
-                        "@push('scripts')<script src='child.js'></script>@endpush",
-                    ))
-                    .build()
-                    .render_layers("push", [], &request, None)
-                    .unwrap();
+                    assert_eq!(
+                        crate::render_view_with_request(&view("stack-push", ()), &request).unwrap(),
+                        RenderedView::Html(Html::raw(""))
+                    );
                     assert_eq!(
                         recipe.render(&request).unwrap(),
                         RenderedView::Html(Html::raw(format!(
@@ -590,6 +587,11 @@ mod tests {
         fs::write(
             views.join("partial.blade.html"),
             "<p>standalone partial</p>",
+        )
+        .unwrap();
+        fs::write(
+            views.join("stack-push.blade.html"),
+            "@push('scripts')<script src='child.js'></script>@endpush",
         )
         .unwrap();
         let creators = Arc::new(AtomicUsize::new(0));

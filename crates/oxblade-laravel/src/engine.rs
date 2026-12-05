@@ -431,7 +431,7 @@ impl BladeEngine {
         }
     }
 
-    pub(crate) fn replay(
+    pub(crate) fn render_recipe(
         &self,
         data: &RecipeData,
         request: &RequestContext<'_>,
