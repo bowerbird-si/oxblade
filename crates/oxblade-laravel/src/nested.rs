@@ -40,6 +40,14 @@ impl RenderedView {
 /// For stacks and once keys to cross the view boundary, attach a fresh render state to the
 /// outermost view's budget and render that view with this function too.
 ///
+/// # Known limitation
+///
+/// Until Laravel for Rust offers an explicit request hook for view engines, the handoff
+/// uses a thread-local slot matched by name. A creator or composer running before Blade's
+/// engine entry can consume it by rendering the same name first. The intended render
+/// then gets its own budget and stacks. Blade's own hooks run after the handoff.
+/// The result distinguishes plain text from trusted HTML.
+///
 /// # Example
 ///
 /// ```

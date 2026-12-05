@@ -27,3 +27,16 @@ Determine trust from the producer's configured render mode. Laravel requires
 an HTML carrier from engines, so the explicit-request path returns plain text
 out of band instead of wrapping it as trusted HTML. The result distinguishes
 the two cases, and writing it to a direct HTML component escapes only text.
+
+## Known limitation
+
+The thread-local handoff is a workaround until Laravel for Rust offers a
+view-engine hook for passing an explicit request. It matches by view name.
+A different name cannot take the handoff. If a view creator or composer runs
+before Blade's engine entry and renders the same view name first, that
+reentrant render consumes the handoff. The intended render then starts its
+own budget and does not share the parent's stacks or once keys. Blade's own
+creators and composers run after engine entry, so they cannot intercept it.
+
+The name check limits which view can take the handoff. It grants no HTML trust.
+`RenderedView` keeps plain text distinct from trusted markup.
