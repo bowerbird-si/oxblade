@@ -328,18 +328,17 @@ impl Engine for BladeEngine {
             template,
             pending.as_ref().and_then(|pending| pending.budget.as_ref()),
         )?;
-        let html = match rendered {
+        if let Some(pending) = pending {
+            // The producer hands off both bytes and trust. Laravel's carrier is not
+            // used by the explicit-request path.
+            pending.complete(rendered);
+            return Ok(Html::default());
+        }
+        Ok(match rendered {
             RenderedView::Html(html) => html,
-            RenderedView::PlainText(text) => {
-                if let Some(pending) = pending {
-                    pending.plain_text.set(Some(text));
-                    return Ok(Html::raw(""));
-                }
-                // Laravel expects its Html carrier for every Engine render, even mail text.
-                Html::raw(text)
-            }
-        };
-        Ok(html)
+            // Laravel expects its Html carrier for every Engine render, even mail text.
+            RenderedView::PlainText(text) => Html::raw(text),
+        })
     }
 }
 
@@ -876,4 +875,49 @@ pub fn markdown_mail(
 ) -> laravel::mail::Message {
     let text = view.clone().with_html(TEXT_MAIL, Html::raw(""));
     message.html(view).text(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[tokio::test]
+    async fn changing_template_expansions_replace_the_compiled_finder_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let views_dir = root.path().join("resources/views");
+        fs::create_dir_all(&views_dir).unwrap();
+        fs::write(views_dir.join("page.blade.html"), "@revision()").unwrap();
+
+        let revision = Arc::new(AtomicUsize::new(0));
+        let current = Arc::clone(&revision);
+        let engine = Arc::new(BladeEngine::new().extend(move |builder| {
+            builder
+                .directive(
+                    "revision",
+                    format!("<p>{}</p>", current.load(Ordering::Relaxed)),
+                )
+                .unwrap()
+        }));
+        let cache = Arc::clone(&engine.cache);
+        let app = laravel::Application::configure()
+            .for_testing(root.path())
+            .with_views(move |views, _| {
+                views.engine("blade.html", Arc::clone(&engine));
+            })
+            .create();
+
+        app.scope(async || {
+            let page = laravel::view::view("page", ());
+            for number in (0..1_000).chain([0]) {
+                revision.store(number, Ordering::Relaxed);
+                assert_eq!(page.render().unwrap().as_str(), format!("<p>{number}</p>"));
+                assert_eq!(cache.compiled_count(), 1);
+            }
+        })
+        .await;
+    }
 }

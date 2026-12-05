@@ -6,7 +6,7 @@ use laravel::{
     Application,
     config::{Config, Env},
     foundation::ServiceProvider,
-    view::{Html, TemplateError, share, view},
+    view::{Engine, Html, Template, TemplateError, share, view},
 };
 use oxblade::{
     engine::{Limits, Options, RenderBudget, RenderState, RequestContext},
@@ -295,5 +295,97 @@ async fn plain_text_is_untrusted_in_an_html_parent() {
             html("&lt;i&gt;&amp;|<em>&lt;i&gt;&amp;</em>")
         );
     })
+    .await;
+}
+
+// Model a Laravel hook that renders the same name before dispatching to Blade.
+struct ReentrantEngine {
+    html: BladeEngine,
+    text: BladeEngine,
+}
+
+impl Engine for ReentrantEngine {
+    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        let data = template.data_layers().view;
+        let plain = data["plain"].as_bool().unwrap();
+        if data["outer"].as_bool().unwrap() {
+            let inner = view(
+                template.name(),
+                json!({"plain": !plain, "outer": false, "label": "<inner>"}),
+            )
+            .render()?;
+            assert_eq!(
+                inner.as_str(),
+                if plain { "&lt;inner&gt;" } else { "<inner>" }
+            );
+            if data.get("skip_outer_blade") == Some(&json!(true)) {
+                return Ok(Html::raw("<other-engine/>"));
+            }
+        }
+        let blade = if plain { &self.text } else { &self.html };
+        blade.render(template)
+    }
+}
+
+async fn check_same_name_reentry(plain: bool, expected: RenderedView, output_len: usize) {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "child.blade.html", "{{ label }}");
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_views(|views, _| {
+            views.engine(
+                "blade.html",
+                ReentrantEngine {
+                    html: BladeEngine::new(),
+                    text: BladeEngine::new().extend(|builder| builder.plain_text(true)),
+                },
+            );
+        })
+        .create();
+
+    app.scope(async || {
+        let explicit = request(Limits {
+            output: 64,
+            ..Limits::default()
+        });
+        let outer = view(
+            "child",
+            json!({"plain": plain, "outer": true, "label": "<outer>"}),
+        );
+        assert_eq!(
+            render_view_with_request(&outer, &explicit).unwrap(),
+            expected
+        );
+        let budget = explicit.budget.as_ref().unwrap();
+        assert_eq!(budget.remaining_output(), 64 - output_len);
+
+        // A successful ordinary inner Blade render cannot vouch for a non-Blade result.
+        let other = view(
+            "child",
+            json!({"plain": plain, "outer": true, "skip_outer_blade": true}),
+        );
+        let error = render_view_with_request(&other, &explicit).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("was not rendered by the Blade engine")
+        );
+        assert_eq!(budget.remaining_output(), 64 - output_len);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn same_name_plain_text_reentry_does_not_replace_the_intended_html() {
+    check_same_name_reentry(false, html("&lt;outer&gt;"), "&lt;outer&gt;".len()).await;
+}
+
+#[tokio::test]
+async fn same_name_html_reentry_does_not_upgrade_the_intended_plain_text() {
+    check_same_name_reentry(
+        true,
+        RenderedView::PlainText("<outer>".into()),
+        "<outer>".len(),
+    )
     .await;
 }

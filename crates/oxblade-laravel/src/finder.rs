@@ -42,6 +42,22 @@ impl Cache {
         entries.push((key, Arc::clone(&programs)));
         programs
     }
+
+    #[cfg(test)]
+    pub(crate) fn compiled_count(&self) -> usize {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(_, programs)| {
+                programs
+                    .compiled
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .len()
+            })
+            .sum()
+    }
 }
 
 #[derive(Default)]
@@ -324,6 +340,7 @@ impl Loader for FinderLoader<'_> {
         config: &CompileConfig,
         compile: &mut dyn FnMut() -> Result<Program>,
     ) -> Result<Arc<Program>> {
+        // The slot groups revisions for replacement. Only the exact inputs may hit.
         let key = CompiledKey {
             source: source.name.clone(),
             file,

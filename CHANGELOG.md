@@ -23,16 +23,21 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Cache deterministic source transforms registered with `prepare_source_with_registration` or
   `precompiler_with_registration`. The ID and version separate their compiled programs in shared caches.
+- `oxblade_laravel::render_view_with_request` renders a Laravel view with an explicit
+  response budget and shared stack and once state. Only the supplied view receives that budget
+  and reports its result as trusted HTML or plain text, even during same-name reentrant renders.
 
 ### Fixed
 
-- Route template-directive expansions through `Loader::compile_with_config` and keep the
-  program cache enabled for environments that register template directives.
-- Preserve `@parent` on every unchanged forward of a function block body. Report a render error
-  when a captured marker cannot be forwarded, including in a separately selected fragment.
-- `oxblade_laravel::render_view_with_request` renders a Laravel view with an explicit
-  response budget and shared stack and once state. The registered Blade engine keeps
-  its own limits, and the result distinguishes trusted HTML from plain text.
+- Route template-directive expansions through `Loader::compile_with_config`. Laravel replaces
+  superseded expansion revisions instead of keeping a compiled entry for each revision.
+- Preserve `@parent` on every unchanged forward of a function block body. As in 0.3.1, a
+  transformed body still drops the marker and a callback can discard the body entirely. Packages
+  can detect unresolved markers with `Body::has_deferred_parent()` or
+  `DirectiveContext::body_has_deferred_parent()` before transforming or storing the capture.
+  Selecting a fragment on its own still returns its captured bytes without substituting its parents.
+- Restore `@lang` replacements on rejected region completion without changing how ordinary
+  caught render errors affect the replacement list.
 
 ## [0.3.1] - 2026-12-05
 

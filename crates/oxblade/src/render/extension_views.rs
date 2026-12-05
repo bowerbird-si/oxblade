@@ -7,9 +7,7 @@ use crate::{
     value::{Value, ValueMap},
 };
 
-use super::{
-    Buffer, Error, Evaluator, Flow, FragmentCapture, IndexMap, Renderer, ViewState, at, fault,
-};
+use super::{Buffer, Error, Evaluator, Flow, IndexMap, Renderer, ViewState, at, fault};
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(crate) fn render_source(
@@ -23,10 +21,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         if let Some(fragment) = fragment.and_then(|name| self.fragments.shift_remove(name)) {
-            fragment
-                .selected()
-                .map_err(|error| self.diagnostic(error))?;
-            Ok(fragment.text)
+            Ok(fragment)
         } else {
             Ok(result.text)
         }
@@ -78,13 +73,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         append(
                             self.fragments
                                 .get(*name)
-                                .map_or(Ok(full.text.as_str()), FragmentCapture::selected)?,
+                                .map_or(full.text.as_str(), String::as_str),
                         )?;
                     }
                 }
                 None => {
                     for fragment in self.fragments.values() {
-                        append(fragment.selected()?)?;
+                        append(fragment)?;
                     }
                 }
             }

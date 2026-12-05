@@ -75,45 +75,34 @@ fn selecting_repeated_fragments_checks_the_combined_output_limit() {
 }
 
 #[test]
-fn fragment_parent_is_substituted_in_the_page_but_cannot_be_selected() {
+fn fragment_parent_is_substituted_in_the_page_but_not_in_the_selection() {
     let env = Environment::builder(Views(&[
         ("layout", "@section('content')<b>base</b>@show"),
         (
             "page",
             concat!(
                 "@extends('layout')\n",
-                "@section('content')<p>@fragment('item')@parent()@endfragment</p>@endsection",
+                "@section('content')@fragment('item')<i>@parent()</i>@endfragment\n@endsection",
             ),
         ),
     ]))
     .build();
     assert_eq!(
         env.render("page", ValueMap::new()).unwrap(),
-        "<p><b>base</b></p>",
+        "<i><b>base</b></i>",
     );
-    for error in [
-        env.render_fragment_layers(
-            "page",
-            [ValueMap::new()],
-            &RequestContext::default(),
-            Some(&["item"]),
-        )
-        .unwrap_err(),
-        env.render_layers(
-            "page",
-            [ValueMap::new()],
-            &RequestContext::default(),
-            Some("item"),
-        )
-        .unwrap_err(),
-    ] {
-        assert_eq!(error.kind, ErrorKind::Render);
-        assert!(
-            error
-                .message
-                .contains("a selected fragment cannot resolve `@parent`")
+    let request = RequestContext::default();
+    assert_eq!(
+        env.render_layers("page", [ValueMap::new()], &request, Some("item"))
+            .unwrap(),
+        "<i></i>",
+    );
+    for fragments in [Some(&["item"][..]), None] {
+        assert_eq!(
+            env.render_fragment_layers("page", [ValueMap::new()], &request, fragments)
+                .unwrap(),
+            "<i></i>",
         );
-        assert!(error.message.contains("page.blade.html:2:23"), "{error}");
     }
 }
 

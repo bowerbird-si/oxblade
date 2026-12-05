@@ -209,3 +209,5 @@ reason.
   the trust and separation of its original data layers. See [WP60](decisions/wp60.md).
 - **2026-12-05, WP61.** Route directive expansions through the loader cache contract and
   cache deterministic source transforms. See [WP61](decisions/wp61.md).
+- **2026-12-05, WP64.** Preserve patch-release rendering behavior, bind Laravel nested
+  results to the exact live view, and replace superseded cache entries. See [WP64](decisions/wp64.md).

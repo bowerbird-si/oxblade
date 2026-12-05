@@ -155,14 +155,22 @@ impl CompileConfig {
         hooks.push((registration.id(), registration.version()));
     }
 
-    /// Returns the stable cache slot for this configuration, without a source revision.
+    /// Returns the stable cache slot without the source revision or template expansion text.
     ///
-    /// A cache can replace superseded source revisions in the same slot. Compare the
-    /// full configuration on lookup before reusing a compiled program.
+    /// A cache can replace superseded source or expansion revisions in the same slot.
+    /// The slot retains template directive names and other settings. Compare the full
+    /// configuration on lookup before reusing a compiled program.
     pub fn cache_slot(&self) -> Self {
         let mut slot = self.clone();
-        if self.0.input_revision.is_some() {
-            Arc::make_mut(&mut slot.0).input_revision = None;
+        if self.0.input_revision.is_some() || !self.0.template_directives.is_empty() {
+            let config = Arc::make_mut(&mut slot.0);
+            config.input_revision = None;
+            if !config.template_directives.is_empty() {
+                let empty: Arc<str> = "".into();
+                for expansion in config.template_directives.values_mut() {
+                    *expansion = Arc::clone(&empty);
+                }
+            }
         }
         slot
     }

@@ -40,12 +40,8 @@ impl RenderedView {
 /// For stacks and once keys to cross the view boundary, attach a fresh render state to the
 /// outermost view's budget and render that view with this function too.
 ///
-/// # Known limitation
-///
-/// Until Laravel for Rust offers an explicit request hook for view engines, the handoff
-/// uses a thread-local slot matched by name. A creator or composer running before Blade's
-/// engine entry can consume it by rendering the same name first. The intended render
-/// then gets its own budget and stacks. Blade's own hooks run after the handoff.
+/// Only the supplied view receives the request. Reentrant renders of another view,
+/// even one with the same name, do not claim the handoff.
 /// The result distinguishes plain text from trusted HTML.
 ///
 /// # Example
@@ -76,22 +72,18 @@ pub fn render_view_with_request(
 ) -> laravel::Result<RenderedView> {
     laravel::context::Context::current()
         .ok_or_else(|| crate::fail("rendering a view requires a Laravel application context"))?;
-    let plain_text = Rc::new(Cell::new(None));
+    let result = Rc::new(Cell::new(None));
     let pending = PendingRender {
-        name: view.name().into(),
+        // Laravel 0.2 borrows this exact live View's name buffer for Template::name.
+        target: view.name().as_ptr(),
         budget: request.budget.clone(),
-        plain_text: Rc::clone(&plain_text),
+        result: Rc::clone(&result),
     };
     let _restore = RestorePending(PENDING.with(|slot| slot.replace(Some(pending))));
-    let html = view.render()?;
-    if PENDING.with(|slot| slot.borrow().is_some()) {
-        return Err(crate::fail(
-            "the selected view was not rendered by the Blade engine",
-        ));
-    }
-    Ok(plain_text
+    let _ = view.render()?;
+    result
         .take()
-        .map_or(RenderedView::Html(html), RenderedView::PlainText))
+        .ok_or_else(|| crate::fail("the selected view was not rendered by the Blade engine"))
 }
 
 // View::render owns Template creation and has no engine-argument hook. Transfer only the
@@ -102,15 +94,28 @@ thread_local! {
 }
 
 pub(crate) struct PendingRender {
-    name: String,
+    target: *const u8,
     pub(crate) budget: Option<RenderBudget>,
-    pub(crate) plain_text: Rc<Cell<Option<String>>>,
+    result: Rc<Cell<Option<RenderedView>>>,
+}
+
+impl PendingRender {
+    pub(crate) fn complete(self, rendered: RenderedView) {
+        self.result.set(Some(rendered));
+    }
 }
 
 pub(crate) fn take_pending_render(name: &str) -> Option<PendingRender> {
+    // Empty strings need not have distinct allocations.
+    if name.is_empty() {
+        return None;
+    }
     PENDING.with(|slot| {
         let mut slot = slot.borrow_mut();
-        if slot.as_ref().is_some_and(|pending| pending.name == name) {
+        if slot
+            .as_ref()
+            .is_some_and(|pending| std::ptr::eq(pending.target, name.as_ptr()))
+        {
             slot.take()
         } else {
             None

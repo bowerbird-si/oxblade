@@ -469,28 +469,31 @@ fn cache_never_stores_a_body_with_deferred_parents() {
 }
 
 #[test]
-fn transformed_blocks_with_parent_error_at_the_opener() {
-    let env = Environment::builder(MemoryLoader::new())
-        .block_directive_fn("eager", "endeager", |_, body, out, _| {
-            out.raw(&body.as_str().to_uppercase())
-        })
-        .unwrap()
-        .block_directive_fn_lazy("lazy", "endlazy", |_, body, out, _| {
-            out.raw(&body.render()?.as_str().to_uppercase())
-        })
-        .unwrap()
-        .build();
-    for (open, close) in [("eager", "endeager"), ("lazy", "endlazy")] {
-        for body in ["<b>x</b>@parent()", "@parent"] {
-            let template = format!("head\n@{open}(){body}\n@{close}");
-            let error = env.render_str(&template, Default::default()).unwrap_err();
-            assert_eq!(error.kind, ErrorKind::Render);
-            assert!(
-                error
-                    .message
-                    .contains("requires forwarding the body unchanged")
-            );
-            assert_eq!(error.span.unwrap().start, 5);
+fn eager_and_lazy_blocks_can_discard_or_transform_a_body_with_parent() {
+    for (mode, expected) in [(0, "replacement"), (1, ""), (2, "<I></I>")] {
+        let env = Environment::builder(parent_layout("<i>@parent()</i>"))
+            .block_directive_fn("wrap", "endwrap", move |_, body, out, cx| {
+                assert!(cx.body_has_deferred_parent());
+                match mode {
+                    0 => out.raw("replacement"),
+                    1 => Ok(()),
+                    _ => out.raw(&body.as_str().to_uppercase()),
+                }
+            })
+            .unwrap()
+            .block_directive_fn_lazy("lazy", "endlazy", move |_, body, out, _| {
+                let html = body.render()?;
+                assert!(body.has_deferred_parent());
+                match mode {
+                    0 => out.raw("replacement"),
+                    1 => Ok(()),
+                    _ => out.raw(&html.as_str().to_uppercase()),
+                }
+            })
+            .unwrap()
+            .build();
+        for view in ["eager", "lazy"] {
+            assert_eq!(env.render(view, Default::default()).unwrap(), expected);
         }
     }
 }

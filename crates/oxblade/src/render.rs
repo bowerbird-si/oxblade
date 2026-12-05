@@ -61,23 +61,6 @@ struct Buffer {
     region_output: bool,
 }
 
-struct FragmentCapture {
-    text: String,
-    unresolved_parent: Option<Span>,
-}
-
-impl FragmentCapture {
-    fn selected(&self) -> Result<&str> {
-        if let Some(span) = self.unresolved_parent {
-            return Err(at(
-                fault("a selected fragment cannot resolve `@parent` from its enclosing section"),
-                span,
-            ));
-        }
-        Ok(&self.text)
-    }
-}
-
 impl Buffer {
     fn trim_view(&mut self) {
         let start = self.text.len() - self.text.trim_start_matches(php_space).len();
@@ -143,7 +126,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     sections: IndexMap<String, Buffer>,
     stacks: StackStore,
     stack_sources: HashMap<FileId, [u8; 32]>,
-    fragments: IndexMap<String, FragmentCapture>,
+    fragments: IndexMap<String, String>,
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
     translation_replacements: Option<Value<'a>>,
@@ -746,13 +729,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     if flow == Flow::CompleteRegion {
                         return Ok(flow);
                     }
-                    self.fragments.insert(
-                        name,
-                        FragmentCapture {
-                            text: captured.text.clone(),
-                            unresolved_parent: (!captured.parents.is_empty()).then_some(node.span),
-                        },
-                    );
+                    self.fragments.insert(name, captured.text.clone());
                     self.append(out, captured)?;
                     return Ok(flow);
                 }
@@ -779,8 +756,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 BlockKind::Slot => return self.legacy_slot(args, body, eval, state),
                 BlockKind::Lang => {
-                    // Successful translations share the replacement list, as Laravel does.
-                    // Failed captures must leave the preceding list intact.
+                    // Translations share replacements, as in Laravel. Only region
+                    // completion can unwind the replacement assignment.
                     let replacements = eval.arguments(args)?.into_iter().next();
                     let previous =
                         std::mem::replace(&mut self.translation_replacements, replacements);
@@ -796,7 +773,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         self.write(out, &eval.function("__", values)?.display()?)?;
                         Ok(flow)
                     })();
-                    if result.is_err() || matches!(result, Ok(Flow::CompleteRegion)) {
+                    if matches!(result, Ok(Flow::CompleteRegion))
+                        || result
+                            .as_ref()
+                            .is_err_and(crate::error::is_completion_inside_capture)
+                    {
                         self.translation_replacements = previous;
                     }
                     return result;

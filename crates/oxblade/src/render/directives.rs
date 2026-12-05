@@ -34,21 +34,6 @@ struct CapturedBodyBudget<'a> {
     credit: Cell<Option<CaptureCredit<'a>>>,
 }
 
-impl CapturedBodyBudget<'_> {
-    fn finish(&self) -> Result<()> {
-        if self
-            .credit
-            .take()
-            .is_some_and(|credit| !credit.forwarded && !credit.parents.is_empty())
-        {
-            return Err(fault(
-                "`@parent` inside a block directive body requires forwarding the body unchanged",
-            ));
-        }
-        Ok(())
-    }
-}
-
 impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
     fn response_budget(&self) -> &crate::engine::RenderBudget {
         self.budget
@@ -308,7 +293,6 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     body_has_deferred_parent,
                 };
                 callback(args.as_args(), &body, &mut output, &context)?;
-                budget.finish()?;
                 Ok(flow)
             }
             BlockCallback::Lazy(callback) => {
@@ -393,7 +377,6 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     &mut output,
                     &context,
                 )?;
-                budget.finish()?;
                 Ok(flow)
             }
         }

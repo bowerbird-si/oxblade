@@ -279,11 +279,10 @@ writes are charged for the HTML and the copied markers. Copies, transformed
 writes, and writes to another sink don't carry the markers. Discarding a
 rendered capture does not refund its cost.
 
-A callback that renders a body containing `@parent` but never forwards it
-unchanged gets a render error. The markers belong to the active render, not
-the returned `Html`.
-A fragment containing `@parent` preserves it when included in the full page,
-but selecting that fragment by itself returns a render error.
+A callback may replace or discard a body with deferred `@parent` markers. Only forwarding
+the original capture preserves the markers. In the full page, a fragment's markers still
+participate in section inheritance. Selecting the fragment on its own returns its captured
+bytes without that substitution.
 
 The checker still checks the body. The `_with_signature` variants of both block
 registrations let you declare the argument types for static checks. Both forms

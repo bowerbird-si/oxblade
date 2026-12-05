@@ -2293,28 +2293,43 @@ fn rust_stack_writers_reject_completion_without_publishing_or_poisoning_the_cont
 }
 
 #[test]
-fn caught_inner_lang_error_preserves_outer_replacements() {
+fn rejected_completion_in_nested_lang_preserves_outer_replacements() {
     let source = concat!(
         "@part()@lang({name: 'outer'})<O/>",
         "@recover()@lang({name: 'inner'})<I/>@finishHere()@endlang\n",
         "@endrecover\n@endlang\n@endpart<caller/>"
     );
     let env = rejected_completion_recovery(MemoryLoader::new())
-        .helper(
-            "__",
-            Arc::new(|args| {
-                let [text, Value::Map(replacements)] = args else {
-                    panic!("unexpected translation arguments");
-                };
-                let name = replacements["name"].as_str().unwrap();
-                Ok(Value::string(format!("{}:{name}", text.as_str().unwrap())))
-            }),
-        )
+        .helper("__", Arc::new(translate_with_name))
         .build();
     assert_eq!(
         env.render_str(source, ValueMap::new()).unwrap(),
         "<O/>F:outer<caller/>"
     );
+}
+
+#[test]
+fn caught_helper_error_without_regions_keeps_inner_lang_replacements() {
+    let source = concat!(
+        "@lang({name: 'outer'})<O/>",
+        "@recover()@lang({name: 'inner'})<I/>{{ undefined_helper() }}@endlang\n",
+        "@endrecover\n@endlang"
+    );
+    let env = helper_error_recovery(MemoryLoader::new())
+        .helper("__", Arc::new(translate_with_name))
+        .build();
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "<O/>F:inner"
+    );
+}
+
+fn translate_with_name<'a>(args: &[Value<'a>]) -> oxblade::error::Result<Value<'a>> {
+    let [text, Value::Map(replacements)] = args else {
+        panic!("unexpected translation arguments");
+    };
+    let name = replacements["name"].as_str().unwrap();
+    Ok(Value::string(format!("{}:{name}", text.as_str().unwrap())))
 }
 
 #[test]

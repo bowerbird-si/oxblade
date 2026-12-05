@@ -106,7 +106,8 @@ fn template_text_partitions_the_shared_cache_even_for_an_unchanged_source() {
     assert_eq!(calls.len(), 4);
     assert_eq!(calls[0].0, calls[2].0);
     assert_ne!(calls[0].1, calls[2].1);
-    assert_ne!(calls[1].1.cache_slot(), calls[3].1.cache_slot());
+    assert_ne!(calls[1].1, calls[3].1);
+    assert_eq!(calls[1].1.cache_slot(), calls[3].1.cache_slot());
     assert_eq!(loader.cache.borrow().len(), 4);
 }
 
