@@ -6,6 +6,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Share an output, iteration, and expansion allowance across synchronous renders and
+  async suspension points with `engine::SharedBudget`. A Laravel `RecordedView` charges
+  its initial render to that allowance when it is installed as a request extension.
+
 ## [0.3.2] - 2026-12-05
 
 ### Added
@@ -28,9 +34,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - `oxblade_laravel::render_view_with_request` renders a Laravel view with an explicit
   response budget and shared stack and once state. Only that invocation receives the budget.
   It reports trusted HTML or plain text only when the registered engine forwards Blade's result.
-- Share an output, iteration, and expansion allowance across synchronous renders and
-  async suspension points with `engine::SharedBudget`. A Laravel `RecordedView` charges
-  its initial render to that allowance when it is installed as a request extension.
 
 ### Fixed
 
