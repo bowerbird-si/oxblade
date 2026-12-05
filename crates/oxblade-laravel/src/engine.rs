@@ -13,6 +13,7 @@ use oxblade::{
     engine::{Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RequestContext},
     eval::Helper,
     extend::{ComponentContext, Output, PrefixComponentRender},
+    lexer::TagNamespace,
     value::{Value, ValueMap},
 };
 use serde::Serialize;
@@ -174,8 +175,9 @@ impl BladeEngine {
 
     /// Configures core extensions, such as class components, composers or directives.
     ///
-    /// The callback runs after package extensions when configuring a render. Compilation settings
-    /// must be stable for the lifetime of the engine so that cached programs can be reused.
+    /// The callback runs after package extensions when configuring a render. Tag namespace
+    /// registrations are part of the compilation cache key. Other compilation settings must
+    /// be stable for the lifetime of the engine so that cached programs can be reused.
     pub fn extend(
         mut self,
         configure: impl for<'a> Fn(
@@ -213,6 +215,18 @@ impl BladeEngine {
                 render(name, suffix, context, out)
             })
         })
+    }
+
+    /// Maps a custom tag namespace to the equivalent Blade component prefix.
+    ///
+    /// See [`EnvironmentBuilder::tag_namespace`] for spelling rules and resolution.
+    pub fn tag_namespace(
+        self,
+        namespace: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> oxblade::error::Result<Self> {
+        let registration = TagNamespace::new(namespace, prefix)?;
+        Ok(self.extend(move |builder| builder.with_tag_namespace(registration.clone())))
     }
 
     pub(crate) fn boot_packages(&self, config: &Config) -> laravel::Result<()> {
@@ -320,7 +334,10 @@ impl Engine for BladeEngine {
             .map_err(|error| {
                 TemplateError::new(message(&error), template.path()).caused_by(error)
             })?;
-        let env = self.configure(builder).build();
+        let env = self
+            .configure(builder)
+            .expose_request(Context::current().is_some_and(|context| context.is_request()))
+            .build();
         if source_layers
             .markup
             .iter()

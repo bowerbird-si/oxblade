@@ -19,7 +19,8 @@ use ends::{Ends, Scan};
 pub struct DirectiveTable {
     directives: HashMap<String, bool>,
     conditions: HashSet<String>,
-    component_tags_disabled: bool,
+    pub(crate) component_tags_disabled: bool,
+    pub(crate) tag_namespaces: BTreeMap<String, String>,
 }
 
 impl DirectiveTable {
@@ -86,6 +87,48 @@ impl DirectiveTable {
     }
 }
 
+/// A validated tag namespace registration shared with framework adapters.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct TagNamespace {
+    pub(crate) namespace: String,
+    pub(crate) prefix: String,
+}
+
+impl TagNamespace {
+    /// Validates a namespace and the component prefix to which its tags map.
+    pub fn new(
+        namespace: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> crate::error::Result<Self> {
+        let namespace = namespace.into();
+        let prefix = prefix.into();
+        let invalid = |message| Error::new(ErrorKind::Compile, message, None);
+        if namespace == "x" || namespace.starts_with("x-") {
+            return Err(invalid("tag namespace is reserved by Blade's x-tags"));
+        }
+        if !namespace
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            || !namespace.bytes().all(namespace_name_byte)
+        {
+            return Err(invalid(
+                "tag namespace must start with an ASCII letter and contain only letters, digits, underscores, hyphens or dots",
+            ));
+        }
+        if prefix.is_empty()
+            || prefix.starts_with("slot:")
+            || !prefix.bytes().all(component_name_byte)
+        {
+            return Err(invalid(
+                "tag namespace requires a valid, non-slot component prefix",
+            ));
+        }
+        Ok(Self { namespace, prefix })
+    }
+}
+
 /// Controls the interpretation of opaque expression bodies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -139,10 +182,10 @@ pub enum TokenKind {
     Tag(Tag),
 }
 
-/// An x-tag, with unparsed attributes.
+/// A component tag, with unparsed attributes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
-    /// Name after the x- or x: prefix. Slot shorthand retains its suffix.
+    /// Canonical x-tag name. Slot shorthand retains its suffix.
     pub name: String,
     /// Attribute range, excluding the tag terminator.
     pub attributes: Span,
@@ -156,6 +199,13 @@ impl Tag {
     /// Whether this is a named slot tag.
     pub fn is_slot(&self) -> bool {
         self.name == "slot" || self.name.starts_with("slot:")
+    }
+
+    /// The original name of a custom namespaced tag, before prefix resolution.
+    pub(crate) fn source_namespace_name<'a>(&self, source: &'a str, span: Span) -> Option<&'a str> {
+        let start = span.start.checked_add(if self.closing { 2 } else { 1 })?;
+        let name = Span::new(span.file, start, self.attributes.start).slice(source)?;
+        (!name.starts_with("x-") && !name.starts_with("x:")).then_some(name)
     }
 }
 
@@ -306,14 +356,9 @@ impl Lexer<'_> {
         while let Some(at) = find_ascii(&self.masked, start, b"<", false) {
             start = at + 1;
             let name_at = start + usize::from(self.masked.get(start) == Some(&b'/'));
-            if !self
-                .masked
-                .get(name_at..)
-                .is_some_and(|rest| rest.starts_with(b"x-") || rest.starts_with(b"x:"))
-            {
+            let Some((name_start, prefix)) = self.tag_prefix(name_at) else {
                 continue;
-            }
-            let name_start = name_at + 2;
+            };
             let name_end = take_while(&self.masked, name_start, component_name_byte);
             if name_start == name_end
                 || !self
@@ -339,7 +384,9 @@ impl Lexer<'_> {
             } {
                 continue;
             }
-            let name = self.source[name_start..name_end].to_owned();
+            let local = &self.source[name_start..name_end];
+            let name =
+                prefix.map_or_else(|| local.to_owned(), |prefix| format!("{prefix}-{local}"));
             let tag = Tag {
                 name,
                 attributes: self.span(name_end, attrs_end),
@@ -350,6 +397,22 @@ impl Lexer<'_> {
             start = end_at + 1;
             self.add(at, start, TokenKind::Tag(tag), whole_tag);
         }
+    }
+
+    fn tag_prefix(&self, at: usize) -> Option<(usize, Option<&str>)> {
+        let rest = self.masked.get(at..)?;
+        if rest.starts_with(b"x-") || rest.starts_with(b"x:") {
+            return Some((at + 2, None));
+        }
+        if self.table.tag_namespaces.is_empty() || !rest.first()?.is_ascii_alphabetic() {
+            return None;
+        }
+        let end = take_while(&self.masked, at, namespace_name_byte);
+        if self.masked.get(end) != Some(&b':') {
+            return None;
+        }
+        let prefix = self.table.tag_namespaces.get(self.source.get(at..end)?)?;
+        Some((end + 1, Some(prefix)))
     }
 
     fn statements(&mut self) {
@@ -584,6 +647,10 @@ pub(crate) fn word(byte: u8) -> bool {
 
 pub(crate) fn component_name_byte(byte: u8) -> bool {
     word(byte) || matches!(byte, b'-' | b'.' | b':')
+}
+
+fn namespace_name_byte(byte: u8) -> bool {
+    word(byte) || matches!(byte, b'-' | b'.')
 }
 
 fn take_while(source: &[u8], mut at: usize, test: impl Fn(u8) -> bool) -> usize {

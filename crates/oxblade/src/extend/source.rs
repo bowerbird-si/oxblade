@@ -68,11 +68,30 @@ fn compile_plain(
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
     let file = add_source(sources, source, text)?;
-    let mut compile = || Program::compile(file, text, table);
     if text == source.text.as_ref() {
+        compile_program(loader, source, file, table)
+    } else {
+        compile_program(loader, &Source::new(&source.name, text), file, table)
+    }
+}
+
+pub(crate) fn compile_program(
+    loader: &impl Loader,
+    source: &Source,
+    file: FileId,
+    table: &DirectiveTable,
+) -> Result<Arc<Program>> {
+    let mut compile = || Program::compile(file, &source.text, table);
+    if table.tag_namespaces.is_empty() {
         loader.compile(source, file, &mut compile)
     } else {
-        loader.compile(&Source::new(&source.name, text), file, &mut compile)
+        loader.compile_with_tag_namespaces(
+            source,
+            file,
+            &table.tag_namespaces,
+            table.component_tags_disabled,
+            &mut compile,
+        )
     }
 }
 

@@ -15,7 +15,8 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
    `@php`/`@code` blocks, then comments, then component tags, then directives and echoes). It knows the
    directive table, the `\B@` rule, case-insensitive names, balanced arguments that respect strings, and
    records for each directive whether the newline after it is consumed (whitespace rules W2 to W12). A
-   lossless mode keeps every byte, for the migration CLI.
+   lossless mode keeps every byte, for the migration CLI. Registered tag namespaces lower to canonical
+   x-tag names with original spans; the parser uses those spans to pair namespaced tags strictly.
 2. **Expression parser** (`oxblade::syntax`): the expression language (spec, "Expressions") into
    `ast::Expr`, `@code` statements into `ast::Stmt`, patterns into `ast::Pattern`. Pratt parser with
    Rust's precedence, plus `??` and `?.`.
@@ -56,7 +57,7 @@ crate root.
 | `error` | `Error` (kind, message, span, help, chain of views and components), `Result<T>` |
 | `ast` | `Template`, `Node`, `Expr`, `Stmt`, `Pattern`, `ComponentAttr`, `DirectiveName` |
 | `value` | `Value<'a>`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Html` (trusted), borrowed `Json(&'a serde_json::Value)`, `List`, `Map` (ordered), `Object(Rc<dyn Object<'a>>)` for engine objects (loop, slot, attribute bag, date, paginator, errors, closure) |
-| `loader` | `trait Loader { fn load(&self, name: &str) -> Result<Source>; }` with namespaces, index components and anonymous component paths |
+| `loader` | `trait Loader { fn load(&self, name: &str) -> Result<Source>; }` with namespaces, index components and anonymous component paths. The optional `compile_with_tag_namespaces` hook scopes shared caches to the configured tag namespace map and enablement. |
 | `engine` | `Environment` builder and `render(name, data) -> Result<String>` |
 
 ## Ownership

@@ -1954,6 +1954,48 @@ adapter runs those callbacks at boot with the final configuration and reuses the
 renders. Later packages can replace named directives, components and helpers. The application's
 `BladeEngine` registrations and `.extend(..)` callbacks apply after package registrations.
 
+### Component tag namespaces and request facts
+
+Register a tag namespace to give a prefix component family another spelling.
+`<oxwire:counter :count="5" />` resolves like `<x-live-counter :count="5" />`
+after registering `tag_namespace("oxwire", "live")?`. Paired tags use the same
+attribute and slot rules, including `<x-slot:title>` for a named slot. Their closing
+tags must match the written namespace and local name. Unregistered namespace tags
+are plain text. Names are case-sensitive and must start with an ASCII letter,
+followed by ASCII letters, digits, underscores, hyphens or dots. The lexer reserves
+`x` and names beginning with `x-`. The namespace mapping is part of the compilation
+cache key. Invoked tag names are not view cache keys.
+
+```rust
+use oxblade::{engine::Environment, extend::PrefixComponentRender, loader::MemoryLoader};
+
+let views = MemoryLoader::new().view("page", r#"<oxwire:counter :count="5" />"#);
+let env = Environment::builder(views)
+    .tag_namespace("oxwire", "live")?
+    .component_prefix("live", |_, _, component, out| {
+        if let Some(request) = component.request() {
+            out.escaped(&request.environment)?;
+            out.raw(": ")?;
+        }
+        if let Some(count) = component.data().get("count") {
+            out.escaped(&count.display()?)?;
+        }
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+assert_eq!(env.render("page", Default::default())?, "5");
+```
+
+The Laravel adapter offers the same `BladeEngine::tag_namespace(namespace, prefix)?`
+registration. A prefix callback can write direct output or select a view and uses
+the same limits for either spelling. Class and prefix callbacks can read request facts
+through `ComponentContext::request()`. Standalone renders that do not supply a
+`RequestContext` return `None`, as do Laravel renders outside an HTTP request.
+Function directives can use
+`DirectiveContext::request_context()` to detect the same distinction, or keep using
+`request()` to receive defaults when no facts are supplied.
+
 ## Where logic should go
 
 A Rust Blade template can do what a Blade template does, short of PHP and I/O. Where logic belongs is a

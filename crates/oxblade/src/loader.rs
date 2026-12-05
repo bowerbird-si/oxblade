@@ -44,6 +44,22 @@ pub trait Loader {
         compile().map(Arc::new)
     }
 
+    /// Compiles a view with custom tag namespaces in its configuration.
+    ///
+    /// The default compiles without using [`Self::compile`]'s cache, which may not know
+    /// about namespaces. An overriding cache must include both the namespace-to-prefix
+    /// map and the component tag enablement flag in its key.
+    fn compile_with_tag_namespaces(
+        &self,
+        _source: &Source,
+        _file: crate::span::FileId,
+        _tag_namespaces: &std::collections::BTreeMap<String, String>,
+        _component_tags_disabled: bool,
+        compile: &mut dyn FnMut() -> Result<crate::compile::Program>,
+    ) -> Result<Arc<crate::compile::Program>> {
+        compile().map(Arc::new)
+    }
+
     /// Observes a render failure while the render's source map is still available.
     fn diagnose(&self, _error: &crate::error::Error, _sources: &crate::span::SourceMap) {}
 

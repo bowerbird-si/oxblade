@@ -4,7 +4,7 @@ mod data;
 mod source;
 mod views;
 
-pub(crate) use source::compile;
+pub(crate) use source::{compile, compile_program};
 
 use std::sync::Arc;
 
@@ -112,14 +112,20 @@ impl DirectiveOutput<'_> {
 /// Request and helper access made available to a function directive.
 pub struct DirectiveContext<'r, 'a> {
     pub(crate) request: &'r RequestContext<'a>,
+    pub(crate) has_request: bool,
     pub(crate) evaluator: &'r crate::eval::Evaluator<'a>,
     pub(crate) stacks: StackContext<'r>,
 }
 
 impl<'r, 'a> DirectiveContext<'r, 'a> {
-    /// Returns the request facts for this render.
+    /// Returns the request facts for this render, using defaults if none were supplied.
     pub fn request(&self) -> &'r RequestContext<'a> {
         self.request
+    }
+
+    /// Returns the explicitly supplied request facts, or `None` for a requestless render.
+    pub fn request_context(&self) -> Option<&'r RequestContext<'a>> {
+        self.has_request.then_some(self.request)
     }
 
     /// Accesses the current render's stacks and explicit `@once` keys.

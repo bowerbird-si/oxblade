@@ -354,6 +354,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             } else {
                 data.extend(std::mem::take(&mut slots));
             }
+            let request = self.request_context();
             let buffer = match (target, class) {
                 (Target::Anonymous(source) | Target::Legacy(source), None) => eval
                     .with_component_view(data, incoming, |eval| {
@@ -366,6 +367,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &slots,
                         &self.env.component_services,
                         self.stack_context(self.frames.len() + 1),
+                        request,
                     );
                     for (field, value) in instance.view_data(&context)? {
                         if data.contains_key(&field) {
@@ -382,8 +384,14 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         data,
                         span,
                         |data, output, stacks| {
-                            let context =
-                                ComponentContext::new(&markup.bag, data, &slots, services, stacks);
+                            let context = ComponentContext::new(
+                                &markup.bag,
+                                data,
+                                &slots,
+                                services,
+                                stacks,
+                                request,
+                            );
                             instance.render(&context, output)
                         },
                     )?
@@ -396,8 +404,14 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         data,
                         span,
                         |data, output, stacks| {
-                            let context =
-                                ComponentContext::new(&markup.bag, data, &slots, services, stacks);
+                            let context = ComponentContext::new(
+                                &markup.bag,
+                                data,
+                                &slots,
+                                services,
+                                stacks,
+                                request,
+                            );
                             render(&name, &name[suffix_start..], &context, output)
                                 .map(ComponentRender::from)
                         },
@@ -919,7 +933,7 @@ mod tests {
             ),
         )]);
         let request = RequestContext::default();
-        let mut renderer = Renderer::new(&env, &request);
+        let mut renderer = Renderer::new(&env, &request, true);
         let mut eval = env.evaluator([data], &request, renderer.budget.clone());
         let source = env.loader.load("page")?;
         assert!(

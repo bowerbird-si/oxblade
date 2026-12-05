@@ -48,9 +48,7 @@ impl<L: Loader> Environment<L> {
                 None,
             ));
         }
-        let program = self.loader.compile(source, file, &mut || {
-            Program::compile(file, &source.text, &self.directives)
-        })?;
+        let program = crate::extend::compile_program(&self.loader, source, file, &self.directives)?;
         // Never hold the lock while loading or compiling. Concurrent misses may compile
         // independently. Each render keeps its own Arc and subsequent hits verify the source.
         self.programs

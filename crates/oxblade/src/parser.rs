@@ -58,6 +58,7 @@ enum Stop {
     Directive(DirectiveName),
     EmptyBranch,
     Tag(String),
+    NamespaceTag(String),
 }
 
 impl From<DirectiveName> for Stop {
@@ -67,14 +68,18 @@ impl From<DirectiveName> for Stop {
 }
 
 impl Stop {
-    fn matches(&self, token: &TokenKind) -> bool {
-        match (self, token) {
+    fn matches(&self, token: &Token, source: &str) -> bool {
+        match (self, &token.kind) {
             (Self::EmptyBranch, TokenKind::Directive(D::Empty, None)) => true,
             (Self::Directive(expected), TokenKind::Directive(actual, _)) => expected == actual,
             (Self::Tag(expected), TokenKind::Tag(tag)) => {
                 tag.closing
+                    && tag.source_namespace_name(source, token.span).is_none()
                     && (tag.name == *expected
                         || (tag.name == "slot" && expected.starts_with("slot:")))
+            }
+            (Self::NamespaceTag(expected), TokenKind::Tag(tag)) => {
+                tag.closing && tag.source_namespace_name(source, token.span) == Some(expected)
             }
             _ => false,
         }
@@ -85,6 +90,7 @@ impl Stop {
             Self::Directive(name) => format!("@{}", name.spelling()),
             Self::EmptyBranch => "@empty".into(),
             Self::Tag(name) => format!("</x-{name}>"),
+            Self::NamespaceTag(name) => format!("</{name}>"),
         }
     }
 }
@@ -144,7 +150,7 @@ impl Parser<'_> {
         let mut nodes = Vec::new();
         self.stops.push(stops);
         while let Some(token) = self.current() {
-            if self.at_stop(&token.kind) {
+            if self.at_stop(token) {
                 break;
             }
             let Some(token) = self.advance() else { break };
@@ -175,17 +181,17 @@ impl Parser<'_> {
         nodes
     }
 
-    fn at_stop(&self, kind: &TokenKind) -> bool {
+    fn at_stop(&self, token: &Token) -> bool {
         self.stops
             .iter()
             .rev()
             .flatten()
-            .any(|stop| stop.matches(kind))
+            .any(|stop| stop.matches(token, self.source))
     }
 
     fn matches(&self, stop: &Stop) -> bool {
         self.current()
-            .is_some_and(|token| stop.matches(&token.kind))
+            .is_some_and(|token| stop.matches(token, self.source))
     }
 
     fn end(&mut self, stops: &[Stop], opening: Span) -> Option<Token> {
@@ -247,7 +253,10 @@ impl Parser<'_> {
             TokenKind::Directive(name, args) => self.directive(span, name, args)?,
             TokenKind::Tag(tag) if !tag.closing => self.tag(span, tag),
             TokenKind::Tag(tag) => {
-                self.error(span, format!("unexpected closing tag </x-{}>", tag.name));
+                let name = tag
+                    .source_namespace_name(self.source, span)
+                    .map_or_else(|| format!("x-{}", tag.name), str::to_owned);
+                self.error(span, format!("unexpected closing tag </{name}>"));
                 return None;
             }
         };
@@ -506,8 +515,10 @@ impl Parser<'_> {
         let value = self.expression(span, args);
         let stops = vec![D::Case.into(), D::Default.into(), D::Endswitch.into()];
         while let Some(token) = self.current() {
-            if self.at_stop(&token.kind)
-                || stops.iter().any(|stop: &Stop| stop.matches(&token.kind))
+            if self.at_stop(token)
+                || stops
+                    .iter()
+                    .any(|stop: &Stop| stop.matches(token, self.source))
             {
                 break;
             }
@@ -661,7 +672,11 @@ impl Parser<'_> {
         let slot = tag.is_slot();
         let mut body = Vec::new();
         if !tag.self_closing {
-            let stops = vec![Stop::Tag(tag.name.clone())];
+            let stop = tag.source_namespace_name(self.source, span).map_or_else(
+                || Stop::Tag(tag.name.clone()),
+                |name| Stop::NamespaceTag(name.to_owned()),
+            );
+            let stops = vec![stop];
             if slot {
                 body.push(space(span.file, span.end));
             }

@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::{Arc, PoisonError, RwLock, Weak},
@@ -45,7 +45,15 @@ impl Cache {
 #[derive(Default)]
 pub(crate) struct Programs {
     sources: RwLock<HashMap<String, Source>>,
-    compiled: RwLock<HashMap<(String, FileId), Compiled>>,
+    compiled: RwLock<HashMap<CompiledKey, Compiled>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct CompiledKey {
+    source: String,
+    file: FileId,
+    tag_namespaces: BTreeMap<String, String>,
+    component_tags_disabled: bool,
 }
 
 struct Compiled {
@@ -273,7 +281,23 @@ impl Loader for FinderLoader<'_> {
         file: FileId,
         compile: &mut dyn FnMut() -> Result<Program>,
     ) -> Result<Arc<Program>> {
-        let key = (source.name.clone(), file);
+        self.compile_with_tag_namespaces(source, file, &BTreeMap::new(), false, compile)
+    }
+
+    fn compile_with_tag_namespaces(
+        &self,
+        source: &Source,
+        file: FileId,
+        tag_namespaces: &BTreeMap<String, String>,
+        component_tags_disabled: bool,
+        compile: &mut dyn FnMut() -> Result<Program>,
+    ) -> Result<Arc<Program>> {
+        let key = CompiledKey {
+            source: source.name.clone(),
+            file,
+            tag_namespaces: tag_namespaces.clone(),
+            component_tags_disabled,
+        };
         let mut hasher = DefaultHasher::new();
         source.text.hash(&mut hasher);
         let hash = hasher.finish();

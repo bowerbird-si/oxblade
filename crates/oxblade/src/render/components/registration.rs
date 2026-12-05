@@ -101,6 +101,7 @@ pub struct ComponentContext<'cx, 'a> {
     slots: &'cx ValueMap<'a>,
     services: &'cx ComponentServices,
     stacks: StackContext<'cx>,
+    request: Option<&'cx crate::engine::RequestContext<'a>>,
 }
 
 impl<'cx, 'a> ComponentContext<'cx, 'a> {
@@ -110,6 +111,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
         slots: &'cx ValueMap<'a>,
         services: &'cx ComponentServices,
         stacks: StackContext<'cx>,
+        request: Option<&'cx crate::engine::RequestContext<'a>>,
     ) -> Self {
         Self {
             attributes,
@@ -117,6 +119,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
             slots,
             services,
             stacks,
+            request,
         }
     }
 
@@ -138,6 +141,11 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     /// Accesses the current render's stacks and explicit `@once` keys.
     pub fn stacks(&self) -> &StackContext<'_> {
         &self.stacks
+    }
+
+    /// Returns the explicitly supplied request facts, or `None` for a requestless render.
+    pub fn request(&self) -> Option<&'cx crate::engine::RequestContext<'a>> {
+        self.request
     }
 
     /// Reads the rendered default and named slots.

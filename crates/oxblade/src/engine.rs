@@ -7,7 +7,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use crate::{
     error::Result,
     eval::{Evaluator, Helper, Services},
-    lexer::DirectiveTable,
+    lexer::{DirectiveTable, TagNamespace},
     loader::Loader,
     render::Renderer,
     translate::Translator,
@@ -232,6 +232,7 @@ pub struct Environment<L> {
     pub(crate) plain_text: bool,
     pub(crate) debug_directives: bool,
     shared_layers: Option<usize>,
+    expose_request: bool,
     pub(crate) directives: DirectiveTable,
     pub(crate) extensions: Arc<crate::extend::Extensions>,
     pub(crate) aliases: indexmap::IndexMap<String, String>,
@@ -256,6 +257,7 @@ impl<L: Loader> Environment<L> {
             plain_text: false,
             debug_directives: false,
             shared_layers: None,
+            expose_request: true,
             directives: DirectiveTable::new(),
             extensions: Default::default(),
             aliases: Default::default(),
@@ -298,7 +300,9 @@ impl<L: Loader> Environment<L> {
 
     /// Renders a view with one layer of values and default request context.
     pub fn render<'a>(&self, name: &str, data: ValueMap<'a>) -> Result<String> {
-        self.render_layers(name, [data], &RequestContext::default(), None)
+        self.with_view_layers(name, [data], None, |renderer, layers| {
+            renderer.render(name, layers, None)
+        })
     }
 
     /// Renders a view with the fields of a JSON object as its data.
@@ -338,7 +342,7 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
-        self.with_view_layers(name, layers, request, |renderer, layers| {
+        self.with_view_layers(name, layers, Some(request), |renderer, layers| {
             renderer.render(name, layers, fragment)
         })
     }
@@ -353,7 +357,7 @@ impl<L: Loader> Environment<L> {
         data: ValueMap<'a>,
         fragments: Option<&[&str]>,
     ) -> Result<String> {
-        self.render_fragment_layers(name, [data], &RequestContext::default(), fragments)
+        self.render_fragments_with_request(name, [data], None, fragments)
     }
 
     /// Selects multiple fragments when the condition is true, or renders the complete view.
@@ -379,6 +383,16 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         fragments: Option<&[&str]>,
     ) -> Result<String> {
+        self.render_fragments_with_request(name, layers, Some(request), fragments)
+    }
+
+    fn render_fragments_with_request<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: Option<&RequestContext<'a>>,
+        fragments: Option<&[&str]>,
+    ) -> Result<String> {
         if fragments.is_some_and(<[&str]>::is_empty) {
             drop(bounded_owned_layers(layers));
             return Ok(String::new());
@@ -392,12 +406,15 @@ impl<L: Loader> Environment<L> {
         &self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
-        request: &RequestContext<'a>,
+        request: Option<&RequestContext<'a>>,
         render: impl FnOnce(Renderer<'_, 'a, L>, &mut dyn Iterator<Item = ValueMap<'a>>) -> Result<T>,
     ) -> Result<T> {
         let mut layers = bounded_owned_layers(layers);
-        let request = request.bound_owned_inputs();
-        let renderer = Renderer::new(self, &request);
+        let has_request = self.expose_request && request.is_some();
+        let request = request
+            .map(RequestContext::bound_owned_inputs)
+            .unwrap_or_default();
+        let renderer = Renderer::new(self, &request, has_request);
         if !self.methods.is_empty()
             && let Some(view) = crate::shape::view_models().find(|view| view.name == name)
         {
@@ -467,6 +484,16 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Displays escaped echoes as plain text, for a hand-written text body.
     pub fn plain_text(mut self, enabled: bool) -> Self {
         self.0.plain_text = enabled;
+        self
+    }
+
+    /// Controls whether supplied facts represent a request to extension callbacks.
+    ///
+    /// Framework adapters can still supply application defaults and a render budget
+    /// outside an HTTP request. This does not change legacy directive or template access.
+    #[doc(hidden)]
+    pub fn expose_request(mut self, present: bool) -> Self {
+        self.0.expose_request = present;
         self
     }
 
@@ -560,6 +587,35 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self
     }
 
+    /// Maps `<namespace:name>` to the same component as `<x-prefix-name>`.
+    ///
+    /// For example, `tag_namespace("wire", "package")?` lets `<wire:counter />`
+    /// invoke the `package` prefix handler with suffix `counter`. It also accepts
+    /// paired tags and Blade's usual `<x-slot:name>` tags. The last registration
+    /// of a namespace wins. Both the namespace and component name are case-sensitive.
+    ///
+    /// # Errors
+    ///
+    /// Rejects names reserved by Blade (`x` and names starting with `x-`), namespaces
+    /// outside the ASCII tag grammar, and invalid or reserved-slot component prefixes.
+    pub fn tag_namespace(
+        self,
+        namespace: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> Result<Self> {
+        Ok(self.with_tag_namespace(TagNamespace::new(namespace, prefix)?))
+    }
+
+    /// Installs a tag namespace that has already been validated by an adapter.
+    #[doc(hidden)]
+    pub fn with_tag_namespace(mut self, registration: TagNamespace) -> Self {
+        self.0
+            .directives
+            .tag_namespaces
+            .insert(registration.namespace, registration.prefix);
+        self
+    }
+
     /// Resolves a component alias to a registered class name or an exact view name.
     pub fn alias_component(
         mut self,
@@ -584,7 +640,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self
     }
 
-    /// Leaves x-tags as text while still compiling their Blade directives and echoes.
+    /// Leaves component tags as text while still compiling their Blade directives and echoes.
     pub fn without_component_tags(mut self) -> Self {
         self.0.directives.disable_component_tags();
         self

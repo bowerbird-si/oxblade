@@ -146,6 +146,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 };
                 let context = crate::extend::DirectiveContext {
                     request: self.request,
+                    has_request: self.has_request,
                     evaluator: eval,
                     stacks: self.stack_context(self.frames.len()),
                 };
