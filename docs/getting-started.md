@@ -72,9 +72,11 @@ In middleware, insert a fresh `CaptureRenderRecipe::default()` into the request 
 and keep a clone before calling `next.run(request).await`. Call `marker.take(&response)`
 afterward. The recipe is available once, only for that response. Use
 `recipe.request_context()` to restore the recorded facts, set its budget to share counters
-or stacks with another render, and pass it to `recipe.render(&context)` to get new HTML.
-Replay uses the recipe's request facts and takes the budget and its extensions from the
-supplied context. Replay while the original Laravel request context is still active.
+or stacks with another render, and pass it to `recipe.render(&context)`. The result is a
+`RenderedView` tagged as trusted HTML or plain text. Use `write_to` in a component callback
+to escape the plain-text variant. Replay uses the recipe's request facts and takes the
+budget and its extensions from the supplied context. Replay while the original Laravel
+request context is still active.
 
 The recipe preserves the fragment and data layers, including trusted markup. Ordinary strings
 stay plain. Creators and composers run again on replay and should be side-effect-free.

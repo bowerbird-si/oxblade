@@ -119,7 +119,7 @@ template and shared input data. CI reruns the PHP oracle to check the stored out
 oxblade's render with that output. Case notes explain any deliberate adjustments to the pair.
 
 <!-- kit:counts -->
-616 tests · 6 fuzz targets (counted by `kit readme`)
+617 tests · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Installation and configuration

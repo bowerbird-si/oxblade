@@ -435,7 +435,7 @@ impl BladeEngine {
         &self,
         data: &RecipeData,
         request: &RequestContext<'_>,
-    ) -> laravel::Result<Html> {
+    ) -> laravel::Result<RenderedView> {
         let loader = FinderLoader::recorded(
             &data.name,
             &data.finder,
@@ -449,7 +449,7 @@ impl BladeEngine {
             name: &data.name,
             path: &data.path,
             block: data.block.as_deref(),
-            plain_text: false,
+            plain_text: data.plain_text,
             layers: data.layers(),
             config: &data.config,
             old_input: data.old_input.as_ref(),
@@ -457,10 +457,6 @@ impl BladeEngine {
             replay: Some(data),
             inherited_budget: request.budget.as_ref(),
             capture: None,
-        })
-        .map(|rendered| match rendered {
-            RenderedView::Html(html) => html,
-            RenderedView::PlainText(text) => Html::raw(text),
         })
     }
 
@@ -502,8 +498,7 @@ impl BladeEngine {
             |data| data.saved_input.clone(),
         );
         let capture = capture.filter(|_| {
-            !plain_text
-                && mail == MailFormat::Html
+            mail == MailFormat::Html
                 && saved_input
                     .as_ref()
                     .is_none_or(|saved| input::validate_map(saved).is_ok())
@@ -533,10 +528,16 @@ impl BladeEngine {
             .translations
             .configure(builder, config)
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
-        let env = self
+        let builder = self
             .configure(builder)
-            .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?
-            .build();
+            .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
+        // Never upgrade a plain-text producer to HTML, even if an extension changes mode.
+        let env = if replay.is_some() && plain_text {
+            builder.plain_text(true)
+        } else {
+            builder
+        }
+        .build();
         let plain_text = env.is_plain_text();
         #[cfg(feature = "mail")]
         let plain_text = plain_text || mail == MailFormat::Text;
@@ -725,6 +726,7 @@ impl BladeEngine {
                     source,
                     config: laravel::config(),
                     block: block.map(str::to_owned),
+                    plain_text,
                     shared: source_layers.shared.clone(),
                     request: source_layers.request.clone(),
                     view: source_layers.view.clone(),

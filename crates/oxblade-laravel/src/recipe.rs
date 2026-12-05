@@ -13,7 +13,7 @@ use laravel::{
 use oxblade::{engine::RequestContext, loader::Source};
 use serde_json::{Map, Value};
 
-use crate::{BladeEngine, engine::request_context, fail, trust::Layers};
+use crate::{BladeEngine, RenderedView, engine::request_context, fail, trust::Layers};
 
 /// Request extension enabling capture of one successful [RecordedView] render.
 ///
@@ -191,12 +191,13 @@ impl RenderRecipe {
     /// Uses the supplied context's budget and extensions, including its shared render state,
     /// with the recorded view's own request facts. Laravel's ambient application context must
     /// still be active for framework helpers such as URL generation. Creators and composers
-    /// run again and should be side-effect-free.
+    /// run again and should be side-effect-free. Use [RenderedView::write_to] when inserting
+    /// the result into another template so that plain text is escaped.
     ///
     /// # Errors
     ///
     /// Fails outside of the original Laravel application, or if the new render fails.
-    pub fn render(&self, request: &RequestContext<'_>) -> laravel::Result<String> {
+    pub fn render(&self, request: &RequestContext<'_>) -> laravel::Result<RenderedView> {
         if !Context::current().is_some_and(|context| context.is_request())
             || !Arc::ptr_eq(&laravel::config(), &self.data.config)
         {
@@ -204,9 +205,7 @@ impl RenderRecipe {
                 "replaying a view requires its Laravel request context",
             ));
         }
-        self.engine
-            .replay(&self.data, request)
-            .map(Html::into_string)
+        self.engine.replay(&self.data, request)
     }
 }
 
@@ -217,6 +216,7 @@ pub(crate) struct RecipeData {
     pub(crate) source: Source,
     pub(crate) config: Arc<Config>,
     pub(crate) block: Option<String>,
+    pub(crate) plain_text: bool,
     pub(crate) shared: Map<String, Value>,
     pub(crate) request: Map<String, Value>,
     pub(crate) view: Map<String, Value>,
@@ -246,7 +246,7 @@ mod tests {
 
     use std::{
         fs,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     use laravel::{
@@ -323,7 +323,10 @@ mod tests {
                 // Replay must not use a later framework shared-data snapshot.
                 share("request_value", "request after");
                 let request = recipe.request_context();
-                assert_eq!(recipe.render(&request).unwrap().as_str(), EXPECTED);
+                assert_eq!(
+                    recipe.render(&request).unwrap(),
+                    RenderedView::Html(Html::raw(EXPECTED))
+                );
 
                 let request = RequestContext {
                     budget: Some(
@@ -339,8 +342,10 @@ mod tests {
                 .render_layers("push", [], &request, None)
                 .unwrap();
                 assert_eq!(
-                    recipe.render(&request).unwrap().as_str(),
-                    format!("{EXPECTED}<script src='child.js'></script>")
+                    recipe.render(&request).unwrap(),
+                    RenderedView::Html(Html::raw(format!(
+                        "{EXPECTED}<script src='child.js'></script>"
+                    )))
                 );
                 let tight = RequestContext {
                     budget: Some(RenderBudget::new(Limits {
@@ -505,5 +510,76 @@ mod tests {
         // Five responses, the same-name partial, two replays and a budget-limited replay.
         assert_eq!(creators.load(Ordering::SeqCst), 9);
         assert_eq!(composers.load(Ordering::SeqCst), 9);
+    }
+
+    #[derive(Clone)]
+    struct PlainTextMiddleware(Arc<AtomicBool>);
+
+    impl Middleware for PlainTextMiddleware {
+        async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+            let marker = CaptureRenderRecipe::default();
+            request.extensions_mut().insert(marker.clone());
+            let response = next.run(request).await;
+            let recipe = marker.take(&response).expect("recorded plain-text view");
+
+            // Even a later extension configuration that enables HTML cannot upgrade the recipe.
+            self.0.store(false, Ordering::SeqCst);
+            let rendered = recipe.render(&recipe.request_context())?;
+            assert_eq!(rendered, RenderedView::PlainText("<b>plain</b>".into()));
+
+            let parent = Environment::builder(
+                oxblade::loader::MemoryLoader::new().view("parent", "<p><x-replay-result /></p>"),
+            )
+            .component_prefix("replay", move |_, _, _, output| {
+                rendered.write_to(output)?;
+                Ok(oxblade::extend::PrefixComponentRender::Direct)
+            })
+            .build();
+            assert_eq!(
+                parent.render("parent", Default::default()).unwrap(),
+                "<p>&lt;b&gt;plain&lt;/b&gt;</p>"
+            );
+            Ok(response)
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_text_replay_retains_its_mode_and_escapes_into_html() {
+        let root = tempfile::tempdir().unwrap();
+        let views = root.path().join("resources/views");
+        fs::create_dir_all(&views).unwrap();
+        fs::write(views.join("plain.blade.html"), "{{ text }}").unwrap();
+
+        let plain_text = Arc::new(AtomicBool::new(true));
+        let middleware = PlainTextMiddleware(plain_text.clone());
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_middleware(move |global, _| {
+                global.append(middleware.clone());
+            })
+            .with_views(move |views, _| {
+                let plain_text = plain_text.clone();
+                views.engine(
+                    "blade.html",
+                    BladeEngine::new().extend(move |builder| {
+                        builder.plain_text(plain_text.load(Ordering::SeqCst))
+                    }),
+                );
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    routes.get("/plain", |request: Request| async move {
+                        RecordedView::new(
+                            view("plain", serde_json::json!({"text": "<b>plain</b>"})),
+                            &request,
+                        )
+                    });
+                });
+            })
+            .create();
+
+        let response = app.get("/plain").await;
+        response.assert_ok();
+        assert_eq!(response.text(), "<b>plain</b>");
     }
 }
