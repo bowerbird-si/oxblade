@@ -130,15 +130,17 @@ impl RegionEntry {
     /// the charged response counters or the request is rejected.
     #[doc(hidden)]
     pub fn bind_request<'a>(&self, request: &RequestContext<'a>) -> Result<RequestContext<'a>> {
-        if let Some(budget) = &request.budget {
-            self.check_budget(budget)?;
-        }
+        let budget = self.request_budget(request)?;
         let mut request = request.bound_owned_inputs().into_owned();
-        request.budget = Some(self.0.clone());
+        request.budget = Some(budget);
         Ok(request)
     }
 
-    fn check_budget(&self, budget: &RenderBudget) -> Result<()> {
+    fn request_budget(&self, request: &RequestContext<'_>) -> Result<RenderBudget> {
+        let Some(budget) = &request.budget else {
+            return Ok(self.0.clone());
+        };
+
         if !self.0.identity().matches(budget) {
             return Err(Error::new(
                 ErrorKind::Render,
@@ -146,7 +148,7 @@ impl RegionEntry {
                 None,
             ));
         }
-        Ok(())
+        Ok(budget.inherit_ceiling(&self.0))
     }
 
     /// Consumes the opaque entry and renders only the selected region.
@@ -161,14 +163,15 @@ impl RegionEntry {
         state: &RegionState,
         request: &RequestContext<'a>,
     ) -> Result<String> {
-        self.check_budget(request.budget.as_ref().ok_or_else(|| {
-            Error::new(
+        if request.budget.is_none() {
+            return Err(Error::new(
                 ErrorKind::Render,
                 "precharged region requires its render budget",
                 None,
-            )
-        })?)?;
-        environment.render_precharged_region(selection, state, request, self)
+            ));
+        }
+        let budget = self.request_budget(request)?;
+        environment.render_precharged_region(selection, state, request, budget)
     }
 }
 
@@ -533,7 +536,7 @@ impl<L: Loader> Environment<L> {
         selection: &RegionSelection,
         state: &RegionState,
         request: &RequestContext<'a>,
-        entry: RegionEntry,
+        budget: RenderBudget,
     ) -> Result<String> {
         let mut limits = self.limits();
         limits.expansion = limits.expansion.checked_sub(1).ok_or_else(|| {
@@ -544,7 +547,7 @@ impl<L: Loader> Environment<L> {
             )
         })?;
         let mut request = request.bound_owned_inputs().into_owned();
-        request.budget = Some(entry.0.with_ceiling(limits));
+        request.budget = Some(budget.with_ceiling(limits));
         Renderer::new(self, &request).render_region(selection, state, true)
     }
 }

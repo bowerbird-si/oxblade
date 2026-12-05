@@ -136,7 +136,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let value = if condition.kind == Session {
                     self.request.session.get(&key)
                 } else {
-                    self.request.context_value(&key)
+                    self.request.context.get(&key)
                 };
                 if let Some(value) = value.filter(|value| !value.is_null()) {
                     eval.bind("value".into(), value.clone(), false);

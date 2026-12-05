@@ -10,10 +10,10 @@ use std::{
 use oxblade::{
     Shape,
     compile::Program,
-    engine::{Environment, Limits, RenderBudget, RequestContext},
+    engine::{Environment, Limits, RenderBudget, RenderState, RequestContext},
     error::{ErrorKind, Result},
     loader::{CompileConfig, Loader, MemoryLoader, Source, missing_view},
-    region::{Region, RegionMode, RegionSelection, RegionState, Registration},
+    region::{Region, RegionEntry, RegionMode, RegionSelection, RegionState, Registration},
     span::{FileId, SourceMap},
     value::{Value, ValueMap},
 };
@@ -2662,4 +2662,71 @@ fn unbound_selections_reopen_cross_mode_and_compare_like_v032() {
             .unwrap(),
         "same"
     );
+}
+
+#[test]
+fn precharged_entry_inherits_state_extensions_and_both_ceilings() {
+    let source = MemoryLoader::new().view("page", "@part()@endpart");
+    let selection = Arc::new(Mutex::new(None));
+    let env = Environment::builder(source)
+        .region_view("page")
+        .region_fn("part", "endpart", REG, {
+            let selection = Arc::clone(&selection);
+            move |region| {
+                if region.mode() == RegionMode::Inline {
+                    *selection.lock().unwrap() = region.selection().cloned();
+                } else {
+                    assert!(region.request().render_state().is_some());
+                    assert_eq!(region.request().extension::<u32>(), Some(&42));
+                    region.out().raw("ok")?;
+                }
+                Ok(())
+            }
+        })
+        .unwrap()
+        .build();
+    env.render("page", ValueMap::new()).unwrap();
+
+    let budget = RenderBudget::new(Limits::default());
+    let charged = budget.with_ceiling(Limits {
+        output: 4,
+        ..Limits::default()
+    });
+    let entry = RegionEntry::charge(charged).unwrap();
+    budget.charge_output(1).unwrap();
+    let request = RequestContext {
+        budget: Some(
+            budget
+                .with_render_state(RenderState::new())
+                .with_extension(42_u32)
+                .with_ceiling(Limits {
+                    expansion: 1,
+                    ..Limits::default()
+                }),
+        ),
+        ..Default::default()
+    }
+    .with_context_attachment("context attachment");
+    let bound = entry.bind_request(&request).unwrap();
+    assert!(bound.render_state().is_some());
+    assert_eq!(bound.extension::<u32>(), Some(&42));
+    assert_eq!(
+        bound.context_attachment::<&str>(),
+        Some(&"context attachment")
+    );
+    let bound_budget = bound.budget.as_ref().unwrap();
+    assert_eq!(bound_budget.remaining_output(), 3);
+    assert_eq!(bound_budget.remaining_expansion(), 1);
+    assert_eq!(
+        entry
+            .render(
+                &env,
+                selection.lock().unwrap().as_ref().unwrap(),
+                &RegionState::default(),
+                &bound
+            )
+            .unwrap(),
+        "ok",
+    );
+    assert_eq!(bound_budget.remaining_output(), 1);
 }

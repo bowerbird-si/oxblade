@@ -76,6 +76,20 @@ fn entry(
         )
 }
 
+fn render_update(
+    saved: &Saved,
+    request: &RequestContext<'_>,
+    out: &mut oxblade::extend::DirectiveOutput<'_>,
+) -> oxblade::error::Result<()> {
+    let selection = saved.lock().unwrap().clone().unwrap();
+    let rendered = render_region_with_request(&selection, &RegionState::default(), request)
+        .map_err(|error| Error::new(ErrorKind::Render, error.to_string(), None))?;
+    match rendered {
+        RenderedView::Html(html) => out.raw(html.as_str()),
+        RenderedView::PlainText(text) => out.escaped(&text),
+    }
+}
+
 fn render_body(region: &mut Region<'_, '_>) -> oxblade::error::Result<()> {
     let body = region.render_body_plain(ValueMap::new())?;
     region.out().write_body(body)
@@ -732,8 +746,29 @@ async fn global_allow_does_not_override_empty_subject_denial() {
     .await;
 }
 
+#[derive(Clone, Copy)]
+enum ForwardedUpdate {
+    Unchanged,
+    ExtraBag,
+    NoFlash,
+}
+
 #[tokio::test]
 async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_facts() {
+    check_forwarded_update(ForwardedUpdate::Unchanged).await;
+}
+
+#[tokio::test]
+async fn unrelated_error_bag_leaves_both_default_bags_distinct() {
+    check_forwarded_update(ForwardedUpdate::ExtraBag).await;
+}
+
+#[tokio::test]
+async fn removing_forwarded_session_flash_removes_saved_old_input() {
+    check_forwarded_update(ForwardedUpdate::NoFlash).await;
+}
+
+async fn check_forwarded_update(update: ForwardedUpdate) {
     use laravel::{http::Request, testing::MakesHttpRequests};
     use oxblade_laravel::{Abilities, RouteAliases, share_route_alias};
 
@@ -744,7 +779,7 @@ async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_fact
         concat!(
             "@piece()@feature('invoice'){{ 'invoice' }}@endfeature|",
             "{{ route('invoice.show', [], false) }}|{{ route_is('invoice.*') }}|",
-            "{{ old('profile.city') }}|{{ old('profile.postal') }}|",
+            "{{ old('profile.city') }}|{{ old('profile.postal', 'none') }}|",
             "@can('edit', 'fixture'){{ 'allowed' }}@else{{ 'denied' }}@endcan|",
             "{{ error('name') }}|{{ error('name','default') }}@endpiece",
             "<hr>@update()",
@@ -753,7 +788,7 @@ async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_fact
     let saved = Saved::default();
     let app = Application::configure()
         .for_testing(root.path())
-        .with_providers(|providers| {
+        .with_providers(move |providers| {
             providers.add(BladeServiceProvider::new(move |_| {
                 let mut routes = RouteAliases::new();
                 routes.insert(
@@ -766,19 +801,20 @@ async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_fact
                         let updates = updates.clone();
                         builder
                             .directive_fn("update", move |_, out, cx| {
-                                let selection = updates.lock().unwrap().clone().unwrap();
-                                let rendered = render_region_with_request(
-                                    &selection,
-                                    &RegionState::default(),
-                                    cx.request(),
-                                )
-                                .map_err(|error| {
-                                    Error::new(ErrorKind::Render, error.to_string(), None)
-                                })?;
-                                match rendered {
-                                    RenderedView::Html(html) => out.raw(html.as_str()),
-                                    RenderedView::PlainText(text) => out.escaped(&text),
+                                let mut facts = cx.request().clone();
+                                match update {
+                                    ForwardedUpdate::Unchanged => {}
+                                    ForwardedUpdate::ExtraBag => {
+                                        facts.errors.insert(
+                                            "unrelated".into(),
+                                            Value::Map(ValueMap::new()),
+                                        );
+                                    }
+                                    ForwardedUpdate::NoFlash => {
+                                        assert!(facts.session.shift_remove("_old_input").is_some());
+                                    }
                                 }
+                                render_update(&updates, &facts, out)
                             })
                             .unwrap()
                     }),
@@ -827,13 +863,16 @@ async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_fact
             });
         })
         .create();
+    let inline = "invoice|/invoice/123|true|Ghent|9000|allowed|first|second";
+    let selected = match update {
+        ForwardedUpdate::NoFlash => inline.replace("|9000|", "|none|"),
+        _ => inline.to_owned(),
+    };
     app.post("/preview")
         .form(json!({"profile.city": "Ghent"}))
         .await
         .assert_ok()
-        .assert_see_html(
-            "invoice|/invoice/123|true|Ghent|9000|allowed|first|second<hr>invoice|/invoice/123|true|Ghent|9000|allowed|first|second",
-        );
+        .assert_see_html(&format!("{inline}<hr>{selected}"));
 }
 
 #[tokio::test]
@@ -1062,7 +1101,12 @@ impl laravel::http::Middleware for ReplayRegions {
         let recipe = marker.take(&mut response).await?.unwrap();
         let _mount = self.0.lock().unwrap().take().unwrap();
         recipe.with_request_context(|facts| {
-            assert_eq!(recipe.render(&facts)?, inline);
+            let expected_replay = if plain {
+                RenderedView::PlainText("<plain>".into())
+            } else {
+                html("feature|yes|first|second<hr>feature|yes|first|second")
+            };
+            assert_eq!(recipe.render(&facts)?, expected_replay);
             // Take the selection minted by replay, not the one from the response.
             let replayed = self.0.lock().unwrap().take().unwrap();
             assert_eq!(replayed.is_plain_text(), plain);
@@ -1080,7 +1124,7 @@ impl laravel::http::Middleware for ReplayRegions {
 }
 
 #[tokio::test]
-async fn recipe_request_context_preserves_features_policies_and_distinct_error_bags() {
+async fn selected_update_inside_recipe_replay_keeps_recorded_policy_and_view_facts() {
     check_replayed_region(false).await;
 }
 
@@ -1100,6 +1144,7 @@ async fn check_replayed_region(plain: bool) {
             "@piece()@feature('invoice'){{ 'feature' }}@endfeature|",
             "@can('edit', 'fixture'){{ 'yes' }}@endcan|",
             "{{ error('name') }}|{{ error('name', 'default') }}@endpiece",
+            "<hr>@update()",
         )
     };
     write(root.path(), "page.blade.html", source);
@@ -1110,8 +1155,17 @@ async fn check_replayed_region(plain: bool) {
         .for_testing(root.path())
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(move |_| {
+                let updates = saved.clone();
                 entry(
-                    BladeEngine::new().extend(move |builder| builder.plain_text(plain)),
+                    BladeEngine::new().extend(move |builder| {
+                        let updates = updates.clone();
+                        builder
+                            .plain_text(plain)
+                            .directive_fn("update", move |_, out, cx| {
+                                render_update(&updates, cx.request(), out)
+                            })
+                            .unwrap()
+                    }),
                     saved.clone(),
                     "page",
                     "1",

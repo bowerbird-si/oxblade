@@ -4,7 +4,7 @@ set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 fixture=crates/oxblade-laravel/tests/non_region_v032_diff.rs
-export CARGO_TARGET_DIR="$HOME/.cache/oxwire-target" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -15,10 +15,11 @@ ability_test=crates/oxblade-laravel/tests/wp11_abilities.rs
 cmp "$scratch/v032/$ability_test" "$root/$ability_test"
 
 run() {
-    local source=$1 name=$2
-    if ! (cd "$source" && timeout 590s flock "$HOME/.cache/oxblade-build.lock" nice -n 10 \
+    local source=$1 name=$2 target=$3
+    if ! (cd "$source" && CARGO_TARGET_DIR="$target" \
+        flock "$HOME/.cache/oxblade-build.lock" nice -n 10 timeout 590 \
         cargo test --locked -j 2 -p oxblade-laravel --all-features \
-        --test non_region_v032_diff --test wp11_abilities -- --nocapture) \
+        --test non_region_v032_diff --test wp11_abilities -- --nocapture --test-threads=1) \
         > "$scratch/$name.log" 2>&1; then
         cat "$scratch/$name.log"
         return 1
@@ -27,7 +28,7 @@ run() {
     test -s "$scratch/$name.out"
 }
 
-run "$scratch/v032" released
-run "$root" head
+run "$scratch/v032" released "$HOME/.cache/oxblade-v032-target"
+run "$root" head "$HOME/.cache/oxwire-target"
 diff -u "$scratch/released.out" "$scratch/head.out"
 printf 'v0.3.2 and head match for all %s non-region probes.\n' "$(wc -l < "$scratch/head.out")"

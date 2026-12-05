@@ -107,96 +107,124 @@ impl HelperFacts {
         }
     }
 
-    pub(crate) fn attach_to<'a>(
-        self: &Arc<Self>,
-        mut request: RequestContext<'a>,
-        old_input: Option<&'a Map<String, Json>>,
-    ) -> RequestContext<'a> {
-        if let Some(fields) = old_input {
-            request.old_input = fields
-                .iter()
-                .map(|(key, value)| (key.clone(), Value::Json(value)))
-                .collect();
-        }
-        let as_json = |key| match request.context.get(key) {
-            Some(Value::Json(json)) => Some((*json).clone()),
+    pub(crate) fn attach_to<'a>(&self, request: RequestContext<'a>) -> RequestContext<'a> {
+        let as_json = |value: Option<&Value<'_>>| match value {
+            Some(Value::Json(json)) => Some((**json).clone()),
             _ => None,
         };
-        let forwarded = ForwardedFacts {
-            view: Arc::clone(self),
-            features: as_json("features"),
-            route_alias: as_json(ROUTE_ALIAS_KEY),
-            errors: request
-                .errors
-                .iter()
-                .filter_map(|(name, value)| match value {
-                    Value::Json(json) => Some((name.clone(), (*json).clone())),
-                    _ => None,
-                })
-                .collect(),
+        let forwarded = ForwardedViewFacts {
+            abilities: self.abilities.clone(),
+            current_input: self.current_input.clone(),
+            features: self.features.clone(),
+            context_features: as_json(request.context.get("features")),
+            route_alias: self.route_alias.clone(),
+            context_route_alias: as_json(request.context.get(ROUTE_ALIAS_KEY)),
+            errors: self.errors.clone(),
+            named_default: self
+                .form_errors
+                .as_ref()
+                .and_then(|bags| bags.get("default"))
+                .cloned(),
+            projected_default: as_json(request.errors.get("default")),
         };
         request.with_context_attachment(forwarded)
     }
 
-    pub(crate) fn from_request(request: &RequestContext<'_>, selected: bool) -> Result<Self> {
-        let forwarded = request.context_attachment::<ForwardedFacts>();
-        let mut facts = forwarded.map_or_else(Self::default, |facts| (*facts.view).clone());
-        facts.reject_empty_subject = selected;
-        facts.user = request.user.as_ref().map(request_json).transpose()?;
-        facts.token = request
+    pub(crate) fn from_request(request: &RequestContext<'_>) -> Result<Self> {
+        let view = request.context_attachment::<ForwardedViewFacts>();
+        let token = request
             .session
             .get("_token")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        facts.current_input = Some(Arc::new(facts_map(&request.old_input)?));
-        if let Some(abilities) = request.context_attachment::<crate::Abilities>() {
-            facts.abilities =
-                Some(serde_json::to_value(abilities).map_err(|error| fault(error.to_string()))?);
-        }
-        if let Some(input) = request.session.get("_old_input") {
-            facts.saved_input = match request_json(input)? {
-                Json::Object(fields) => Some(Arc::new(fields)),
-                _ => None,
-            };
-        }
+        let saved_input = match request
+            .session
+            .get("_old_input")
+            .map(request_json)
+            .transpose()?
+        {
+            Some(Json::Object(fields)) => Some(Arc::new(fields)),
+            _ => None,
+        };
+        let current_input = if request.old_input.is_empty() {
+            view.and_then(|view| view.current_input.clone())
+        } else {
+            Some(Arc::new(facts_map(&request.old_input)?))
+        };
+        let abilities = match request.context_attachment::<crate::Abilities>() {
+            Some(abilities) => {
+                Some(serde_json::to_value(abilities).map_err(|error| fault(error.to_string()))?)
+            }
+            None => view.and_then(|view| view.abilities.clone()),
+        };
         let features = request
             .context
             .get("features")
             .map(request_json)
             .transpose()?;
-        if forwarded.is_none_or(|source| source.features != features) {
-            facts.features = features;
-        }
+        let features = match view {
+            Some(view) if view.context_features == features => view.features.clone(),
+            _ => features,
+        };
         let route_alias = request
             .context
             .get(ROUTE_ALIAS_KEY)
             .map(request_json)
             .transpose()?;
-        if forwarded.is_none_or(|source| source.route_alias != route_alias) {
-            facts.route_alias = route_alias
+        let route_alias = match view {
+            Some(view) if view.context_route_alias == route_alias => view.route_alias.clone(),
+            _ => route_alias
                 .as_ref()
                 .and_then(Json::as_str)
-                .map(str::to_owned);
-        }
-        let bags = facts_map(&request.errors)?;
-        if forwarded.is_none_or(|source| source.errors != bags) {
-            facts.errors = bags.get("default").cloned();
-            facts.form_errors = (!bags.is_empty()).then_some(Json::Object(bags));
-        }
-        facts.global_abilities = request
-            .abilities
-            .iter()
-            .map(|(name, allowed)| (name.clone(), *allowed))
-            .collect();
-        Ok(facts)
+                .map(str::to_owned),
+        };
+
+        // The public bag map projects the unnamed and named default onto one
+        // key. Recover their distinct view values only if that key is unchanged.
+        let mut bags = facts_map(&request.errors)?;
+        let errors = match view {
+            Some(view) if view.projected_default.as_ref() == bags.get("default") => {
+                if let Some(named) = &view.named_default {
+                    bags.insert("default".into(), named.clone());
+                } else {
+                    bags.remove("default");
+                }
+                view.errors.clone()
+            }
+            _ => bags.get("default").cloned(),
+        };
+        Ok(Self {
+            user: request.user.as_ref().map(request_json).transpose()?,
+            abilities,
+            global_abilities: request
+                .abilities
+                .iter()
+                .map(|(name, allowed)| (name.clone(), *allowed))
+                .collect(),
+            reject_empty_subject: true,
+            features,
+            route_alias,
+            errors,
+            form_errors: (!bags.is_empty()).then_some(Json::Object(bags)),
+            current_input,
+            saved_input,
+            token,
+        })
     }
 }
 
-struct ForwardedFacts {
-    view: Arc<HelperFacts>,
+// These are view facts the legacy public request maps cannot represent
+// separately. In particular this carries no copy of session flash or user.
+struct ForwardedViewFacts {
+    abilities: Option<Json>,
+    current_input: Option<Arc<Map<String, Json>>>,
     features: Option<Json>,
-    route_alias: Option<Json>,
-    errors: Map<String, Json>,
+    context_features: Option<Json>,
+    route_alias: Option<String>,
+    context_route_alias: Option<Json>,
+    errors: Option<Json>,
+    named_default: Option<Json>,
+    projected_default: Option<Json>,
 }
 
 fn facts_map(fields: &oxblade::value::ValueMap<'_>) -> Result<Map<String, Json>> {

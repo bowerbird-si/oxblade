@@ -498,6 +498,31 @@ impl RenderBudget {
         self.work.charge(amount)
     }
 
+    // Both handles use the same counters. Intersect their original floors
+    // without restarting either ceiling at today's remaining allowance.
+    pub(crate) fn inherit_ceiling(&self, charged: &Self) -> Self {
+        let mut budget = self.clone();
+        let Some(charged) = &charged.ceiling else {
+            return budget;
+        };
+        budget.ceiling = Some(match &budget.ceiling {
+            None => Rc::clone(charged),
+            Some(current) if Rc::ptr_eq(current, charged) => Rc::clone(current),
+            Some(current) => Rc::new(BudgetCeiling {
+                limits: Limits {
+                    depth: current.limits.depth.min(charged.limits.depth),
+                    output: current.limits.output.min(charged.limits.output),
+                    iterations: current.limits.iterations.min(charged.limits.iterations),
+                    expansion: current.limits.expansion.min(charged.limits.expansion),
+                },
+                output_floor: current.output_floor.max(charged.output_floor),
+                iteration_floor: current.iteration_floor.max(charged.iteration_floor),
+                expansion_floor: current.expansion_floor.max(charged.expansion_floor),
+            }),
+        });
+        budget
+    }
+
     fn output_floor(&self) -> usize {
         self.ceiling
             .as_ref()
@@ -683,7 +708,7 @@ impl Default for Options {
 }
 
 /// Request state supplied explicitly by the caller.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RequestContext<'a> {
     /// An optional response budget shared by render calls and their finalizers.
     ///
@@ -705,64 +730,46 @@ pub struct RequestContext<'a> {
     pub user: Option<Value<'a>>,
     /// Explicit results of application ability checks.
     pub abilities: indexmap::IndexMap<String, bool>,
+    /// Host-only attachments, independent of application context keys and the budget.
+    #[doc(hidden)]
+    pub context_attachments: ContextAttachments,
 }
 
-// Keep the exhaustive RequestContext literal API. The opaque carrier never
-// enters the template's visible context map and is independent of budget changes.
-const CONTEXT_ATTACHMENTS: &str = "\0oxblade:context-attachments";
-
-#[derive(Clone, Default)]
-struct ContextAttachments(std::collections::HashMap<TypeId, Rc<dyn std::any::Any>>);
-
-impl std::fmt::Debug for ContextAttachments {
+impl std::fmt::Debug for RequestContext<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("ContextAttachments")
+        formatter
+            .debug_struct("RequestContext")
+            .field("budget", &self.budget)
+            .field("environment", &self.environment)
+            .field("locale", &self.locale)
+            .field("session", &self.session)
+            .field("old_input", &self.old_input)
+            .field("context", &self.context)
+            .field("errors", &self.errors)
+            .field("user", &self.user)
+            .field("abilities", &self.abilities)
+            .finish()
     }
 }
 
-impl crate::value::Object<'_> for ContextAttachments {
-    fn type_name(&self) -> &'static str {
-        "host context attachments"
-    }
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
-    }
-}
-
-fn context_attachments<'a>(value: &'a Value<'_>) -> Option<&'a ContextAttachments> {
-    let Value::Object(object) = value else {
-        return None;
-    };
-    object.as_any()?.downcast_ref()
-}
+/// Type-keyed host data carried by a request.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct ContextAttachments(Rc<RequestExtensions>);
 
 impl<'a> RequestContext<'a> {
     /// Attaches host-only context data that survives replacing the render budget.
     pub fn with_context_attachment<T: 'static>(mut self, value: T) -> Self {
-        let mut attachments = self
-            .context
-            .get(CONTEXT_ATTACHMENTS)
-            .and_then(context_attachments)
-            .cloned()
-            .unwrap_or_default();
-        attachments.0.insert(TypeId::of::<T>(), Rc::new(value));
-        self.context
-            .insert(CONTEXT_ATTACHMENTS.into(), Value::object(attachments));
+        Rc::make_mut(&mut self.context_attachments.0).insert(TypeId::of::<T>(), Rc::new(value));
         self
     }
 
     /// Reads host-only context data by its type.
     pub fn context_attachment<T: 'static>(&self) -> Option<&T> {
-        context_attachments(self.context.get(CONTEXT_ATTACHMENTS)?)?
+        self.context_attachments
             .0
             .get(&TypeId::of::<T>())?
             .downcast_ref()
-    }
-
-    pub(crate) fn context_value(&self, key: &str) -> Option<&Value<'a>> {
-        self.context
-            .get(key)
-            .filter(|value| key != CONTEXT_ATTACHMENTS || context_attachments(value).is_none())
     }
 
     /// Returns the attached stack and once store, or `None` for render-local state.
@@ -821,6 +828,7 @@ impl<'a> RequestContext<'a> {
             session: bounded(&self.session),
             old_input: bounded(&self.old_input),
             context: bounded(&self.context),
+            context_attachments: self.context_attachments.clone(),
             errors: bounded(&self.errors),
             user: self.user.as_ref().map(Value::clone_with_depth_bound),
             abilities: self.abilities.clone(),
@@ -837,6 +845,7 @@ impl Default for RequestContext<'_> {
             session: Default::default(),
             old_input: Default::default(),
             context: Default::default(),
+            context_attachments: Default::default(),
             errors: Default::default(),
             user: None,
             abilities: Default::default(),
@@ -1102,16 +1111,7 @@ impl<L: Loader> Environment<L> {
             user: request.user.clone(),
             session: request.session.clone(),
             old_input: request.old_input.clone(),
-            context: {
-                let mut visible = request.context.clone();
-                if visible
-                    .get(CONTEXT_ATTACHMENTS)
-                    .is_some_and(|value| context_attachments(value).is_some())
-                {
-                    visible.shift_remove(CONTEXT_ATTACHMENTS);
-                }
-                visible
-            },
+            context: request.context.clone(),
             clock: self.clock.clone(),
             translator: self.translator.clone(),
             locale: request.locale.as_deref().map(Arc::from),

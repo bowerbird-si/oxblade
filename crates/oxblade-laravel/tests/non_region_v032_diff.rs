@@ -1,4 +1,3 @@
-#![cfg(feature = "mail")]
 #![allow(missing_docs, clippy::unwrap_used)]
 
 use std::{fs, path::Path};
@@ -6,14 +5,16 @@ use std::{fs, path::Path};
 use laravel::{
     Application,
     http::{Middleware, Next, Request, Response},
-    mail::{self, Message},
     testing::MakesHttpRequests,
     view::view,
 };
-use oxblade::engine::{Limits, Options};
+use oxblade::{
+    engine::{Limits, Options},
+    region::Registration,
+    value::Value,
+};
 use oxblade_laravel::{
     BladeEngine, BladeServiceProvider, CaptureRenderRecipe, RecordedView, RenderedView,
-    markdown_mail,
 };
 use serde_json::json;
 
@@ -130,11 +131,17 @@ async fn non_region_outputs_match_the_released_adapter() {
         assert_eq!(marker.as_str(), "view data");
         println!("DIFF: marker-shaped view data {:?}", marker.as_str());
 
+        #[cfg(feature = "mail")]
+        {
+            use laravel::mail::{self, Message};
+            use oxblade_laravel::markdown_mail;
+
         let plain = mail::render(Message::new().text(view("mail", ()))).unwrap();
         assert_eq!(plain.text(), Some("&lt;fixture&gt;"));
         println!("DIFF: plain mail {:?}", plain.text());
         let markdown = mail::render(markdown_mail(Message::new(), view("mail", ()))).unwrap();
         println!("DIFF: markdown mail {:?} {:?}", markdown.html(), markdown.text());
+        }
 
         assert_eq!(view("outer", ()).render().unwrap().as_str(), "one");
         write(root.path(), "partial.blade.html", "two");
@@ -151,4 +158,60 @@ async fn non_region_outputs_match_the_released_adapter() {
         let pagination = view("pagination", json!({"p": wire})).render().unwrap();
         println!("DIFF: pagination {:?}", pagination.as_str());
     }).await;
+}
+
+#[tokio::test]
+async fn unused_region_registration_keeps_ordinary_request_maps_unchanged() {
+    const APP_KEY: &str = "\0oxblade:context-attachments";
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "ordinary.blade.html", "@request_maps()");
+    for registered in [false, true] {
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(move |providers| {
+                providers.add(BladeServiceProvider::new(move |_| {
+                    let engine = BladeEngine::new().extend(|builder| {
+                        builder
+                            .directive_fn("request_maps", |_, out, cx| {
+                                let request = cx.request();
+                                out.raw(&format!(
+                                    "{}|{}",
+                                    request.old_input.len(),
+                                    request
+                                        .context
+                                        .get(APP_KEY)
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("<missing>"),
+                                ))
+                            })
+                            .unwrap()
+                    });
+                    if registered {
+                        engine.region_fn(
+                            "unused",
+                            "endunused",
+                            Registration::new("probe.unused", "1"),
+                            |_| Ok(()),
+                        )
+                    } else {
+                        engine
+                    }
+                }));
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    routes.post("/post", |request: Request| async move {
+                        laravel::context::add(APP_KEY, "application value");
+                        view("ordinary", ()).with_input(&request)
+                    });
+                });
+            })
+            .create();
+        let response = app.post("/post").form(json!({"name": "Jane"})).await;
+        let output = response.assert_ok().text();
+        let (old_input, context) = output.split_once('|').unwrap();
+        println!("DIFF: ordinary old_input entries (region {registered}) {old_input}");
+        println!("DIFF: ordinary app context (region {registered}) {context:?}");
+        assert_eq!((old_input, context), ("0", "application value"));
+    }
 }

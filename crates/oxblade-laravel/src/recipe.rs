@@ -413,14 +413,14 @@ impl RenderRecipe {
             data.locale.clone(),
         );
         if data.selected_updates {
-            let facts = Arc::new(crate::helpers::HelperFacts::from_view(
+            let facts = crate::helpers::HelperFacts::from_view(
                 data.layers(),
                 &recipe.engine.auth_user,
                 data.old_input.as_ref(),
-                data.saved_input.clone().map(Arc::new),
-                data.token.clone(),
-            ));
-            request = facts.attach_to(request, data.old_input.as_ref());
+                None,
+                None,
+            );
+            request = facts.attach_to(request);
         }
         Ok(consume(request))
     }

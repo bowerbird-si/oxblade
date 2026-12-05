@@ -628,36 +628,17 @@ impl BladeEngine {
             .as_ref()
             .map(|selected| selected.entry.bind_request(selected.request))
             .transpose()?;
-        let facts = Arc::new(if let Some(request) = &selected_request {
-            HelperFacts::from_request(request, true)?
+        let facts = if let Some(request) = &selected_request {
+            HelperFacts::from_request(request)?
         } else {
-            // Inline and recipe helper inputs come from the original view
-            // layers. Normalize through the same RequestContext conversion as
-            // selected updates, before reading any later ambient render facts.
-            let snapshot = Arc::new(HelperFacts::from_view(
+            HelperFacts::from_view(
                 source_layers,
                 &self.auth_user,
                 old_input,
-                saved_input.clone(),
-                token.clone(),
-            ));
-            let empty = Map::new();
-            let preparation_session = token.map_or_else(Map::new, |token| {
-                Map::from_iter([("_token".into(), Json::String(token))])
-            });
-            let request = snapshot.attach_to(
-                request_context(
-                    source_layers,
-                    &self.auth_user,
-                    config.app.env.as_str(),
-                    &preparation_session,
-                    &empty,
-                    None,
-                ),
-                old_input,
-            );
-            HelperFacts::from_request(&request, false)?
-        });
+                saved_input,
+                token,
+            )
+        };
         let builder = self
             .environment_builder(loader, config, &facts, plain_text, mail)
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
@@ -732,7 +713,7 @@ impl BladeEngine {
             return Ok(output(operation_response(html.as_str().to_owned())));
         }
         let trust = TrustedNodes::resolve(source_layers);
-        let selected_updates = self.registered.get().is_some() && env.has_region_support();
+        let selected_updates = env.has_region_support();
         let (session, context) = if let Some(data) = replay {
             (Cow::Borrowed(&data.session), Cow::Borrowed(&data.context))
         } else {
@@ -758,7 +739,6 @@ impl BladeEngine {
             environment: config.app.env.as_str(),
             auth_user: &self.auth_user,
             facts: selected_updates.then_some(&facts),
-            old_input,
             budget: &budget,
             limits: self.options.limits,
             recorded_locale: replay.map(|data| data.locale.as_deref()),
@@ -902,8 +882,7 @@ struct RenderContext<'a, 'loader> {
     context: &'a Map<String, Json>,
     environment: &'a str,
     auth_user: &'a str,
-    facts: Option<&'a Arc<HelperFacts>>,
-    old_input: Option<&'a Map<String, Json>>,
+    facts: Option<&'a HelperFacts>,
     budget: &'a RenderBudget,
     limits: Limits,
     recorded_locale: Option<Option<&'a str>>,
@@ -924,7 +903,7 @@ impl<'a> RenderContext<'a, '_> {
         );
         request.budget = Some(self.budget.clone());
         if let Some(facts) = self.facts {
-            request = facts.attach_to(request, self.old_input);
+            request = facts.attach_to(request);
         }
         request
     }
