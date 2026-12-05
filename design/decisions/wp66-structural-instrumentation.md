@@ -53,7 +53,6 @@ impl StructuralRender {
     pub fn markers(self, enabled: bool) -> Self;
     pub fn frames(self, enabled: bool) -> Self;
     pub fn frame_state(self, state: StructuralFrameState) -> Self;
-    pub fn provisional_frames(self, enabled: bool) -> Self;
     pub fn observe<F>(self, sink: F) -> Self
     where F: for<'r> Fn(StructuralEvent<'r>) + Send + Sync + 'static;
 }
@@ -61,26 +60,8 @@ impl StructuralRender {
 /// Created by the host once per request. Clones share local state.
 #[derive(Clone, Default)]
 pub struct StructuralFrameState { /* private */ }
-pub struct StructuralFrameEffects { /* opaque, immutable, request-local */ }
-pub struct StructuralFrameSnapshot { /* opaque, immutable, request-local */ }
-impl StructuralFrameSnapshot {
-    pub fn as_frames(&self) -> StructuralFrames<'_>;
-}
-impl StructuralFrameEffects {
-    pub fn slice(&self, range: std::ops::Range<usize>) -> Option<Self>;
-}
 impl StructuralFrameState {
     pub fn new() -> Self;
-    pub fn from_snapshot(budget: &RenderBudget, snapshot: &StructuralFrameSnapshot)
-        -> Result<Self>;
-    pub fn snapshot(&self, budget: &RenderBudget) -> Result<StructuralFrameSnapshot>;
-    pub fn recording_position(&self) -> Option<usize>;
-    pub fn record<T>(
-        &self, budget: &RenderBudget, render: impl FnOnce() -> Result<T>,
-    ) -> Result<(T, StructuralFrameEffects)>;
-    pub fn replay(
-        &self, budget: &RenderBudget, effects: &StructuralFrameEffects,
-    ) -> Result<()>;
 }
 
 pub struct MountSite<'r> { /* private */ }
@@ -93,8 +74,6 @@ pub struct StructuralFrames<'r> { /* private */ }
 impl<'r> StructuralFrames<'r> {
     pub fn root_to_current(&self) -> &'r [StructuralFrame];
     pub fn current_is_null(&self) -> bool;
-    pub fn to_owned_snapshot(&self, budget: &RenderBudget)
-        -> Result<StructuralFrameSnapshot>;
 }
 pub struct StructuralFrame { /* private */ }
 impl StructuralFrame {
@@ -186,31 +165,6 @@ to create one per child. The sink gets borrowed facts, no mutable context,
 budget, writer, or return channel. Reject state mutation re-entry from observer
 delivery, including through a captured copy of the handle.
 
-### Invocation-bound discovery extensions
-
-The Laravel adapter adds an invocation method, not a stored attachment:
-
-```rust
-impl RecordedView {
-    pub fn into_response_with_discovery_extension<T: 'static>(
-        self, extension: T,
-    ) -> laravel::http::Response;
-}
-```
-
-Pass a possibly non-`Send` value, such as `StructuralRender`, only at conversion
-time. Do not store it in `RecordedView`, the shared allowance, the capture
-marker or the recipe. Preserve `RecordedView`'s 0.3.2 auto-traits, including
-`Send`, and leave ordinary `IntoResponse` unchanged. The method enters the
-existing request-validated, exact-live-view discovery scope for this
-conversion. The first matching render consumes the extension after creating its
-local budget from `SharedBudget`, or attaches it to the effective local budget
-if no shared allowance is supplied. Preserve the existing counters and
-ceilings. An unrelated view, subsequent claim or different request cannot see
-the extension, and the scope drops it if unclaimed. Recipe replay takes
-extensions only from its explicitly supplied budget and starts with a fresh
-handle. Neither the captured inputs nor the worker retains discovery extensions.
-
 ## One compile plan
 
 Lower a private plan in the existing compiler walk over the prepared parse. The parser
@@ -297,9 +251,9 @@ source, the two memo keys were the base plus `-0-row-a&amp;b` and
 [consumer's decision][consumer] motivated the exact transfer fixtures below.
 A separate call to `SupportCompiledWireKeys::compile` confirmed the quoted,
 single-quote, unquoted, script-text and free-text cases described above.
-Replay is an oxblade consumer contract, not part of this PHP probe. Both
-discovery and replay must yield the following ordered trace for this shape,
-with mount observations taken from the directive or component callback:
+The final B′ render must yield the following ordered trace for this shape,
+with mount observations taken from the inline directive or component callback.
+The discovery pass is not the key oracle:
 
 ```text
 Enter
@@ -447,124 +401,44 @@ Any duplicate-key diagnostic belongs in Oxwire, separately from oxblade's model.
   directly where possible. If a lazy or component callback overlaps re-entry, shallow
   copy the frame metadata and share immutable attribute payloads for that callback
   only. No event log or mutable handle leaves the renderer.
-- **Request frames and replay.** Pass the same request handle through synchronous
-  children, includes, slots, layouts and inline regions. Child evaluation can
-  change the next sibling's key. Standalone region entry uses the supplied request
-  handle, without inventing hooks for lexical ancestors. Do not share the handle
-  concurrently across independent requests or async tasks. For async discovery
-  use per-render working handles and the ordered resolution below. The handle can use local reference counting and
-  checked interior mutability. Hold no borrow across a host callback or recursive
-  render. Neither [WP57's shared render state][state] nor [WP62's shared budget][budget]
-  owns frame state.
+## Host contract for B′
 
-## Frame deltas in asynchronous discovery and replay
+Discovery prepares the tree. Render to collect pending mount addresses, run
+async mounts concurrently where independent, and recurse for grandchildren.
+Discovery markup, keys, once claims and stacks are scratch output. Do not sign
+them, use them as final identity, or deliver them to lifecycle callbacks.
+Discovery needs no structural frame extension on `RecordedView`; its
+auto-traits and discovery allowance path are unchanged.
 
-A delta is an immutable ordered tape of the native-equivalent frame operations
-that executed: open, start iteration, end iteration, close, and set-key with its
-owned evaluated value, including null. It is not a diff of the final top frame
-or a key string. It acts on the input frame stack, including its nullable
-current frame. Compose deltas by applying them left to right with the same
-state machine; they are not commutative. `record` returns the local render tape
-on success. `recording_position` marks its next operation and `slice` takes a
-validated half-open interval of that tape without copying payloads. Captured
-snapshots and tapes contain only immutable owned facts, suitable for transport
-across async tasks, unlike the live handle. Replay debits and applies each
-operation without evaluating an expression, writing markup, delivering an
-observer event or mounting a child.
+In the final render, resolve each mount address through the existing
+`Direct` prefix handler and synchronously render that prepared child **inline**,
+at the mount point. Use one fresh response budget, shared `RenderState` and
+host-owned `StructuralFrameState` across the whole tree. Compute the key from
+the live callback frames before entering the child. Execute child Blade hooks
+under those same frames. Shared once claims, pushes, sections, and yields
+take effect at native execution positions. Do not sort calls by their eventual
+output offsets or publish captured markup from discovery. Work in a captured
+section executes where captured, even if its bytes are yielded later. A
+prepared-address or input mismatch fails closed instead of silently mounting
+again. [Discovery plan][collector] · [B′][replay-order]
 
-Use the actual Oxwire collector ([discovery][collector], [B′][replay-order]).
-As it renders a parent, record each mount's stable address, explicit-key
-argument or compile base, provisional frame snapshot and cut in the parent's
-tape. Keep the parent's initial checkpoint and intervention cuts. Child
-evaluation produces its own tape and mount entries. Initial discovery can
-expand children concurrently using working handles initialized from provisional
-snapshots. In this collection mode, provisional frames feed only key collection,
-not a choice of view, a prop or a lifecycle decision. Record state operations
-even if a provisional input would fail a native frame transition and check such
-failures when applying the operation to the resolved input. Ordinary evaluation
-failures are not deferred.
+The host must run `mount` and `with()`/view-data once during preparation and
+reuse their completed state in the final inline render. Compute properties
+at most once per component instance per request, even when both Blade
+passes read them. Discovery must not dispatch final lifecycle callbacks or
+repeat native-observable user work. Run `rendered` exactly once, in the final
+render only, with the completed descendant markup, before dehydration and
+signing. oxblade provides synchronous rendering, borrowed structural facts
+and shared state handles. The host owns async preparation, memoization,
+lifecycle scheduling and the decision to publish a response.
 
-Use one resolution function for discovery and B′ replay. Starting at the
-parent checkpoint, advance through its tape, splice each preceding child's
-resolved subtree tape at its document-order cut, and freeze the corrected
-snapshot at the target entry with `state.snapshot(budget)` before composing
-its final key. This method returns the same read-only frame facts visible in
-live callbacks via `StructuralFrameSnapshot::as_frames`. Charge the visited
-frame count and any copied payload bytes/entries before retaining the snapshot.
-No observer runs and the live frame state is unchanged. Resolve nested
-entries recursively at their cuts under the corrected incoming state. This is
-the entry snapshot corrected by preceding child deltas **at their original
-positions**, not those deltas appended blindly to the raw entry snapshot.
-For example, a parent's intervening loop-tail reset must still clear a preceding
-child's key assignment. A recorded subtree is applied once, not both as a
-flattened tape and by walking its descendants a second time. Mount entries are
-provisional until all preceding rendered effects have been folded. Completion
-order of async work never determines a key.
-
-- **Initial render:** use the stable address, not the provisional automatic key,
-  for prepared-node lookup and slot grouping. Resolve keys before assembling
-  `memo.children`, signing snapshots or publishing the child's root key during
-  B′. Discovery-only markup and preliminary memo data are not final. Keep the
-  parent ID available during child preparation and finalize the key half of
-  `ParentLink` before signing. Current duplicate checks can run on resolved
-  keys. Mount preparation and guards do not need the final automatic key.
-- **Rendered hook:** the host must defer a component's `rendered` callback
-  until its whole subtree has expanded and every descendant key in the
-  callback's markup is final. Finalize from the descendants up, then call
-  `rendered` exactly once with the corrected markup, before finishing that
-  component's dehydration and signing. A callback can read and store a
-  descendant's root key. Provisional markup must never reach it, and B′ must
-  not call it a second time. This can delay the hook relative to synchronous
-  native mounting. It supersedes the discovery-HTML allowance in [decision
-  0011][replay-order]. oxblade provides metered snapshots and ordered frame
-  operations. The collector owns this lifecycle ordering and publishes the
-  corrected markup.
-- **Update:** resolve each child before the reuse lookup in the previous signed
-  child memo. Wait for preceding siblings that actually render in this request
-  to provide their deltas. Only re-rendered or newly mounted preceding siblings
-  contribute. **Reused (stub) children contribute no delta on an update, because
-  native doesn't run them. Same-request B′ replay re-applies recorded effects,
-  and later update requests never do.** At B′, a subtree already evaluated in
-  this request can skip evaluation and apply its saved effects at the recorded
-  cut. An executed subtree runs its hooks instead of applying them twice.
-- **Lazy and deferred children:** a placeholder has no automatic key dependency
-  during preparation. Resolve the key when the container is signed at final
-  render. Do not invent effects for a body that was never run.
-
-The mount-entry transcript is separate. A skipped same-request subtree contributes
-its saved mount entries at the original position, without running callbacks.
-Validate prepared invocation and inputs before applying effects ([WP60](wp60.md),
-[WP64](wp64.md)). Tapes and snapshots are request-local, not compile-cache entries
-or values persisted for the next update.
-
-### Public API fixture for a corrected sibling key
-
-In the two-sibling seed the parent has no frame operations between A and B.
-The collector captures its initial checkpoint with `state.snapshot(&budget)`.
-It captures B's provisional facts at mount entry via
-`context.structural_frames().unwrap().to_owned_snapshot(&budget)?` and the
-cut via `state.recording_position()`. To obtain A's effects, use
-`StructuralFrameState::from_snapshot` with A's entry snapshot and call
-`working.record(&budget, render_a)`. Here `render_a` enters a normal render
-with the working handle installed through `StructuralRender::frame_state`
-and a template that sets the key to `inside`. To resolve B:
-
-```rust
-let resolved = StructuralFrameState::from_snapshot(&budget, &parent_checkpoint)?;
-resolved.replay(&budget, &a_effects)?;
-let b_frames = resolved.snapshot(&budget)?;
-let frames = b_frames.as_frames();
-let observed = frames.root_to_current().last().and_then(StructuralFrame::attribute);
-assert!(matches!(observed, Some(ObservedAttribute::Text { value: "inside", .. })));
-assert_eq!(compose_b_key(&frames), "base-inside");
-```
-
-`compose_b_key` is the host's native composer with B's base fixed to `base`.
-Assert that the provisional B snapshot did not already contain `inside` and
-that replay gets the same corrected result. No private operation enum, state
-mutation, synthetic template callback or live borrow is needed to read the
-resolved key. With parent operations between A and B, replay their tape slice
-after A's effects and before taking B's snapshot.
+On updates, choose reuse from the prior signed memo using the live key at
+the mount point. A reused stub does not run child Blade, claim anything or
+change frames. Children that render do so inline with their completed state,
+as on the initial final render. Do not use throwaway discovery keys to
+authorize reuse or run observable mount work for a reused stub. No captured
+frame state or effect log is applied on either pass or carried into another
+request.
 
 ## Work and failure accounting
 
@@ -581,8 +455,7 @@ let an optimized component warmup or cached row bypass an event.
 | Each loop event | One unit before changing frame state or delivering the corresponding event, even without a sink. Iteration charge stays before iteration-start. No host call during error cleanup. |
 | Effective bag lookup | Before probing, including a miss, debit one unit plus the selector's UTF-8 byte length. Precompute its hash only if compatible with the bag's existing hasher. Use the ordinary lookup, not a bag scan or a new allocation. A miss does not debit event or retained-copy work. |
 | Evaluated attribute | One unit at the completed ordinary value or effective bag lookup hit, before replacing the current frame and delivering the event. Borrow the evaluated hook value for delivery. Charge every executed native-equivalent key-hook expression through normal evaluation. Before construction or copy, debit bytes appended to the key recipe accumulator and bytes plus entries/nodes visited for retained facts, using WP63's bounded owned-copy path for nested bag values. Never scan or copy the output buffer or the rest of the tag/bag. Ordinary output byte charging is unchanged. |
-| Recorded and replayed effects | Before retaining each executed effect, debit its operation and any payload bytes/entries copied. Bound cumulative recording by WP63. Before replaying each operation debit the normal hook work and retained-copy charges, even without an observer. Retained payloads may be shared immutably. No output charge for replay itself. |
-| Mount identity and callback snapshot | Borrow the ordinal/name with no scan or new dispatch. If a callback needs a shallow snapshot, debit the frame count before copying entries, share immutable payloads, and keep it only for that callback. Charge owned collector snapshots and working frame copies by visited frame count and copied payload bytes/entries. Snapshot access and event delivery borrow the already available data. |
+| Mount identity and callback snapshot | Borrow the ordinal/name with no scan or new dispatch. If a callback needs a shallow snapshot, debit the frame count before copying entries, share immutable payloads, and keep it only for that callback. Snapshot access and event delivery borrow the already available data. |
 | Bag-method registry probe | If a native bag reaches extension lookup and the active registry is nonempty, debit one unit plus the full method name's UTF-8 byte length before probing, on a hit or miss. Use hash lookup, not a linear name scan. An empty registry takes the existing path without an added debit. |
 | Registered bag method | In addition to its registry probe, one dispatch unit once a registered method is selected on a native bag, after eager arguments are evaluated and before argument validation/callback entry. Do not double debit expression dispatch. For `render_entry`, debit validation/serialization work by visited entries and bytes before construction/copy, bounded by the current remaining output. Writing the result to a template uses the normal output meter. |
 
@@ -591,7 +464,7 @@ attribute or call expression) and existing view/component chain. Failed debits d
 invoke the callback or write the affected marker. Already completed debits, writes
 within their existing capture boundaries, stack pushes and once claims are not rolled
 back. A failed marker write or effect debit aborts the affected output path.
-Do not publish an unsuccessful capture or replay a failed recording. State
+Do not publish an unsuccessful capture or partial response. State
 cleanup at request end never invokes callbacks or consumes the remaining work
 allowance. An ordinal/counter overflow is a spanned limit error, never a wrap.
 Host event sinks are trusted Rust observers and must not panic. WP63 does not meter
@@ -638,8 +511,8 @@ Run the consumer harness against native Livewire 4.4.11 before accepting
 either capability. Compare exact marker output bytes and the **ordered sequence
 of mount-entry calls**, including duplicate keys. Record at entry, before keyed
 stores or the memo can overwrite an occurrence. Compare that sequence separately
-for native, discovery and replay, using saved mount entries for a skipped replay
-subtree. Then compare memo contents and child reuse/identity across updates as
+for native and Oxwire's final inline pass. Discovery entries are for
+preparation only and are excluded from parity comparison. Then compare memo contents and child reuse/identity across updates as
 separate assertions. Use the same source-identity bytes for native base
 construction and a fresh compiler sequence for each fixture. Do not rewrite
 suffixes or normalize the generated keys. Compare failures as well as successful
@@ -651,21 +524,21 @@ recorded in the harness, not a separate table of engine exceptions.
 
 | Seed | Required coverage |
 | --- | --- |
-| Two keyed rows and a child mount | Escaped wrapper key and following row, discovery and replay. |
+| Two keyed rows and a child mount | Escaped wrapper key and following row, compared at final mount entry. |
 | Whole script loop, opener-only split, closer-only split, both ends split | Mounts inside and after the loops. Include flag toggles, zero rows, repeated sites and the script-split keyed row reorder. |
 | Forelse populated, empty, missing or excluded bare empty | Native arm hooks, later child key, and the excluded-empty insertion update. For a syntax-only native error record it as such rather than inventing a key. |
 | Includes of split loops | Two different loops including the same mount partial, and two includes of the same partial containing a split loop. Keep the second seed's native `base-0-0` and `base-0-0-0-0` observations. |
 | Exit through unpaired loop, nested continue, two-level switch break | Key-hook skips, depths and subsequent mounts. Compare marker bytes including skipped or repeated closes. |
-| Nested child changes sibling key | Use Oxwire's actual B′ collector. A sets the wrapper key to `inside` and B is unkeyed. Collect B before A expands and vary async completion order. Compare B's resolved `base-inside` against native at B's mount entry. Verify both same-request passes, and a variant with a parent tail reset between A and B. |
-| Rendered hook reads descendant key | Prepare B concurrently. B's `rendered` saves C's root key from its HTML argument. Resolve all B descendants before delivering the argument. Assert the saved value equals C's final published root key, the hook ran exactly once across discovery and B′, and the saved value survives dehydration. |
-| Update reuses A, renders B | First request renders A and B. On update reuse A as a stub and render B. Compare B's resolved key to native at mount entry. No prior-request A delta is applied. Test same-request B′ playback of the effects of children that actually rendered on that update separately. |
-| Selected mount's own key, keyed panel slot kept or discarded | Explicit sibling key, pre-slot bag hook, default and named slots. |
-| Tag and text quirks | Whitespace in end tag, literal parenthesis, raw/protected text, free-text key spellings, quoted/unquoted values, repeated exact spellings and single-quote capture. |
+| Nested child changes sibling key | Use the actual B′ collector. Render A inline to set `inside`, then compare B's live `base-inside` against native at B's mount entry. Vary discovery completion order. |
+| Rendered hook reads descendant key | Prepare B concurrently. B's final `rendered` saves C's root key from its HTML argument. Assert it matches C's published key, survives dehydration, and the callback ran exactly once. |
+| Update reuses A, renders B | First render A and B. On update reuse A as a stub and render B inline. Compare B at native mount entry. No A body or frame effects on update. |
+| Shared once across children | A and B use `@once('shared')`. B's guarded body would set `inside`. In the final pass B skips the body as native does. Compare B's bytes and C's live key. |
+| Captured mount before later sibling | Capture A in a section, mount B, then yield A. Compare native mount-entry order A then B and B's inherited `base-inside`, regardless of output order. |
 
 Generate combinations of loops, forelse/empty, break/continue, conditionals,
 script/style ranges splitting boundaries, repeated and nested includes,
 components and slots. Reorder and insert keyed rows across updates. Compare
-every generated case against native, including keys in discovery and replay.
+every generated case against native at final mount entry.
 Keep minimized failing combinations as additional seeds.
 
 **Native marker byte seeds.** Re-ran the same CLI harness on 4.4.11 with one
@@ -710,14 +583,10 @@ that outcome as an upstream limitation, not a reason to emit different bytes.
 2. **Smart keys on the same walk and registration.** Pass the native differential
    acceptance gate above. Also test cache identity and reuse, site ordinals,
    immutable snapshots, and budget exhaustion before each hook or bag lookup.
-   On one worker, run two requests through the actual `RecordedView` discovery
-   conversion path. Next to this test require a compile-time
-   `assert_send::<RecordedView>()` and keep the existing deferred-conversion
-   test using `Arc<Mutex<RecordedView>>`. In request 1, discovery sees the
-   extension and B′ replay
-   reproduces its keys on a fresh handle. In request 2, assert the initial frames
-   contain no request 1 effects. Also verify a same-name unrelated view cannot
-   consume the attachment intended for the recorded invocation.
+   On one worker, run two B′ responses and verify each final render starts
+   with fresh request frames, with none of the first response's effects in
+   the second. Keep the existing deferred-conversion test and a compile-time
+   `Send` assertion for `RecordedView`.
    Check equivalent optimized and reference paths, error recovery, and
    no additional key work when the capability is disabled.
 3. **Attribute-bag method registration.** Separate PR, no compile-plan dependency.
