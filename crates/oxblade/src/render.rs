@@ -810,19 +810,25 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok((captured, flow))
     }
 
-    // A lazy callback can catch the error and resume this same view. Keep durable
-    // writes to stacks, sections and fragments, but discard unfinished view setup.
+    // A rejected completion discards unfinished view setup without rolling
+    // back completed effects. Other caught errors keep the legacy behavior.
     fn recoverable_capture<'p>(
         &mut self,
         nodes: &'p [Node],
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a, 'p>,
     ) -> Result<(Buffer, Flow)> {
+        if self.region_state.is_none() {
+            return self.capture(nodes, eval, state);
+        }
         let pending_layouts = state.layouts.len();
         let slots = self.slots.last().cloned();
         let replacements = self.translation_replacements.clone();
         let result = eval.with_capture_imports(|eval| self.capture(nodes, eval, state));
-        if result.is_err() {
+        if result
+            .as_ref()
+            .is_err_and(crate::error::is_completion_inside_capture)
+        {
             state.layouts.truncate(pending_layouts);
             if let Some((frame, previous)) = self.slots.last_mut().zip(slots) {
                 *frame = previous;

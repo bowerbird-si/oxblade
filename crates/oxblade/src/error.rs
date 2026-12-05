@@ -86,3 +86,9 @@ impl std::error::Error for Error {}
 
 /// The result of an engine operation.
 pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) const COMPLETION_INSIDE_CAPTURE: &str = "cannot complete a region inside a capture";
+
+pub(crate) fn is_completion_inside_capture(error: &Error) -> bool {
+    error.kind == ErrorKind::Render && error.message == COMPLETION_INSIDE_CAPTURE
+}

@@ -421,7 +421,10 @@ impl<'a> Evaluator<'a> {
     ) -> Result<T> {
         let imports = self.aliases.clone();
         let result = run(self);
-        if result.is_err() {
+        if result
+            .as_ref()
+            .is_err_and(crate::error::is_completion_inside_capture)
+        {
             self.aliases = imports;
         }
         result

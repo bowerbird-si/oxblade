@@ -438,7 +438,7 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
             return Err(error("cannot complete a region outside a region body"));
         }
         if !self.region_output || self.stacks.is_capturing() {
-            return Err(error("cannot complete a region inside a capture"));
+            return Err(error(crate::error::COMPLETION_INSIDE_CAPTURE));
         }
         let completion = self
             .region_completion

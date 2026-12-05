@@ -2381,3 +2381,61 @@ fn rejected_completion_recovery(
         })
         .unwrap()
 }
+
+#[test]
+fn caught_helper_error_without_regions_preserves_legacy_layout_output() {
+    let source = "<head/>@recover()@extends('frame'){{ undefined_helper() }}@endrecover\n<tail/>";
+    let env = helper_error_recovery(MemoryLoader::new().view("frame", "<frame/>")).build();
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "<head/>F<tail/>\n<frame/>"
+    );
+}
+
+#[test]
+fn caught_helper_error_inside_region_preserves_import_alias_changes() {
+    let env = helper_error_recovery(MemoryLoader::new())
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .helper("package::outer", Arc::new(|_| Ok(Value::string("outer"))))
+        .helper("package::inner", Arc::new(|_| Ok(Value::string("inner"))))
+        .build();
+    let source = concat!(
+        "@part()@use(package::outer as msg)",
+        "@recover()@use(package::inner as msg){{ undefined_helper() }}@endrecover\n",
+        "{{ msg() }}@endpart"
+    );
+    assert_eq!(env.render_str(source, ValueMap::new()).unwrap(), "Finner");
+}
+
+#[test]
+fn caught_helper_error_inside_region_preserves_completed_slot_content() {
+    let env = helper_error_recovery(
+        MemoryLoader::new().view("components.card", "<card>{{ heading }}{{ slot }}</card>"),
+    )
+    .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+    .unwrap()
+    .build();
+    let source = concat!(
+        "@part()<x-card><x-slot:heading><original/></x-slot:heading>",
+        "@recover()<x-slot:heading><replacement/></x-slot:heading>",
+        "{{ undefined_helper() }}@endrecover\n",
+        "</x-card>@endpart"
+    );
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "<card><replacement/>F</card>"
+    );
+}
+
+fn helper_error_recovery(
+    loader: MemoryLoader,
+) -> oxblade::engine::EnvironmentBuilder<MemoryLoader> {
+    Environment::builder(loader)
+        .block_directive_fn_lazy("recover", "endrecover", |_, body, out, _| {
+            let error = body.render().unwrap_err();
+            assert!(error.message.contains("undefined_helper"), "{error}");
+            out.raw("F")
+        })
+        .unwrap()
+}

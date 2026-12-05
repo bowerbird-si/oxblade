@@ -32,7 +32,8 @@ without evaluating the body or clearing the request. A caught capture error
 discards the failed output but does not refund work already charged. With a
 shared `RenderState`, completed pushes and once claims remain on the handle.
 Pending layout requests, import aliases, component slot contents and translation
-replacements are restored when a lazy capture fails and the caller recovers.
+replacements are restored to the capture-start snapshot when a caller recovers
+from a rejected completion. Other caught errors retain the pre-completion behavior.
 Plain-text mode prohibits region body capture even for opted-in regions.
 
 The opt-in is part of the existing region registration in `CompileConfig` and
