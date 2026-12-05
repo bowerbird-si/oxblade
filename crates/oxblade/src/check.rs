@@ -1,11 +1,20 @@
 //! Static checking of parsed Blade templates against application-provided shapes.
 
+mod components;
 mod diagnostics;
 mod expressions;
 mod registrations;
 mod signatures;
 mod templates;
 mod types;
+
+pub use components::ClassComponentCheck;
+
+/// Support for component metadata emitted by the proc macro.
+#[doc(hidden)]
+pub mod __private {
+    pub use super::components::ComponentMetadata;
+}
 
 pub use diagnostics::{Diagnostic, DiagnosticKind, Fix, Report};
 
@@ -139,9 +148,14 @@ pub trait Resolver {
         false
     }
 
-    /// Whether this source is a class-component view whose callable bindings are not known.
+    /// Legacy source hint. The checker uses `class_component` instead to follow render paths.
     fn has_runtime_component_bindings(&self, _template: Span) -> bool {
         false
+    }
+
+    /// Describes the effective class registration for a tag, after alias resolution.
+    fn class_component(&self, _name: &str) -> Option<&ClassComponentCheck> {
+        None
     }
 
     /// Returns per-view bindings from creators and composers in runtime order.
@@ -301,6 +315,19 @@ impl<'a> Checker<'a> {
         roots: impl IntoIterator<Item = (&'b Template, &'b Scope)>,
         untyped: impl IntoIterator<Item = (&'b str, &'b Template)>,
     ) -> Report {
+        self.check_views_with_classes(roots, untyped, [])
+    }
+
+    /// Checks modelled roots, registered class view entry points, and remaining discovered sources.
+    ///
+    /// The class names are effective registry keys. Their view scopes are kept separate from
+    /// any ordinary include or modelled entry point for the same template.
+    pub fn check_views_with_classes<'b>(
+        &self,
+        roots: impl IntoIterator<Item = (&'b Template, &'b Scope)>,
+        untyped: impl IntoIterator<Item = (&'b str, &'b Template)>,
+        classes: impl IntoIterator<Item = &'b str>,
+    ) -> Report {
         let mut run = Run::new(self);
         for (template, scope) in roots {
             let mut env = run.root();
@@ -326,6 +353,9 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+        }
+        for name in classes {
+            run.class_root(name);
         }
         for (name, template) in untyped {
             if run.visited.contains(&template.span.file.0) {
@@ -371,6 +401,7 @@ struct Run<'a, 'config> {
     frames: Vec<Frame>,
     active: Vec<Span>,
     visited: BTreeSet<u32>,
+    checked_classes: BTreeSet<String>,
     memo: BTreeMap<(u32, u32, u32), Vec<Memo>>,
 }
 
@@ -382,6 +413,7 @@ impl<'a, 'config> Run<'a, 'config> {
             frames: Vec::new(),
             active: Vec::new(),
             visited: BTreeSet::new(),
+            checked_classes: BTreeSet::new(),
             memo: BTreeMap::new(),
         }
     }

@@ -168,6 +168,18 @@ fn optional_and_overloaded_string_methods_check_the_same_calls_they_render() {
         ("'abc'.substr_replace(None, None, None)", true),
         ("'abc'.substr_replace(7)", false),
         ("'abc'.substr_replace(['x']).upper()", true),
+        ("'abc'.substr_replace({ first: 'x' }).upper()", true),
+        ("'abc'.substr_replace([None]).upper()", true),
+        ("'abc'.substr_replace({ first: None }).upper()", true),
+        ("'abc'.substr_replace(Some([None])).upper()", true),
+        ("'abc'.substr_replace(Some({ first: 'x' })).upper()", true),
+        ("'abc'.substr_replace(['x'], [0])", false),
+        ("'abc'.ucwords(None).upper()", true),
+        ("'abc'.replace(['a'], ['x'])", false),
+        ("'abc'.replace_with(['a'], ['x'])", true),
+        ("str::substr_replace('abc', { first: None }).upper()", true),
+        ("str::substr_replace('abc', 'x', [0])", false),
+        ("str::substr_replace(['abc'], ['x'], [0]).join(',')", true),
         ("'abc'.substr_replace('x', false)", false),
         ("'abc'.deduplicate('_')", true),
         ("'abc'.deduplicate(None)", false),
@@ -327,6 +339,49 @@ fn optional_numeric_date_and_collection_calls_have_rendered_counterparts() {
             );
             check_pair(&env, &call, false, &mut failures);
         }
+    }
+    for (call, accepted) in [
+        ("collect('blue').first()", true),
+        ("collect('blue').map(|x| x).first()", true),
+        (
+            "collect({ first: 'blue' }).filter(None).map(|x| x).get('first')",
+            true,
+        ),
+        (
+            "collection::from_json('[1,2]').map(|x| x).values().join(',')",
+            true,
+        ),
+        ("collect('blue').first(None, false)", true),
+        ("collect('blue').get('missing', false)", true),
+        ("collect([1, 2]).reject(1).join(',', None)", true),
+        ("collect([{ n: 1 }]).sole('n', '==', 1)", true),
+        ("collect([{ n: 1 }]).every('n', 1)", true),
+        ("collect([{ n: 1 }]).partition('n', 1)", true),
+        (
+            "collect([{ n: 1 }]).where_in('n', { first: 1 }, true)",
+            true,
+        ),
+        ("collect([1, 2]).sliding()", true),
+        ("collect([1, 2]).cross_join()", true),
+        ("collect([1, 2]).contains_one_item(|x| x == 2)", true),
+        (
+            "collect([[1], [2]]).map_spread(|item, key| item + key)",
+            true,
+        ),
+        ("collect('blue').map(|| 'red').join(',')", true),
+        ("collect('blue').map()", false),
+        ("collect('blue').unknown()", false),
+        ("collect('blue').map(|x| x).join(',', 1)", false),
+        ("collect([{ n: 1 }]).where_strict('n')", false),
+        ("collect([{ n: 1 }]).contains_strict('n', '==', 1)", false),
+        ("collect('blue').get(true)", false),
+    ] {
+        check_pair(
+            &env,
+            &format!("@let(result = {call})"),
+            accepted,
+            &mut failures,
+        );
     }
     for name in [
         "contains",

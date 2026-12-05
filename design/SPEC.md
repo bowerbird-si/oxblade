@@ -2422,7 +2422,9 @@ pub struct CityShow {
   map, struct, enum, closure, range, paginator, service and `Any` (for `serde_json::Value` fields, with a
   warning). Inference is bidirectional where it must be: a collection method pushes its element, key and
   value types into a closure's parameters and takes the closure's result type back (`filter`, `map`,
-  `reduce`, `map_with_keys`); `loop.parent` is a `Loop` inside a nested loop, not an `Option`; a fixed-length
+  `reduce`, `map_with_keys`). Collection calls accept a list/map union, preserve both possible
+  shapes through shape-preserving methods, and infer a list for `collect` of a known scalar.
+  `loop.parent` is a `Loop` inside a nested loop, not an `Option`; a fixed-length
   list literal fits a tuple type (`[['Libraries', url], [name, None]]` for `Vec<(String, Option<String>)>`),
   since PHP has no tuples. There is no inference across templates. Helpers and methods declare optional
   trailing parameters as `Option<T>` and variadic ones as a final slice, so `number_format(n)` and
@@ -2433,10 +2435,13 @@ pub struct CityShow {
   `resources/views/**/*.blade.html` on disk and the registered view catalogue. It first visits linked
   model roots and their dependencies, then checks the other discovered sources with caller data marked
   as unknown. Package directories and embedded views that the finder cannot enumerate can be
-  supplied through the checker source catalogue. When a registered class component's default
-  view or its ordinary includes contain a bare call without a known binding, the checker checks
-  its arguments and reports the call as unchecked. Class methods and custom view selection can depend on the
-  instance, which the checker does not construct.
+  supplied through the checker source catalogue. Registered default class views are separate entry
+  points. The `#[component]` macro supplies projected prop names and exposed method names and arities.
+  These bindings follow ordinary includes and layouts, including partials with `@props`, but do not
+  leak to an isolated include or to the same template reached from an ordinary page. Computed targets
+  and custom output hooks are unchecked at the caller. A registration without metadata can have an
+  unchecked bare call in its possible default view on the class path only. The checker never constructs
+  the class to find its bindings. Migration markers are errors even with runtime-dependent bindings.
 - **Partials included from many places** are checked once per distinct caller scope, memoized, and one typo
   is reported once with the list of callers. Because method calls are resolved from static types, the
   compiler likewise **specializes** a partial or component per distinct input type and caches one program per

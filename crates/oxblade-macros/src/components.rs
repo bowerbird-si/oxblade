@@ -116,6 +116,7 @@ pub(crate) fn field_macro(input: &DeriveInput, engine: &TokenStream) -> syn::Res
 
     let mut inject = Vec::new();
     let mut expose = Vec::new();
+    let mut projected = Vec::new();
     for field in &fields {
         let syn::Member::Named(ident) = &field.member else {
             continue;
@@ -130,6 +131,7 @@ pub(crate) fn field_macro(input: &DeriveInput, engine: &TokenStream) -> syn::Res
         {
             inject.push(quote!($instance.#ident = $services.get()?;));
         } else if !field.attrs.skip_serializing() {
+            projected.push(quote!((#name, #rename)));
             expose.push(quote! {
                 if !$except.contains(&#name) && !$except.contains(&#rename) {
                     output.insert(#name.into(), #engine::render::components::serialize_value(&$instance.#ident)?);
@@ -142,6 +144,7 @@ pub(crate) fn field_macro(input: &DeriveInput, engine: &TokenStream) -> syn::Res
         #[allow(unused_macros)]
         macro_rules! #projection {
             (inject $instance:ident, $services:ident) => {{ #(#inject)* Ok(()) }};
+            (projected) => { &[#(#projected),*] };
             (fields $instance:ident, $except:ident) => {{
                 let mut output = #engine::value::ValueMap::new();
                 #(#expose)*
@@ -201,6 +204,8 @@ fn implementation(
     let runtime = quote!(#engine::render::components);
     let mut hooks = Vec::new();
     let mut method_names = Vec::new();
+    let mut checked_methods = Vec::new();
+    let mut extra_view_data = false;
     let mut arms = Vec::new();
     let mut render = None;
     for member in &mut item.items {
@@ -246,6 +251,7 @@ fn implementation(
                 });
             }
             "view" => {
+                extra_view_data = true;
                 let args = view_args(method)?;
                 let call = call_result(method, quote!(self.view(#(#args),*)));
                 hooks.push(quote! {
@@ -274,12 +280,19 @@ fn implementation(
                 render = Some(render_hook(method, &runtime)?);
             }
             _ if exposed && !except.contains(&label) => {
+                let arity = method.sig.inputs.len().saturating_sub(1);
+                checked_methods.push(quote!((#label, #arity)));
                 method_names.push(label);
                 arms.push(method_arm(method, &runtime, engine)?);
             }
             _ => {}
         }
     }
+    let checked_view = if render.is_none() {
+        quote!(::core::option::Option::Some(#default_view))
+    } else {
+        quote!(::core::option::Option::None)
+    };
     let render =
         render.unwrap_or_else(|| quote!(Ok(#runtime::ComponentRender::View(#default_view.into()))));
     let projection = field_macro_name(type_name(&ty)?);
@@ -330,6 +343,17 @@ fn implementation(
         }
 
         #engine::shape::__private::submit! { <#ty>::OXBLADE_COMPONENT }
+        #engine::shape::__private::submit! {
+            #engine::check::__private::ComponentMetadata {
+                registration: <#ty>::OXBLADE_COMPONENT,
+                default_view: #checked_view,
+                describe: <#ty as #engine::Shape>::serialize_shape,
+                fields: #projection!(projected),
+                except: &[#(#except),*],
+                methods: &[#(#checked_methods),*],
+                extra_view_data: #extra_view_data,
+            }
+        }
     })
 }
 

@@ -46,6 +46,30 @@ fn list_or_map() -> Ty {
     Ty::Union(vec![Ty::list(Ty::Any), Ty::map(Ty::String, Ty::Any)])
 }
 
+fn attribute_data() -> Ty {
+    Ty::Union(vec![
+        Ty::list(Ty::Any),
+        Ty::map(Ty::Union(vec![Ty::Int, Ty::String]), Ty::Any),
+    ])
+}
+
+fn scalar_or_array(item: Ty) -> Ty {
+    Ty::Union(vec![
+        item.clone(),
+        Ty::list(item.clone()),
+        Ty::map(Ty::Any, item),
+    ])
+}
+
+fn nullable_scalar_or_array(item: Ty) -> Ty {
+    Ty::Union(vec![
+        item.clone(),
+        Ty::list(item.clone().optional()),
+        Ty::map(Ty::Any, item.optional()),
+    ])
+    .optional()
+}
+
 fn helper(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
@@ -63,7 +87,16 @@ fn helper(name: &str) -> Option<Builtin> {
             "replace_array" => a(3, vec![String, Ty::list(String.optional()), String], String),
             "remove" | "remove_with" => a(2, vec![keys(), String, Bool], String),
             "swap" => a(2, vec![Ty::map(String, String), String], String),
-            "substr_replace" | "substr_replace_values" => a(2, vec![Any, Any, Any, Any], Any),
+            "substr_replace" | "substr_replace_values" => a(
+                2,
+                vec![
+                    nullable_scalar_or_array(String),
+                    nullable_scalar_or_array(String),
+                    nullable_scalar_or_array(Int),
+                    nullable_scalar_or_array(Int),
+                ],
+                Any,
+            ),
             "replace_matches" => a(3, vec![keys(), Any, String, Int], String),
             "match" | "match_first" => a(2, vec![String, String], String),
             "match_all" => a(2, vec![String, String], Ty::list(String)),
@@ -374,7 +407,11 @@ fn string_method(name: &str) -> Option<Builtin> {
         "substr" => a(1, vec![Int, Int.optional(), String.optional()], String),
         "substr_replace" | "substr_replace_values" => a(
             1,
-            vec![keys().optional(), Int.optional(), Int.optional()],
+            vec![
+                nullable_scalar_or_array(String),
+                Int.optional(),
+                Int.optional(),
+            ],
             String,
         ),
         "substr_count" => a(1, vec![String, Int, Int.optional()], Int),
@@ -490,11 +527,24 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
         Attributes => match name {
             "class" | "style" => a(
                 1,
-                vec![Union(vec![Text, Html, Bool, list_or_map()]).optional()],
+                vec![
+                    Union(vec![
+                        Text,
+                        Html,
+                        Bool,
+                        Ty::list(Any),
+                        Ty::map(Union(vec![Int, String]), Any),
+                    ])
+                    .optional(),
+                ],
                 Attributes,
             ),
-            "merge" => a(0, vec![list_or_map(), Bool], Attributes),
-            "set_attributes" => a(1, vec![Union(vec![Attributes, list_or_map()])], Attributes),
+            "merge" => a(0, vec![attribute_data(), Bool], Attributes),
+            "set_attributes" => a(
+                1,
+                vec![Union(vec![Attributes, attribute_data()])],
+                Attributes,
+            ),
             "offset_set" => a(2, vec![String, Any], Attributes),
             "offset_unset" => a(1, vec![String], Attributes),
             "offset_get" => a(1, vec![String], Any),
@@ -676,22 +726,105 @@ pub(super) fn printable(ty: &Ty) -> bool {
 }
 
 struct Collection {
-    key: Ty,
     item: Ty,
-    keyed: bool,
+    list: bool,
+    map_key: Option<Ty>,
 }
 
 impl Collection {
+    fn key(&self) -> Ty {
+        match (&self.map_key, self.list) {
+            (Some(key), true) => union(Ty::Int, key.clone()),
+            (Some(key), false) => key.clone(),
+            (None, _) => Ty::Int,
+        }
+    }
+
     fn preserving(&self, item: Ty) -> Ty {
-        if self.keyed {
-            Ty::map(self.key.clone(), item)
-        } else {
-            Ty::list(item)
+        match (&self.map_key, self.list) {
+            (Some(key), true) => union(Ty::list(item.clone()), Ty::map(key.clone(), item)),
+            (Some(key), false) => Ty::map(key.clone(), item),
+            (None, _) => Ty::list(item),
         }
     }
 }
 
 impl Run<'_, '_> {
+    fn collection_shape(&self, ty: &Ty) -> Option<Collection> {
+        self.collection_shape_bounded(ty, &mut 128)
+    }
+
+    fn collection_shape_bounded(&self, ty: &Ty, remaining: &mut usize) -> Option<Collection> {
+        *remaining = remaining.checked_sub(1)?;
+        let collection = match self.resolve(ty) {
+            Ty::List(item, _) => Collection {
+                list: true,
+                item: *item,
+                map_key: None,
+            },
+            Ty::ListLiteral(items) | Ty::Tuple(items) => Collection {
+                list: true,
+                item: items.into_iter().reduce(union).unwrap_or(Ty::Infer),
+                map_key: None,
+            },
+            Ty::Map(key, item) => Collection {
+                list: false,
+                item: *item,
+                map_key: Some(*key),
+            },
+            Ty::Record(fields) => Collection {
+                list: false,
+                item: fields.into_values().reduce(union).unwrap_or(Ty::Infer),
+                map_key: Some(Ty::String),
+            },
+            Ty::Union(types) => {
+                let mut types = types.iter();
+                let mut combined = self.collection_shape_bounded(types.next()?, remaining)?;
+                for ty in types {
+                    let branch = self.collection_shape_bounded(ty, remaining)?;
+                    combined.list |= branch.list;
+                    combined.item = union(combined.item, branch.item);
+                    if let Some(key) = branch.map_key {
+                        combined.map_key = Some(union(combined.map_key.unwrap_or(Ty::Infer), key));
+                    }
+                }
+                combined
+            }
+            _ => return None,
+        };
+        Some(collection)
+    }
+
+    fn collected(&self, input: &Ty, remaining: &mut usize) -> Ty {
+        let Some(next) = remaining.checked_sub(1) else {
+            return list_or_map();
+        };
+        *remaining = next;
+        match self.resolve(input) {
+            ty @ (Ty::List(..)
+            | Ty::ListLiteral(_)
+            | Ty::Tuple(_)
+            | Ty::Map(..)
+            | Ty::Record(_)) => ty,
+            Ty::Null => Ty::list(Ty::Infer),
+            Ty::Absent(inner) | Ty::Option(inner) => {
+                union(self.collected(&inner, remaining), Ty::list(Ty::Infer))
+            }
+            Ty::Union(types) => {
+                let mut result = Ty::Infer;
+                for ty in types {
+                    if *remaining == 0 {
+                        return list_or_map();
+                    }
+                    result = union(result, self.collected(&ty, remaining));
+                }
+                result
+            }
+            ty if ty.unknown() => list_or_map(),
+            ty => Ty::list(ty),
+        }
+    }
+
     pub(super) fn check_signature(
         &mut self,
         name: &str,
@@ -780,19 +913,24 @@ impl Run<'_, '_> {
             return self.call_value(bound, &args.values, span, env);
         };
         let name = path.join("::");
+        if name == "todo" {
+            self.arguments(&args.values, env);
+            self.error("migration-todo", span, "unresolved migration TODO");
+            return Ty::Error;
+        }
         if env.bindings.contains_key(&name) {
             let bound = self.expr(callee, env);
             return self.call_value(bound, &args.values, span, env);
         }
+        if let Some(signature) = env.helpers.get(&name).cloned() {
+            return self.check_signature(&name, &signature, &args.values, span, env);
+        }
         if path.len() == 1 && env.runtime_component_callables {
-            if let Some(signature) = env.helpers.get(&name).cloned() {
-                return self.check_signature(&name, &signature, &args.values, span, env);
-            }
             self.arguments(&args.values, env);
             self.unchecked(
                 "runtime-component-call",
                 callee.span,
-                format!("call to `{name}` may use a class component's exposed methods"),
+                format!("call to `{name}` depends on runtime component bindings"),
             );
             return Ty::Any;
         }
@@ -818,11 +956,6 @@ impl Run<'_, '_> {
                     .optional();
             }
             "format" => return self.format(values, span, env),
-            "todo" => {
-                self.arguments(values, env);
-                self.error("migration-todo", span, "unresolved migration TODO");
-                return Ty::Error;
-            }
             "php::array_filter" | "php::array_values" => {
                 let max = if name == "php::array_filter" { 2 } else { 1 };
                 self.arity(&name, values.len(), 1, Some(max), span);
@@ -857,11 +990,7 @@ impl Run<'_, '_> {
             signature
         });
         if builtin.is_none() || registered_precedes_builtin(&name) {
-            let registration = env
-                .helpers
-                .get(&name)
-                .or_else(|| self.config.helpers.get(&name));
-            if let Some(signature) = registration {
+            if let Some(signature) = self.config.helpers.get(&name) {
                 let signature = signature.clone();
                 return self.check_signature(&name, &signature, values, span, env);
             }
@@ -893,7 +1022,7 @@ impl Run<'_, '_> {
                 "static array argument and result types are checked at runtime",
             );
         }
-        if let Some(sig) = if name == "vite"
+        if let Some(mut sig) = if name == "vite"
             && actual.first().is_some_and(|ty| {
                 matches!(
                     self.resolve(ty),
@@ -906,6 +1035,28 @@ impl Run<'_, '_> {
         } && (!ADAPTER_HELPERS.contains(&name.as_str())
             || self.config.resolver.framework_helper_available(&name))
         {
+            match name.as_str() {
+                "collect" | "collection::make" | "collection::wrap" => {
+                    sig.returns = self.collected(actual.first().unwrap_or(&Ty::Null), &mut 128);
+                }
+                "str::ucwords" | "str::ucwords_with"
+                    if actual.get(1).is_some_and(|ty| self.resolve(ty) == Ty::Null) =>
+                {
+                    sig.returns = Ty::String;
+                }
+                "str::substr_replace" | "str::substr_replace_values" => {
+                    if let Some(subject) = actual.first() {
+                        if !subject.unknown() && self.fits(subject, &Ty::String.optional()) {
+                            sig.parameters[2] = Ty::Int.optional();
+                            sig.parameters[3] = Ty::Int.optional();
+                            sig.returns = Ty::String;
+                        } else if let Some(collection) = self.collection_shape(subject) {
+                            sig.returns = collection.preserving(Ty::String);
+                        }
+                    }
+                }
+                _ => {}
+            }
             return self.apply(&name, sig, values, &actual, span);
         }
         self.error(
@@ -966,7 +1117,7 @@ impl Run<'_, '_> {
         match bound {
             Ty::Attributes => self.apply(
                 "attribute bag",
-                Builtin::new(0, vec![list_or_map()], Ty::Html),
+                Builtin::new(0, vec![attribute_data()], Ty::Html),
                 args,
                 &actual,
                 span,
@@ -1056,7 +1207,7 @@ impl Run<'_, '_> {
         if resolved == Ty::Slot && name == "has_actual_content" {
             self.arity(name, values.len(), 0, Some(1), span);
             if let Some(callback) = values.first() {
-                self.attribute_callback(callback, &[Ty::String], env);
+                self.callback(callback, &[Ty::String], env);
             }
             for extra in values.iter().skip(1) {
                 self.expr(extra, env);
@@ -1067,7 +1218,7 @@ impl Run<'_, '_> {
             self.arity(name, values.len(), 2, Some(3), span);
             if let Some(condition) = values.first() {
                 let actual = if matches!(condition.kind, ExprKind::Closure { .. }) {
-                    self.attribute_callback(condition, &[Ty::Attributes], env)
+                    self.callback(condition, &[Ty::Attributes], env)
                 } else {
                     match self.expr(condition, env) {
                         Ty::Closure(params, result) => {
@@ -1096,8 +1247,7 @@ impl Run<'_, '_> {
             let mut returns = Ty::Infer;
             for index in 0..2 {
                 let returned = values.get(index + 1).map_or(Ty::Attributes, |callback| {
-                    let result =
-                        self.attribute_callback(callback, &[Ty::Attributes, Ty::Bool], env);
+                    let result = self.callback(callback, &[Ty::Attributes, Ty::Bool], env);
                     match self.resolve(&result) {
                         Ty::Null => Ty::Attributes,
                         Ty::Option(inner) => union(*inner, Ty::Attributes),
@@ -1141,7 +1291,7 @@ impl Run<'_, '_> {
         if resolved == Ty::Attributes && name == "filter" {
             self.arity(name, values.len(), 1, Some(1), span);
             if let Some(callback) = values.first() {
-                let result = self.attribute_callback(callback, &[Ty::Any, Ty::String], env);
+                let result = self.callback(callback, &[Ty::Any, Ty::String], env);
                 self.require(&result, &Ty::Bool, callback.span, "closure-result");
             }
             for extra in values.iter().skip(1) {
@@ -1167,7 +1317,15 @@ impl Run<'_, '_> {
             {
                 *parameter = Ty::String;
             }
-            if values.is_empty() && string_result_without_arg(name) {
+            if resolved == Ty::String && name == "replace" && values.len() == 2 {
+                sig.parameters[..2].fill(Ty::String);
+            }
+            if values.is_empty() && string_result_without_arg(name)
+                || matches!(name, "ucwords" | "ucwords_with")
+                    && actual
+                        .first()
+                        .is_some_and(|ty| self.resolve(ty) == Ty::Null)
+            {
                 sig.returns = Ty::String;
             }
             if resolved == Ty::Date && name == "locale" && values.is_empty() {
@@ -1196,13 +1354,7 @@ impl Run<'_, '_> {
             }
             return self.apply(name, sig, values, &actual, span);
         }
-        if matches!(
-            resolved,
-            Ty::List(..) | Ty::ListLiteral(_) | Ty::Map(..) | Ty::Record(_)
-        ) {
-            let (key, item) = self.iterable(&resolved, receiver.span);
-            let keyed = matches!(resolved, Ty::Map(..) | Ty::Record(_));
-            let collection = Collection { key, item, keyed };
+        if let Some(collection) = self.collection_shape(&resolved) {
             if matches!(name, "push" | "prepend" | "insert" | "retain" | "pop") {
                 return self.mutation(receiver, &collection, name, args, span, env);
             }
@@ -1242,7 +1394,7 @@ impl Run<'_, '_> {
         Ty::Error
     }
 
-    fn attribute_callback(&mut self, expr: &Expr, arguments: &[Ty], env: &mut Environment) -> Ty {
+    fn callback(&mut self, expr: &Expr, arguments: &[Ty], env: &mut Environment) -> Ty {
         match &expr.kind {
             ExprKind::Closure { params, .. } if params.is_empty() => self.closure(expr, &[], env),
             _ => self.closure(expr, arguments, env),
@@ -1260,6 +1412,7 @@ impl Run<'_, '_> {
     ) -> Ty {
         let root = self.mutable_target(receiver, env);
         let values = &args.values;
+        let key = collection.key();
         let count = match name {
             "insert" => 2,
             "pop" => 0,
@@ -1269,13 +1422,12 @@ impl Run<'_, '_> {
         let mut inferred = None;
         for (index, arg) in values.iter().enumerate() {
             if name == "retain" && index == 0 {
-                let result =
-                    self.closure(arg, &[collection.item.clone(), collection.key.clone()], env);
+                let result = self.closure(arg, &[collection.item.clone(), key.clone()], env);
                 self.require(&result, &Ty::Bool, arg.span, "closure-result");
             } else {
                 let actual = self.expr(arg, env);
                 let expected = if name == "insert" && index == 0 {
-                    &collection.key
+                    &key
                 } else {
                     &collection.item
                 };
@@ -1288,7 +1440,7 @@ impl Run<'_, '_> {
         if let Some(root) = root {
             env.write(&root, inferred);
         }
-        if name == "pop" || name == "insert" && collection.keyed {
+        if name == "pop" || name == "insert" && collection.map_key.is_some() {
             collection.item.clone().optional()
         } else {
             Ty::Null
@@ -1305,8 +1457,8 @@ impl Run<'_, '_> {
     ) -> Option<Ty> {
         use Ty::*;
         let item = &collection.item;
-        let key = &collection.key;
-        let signature = collection_signature(name, args.len(), item, key)?;
+        let key = &collection.key();
+        let signature = collection_signature(name, args.len(), collection)?;
         let reduce_initial = matches!(name, "reduce" | "reduce_with_keys")
             .then(|| args.get(1).map(|arg| self.expr(arg, env)).unwrap_or(Null));
         self.arity(name, args.len(), signature.min, signature.max, span);
@@ -1322,33 +1474,54 @@ impl Run<'_, '_> {
             };
             let actual = match parameter {
                 Some(Param::Selector) => self.selector(arg, item, key, env),
-                Some(Param::Predicate) => {
-                    let result = self.closure(arg, &[item.clone(), key.clone()], env);
+                Some(Param::PredicateOrSelector) => {
+                    let result = self.selector(arg, item, key, env);
                     self.require(&result, &Bool, arg.span, "closure-result");
                     result
                 }
-                Some(Param::ItemOrPredicate) => {
-                    let actual = self.expr(arg, env);
-                    self.require(&actual, item, arg.span, "argument-type");
-                    actual
+                Some(Param::NullablePredicate)
+                    if matches!(operand(arg).kind, ExprKind::Literal(Literal::Null)) =>
+                {
+                    self.expr(arg, env)
                 }
-                Some(Param::Mapper) => self.closure(arg, &[item.clone(), key.clone()], env),
+                Some(Param::Default) => {
+                    if matches!(arg.kind, ExprKind::Closure { .. }) {
+                        self.callback(arg, &[], env)
+                    } else {
+                        let default = self.expr(arg, env);
+                        if let Ty::Closure(params, result) = default {
+                            self.arity(name, params.len(), 0, Some(0), arg.span);
+                            *result
+                        } else {
+                            default
+                        }
+                    }
+                }
+                Some(Param::Predicate | Param::NullablePredicate) => {
+                    let result = self.callback(arg, &[item.clone(), key.clone()], env);
+                    self.require(&result, &Bool, arg.span, "closure-result");
+                    result
+                }
+                Some(Param::ItemOrPredicate) => self.expr(arg, env),
+                Some(Param::Mapper) => self.callback(arg, &[item.clone(), key.clone()], env),
                 Some(Param::SpreadMapper) => {
                     let mut parameters = match self.resolve(item) {
                         Ty::Tuple(items) | Ty::ListLiteral(items) => items,
                         Ty::List(element, Some(length)) if length <= 64 => vec![*element; length],
-                        Ty::List(element, _) => {
+                        Ty::Record(fields) if fields.len() <= 64 => vec![Any; fields.len()],
+                        other if other.unknown() || self.collection_shape(&other).is_some() => {
                             self.unchecked(
                                 "map-spread-length",
                                 arg.span,
-                                "the number of spread arguments depends on list length",
+                                "the spread argument count and key position are determined at runtime",
                             );
-                            let length = if let ExprKind::Closure { params, .. } = &arg.kind {
-                                params.len()
+                            if let ExprKind::Closure { params, .. } = &arg.kind {
+                                vec![Any; params.len()]
+                            } else if let Ty::Closure(params, _) = self.expr(arg, env) {
+                                vec![Any; params.len()]
                             } else {
-                                1
-                            };
-                            vec![*element; length]
+                                Vec::new()
+                            }
                         }
                         other => {
                             self.error(
@@ -1360,17 +1533,17 @@ impl Run<'_, '_> {
                         }
                     };
                     parameters.push(key.clone());
-                    self.closure(arg, &parameters, env)
+                    self.callback(arg, &parameters, env)
                 }
                 Some(Param::Comparator(expected)) => {
-                    let result = self.closure(arg, &[expected.clone(), expected.clone()], env);
+                    let result = self.callback(arg, &[expected.clone(), expected.clone()], env);
                     self.require(&result, &Int, arg.span, "closure-result");
                     result
                 }
                 Some(Param::Reducer) => {
                     let initial = reduce_initial.clone().unwrap_or(Null);
                     let result =
-                        self.closure(arg, &[initial.clone(), item.clone(), key.clone()], env);
+                        self.callback(arg, &[initial.clone(), item.clone(), key.clone()], env);
                     if initial != Null {
                         self.require(&result, &initial, arg.span, "closure-result");
                     }
@@ -1390,7 +1563,10 @@ impl Run<'_, '_> {
                     if let Some(selected) = outputs.first() {
                         self.require(
                             &actual,
-                            &Ty::list(selected.clone()),
+                            &Union(vec![
+                                Ty::list(selected.clone()),
+                                Ty::map(Any, selected.clone()),
+                            ]),
                             arg.span,
                             "argument-type",
                         );
@@ -1437,6 +1613,10 @@ impl Run<'_, '_> {
                 || Ty::list(selected.clone()),
                 |key| Ty::map(key.clone(), selected.clone()),
             ),
+            Output::Get => outputs.get(1).map_or_else(
+                || item.clone().optional(),
+                |default| union(item.clone(), default.clone()),
+            ),
             Output::First => {
                 self.unchecked(
                     "collection-element",
@@ -1453,11 +1633,16 @@ impl Run<'_, '_> {
                 }
             }
             Output::Selected => selected,
-            Output::Chunk if name == "chunk" && collection.keyed => {
+            Output::Chunk if name == "chunk" && collection.map_key.is_some() => {
                 let part = match args.get(1).map(|arg| &operand(arg).kind) {
                     None | Some(ExprKind::Literal(Literal::Bool(true))) => preserved,
                     Some(ExprKind::Literal(Literal::Bool(false))) => Ty::list(item.clone()),
-                    Some(_) => union(Ty::list(item.clone()), preserved),
+                    Some(_) => Collection {
+                        list: true,
+                        map_key: collection.map_key.clone(),
+                        item: item.clone(),
+                    }
+                    .preserving(item.clone()),
                 };
                 Ty::list(part)
             }
@@ -1512,7 +1697,7 @@ impl Run<'_, '_> {
 
     fn selector(&mut self, arg: &Expr, item: &Ty, key: &Ty, env: &mut Environment) -> Ty {
         if matches!(arg.kind, ExprKind::Closure { .. }) {
-            return self.closure(arg, &[item.clone(), key.clone()], env);
+            return self.callback(arg, &[item.clone(), key.clone()], env);
         }
         if let Some(path) = string(arg) {
             return path.split('.').fold(item.clone(), |value, field| {
@@ -1520,7 +1705,15 @@ impl Run<'_, '_> {
             });
         }
         let actual = self.expr(arg, env);
-        self.require(&actual, &Ty::String, arg.span, "selector-type");
+        if self.resolve(&actual) == Ty::Null {
+            return item.clone();
+        }
+        self.require(
+            &actual,
+            &Ty::Union(vec![Ty::Int, Ty::String]).optional(),
+            arg.span,
+            "selector-type",
+        );
         self.unchecked(
             "dynamic-selector",
             arg.span,
@@ -1761,6 +1954,9 @@ enum Param {
     Mapper,
     SpreadMapper,
     Predicate,
+    NullablePredicate,
+    PredicateOrSelector,
+    Default,
     ItemOrPredicate,
     Comparator(Ty),
     Reducer,
@@ -1776,6 +1972,7 @@ enum Output {
     Keyed,
     Pluck,
     First,
+    Get,
     Selected,
     Chunk,
     Partition,
@@ -1799,119 +1996,123 @@ struct CollectionSignature {
 fn collection_signature(
     name: &str,
     arity: usize,
-    item: &Ty,
-    key: &Ty,
+    collection: &Collection,
 ) -> Option<CollectionSignature> {
     use Output::*;
     use Param::*;
     use Ty::{Any, Bool, Int, String};
-    let (min, params, output) = match name {
-        "len" => (0, vec![], Fixed(Int)),
-        "is_empty" | "is_not_empty" | "contains_one_item" | "contains_many_items" => {
-            (0, vec![], Fixed(Bool))
+    let item = &collection.item;
+    let key = &collection.key();
+    let access_key = if collection.map_key.is_some() {
+        Ty::Union(vec![Int, String])
+    } else {
+        Int
+    };
+    let (params, output) = match name {
+        "len" => (vec![], Fixed(Int)),
+        "is_empty" | "is_not_empty" => (vec![], Fixed(Bool)),
+        "contains_one_item" | "contains_many_items" => (vec![NullablePredicate], Fixed(Bool)),
+        "to_json" | "to_pretty_json" => (vec![], Fixed(String)),
+        "to_css_classes" | "to_css_styles" | "query" => (vec![], Fixed(String)),
+        "map" | "transform" => (vec![Mapper], Map),
+        "map_spread" => (vec![SpreadMapper], Map),
+        "map_with_keys" => (vec![Mapper], Pairs),
+        "map_to_dictionary" | "map_to_groups" => (vec![Mapper], Buckets),
+        "flat_map" => (vec![Mapper], Flat),
+        "reduce" | "reduce_with_keys" => (vec![Reducer, Typed(Any)], Selected),
+        "filter" => (vec![NullablePredicate], Preserved),
+        "reject" => (vec![ItemOrPredicate], Preserved),
+        "every" if arity >= 2 => (vec![Selector, WhereValue, WhereValue], Fixed(Bool)),
+        "every" => (vec![PredicateOrSelector], Fixed(Bool)),
+        "where_by" => (vec![Predicate], Preserved),
+        "where" if arity == 1 => (vec![PredicateOrSelector], Preserved),
+        "where" | "where_strict" => (vec![Selector, WhereValue, WhereValue], Preserved),
+        "where_in" | "where_not_in" => (vec![Selector, WhereList, Typed(Bool)], Preserved),
+        "where_in_strict" | "where_not_in_strict" | "where_between" | "where_not_between" => {
+            (vec![Selector, WhereList], Preserved)
         }
-        "to_json" | "to_pretty_json" => (0, vec![], Fixed(String)),
-        "to_css_classes" | "to_css_styles" | "query" => (0, vec![], Fixed(String)),
-        "map" | "transform" => (1, vec![Mapper], Map),
-        "map_spread" => (1, vec![SpreadMapper], Map),
-        "map_with_keys" => (1, vec![Mapper], Pairs),
-        "map_to_dictionary" | "map_to_groups" => (1, vec![Mapper], Buckets),
-        "flat_map" => (1, vec![Mapper], Flat),
-        "reduce" | "reduce_with_keys" => (1, vec![Reducer, Typed(Any)], Selected),
-        "filter" | "reject" => (0, vec![Predicate], Preserved),
-        "every" => (1, vec![Predicate], Fixed(Bool)),
-        "where_by" => (1, vec![Predicate], Preserved),
-        "where" | "where_strict" => (1, vec![Selector, WhereValue, WhereValue], Preserved),
-        "where_in"
-        | "where_in_strict"
-        | "where_not_in"
-        | "where_not_in_strict"
-        | "where_between"
-        | "where_not_between" => (2, vec![Selector, WhereList], Preserved),
-        "where_null" | "where_not_null" => (1, vec![Selector], Preserved),
-        "first_where" => (1, vec![Selector, WhereValue, WhereValue], First),
+        "where_null" | "where_not_null" => (vec![Selector], Preserved),
+        "first_where" | "first_or_fail" | "sole" if arity >= 2 => {
+            (vec![Selector, WhereValue, WhereValue], First)
+        }
+        "first_where" | "first_or_fail" | "sole" => (vec![PredicateOrSelector], First),
         "contains" | "contains_strict" | "some" | "doesnt_contain" | "doesnt_contain_strict"
             if arity >= 2 =>
         {
-            (2, vec![Selector, WhereValue, WhereValue], Fixed(Bool))
+            (vec![Selector, WhereValue, WhereValue], Fixed(Bool))
         }
         "contains" | "contains_strict" | "some" | "doesnt_contain" | "doesnt_contain_strict" => {
-            (1, vec![ItemOrPredicate], Fixed(Bool))
+            (vec![ItemOrPredicate], Fixed(Bool))
         }
-        "first" | "last" | "first_or_fail" | "sole" => {
-            (0, vec![Predicate, Typed(item.clone())], First)
-        }
-        "pluck" => (1, vec![Selector, Selector], Pluck),
-        "key_by" => (1, vec![Selector], Keyed),
-        "group_by" => (1, vec![Selector, Typed(Bool)], Groups),
-        "keys" => (0, vec![], Fixed(Ty::list(key.clone()))),
-        "values" => (0, vec![], Values),
-        "sum" => (0, vec![Selector], Numeric),
-        "avg" | "average" | "median" => (0, vec![Selector], Average),
-        "min" | "max" => (0, vec![Selector], Selected),
-        "join" => (1, vec![Typed(String), Typed(String)], Fixed(String)),
-        "partition" => (1, vec![Predicate], Partition),
-        "chunk" => (1, vec![Typed(Int), Typed(Bool)], Chunk),
-        "sliding" => (1, vec![Typed(Int), Typed(Int)], Chunk),
-        "split_in" | "split" => (1, vec![Typed(Int)], Chunk),
-        "chunk_while" | "chunk_by" => (1, vec![Predicate], Chunk),
-        "flatten" => (0, vec![Typed(Int)], Flatten),
-        "collapse" | "collapse_with_keys" => (0, vec![], Flatten),
-        "take" | "skip" => (1, vec![Typed(Int)], Preserved),
-        "nth" => (1, vec![Typed(Int), Typed(Int)], Values),
-        "slice" => (1, vec![Typed(Int), Typed(Int)], Preserved),
-        "for_page" => (2, vec![Typed(Int), Typed(Int)], Preserved),
+        "first" | "last" => (vec![NullablePredicate, Default], First),
+        "pluck" => (vec![Selector, Selector], Pluck),
+        "key_by" => (vec![Selector], Keyed),
+        "group_by" => (vec![Selector, Typed(Bool)], Groups),
+        "keys" => (vec![], Fixed(Ty::list(key.clone()))),
+        "values" => (vec![], Values),
+        "sum" => (vec![Selector], Numeric),
+        "avg" | "average" | "median" => (vec![Selector], Average),
+        "min" | "max" => (vec![Selector], Selected),
+        "join" => (vec![Typed(String), Typed(String.optional())], Fixed(String)),
+        "partition" if arity >= 2 => (vec![Selector, WhereValue, WhereValue], Partition),
+        "partition" => (vec![PredicateOrSelector], Partition),
+        "chunk" => (vec![Typed(Int), Typed(Bool)], Chunk),
+        "sliding" => (vec![Typed(Int), Typed(Int)], Chunk),
+        "split_in" | "split" => (vec![Typed(Int)], Chunk),
+        "chunk_while" | "chunk_by" => (vec![Predicate], Chunk),
+        "flatten" => (vec![Typed(Int)], Flatten),
+        "collapse" | "collapse_with_keys" => (vec![], Flatten),
+        "take" | "skip" => (vec![Typed(Int)], Preserved),
+        "nth" => (vec![Typed(Int), Typed(Int)], Values),
+        "slice" => (vec![Typed(Int), Typed(Int)], Preserved),
+        "for_page" => (vec![Typed(Int), Typed(Int)], Preserved),
         "take_until" | "take_while" | "skip_until" | "skip_while" => {
-            (1, vec![Predicate], Preserved)
+            (vec![ItemOrPredicate], Preserved)
         }
         "rev" | "all" | "collect" | "to_array" | "to_base" | "json_serialize" | "sort_desc" => {
-            (0, vec![], Preserved)
+            (vec![], Preserved)
         }
-        "sort" => (0, vec![Comparator(item.clone())], Preserved),
-        "sort_keys_using" => (1, vec![Comparator(key.clone())], Preserved),
-        "sort_keys" | "sort_recursive" => (0, vec![Typed(Int), Typed(Bool)], Preserved),
-        "sort_keys_desc" | "sort_recursive_desc" => (0, vec![Typed(Int)], Preserved),
-        "sort_by" => (1, vec![Selector, Typed(Int), Typed(Bool)], Preserved),
-        "sort_by_desc" => (1, vec![Selector, Typed(Int)], Preserved),
-        "unique" | "duplicates" => (0, vec![Selector, Typed(Bool)], Preserved),
-        "unique_strict" | "duplicates_strict" => (0, vec![Selector], Preserved),
+        "sort" => (vec![Comparator(item.clone())], Preserved),
+        "sort_keys_using" => (vec![Comparator(key.clone())], Preserved),
+        "sort_keys" | "sort_recursive" => (vec![Typed(Int), Typed(Bool)], Preserved),
+        "sort_keys_desc" | "sort_recursive_desc" => (vec![Typed(Int)], Preserved),
+        "sort_by" => (vec![Selector, Typed(Int), Typed(Bool)], Preserved),
+        "sort_by_desc" => (vec![Selector, Typed(Int)], Preserved),
+        "unique" | "duplicates" => (vec![Selector, Typed(Bool)], Preserved),
+        "unique_strict" | "duplicates_strict" => (vec![Selector], Preserved),
         "get" => (
-            1,
-            vec![Typed(key.clone()), Typed(item.clone())],
-            Fixed(item.clone().optional()),
+            vec![
+                Typed(if arity == 1 {
+                    access_key.clone()
+                } else {
+                    Ty::Union(vec![Int, String])
+                }),
+                Default,
+            ],
+            Get,
         ),
-        "contains_key" => (1, vec![Typed(key.clone())], Fixed(Bool)),
+        "contains_key" => (vec![Typed(access_key)], Fixed(Bool)),
         "only" | "except" => (
-            1,
-            vec![Typed(Ty::Union(vec![key.clone(), Ty::list(key.clone())]))],
+            vec![Typed(
+                scalar_or_array(Ty::Union(vec![Int, String])).optional(),
+            )],
             Preserved,
         ),
         "merge" | "concat" | "union" | "diff" | "intersect" | "diff_keys" | "intersect_by_keys" => {
             (
-                1,
-                vec![Typed(Ty::Union(vec![
-                    Ty::list(item.clone()),
-                    Ty::map(key.clone(), item.clone()),
-                ]))],
+                vec![Typed(Ty::Union(vec![Ty::list(Any), Ty::map(Any, Any)]))],
                 Preserved,
             )
         }
-        "zip" | "cross_join" => {
-            return Some(CollectionSignature {
-                min: 1,
-                max: None,
-                parameters: Vec::new(),
-                rest: Some(Typed(Any)),
-                output: Zip,
-            });
-        }
+        "zip" | "cross_join" => (vec![], Zip),
         _ => return None,
     };
+    let (min, max) = crate::collections::method_arity(name)?;
     Some(CollectionSignature {
         min,
-        max: Some(params.len()),
+        max: (max < usize::MAX).then_some(max),
         parameters: params,
-        rest: None,
+        rest: (max == usize::MAX).then_some(Typed(Any)),
         output,
     })
 }

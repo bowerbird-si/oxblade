@@ -127,7 +127,7 @@ impl FixtureClosure {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, oxblade::Shape)]
 struct FixtureDestination {
     name: String,
 }
@@ -181,122 +181,147 @@ fn frozen_clock() -> Result<jiff::ZonedDateTime, String> {
 
 impl Renderer for EnvironmentRenderer {
     fn render(&self, case: &Case) -> Result<Expected, String> {
-        let setup = &case.setup;
-        let fragment = if setup.get("fragment_if").and_then(Json::as_bool) != Some(false) {
-            setup.get("fragment").and_then(Json::as_str)
-        } else {
-            None
-        };
-        let clock = frozen_clock()?;
-        let builder = Environment::builder(CaseLoader(case))
-            .component(Alert::OXBLADE_COMPONENT)
-            .options(Options {
-                double_encode: setup
-                    .get("double_encode")
-                    .and_then(Json::as_bool)
-                    .unwrap_or(true),
-                ..Options::default()
-            })
-            .clock(Arc::new(move || clock.clone()));
-        let builder = match case.id.as_str() {
-            "components/class-direct-with-service" => builder
-                .component(FixtureIcon::OXBLADE_COMPONENT)
-                .component_service(FixtureInk("navy")),
-            "components/class-inline-and-render-closure" => builder.components([
-                FixtureInline::OXBLADE_COMPONENT,
-                FixtureClosure::OXBLADE_COMPONENT,
-            ]),
-            "components/typed-view-model-method" => {
-                builder.methods([FixtureDestination::OXBLADE_METHODS])
-            }
-            _ => builder,
-        };
-        let translation = setup.get("translation");
-        let locale = translation
-            .and_then(|settings| settings.get("locale"))
-            .and_then(Json::as_str);
-        let use_dictionary = translation.is_some() || case.data.values().any(has_fixture_paginator);
-        let mut builder = helpers::configure(builder, setup, use_dictionary);
-        if use_dictionary {
-            let fallback = translation
-                .and_then(|settings| settings.get("fallback"))
-                .and_then(Json::as_str)
-                .unwrap_or("en");
-            let translator = JsonTranslator::load(case.path.join("lang"), "en")
-                .map_err(|error| error.to_string())?
-                .with_fallback(fallback);
-            builder = builder.translator(with_pagination_defaults(translator));
-        }
-        let environment = builder.build();
-        let request_path = helpers::request_url(setup)
-            .split('?')
-            .next()
-            .unwrap_or_default();
-        let fixture = fixture_paginators(&Json::Object(case.data.clone()), request_path)?;
-        let runtime = FixturePagination(&environment);
-        let settings = RequestContext {
-            locale: locale.map(str::to_owned),
-            environment: setup
-                .get("environment")
-                .and_then(Json::as_str)
-                .unwrap_or("production")
-                .to_owned(),
-            session: values::fields(setup.get("session").and_then(Json::as_object))?,
-            old_input: values::fields(setup.get("old_input").and_then(Json::as_object))?,
-            context: values::fields(setup.get("context").and_then(Json::as_object))?,
-            errors: values::fields(
-                case.data
-                    .get("errors")
-                    .and_then(|errors| errors.get("$errors"))
-                    .and_then(Json::as_object),
-            )?,
-            user: setup.get("user").map(values::convert).transpose()?,
-            abilities: setup
-                .get("abilities")
-                .and_then(Json::as_object)
-                .into_iter()
-                .flatten()
-                .filter_map(|(name, value)| Some((name.clone(), value.as_bool()?)))
-                .collect(),
-            ..Default::default()
-        };
-        let mut data = values::fields_with(fixture.as_object(), Some(&runtime))?;
-        for key in case.data.keys() {
-            if let Some(Ok(Value::Str(alias))) =
-                formatting::function("str::snake", vec![Arg::Value(Value::string(key.as_str()))])
-                && alias.as_ref() != key
-                && let Some(value) = data.get(key).cloned()
-            {
-                data.entry(alias.into_owned()).or_insert(value);
-            }
-        }
-        if setup.get("register").and_then(Json::as_str) == Some("methods") {
-            values::register_methods(&mut data);
-        }
-        if case
-            .data
-            .get("errors")
-            .is_some_and(|errors| errors.get("$errors").is_some())
-        {
-            data.shift_remove("errors");
-        }
-        match render_case_view(&environment, case, data, &settings, fragment) {
-            Ok(output) => Ok(Expected::Html(output.into_bytes())),
-            Err(error) => error_category(&error)
-                .map(|category| Expected::Error(category.to_owned()))
-                .filter(|_| matches!(case.expected, Expected::Error(_)))
-                .ok_or_else(|| {
-                    let chain = error
-                        .chain
-                        .iter()
-                        .map(|frame| frame.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" -> ");
-                    format!("{:?}: {} ({chain})", error.kind, error.message)
-                }),
-        }
+        with_fixture(
+            case,
+            |environment, data, settings, fragment| match render_case_view(
+                environment,
+                case,
+                data,
+                settings,
+                fragment,
+            ) {
+                Ok(output) => Ok(Expected::Html(output.into_bytes())),
+                Err(error) => error_category(&error)
+                    .map(|category| Expected::Error(category.to_owned()))
+                    .filter(|_| matches!(case.expected, Expected::Error(_)))
+                    .ok_or_else(|| {
+                        let chain = error
+                            .chain
+                            .iter()
+                            .map(|frame| frame.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" -> ");
+                        format!("{:?}: {} ({chain})", error.kind, error.message)
+                    }),
+            },
+        )
     }
 }
+
+// Share the actual configured environment and data conversion with the checker test.
+fn with_fixture<T>(
+    case: &Case,
+    run: impl for<'data> FnOnce(
+        &Environment<CaseLoader<'_>>,
+        ValueMap<'data>,
+        &RequestContext<'data>,
+        Option<&str>,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
+    let setup = &case.setup;
+    let fragment = if setup.get("fragment_if").and_then(Json::as_bool) != Some(false) {
+        setup.get("fragment").and_then(Json::as_str)
+    } else {
+        None
+    };
+    let clock = frozen_clock()?;
+    let builder = Environment::builder(CaseLoader(case))
+        .component(Alert::OXBLADE_COMPONENT)
+        .options(Options {
+            double_encode: setup
+                .get("double_encode")
+                .and_then(Json::as_bool)
+                .unwrap_or(true),
+            ..Options::default()
+        })
+        .clock(Arc::new(move || clock.clone()));
+    let builder = match case.id.as_str() {
+        "components/class-direct-with-service" => builder
+            .component(FixtureIcon::OXBLADE_COMPONENT)
+            .component_service(FixtureInk("navy")),
+        "components/class-inline-and-render-closure" => builder.components([
+            FixtureInline::OXBLADE_COMPONENT,
+            FixtureClosure::OXBLADE_COMPONENT,
+        ]),
+        "components/typed-view-model-method" => {
+            builder.methods([FixtureDestination::OXBLADE_METHODS])
+        }
+        _ => builder,
+    };
+    let translation = setup.get("translation");
+    let locale = translation
+        .and_then(|settings| settings.get("locale"))
+        .and_then(Json::as_str);
+    let use_dictionary = translation.is_some() || case.data.values().any(has_fixture_paginator);
+    let mut builder = helpers::configure(builder, setup, use_dictionary);
+    if use_dictionary {
+        let fallback = translation
+            .and_then(|settings| settings.get("fallback"))
+            .and_then(Json::as_str)
+            .unwrap_or("en");
+        let translator = JsonTranslator::load(case.path.join("lang"), "en")
+            .map_err(|error| error.to_string())?
+            .with_fallback(fallback);
+        builder = builder.translator(with_pagination_defaults(translator));
+    }
+    let environment = builder.build();
+    let request_path = helpers::request_url(setup)
+        .split('?')
+        .next()
+        .unwrap_or_default();
+    let fixture = fixture_paginators(&Json::Object(case.data.clone()), request_path)?;
+    let runtime = FixturePagination(&environment);
+    let settings = RequestContext {
+        locale: locale.map(str::to_owned),
+        environment: setup
+            .get("environment")
+            .and_then(Json::as_str)
+            .unwrap_or("production")
+            .to_owned(),
+        session: values::fields(setup.get("session").and_then(Json::as_object))?,
+        old_input: values::fields(setup.get("old_input").and_then(Json::as_object))?,
+        context: values::fields(setup.get("context").and_then(Json::as_object))?,
+        errors: values::fields(
+            case.data
+                .get("errors")
+                .and_then(|errors| errors.get("$errors"))
+                .and_then(Json::as_object),
+        )?,
+        user: setup.get("user").map(values::convert).transpose()?,
+        abilities: setup
+            .get("abilities")
+            .and_then(Json::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_bool()?)))
+            .collect(),
+        ..Default::default()
+    };
+    let mut data = values::fields_with(fixture.as_object(), Some(&runtime))?;
+    for key in case.data.keys() {
+        if let Some(Ok(Value::Str(alias))) =
+            formatting::function("str::snake", vec![Arg::Value(Value::string(key.as_str()))])
+            && alias.as_ref() != key
+            && let Some(value) = data.get(key).cloned()
+        {
+            data.entry(alias.into_owned()).or_insert(value);
+        }
+    }
+    if setup.get("register").and_then(Json::as_str) == Some("methods") {
+        values::register_methods(&mut data);
+    }
+    if case
+        .data
+        .get("errors")
+        .is_some_and(|errors| errors.get("$errors").is_some())
+    {
+        data.shift_remove("errors");
+    }
+    run(&environment, data, &settings, fragment)
+}
+
+#[cfg(test)]
+mod checker;
 
 struct FixturePagination<'e, 'case>(&'e Environment<CaseLoader<'case>>);
 

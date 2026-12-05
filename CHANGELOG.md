@@ -26,8 +26,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   record against expansion, even when no HTML is written.
 - Match the checker to the renderer for string method calls including `substr_replace`,
   `deduplicate`, and `ascii`.
-- Defer bare calls in registered class component views when their callable bindings are only
-  available at runtime.
+- Check registered class views and their includes with prop and method metadata from
+  `#[oxblade::component]`, without extending that scope to ordinary callers or hiding migration markers.
+- Check collection methods on list/map unions and match the renderer's string and collection overloads,
+  including map and nullable-list replacements for `substr_replace`.
+- Check successful conformance fixtures for static errors and cover the intentional omission of
+  literal positional `None` in CSS lists.
 - Check effective package components, component aliases, prefix handlers and custom directives using the render engine's registrations.
 - Apply typed view callbacks after include data and enforce the debug directive policy in typed and untyped views.
 - Align URL, auth, Vite, attribute bag and builtin call signatures with runtime dispatch.

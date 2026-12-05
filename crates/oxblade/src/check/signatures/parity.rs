@@ -117,12 +117,13 @@ fn method_checked(ty: &Ty, name: &str) -> bool {
             Ty::String | Ty::Html | Ty::Slot => name == "has_actual_content" && *ty == Ty::Slot,
             Ty::Attributes => matches!(name, "when" | "unless" | "filter"),
             Ty::List(..) | Ty::Map(..) => {
-                let key = if matches!(ty, Ty::Map(..)) {
-                    Ty::String
-                } else {
-                    Ty::Int
+                let keyed = matches!(ty, Ty::Map(..));
+                let collection = Collection {
+                    item: Ty::Int,
+                    list: !keyed,
+                    map_key: keyed.then_some(Ty::String),
                 };
-                collection_signature(name, 0, &Ty::Int, &key).is_some()
+                collection_signature(name, 0, &collection).is_some()
                     || crate::collections::method_arity(name).is_some()
             }
             _ => false,

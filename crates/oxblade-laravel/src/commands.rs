@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     fmt, fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,13 +14,13 @@ use laravel::{
 use oxblade::{
     ast::Template,
     check::{
-        Checker, ComponentDefinition, Diagnostic, DiagnosticKind, Report, Resolver, Scope,
-        Signature,
+        Checker, ClassComponentCheck, ComponentDefinition, Diagnostic, DiagnosticKind, Report,
+        Resolver, Scope, Signature,
     },
     engine::Environment,
     loader::Source,
     shape::{TypeDesc, TypeRegistry, shared_models, view_models},
-    span::{FileId, SourceMap, Span},
+    span::{SourceMap, Span},
 };
 
 use crate::{
@@ -114,7 +114,6 @@ impl<'a> BladeCheck<'a> {
             views: BTreeMap::new(),
             callback_scopes: BTreeMap::new(),
             classes: BTreeMap::new(),
-            class_views: HashSet::new(),
             aliases,
             env: &env,
         };
@@ -159,26 +158,7 @@ impl<'a> BladeCheck<'a> {
             .keys()
             .map(|name| (name.clone(), env.view_shapes(name, &mut registry)))
             .collect();
-        parsed.classes = env
-            .registered_components()
-            .map(|(name, class)| (name.to_owned(), (class.fields)(&mut registry)))
-            .collect();
-        parsed.class_views = env
-            .registered_components()
-            .filter_map(|(_, class)| {
-                let name = class.name;
-                // Match the #[component] macro's default view convention. Instance
-                // render hooks may select another view and have no static contract.
-                let default_view = if name.contains("::") {
-                    name.to_owned()
-                } else {
-                    format!("components.{name}")
-                };
-                parsed
-                    .include(&default_view)
-                    .map(|template| template.span.file)
-            })
-            .collect();
+        parsed.classes = env.class_component_checks(&mut registry);
         let scopes = Checker::new(&registry, &sources, &());
         parsed.callback_scopes = callback_shapes
             .into_iter()
@@ -260,14 +240,10 @@ impl<'a> BladeCheck<'a> {
             .views
             .iter()
             .map(|(name, template)| (name.as_str(), template));
-        let in_class_view =
-            |template: &Template| parsed.has_runtime_component_bindings(template.span);
-        let mut report = checker.check_all_views(
+        let mut report = checker.check_views_with_classes(
             roots.iter().map(|(template, scope)| (*template, scope)),
-            untyped
-                .clone()
-                .filter(|(_, template)| in_class_view(template))
-                .chain(untyped.filter(|(_, template)| !in_class_view(template))),
+            untyped,
+            parsed.classes.keys().map(String::as_str),
         );
         report.diagnostics.splice(..0, parse_failures);
         Ok(CheckResult {
@@ -330,8 +306,7 @@ impl fmt::Display for CheckResult {
 struct Templates<'a> {
     views: BTreeMap<String, Template>,
     callback_scopes: BTreeMap<String, Vec<Scope>>,
-    classes: BTreeMap<String, TypeDesc>,
-    class_views: HashSet<FileId>,
+    classes: BTreeMap<String, ClassComponentCheck>,
     aliases: Option<&'a RouteAliases>,
     env: &'a Environment<FinderLoader<'a>>,
 }
@@ -348,9 +323,9 @@ impl Resolver for Templates<'_> {
     fn component(&self, name: &str) -> Option<ComponentDefinition<'_>> {
         let alias = self.env.registered_component_alias(name);
         let target = alias.unwrap_or(name);
-        if let Some(props) = self.classes.get(target) {
+        if let Some(class) = self.classes.get(target) {
             return Some(ComponentDefinition {
-                props: Some(props.clone()),
+                props: Some(class.props().clone()),
                 ..Default::default()
             });
         }
@@ -368,8 +343,9 @@ impl Resolver for Templates<'_> {
         })
     }
 
-    fn has_runtime_component_bindings(&self, template: Span) -> bool {
-        self.class_views.contains(&template.file)
+    fn class_component(&self, name: &str) -> Option<&ClassComponentCheck> {
+        self.classes
+            .get(self.env.registered_component_alias(name).unwrap_or(name))
     }
 
     fn view_scopes(&self, name: &str) -> &[Scope] {

@@ -295,6 +295,7 @@ pub(super) struct Environment {
     pub optional_slots: bool,
     pub untyped: bool,
     pub runtime_component_callables: bool,
+    pub component_bindings: BTreeSet<String>,
     next_id: usize,
     unsets: BTreeSet<usize>,
     writes: BTreeMap<usize, (usize, Option<Ty>)>,
@@ -419,6 +420,7 @@ impl Environment {
         env.optional_slots = self.optional_slots;
         env.untyped = self.untyped;
         env.runtime_component_callables = self.runtime_component_callables;
+        env.component_bindings.clone_from(&self.component_bindings);
         env.helpers = self.helpers.clone();
         env.contract = self.contract.clone();
         env

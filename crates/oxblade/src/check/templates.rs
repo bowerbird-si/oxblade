@@ -1,7 +1,7 @@
 use super::expressions::{narrow, present, string};
 use super::signatures::flag_names;
 use super::types::{Environment, Place, Ty, shape_fields};
-use super::{ComponentDefinition, Frame, Memo, Run};
+use super::{ClassComponentCheck, ComponentDefinition, Frame, Memo, Run};
 use crate::ast::*;
 use crate::shape::{Direction, Presence, TypeDesc};
 use crate::span::Span;
@@ -31,13 +31,7 @@ impl Run<'_, '_> {
     pub(super) fn template(&mut self, template: &Template, env: &mut Environment) {
         self.active.push(template.span);
         self.visited.insert(template.span.file.0);
-        let inherited = env.runtime_component_callables;
-        env.runtime_component_callables |= self
-            .config
-            .resolver
-            .has_runtime_component_bindings(template.span);
         self.nodes(&template.nodes, env);
-        env.runtime_component_callables = inherited;
         self.active.pop();
     }
 
@@ -746,6 +740,15 @@ impl Run<'_, '_> {
         }
         let mut scope = Environment::default();
         scope.untyped = caller.untyped;
+        scope.helpers.clone_from(&caller.helpers);
+        scope.runtime_component_callables = caller.runtime_component_callables;
+        for name in &caller.component_bindings {
+            if let Some(binding) = caller.bindings.get(name) {
+                scope.bind(name.clone(), binding.ty.clone(), binding.mutable);
+            }
+        }
+        scope.component_bindings = caller.component_bindings.clone();
+        scope.bind("attributes".into(), Ty::Attributes, false);
         for decl in props {
             let prop = self.declaration(decl, &mut scope);
             if let Some(binding) = caller.bindings.get(&decl.name) {
@@ -884,8 +887,12 @@ impl Run<'_, '_> {
             );
             return;
         }
+        let class = resolver.class_component(&name);
         if let Some(definition) = resolver.component(&name) {
             self.component_contract(&name, definition, &inputs, &slots, spread, span);
+            if let Some(class) = class {
+                self.check_class_view(class, &slots, Some(span));
+            }
         } else {
             self.error(
                 "missing-component",
@@ -949,12 +956,20 @@ impl Run<'_, '_> {
         }
         let resolver = self.config.resolver;
         for name in candidates {
-            if let Some(definition) = resolver.component(name).or_else(|| {
-                resolver.include(name).map(|template| ComponentDefinition {
+            if let Some(definition) = resolver
+                .include(name)
+                .map(|template| ComponentDefinition {
                     template: Some(template),
                     ..Default::default()
                 })
-            }) {
+                .or_else(|| {
+                    resolver
+                        .class_component(name)
+                        .is_none()
+                        .then(|| resolver.component(name))
+                        .flatten()
+                })
+            {
                 self.component_contract(name, definition, &inputs, &slots, false, span);
                 return;
             }
@@ -964,6 +979,70 @@ impl Run<'_, '_> {
             view.span,
             "cannot resolve legacy component",
         );
+    }
+
+    pub(super) fn class_root(&mut self, tag: &str) {
+        if let Some(class) = self.config.resolver.class_component(tag)
+            && !self.checked_classes.contains(&class.tag)
+        {
+            self.check_class_view(class, &Slots::default(), None);
+        }
+    }
+
+    fn check_class_view(
+        &mut self,
+        class: &ClassComponentCheck,
+        supplied_slots: &Slots,
+        caller: Option<Span>,
+    ) {
+        let Some(view) = &class.view else {
+            // The component contract already reports the runtime-selected output at the tag.
+            return;
+        };
+        let Some(template) = self.config.resolver.include(view) else {
+            // The resolver may not be able to enumerate package sources.
+            return;
+        };
+        self.checked_classes.insert(class.tag.clone());
+        let mut scope = self.root();
+        scope.untyped = class.extra_view_data || caller.is_none() || supplied_slots.dynamic;
+        scope.runtime_component_callables = class.bindings_unknown;
+        scope.optional_slots = true;
+        for (name, ty) in &class.projected {
+            scope.bind(name.clone(), Ty::from(ty.clone()), false);
+            scope.component_bindings.insert(name.clone());
+        }
+        for &(name, arity) in class.methods {
+            scope.bind(
+                name.into(),
+                Ty::Closure(vec![Ty::Any; arity], Box::new(Ty::Any)),
+                false,
+            );
+            scope.component_bindings.insert(name.into());
+        }
+        for (name, (_, guaranteed)) in &supplied_slots.named {
+            let ty = if *guaranteed {
+                Ty::Slot
+            } else {
+                Ty::Slot.optional()
+            };
+            scope.bind(name.clone(), ty, false);
+            scope.component_bindings.insert(name.clone());
+        }
+        for (name, ty) in [("slot", Ty::Slot), ("attributes", Ty::Attributes)] {
+            scope.bind(name.into(), ty, false);
+            scope.component_bindings.insert(name.into());
+        }
+        self.view_scopes(view, &mut scope);
+        let at = caller.unwrap_or(template.span);
+        let mut scope = self.partial_scope(&template.nodes, scope, at);
+        if let Some(caller) = caller {
+            self.dependent(template, scope, caller);
+        } else {
+            self.frames.push(Frame::default());
+            self.template(template, &mut scope);
+            self.frames.pop();
+        }
     }
 
     fn component_contract(
@@ -1051,7 +1130,13 @@ impl Run<'_, '_> {
             scope.bind(prop_name.clone(), prop.ty.clone(), false);
         }
         let runtime_class = definition.props.is_some() && definition.template.is_none();
-        if runtime_class {
+        if runtime_class
+            && self
+                .config
+                .resolver
+                .class_component(name)
+                .is_none_or(|class| class.view.is_none() || class.bindings_unknown)
+        {
             self.unchecked(
                 "runtime-class-component",
                 span,

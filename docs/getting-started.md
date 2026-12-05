@@ -148,10 +148,15 @@ For embedded Blade views that the finder cannot enumerate, add their sources to
 Static component names, including literals on `<x-dynamic-component>`, use the renderer's
 lookup order. Aliases and exact classes win, then the longest prefix with a hyphen and a
 nonempty suffix, then anonymous views. A prefix callback decides which props and slots it
-accepts and which view it renders. Class constructors expose their prop shapes, and their
-slot usage and output depend on the class at runtime. In a registered class component's
-default view, a bare call such as `label()` is reported as unchecked if it may refer to a
-method exposed by the class and no static binding is available.
+accepts and which view it renders. For a registered `#[oxblade::component]` with a default
+view, the checker uses its projected props and exposed method names and argument counts.
+That scope follows ordinary includes even when a partial declares `@props`. A page that
+includes the same file without the component does not get its methods.
+
+Computed component names and custom output hooks are unchecked at the component call.
+For registrations without checker metadata, bare calls in a possible default class view
+are unchecked only on the class path. Unresolved migration `todo(...)` calls are always
+errors. Exposed method argument and result types are not inferred from Rust signatures.
 
 The report lists paths that rely on runtime data, including computed names, untyped helper
 or directive signatures, and operations whose result depends on values supplied at render
