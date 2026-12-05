@@ -73,6 +73,7 @@ impl StructuralFrameState {
     pub fn new() -> Self;
     pub fn from_snapshot(budget: &RenderBudget, snapshot: &StructuralFrameSnapshot)
         -> Result<Self>;
+    pub fn snapshot(&self, budget: &RenderBudget) -> Result<StructuralFrameSnapshot>;
     pub fn recording_position(&self) -> Option<usize>;
     pub fn record<T>(
         &self, budget: &RenderBudget, render: impl FnOnce() -> Result<T>,
@@ -187,17 +188,26 @@ delivery, including through a captured copy of the handle.
 
 ### Invocation-bound discovery extensions
 
-The Laravel adapter adds `RecordedView::with_discovery_extension<T: 'static>(self,
-value: T) -> Self`. It stores attachments on that originating response wrapper,
-not on `SharedBudget`, the capture marker or a stored recipe. For each type the
-latest attachment replaces the previous one. At initial conversion, carry them
-in the existing request-validated, exact-live-view discovery scope. The first
-matching engine invocation consumes them along with its discovery allowance.
-Apply them to the local budget after constructing it from `SharedBudget`, or to
-the engine's effective local budget if no shared allowance is supplied. This also
-works when capture is unavailable. Use existing counters and local ceilings.
-An unrelated view, subsequent claim or different request cannot see them.
-The discovery scope drops unclaimed attachments. Recipe replay still takes
+The Laravel adapter adds an invocation method, not a stored attachment:
+
+```rust
+impl RecordedView {
+    pub fn into_response_with_discovery_extension<T: 'static>(
+        self, extension: T,
+    ) -> laravel::http::Response;
+}
+```
+
+Pass a possibly non-`Send` value, such as `StructuralRender`, only at conversion
+time. Do not store it in `RecordedView`, the shared allowance, the capture
+marker or the recipe. Preserve `RecordedView`'s 0.3.2 auto-traits, including
+`Send`, and leave ordinary `IntoResponse` unchanged. The method enters the
+existing request-validated, exact-live-view discovery scope for this
+conversion. The first matching render consumes the extension after creating its
+local budget from `SharedBudget`, or attaches it to the effective local budget
+if no shared allowance is supplied. Preserve the existing counters and
+ceilings. An unrelated view, subsequent claim or different request cannot see
+the extension, and the scope drops it if unclaimed. Recipe replay takes
 extensions only from its explicitly supplied budget and starts with a fresh
 handle. Neither the captured inputs nor the worker retains discovery extensions.
 
@@ -477,7 +487,11 @@ failures are not deferred.
 Use one resolution function for discovery and B′ replay. Starting at the
 parent checkpoint, advance through its tape, splice each preceding child's
 resolved subtree tape at its document-order cut, and freeze the corrected
-snapshot at the target entry before composing its final key. Resolve nested
+snapshot at the target entry with `state.snapshot(budget)` before composing
+its final key. This method returns the same read-only frame facts visible in
+live callbacks via `StructuralFrameSnapshot::as_frames`. Charge the visited
+frame count and any copied payload bytes/entries before retaining the snapshot.
+No observer runs and the live frame state is unchanged. Resolve nested
 entries recursively at their cuts under the corrected incoming state. This is
 the entry snapshot corrected by preceding child deltas **at their original
 positions**, not those deltas appended blindly to the raw entry snapshot.
@@ -493,7 +507,18 @@ order of async work never determines a key.
   B′. Discovery-only markup and preliminary memo data are not final. Keep the
   parent ID available during child preparation and finalize the key half of
   `ParentLink` before signing. Current duplicate checks can run on resolved
-  keys. No lifecycle or guard reader needs the final automatic key earlier.
+  keys. Mount preparation and guards do not need the final automatic key.
+- **Rendered hook:** the host must defer a component's `rendered` callback
+  until its whole subtree has expanded and every descendant key in the
+  callback's markup is final. Finalize from the descendants up, then call
+  `rendered` exactly once with the corrected markup, before finishing that
+  component's dehydration and signing. A callback can read and store a
+  descendant's root key. Provisional markup must never reach it, and B′ must
+  not call it a second time. This can delay the hook relative to synchronous
+  native mounting. It supersedes the discovery-HTML allowance in [decision
+  0011][replay-order]. oxblade provides metered snapshots and ordered frame
+  operations. The collector owns this lifecycle ordering and publishes the
+  corrected markup.
 - **Update:** resolve each child before the reuse lookup in the previous signed
   child memo. Wait for preceding siblings that actually render in this request
   to provide their deltas. Only re-rendered or newly mounted preceding siblings
@@ -511,6 +536,35 @@ its saved mount entries at the original position, without running callbacks.
 Validate prepared invocation and inputs before applying effects ([WP60](wp60.md),
 [WP64](wp64.md)). Tapes and snapshots are request-local, not compile-cache entries
 or values persisted for the next update.
+
+### Public API fixture for a corrected sibling key
+
+In the two-sibling seed the parent has no frame operations between A and B.
+The collector captures its initial checkpoint with `state.snapshot(&budget)`.
+It captures B's provisional facts at mount entry via
+`context.structural_frames().unwrap().to_owned_snapshot(&budget)?` and the
+cut via `state.recording_position()`. To obtain A's effects, use
+`StructuralFrameState::from_snapshot` with A's entry snapshot and call
+`working.record(&budget, render_a)`. Here `render_a` enters a normal render
+with the working handle installed through `StructuralRender::frame_state`
+and a template that sets the key to `inside`. To resolve B:
+
+```rust
+let resolved = StructuralFrameState::from_snapshot(&budget, &parent_checkpoint)?;
+resolved.replay(&budget, &a_effects)?;
+let b_frames = resolved.snapshot(&budget)?;
+let frames = b_frames.as_frames();
+let observed = frames.root_to_current().last().and_then(StructuralFrame::attribute);
+assert!(matches!(observed, Some(ObservedAttribute::Text { value: "inside", .. })));
+assert_eq!(compose_b_key(&frames), "base-inside");
+```
+
+`compose_b_key` is the host's native composer with B's base fixed to `base`.
+Assert that the provisional B snapshot did not already contain `inside` and
+that replay gets the same corrected result. No private operation enum, state
+mutation, synthetic template callback or live borrow is needed to read the
+resolved key. With parent operations between A and B, replay their tape slice
+after A's effects and before taking B's snapshot.
 
 ## Work and failure accounting
 
@@ -603,6 +657,7 @@ recorded in the harness, not a separate table of engine exceptions.
 | Includes of split loops | Two different loops including the same mount partial, and two includes of the same partial containing a split loop. Keep the second seed's native `base-0-0` and `base-0-0-0-0` observations. |
 | Exit through unpaired loop, nested continue, two-level switch break | Key-hook skips, depths and subsequent mounts. Compare marker bytes including skipped or repeated closes. |
 | Nested child changes sibling key | Use Oxwire's actual B′ collector. A sets the wrapper key to `inside` and B is unkeyed. Collect B before A expands and vary async completion order. Compare B's resolved `base-inside` against native at B's mount entry. Verify both same-request passes, and a variant with a parent tail reset between A and B. |
+| Rendered hook reads descendant key | Prepare B concurrently. B's `rendered` saves C's root key from its HTML argument. Resolve all B descendants before delivering the argument. Assert the saved value equals C's final published root key, the hook ran exactly once across discovery and B′, and the saved value survives dehydration. |
 | Update reuses A, renders B | First request renders A and B. On update reuse A as a stub and render B. Compare B's resolved key to native at mount entry. No prior-request A delta is applied. Test same-request B′ playback of the effects of children that actually rendered on that update separately. |
 | Selected mount's own key, keyed panel slot kept or discarded | Explicit sibling key, pre-slot bag hook, default and named slots. |
 | Tag and text quirks | Whitespace in end tag, literal parenthesis, raw/protected text, free-text key spellings, quoted/unquoted values, repeated exact spellings and single-quote capture. |
@@ -656,7 +711,10 @@ that outcome as an upstream limitation, not a reason to emit different bytes.
    acceptance gate above. Also test cache identity and reuse, site ordinals,
    immutable snapshots, and budget exhaustion before each hook or bag lookup.
    On one worker, run two requests through the actual `RecordedView` discovery
-   attachment path. In request 1, discovery sees the extension and B′ replay
+   conversion path. Next to this test require a compile-time
+   `assert_send::<RecordedView>()` and keep the existing deferred-conversion
+   test using `Arc<Mutex<RecordedView>>`. In request 1, discovery sees the
+   extension and B′ replay
    reproduces its keys on a fresh handle. In request 2, assert the initial frames
    contain no request 1 effects. Also verify a same-name unrelated view cannot
    consume the attachment intended for the recorded invocation.
