@@ -2324,6 +2324,57 @@ fn caught_helper_error_without_regions_keeps_inner_lang_replacements() {
     );
 }
 
+#[test]
+fn caught_helper_error_with_completion_message_is_not_a_rejected_completion() {
+    let source = concat!(
+        "@lang({name: 'outer'})<O/>",
+        "@recover()@lang({name: 'inner'})<I/>{{ unavailable() }}@endlang\n",
+        "@endrecover\n@endlang"
+    );
+    let env = completion_message_helper_recovery()
+        .helper("__", Arc::new(translate_with_name))
+        .build();
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "<O/>F:inner"
+    );
+}
+
+#[test]
+fn matching_helper_message_inside_a_region_keeps_pending_layout_and_imports() {
+    let source = concat!(
+        "@part()@use(package::outer as msg)",
+        "@recover()@use(package::inner as msg)@extends('frame')",
+        "{{ unavailable() }}@endrecover\n",
+        "{{ msg() }}@endpart"
+    );
+    let env = completion_message_helper_recovery()
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .helper("package::outer", Arc::new(|_| Ok(Value::string("outer"))))
+        .helper("package::inner", Arc::new(|_| Ok(Value::string("inner"))))
+        .build();
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "Finner<frame/>"
+    );
+}
+
+fn completion_message_helper_recovery() -> oxblade::engine::EnvironmentBuilder<MemoryLoader> {
+    let message = "cannot complete a region inside a capture";
+    Environment::builder(MemoryLoader::new().view("frame", "<frame/>"))
+        .helper(
+            "unavailable",
+            Arc::new(move |_| Err(oxblade::error::Error::new(ErrorKind::Render, message, None))),
+        )
+        .block_directive_fn_lazy("recover", "endrecover", move |_, body, out, _| {
+            let error = body.render().unwrap_err();
+            assert_eq!(error.message, message);
+            out.raw("F")
+        })
+        .unwrap()
+}
+
 fn translate_with_name<'a>(args: &[Value<'a>]) -> oxblade::error::Result<Value<'a>> {
     let [text, Value::Map(replacements)] = args else {
         panic!("unexpected translation arguments");

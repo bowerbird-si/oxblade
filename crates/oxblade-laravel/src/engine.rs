@@ -329,10 +329,8 @@ impl Engine for BladeEngine {
             pending.as_ref().and_then(|pending| pending.budget.as_ref()),
         )?;
         if let Some(pending) = pending {
-            // The producer hands off both bytes and trust. Laravel's carrier is not
-            // used by the explicit-request path.
-            pending.complete(rendered);
-            return Ok(Html::default());
+            // Attest that the registered engine forwarded this invocation's Blade result.
+            return Ok(pending.complete(rendered));
         }
         Ok(match rendered {
             RenderedView::Html(html) => html,

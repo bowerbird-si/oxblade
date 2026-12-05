@@ -1,12 +1,20 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use std::{error::Error as _, fs, path::Path};
+use std::{
+    error::Error as _,
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use laravel::{
     Application,
     config::{Config, Env},
     foundation::ServiceProvider,
-    view::{Engine, Html, Template, TemplateError, share, view},
+    view::{Engine, Html, Template, TemplateError, View, share, view},
 };
 use oxblade::{
     engine::{Limits, Options, RenderBudget, RenderState, RequestContext},
@@ -387,5 +395,103 @@ async fn same_name_html_reentry_does_not_upgrade_the_intended_plain_text() {
         RenderedView::PlainText("<outer>".into()),
         "<outer>".len(),
     )
+    .await;
+}
+
+struct SameViewEngine {
+    original: Arc<View>,
+    inside: AtomicBool,
+    html: BladeEngine,
+    text: BladeEngine,
+}
+
+impl Engine for SameViewEngine {
+    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        if self.inside.swap(true, Ordering::Relaxed) {
+            return self.text.render(template);
+        }
+        let inner = self.original.render();
+        self.inside.store(false, Ordering::Relaxed);
+        assert_eq!(inner?.as_str(), "<label>");
+        self.html.render(template)
+    }
+}
+
+#[tokio::test]
+async fn reentering_the_same_borrowed_view_cannot_claim_the_explicit_invocation() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "child.blade.html", "{{ label }}");
+    let original = Arc::new(view("child", json!({"label": "<label>"})));
+    let shared = Arc::clone(&original);
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_views(move |views, _| {
+            views.engine(
+                "blade.html",
+                SameViewEngine {
+                    original: Arc::clone(&shared),
+                    inside: AtomicBool::new(false),
+                    html: BladeEngine::new(),
+                    text: BladeEngine::new().extend(|builder| builder.plain_text(true)),
+                },
+            );
+        })
+        .create();
+
+    app.scope(async || {
+        let explicit = request(Limits {
+            output: 64,
+            ..Limits::default()
+        });
+        let result = render_view_with_request(&original, &explicit).unwrap();
+        assert_eq!(result, html("&lt;label&gt;"));
+        assert_eq!(
+            explicit.budget.as_ref().unwrap().remaining_output(),
+            64 - "&lt;label&gt;".len()
+        );
+    })
+    .await;
+}
+
+struct ReplacingEngine {
+    blade: BladeEngine,
+}
+
+impl Engine for ReplacingEngine {
+    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        let _ = self.blade.render(template)?;
+        let replacement = template.data_layers().view["replacement"].as_str().unwrap();
+        Ok(Html::raw(replacement))
+    }
+}
+
+#[tokio::test]
+async fn a_registered_engine_can_replace_or_suppress_the_blade_return() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "child.blade.html", "<intermediate/>");
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_views(|views, _| {
+            views.engine(
+                "blade.html",
+                ReplacingEngine {
+                    blade: BladeEngine::new(),
+                },
+            );
+        })
+        .create();
+
+    app.scope(async || {
+        for replacement in ["<fallback/>", ""] {
+            let outer = view("child", json!({"replacement": replacement}));
+            assert_eq!(outer.render().unwrap().as_str(), replacement);
+            let error = render_view_with_request(&outer, &request(Limits::default())).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("replaced the explicit Blade render result")
+            );
+        }
+    })
     .await;
 }

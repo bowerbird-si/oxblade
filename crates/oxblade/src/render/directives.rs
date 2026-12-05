@@ -218,6 +218,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     request: self.callback_request(self.region_state.is_some()),
                     region_state: self.region_state.as_ref(),
                     region_completion: self.region_completion.as_deref(),
+                    completion_rejection: self.completion_rejection.as_deref(),
                     region_output: out.region_output,
                     span,
                     helper_call: &|name, values| eval.function(name, values),
@@ -285,6 +286,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     request: self.callback_request(self.region_state.is_some()),
                     region_state: self.region_state.as_ref(),
                     region_completion: self.region_completion.as_deref(),
+                    completion_rejection: self.completion_rejection.as_deref(),
                     region_output: out.region_output,
                     span,
                     helper_call: &|name, values| eval.function(name, values),
@@ -301,6 +303,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let effective_request = self.callback_request_owner(true).cloned();
                 let region_state = self.region_state.clone();
                 let completion = self.region_completion.clone();
+                let rejection = self.completion_rejection.clone();
                 let stacks = self.stacks.clone();
                 let shared_budget = self.budget.clone();
                 let double_encode = self.env.options.double_encode;
@@ -320,6 +323,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     request: effective_request.as_deref().unwrap_or(self.request),
                     region_state: region_state.as_ref(),
                     region_completion: completion.as_deref(),
+                    completion_rejection: rejection.as_deref(),
                     region_output: out.region_output,
                     span,
                     helper_call: &|name, values| {

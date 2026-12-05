@@ -417,14 +417,12 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn with_capture_imports<T>(
         &mut self,
+        rejection: &crate::error::CompletionRejection,
         run: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         let imports = self.aliases.clone();
         let result = run(self);
-        if result
-            .as_ref()
-            .is_err_and(crate::error::is_completion_inside_capture)
-        {
+        if result.as_ref().is_err_and(|error| rejection.matches(error)) {
             self.aliases = imports;
         }
         result

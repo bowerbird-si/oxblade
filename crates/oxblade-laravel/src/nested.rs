@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use laravel::view::{Html, View};
@@ -40,8 +41,9 @@ impl RenderedView {
 /// For stacks and once keys to cross the view boundary, attach a fresh render state to the
 /// outermost view's budget and render that view with this function too.
 ///
-/// Only the supplied view receives the request. Reentrant renders of another view,
-/// even one with the same name, do not claim the handoff.
+/// Each invocation renders a private clone of the supplied view. Reentrant
+/// renders, including renders of the original view, do not claim its handoff.
+/// Keep attached old input from custom request transforms bounded for the clone.
 /// The result distinguishes plain text from trusted HTML.
 ///
 /// # Example
@@ -64,31 +66,51 @@ impl RenderedView {
 ///
 /// # Errors
 ///
-/// Returns the usual view error, or an error if there is no Laravel application context or
-/// the view was not rendered by the Blade engine.
+/// Returns the usual view error, or an error if there is no Laravel application context,
+/// the data is too deep to clone, Blade did not render the view, or the registered engine
+/// replaced Blade's return value.
 pub fn render_view_with_request(
     view: &View,
     request: &RequestContext<'_>,
 ) -> laravel::Result<RenderedView> {
     laravel::context::Context::current()
         .ok_or_else(|| crate::fail("rendering a view requires a Laravel application context"))?;
+    for (_, value) in view.data().iter() {
+        crate::input::validate(value)?;
+    }
+    // A caller can reenter the original View. Only this invocation can render its
+    // private copy, whose live name allocation Laravel borrows for Template::name.
+    let view = view.clone();
     let result = Rc::new(Cell::new(None));
+    let invocation = NEXT_INVOCATION
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| crate::fail("explicit Blade invocation identities exhausted"))?;
+    let carrier = format!("<!--oxblade:explicit-render:{invocation}-->");
     let pending = PendingRender {
-        // Laravel 0.2 borrows this exact live View's name buffer for Template::name.
         target: view.name().as_ptr(),
         budget: request.budget.clone(),
         result: Rc::clone(&result),
+        carrier: carrier.clone(),
     };
     let _restore = RestorePending(PENDING.with(|slot| slot.replace(Some(pending))));
-    let _ = view.render()?;
-    result
+    let returned = view.render()?;
+    let rendered = result
         .take()
-        .ok_or_else(|| crate::fail("the selected view was not rendered by the Blade engine"))
+        .ok_or_else(|| crate::fail("the selected view was not rendered by the Blade engine"))?;
+    if returned.as_str() != carrier {
+        return Err(crate::fail(
+            "the registered engine replaced the explicit Blade render result",
+        ));
+    }
+    Ok(rendered)
 }
+
+static NEXT_INVOCATION: AtomicU64 = AtomicU64::new(0);
 
 // View::render owns Template creation and has no engine-argument hook. Transfer only the
 // owned budget handle, not the request's borrowed values. Take it at engine entry so
 // further Laravel renders from callbacks only inherit when they explicitly ask to.
+// RestorePending makes the slot a stack of invocations, exposing only the innermost.
 thread_local! {
     static PENDING: RefCell<Option<PendingRender>> = const { RefCell::new(None) };
 }
@@ -97,11 +119,13 @@ pub(crate) struct PendingRender {
     target: *const u8,
     pub(crate) budget: Option<RenderBudget>,
     result: Rc<Cell<Option<RenderedView>>>,
+    carrier: String,
 }
 
 impl PendingRender {
-    pub(crate) fn complete(self, rendered: RenderedView) {
+    pub(crate) fn complete(self, rendered: RenderedView) -> Html {
         self.result.set(Some(rendered));
+        Html::raw(self.carrier)
     }
 }
 

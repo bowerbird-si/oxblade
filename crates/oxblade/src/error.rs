@@ -1,7 +1,7 @@
 //! Source-aware diagnostics shared by compilation and rendering.
 
 use crate::span::Span;
-use std::fmt;
+use std::{cell::Cell, fmt};
 
 /// The operation that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,8 +87,29 @@ impl std::error::Error for Error {}
 /// The result of an engine operation.
 pub type Result<T> = std::result::Result<T, Error>;
 
-pub(crate) const COMPLETION_INSIDE_CAPTURE: &str = "cannot complete a region inside a capture";
+/// The site of a rejected completion in the current failing instruction.
+///
+/// A successful instruction clears it. Ordinary diagnostics cannot create this state.
+#[derive(Default)]
+pub(crate) struct CompletionRejection(Cell<Option<Span>>);
 
-pub(crate) fn is_completion_inside_capture(error: &Error) -> bool {
-    error.kind == ErrorKind::Render && error.message == COMPLETION_INSIDE_CAPTURE
+impl CompletionRejection {
+    pub(crate) fn reject(rejection: Option<&Self>, span: Span) -> Error {
+        if let Some(rejection) = rejection {
+            rejection.0.set(Some(span));
+        }
+        Error::new(
+            ErrorKind::Render,
+            "cannot complete a region inside a capture",
+            span,
+        )
+    }
+
+    pub(crate) fn matches(&self, error: &Error) -> bool {
+        error.kind == ErrorKind::Render && self.0.get().is_some_and(|span| error.span == Some(span))
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.set(None);
+    }
 }

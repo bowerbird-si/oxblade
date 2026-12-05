@@ -24,8 +24,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Cache deterministic source transforms registered with `prepare_source_with_registration` or
   `precompiler_with_registration`. The ID and version separate their compiled programs in shared caches.
 - `oxblade_laravel::render_view_with_request` renders a Laravel view with an explicit
-  response budget and shared stack and once state. Only the supplied view receives that budget
-  and reports its result as trusted HTML or plain text, even during same-name reentrant renders.
+  response budget and shared stack and once state. Only that invocation receives the budget.
+  It reports trusted HTML or plain text only when the registered engine forwards Blade's result.
 
 ### Fixed
 

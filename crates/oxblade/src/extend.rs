@@ -393,6 +393,7 @@ pub struct DirectiveContext<'r, 'a> {
     pub(crate) request: &'r RequestContext<'a>,
     pub(crate) region_state: Option<&'r crate::region::RegionState>,
     pub(crate) region_completion: Option<&'r Cell<bool>>,
+    pub(crate) completion_rejection: Option<&'r crate::error::CompletionRejection>,
     pub(crate) region_output: bool,
     pub(crate) span: Span,
     pub(crate) helper_call: &'r DirectiveHelperCall<'r, 'a>,
@@ -496,7 +497,10 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
             return Err(error("cannot complete a region outside a region body"));
         }
         if !self.region_output || self.stacks.is_capturing() {
-            return Err(error(crate::error::COMPLETION_INSIDE_CAPTURE));
+            return Err(crate::error::CompletionRejection::reject(
+                self.completion_rejection,
+                self.span,
+            ));
         }
         let completion = self
             .region_completion

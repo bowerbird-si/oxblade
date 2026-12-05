@@ -132,6 +132,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     translation_replacements: Option<Value<'a>>,
     region_state: Option<crate::region::RegionState>,
     region_completion: Option<Rc<Cell<bool>>>,
+    completion_rejection: Option<Rc<crate::error::CompletionRejection>>,
     projected_values: Vec<Value<'a>>,
     pub(crate) budget: crate::engine::RenderBudget,
     buffers: Vec<Buffer>,
@@ -168,6 +169,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             translation_replacements: None,
             region_state: None,
             region_completion: None,
+            completion_rejection: env.directives.has_regions().then(Rc::default),
             projected_values: Vec::new(),
             budget,
             buffers: Vec::new(),
@@ -424,6 +426,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             let flow = self
                 .node(node, eval, state, out)
                 .map_err(|error| at(error, node.span))?;
+            // A successful node handled any rejection raised while it ran.
+            if let Some(rejection) = &self.completion_rejection {
+                rejection.clear();
+            }
             if self.region_completed() {
                 return Ok(Flow::CompleteRegion);
             }
@@ -774,9 +780,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         Ok(flow)
                     })();
                     if matches!(result, Ok(Flow::CompleteRegion))
-                        || result
-                            .as_ref()
-                            .is_err_and(crate::error::is_completion_inside_capture)
+                        || result.as_ref().is_err_and(|error| {
+                            self.completion_rejection
+                                .as_ref()
+                                .is_some_and(|r| r.matches(error))
+                        })
                     {
                         self.translation_replacements = previous;
                     }
@@ -823,17 +831,19 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a, 'p>,
     ) -> Result<(Buffer, Flow)> {
-        if self.region_state.is_none() {
+        let Some(rejection) = self
+            .completion_rejection
+            .as_ref()
+            .filter(|_| self.region_state.is_some())
+            .cloned()
+        else {
             return self.capture(nodes, eval, state);
-        }
+        };
         let pending_layouts = state.layouts.len();
         let slots = self.slots.last().cloned();
         let replacements = self.translation_replacements.clone();
-        let result = eval.with_capture_imports(|eval| self.capture(nodes, eval, state));
-        if result
-            .as_ref()
-            .is_err_and(crate::error::is_completion_inside_capture)
-        {
+        let result = eval.with_capture_imports(&rejection, |eval| self.capture(nodes, eval, state));
+        if result.as_ref().is_err_and(|error| rejection.matches(error)) {
             state.layouts.truncate(pending_layouts);
             if let Some((frame, previous)) = self.slots.last_mut().zip(slots) {
                 *frame = previous;
