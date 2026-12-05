@@ -362,12 +362,14 @@ state. Keep the live frames on the request handle across synchronous renders.
 Ordinary rendering errors do not synthesize key hooks or undo a synchronous
 child's already executed hooks.
 
-Compose keys with the native `generateKey` traversal. For each frame, append
-the non-null key, otherwise its set index, then its set count. Preserve native
-scalar conversion, delimiter and null/empty handling, and explicit mount-key
-precedence. No isolated loop frames, alternate key namespace, hidden isolation
-ordinal, deduplication or remount fallback. Native duplicates remain duplicates.
-Duplicate-key diagnostics are outside oxblade's model.
+Oxblade supplies the frame facts. The host builds the final string, combining
+the mount's compile base, loop key and any explicit key according to native
+composition and precedence. Native `generateKey` appends the non-null key,
+otherwise the set index, then the set count for each frame. Scalar conversion,
+delimiters, null/empty handling and explicit mount-key precedence belong to
+that composer, not the engine. Oxblade does not introduce an alternate key
+namespace or deduplicate native facts. Duplicate-key diagnostics are outside
+oxblade's model.
 
 ## Runtime order and isolation
 
@@ -408,11 +410,14 @@ Duplicate-key diagnostics are outside oxblade's model.
   ordinary metered writes into that buffer. Forwarding, duplicating, yielding or
   discarding it does not reevaluate a placement or deliver a second event.
   Use the existing buffer credit, capture lifetime and deferred parent-marker paths
-  ([WP58](wp58.md), [WP59](wp59.md)). A lazy callback's borrowed context is a
-  pre-dispatch snapshot, not an alias to the mutable body renderer. Lend metadata
-  directly where possible. If a lazy or component callback overlaps re-entry, shallow
-  copy the frame metadata and share immutable attribute payloads for that callback
-  only. No mutable frame reference is exposed. To share live frame state
+  ([WP58](wp58.md), [WP59](wp59.md)). Inline directive, lazy block and component
+  callbacks see a pre-dispatch snapshot, not an alias to the live frames.
+  Lend metadata directly where possible. If a callback can re-enter rendering,
+  shallow-copy the frame metadata and share immutable attribute payloads for
+  that callback only. An inline mount directive can read its snapshot,
+  synchronously render a child that changes the shared frames, and read the
+  same original snapshot again. Later callbacks see the child's changes.
+  No mutable frame reference is exposed. To share live frame state
   across nested synchronous render calls, forward the same request-owned
   handle on the active budget. Do not retain it across requests.
 - **Sections and shared state.** `RenderState` shares stacks and once keys
