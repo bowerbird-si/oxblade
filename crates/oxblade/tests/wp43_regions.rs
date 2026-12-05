@@ -19,10 +19,7 @@ use oxblade::{
 };
 use serde::Serialize;
 
-const REG: Registration = Registration {
-    id: "fixture.part",
-    version: "1",
-};
+const REG: Registration = Registration::new("fixture.part", "1");
 
 #[test]
 fn region_names_cannot_collide_with_other_directives_in_either_order() {
@@ -343,10 +340,7 @@ fn cold_entry_uses_only_the_body_scope_and_host_request() {
         .region_fn(
             "part",
             "endpart",
-            Registration {
-                version: "2",
-                ..REG
-            },
+            Registration::new(REG.id(), "2"),
             passthrough,
         )
         .unwrap()
@@ -722,19 +716,9 @@ fn shared_cache_key_includes_each_registration_field_and_only_effective_pairs() 
         (
             "part",
             "endpart",
-            Registration {
-                id: "fixture.other",
-                ..REG
-            },
+            Registration::new("fixture.other", REG.version()),
         ),
-        (
-            "part",
-            "endpart",
-            Registration {
-                version: "2",
-                ..REG
-            },
-        ),
+        ("part", "endpart", Registration::new(REG.id(), "2")),
         ("other", "endpart", REG),
         ("part", "endother", REG),
     ] {
