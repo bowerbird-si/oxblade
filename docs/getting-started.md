@@ -88,6 +88,28 @@ alive. Nothing is copied for recording without a marker. Returning a bare `View`
 rendering a partial never records a recipe. Laravel 0.2 does not let the adapter distinguish
 a bare response view from a partial.
 
+### Share the discovery allowance
+
+For a page assembled with synchronous discovery renders and async mounts, give the
+entire discovery phase one [shared resource allowance](template-safety.md). Create it
+with `engine.shared_budget()` using the configured `BladeEngine`, or with
+`oxblade::engine::SharedBudget::new(limits)`. Insert `shared.clone()` into
+`request.extensions_mut()` before calling the handler. `RecordedView` charges its
+initial Blade render to that allowance, even if recipe capture is not enabled.
+An ordinary Laravel `View` does not use this request extension.
+
+Keep the `SharedBudget` across awaits. For each later synchronous discovery render,
+set `RequestContext::budget` to `Some(RenderBudget::from_shared(&shared))`
+and call `render_view_with_request`. In a nested synchronous callback, forward
+the active request context instead so the child inherits the current depth and
+ceilings. Output, loop iterations, and expansion are cumulative across discovery
+renders. The active depth limit applies to each synchronous chain independently.
+
+Replay does not look up the discovery extension. It uses the supplied context's
+budget, including a shared-backed one if explicitly supplied. For the final render
+of a two-phase page, use a separate response budget so the discovery remainder does
+not limit the final render. Stack and once state is opt-in on each local budget.
+
 ## Register component families
 
 Use `EnvironmentBuilder::component_prefix` to handle a family of tags with one callback.

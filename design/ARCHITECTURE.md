@@ -115,10 +115,14 @@ crate root.
 - `RequestContext::budget` can carry a request-local `RenderBudget` across environments. The renderer
   charges writes, loop iterations and bounded collection expansion and tracks active view depth on
   that budget. Host finalizers can charge bytes and entries against the same budget.
-- A request budget can optionally carry a `RenderState` for several renderers. Only the stack and
-  once store is synchronized, not the renderer, data, or counters. Shared implicit once keys use a
-  source revision and byte range instead of renderer-local file IDs. Compile cache keys do not
-  include runtime state. See [WP57](decisions/wp57-shared-render-state.md).
+- A request budget can optionally carry a `RenderState` for several renderers. The state synchronizes
+  only the stack and once store. Shared implicit once keys use a source revision and byte range instead
+  of renderer-local file IDs. Compile cache keys do not include runtime state.
+  See [WP57](decisions/wp57-shared-render-state.md).
+- A synchronous render chain can start its local budget from a `SharedBudget`. Output, iterations
+  and expansion then also debit an atomic pool shared across threads. Active depth and child ceilings
+  stay local. The Laravel response wrapper can opt its initial render into that pool.
+  See [WP62](decisions/wp62-shared-budget.md).
 - The Laravel adapter passes an explicit budget through the framework's synchronous
   `View::render` using a one-shot handoff, consumed before any Blade callbacks run. See
   [nested Laravel views](decisions/laravel-nested-views.md).

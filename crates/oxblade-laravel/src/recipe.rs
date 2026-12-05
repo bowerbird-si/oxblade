@@ -13,7 +13,10 @@ use laravel::{
     view::{Html, View, ViewFinder},
 };
 use laravel_core::{context::Internals, errors::report::PendingError};
-use oxblade::{engine::RequestContext, loader::Source};
+use oxblade::{
+    engine::{RenderBudget, RequestContext, SharedBudget},
+    loader::Source,
+};
 use serde_json::{Map, Value};
 
 use crate::{BladeEngine, RenderedView, engine::request_context, fail, trust::Layers};
@@ -143,28 +146,35 @@ impl CaptureRenderRecipe {
 
 /// A Laravel response view whose render inputs can be recorded by opted-in middleware.
 ///
-/// Without a [CaptureRenderRecipe] extension on the supplied request, this delegates directly
-/// to the view's normal response conversion. The status, headers, body and Laravel's view-test
-/// metadata are unchanged by the wrapper.
+/// Uses the view's normal response conversion, including status, headers and view-test
+/// metadata. A [SharedBudget] extension charges the initial Blade render, independently of
+/// whether a [CaptureRenderRecipe] extension is present or can record a recipe.
 #[must_use = "a view does nothing unless returned as a response"]
 pub struct RecordedView {
     view: View,
     marker: Option<CaptureRenderRecipe>,
+    shared: Option<SharedBudget>,
 }
 
 impl RecordedView {
-    /// Wraps a view being returned from a handler, using the request's capture marker if present.
+    /// Wraps a response view using the request's optional capture marker and shared allowance.
     pub fn new(view: View, request: &Request) -> Self {
         Self {
             view,
             marker: request.extension::<CaptureRenderRecipe>().cloned(),
+            shared: request.extension::<SharedBudget>().cloned(),
         }
     }
 }
 
 impl IntoResponse for RecordedView {
     fn into_response(self) -> Response {
-        let Self { view, marker } = self;
+        let Self {
+            view,
+            marker,
+            shared,
+        } = self;
+        let _discovery = shared.map(|shared| DiscoveryScope::enter(view.name(), shared));
         let Some(recipes) = marker.as_ref().and_then(CaptureRenderRecipe::current_slot) else {
             return view.into_response();
         };
@@ -185,6 +195,49 @@ impl IntoResponse for RecordedView {
         attempt.finish(&mut response);
         response
     }
+}
+
+// Discovery belongs to the exact live view, even when capture is unavailable.
+// Laravel borrows the live view's name buffer. The pointer is only compared,
+// never dereferenced. Restoring the previous slot handles nested wrappers and unwinding.
+struct Discovery {
+    target: *const u8,
+    shared: Option<SharedBudget>,
+}
+
+thread_local! {
+    static DISCOVERY: RefCell<Option<Discovery>> = const { RefCell::new(None) };
+}
+
+struct DiscoveryScope(Option<Discovery>);
+
+impl DiscoveryScope {
+    fn enter(name: &str, shared: SharedBudget) -> Self {
+        Self(DISCOVERY.replace(Some(Discovery {
+            target: name.as_ptr(),
+            shared: Some(shared),
+        })))
+    }
+}
+
+impl Drop for DiscoveryScope {
+    fn drop(&mut self) {
+        DISCOVERY.replace(self.0.take());
+    }
+}
+
+pub(crate) fn claim_budget(name: &str) -> Option<RenderBudget> {
+    if name.is_empty() {
+        return None;
+    }
+    let shared = DISCOVERY.with_borrow_mut(|discovery| {
+        discovery
+            .as_mut()
+            .filter(|pending| std::ptr::eq(pending.target, name.as_ptr()))?
+            .shared
+            .take()
+    })?;
+    Some(RenderBudget::from_shared(&shared))
 }
 
 struct Attempt {
@@ -349,10 +402,14 @@ impl RenderRecipe {
     /// Renders the recorded view and fragment again, with an explicit request context.
     ///
     /// Uses the supplied context's budget and extensions, including its shared render state,
-    /// with the recorded view's own request facts. Laravel's ambient application context must
-    /// still be active for framework helpers such as URL generation. Creators and composers
-    /// run again and should be side-effect-free. Use [RenderedView::write_to] when inserting
-    /// the result into another template so that plain text is escaped.
+    /// with the recorded view's own request facts. Replay never reads the original discovery
+    /// extension. An explicitly supplied [shared-backed budget](RenderBudget::from_shared)
+    /// is allowed and spends that allowance. For two-phase rendering, give the final replay
+    /// a separate response budget so it is not limited by the discovery remainder.
+    /// Laravel's ambient application context must still be active for framework helpers
+    /// such as URL generation. Creators and composers run again and should be side-effect-free.
+    /// Use [RenderedView::write_to] when inserting the result into another template so that
+    /// plain text is escaped.
     ///
     /// # Errors
     ///
@@ -409,7 +466,7 @@ mod tests {
         testing::MakesHttpRequests,
         view::{share, view},
     };
-    use oxblade::engine::{Environment, Limits, RenderBudget, RenderState};
+    use oxblade::engine::{Environment, Limits, RenderState};
     use serde::Serialize;
 
     use super::*;
@@ -451,6 +508,184 @@ mod tests {
         .fragment("main")
         .with_status(201)
         .with_header("cache-control", "no-store")
+    }
+
+    fn phase_limits(output: usize) -> Limits {
+        Limits {
+            output,
+            ..Limits::default()
+        }
+    }
+
+    fn phase_engine(output: usize) -> BladeEngine {
+        BladeEngine::new().options(oxblade::engine::Options {
+            limits: phase_limits(output),
+            ..Default::default()
+        })
+    }
+
+    #[derive(Clone, Copy)]
+    struct DiscoveryMiddleware;
+
+    impl Middleware for DiscoveryMiddleware {
+        async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+            let path = request.path().to_owned();
+            let marker = match path.as_str() {
+                "/two-phases" | "/explicit-shared-replay" | "/occupied" => {
+                    Some(CaptureRenderRecipe::install(&mut request)?)
+                }
+                _ => None,
+            };
+            let output = if path == "/explicit-shared-replay" {
+                8
+            } else {
+                6
+            };
+            let shared = phase_engine(output).shared_budget();
+            if path != "/without-extension" {
+                request.extensions_mut().insert(shared.clone());
+            }
+            let mut response = next.run(request).await;
+            let remaining = |shared| RenderBudget::from_shared(shared).remaining_output();
+            if path == "/without-extension" {
+                assert_eq!(remaining(&shared), output);
+            } else {
+                assert_eq!(
+                    remaining(&shared),
+                    output - 4,
+                    "initial page was not charged"
+                );
+            }
+            if path == "/occupied" {
+                assert!(marker.unwrap().take(&mut response).await?.is_none());
+                return Ok(response);
+            }
+            if let Some(marker) = marker {
+                let recipe = marker.take(&mut response).await?.unwrap();
+                // Model an asynchronous mount between discovery renders without
+                // retaining any local RenderBudget over the suspension.
+                tokio::task::yield_now().await;
+                recipe.with_request_context(|mut request| {
+                    assert!(request.budget.is_none());
+                    if path == "/two-phases" {
+                        request.budget = Some(RenderBudget::from_shared(&shared));
+                        assert_eq!(
+                            crate::render_view_with_request(&view("child", ()), &request)?,
+                            RenderedView::Html(Html::raw("go"))
+                        );
+                        assert_eq!(remaining(&shared), 0);
+                        // No third page render and no borrowing from discovery.
+                        let final_budget = RenderBudget::new(phase_limits(6));
+                        request.budget = Some(final_budget.clone());
+                        assert_eq!(
+                            recipe.render(&request)?,
+                            RenderedView::Html(Html::raw("page"))
+                        );
+                        assert_eq!(final_budget.remaining_output(), 2);
+                    } else {
+                        // Explicit opt-in can spend even the original discovery pool.
+                        request.budget = Some(RenderBudget::from_shared(&shared));
+                        assert_eq!(
+                            recipe.render(&request)?,
+                            RenderedView::Html(Html::raw("page"))
+                        );
+                    }
+                    assert_eq!(remaining(&shared), 0);
+                    Ok::<_, laravel::Error>(())
+                })??;
+            }
+            Ok(response)
+        }
+    }
+
+    async fn phase_page(request: Request) -> RecordedView {
+        RecordedView::new(view("phase", ()), &request)
+    }
+
+    async fn occupied_capture(mut request: Request) -> RecordedView {
+        let shared = request.extensions_mut().remove::<SharedBudget>().unwrap();
+        let initial = RecordedView::new(view("phase", ()), &request).into_response();
+        assert!(initial.extensions().get::<ResponseKey>().is_some());
+        request.extensions_mut().insert(shared);
+        RecordedView::new(view("phase", ()), &request)
+    }
+
+    #[tokio::test]
+    async fn recorded_discovery_and_explicit_replay_only_spend_the_selected_budgets() {
+        let root = tempfile::tempdir().unwrap();
+        let views = root.path().join("resources/views");
+        fs::create_dir_all(&views).unwrap();
+        fs::write(views.join("phase.blade.html"), "page").unwrap();
+        fs::write(views.join("child.blade.html"), "go").unwrap();
+        let renders = Arc::new(AtomicUsize::new(0));
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_middleware(|global, _| {
+                global.append(DiscoveryMiddleware);
+            })
+            .with_views({
+                let renders = renders.clone();
+                move |views, _| {
+                    let renders = renders.clone();
+                    views.engine(
+                        "blade.html",
+                        phase_engine(6).extend(move |builder| {
+                            let renders = renders.clone();
+                            builder.composer(["phase"], move |_| {
+                                renders.fetch_add(1, Ordering::Relaxed);
+                                Composed { composed: "unused" }
+                            })
+                        }),
+                    );
+                }
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    routes.get("/two-phases", phase_page);
+                    routes.get("/explicit-shared-replay", phase_page);
+                    routes.get("/budget-only", phase_page);
+                    routes.get("/without-extension", phase_page);
+                    routes.get("/occupied", occupied_capture);
+                });
+            })
+            .create();
+
+        for (path, expected_renders) in [
+            ("/two-phases", 2),
+            ("/explicit-shared-replay", 2),
+            ("/budget-only", 1),
+            ("/without-extension", 1),
+            ("/occupied", 2),
+        ] {
+            let before = renders.load(Ordering::Relaxed);
+            let response = app.get(path).await;
+            response.assert_ok();
+            assert_eq!(response.text(), "page");
+            assert_eq!(renders.load(Ordering::Relaxed) - before, expected_renders);
+        }
+    }
+
+    #[test]
+    fn discovery_handoff_matches_exact_live_view_names_and_is_scoped() {
+        let original = String::from("page");
+        let equal_but_unrelated = original.clone();
+        let shared = SharedBudget::new(phase_limits(6));
+        let outer = DiscoveryScope::enter(&original, shared.clone());
+        assert!(claim_budget(&equal_but_unrelated).is_none());
+        {
+            let inner = DiscoveryScope::enter(&equal_but_unrelated, shared.clone());
+            assert!(claim_budget(&original).is_none());
+            claim_budget(&equal_but_unrelated)
+                .unwrap()
+                .charge_output(2)
+                .unwrap();
+            assert!(claim_budget(&equal_but_unrelated).is_none());
+            drop(inner);
+        }
+        let budget = claim_budget(&original).unwrap();
+        assert_eq!(budget.remaining_output(), 4);
+        drop(outer);
+        assert!(claim_budget(&original).is_none());
     }
 
     struct DropProbe {

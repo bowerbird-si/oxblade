@@ -11,7 +11,10 @@ use laravel::{
     view::{Engine, Html, Template, TemplateError, ViewFinder},
 };
 use oxblade::{
-    engine::{Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RequestContext},
+    engine::{
+        Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RequestContext,
+        SharedBudget,
+    },
     eval::Helper,
     extend::{ComponentContext, Output, PrefixComponentRender},
     lexer::TagNamespace,
@@ -103,6 +106,14 @@ impl BladeEngine {
     pub fn options(mut self, options: Options) -> Self {
         self.options = options;
         self
+    }
+
+    /// Starts a shared allowance using this engine's configured response limits.
+    ///
+    /// Create a fresh handle for each discovery phase. The actual engine and
+    /// environment used for a render can still apply tighter limits.
+    pub fn shared_budget(&self) -> SharedBudget {
+        SharedBudget::new(self.options.limits)
     }
 
     /// Uses an application route alias table for `route()`.
@@ -324,10 +335,11 @@ impl BladeEngine {
 impl Engine for BladeEngine {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
         let pending = take_pending_render(template.name());
-        let rendered = self.render_framework_template(
-            template,
-            pending.as_ref().and_then(|pending| pending.budget.as_ref()),
-        )?;
+        let discovery = crate::recipe::claim_budget(template.name());
+        let budget = discovery
+            .as_ref()
+            .or_else(|| pending.as_ref().and_then(|pending| pending.budget.as_ref()));
+        let rendered = self.render_framework_template(template, budget)?;
         if let Some(pending) = pending {
             // Attest that the registered engine forwarded this invocation's Blade result.
             return Ok(pending.complete(rendered));

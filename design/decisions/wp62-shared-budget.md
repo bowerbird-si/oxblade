@@ -131,11 +131,14 @@ conversion, capture eligibility, body binding, and output trust. With no
 shared extension, the initial render is unchanged.
 
 Later discovery roots make their own local budget from the same shared handle.
-The final `RenderRecipe::render` takes the caller's explicit **response**
-budget, with any final-phase extensions, not the discovery extension. The
-root therefore renders once during `RecordedView` and once on successful
-recipe replay. There is no extra root render to discover it or copy its
-original inputs.
+`RenderRecipe::render` never picks up the HTTP discovery extension. Replay
+honors the budget in its explicit context, including a shared-backed budget
+if the caller deliberately supplies one. Without a budget it uses the usual
+fresh adapter budget. For two-phase rendering, give the final replay a
+**separate response budget**, with its own attachments, so discovery cannot
+spend the final allowance. The root renders once during `RecordedView` and
+once on successful recipe replay. There is no extra root render to discover
+it or copy its original inputs.
 
 ## Verification
 

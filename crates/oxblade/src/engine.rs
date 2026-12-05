@@ -7,7 +7,10 @@ use std::{
     cell::Cell,
     collections::HashMap,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
 };
 
 use crate::{
@@ -53,7 +56,45 @@ impl Default for Limits {
 
 type RequestExtensions = HashMap<TypeId, Rc<dyn Any>>;
 
-/// Resource counters shared by the renders that make up a response.
+/// An opt-in resource allowance that can be shared across threads and async tasks.
+///
+/// Clones share the remaining output, iterations and expansion. Each synchronous
+/// root creates a budget with [RenderBudget::from_shared] for use in [RequestContext::budget].
+/// Active view depth and request attachments stay on that local budget. There is
+/// no reset or way to increase a shared allowance.
+#[derive(Clone, Debug)]
+pub struct SharedBudget(Arc<SharedCounters>);
+
+#[derive(Debug)]
+struct SharedCounters {
+    limits: Limits,
+    output: AtomicUsize,
+    iterations: AtomicUsize,
+    expansion: AtomicUsize,
+}
+
+impl SharedBudget {
+    /// Starts a new shared allowance with the supplied limits.
+    pub fn new(limits: Limits) -> Self {
+        Self(Arc::new(SharedCounters {
+            limits,
+            output: AtomicUsize::new(limits.output),
+            iterations: AtomicUsize::new(limits.iterations),
+            expansion: AtomicUsize::new(limits.expansion),
+        }))
+    }
+}
+
+/// Thread-local resource counters for a synchronous render chain.
+///
+/// Forward the active handle to nested renders to preserve ceilings and active depth.
+/// Use [SharedBudget] to carry an allowance across threads or async suspension points.
+///
+/// ```compile_fail
+/// use oxblade::engine::{Limits, RenderBudget};
+/// fn send(_: impl Send) {}
+/// send(RenderBudget::new(Limits::default()));
+/// ```
 #[derive(Clone, Debug)]
 pub struct RenderBudget {
     counters: Rc<BudgetCounters>,
@@ -86,11 +127,24 @@ struct BudgetCounters {
     iterations: Cell<usize>,
     expansion: Cell<usize>,
     depth: Cell<usize>,
+    shared: Option<SharedBudget>,
 }
 
 impl RenderBudget {
     /// Start a response budget with the supplied limits.
     pub fn new(limits: Limits) -> Self {
+        Self::local(limits, None)
+    }
+
+    /// Starts a synchronous render chain that spends from an existing shared allowance.
+    ///
+    /// Does not replenish the allowance or carry another chain's depth, extensions
+    /// or ceilings. Nested synchronous renders should inherit this local budget.
+    pub fn from_shared(shared: &SharedBudget) -> Self {
+        Self::local(shared.0.limits, Some(shared.clone()))
+    }
+
+    fn local(limits: Limits, shared: Option<SharedBudget>) -> Self {
         Self {
             counters: Rc::new(BudgetCounters {
                 limits,
@@ -98,6 +152,7 @@ impl RenderBudget {
                 iterations: Cell::new(limits.iterations),
                 expansion: Cell::new(limits.expansion),
                 depth: Cell::new(0),
+                shared,
             }),
             extensions: Rc::default(),
             ceiling: None,
@@ -130,7 +185,9 @@ impl RenderBudget {
 
     /// Returns a handle that shares these counters and extensions with tighter limits.
     ///
-    /// An output, iteration or expansion ceiling starts at the current remaining allowance.
+    /// An output, iteration or expansion ceiling starts at the current local remaining
+    /// allowance. With a shared allowance this is not a reservation. Other render chains
+    /// may spend from the shared pool without changing this chain's ceiling.
     /// The depth ceiling applies to the shared active view depth. Siblings using the original
     /// handle can still spend any allowance this handle cannot use.
     pub fn with_ceiling(&self, limits: Limits) -> Self {
@@ -194,18 +251,26 @@ impl RenderBudget {
             .map_or(0, |ceiling| ceiling.expansion_floor)
     }
 
-    /// Return the output bytes still available to the response.
+    /// Return the output bytes still available to this budget.
+    ///
+    /// With a shared allowance this is a snapshot, not a reservation.
     pub fn remaining_output(&self) -> usize {
-        self.counters
+        let local = self
+            .counters
             .output
             .get()
-            .saturating_sub(self.output_floor())
+            .saturating_sub(self.output_floor());
+        self.counters
+            .shared
+            .as_ref()
+            .map_or(local, |shared| local.min(shared.0.output.load(Relaxed)))
     }
 
     /// Charge bytes produced or buffered outside the core renderer.
     pub fn charge_output(&self, bytes: usize) -> Result<()> {
         consume(
             &self.counters.output,
+            self.counters.shared.as_ref().map(|shared| &shared.0.output),
             self.output_floor(),
             bytes,
             "render output limit exceeded",
@@ -227,18 +292,29 @@ impl RenderBudget {
         self.charge_output(bytes)
     }
 
-    /// Return the collection entries still available to the response.
+    /// Return the collection entries still available to this budget.
+    ///
+    /// With a shared allowance this is a snapshot, not a reservation.
     pub fn remaining_expansion(&self) -> usize {
-        self.counters
+        let local = self
+            .counters
             .expansion
             .get()
-            .saturating_sub(self.expansion_floor())
+            .saturating_sub(self.expansion_floor());
+        self.counters
+            .shared
+            .as_ref()
+            .map_or(local, |shared| local.min(shared.0.expansion.load(Relaxed)))
     }
 
     /// Charge collection entries materialized outside the core renderer.
     pub fn charge_expansion(&self, entries: usize) -> Result<()> {
         consume(
             &self.counters.expansion,
+            self.counters
+                .shared
+                .as_ref()
+                .map(|shared| &shared.0.expansion),
             self.expansion_floor(),
             entries,
             "collection expansion limit exceeded",
@@ -254,6 +330,10 @@ impl RenderBudget {
     pub(crate) fn charge_iteration(&self) -> Result<()> {
         consume(
             &self.counters.iterations,
+            self.counters
+                .shared
+                .as_ref()
+                .map(|shared| &shared.0.iterations),
             self.iteration_floor(),
             1,
             "loop iteration limit exceeded",
@@ -280,12 +360,21 @@ impl RenderBudget {
 
 fn consume(
     counter: &Cell<usize>,
+    shared: Option<&AtomicUsize>,
     floor: usize,
     amount: usize,
     message: &'static str,
 ) -> Result<()> {
     let remaining = counter.get();
-    if amount > remaining.saturating_sub(floor) {
+    // Check the thread-local ceiling first. Commit locally only after any
+    // shared debit succeeds. Relaxed is sufficient for independent counters.
+    if amount > remaining.saturating_sub(floor)
+        || shared.is_some_and(|shared| {
+            shared
+                .try_update(Relaxed, Relaxed, |left| left.checked_sub(amount))
+                .is_err()
+        })
+    {
         return Err(crate::error::Error::new(
             crate::error::ErrorKind::Limit,
             message,
