@@ -87,7 +87,6 @@ use stacks::{StackContext, StackState};
 pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
-    has_request: bool,
     sources: SourceMap,
     plain_sources: Vec<Source>,
     programs: HashMap<String, Arc<Program>>,
@@ -107,15 +106,10 @@ pub(crate) struct Renderer<'e, 'a, L> {
 }
 
 impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
-    pub(crate) fn new(
-        env: &'e Environment<L>,
-        request: &'e RequestContext<'a>,
-        has_request: bool,
-    ) -> Self {
+    pub(crate) fn new(env: &'e Environment<L>, request: &'e RequestContext<'a>) -> Self {
         Self {
             env,
             request,
-            has_request,
             sources: SourceMap::new(),
             plain_sources: Vec::new(),
             programs: HashMap::new(),
@@ -136,10 +130,6 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             buffers: Vec::new(),
             nesting: 0,
         }
-    }
-
-    fn request_context(&self) -> Option<&'e RequestContext<'a>> {
-        self.has_request.then_some(self.request)
     }
 
     pub(crate) fn render(

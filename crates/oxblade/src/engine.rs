@@ -232,7 +232,6 @@ pub struct Environment<L> {
     pub(crate) plain_text: bool,
     pub(crate) debug_directives: bool,
     shared_layers: Option<usize>,
-    expose_request: bool,
     pub(crate) directives: DirectiveTable,
     pub(crate) extensions: Arc<crate::extend::Extensions>,
     pub(crate) aliases: indexmap::IndexMap<String, String>,
@@ -257,7 +256,6 @@ impl<L: Loader> Environment<L> {
             plain_text: false,
             debug_directives: false,
             shared_layers: None,
-            expose_request: true,
             directives: DirectiveTable::new(),
             extensions: Default::default(),
             aliases: Default::default(),
@@ -300,9 +298,7 @@ impl<L: Loader> Environment<L> {
 
     /// Renders a view with one layer of values and default request context.
     pub fn render<'a>(&self, name: &str, data: ValueMap<'a>) -> Result<String> {
-        self.with_view_layers(name, [data], None, |renderer, layers| {
-            renderer.render(name, layers, None)
-        })
+        self.render_layers(name, [data], &RequestContext::default(), None)
     }
 
     /// Renders a view with the fields of a JSON object as its data.
@@ -342,7 +338,7 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         fragment: Option<&str>,
     ) -> Result<String> {
-        self.with_view_layers(name, layers, Some(request), |renderer, layers| {
+        self.with_view_layers(name, layers, request, |renderer, layers| {
             renderer.render(name, layers, fragment)
         })
     }
@@ -357,7 +353,7 @@ impl<L: Loader> Environment<L> {
         data: ValueMap<'a>,
         fragments: Option<&[&str]>,
     ) -> Result<String> {
-        self.render_fragments_with_request(name, [data], None, fragments)
+        self.render_fragment_layers(name, [data], &RequestContext::default(), fragments)
     }
 
     /// Selects multiple fragments when the condition is true, or renders the complete view.
@@ -383,16 +379,6 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         fragments: Option<&[&str]>,
     ) -> Result<String> {
-        self.render_fragments_with_request(name, layers, Some(request), fragments)
-    }
-
-    fn render_fragments_with_request<'a>(
-        &self,
-        name: &str,
-        layers: impl IntoIterator<Item = ValueMap<'a>>,
-        request: Option<&RequestContext<'a>>,
-        fragments: Option<&[&str]>,
-    ) -> Result<String> {
         if fragments.is_some_and(<[&str]>::is_empty) {
             drop(bounded_owned_layers(layers));
             return Ok(String::new());
@@ -406,15 +392,12 @@ impl<L: Loader> Environment<L> {
         &self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
-        request: Option<&RequestContext<'a>>,
+        request: &RequestContext<'a>,
         render: impl FnOnce(Renderer<'_, 'a, L>, &mut dyn Iterator<Item = ValueMap<'a>>) -> Result<T>,
     ) -> Result<T> {
         let mut layers = bounded_owned_layers(layers);
-        let has_request = self.expose_request && request.is_some();
-        let request = request
-            .map(RequestContext::bound_owned_inputs)
-            .unwrap_or_default();
-        let renderer = Renderer::new(self, &request, has_request);
+        let request = request.bound_owned_inputs();
+        let renderer = Renderer::new(self, &request);
         if !self.methods.is_empty()
             && let Some(view) = crate::shape::view_models().find(|view| view.name == name)
         {
@@ -484,16 +467,6 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Displays escaped echoes as plain text, for a hand-written text body.
     pub fn plain_text(mut self, enabled: bool) -> Self {
         self.0.plain_text = enabled;
-        self
-    }
-
-    /// Controls whether supplied facts represent a request to extension callbacks.
-    ///
-    /// Framework adapters can still supply application defaults and a render budget
-    /// outside an HTTP request. This does not change legacy directive or template access.
-    #[doc(hidden)]
-    pub fn expose_request(mut self, present: bool) -> Self {
-        self.0.expose_request = present;
         self
     }
 

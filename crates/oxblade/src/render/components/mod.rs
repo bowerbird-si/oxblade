@@ -354,7 +354,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             } else {
                 data.extend(std::mem::take(&mut slots));
             }
-            let request = self.request_context();
+            let request = self.request;
             let buffer = match (target, class) {
                 (Target::Anonymous(source) | Target::Legacy(source), None) => eval
                     .with_component_view(data, incoming, |eval| {
@@ -933,7 +933,7 @@ mod tests {
             ),
         )]);
         let request = RequestContext::default();
-        let mut renderer = Renderer::new(&env, &request, true);
+        let mut renderer = Renderer::new(&env, &request);
         let mut eval = env.evaluator([data], &request, renderer.budget.clone());
         let source = env.loader.load("page")?;
         assert!(

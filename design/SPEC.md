@@ -1973,10 +1973,8 @@ let views = MemoryLoader::new().view("page", r#"<oxwire:counter :count="5" />"#)
 let env = Environment::builder(views)
     .tag_namespace("oxwire", "live")?
     .component_prefix("live", |_, _, component, out| {
-        if let Some(request) = component.request() {
-            out.escaped(&request.environment)?;
-            out.raw(": ")?;
-        }
+        out.escaped(&component.request().environment)?;
+        out.raw(": ")?;
         if let Some(count) = component.data().get("count") {
             out.escaped(&count.display()?)?;
         }
@@ -1984,17 +1982,16 @@ let env = Environment::builder(views)
     })
     .build();
 
-assert_eq!(env.render("page", Default::default())?, "5");
+assert_eq!(env.render("page", Default::default())?, "production: 5");
 ```
 
 The Laravel adapter offers the same `BladeEngine::tag_namespace(namespace, prefix)?`
 registration. A prefix callback can write direct output or select a view and uses
 the same limits for either spelling. Class and prefix callbacks can read request facts
-through `ComponentContext::request()`. Standalone renders that do not supply a
-`RequestContext` return `None`, as do Laravel renders outside an HTTP request.
-Function directives can use
-`DirectiveContext::request_context()` to detect the same distinction, or keep using
-`request()` to receive defaults when no facts are supplied.
+through `ComponentContext::request()`, just as function directives can through
+`DirectiveContext::request()`. Both return a shared reference to the render's
+`RequestContext`. Standalone render entry points that do not take a context use
+the default. The Laravel adapter supplies its existing render facts.
 
 ## Where logic should go
 

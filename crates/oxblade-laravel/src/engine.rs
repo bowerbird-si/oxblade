@@ -334,10 +334,7 @@ impl Engine for BladeEngine {
             .map_err(|error| {
                 TemplateError::new(message(&error), template.path()).caused_by(error)
             })?;
-        let env = self
-            .configure(builder)
-            .expose_request(Context::current().is_some_and(|context| context.is_request()))
-            .build();
+        let env = self.configure(builder).build();
         if source_layers
             .markup
             .iter()

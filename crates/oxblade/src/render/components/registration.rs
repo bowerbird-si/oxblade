@@ -101,7 +101,7 @@ pub struct ComponentContext<'cx, 'a> {
     slots: &'cx ValueMap<'a>,
     services: &'cx ComponentServices,
     stacks: StackContext<'cx>,
-    request: Option<&'cx crate::engine::RequestContext<'a>>,
+    request: &'cx crate::engine::RequestContext<'a>,
 }
 
 impl<'cx, 'a> ComponentContext<'cx, 'a> {
@@ -111,7 +111,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
         slots: &'cx ValueMap<'a>,
         services: &'cx ComponentServices,
         stacks: StackContext<'cx>,
-        request: Option<&'cx crate::engine::RequestContext<'a>>,
+        request: &'cx crate::engine::RequestContext<'a>,
     ) -> Self {
         Self {
             attributes,
@@ -143,8 +143,8 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
         &self.stacks
     }
 
-    /// Returns the explicitly supplied request facts, or `None` for a requestless render.
-    pub fn request(&self) -> Option<&'cx crate::engine::RequestContext<'a>> {
+    /// Returns the request facts for this render, using defaults if none were supplied.
+    pub fn request(&self) -> &'cx crate::engine::RequestContext<'a> {
         self.request
     }
 

@@ -112,20 +112,14 @@ impl DirectiveOutput<'_> {
 /// Request and helper access made available to a function directive.
 pub struct DirectiveContext<'r, 'a> {
     pub(crate) request: &'r RequestContext<'a>,
-    pub(crate) has_request: bool,
     pub(crate) evaluator: &'r crate::eval::Evaluator<'a>,
     pub(crate) stacks: StackContext<'r>,
 }
 
 impl<'r, 'a> DirectiveContext<'r, 'a> {
-    /// Returns the request facts for this render, using defaults if none were supplied.
+    /// Returns the request facts for this render.
     pub fn request(&self) -> &'r RequestContext<'a> {
         self.request
-    }
-
-    /// Returns the explicitly supplied request facts, or `None` for a requestless render.
-    pub fn request_context(&self) -> Option<&'r RequestContext<'a>> {
-        self.has_request.then_some(self.request)
     }
 
     /// Accesses the current render's stacks and explicit `@once` keys.

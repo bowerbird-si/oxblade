@@ -196,16 +196,12 @@ impl Probe {
         out: &mut oxblade::extend::Output,
     ) -> oxblade::error::Result<()> {
         out.escaped(&self.label)?;
-        out.escaped(
-            context
-                .request()
-                .map_or("absent", |request| &request.environment),
-        )
+        out.escaped(&context.request().environment)
     }
 }
 
 #[test]
-fn extensions_distinguish_explicit_request_facts_from_defaults() {
+fn extensions_read_supplied_request_facts_and_defaults() {
     let env = Environment::builder(
         MemoryLoader::new().view("page", "<x-probe />|<wire:probe />|@probe()"),
     )
@@ -213,35 +209,20 @@ fn extensions_distinguish_explicit_request_facts_from_defaults() {
     .unwrap()
     .component(Probe::OXBLADE_COMPONENT)
     .component_prefix("probe", |_, _, context, out| {
-        out.escaped(
-            context
-                .request()
-                .map_or("absent", |request| &request.environment),
-        )?;
+        out.escaped(&context.request().environment)?;
         Ok(PrefixComponentRender::Direct)
     })
     .directive_fn("probe", |_, out, context| {
-        assert_eq!(
-            context
-                .request_context()
-                .unwrap_or(context.request())
-                .environment,
-            context.request().environment,
-        );
-        out.escaped(
-            context
-                .request_context()
-                .map_or("absent", |request| &request.environment),
-        )
+        out.escaped(&context.request().environment)
     })
     .build();
     assert_eq!(
         env.render("page", Default::default()).unwrap(),
-        "absent|absent|absent"
+        "production|production|production"
     );
     assert_eq!(
         env.render_component("probe", Default::default()).unwrap(),
-        "absent"
+        "production"
     );
     let request = RequestContext {
         environment: "testing".into(),

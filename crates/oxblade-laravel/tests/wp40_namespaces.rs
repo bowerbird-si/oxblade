@@ -29,11 +29,7 @@ impl ServiceProvider for Widgets {
                 .component_prefix("widget", |name, _, context, out| {
                     out.escaped(name)?;
                     out.raw(":")?;
-                    out.escaped(
-                        context
-                            .request()
-                            .map_or("absent", |facts| &facts.environment),
-                    )?;
+                    out.escaped(&context.request().environment)?;
                     Ok(PrefixComponentRender::Direct)
                 })
         });
@@ -76,7 +72,7 @@ async fn adapter_mirrors_registration_and_checker_parses_package_tags() {
         .await;
     assert_eq!(
         actual,
-        "widget-one:absent|widget-two:absent|widget-one:absent"
+        "widget-one:testing|widget-two:testing|widget-one:testing"
     );
     app.get("/")
         .await

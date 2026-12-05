@@ -114,7 +114,7 @@ impl<L: Loader> Environment<L> {
         for &name in names {
             if let Some(source) = self.loader.find(name)? {
                 let request = RequestContext::default();
-                let renderer = Renderer::new(self, &request, false);
+                let renderer = Renderer::new(self, &request);
                 let eval = self.evaluator([data], &request, renderer.budget.clone());
                 return renderer.render_source(name, source, eval, None);
             }
@@ -173,30 +173,18 @@ impl<L: Loader> Environment<L> {
         binding: &str,
         empty: Option<&str>,
     ) -> Result<String> {
-        self.render_each_with_request(name, items, binding, empty, [], None)
+        self.render_each_layers(name, items, binding, empty, [], &RequestContext::default())
     }
 
     /// Renders repeated isolated views using the supplied shared layers and request facts.
     pub fn render_each_layers<'a>(
         &self,
         name: &str,
-        items: Value<'a>,
-        binding: &str,
-        empty: Option<&str>,
-        layers: impl IntoIterator<Item = ValueMap<'a>>,
-        request: &RequestContext<'a>,
-    ) -> Result<String> {
-        self.render_each_with_request(name, items, binding, empty, layers, Some(request))
-    }
-
-    fn render_each_with_request<'a>(
-        &self,
-        name: &str,
         mut items: Value<'a>,
         binding: &str,
         empty: Option<&str>,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
-        request: Option<&RequestContext<'a>>,
+        request: &RequestContext<'a>,
     ) -> Result<String> {
         items.reject_if_too_deep();
         self.with_view_layers(name, layers, request, |renderer, layers| {
@@ -210,9 +198,7 @@ impl<L: Loader> Environment<L> {
         name: &str,
         data: ValueMap<'a>,
     ) -> Result<IndexMap<String, String>> {
-        self.with_view_layers(name, [data], None, |renderer, layers| {
-            renderer.render_sections(name, layers)
-        })
+        self.render_section_layers(name, [data], &RequestContext::default())
     }
 
     /// Captures every section using the supplied layers and request facts.
@@ -222,7 +208,7 @@ impl<L: Loader> Environment<L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         request: &RequestContext<'a>,
     ) -> Result<IndexMap<String, String>> {
-        self.with_view_layers(name, layers, Some(request), |renderer, layers| {
+        self.with_view_layers(name, layers, request, |renderer, layers| {
             renderer.render_sections(name, layers)
         })
     }
@@ -230,7 +216,7 @@ impl<L: Loader> Environment<L> {
     /// Renders a Blade string using the environment's full extension configuration.
     pub fn render_str<'a>(&self, template: &str, data: ValueMap<'a>) -> Result<String> {
         let request = RequestContext::default();
-        let renderer = Renderer::new(self, &request, false);
+        let renderer = Renderer::new(self, &request);
         let eval = self.evaluator([data], &request, renderer.budget.clone());
         renderer.render_source("<inline>", Source::new("<inline>", template), eval, None)
     }
@@ -239,7 +225,7 @@ impl<L: Loader> Environment<L> {
     pub fn render_component<'a>(&self, name: &str, props: ValueMap<'a>) -> Result<String> {
         let props = check_owned_layer(props)?;
         let request = RequestContext::default();
-        let renderer = Renderer::new(self, &request, false);
+        let renderer = Renderer::new(self, &request);
         let mut eval = self.evaluator([], &request, renderer.budget.clone());
         renderer.render_component(name, props, &mut eval)
     }

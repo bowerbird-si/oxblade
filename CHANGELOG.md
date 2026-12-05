@@ -10,7 +10,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Register checker signatures alongside application and package helpers and function directives.
 - Give Rust components and function directives access to Blade stacks and explicit `@once` keys.
-- Register custom tag namespaces for component families and give Rust components read access to supplied request facts.
+- Register custom tag namespaces for component families and give Rust components read access to the render's request context, including defaults.
 
 ### Changed
 
