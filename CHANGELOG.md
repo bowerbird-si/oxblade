@@ -15,6 +15,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Let directives finish opted-in region bodies early with `DirectiveContext::complete_region`.
 - Register independent template regions with fresh body scope and revision-checked standalone rendering.
   Identify a region extension with `region::Registration::new(id, version)`.
 - Register lazy Rust block directives with `block_directive_fn_lazy`. Their callbacks can

@@ -166,6 +166,7 @@ reason.
   [Phase 2](decisions/wp43-phase2.md) makes labels and argument spans visible to directive callbacks.
   [Phase 3a](decisions/wp43-phase3a.md) adds a single-use lazy body for custom blocks.
   [Opener sites](decisions/wp43-site.md) give directive and component callbacks stable per-revision keys.
+  [Phase 3b](decisions/wp43-phase3b.md) lets directives finish opted-in region bodies early.
 - **2026-12-05, WP40.** Compile registered tag namespaces as WP35 components with strict source
   tag pairing, and expose explicit request facts to components. See [WP40](decisions/wp40.md).
 - **2026-12-05, WP41.** Register paired Rust callbacks over evaluated arguments and a rendered

@@ -347,6 +347,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             });
             let mut slots = self.slots.pop().unwrap_or_default();
             let flow = flow?;
+            if flow == Flow::CompleteRegion {
+                return Ok((captured, flow));
+            }
 
             let default = slot_value(
                 captured,

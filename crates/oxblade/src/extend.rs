@@ -130,7 +130,8 @@ impl<'r> Body<'r> {
     ///
     /// Catching a body error discards its captured output but does not roll back
     /// completed effects such as stack pushes or recorded `@once` keys. Work
-    /// already charged to the render budget stays charged.
+    /// already charged to the render budget stays charged. A region completion
+    /// requested before the error also survives.
     pub fn render(&self) -> Result<Html> {
         self.render
             .take()
@@ -348,6 +349,7 @@ pub struct DirectiveContext<'r, 'a> {
     pub(crate) opener: (&'r DirectiveSource<'r>, u32),
     pub(crate) request: &'r RequestContext<'a>,
     pub(crate) region_state: Option<&'r crate::region::RegionState>,
+    pub(crate) region_completion: Option<&'r Cell<bool>>,
     pub(crate) helper_call: &'r DirectiveHelperCall<'r, 'a>,
     pub(crate) stacks: StackContext<'r>,
 }
@@ -382,6 +384,54 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// Returns host state while executing a region body.
     pub fn region_state(&self) -> Option<&crate::region::RegionState> {
         self.region_state
+    }
+
+    /// Requests early completion of the innermost active region body.
+    ///
+    /// The template stops after the callback returns successfully. Written bytes
+    /// and completed effects remain. If the callback returns an error, the request
+    /// still takes effect if an enclosing callback catches that error and recovers.
+    ///
+    /// Returns a render error outside a region body or when the region did not opt
+    /// in through [`crate::region::Registration::allow_early_completion`].
+    ///
+    /// ```
+    /// # fn main() -> oxblade::error::Result<()> {
+    /// use oxblade::{engine::Environment, loader::MemoryLoader, region::Registration};
+    ///
+    /// let blade = Environment::builder(MemoryLoader::new())
+    ///     .region_fn(
+    ///         "panel", "endpanel",
+    ///         Registration::new("example.panel", "1").allow_early_completion(),
+    ///         |region| {
+    ///             let capture = region.render_body_plain(Default::default())?;
+    ///             region.out().write_body(capture)
+    ///         },
+    ///     )?
+    ///     .block_directive_fn_lazy("placeholder", "endplaceholder", |_, body, out, cx| {
+    ///         let html = body.render()?;
+    ///         out.raw(html.as_str())?;
+    ///         cx.complete_region()
+    ///     })?
+    ///     .build();
+    ///
+    /// let html = blade.render_str(
+    ///     "@panel()@placeholder()<loading/>@endplaceholder\n<expensive/>@endpanel",
+    ///     Default::default(),
+    /// )?;
+    /// assert_eq!(html, "<loading/>");
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn complete_region(&self) -> Result<()> {
+        if self.region_state.is_none() {
+            return Err(fault("cannot complete a region outside a region body"));
+        }
+        let completion = self
+            .region_completion
+            .ok_or_else(|| fault("this region does not allow early completion"))?;
+        completion.set(true);
+        Ok(())
     }
 
     /// Accesses the current render's stacks and explicit `@once` keys.
