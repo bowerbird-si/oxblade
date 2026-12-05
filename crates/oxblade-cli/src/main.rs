@@ -242,5 +242,19 @@ fn is_blade(path: &Path) -> bool {
         .is_some_and(|name| name.ends_with(".blade.php"))
 }
 
+// The CLI value parser for `--preset`. Kept here so `renames` doesn't depend on clap (the fuzz
+// target includes it by path).
+impl clap::ValueEnum for Preset {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Livewire]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Livewire => clap::builder::PossibleValue::new("livewire"),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests;

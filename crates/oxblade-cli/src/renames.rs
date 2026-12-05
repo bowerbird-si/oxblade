@@ -2,11 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use clap::ValueEnum;
 use oxblade::lexer::{DirectiveTable, TagNamespace};
 use serde::Deserialize;
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Preset {
     Livewire,

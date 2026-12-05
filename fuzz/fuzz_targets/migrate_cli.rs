@@ -22,6 +22,8 @@ mod php;
 mod proxies;
 #[path = "../../crates/oxblade-cli/src/reader.rs"]
 mod reader;
+#[path = "../../crates/oxblade-cli/src/renames.rs"]
+mod renames;
 #[path = "../../crates/oxblade-cli/src/report.rs"]
 mod report;
 #[path = "../../crates/oxblade-cli/src/statements.rs"]
