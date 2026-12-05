@@ -14,7 +14,7 @@ expressions such as `user.name`, `items.len()` and `|c| c.score >= 80`.
 
 ```toml
 [dependencies]
-oxblade = "0.2"
+oxblade = "0.3"
 serde_json = "1"
 ```
 
@@ -164,7 +164,7 @@ please say what you checked. Run `scripts/kit ci` before opening a pull request,
 
 ## Status and licence
 
-Version 0.2.0 is the current alpha release. Maintenance is active. See the [MIT licence](LICENSE) and
+Version 0.3.0 is the current alpha release. Maintenance is active. See the [MIT licence](LICENSE) and
 [upstream credits](CREDITS.md).
 
 Community package, not affiliated with Laravel.

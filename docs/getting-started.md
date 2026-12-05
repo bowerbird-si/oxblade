@@ -4,7 +4,7 @@ Add the oxblade engine and Serde JSON to render Blade templates with JSON data i
 
 ```toml
 [dependencies]
-oxblade = "0.2"
+oxblade = "0.3"
 serde_json = "1"
 ```
 
@@ -33,8 +33,8 @@ Add the adapter next to the engine:
 
 ```toml
 [dependencies]
-oxblade = "0.2"
-oxblade-laravel = "0.2"
+oxblade = "0.3"
+oxblade-laravel = "0.3"
 ```
 
 Register the service provider after the framework's default view engine, so that views with a
@@ -175,7 +175,7 @@ The `oxblade` command converts `.blade.php` views to `.blade.html`, rewriting PH
 and marking anything that needs a person with a `TODO` comment:
 
 ```sh
-cargo install --locked oxblade-cli --version 0.2.0
+cargo install --locked oxblade-cli --version 0.3.0
 oxblade migrate resources/views --out resources/views
 oxblade lang lang --out lang
 ```
@@ -192,7 +192,7 @@ component forwards the title in its attribute bag. Both engines match on that pa
 component declares the title as a prop and echoes it into the body, Laravel emits
 `Tom &amp;amp; Jerry` and oxblade emits `Tom &amp; Jerry`.
 
-Collections in the 0.1 and 0.2 lines differ from Laravel's in these cases:
+Collections in the 0.1 to 0.3 lines differ from Laravel's in these cases:
 
 - Maps store integer keys as decimal strings. This affects `group_by`, `key_by` and mixed
   arrays migrated from PHP, so `sort_keys()` puts `'10'` before `'2'`. The CSS attribute helpers
