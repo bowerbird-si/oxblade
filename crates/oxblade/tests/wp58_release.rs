@@ -14,10 +14,7 @@ use oxblade::{
     value::{Value, ValueMap},
 };
 
-const PART: Registration = Registration {
-    id: "test.part",
-    version: "1",
-};
+const PART: Registration = Registration::new("test.part", "1");
 
 fn render(
     env: &Environment<impl Loader>,
