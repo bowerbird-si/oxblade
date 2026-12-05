@@ -39,8 +39,10 @@ Migration keeps sparse and reordered PHP collection keys. For example, an escape
 `collect(['a', 'b'])->skip(1)` prints the JSON object `{"1":"b"}` before HTML escaping.
 Calling `values()` explicitly makes it a list. Unsupported collection calls and overloads such
 as `random()` or sorting an unknown comparison type report a `collection-method` TODO.
-Numeric or dynamic indexing on an untyped receiver can report a `string-offset` TODO.
-Declare array receivers or pass the selected string byte from the view model.
+Offset reads on an untyped receiver use `php::offset_get`. The quiet forms for `??`,
+`isset` and `empty` distinguish missing values from present values without changing Rust indexing.
+A string offset selects one byte. If the result would not be UTF-8, decode it or pass the
+intended value from the view model.
 
 Array literals follow PHP 8.4 when assigning implicit indices after negative integer keys.
 CSS array literals preserve positional numeric string keys such as `'00'` and `'1e3'`, and treat

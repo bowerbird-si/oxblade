@@ -552,29 +552,7 @@ impl<'a> Translator<'a> {
             Expression::Conditional(c) => self.ternary(c),
             Expression::Array(a) => self.array(a.elements.iter(), false),
             Expression::LegacyArray(a) => self.array(a.elements.iter(), false),
-            Expression::ArrayAccess(a) => {
-                let receiver = self.expr(a.array)?;
-                let index = self.expr(a.index)?;
-                if receiver.ty == Ty::String
-                    || receiver.ty == Ty::Unknown
-                        && literal_string(ungroup(a.index))
-                            .is_none_or(|key| php_string_offset(key) || key.contains('.'))
-                {
-                    return Err(Issue(
-                        "string-offset",
-                        "declare the receiver as a list, map or collection if it is an array, or select the byte in the view model. Rust indexing does not implement PHP string offsets",
-                    ));
-                }
-
-                let index = if receiver.ty == Ty::List {
-                    literal_string(ungroup(a.index))
-                        .and_then(|key| key.parse::<i64>().ok().filter(|n| n.to_string() == key))
-                        .map_or(index.code, |key| key.to_string())
-                } else {
-                    index.code
-                };
-                Ok(self.typed(format!("{}[{index}]", receiver.wrap(90)), Ty::Unknown))
-            }
+            Expression::ArrayAccess(a) => self.offset(a, "offset_get"),
             Expression::Access(Access::Property(p)) => self.field(p.object, &p.property, "."),
             Expression::Access(Access::NullSafeProperty(p)) => {
                 self.field(p.object, &p.property, "?.")
@@ -606,7 +584,7 @@ impl<'a> Translator<'a> {
                 let args = i
                     .values
                     .iter()
-                    .map(|e| self.expr(e).map(|v| format!("isset({})", v.code)))
+                    .map(|e| self.isset(e))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(
                     Value::new(args.join(" && "), Ty::Bool).at(if args.len() == 1 {
@@ -617,7 +595,10 @@ impl<'a> Translator<'a> {
                 )
             }
             Expression::Construct(Construct::Empty(e)) => {
-                let value = self.expr(e.value)?;
+                if let Expression::ArrayAccess(a) = ungroup(e.value) {
+                    return self.offset(a, "offset_empty");
+                }
+                let value = self.optional_expr(e.value)?;
                 let condition = if matches!(value.ty, Ty::Collection | Ty::OptionalCollection) {
                     format!("!({})", self.truth(value))
                 } else if matches!(value.ty, Ty::List | Ty::Map) {
@@ -779,11 +760,94 @@ impl<'a> Translator<'a> {
         Ok(format_value(&pattern, args))
     }
 
+    pub(crate) fn isset(&mut self, expr: &Expression<'_>) -> Result<String> {
+        if let Expression::ArrayAccess(a) = ungroup(expr) {
+            return Ok(self.offset(a, "offset_isset")?.code);
+        }
+        Ok(format!("isset({})", self.optional_expr(expr)?.code))
+    }
+
+    pub(crate) fn offset(&mut self, a: &ArrayAccess<'_>, helper: &str) -> Result<Value> {
+        let read = helper == "offset_get";
+        let predicate = matches!(helper, "offset_isset" | "offset_empty");
+        let receiver = if read {
+            self.expr(a.array)?
+        } else {
+            self.optional_expr(a.array)?
+        };
+        let index = self.expr(a.index)?;
+        if !predicate
+            && let Some(text) = literal_string(ungroup(a.array))
+            && !text.is_ascii()
+        {
+            // Oxblade cannot store an isolated non-UTF-8 byte in a String.
+            // A literal index that selects an ASCII byte is still safe.
+            let position = index.code.parse::<i64>().ok().or_else(|| {
+                literal_string(ungroup(a.index)).and_then(|key| key.trim_ascii().parse().ok())
+            });
+            if position.is_none_or(|position| {
+                let index = if position < 0 {
+                    text.len().checked_sub(position.unsigned_abs() as usize)
+                } else {
+                    usize::try_from(position).ok()
+                };
+                index
+                    .and_then(|index| text.as_bytes().get(index))
+                    .is_some_and(|byte| !byte.is_ascii())
+            }) {
+                return Err(Issue(
+                    "string-offset",
+                    "select or decode the PHP byte in the view model. Oxblade strings must be UTF-8",
+                ));
+            }
+        }
+        let receiver_code = if read || matches!(ungroup(a.array), Expression::ArrayAccess(_)) {
+            receiver.code.clone()
+        } else {
+            format!("{} ?? None", receiver.wrap(21))
+        };
+        let code = format!("php::{helper}({receiver_code}, {})", index.code);
+        if predicate {
+            return Ok(Value::new(code, Ty::Bool));
+        }
+        // Keep declarations on the source indexing path even though the
+        // dynamic lookup is emitted as a helper call.
+        let path = format!("{}[{}]", receiver.collection_path(), index.code);
+        Ok(Value::new(
+            code,
+            self.variables.get(&path).copied().unwrap_or(Ty::Unknown),
+        )
+        .with_collection_path(&Value::new(path, Ty::Unknown)))
+    }
+
+    pub(crate) fn optional_expr(&mut self, expr: &Expression<'_>) -> Result<Value> {
+        match ungroup(expr) {
+            Expression::ArrayAccess(a) => self.offset(a, "offset_coalesce"),
+            Expression::Access(Access::Property(p)) if has_offset_receiver(p.object) => {
+                self.field_with_mode(p.object, &p.property, "?.", true)
+            }
+            Expression::Access(Access::NullSafeProperty(p)) if has_offset_receiver(p.object) => {
+                self.field_with_mode(p.object, &p.property, "?.", true)
+            }
+            _ => self.expr(expr),
+        }
+    }
+
     fn field(
         &mut self,
         object: &Expression<'_>,
         selector: &ClassLikeMemberSelector<'_>,
         arrow: &str,
+    ) -> Result<Value> {
+        self.field_with_mode(object, selector, arrow, false)
+    }
+
+    fn field_with_mode(
+        &mut self,
+        object: &Expression<'_>,
+        selector: &ClassLikeMemberSelector<'_>,
+        arrow: &str,
+        quiet: bool,
     ) -> Result<Value> {
         if let Some(value) = self.proxy_property(object, selector, arrow == "?.")? {
             return Ok(value);
@@ -799,7 +863,11 @@ impl<'a> Translator<'a> {
                 Err(UNSUPPORTED)
             };
         }
-        let value = self.expr(object)?;
+        let value = if quiet {
+            self.optional_expr(object)?
+        } else {
+            self.expr(object)?
+        };
         self.reject_bare_proxy(&value, original)?;
         let ty = if member == "attributes" {
             Ty::Attributes
@@ -972,27 +1040,14 @@ impl<'a> Translator<'a> {
         if matches!(b.operator, StringConcat(_)) {
             return self.concat(b);
         }
-        let mut left = self.expr(b.lhs)?;
+        let mut left = if matches!(b.operator, NullCoalesce(_)) {
+            self.optional_expr(b.lhs)?
+        } else {
+            self.expr(b.lhs)?
+        };
         let mut right = self.expr(b.rhs)?;
         let (op, ty, precedence) = match b.operator {
             NullCoalesce(_) => {
-                if let Expression::ArrayAccess(access) = ungroup(b.lhs)
-                    && let Some(key) = literal_string(ungroup(access.index))
-                    && !key.contains('.')
-                {
-                    let array = self.expr(access.array)?;
-                    if matches!(array.ty, Ty::Unknown | Ty::List | Ty::Collection) {
-                        // PHP treats a named key on a positional array as missing here.
-                        left = Value::new(
-                            format!(
-                                "arr::get({} ?? None, {})",
-                                array.wrap(21),
-                                string(key, '\'')
-                            ),
-                            left.ty,
-                        );
-                    }
-                }
                 let ty = if left.ty == Ty::None {
                     right.ty
                 } else {
@@ -1507,12 +1562,15 @@ pub(crate) fn branch(a: Ty, b: Ty) -> Ty {
     }
 }
 
-fn php_string_offset(key: &str) -> bool {
-    let key = key.trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
-    let digits = key.strip_prefix(['+', '-']).unwrap_or(key);
-    // PHP accepts an integer prefix even for some invalid string offsets,
-    // with a warning. Without a receiver type we must not choose an array.
-    digits.as_bytes().first().is_some_and(u8::is_ascii_digit)
+pub(crate) fn has_offset_receiver(mut expr: &Expression<'_>) -> bool {
+    loop {
+        expr = match ungroup(expr) {
+            Expression::ArrayAccess(_) => return true,
+            Expression::Access(Access::Property(p)) => p.object,
+            Expression::Access(Access::NullSafeProperty(p)) => p.object,
+            _ => return false,
+        };
+    }
 }
 
 pub(crate) fn ungroup<'a, 'php>(mut expr: &'a Expression<'php>) -> &'a Expression<'php> {

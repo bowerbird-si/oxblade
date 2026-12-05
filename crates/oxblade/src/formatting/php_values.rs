@@ -2,11 +2,12 @@ use super::arguments::{Args, formatted};
 use super::{dispatch, numbers, php_migration, render_error, sprintf, upstream};
 use crate::error::{ErrorKind, Result};
 use crate::library::{CallLimits, data_depth_error};
-use crate::value::{Value, ValueMap};
+use crate::value::{Arg, Value, ValueMap};
 use laravel_rust_format_core::php::{
     self, AsPhpValue, JsonFlags, PhpArray, PhpKey, PhpKeyRef, PhpKind, PhpValue,
 };
 use serde_json::Value as Json;
+use std::borrow::Cow;
 const UNBOUNDED: usize = usize::MAX;
 
 pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
@@ -47,6 +48,21 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             let entries = array_entries(args)?;
             php_array(entries.into_iter().filter(|(_, value)| php_truth(value)))
         };
+        "offset_get" | "offset_coalesce" | "offset_isset" | "offset_empty" => 2..=2, {
+            let mode = match name {
+                "offset_get" => Offset::Read,
+                "offset_coalesce" => Offset::Coalesce,
+                "offset_isset" => Offset::Isset,
+                _ => Offset::Empty,
+            };
+            offset(args.value(0)?, args.value(1)?, mode, args.limits)
+        };
+        "array_key" => 1..=1, {
+            let key = offset_array_key(args.value(0)?, args.limits)?;
+            Ok(normalize_key(Value::string(key.into_owned())))
+        };
+        "collection_join" | "collection_implode" => 2..=3, collection_join(args, name == "collection_implode");
+        "collection_pluck" => 2..=3, collection_pluck(args);
         "array_keys" => 1..=1, array_keys(args);
         "collection_entries" => 1..=1, {
             let entries = array_entries(args)?;
@@ -99,6 +115,357 @@ fn php_truth(value: &Value<'_>) -> bool {
         Value::Float(value) => php::boolval(value),
         Value::Str(value) | Value::Html(value) => php::boolval(value.as_ref()),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Offset {
+    Read,
+    Coalesce,
+    Isset,
+    Empty,
+}
+
+impl Offset {
+    fn result<'a>(self, found: Option<&Value<'a>>, mut limits: CallLimits) -> Result<Value<'a>> {
+        Ok(match self {
+            Self::Isset => Value::Bool(found.is_some_and(|v| !v.is_null())),
+            Self::Empty => Value::Bool(!found.is_some_and(php_truth)),
+            Self::Read | Self::Coalesce => {
+                let Some(value) = found else {
+                    return Ok(Value::Null);
+                };
+                let mut bytes = 0;
+                let depth = limits.data_depth();
+                bound_owned(value, &mut limits, &mut bytes, depth)?;
+                value.clone()
+            }
+        })
+    }
+}
+
+// Borrowed JSON does not copy its contents. Check the owned part of a result
+// before cloning so a single offset cannot duplicate an unbounded subtree.
+fn bound_owned(
+    value: &Value<'_>,
+    limits: &mut CallLimits,
+    bytes: &mut usize,
+    depth: usize,
+) -> Result<()> {
+    match value {
+        Value::Str(Cow::Owned(text)) | Value::Html(Cow::Owned(text)) => {
+            charge_offset_bytes(limits, bytes, text.len())
+        }
+        Value::List(items) => {
+            let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+            limits.charge_entries(items.len())?;
+            for item in items {
+                bound_owned(item, limits, bytes, depth)?;
+            }
+            Ok(())
+        }
+        Value::Map(items) => {
+            let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+            limits.charge_entries(items.len())?;
+            for (key, item) in items {
+                charge_offset_bytes(limits, bytes, key.len())?;
+                bound_owned(item, limits, bytes, depth)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn charge_offset_bytes(limits: &CallLimits, bytes: &mut usize, size: usize) -> Result<()> {
+    let total = bytes.checked_add(size);
+    limits.check_bytes(total)?;
+    *bytes = total.unwrap_or(usize::MAX);
+    Ok(())
+}
+
+fn offset<'a>(
+    mut receiver: &Value<'a>,
+    index: &Value<'a>,
+    mode: Offset,
+    limits: CallLimits,
+) -> Result<Value<'a>> {
+    let mut remaining = limits.data_depth();
+    while let Value::Object(object) = receiver {
+        if let Some(value) = object.underlying() {
+            remaining = remaining.checked_sub(1).ok_or_else(data_depth_error)?;
+            receiver = value;
+            continue;
+        }
+        let mut key_limits = limits;
+        bound_owned(index, &mut key_limits, &mut 0, limits.data_depth())?;
+        let argument = || vec![Arg::Value(index.clone())];
+        if mode != Offset::Read
+            && let Some(exists) = object.method("offset_exists", argument())
+        {
+            let exists = php_truth(&exists?);
+            if mode == Offset::Isset {
+                return Ok(Value::Bool(exists));
+            }
+            if !exists {
+                return mode.result(None, limits);
+            }
+        }
+        if let Some(value) = object.method("offset_get", argument()) {
+            return mode.result(Some(&value?), limits);
+        }
+        let value = object.field(&offset_array_key(index, limits)?);
+        return mode.result(value.as_ref(), limits);
+    }
+    let text = match receiver {
+        Value::Html(text) => Some(text.as_ref()),
+        _ => receiver.as_str(),
+    };
+    if let Some(text) = text {
+        return string_offset(text, index, mode, limits);
+    }
+    let found = match receiver {
+        Value::List(items) => {
+            let key = offset_array_key(index, limits)?;
+            let index = PhpKeyRef::from_string(&key);
+            match index {
+                PhpKeyRef::Int(index) => usize::try_from(index).ok().and_then(|i| items.get(i)),
+                PhpKeyRef::String(_) => None,
+            }
+        }
+        Value::Map(items) => items.get(offset_array_key(index, limits)?.as_ref()),
+        Value::Json(Json::Array(items)) => {
+            let key = offset_array_key(index, limits)?;
+            let found = match PhpKeyRef::from_string(&key) {
+                PhpKeyRef::Int(index) => usize::try_from(index).ok().and_then(|i| items.get(i)),
+                PhpKeyRef::String(_) => None,
+            }
+            .map(Value::Json);
+            return mode.result(found.as_ref(), limits);
+        }
+        Value::Json(Json::Object(items)) => {
+            let found = items
+                .get(offset_array_key(index, limits)?.as_ref())
+                .map(Value::Json);
+            return mode.result(found.as_ref(), limits);
+        }
+        _ => None,
+    };
+    mode.result(found, limits)
+}
+
+fn offset_array_key<'s>(index: &'s Value<'_>, limits: CallLimits) -> Result<Cow<'s, str>> {
+    if let Some(text) = index.as_str() {
+        limits.check_bytes(Some(text.len()))?;
+        return Ok(Cow::Borrowed(text));
+    }
+    Ok(match index {
+        Value::Html(text) => {
+            limits.check_bytes(Some(text.len()))?;
+            Cow::Borrowed(text)
+        }
+        Value::Int(_)
+        | Value::Float(_)
+        | Value::Bool(_)
+        | Value::Json(Json::Number(_) | Json::Bool(_)) => {
+            Cow::Owned(offset_integer(index, limits)?.to_string())
+        }
+        value if value.is_null() => Cow::Borrowed(""),
+        _ => return Err(render_error("PHP array offset requires a scalar key")),
+    })
+}
+
+fn offset_integer(index: &Value<'_>, mut limits: CallLimits) -> Result<i64> {
+    Ok(php::intval(&PhpView::bounded(index, &mut limits)?))
+}
+
+fn string_offset<'a>(
+    text: &str,
+    index: &Value<'_>,
+    mode: Offset,
+    limits: CallLimits,
+) -> Result<Value<'a>> {
+    let key = match index {
+        Value::Html(text) => Some(text.as_ref()),
+        _ => index.as_str(),
+    };
+    let position = if let Some(key) = key {
+        limits.check_bytes(Some(key.len()))?;
+        string_offset_position(key, mode)
+    } else {
+        match index {
+            Value::Int(_)
+            | Value::Float(_)
+            | Value::Bool(_)
+            | Value::Null
+            | Value::Json(Json::Number(_) | Json::Bool(_) | Json::Null) => {
+                Some(offset_integer(index, limits)?)
+            }
+            _ if matches!(mode, Offset::Isset | Offset::Empty) => None,
+            _ => return Err(render_error("PHP string offset requires a scalar key")),
+        }
+    };
+    if position.is_none() && mode == Offset::Read {
+        return Err(render_error("invalid PHP string offset"));
+    }
+    let byte = position.and_then(|position| {
+        let index = if position < 0 {
+            text.len()
+                .checked_sub(usize::try_from(position.unsigned_abs()).ok()?)?
+        } else {
+            usize::try_from(position).ok()?
+        };
+        text.as_bytes().get(index).copied()
+    });
+    match (mode, byte) {
+        (Offset::Isset, byte) => Ok(Value::Bool(byte.is_some())),
+        (Offset::Empty, byte) => Ok(Value::Bool(byte.is_none_or(|b| b == b'0'))),
+        (Offset::Read, None) => Ok(Value::string("")),
+        (Offset::Coalesce, None) => Ok(Value::Null),
+        (_, Some(b)) if b.is_ascii() => {
+            limits.check_bytes(Some(1))?;
+            Ok(Value::string(char::from(b).to_string()))
+        }
+        _ => Err(render_error(
+            "PHP string offset selected a non-UTF-8 byte; select or decode it in the view model",
+        )),
+    }
+}
+
+fn string_offset_position(key: &str, mode: Offset) -> Option<i64> {
+    let key = key.trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let sign = usize::from(key.starts_with(['+', '-']));
+    let digits = key
+        .as_bytes()
+        .get(sign..)?
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    let (number, suffix) = key.split_at(sign + digits);
+    if digits == 0 || !suffix.is_empty() && matches!(mode, Offset::Isset | Offset::Empty) {
+        return None;
+    }
+    // A numeric prefix can be used by a read (with a PHP warning), but a
+    // decimal or exponent denotes a float rather than an integer offset.
+    let exponent = suffix
+        .strip_prefix(['e', 'E'])
+        .map(|s| s.strip_prefix(['+', '-']).unwrap_or(s));
+    if suffix.starts_with('.')
+        || exponent.is_some_and(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit))
+    {
+        return None;
+    }
+    number.parse().ok()
+}
+
+fn collection_pluck<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let path = args.value(1)?;
+    let path = (!path.is_null())
+        .then(|| offset_array_key(path, args.limits))
+        .transpose()?;
+    let key = args.opt_str(2)?;
+    let input = array_entries(args)?;
+    let mut limits = args.limits;
+    limits.charge_entries(input.len())?;
+    if let Some(key) = key {
+        let mut output = ValueMap::new();
+        for (_, value) in input {
+            let item_key = project(&value, key, limits)?;
+            let projected = if let Some(path) = &path {
+                project(&value, path, limits)?
+            } else {
+                value
+            };
+            output.insert(offset_array_key(&item_key, limits)?.into_owned(), projected);
+        }
+        php_array(
+            output
+                .into_iter()
+                .map(|(key, value)| (normalize_key(Value::string(key)), value)),
+        )
+    } else {
+        Ok(Value::List(
+            input
+                .into_iter()
+                .map(|(_, value)| {
+                    if let Some(path) = &path {
+                        project(&value, path, limits)
+                    } else {
+                        Ok(value)
+                    }
+                })
+                .collect::<Result<_>>()?,
+        ))
+    }
+}
+
+fn project<'a>(value: &Value<'a>, path: &str, limits: CallLimits) -> Result<Value<'a>> {
+    limits.check_bytes(Some(path.len()))?;
+    Ok(crate::collections::data_get(value, path, limits.data_depth())?.unwrap_or(Value::Null))
+}
+
+fn collection_join<'a>(args: Args<'_, 'a, '_>, implode: bool) -> Result<Value<'a>> {
+    let field_or_glue = args.opt_str(1)?.unwrap_or("");
+    let glue_or_final = args.opt_str(2)?.unwrap_or("");
+    let mut parts = array_entries(args)?;
+    let mut limits = args.limits;
+    limits.charge_entries(parts.len())?;
+    let mut output = String::new();
+    let custom_final =
+        !implode && args.len() == 3 && (args.value(2)?.is_null() || !glue_or_final.is_empty());
+    let tail = if custom_final {
+        let tail = parts.pop();
+        if parts.is_empty() {
+            return Ok(tail.map_or_else(|| Value::string(""), |(_, value)| value));
+        }
+        tail
+    } else {
+        None
+    };
+    let project_items = parts.first().is_some_and(|(_, item)| match item {
+        Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_)) => true,
+        Value::Object(object) => object.underlying().is_none() && object.display_text().is_none(),
+        _ => false,
+    });
+    let glue = if project_items {
+        if implode { glue_or_final } else { "" }
+    } else {
+        field_or_glue
+    };
+    for (index, (_, value)) in parts.into_iter().enumerate() {
+        if index != 0 {
+            append_text(&mut output, glue, limits)?;
+        }
+        let value = if project_items {
+            project(&value, field_or_glue, limits)?
+        } else {
+            value
+        };
+        append_join_value(&mut output, &value, limits)?;
+    }
+    if let Some((_, tail)) = tail {
+        append_text(&mut output, glue_or_final, limits)?;
+        append_join_value(&mut output, &tail, limits)?;
+    }
+    Ok(Value::string(output))
+}
+
+fn append_join_value(output: &mut String, value: &Value<'_>, mut limits: CallLimits) -> Result<()> {
+    match value {
+        Value::Str(text) | Value::Html(text) => append_text(output, text, limits),
+        Value::Json(Json::String(text)) => append_text(output, text, limits),
+        Value::Object(object) => append_text(output, &object.display()?, limits),
+        value => append_text(
+            output,
+            &php::strval(&PhpView::bounded(value, &mut limits)?),
+            limits,
+        ),
+    }
+}
+
+fn append_text(output: &mut String, fragment: &str, limits: CallLimits) -> Result<()> {
+    limits.check_bytes(output.len().checked_add(fragment.len()))?;
+    output.push_str(fragment);
+    Ok(())
 }
 
 fn array_keys<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
@@ -418,6 +785,51 @@ fn trusted_html(value: &Value<'_>) -> bool {
 mod tests {
     use super::*;
     use crate::{formatting, value::Arg};
+
+    #[test]
+    fn php_offset_checks_byte_and_owned_result_limits() {
+        let limits = CallLimits {
+            output: 3,
+            expansion: 1,
+            ..CallLimits::default()
+        };
+        for (receiver, key) in [
+            (Value::string("abc"), Value::string("0001")),
+            (
+                Value::List(vec![Value::List(vec![Value::Null; 2])]),
+                Value::Int(0),
+            ),
+            (
+                Value::List(vec![Value::string(String::from("large"))]),
+                Value::Int(0),
+            ),
+        ] {
+            let result = formatting::call(
+                "php::offset_get",
+                vec![Arg::Value(receiver), Arg::Value(key)],
+                None,
+                limits,
+            );
+            assert!(matches!(result, Some(Err(error)) if error.kind == ErrorKind::Limit));
+        }
+    }
+
+    #[test]
+    fn php_collection_join_checks_bytes_before_appending() {
+        let result = formatting::call(
+            "php::collection_join",
+            vec![
+                Arg::Value(Value::List(vec![Value::string("ab"), Value::string("cd")])),
+                Arg::Value(Value::string(",")),
+            ],
+            None,
+            CallLimits {
+                output: 4,
+                ..CallLimits::default()
+            },
+        );
+        assert!(matches!(result, Some(Err(error)) if error.kind == ErrorKind::Limit));
+    }
 
     #[test]
     fn php_collection_helpers_respect_expansion_limits() {

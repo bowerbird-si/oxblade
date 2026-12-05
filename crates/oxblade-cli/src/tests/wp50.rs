@@ -20,17 +20,16 @@ fn unsupported_collection_comparisons_and_mutations_are_pending() {
 }
 
 #[test]
-fn numeric_offsets_on_untyped_receivers_are_pending() {
-    for input in [
-        "{{ $chars['1'] ?? 'fallback' }}",
-        "{{ $chars[1] }}",
-        "{{ $chars['1suffix'] ?? 'fallback' }}",
-        "{{ 'abc'[1] ?? 'fallback' }}",
-    ] {
+fn literal_non_utf8_string_offsets_are_pending() {
+    for input in ["{{ 'é'[0] }}", "{{ 'é'[-1] ?? 'fallback' }}"] {
         let (output, report, _) = migration::migrate(input, "offset.blade.php", &Config::default());
         assert_eq!(report.pending, 1, "{input} migrated to {output}");
         assert_eq!(report.todos[0].kind, "string-offset");
     }
+    assert_eq!(
+        render_migrated("{{ 'éx'[2] }}", &Config::default(), Default::default()),
+        "x"
+    );
 }
 
 #[test]
@@ -63,15 +62,11 @@ fn declaring_a_list_distinguishes_numeric_array_keys_from_string_offsets() {
 #[test]
 fn an_untyped_collection_receiver_is_not_assumed_to_reindex() {
     let source = "{{ $items->skip(1) }}";
-    let (output, report, _) =
-        migration::migrate(source, "collection.blade.php", &Config::default());
-    assert_eq!(report.pending, 1, "{output}");
-    assert_eq!(report.todos[0].kind, "collection-method");
     let config = toml::from_str::<Config>("[types]\nitems = 'list'").unwrap();
     let (output, report, _) =
         migration::migrate("{{ $items->random(1) }}", "random.blade.php", &config);
     assert_eq!(report.pending, 1, "{output}");
-    let data = [(
+    let data: oxblade::value::ValueMap<'_> = [(
         "items".into(),
         oxblade::value::Value::List(vec![
             oxblade::value::Value::string("a"),
@@ -79,10 +74,12 @@ fn an_untyped_collection_receiver_is_not_assumed_to_reindex() {
         ]),
     )]
     .into();
-    assert_eq!(
-        render_migrated(source, &config, data),
-        "{&quot;1&quot;:&quot;b&quot;}"
-    );
+    for config in [Config::default(), config] {
+        assert_eq!(
+            render_migrated(source, &config, data.clone()),
+            "{&quot;1&quot;:&quot;b&quot;}"
+        );
+    }
 }
 
 #[test]

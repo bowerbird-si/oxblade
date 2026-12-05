@@ -1,0 +1,1 @@
+{{ php::echo(php::offset_get(attributes, 'data-name')) }}|{{ php::echo(php::offset_coalesce(attributes ?? None, 'missing') ?? 'fallback') }}|{{ if php::offset_isset(attributes ?? None, 'data-zero') { 'set' } else { 'missing' } }}|{{ if php::offset_empty(attributes ?? None, 'data-zero') { 'empty' } else { 'filled' } }}

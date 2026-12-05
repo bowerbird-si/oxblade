@@ -175,3 +175,5 @@ reason.
 - **2026-12-05, WP51.** Fix the third review's checker findings: missing class views, collection
   union types, `@use` aliases and loop depths. The checker corpus compares the exact multiset of
   expected errors. See [WP51](decisions/wp51.md).
+- **2026-12-05, WP53.** Migrate dynamic reads through explicit PHP offset helpers and recover
+  verified collection overloads without changing native Rust indexing. See [WP53](decisions/wp53.md).

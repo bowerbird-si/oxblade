@@ -168,9 +168,14 @@ The converter leaves a TODO for unsupported overloads, such as a filter callback
 key or a sort whose PHP comparison cannot be inferred. Move those operations into the view
 model, keeping or reindexing keys there as needed.
 
-For an untyped `$chars['1'] ?? 'fallback'`, declare the receiver as `"list"` or `"map"` under
-`[types]` if it is an array. PHP string offsets select bytes, not Rust characters. If the receiver
-can be a string, pass the selected value from the view model.
+The converter emits `php::offset_coalesce(chars ?? None, '1') ?? 'fallback'` for
+`$chars['1'] ?? 'fallback'`. The lookup uses the original key on maps, a canonical PHP integer key
+on lists, and a byte offset on strings. Negative offsets count from the end of a string, not an
+array. `isset` and `empty` use the corresponding PHP existence rules, including objects exposing
+`offset_exists` and `offset_get`. Objects represented by maps or exposed fields use literal keys.
+These helpers reproduce the read result, not PHP warnings about missing keys or offset coercions.
+An isolated non-ASCII byte is not a valid oxblade string. A known such read is pending, and a
+dynamic one reports a render error. Select or decode the byte in the view model.
 
 An item selected by `first()`, `last()`, `get()` or an index is a value, not a collection.
 Escaped echoes of untyped values use `php::echo`, so a selected `false` prints nothing and a

@@ -143,7 +143,7 @@ fn wp50_regression_fixtures_migrate_without_pending_work() {
 
 #[test]
 fn wp52_registered_fixtures_migrate_and_match_laravel() {
-    check_wp52([
+    check_migrated_fixtures([
         "examples/l02-custom-directives-and-conditions",
         "spec-by-example/e17-directives",
         "compiler/include-alias-nested-data",
@@ -154,7 +154,7 @@ fn wp52_registered_fixtures_migrate_and_match_laravel() {
 
 #[test]
 fn wp52_dynamic_numeric_fixtures_check_and_match_laravel() {
-    check_wp52([
+    check_migrated_fixtures([
         "components/tag-attributes-and-typed-literals",
         "examples/h05-shorthand-alpine-and-bare-attributes",
         "examples/n01-a-city-card-in-a-loop",
@@ -163,7 +163,20 @@ fn wp52_dynamic_numeric_fixtures_check_and_match_laravel() {
     ]);
 }
 
-fn check_wp52<const N: usize>(ids: [&str; N]) {
+#[test]
+fn wp53_render_regressions_match_laravel_and_check_clean() {
+    check_migrated_fixtures([
+        "wp53/guarded-member-list",
+        "wp53/offset-grid",
+        "wp53/status-badge",
+        "wp53/attribute-offsets",
+        "wp53/dynamic-offsets",
+        "wp53/common-collection-methods",
+        "spec-syntax/06-header",
+    ]);
+}
+
+fn check_migrated_fixtures<const N: usize>(ids: [&str; N]) {
     let mut count = 0;
     for mut case in load_cases(&default_cases_dir())
         .unwrap()

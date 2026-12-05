@@ -1,0 +1,1 @@
+{"chars":"a<&0","map":{"0":"zero","01":"padded","a.b":"<literal>","a":{"b":"nested"},"nil":null},"list":["first","second"],"key":"01","nil":null}

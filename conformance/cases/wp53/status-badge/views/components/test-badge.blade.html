@@ -1,0 +1,3 @@
+@props(kind = 'neutral', label = None, status = None)
+@let(colors = { neutral: 'gray', warning: 'amber' })
+<span class="{{ php::echo(php::offset_coalesce(colors ?? None, kind) ?? php::offset_get(colors, 'neutral')) }}">{{ php::collection_join(php::array_filter([label, status]), ' ') }}</span>

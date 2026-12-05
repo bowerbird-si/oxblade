@@ -38,6 +38,7 @@ mod select;
 mod support;
 mod transform;
 
+pub(crate) use support::data_get;
 use support::{Args, is_collection};
 
 /// Dispatches a collection method for a list, map, or borrowed JSON collection.

@@ -1,0 +1,7 @@
+<div>
+@isset(if php::offset_isset(members ?? None, 0) { true })
+    @foreach(member in php::offset_get(members, 0))
+        {{ php::echo(member) }}
+    @endforeach
+@endisset
+</div>

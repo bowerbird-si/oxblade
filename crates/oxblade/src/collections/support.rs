@@ -144,7 +144,7 @@ pub(super) fn get_key<'a>(value: &Value<'a>, key: &str) -> Option<Value<'a>> {
 }
 
 /// Laravel's data_get descends each path segment and does not prefer a literal dotted key.
-pub(super) fn data_get<'a>(
+pub(crate) fn data_get<'a>(
     value: &Value<'a>,
     path: &str,
     depth: usize,

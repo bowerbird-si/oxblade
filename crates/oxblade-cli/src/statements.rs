@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use mago_syntax::cst::*;
 
 use crate::php::{
-    IO, Issue, Result, Translator, Ty, UNSUPPORTED, branch, bytes, direct, literal_items, name,
+    IO, Issue, Result, Translator, Ty, UNSUPPORTED, Value, branch, bytes, direct, literal_items,
+    name, ungroup,
 };
 
 pub(crate) enum LoopBody<'a> {
@@ -185,6 +186,25 @@ impl Translator<'_> {
         Ok(format!("[{}]", patterns.join(", ")))
     }
 
+    fn write_target(&mut self, expr: &Expression<'_>) -> Result<Value> {
+        if let Expression::ArrayAccess(a) = ungroup(expr) {
+            let base = self.write_target(a.array)?;
+            let key = self.expr(a.index)?;
+            return self.write_index(&base, &key);
+        }
+        self.expr(expr)
+    }
+
+    fn write_index(&self, base: &Value, key: &Value) -> Result<Value> {
+        if base.ty == Ty::String {
+            return Err(Issue(
+                "string-offset",
+                "perform the PHP byte assignment in the view model. Oxblade strings do not support index writes",
+            ));
+        }
+        Ok(self.typed(format!("{}[{}]", base.wrap(90), key.code), Ty::Unknown))
+    }
+
     pub(crate) fn assignment(&mut self, a: &Assignment<'_>) -> Result<String> {
         let value = self.expr(a.rhs)?;
         if let Some(raw) = direct(a.lhs) {
@@ -214,13 +234,24 @@ impl Translator<'_> {
         }
         match a.lhs {
             Expression::ArrayAppend(append) => {
-                let list = self.expr(append.array)?;
+                let list = self.write_target(append.array)?;
                 Ok(format!("{}.push({})", list.wrap(90), value.code))
             }
-            Expression::ArrayAccess(a) => {
-                let base = self.expr(a.array)?;
-                let key = self.expr(a.index)?;
-                Ok(format!("{}[{}] = {}", base.wrap(90), key.code, value.code))
+            Expression::ArrayAccess(access) => {
+                let base = self.write_target(access.array)?;
+                let key = self.expr(access.index)?;
+                if base.ty == Ty::Map && key.ty == Ty::String {
+                    // A PHP associative assignment may insert a field not
+                    // present in the record inferred from the map literal.
+                    return Ok(format!(
+                        "{}.insert({}, {})",
+                        base.wrap(90),
+                        key.code,
+                        value.code
+                    ));
+                }
+                let target = self.write_index(&base, &key)?;
+                Ok(format!("{} = {}", target.code, value.code))
             }
             Expression::List(_) | Expression::Array(_) => {
                 let binding = self.pattern(a.lhs)?;
@@ -241,7 +272,7 @@ impl Translator<'_> {
                         } else {
                             "-="
                         };
-                        format!("{} {op} 1", self.expr(u.operand)?.code)
+                        format!("{} {op} 1", self.write_target(u.operand)?.code)
                     }
                     Expression::UnaryPrefix(u)
                         if matches!(
@@ -255,7 +286,7 @@ impl Translator<'_> {
                         } else {
                             "-="
                         };
-                        format!("{} {op} 1", self.expr(u.operand)?.code)
+                        format!("{} {op} 1", self.write_target(u.operand)?.code)
                     }
                     expr => self.expr(expr)?.code,
                 };

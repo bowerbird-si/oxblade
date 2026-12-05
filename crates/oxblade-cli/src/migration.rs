@@ -13,7 +13,8 @@ use crate::{
     calls::{fallback_expr, join, translation_arguments},
     php::{
         Config, Extensions, Issue, Result, Translator, Ty, UNSUPPORTED, Value, check_php_calls,
-        closure_arity, direct, identifier, literal_string, name, parse,
+        closure_arity, direct, has_offset_receiver, identifier, literal_string, name, parse,
+        ungroup,
     },
     reader::{self, Kind, Token},
     report::{FileReport, Todo, Warning},
@@ -914,8 +915,30 @@ fn directive_args(
             Expression::LegacyArray(a) => Ok(t.array(a.elements.iter(), true)?.code),
             e => Ok(t.expr(e)?.code),
         },
+        "isset" if (0..args.arguments.len()).any(|i| arg(i).is_ok_and(has_offset_receiver)) => (0
+            ..args.arguments.len())
+            .map(|i| Ok(format!("if {} {{ true }}", t.isset(arg(i)?)?)))
+            .collect::<Result<Vec<_>>>()
+            .map(|args| args.join(", ")),
+        "empty" if args.arguments.len() == 1 => {
+            if let Expression::ArrayAccess(a) = ungroup(arg(0)?) {
+                return Ok(format!(
+                    "if !{} {{ 'set' }}",
+                    t.offset(a, "offset_empty")?.code
+                ));
+            }
+            let v = t.optional_expr(arg(0)?)?;
+            if v.ty == Ty::Collection {
+                return Ok(format!("(|_| 'set')({})", v.code));
+            }
+            if matches!(v.ty, Ty::List | Ty::Map) {
+                return Ok(v.code);
+            }
+            let truth = t.truth(Value::new(format!("({} ?? None)", v.code), Ty::Unknown));
+            Ok(format!("if {truth} {{ 'set' }} else {{ None }}"))
+        }
         "if" | "elseif" | "unless" | "while" | "checked" | "selected" | "disabled" | "readonly"
-        | "required" | "bool" | "break" | "continue" | "empty"
+        | "required" | "bool" | "break" | "continue"
             if args.arguments.len() == 1 =>
         {
             let v = t.expr(arg(0)?)?;
@@ -930,16 +953,6 @@ fn directive_args(
                 }
             {
                 return Ok(depth.max(1).to_string());
-            }
-            if directive == "empty" {
-                if v.ty == Ty::Collection {
-                    return Ok(format!("(|_| 'set')({})", v.code));
-                }
-                if matches!(v.ty, Ty::List | Ty::Map) {
-                    return Ok(v.code);
-                }
-                let truth = t.truth(Value::new(format!("({} ?? None)", v.code), Ty::Unknown));
-                return Ok(format!("if {truth} {{ 'set' }} else {{ None }}"));
             }
             Ok(t.truth(v))
         }

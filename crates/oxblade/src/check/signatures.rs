@@ -199,8 +199,14 @@ fn helper(name: &str) -> Option<Builtin> {
         "php::is_array" | "php::is_string" | "php::is_null" | "php::is_numeric" => {
             a(1, vec![Any], Bool)
         }
+        "php::offset_get" | "php::offset_coalesce" => a(2, vec![Any, Any], Any),
+        "php::offset_isset" | "php::offset_empty" => a(2, vec![Any, Any], Bool),
         "php::array_key_exists" => a(2, vec![Any, Any], Bool),
         "php::array_slice" => a(2, vec![Any, Any, Any, Any], Any),
+        "php::array_key" => a(1, vec![Any], Any),
+        "php::collection_join" | "php::collection_implode" | "php::collection_pluck" => {
+            a(2, vec![Any, Any, Any], Any)
+        }
         "php::array_keys" => a(1, vec![Any], Ty::list(Any)),
         "php::collection_chunk" => a(2, vec![Any, Any, Any], Ty::list(Any)),
         "php::collection_entries" => a(1, vec![Any], Ty::list(Tuple(vec![Any, Any]))),

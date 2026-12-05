@@ -296,6 +296,28 @@ impl Translator<'_> {
         {
             return Ok(value);
         }
+        // A known Collection is handled above. These common operations can
+        // also run against a list or map supplied without a type declaration.
+        if receiver.ty == Ty::Unknown
+            && matches!(
+                normal.as_str(),
+                "values"
+                    | "map"
+                    | "pluck"
+                    | "join"
+                    | "implode"
+                    | "filter"
+                    | "reject"
+                    | "keys"
+                    | "slice"
+                    | "skip"
+                    | "reverse"
+                    | "take"
+                    | "chunk"
+            )
+        {
+            return self.collection_method(object, &receiver, &normal, list, &args, arrow);
+        }
         if receiver.ty == Ty::Unknown && key_sensitive_method(&normal) {
             return Err(Issue(
                 "collection-method",
@@ -494,6 +516,30 @@ impl Translator<'_> {
             ("all", []) => direct(method, Ty::List),
             ("collect" | "to_base" | "values", []) => direct(method, Ty::Collection),
             ("first" | "last", []) => direct(method, Ty::Unknown),
+            ("first" | "last" | "contains" | "some" | "doesnt_contain", [predicate])
+                if original_arg(0)
+                    .and_then(closure_arity)
+                    .is_some_and(|arity| arity <= 2) =>
+            {
+                let item = self.fresh_binding("_oxblade_item");
+                let key = self.fresh_binding("_oxblade_key");
+                let callback_args = match original_arg(0).and_then(closure_arity) {
+                    Some(0) => String::new(),
+                    Some(1) => item.clone(),
+                    _ => format!("{item}, php::array_key({key})"),
+                };
+                Value::new(
+                    format!(
+                        "{}.{method}(|{item}, {key}| php::boolval(({})({callback_args})))",
+                        input.code, predicate.code
+                    ),
+                    if matches!(method, "first" | "last") {
+                        Ty::Unknown
+                    } else {
+                        Ty::Bool
+                    },
+                )
+            }
             ("get" | "offset_get", [index]) if key(index) => direct(method, Ty::Unknown),
             ("get", [index, fallback]) if key(index) && fallback.ty != Ty::Callable => {
                 direct(method, Ty::Unknown)
@@ -620,10 +666,28 @@ impl Translator<'_> {
                 from_keyed("unique_strict", args)
             }
             ("map", [_]) if one_arg_closure() => direct(method, Ty::Collection),
-            ("pluck", [field]) | ("pluck", [field, Value { ty: Ty::String, .. }])
-                if field.ty == Ty::String =>
+            ("map", [callback]) if original_arg(0).and_then(closure_arity) == Some(2) => {
+                let item = self.fresh_binding("_oxblade_item");
+                let key = self.fresh_binding("_oxblade_key");
+                Value::new(
+                    format!(
+                        "{}.map(|{item}, {key}| ({})({item}, php::array_key({key})))",
+                        input.code, callback.code
+                    ),
+                    Ty::Collection,
+                )
+            }
+            ("pluck", [field]) if field.ty == Ty::String => direct(method, Ty::Collection),
+            ("pluck", [field] | [field, _])
+                if matches!(field.ty, Ty::String | Ty::Int | Ty::None)
+                    && args
+                        .get(1)
+                        .is_none_or(|key| matches!(key.ty, Ty::String | Ty::None)) =>
             {
-                direct(method, Ty::Collection)
+                Value::new(
+                    format!("php::collection_pluck({}, {})", input.code, join(args)),
+                    Ty::Collection,
+                )
             }
             ("merge", [other]) if other.ty == Ty::List && self.packed_collection(object) => {
                 direct(method, Ty::Collection)
@@ -638,6 +702,23 @@ impl Translator<'_> {
                 if glue.ty == Ty::String && matches!(item_ty, Ty::Int | Ty::String) =>
             {
                 direct("join", Ty::String)
+            }
+            ("join" | "implode", [_] | [_, _])
+                if args
+                    .iter()
+                    .all(|arg| matches!(arg.ty, Ty::String | Ty::None)) =>
+            {
+                // A nonempty final separator gives a single-item join the
+                // original item's type rather than a string.
+                let ty = if method == "join" && args.len() == 2 && args[1].code != "''" {
+                    Ty::Unknown
+                } else {
+                    Ty::String
+                };
+                Value::new(
+                    format!("php::collection_{method}({}, {})", input.code, join(args)),
+                    ty,
+                )
             }
             ("to_json", []) => Value::new(format!("php::json_encode({})", input.code), Ty::String),
             _ => return Err(PENDING),

@@ -1,0 +1,4 @@
+@props(count = 2, labels = ['<Default>', 'Next'])
+@for (i in 0..php::intval(count))
+    [{{ php::echo(php::offset_coalesce(labels ?? None, i) ?? 'Missing') }}]
+@endfor

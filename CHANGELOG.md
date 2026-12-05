@@ -73,7 +73,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Preserve named slot truthiness and registered display adapters in migrated echoes and conditions.
 - Check zero-pending migrated conformance fixtures against the checker as well as the Laravel output.
 - Migrate empty translation replacement arrays as maps so they pass the checker.
-- Report ambiguous PHP string byte offsets as pending instead of treating them as array lookups.
+- Migrate PHP offset reads and their quiet forms with helpers that distinguish arrays,
+  array-like objects, strings and null. Report a known string read as pending when the byte
+  cannot be represented in UTF-8.
+- Translate common collection chains without a receiver declaration and preserve PHP key
+  types in map and selection callbacks and PHP formatting in collection joins.
 - Make map-valued PHP `match` arms compile after migration.
 - Normalize PHP Blade conditional closers and report unclosed conditionals as pending.
 - Migrate Blade echoes inside quoted event attributes on components.
