@@ -1,0 +1,56 @@
+name: Blade corpus
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/corpus.yml'
+      - 'corpus/**'
+      - 'scripts/corpus'
+      - 'crates/oxblade-cli/**'
+      - 'crates/oxblade/src/**'
+      - 'conformance/php/**'
+      - 'conformance/runner/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'rust-toolchain.toml'
+  schedule:
+    - cron: '41 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corpus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  corpus:
+    name: Pinned Blade migration and byte parity
+    runs-on: jog-4vcpu
+    timeout-minutes: 30
+    env:
+      PCRE2_SYS_STATIC: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          extensions: intl, mbstring
+          tools: composer:v2
+          coverage: none
+      - name: Install the Laravel oracle and sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          composer install --working-dir=conformance/php --no-interaction --no-progress --prefer-dist
+      - uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: target/corpus
+          key: blade-corpus-v1-${{ hashFiles('corpus/projects.toml') }}
+      - run: scripts/corpus fetch
+      - run: cargo build --locked -j 4 -p oxblade-cli --bin oxblade
+      - run: cargo build --locked -j 4 -p oxblade-conformance --features render --example corpus
+      - run: python3 -B -m unittest discover -s corpus
+      - run: scripts/corpus test

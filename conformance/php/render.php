@@ -24,9 +24,10 @@ final class Wp23ParityDestination
     }
 }
 
-$case = $argc === 2 ? realpath($argv[1]) : false;
-if ($case === false || ! is_dir($case)) {
-    fwrite(STDERR, "Usage: php render.php CASE_DIRECTORY\n");
+$corpus = $argc === 5 && $argv[1] === '--corpus';
+$case = $corpus ? null : ($argc === 2 ? realpath($argv[1]) : false);
+if (! $corpus && ($case === false || ! is_dir($case))) {
+    fwrite(STDERR, "Usage: php render.php CASE_DIRECTORY or --corpus VIEW_ROOT FILE ANONYMOUS_TAG\n");
     exit(2);
 }
 
@@ -51,7 +52,7 @@ register_shutdown_function(static function () use ($compiled): void {
 });
 
 try {
-    $setup = is_file("$case/setup.json") ? fixtureObject("$case/setup.json") : new stdClass;
+    $setup = ! $corpus && is_file("$case/setup.json") ? fixtureObject("$case/setup.json") : new stdClass;
     $app = Application::configure(basePath: __DIR__)->create();
     $app->useBootstrapPath($compiled);
     if (isset($setup->translation)) {
@@ -93,35 +94,39 @@ try {
     }
     Context::add(fixtureValue($setup->context ?? new stdClass));
 
-    View::addLocation("$case/views");
-    Blade::anonymousComponentPath("$case/views/components");
-    Blade::directive('money', static fn ($expression) => "<?php echo number_format($expression, 2).' €'; ?>");
-    Blade::if('weekend', static fn ($day): bool => in_array($day, ['Sat', 'Sun'], true));
-    if (($setup->register ?? null) === 'extensions') {
-        Blade::directive('pair', static fn ($expression) => "<?php echo implode(':', [$expression]); ?>");
-        Blade::bindDirective('badge', function ($expression) {
-            return "<?php echo '<b>'.e($expression).'</b>'; ?>";
-        });
-        Blade::prepareStringsForCompilationUsing(static fn ($source) => str_replace('WP14_ORIGINAL', 'WP14_PREPARED', $source));
-        Blade::precompiler(static fn ($source) => str_replace('WP14_PREPARED', 'WP14_COMPILED', $source));
-        Blade::stringable(static fn (ArrayObject $amount) => '<'.$amount['cents'].'>');
-        View::creator('widgets.*', static fn ($view) => $view->with('label', 'created'));
-        View::composer('widgets.*', static fn ($view) => $view->with([
-            'label' => $view->getData()['label'].' and composed',
-            'amount' => new ArrayObject(['cents' => 100]),
-        ]));
-    }
-    require __DIR__.'/registrations.php';
-    if (($setup->vite ?? null) === 'case-manifest') {
-        $app->usePublicPath("$case/public");
-    }
-    if (($setup->register ?? null) === 'wp23-urls') {
-        \Illuminate\Support\Facades\Route::get('/destination', Wp23ParityDestination::class);
-        \Illuminate\Support\Facades\Route::getRoutes()->refreshActionLookups();
-    }
-    $data = array_map(fixtureValue(...), get_object_vars(fixtureObject("$case/data.json")));
-    if (($setup->register ?? null) === 'methods') {
-        $data = fixtureMethods($data);
+    if ($corpus) {
+        View::addLocation($argv[2]);
+    } else {
+        View::addLocation("$case/views");
+        Blade::anonymousComponentPath("$case/views/components");
+        Blade::directive('money', static fn ($expression) => "<?php echo number_format($expression, 2).' €'; ?>");
+        Blade::if('weekend', static fn ($day): bool => in_array($day, ['Sat', 'Sun'], true));
+        if (($setup->register ?? null) === 'extensions') {
+            Blade::directive('pair', static fn ($expression) => "<?php echo implode(':', [$expression]); ?>");
+            Blade::bindDirective('badge', function ($expression) {
+                return "<?php echo '<b>'.e($expression).'</b>'; ?>";
+            });
+            Blade::prepareStringsForCompilationUsing(static fn ($source) => str_replace('WP14_ORIGINAL', 'WP14_PREPARED', $source));
+            Blade::precompiler(static fn ($source) => str_replace('WP14_PREPARED', 'WP14_COMPILED', $source));
+            Blade::stringable(static fn (ArrayObject $amount) => '<'.$amount['cents'].'>');
+            View::creator('widgets.*', static fn ($view) => $view->with('label', 'created'));
+            View::composer('widgets.*', static fn ($view) => $view->with([
+                'label' => $view->getData()['label'].' and composed',
+                'amount' => new ArrayObject(['cents' => 100]),
+            ]));
+        }
+        require __DIR__.'/registrations.php';
+        if (($setup->vite ?? null) === 'case-manifest') {
+            $app->usePublicPath("$case/public");
+        }
+        if (($setup->register ?? null) === 'wp23-urls') {
+            \Illuminate\Support\Facades\Route::get('/destination', Wp23ParityDestination::class);
+            \Illuminate\Support\Facades\Route::getRoutes()->refreshActionLookups();
+        }
+        $data = array_map(fixtureValue(...), get_object_vars(fixtureObject("$case/data.json")));
+        if (($setup->register ?? null) === 'methods') {
+            $data = fixtureMethods($data);
+        }
     }
 } catch (Throwable $error) {
     fwrite(STDERR, 'Fixture setup failed: '.get_class($error).': '.$error->getMessage()."\n");
@@ -141,16 +146,22 @@ $errorHandler = set_error_handler(static function (int $level, string $message, 
 $failure = null;
 $html = '';
 try {
-    $view = View::file("$case/template.blade.php", $data);
-    if ($setup->sections ?? false) {
-        $sections = $view->renderSections();
-        $html = json_encode(array_map(null, array_keys($sections), array_values($sections)), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-    } elseif (property_exists($setup, 'fragments')) {
-        $html = $view->fragmentsIf($setup->fragment_if ?? true, $setup->fragments);
+    if ($corpus) {
+        $html = $argv[4] === ''
+            ? View::file($argv[3])->render()
+            : Blade::render('<x-'.$argv[4].' />');
     } else {
-        $html = isset($setup->fragment)
-            ? $view->fragmentIf($setup->fragment_if ?? true, $setup->fragment)
-            : $view->render();
+        $view = View::file("$case/template.blade.php", $data);
+        if ($setup->sections ?? false) {
+            $sections = $view->renderSections();
+            $html = json_encode(array_map(null, array_keys($sections), array_values($sections)), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        } elseif (property_exists($setup, 'fragments')) {
+            $html = $view->fragmentsIf($setup->fragment_if ?? true, $setup->fragments);
+        } else {
+            $html = isset($setup->fragment)
+                ? $view->fragmentIf($setup->fragment_if ?? true, $setup->fragment)
+                : $view->render();
+        }
     }
 } catch (Throwable $error) {
     while ($error instanceof ViewException && $error->getPrevious() !== null) {
@@ -178,4 +189,5 @@ if ($actualError !== $expectedError || $warnings !== $expectedWarnings) {
     exit(1);
 }
 
-fwrite(STDOUT, $html);
+// Only a completed render is an oracle result. A view can abort with status 0.
+fwrite(STDOUT, ($corpus ? "OXBLADE CORPUS\n" : '').$html);

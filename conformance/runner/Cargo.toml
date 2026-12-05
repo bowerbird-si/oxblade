@@ -17,5 +17,9 @@ jiff = { version = "1", optional = true }
 serde = { workspace = true, optional = true }
 serde_json.workspace = true
 
+[[example]]
+name = "corpus"
+required-features = ["render"]
+
 [lints]
 workspace = true

@@ -1,0 +1,663 @@
+# Default-branch pins and regular Blade file counts verified via the GitHub API.
+# Ordered by GitHub stars at inventory time. Archived packages are marked explicitly.
+
+[[project]]
+name = "laravel-skeleton"
+repository = "https://github.com/laravel/laravel"
+commit = "f32d7019cbd0ab0c378b3154c551d0c60c553ebc"
+default_branch = "13.x"
+license = "MIT" # upstream composer.json
+kind = "starter"
+view_count = 1
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "coolify"
+repository = "https://github.com/coollabsio/coolify"
+commit = "7fa9d342e62733461726c49abb12b5635c7f477a"
+default_branch = "main"
+license = "Apache-2.0"
+kind = "app"
+view_count = 555
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "framework"
+repository = "https://github.com/laravel/framework"
+commit = "1b57d01aa866b042a75683bd9ef3517008c632fc"
+default_branch = "13.x"
+license = "MIT"
+kind = "first-party"
+view_count = 130
+views = ["src/**/*.blade.php", "tests/**/*.blade.php"]
+
+[[project]]
+name = "filament"
+repository = "https://github.com/filamentphp/filament"
+commit = "063794fe3c8480ddac874edcfbd292acbb766613"
+default_branch = "4.x"
+license = "MIT"
+kind = "components"
+view_count = 208
+views = ["docs-assets/app/resources/views/**/*.blade.php", "packages/**/*.blade.php", "tests/resources/views/**/*.blade.php"]
+
+[[project]]
+name = "bagisto"
+repository = "https://github.com/bagisto/bagisto"
+commit = "407d29eb5fa86ff478a3c66357746f597d116f7e"
+default_branch = "2.5"
+license = "MIT"
+kind = "app"
+view_count = 571
+views = ["packages/**/*.blade.php"]
+
+[[project]]
+name = "monica"
+repository = "https://github.com/monicahq/monica"
+commit = "3adaa01f622846529aa6d538c39dcbb07f4af73c"
+default_branch = "main"
+license = "AGPL-3.0-or-later" # upstream composer.json and view SPDX headers
+kind = "app"
+view_count = 460
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "firefly-iii"
+repository = "https://github.com/firefly-iii/firefly-iii"
+commit = "18542db456d7324d2572e9e8d6f5974f463d1960"
+default_branch = "main"
+license = "AGPL-3.0-or-later" # upstream composer.json
+kind = "app"
+view_count = 361
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "krayin"
+repository = "https://github.com/krayin/laravel-crm"
+commit = "d8f56150214ac5f89f3f6f5fc10e9254e84ec567"
+default_branch = "2.2"
+license = "MIT"
+kind = "app"
+view_count = 290
+views = ["packages/Webkul/Admin/src/Resources/views/**/*.blade.php", "packages/Webkul/Installer/src/Resources/views/**/*.blade.php", "packages/Webkul/WebForm/src/Resources/views/**/*.blade.php"]
+
+[[project]]
+name = "livewire"
+repository = "https://github.com/livewire/livewire"
+commit = "e8ffabecdfa9795f89f1ba8791161bcab6dab6c6"
+default_branch = "4.x"
+license = "MIT"
+kind = "components"
+view_count = 208
+views = ["legacy_tests/**/*.blade.php", "src/**/*.blade.php", "tests/views/**/*.blade.php"]
+
+[[project]]
+name = "laravel-debugbar"
+repository = "https://github.com/fruitcake/laravel-debugbar"
+commit = "749dc187b50588227f07132194beb0cbec96d1f4"
+default_branch = "master"
+license = "MIT"
+kind = "components"
+view_count = 7
+views = ["tests/DataCollector/Livewire/mfc/counter/**/*.blade.php", "tests/resources/views/**/*.blade.php"]
+
+[[project]]
+name = "bookstack"
+repository = "https://github.com/BookStackApp/BookStack"
+commit = "a2228ecc0f3a643ab6951430e4c54fd50343bc11"
+default_branch = "development"
+license = "MIT"
+kind = "app"
+view_count = 326
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "koel"
+repository = "https://github.com/koel/koel"
+commit = "b5a0069bcc20c67ba6aff429e7c59b4db7f8c73e"
+default_branch = "master"
+license = "MIT"
+kind = "app"
+view_count = 18
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "snipe-it"
+repository = "https://github.com/grokability/snipe-it"
+commit = "b9dd911281ebce6d61552dd6491084abb166fe6b"
+default_branch = "master"
+license = "AGPL-3.0-or-later" # upstream composer.json
+kind = "app"
+view_count = 529
+views = [".ai/guidelines/deployments/**/*.blade.php", "resources/views/**/*.blade.php"]
+
+[[project]]
+name = "voyager"
+repository = "https://github.com/thedevdojo/voyager"
+commit = "7e7e0f4f0e115d2d9e0481a86153a1ceff194c00"
+default_branch = "1.7"
+license = "MIT"
+kind = "components"
+view_count = 78
+archived = true
+views = ["resources/views/**/*.blade.php", "tests/views/**/*.blade.php"]
+
+[[project]]
+name = "panel"
+repository = "https://github.com/pterodactyl/panel"
+commit = "8fd1225e316c52b2b98a8706e3c35b5ecae01925"
+default_branch = "1.0-develop"
+license = "MIT" # upstream composer.json
+kind = "app"
+view_count = 51
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "crater"
+repository = "https://github.com/crater-invoice-inc/crater"
+commit = "05d5ce26fdd8d9466009163444e944259bc0cc2a"
+default_branch = "master"
+license = "AGPL-3.0-only" # repository LICENSE (composer.json says MIT)
+kind = "app"
+view_count = 47
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "pixelfed"
+repository = "https://github.com/pixelfed/pixelfed"
+commit = "665d9f9cc4fc63c842f7c89aa938befe212581ee"
+default_branch = "dev"
+license = "AGPL-3.0-only"
+kind = "app"
+view_count = 372
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "spatie-medialibrary"
+repository = "https://github.com/spatie/laravel-medialibrary"
+commit = "a86d55f3f3fd8088fdb93e030080c7300097b44e"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 7
+views = ["resources/boost/guidelines/**/*.blade.php", "resources/views/**/*.blade.php", "tests/TestSupport/resources/views/**/*.blade.php"]
+
+[[project]]
+name = "telescope"
+repository = "https://github.com/laravel/telescope"
+commit = "39a8ea8ad79915df6c3ac9b4e72659ade808eba3"
+default_branch = "5.x"
+license = "MIT"
+kind = "first-party"
+view_count = 5
+views = ["resources/views/**/*.blade.php", "tests/stubs/**/*.blade.php"]
+
+[[project]]
+name = "v2board"
+repository = "https://github.com/v2board/v2board"
+commit = "0ca47622a50116d0ddd7ffb316b157afb57d25e8"
+default_branch = "master"
+license = "MIT"
+kind = "app"
+view_count = 13
+views = ["public/theme/v2board/**/*.blade.php", "resources/views/**/*.blade.php"]
+
+[[project]]
+name = "orchid"
+repository = "https://github.com/orchidsoftware/platform"
+commit = "9ff03aa49f6afce3634ace85a0b45ff75e0632e5"
+default_branch = "master"
+license = "MIT"
+kind = "components"
+view_count = 110
+views = ["resources/views/**/*.blade.php", "tests/App/Views/**/*.blade.php"]
+
+[[project]]
+name = "freescout"
+repository = "https://github.com/freescout-help-desk/freescout"
+commit = "aef194057f860e882e5699f043612e1bcedfa71e"
+default_branch = "dist"
+license = "AGPL-3.0-only"
+kind = "app"
+view_count = 196
+views = ["resources/views/**/*.blade.php", "vendor/**/*.blade.php"]
+
+[[project]]
+name = "opcodes-log-viewer"
+repository = "https://github.com/opcodesio/log-viewer"
+commit = "bdf931182c40001dd3ebf728fdded0648b121ae0"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 1
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "tenancy"
+repository = "https://github.com/archtechx/tenancy"
+commit = "6b9721ce581c8723fff513e7f440dd29012f834c"
+default_branch = "master"
+license = "MIT"
+kind = "components"
+view_count = 1
+views = ["tests/Etc/views/**/*.blade.php"]
+
+[[project]]
+name = "lychee"
+repository = "https://github.com/LycheeOrg/Lychee"
+commit = "18a3290d0d25f2d2a92f06713456f5c7560da06a"
+default_branch = "master"
+license = "MIT"
+kind = "app"
+view_count = 27
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "attendize"
+repository = "https://github.com/Attendize/Attendize"
+commit = "9289acbab1583898fd85aeee66c7b613d8971deb"
+default_branch = "develop"
+license = "AAL" # upstream composer.json
+kind = "app"
+view_count = 210
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "horizon"
+repository = "https://github.com/laravel/horizon"
+commit = "b86d5aa87ca474db352ea2668bdd1df3a90bf8aa"
+default_branch = "5.x"
+license = "MIT"
+kind = "first-party"
+view_count = 2
+views = ["resources/boost/skills/configure-horizon/**/*.blade.php", "resources/views/**/*.blade.php"]
+
+[[project]]
+name = "jetstream"
+repository = "https://github.com/laravel/jetstream"
+commit = "10046c0d253b8350e335f29a980e91b7d1719c4d"
+default_branch = "5.x"
+license = "MIT"
+kind = "first-party"
+view_count = 57
+views = ["stubs/**/*.blade.php"]
+
+[[project]]
+name = "twill"
+repository = "https://github.com/area17/twill"
+commit = "d763dee5b60109ee38f83806e478e9c4a2ac36d5"
+default_branch = "3.x"
+license = "Apache-2.0"
+kind = "components"
+view_count = 181
+views = [
+    "docs/_templates/**/*.blade.php",
+    "docs/content/2_guides/json_repeaters/**/*.blade.php",
+    "docs/content/2_guides/manage_frontend_user_profiles_from_twill/**/*.blade.php",
+    "docs/content/2_guides/prefill-block-editor-from-template/**/*.blade.php",
+    "examples/**/*.blade.php",
+    "src/Commands/stubs/**/*.blade.php",
+    "views/**/*.blade.php",
+]
+
+[[project]]
+name = "lunar"
+repository = "https://github.com/lunarphp/lunar"
+commit = "a5d58a77727b7558fbf9163fbcfe25605319fa96"
+default_branch = "1.x"
+license = "MIT"
+kind = "components"
+view_count = 43
+views = [
+    "packages/admin/resources/views/**/*.blade.php",
+    "packages/opayo/resources/views/**/*.blade.php",
+    "packages/stripe/resources/views/**/*.blade.php",
+    "packages/table-rate-shipping/resources/views/**/*.blade.php",
+]
+
+[[project]]
+name = "backpack-crud"
+repository = "https://github.com/Laravel-Backpack/CRUD"
+commit = "4ff80c58ac176e5c656913a2be21296244410e92"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 155
+views = ["resources/boost/guidelines/**/*.blade.php", "src/resources/views/**/*.blade.php", "tests/config/views/**/*.blade.php"]
+
+[[project]]
+name = "blueprint"
+repository = "https://github.com/laravel-shift/blueprint"
+commit = "d3c9ff8cfc678dd70a295c6e886c0708e79c3674"
+default_branch = "master"
+license = "MIT"
+kind = "starter"
+view_count = 6
+views = ["tests/fixtures/mailables/**/*.blade.php", "tests/fixtures/views/**/*.blade.php"]
+
+[[project]]
+name = "breeze"
+repository = "https://github.com/laravel/breeze"
+commit = "a2825219f294ffaa57506dd8b30483bfcb1ad642"
+default_branch = "2.x"
+license = "MIT"
+kind = "first-party"
+view_count = 57
+views = ["stubs/**/*.blade.php"]
+
+[[project]]
+name = "cashier-stripe"
+repository = "https://github.com/laravel/cashier-stripe"
+commit = "d5c015490ff77f2c138fe79b86d2a982787fe3ac"
+default_branch = "16.x"
+license = "MIT"
+kind = "first-party"
+view_count = 3
+views = ["resources/boost/skills/cashier-stripe-development/**/*.blade.php", "resources/views/**/*.blade.php"]
+
+[[project]]
+name = "larecipe"
+repository = "https://github.com/saleem-hadad/larecipe"
+commit = "c9da4fb0eee43e99d483c904510c1a2c8b64ae65"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 26
+views = [
+    "resources/boost/guidelines/**/*.blade.php",
+    "resources/views/**/*.blade.php",
+    "tests/Fixtures/track-g/v2/resources/views/**/*.blade.php",
+    "workbench/resources/views/**/*.blade.php",
+]
+
+[[project]]
+name = "laravel-io"
+repository = "https://github.com/laravelio/laravel.io"
+commit = "a86165daf35f5c3790a7e8f010e659b4d64d1304"
+default_branch = "main"
+license = "MIT"
+kind = "app"
+view_count = 136
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "laravel-livewire-tables"
+repository = "https://github.com/rappasoft/laravel-livewire-tables"
+commit = "dc68628356aad3364de4f9f04294f61e0cb4f719"
+default_branch = "master"
+license = "MIT"
+kind = "components"
+view_count = 82
+views = ["resources/views/**/*.blade.php", "tests/views/**/*.blade.php"]
+
+[[project]]
+name = "wireui"
+repository = "https://github.com/wireui/wireui"
+commit = "ae524c388614e70072a9bf5463ac3aa300dc3e19"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 44
+views = ["src/**/*.blade.php", "tests/Browser/views/**/*.blade.php"]
+
+[[project]]
+name = "pulse"
+repository = "https://github.com/laravel/pulse"
+commit = "33cc6fc68cd3052aa06227e88e8d933dd3d70a51"
+default_branch = "1.x"
+license = "MIT"
+kind = "first-party"
+view_count = 48
+views = ["resources/boost/skills/pulse-development/**/*.blade.php", "resources/views/**/*.blade.php"]
+
+[[project]]
+name = "livewire-powergrid"
+repository = "https://github.com/Power-Components/livewire-powergrid"
+commit = "5fffbe839b7a2727b1cf22f7047fb1f3dcc35032"
+default_branch = "7.x"
+license = "MIT"
+kind = "components"
+view_count = 92
+views = [
+    "resources/boost/guidelines/**/*.blade.php",
+    "resources/views/**/*.blade.php",
+    "src/**/*.blade.php",
+    "tests/Concerns/Fixtures/views/**/*.blade.php",
+    "tests/Concerns/views/**/*.blade.php",
+]
+
+[[project]]
+name = "blade-ui-kit"
+repository = "https://github.com/blade-ui-kit/blade-ui-kit"
+commit = "6ed5d1c80ad28214c05352c57c5dc9c164caa3e1"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 27
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "laravel-cookie-consent"
+repository = "https://github.com/spatie/laravel-cookie-consent"
+commit = "0dd2c01d62b13c692ae98c72be1b667e09c038dc"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 4
+views = ["resources/views/**/*.blade.php", "tests/stubs/**/*.blade.php"]
+
+[[project]]
+name = "mary"
+repository = "https://github.com/robsontenorio/mary"
+commit = "04181dc58690a4201c3e70f73a9dcab54bd86033"
+default_branch = "main"
+license = "MIT" # upstream composer.json
+kind = "components"
+view_count = 2
+views = ["stubs/**/*.blade.php"]
+
+[[project]]
+name = "laravel-splade"
+repository = "https://github.com/protonemedia/laravel-splade"
+commit = "266f3293e39575e55f68f7e435afa77aa4e42b37"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 208
+archived = true
+views = ["app/resources/views/**/*.blade.php", "resources/views/**/*.blade.php", "stubs/**/*.blade.php"]
+
+[[project]]
+name = "filament-demo"
+repository = "https://github.com/filamentphp/demo"
+commit = "276fb584c64ce58c2adf51a4ed1403140f384627"
+default_branch = "5.x"
+license = "MIT"
+kind = "app"
+view_count = 6
+views = ["resources/views/**/*.blade.php", "tools/theme-preview/templates/resources/views/**/*.blade.php"]
+
+[[project]]
+name = "laravel-breadcrumbs"
+repository = "https://github.com/diglactic/laravel-breadcrumbs"
+commit = "1585352298f99fe877dc4e1e9f36e1d0d4bf8785"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 14
+views = ["resources/views/**/*.blade.php", "tests/resources/views/**/*.blade.php"]
+
+[[project]]
+name = "react-starter-kit"
+repository = "https://github.com/laravel/react-starter-kit"
+commit = "5610461b527634fe68793ed6921b3473b38d9d5c"
+default_branch = "main"
+license = "MIT" # upstream composer.json
+kind = "starter"
+view_count = 1
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "livewire-charts"
+repository = "https://github.com/asantibanez/livewire-charts"
+commit = "9abe1f4e0c20242a493dc2d8de18e4e6c08ba359"
+default_branch = "master"
+license = "MIT"
+kind = "components"
+view_count = 9
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "laravel-telescope-toolbar"
+repository = "https://github.com/fruitcake/laravel-telescope-toolbar"
+commit = "fd7fd3cc082b01d56b516bed3518d32434cd2788"
+default_branch = "master"
+license = "MIT"
+kind = "components"
+view_count = 27
+views = ["resources/views/**/*.blade.php", "tests/resources/views/**/*.blade.php"]
+
+[[project]]
+name = "tallstackui"
+repository = "https://github.com/tallstackui/tallstackui"
+commit = "6a96adaab7bd6a5d68acc77c37a438a412b1c890"
+default_branch = "4.x"
+license = "MIT"
+kind = "components"
+view_count = 789
+views = ["resources/boost/guidelines/**/*.blade.php", "src/resources/views/**/*.blade.php", "tests/Browser/views/**/*.blade.php"]
+
+[[project]]
+name = "webklex-imap"
+repository = "https://github.com/Webklex/laravel-imap"
+commit = "57609df58c2f4ef625e4d90a47d8615cfb15f925"
+default_branch = "master"
+license = "MIT"
+kind = "components"
+view_count = 2
+views = ["examples/**/*.blade.php"]
+
+[[project]]
+name = "roles-permissions-starter"
+repository = "https://github.com/LaravelDaily/laravel-roles-permissions-manager"
+commit = "5d662250245e8c1cf7e0543c00ec2712a276a7c4"
+default_branch = "master"
+license = "MIT" # upstream composer.json
+kind = "starter"
+view_count = 22
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "vue-starter-kit"
+repository = "https://github.com/laravel/vue-starter-kit"
+commit = "5d9fba99a728cd681fbc5e3a268516a88a2d3f73"
+default_branch = "main"
+license = "MIT" # upstream composer.json
+kind = "starter"
+view_count = 1
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "folio"
+repository = "https://github.com/laravel/folio"
+commit = "c511f9c88dddf611973944eeca5b6802abc24b4d"
+default_branch = "master"
+license = "MIT"
+kind = "first-party"
+view_count = 40
+views = [
+    "resources/boost/guidelines/**/*.blade.php",
+    "resources/boost/skills/folio-routing/**/*.blade.php",
+    "tests/Feature/resources/views/**/*.blade.php",
+    "tests/tmp/**/*.blade.php",
+]
+
+[[project]]
+name = "laravel-welcome-notification"
+repository = "https://github.com/spatie/laravel-welcome-notification"
+commit = "8ab442f002033080af06ffc397c38500dfd2476f"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 1
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "livewire-starter-kit"
+repository = "https://github.com/laravel/livewire-starter-kit"
+commit = "68f370e8a89210553152c82bd01799e116cfff88"
+default_branch = "main"
+license = "MIT" # upstream composer.json
+kind = "starter"
+view_count = 39
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "filament-fullcalendar"
+repository = "https://github.com/saade/filament-fullcalendar"
+commit = "6b0977f3420eabff35f0d4f72b3ebfcc6f261576"
+default_branch = "5.x"
+license = "MIT"
+kind = "components"
+view_count = 6
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "volt"
+repository = "https://github.com/livewire/volt"
+commit = "18ae5b1f4bd900288d4c9db91110eb9d4eb6357a"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 76
+views = ["resources/boost/guidelines/**/*.blade.php", "resources/boost/skills/volt-development/**/*.blade.php", "tests/Feature/resources/views/**/*.blade.php"]
+
+[[project]]
+name = "laravel-markdown"
+repository = "https://github.com/spatie/laravel-markdown"
+commit = "c567571e9d73771ec571e0fef92b9d0a9f1546e5"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 1
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "filament-impersonate"
+repository = "https://github.com/stechstudio/filament-impersonate"
+commit = "8a0746b86e0af73ce03d772f59326b039ff98774"
+default_branch = "master"
+license = "MIT" # upstream composer.json
+kind = "components"
+view_count = 1
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "nightwatch"
+repository = "https://github.com/laravel/nightwatch"
+commit = "1858b127504b433338af561714be58c569d2e1b3"
+default_branch = "1.x"
+license = "MIT"
+kind = "first-party"
+view_count = 6
+views = ["tests/Feature/Sensors/**/*.blade.php", "workbench/resources/views/**/*.blade.php"]
+
+[[project]]
+name = "filament-spatie-laravel-backup"
+repository = "https://github.com/shuvroroy/filament-spatie-laravel-backup"
+commit = "78ec522f48bacf159b8b498dce7c43e429731c48"
+default_branch = "main"
+license = "MIT"
+kind = "components"
+view_count = 3
+views = ["resources/views/**/*.blade.php"]
+
+[[project]]
+name = "cashier-paddle"
+repository = "https://github.com/laravel/cashier-paddle"
+commit = "714e78d29e75a8b6d360cfeafdfea7e46f5beb6b"
+default_branch = "2.x"
+license = "MIT"
+kind = "first-party"
+view_count = 4
+views = ["resources/boost/skills/cashier-paddle-development/**/*.blade.php", "resources/views/**/*.blade.php"]
