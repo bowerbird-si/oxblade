@@ -1,0 +1,154 @@
+#![cfg(feature = "mail")]
+#![allow(missing_docs, clippy::unwrap_used)]
+
+use std::{fs, path::Path};
+
+use laravel::{
+    Application,
+    http::{Middleware, Next, Request, Response},
+    mail::{self, Message},
+    testing::MakesHttpRequests,
+    view::view,
+};
+use oxblade::engine::{Limits, Options};
+use oxblade_laravel::{
+    BladeEngine, BladeServiceProvider, CaptureRenderRecipe, RecordedView, RenderedView,
+    markdown_mail,
+};
+use serde_json::json;
+
+fn write(root: &Path, file: &str, body: &str) {
+    let path = root.join("resources/views").join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+#[derive(Clone, Copy)]
+struct ReplayProbe;
+
+impl Middleware for ReplayProbe {
+    async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+        let marker = CaptureRenderRecipe::install(&mut request)?;
+        let mut response = next.run(request).await;
+        let recipe = marker.take(&mut response).await?.unwrap();
+        recipe.with_request_context(|facts| {
+            assert!(facts.budget.is_none());
+            let mut actual = String::new();
+            for _ in 0..2 {
+                let RenderedView::Html(html) = recipe.render(&facts)? else {
+                    unreachable!();
+                };
+                actual.push_str(html.as_str());
+            }
+            assert_eq!(actual, "xx");
+            println!("DIFF: replay twice {actual:?}");
+            Ok::<_, laravel::Error>(())
+        })??;
+        Ok(response)
+    }
+}
+
+#[tokio::test]
+async fn non_region_outputs_match_the_released_adapter() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "replay.blade.html", "x");
+    let replay = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().options(Options {
+                    limits: Limits {
+                        output: 1,
+                        ..Limits::default()
+                    },
+                    ..Options::default()
+                })
+            }));
+        })
+        .with_middleware(|global, _| {
+            global.append(ReplayProbe);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/replay", |request: Request| async move {
+                    laravel::view::share("features", json!({"invoice": true}));
+                    RecordedView::new(view("replay", ()), &request)
+                });
+            });
+        })
+        .create();
+    replay.get("/replay").await.assert_ok();
+
+    write(
+        root.path(),
+        "global.blade.html",
+        "@can('create'){{ 'yes' }}@endcan|@can('create', ''){{ 'yes' }}@endcan",
+    );
+    write(
+        root.path(),
+        "global-error.blade.html",
+        "@can('missing'){{ 'no' }}@endcan",
+    );
+    write(
+        root.path(),
+        "marker.blade.html",
+        "{{ __oxblade_markdown_mail }}",
+    );
+    write(root.path(), "mail.blade.html", "{{ '<fixture>' }}");
+    write(root.path(), "outer.blade.html", "@include('partial')");
+    write(root.path(), "partial.blade.html", "one");
+    write(
+        root.path(),
+        "pagination.blade.html",
+        "{{ p.links('links') }}",
+    );
+    write(
+        root.path(),
+        "links.blade.html",
+        "{{ paginator.current_page() }}:{{ elements.len() }}:{{ paginator.next_page_url() }}",
+    );
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_config(|config, _| config.app.debug = false)
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| builder.plain_text(false))
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let global = view("global", json!({"abilities": {"create": {"": true}}})).render().unwrap();
+        assert_eq!(global.as_str(), "yes|yes");
+        println!("DIFF: legacy global {:?}", global.as_str());
+        let error = view("global-error", ()).render().unwrap_err().to_string();
+        assert!(error.contains("ability was not checked for the supplied route key"));
+        // Only the fixture's temporary directory varies between the two runs.
+        let error = error.replace(root.path().to_str().unwrap(), "<fixture>");
+        println!("DIFF: unchecked ability error {error:?}");
+
+        let marker = view("marker", json!({"__oxblade_markdown_mail": "view data"})).render().unwrap();
+        assert_eq!(marker.as_str(), "view data");
+        println!("DIFF: marker-shaped view data {:?}", marker.as_str());
+
+        let plain = mail::render(Message::new().text(view("mail", ()))).unwrap();
+        assert_eq!(plain.text(), Some("&lt;fixture&gt;"));
+        println!("DIFF: plain mail {:?}", plain.text());
+        let markdown = mail::render(markdown_mail(Message::new(), view("mail", ()))).unwrap();
+        println!("DIFF: markdown mail {:?} {:?}", markdown.html(), markdown.text());
+
+        assert_eq!(view("outer", ()).render().unwrap().as_str(), "one");
+        write(root.path(), "partial.blade.html", "two");
+        let cached = view("partial", ()).render().unwrap();
+        assert_eq!(cached.as_str(), "one");
+        println!("DIFF: cached root {:?}", cached.as_str());
+
+        let wire = json!({
+            "path": "https://example.test/places", "first_page_url": "https://example.test/places?page=1",
+            "prev_page_url": null, "next_page_url": "https://example.test/places?page=2",
+            "current_page": 1, "per_page": 2, "last_page": 4, "total": 8,
+            "from": 1, "to": 2, "data": [1, 2]
+        });
+        let pagination = view("pagination", json!({"p": wire})).render().unwrap();
+        println!("DIFF: pagination {:?}", pagination.as_str());
+    }).await;
+}

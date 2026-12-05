@@ -38,7 +38,7 @@ use crate::{
 };
 
 #[cfg(feature = "mail")]
-const MARKDOWN_MAIL: &str = "__oxblade_markdown_mail";
+static MARKDOWN_MAIL: OnceLock<String> = OnceLock::new();
 #[cfg(feature = "mail")]
 const TEXT_MAIL: &str = "__oxblade_mail_text";
 #[cfg(feature = "mail")]
@@ -474,13 +474,7 @@ impl BladeEngine {
             );
         }
         let is_mail = template.is_plain_text()
-            || cfg!(feature = "mail")
-                && layers.markup.iter().any(|(key, _)| {
-                    matches!(
-                        key.as_str(),
-                        "__oxblade_mail_text" | "__oxblade_markdown_mail"
-                    )
-                });
+            || layers.markup.iter().any(|(key, _)| is_markdown_marker(key));
         let capture = crate::recipe::claim(template.name());
         self.render_template(RenderInput {
             loader,
@@ -630,16 +624,39 @@ impl BladeEngine {
         });
         let saved_snapshot = capture.and_then(|_| saved_input.as_deref().cloned());
         let token_snapshot = capture.and_then(|_| token.clone());
-        let facts = Arc::new(if let Some(selected) = &selected {
-            HelperFacts::from_request(selected.request)?
+        let selected_request = selected
+            .as_ref()
+            .map(|selected| selected.entry.bind_request(selected.request))
+            .transpose()?;
+        let facts = Arc::new(if let Some(request) = &selected_request {
+            HelperFacts::from_request(request, true)?
         } else {
-            HelperFacts::from_view(
+            // Inline and recipe helper inputs come from the original view
+            // layers. Normalize through the same RequestContext conversion as
+            // selected updates, before reading any later ambient render facts.
+            let snapshot = Arc::new(HelperFacts::from_view(
                 source_layers,
                 &self.auth_user,
                 old_input,
                 saved_input.clone(),
-                token,
-            )
+                token.clone(),
+            ));
+            let empty = Map::new();
+            let preparation_session = token.map_or_else(Map::new, |token| {
+                Map::from_iter([("_token".into(), Json::String(token))])
+            });
+            let request = snapshot.attach_to(
+                request_context(
+                    source_layers,
+                    &self.auth_user,
+                    config.app.env.as_str(),
+                    &preparation_session,
+                    &empty,
+                    None,
+                ),
+                old_input,
+            );
+            HelperFacts::from_request(&request, false)?
         });
         let builder = self
             .environment_builder(loader, config, &facts, plain_text, mail)
@@ -674,14 +691,10 @@ impl BladeEngine {
                 .take()
                 .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
         };
-        if let Some(selected) = selected {
-            let rendered = env
-                .render_precharged_region(
-                    selected.selection,
-                    selected.state,
-                    selected.request,
-                    selected.entry.with_extension(Arc::clone(&facts)),
-                )
+        if let Some((selected, request)) = selected.zip(selected_request.as_ref()) {
+            let rendered = selected
+                .entry
+                .render(&env, selected.selection, selected.state, request)
                 .map_err(diagnose)?;
             return Ok(output(Html::raw(rendered)));
         }
@@ -719,6 +732,7 @@ impl BladeEngine {
             return Ok(output(operation_response(html.as_str().to_owned())));
         }
         let trust = TrustedNodes::resolve(source_layers);
+        let selected_updates = self.registered.get().is_some() && env.has_region_support();
         let (session, context) = if let Some(data) = replay {
             (Cow::Borrowed(&data.session), Cow::Borrowed(&data.context))
         } else {
@@ -743,7 +757,8 @@ impl BladeEngine {
             context: &context,
             environment: config.app.env.as_str(),
             auth_user: &self.auth_user,
-            facts: &facts,
+            facts: selected_updates.then_some(&facts),
+            old_input,
             budget: &budget,
             limits: self.options.limits,
             recorded_locale: replay.map(|data| data.locale.as_deref()),
@@ -861,7 +876,7 @@ impl BladeEngine {
                     block: block.map(str::to_owned),
                     plain_text,
                     is_mail,
-                    selected_updates: self.registered.get().is_some(),
+                    selected_updates,
                     shared: source_layers.shared.clone(),
                     request: source_layers.request.clone(),
                     view: source_layers.view.clone(),
@@ -887,7 +902,8 @@ struct RenderContext<'a, 'loader> {
     context: &'a Map<String, Json>,
     environment: &'a str,
     auth_user: &'a str,
-    facts: &'a Arc<HelperFacts>,
+    facts: Option<&'a Arc<HelperFacts>>,
+    old_input: Option<&'a Map<String, Json>>,
     budget: &'a RenderBudget,
     limits: Limits,
     recorded_locale: Option<Option<&'a str>>,
@@ -906,7 +922,10 @@ impl<'a> RenderContext<'a, '_> {
                     locale.map(str::to_owned)
                 }),
         );
-        request.budget = Some(self.budget.clone().with_extension(Arc::clone(self.facts)));
+        request.budget = Some(self.budget.clone());
+        if let Some(facts) = self.facts {
+            request = facts.attach_to(request, self.old_input);
+        }
         request
     }
 }
@@ -989,11 +1008,20 @@ fn reserved(name: &str) -> bool {
         || name == COMPILE_ONLY
         || name == "errors"
         || name == VIEW_OPERATION
-        || cfg!(feature = "mail")
-            && matches!(
-                name,
-                "__oxblade_mail_text" | "__oxblade_mail_theme" | "__oxblade_markdown_mail"
-            )
+        || cfg!(feature = "mail") && matches!(name, "__oxblade_mail_text" | "__oxblade_mail_theme")
+        || is_markdown_marker(name)
+}
+
+fn is_markdown_marker(name: &str) -> bool {
+    #[cfg(feature = "mail")]
+    {
+        MARKDOWN_MAIL.get().is_some_and(|marker| marker == name)
+    }
+    #[cfg(not(feature = "mail"))]
+    {
+        let _ = name;
+        false
+    }
 }
 
 fn borrowed_map(fields: &Map<String, Json>) -> ValueMap<'_> {
@@ -1014,8 +1042,12 @@ pub fn markdown_mail(
     view: laravel::view::View,
 ) -> laravel::mail::Message {
     let text = view.clone().with_html(TEXT_MAIL, Html::raw(""));
+    // Laravel's View transports markup through its public API. Use a private
+    // process-local capability instead of recognizing a user-settable name.
+    let marker =
+        MARKDOWN_MAIL.get_or_init(|| format!("__oxblade_mail_{}", laravel::str::random(48)));
     message
-        .html(view.with_html(MARKDOWN_MAIL, Html::raw("")))
+        .html(view.with_html(marker.as_str(), Html::raw("")))
         .text(text)
 }
 
@@ -1026,6 +1058,59 @@ mod tests {
         fs,
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    #[tokio::test]
+    async fn exhausted_region_identities_do_not_grow_the_registry_across_renders() {
+        let root = tempfile::tempdir().unwrap();
+        let views_dir = root.path().join("resources/views");
+        fs::create_dir_all(&views_dir).unwrap();
+        fs::write(views_dir.join("page.blade.html"), "@piece()@endpiece").unwrap();
+        let app = laravel::Application::configure()
+            .for_testing(root.path())
+            .with_providers(|providers| {
+                providers.add(crate::BladeServiceProvider::new(|_| {
+                    let engine = BladeEngine {
+                        cache: Arc::new(Cache::exhausted()),
+                        ..BladeEngine::new()
+                    };
+                    engine
+                        .extend(|builder| builder.region_view("page"))
+                        .region_fn(
+                            "piece",
+                            "endpiece",
+                            oxblade::region::Registration::new("test", "1"),
+                            |region| {
+                                let selection = region.selection().unwrap();
+                                let error = crate::render_region_with_request(
+                                    selection,
+                                    &RegionState::default(),
+                                    region.request(),
+                                )
+                                .unwrap_err();
+                                assert!(
+                                    error
+                                        .to_string()
+                                        .contains("missing or stale region selection")
+                                );
+                                region.out().raw("page")
+                            },
+                        )
+                }));
+            })
+            .create();
+        app.scope(async || {
+            let config = laravel::config();
+            let entries = RegionOrigins::entries_for(&config);
+            for _ in 0..3 {
+                assert_eq!(
+                    laravel::view::view("page", ()).render().unwrap().as_str(),
+                    "page"
+                );
+                assert_eq!(RegionOrigins::entries_for(&config), entries);
+            }
+        })
+        .await;
+    }
 
     #[tokio::test]
     async fn changing_template_expansions_replace_the_compiled_finder_entry() {

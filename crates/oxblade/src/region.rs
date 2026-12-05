@@ -124,9 +124,51 @@ impl RegionEntry {
         budget.charge_expansion(1)?;
         Ok(Self(budget))
     }
-    /// Carries an adapter's request-local facts into region callbacks.
-    pub fn with_extension<T: 'static>(self, facts: T) -> Self {
-        Self(self.0.with_extension(facts))
+    /// Binds the request to the charged budget before adapter preparation.
+    ///
+    /// An implicit request acquires this budget. A supplied budget must share
+    /// the charged response counters or the request is rejected.
+    #[doc(hidden)]
+    pub fn bind_request<'a>(&self, request: &RequestContext<'a>) -> Result<RequestContext<'a>> {
+        if let Some(budget) = &request.budget {
+            self.check_budget(budget)?;
+        }
+        let mut request = request.bound_owned_inputs().into_owned();
+        request.budget = Some(self.0.clone());
+        Ok(request)
+    }
+
+    fn check_budget(&self, budget: &RenderBudget) -> Result<()> {
+        if !self.0.identity().matches(budget) {
+            return Err(Error::new(
+                ErrorKind::Render,
+                "region entry belongs to a different render budget",
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Consumes the opaque entry and renders only the selected region.
+    ///
+    /// The request must carry the budget returned by binding this entry, or a
+    /// handle sharing its counters. The environment still applies its ceiling.
+    #[doc(hidden)]
+    pub fn render<'a, L: Loader>(
+        self,
+        environment: &Environment<L>,
+        selection: &RegionSelection,
+        state: &RegionState,
+        request: &RequestContext<'a>,
+    ) -> Result<String> {
+        self.check_budget(request.budget.as_ref().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Render,
+                "precharged region requires its render budget",
+                None,
+            )
+        })?)?;
+        environment.render_precharged_region(selection, state, request, self)
     }
 }
 
@@ -457,6 +499,12 @@ impl<L: Loader> EnvironmentBuilder<L> {
 }
 
 impl<L: Loader> Environment<L> {
+    /// Whether this environment can produce region selections.
+    #[doc(hidden)]
+    pub fn has_region_support(&self) -> bool {
+        self.directives.has_regions()
+    }
+
     /// Returns the declared scope and overlay types for one registered region kind.
     pub fn region_scope(&self, kind: &str) -> Option<&crate::check::Scope> {
         self.extensions.region_scopes.get(kind)
@@ -480,7 +528,7 @@ impl<L: Loader> Environment<L> {
 
     /// Enters only the selected region after an adapter spent its entry unit.
     #[doc(hidden)]
-    pub fn render_precharged_region<'a>(
+    fn render_precharged_region<'a>(
         &self,
         selection: &RegionSelection,
         state: &RegionState,
@@ -516,6 +564,43 @@ pub(crate) fn source_revision(source: &Source) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn precharged_entry_rejects_another_budget() {
+        let source = crate::loader::MemoryLoader::new().view("page", "@part()@endpart");
+        let (send, receive) = std::sync::mpsc::channel();
+        let env = Environment::builder(source)
+            .region_view("page")
+            .region_fn(
+                "part",
+                "endpart",
+                Registration::new("test", "1"),
+                move |region| {
+                    send.send(region.selection().cloned()).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap()
+            .build();
+        env.render("page", ValueMap::new()).unwrap();
+        let selection = receive.recv().unwrap().unwrap();
+        let first = RenderBudget::new(Default::default());
+        let second = RenderBudget::new(Default::default());
+        let entry = RegionEntry::charge(first.clone()).unwrap();
+        let request = RequestContext {
+            budget: Some(second.clone()),
+            ..Default::default()
+        };
+        let error = entry
+            .render(&env, &selection, &RegionState::default(), &request)
+            .unwrap_err();
+        assert!(error.message.contains("different render budget"));
+        assert_eq!(
+            first.remaining_expansion() + 1,
+            second.remaining_expansion()
+        );
+    }
 
     #[test]
     fn region_identity_exhaustion_never_matches() {

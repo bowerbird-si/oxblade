@@ -22,9 +22,14 @@ const EXTENSIONS: &[&str] = &["blade.html"];
 type FinderPrograms = (Weak<ViewFinder>, Arc<Programs>);
 
 #[derive(Default)]
-pub(crate) struct Cache(RwLock<Vec<FinderPrograms>>);
+pub(crate) struct Cache(RwLock<Vec<FinderPrograms>>, #[cfg(test)] bool);
 
 impl Cache {
+    #[cfg(test)]
+    pub(crate) fn exhausted() -> Self {
+        Self(RwLock::default(), true)
+    }
+
     pub(crate) fn for_finder(&self, finder: &Arc<ViewFinder>) -> Arc<Programs> {
         let key = Arc::downgrade(finder);
         let hit = |(identity, _): &&FinderPrograms| identity.ptr_eq(&key);
@@ -39,7 +44,17 @@ impl Cache {
         if let Some((_, programs)) = entries.iter().find(hit) {
             return Arc::clone(programs);
         }
-        let programs = Arc::new(Programs::default());
+        let programs = Programs::default();
+        #[cfg(test)]
+        let programs = if self.1 {
+            Programs {
+                identity: RegionIdentity::unavailable(),
+                ..programs
+            }
+        } else {
+            programs
+        };
+        let programs = Arc::new(programs);
         entries.push((key, Arc::clone(&programs)));
         programs
     }
@@ -65,7 +80,6 @@ impl Cache {
 pub(crate) struct Programs {
     identity: RegionIdentity,
     sources: RwLock<HashMap<String, Source>>,
-    root_sources: RwLock<HashMap<String, Source>>,
     compiled: RwLock<HashMap<CompiledKey, Compiled>>,
 }
 
@@ -136,7 +150,7 @@ impl<'a> FinderLoader<'a> {
             source,
         } = input;
         let programs = cache.for_finder(finder);
-        let root = programs.source(name, debug, true, || {
+        let root = programs.source(name, debug, || {
             source()
                 .map(|text| Some(Source::new(path.to_string_lossy(), text.as_ref())))
                 .map_err(|error| {
@@ -305,14 +319,9 @@ impl Programs {
         &self,
         name: &str,
         debug: bool,
-        root: bool,
         resolve: impl FnOnce() -> std::result::Result<Option<Source>, E>,
     ) -> std::result::Result<Option<Source>, E> {
-        let cache = if root {
-            &self.root_sources
-        } else {
-            &self.sources
-        };
+        let cache = &self.sources;
         if !debug
             && let Some(source) = cache
                 .read()
@@ -351,13 +360,21 @@ impl Loader for FinderLoader<'_> {
         if !root_lookup {
             return self.load(name);
         }
-        let file = self.find_file(name)?.ok_or_else(|| missing_view(name))?;
+        let finder = self.finder.as_ref().ok_or_else(|| missing_view(name))?;
+        let file = finder.find(name).map_err(|_| missing_view(name))?;
+        if file.extension != "blade.html" {
+            return Err(missing_view(name));
+        }
         let contents = file.contents().map_err(|error| {
-            Error::new(
-                ErrorKind::Load,
-                format!("{}: {error}", file.path.display()),
-                None,
-            )
+            if error.kind() == std::io::ErrorKind::NotFound {
+                missing_view(name)
+            } else {
+                Error::new(
+                    ErrorKind::Load,
+                    format!("{}: {error}", file.path.display()),
+                    None,
+                )
+            }
         })?;
         let source = Source::new(file.path.to_string_lossy(), contents.as_ref());
         self.selected_root
@@ -384,11 +401,11 @@ impl Loader for FinderLoader<'_> {
         } else {
             name.to_owned()
         };
-        let source =
-            self.programs
-                .source(&key, self.debug || self.root_name.is_none(), false, || {
-                    self.resolve(name)
-                })?;
+        let source = self
+            .programs
+            .source(&key, self.debug || self.root_name.is_none(), || {
+                self.resolve(name)
+            })?;
         if source.is_some() && name == "mail::layout" {
             self.status.used_mail_layout.set(true);
         }

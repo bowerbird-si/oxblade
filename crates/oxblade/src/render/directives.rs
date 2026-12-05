@@ -133,12 +133,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             Production => self.request.environment == "production",
             Session | Context => {
                 let key = self.name_arg(first, eval)?;
-                let fields = if condition.kind == Session {
-                    &self.request.session
+                let value = if condition.kind == Session {
+                    self.request.session.get(&key)
                 } else {
-                    &self.request.context
+                    self.request.context_value(&key)
                 };
-                if let Some(value) = fields.get(&key).filter(|value| !value.is_null()) {
+                if let Some(value) = value.filter(|value| !value.is_null()) {
                     eval.bind("value".into(), value.clone(), false);
                     true
                 } else {

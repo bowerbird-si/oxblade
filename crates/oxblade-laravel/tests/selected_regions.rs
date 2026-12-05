@@ -613,9 +613,10 @@ async fn selected_region_uses_laravel_guards_and_subject_specific_abilities_and_
                 // Even an affirmative global check cannot authorize this subject.
                 abilities: [("edit".into(), true)].into_iter().collect(),
                 old_input: ValueMap::from([("profile".into(), Value::Json(&profile))]),
-                budget: Some(RenderBudget::new(Limits::default()).with_extension(abilities)),
+
                 ..Default::default()
-            };
+            }
+            .with_context_attachment(abilities);
             assert_eq!(
                 render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
                 html(&expected.replace("|none", "|Ghent")),
@@ -719,9 +720,10 @@ async fn global_allow_does_not_override_empty_subject_denial() {
         let selection = saved.lock().unwrap().clone().unwrap();
         let request = RequestContext {
             abilities: [("edit".into(), true)].into_iter().collect(),
-            budget: Some(RenderBudget::new(Limits::default()).with_extension(snapshot)),
+
             ..Default::default()
-        };
+        }
+        .with_context_attachment(snapshot);
         assert_eq!(
             render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
             html("global allowed|subject denied"),
@@ -1064,6 +1066,9 @@ impl laravel::http::Middleware for ReplayRegions {
             // Take the selection minted by replay, not the one from the response.
             let replayed = self.0.lock().unwrap().take().unwrap();
             assert_eq!(replayed.is_plain_text(), plain);
+            let mut facts = facts;
+            let shared = oxblade::engine::SharedBudget::new(Limits::default());
+            facts.budget = Some(RenderBudget::from_shared(&shared));
             assert_eq!(
                 render_region_with_request(&replayed, &RegionState::default(), &facts)?,
                 inline
@@ -1146,12 +1151,12 @@ async fn check_replayed_region(plain: bool) {
 }
 
 #[tokio::test]
-async fn global_policy_does_not_read_an_empty_model_key() {
+async fn legacy_empty_key_is_global_only_in_selected_updates() {
     let root = tempfile::tempdir().unwrap();
     write(
         root.path(),
         "page.blade.html",
-        "@piece()@can('edit'){{ 'bad' }}@endcan{{ '' }}@endpiece",
+        "@piece()@can('edit'){{ 'global' }}@endcan|@can('edit', ''){{ 'bad' }}@else{{ 'denied' }}@endcan{{ '' }}@endpiece",
     );
     let saved = Saved::default();
     let app = Application::configure()
@@ -1178,12 +1183,142 @@ async fn global_policy_does_not_read_an_empty_model_key() {
         let _ = view("page", ()).render().unwrap();
         let selection = saved.lock().unwrap().clone().unwrap();
         let request = RequestContext {
-            budget: Some(RenderBudget::new(Limits::default()).with_extension(model_only)),
             ..Default::default()
-        };
-        let error =
-            render_region_with_request(&selection, &RegionState::default(), &request).unwrap_err();
-        assert!(error.to_string().contains("ability was not checked"));
+        }
+        .with_context_attachment(model_only);
+        assert_eq!(
+            render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
+            html("global|denied"),
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn clearing_a_forwarded_user_keeps_the_update_guest() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "page.blade.html",
+        "@piece()@guest{{ 'guest' }}@else{{ 'member' }}@endguest{{ '' }}@endpiece<hr>@update()",
+    );
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(move |_| {
+                let updates = saved.clone();
+                entry(
+                    BladeEngine::new().extend(move |builder| {
+                        let updates = updates.clone();
+                        builder
+                            .directive_fn("update", move |_, out, cx| {
+                                let mut facts = cx.request().clone();
+                                facts.user = None;
+                                let selection = updates.lock().unwrap().clone().unwrap();
+                                let selected = render_region_with_request(
+                                    &selection,
+                                    &RegionState::default(),
+                                    &facts,
+                                )
+                                .map_err(|error| {
+                                    Error::new(ErrorKind::Render, error.to_string(), None)
+                                })?;
+                                match selected {
+                                    RenderedView::Html(html) => out.raw(html.as_str()),
+                                    RenderedView::PlainText(text) => out.escaped(&text),
+                                }
+                            })
+                            .unwrap()
+                    }),
+                    saved.clone(),
+                    "page",
+                    "1",
+                    render_body,
+                )
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let page = view("page", json!({"auth_user": {"id": 1}}));
+        assert_eq!(
+            render_view_with_request(&page, &RequestContext::default()).unwrap(),
+            html("member<hr>guest")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_root_rejects_a_new_higher_priority_non_blade_match() {
+    struct Alternate;
+    impl laravel::view::Engine for Alternate {
+        fn render(&self, _: &laravel::view::Template<'_>) -> laravel::Result<Html> {
+            Ok(Html::raw("alternate"))
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "@piece()<b>ok</b>@endpiece");
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_config(|config, _| config.app.debug = true)
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", render_body)
+            }));
+        })
+        .with_views(|views, _| {
+            views.engine("alternate", Alternate);
+        })
+        .create();
+    app.scope(async || {
+        // Obtain the selection through the region callback from the same app.
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "<b>ok</b>");
+        let selection = saved.lock().unwrap().clone().unwrap();
+        write(root.path(), "page.alternate", "alternate");
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "alternate");
+        let error = render_region_with_request(
+            &selection,
+            &RegionState::default(),
+            &RequestContext::default(),
+        )
+        .unwrap_err();
+        assert_eq!(blade_error(&error).kind, ErrorKind::Load);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marker_shaped_view_data_cannot_mark_a_mount_as_mail() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "@piece()<b>ok</b>@endpiece");
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", render_body)
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let page = view("page", json!({"__oxblade_markdown_mail": true}))
+            .with_html("__oxblade_markdown_mail", Html::raw(""));
+        assert_eq!(page.render().unwrap().as_str(), "<b>ok</b>");
+        let selection = saved.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            render_region_with_request(
+                &selection,
+                &RegionState::default(),
+                &RequestContext::default()
+            )
+            .unwrap(),
+            html("<b>ok</b>")
+        );
     })
     .await;
 }

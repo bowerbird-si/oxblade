@@ -259,8 +259,8 @@ cannot dispatch a selected update. Do not mount regions in mail views.
 Selections from `markdown_mail` or `Message::text` return a load error on
 update. Remount if the engine is replaced. The selected callback receives
 the supplied request facts and host state instead of the original view's locals. Put the update's guard snapshot
-in `RequestContext::user` and attach an `Abilities` snapshot to its budget
-for subject-specific policy checks. The flat `RequestContext::abilities` map
+in `RequestContext::user` and attach an `Abilities` snapshot with
+`RequestContext::with_context_attachment` for subject-specific policy checks. The flat `RequestContext::abilities` map
 only answers global checks. Laravel-specific helpers such as `route()` still
 use the current application context. Forward a
 callback's request to keep its active budget, or use

@@ -707,7 +707,64 @@ pub struct RequestContext<'a> {
     pub abilities: indexmap::IndexMap<String, bool>,
 }
 
+// Keep the exhaustive RequestContext literal API. The opaque carrier never
+// enters the template's visible context map and is independent of budget changes.
+const CONTEXT_ATTACHMENTS: &str = "\0oxblade:context-attachments";
+
+#[derive(Clone, Default)]
+struct ContextAttachments(std::collections::HashMap<TypeId, Rc<dyn std::any::Any>>);
+
+impl std::fmt::Debug for ContextAttachments {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ContextAttachments")
+    }
+}
+
+impl crate::value::Object<'_> for ContextAttachments {
+    fn type_name(&self) -> &'static str {
+        "host context attachments"
+    }
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+fn context_attachments<'a>(value: &'a Value<'_>) -> Option<&'a ContextAttachments> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    object.as_any()?.downcast_ref()
+}
+
 impl<'a> RequestContext<'a> {
+    /// Attaches host-only context data that survives replacing the render budget.
+    pub fn with_context_attachment<T: 'static>(mut self, value: T) -> Self {
+        let mut attachments = self
+            .context
+            .get(CONTEXT_ATTACHMENTS)
+            .and_then(context_attachments)
+            .cloned()
+            .unwrap_or_default();
+        attachments.0.insert(TypeId::of::<T>(), Rc::new(value));
+        self.context
+            .insert(CONTEXT_ATTACHMENTS.into(), Value::object(attachments));
+        self
+    }
+
+    /// Reads host-only context data by its type.
+    pub fn context_attachment<T: 'static>(&self) -> Option<&T> {
+        context_attachments(self.context.get(CONTEXT_ATTACHMENTS)?)?
+            .0
+            .get(&TypeId::of::<T>())?
+            .downcast_ref()
+    }
+
+    pub(crate) fn context_value(&self, key: &str) -> Option<&Value<'a>> {
+        self.context
+            .get(key)
+            .filter(|value| key != CONTEXT_ATTACHMENTS || context_attachments(value).is_none())
+    }
+
     /// Returns the attached stack and once store, or `None` for render-local state.
     ///
     /// See [`RenderBudget::with_render_state`] and the [`RenderState`] example.
@@ -1045,7 +1102,16 @@ impl<L: Loader> Environment<L> {
             user: request.user.clone(),
             session: request.session.clone(),
             old_input: request.old_input.clone(),
-            context: request.context.clone(),
+            context: {
+                let mut visible = request.context.clone();
+                if visible
+                    .get(CONTEXT_ATTACHMENTS)
+                    .is_some_and(|value| context_attachments(value).is_some())
+                {
+                    visible.shift_remove(CONTEXT_ATTACHMENTS);
+                }
+                visible
+            },
             clock: self.clock.clone(),
             translator: self.translator.clone(),
             locale: request.locale.as_deref().map(Arc::from),

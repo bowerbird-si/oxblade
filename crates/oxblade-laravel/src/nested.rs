@@ -100,8 +100,8 @@ pub fn render_view_with_request(
 /// allowance or attached render state. Both engine and environment limits apply.
 /// Use the same application and engine that minted the selection. Remount after
 /// replacing the engine. A plain-text mount stays plain text on update.
-/// Attach an [`crate::Abilities`] snapshot to the budget for subject-specific
-/// policy checks. A flat request ability can only answer a global check.
+/// Use [`RequestContext::with_context_attachment`] with a [`crate::Abilities`]
+/// snapshot for subject-specific policy checks. A flat request ability can only answer a global check.
 ///
 ///
 /// Register [`crate::BladeEngine`] directly through [`crate::BladeServiceProvider`].
@@ -170,12 +170,26 @@ struct RegionOrigin {
 }
 
 impl RegionOrigins {
+    #[cfg(test)]
+    pub(crate) fn entries_for(app: &Arc<Config>) -> usize {
+        let app = Arc::downgrade(app);
+        ORIGINS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|origin| origin.app.ptr_eq(&app))
+            .count()
+    }
+
     pub(crate) fn record(
         app: &Arc<Config>,
         finder: &Arc<ViewFinder>,
         identity: RegionIdentity,
         engine: &Weak<crate::BladeEngine>,
     ) {
+        if !identity.matches(identity) {
+            return;
+        }
         let app = Arc::downgrade(app);
         let mut origins = ORIGINS.lock().unwrap_or_else(PoisonError::into_inner);
         origins.retain(|origin| origin.app.strong_count() > 0 && origin.engine.strong_count() > 0);

@@ -28,14 +28,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   allowances, as in 0.3.2. Explicit budgets and region and lazy callbacks keep their existing
   sharing behaviour.
 
-
-### Changed
-
-- Laravel global abilities no longer use the empty model key. When writing a
-  policy snapshot by hand, represent a global decision as
-  `{"global": true, "subjects": {}}` under the ability name. Model-only
-  snapshots keep their existing route-key map.
-
 ## [0.3.2] - 2026-12-05
 
 ### Added

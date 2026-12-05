@@ -392,9 +392,8 @@ impl RenderRecipe {
 
     /// Calls back with the original request facts and no shared budget or stack state.
     ///
-    /// If adapter facts need a typed attachment, the context has a fresh local
-    /// budget carrying them. Forward it to preserve the original Blade helpers.
-    /// This does not share the recorded render's counters or stack state.
+    /// Adapter facts attach to the context independently of its budget, so
+    /// callers can choose a fresh or shared budget without losing those facts.
     ///
     /// # Errors
     ///
@@ -413,20 +412,15 @@ impl RenderRecipe {
             &data.context,
             data.locale.clone(),
         );
-        let facts = crate::helpers::HelperFacts::from_view(
-            data.layers(),
-            &recipe.engine.auth_user,
-            data.old_input.as_ref(),
-            data.saved_input.clone().map(Arc::new),
-            data.token.clone(),
-        );
-        if data.selected_updates && facts.needs_attachment() {
-            request.budget = Some(
-                recipe
-                    .engine
-                    .region_budget(&request)
-                    .with_extension(Arc::new(facts)),
-            );
+        if data.selected_updates {
+            let facts = Arc::new(crate::helpers::HelperFacts::from_view(
+                data.layers(),
+                &recipe.engine.auth_user,
+                data.old_input.as_ref(),
+                data.saved_input.clone().map(Arc::new),
+                data.token.clone(),
+            ));
+            request = facts.attach_to(request, data.old_input.as_ref());
         }
         Ok(consume(request))
     }

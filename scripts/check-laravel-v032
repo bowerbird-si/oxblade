@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Run identical adapter probes against the released source and the worktree.
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+fixture=crates/oxblade-laravel/tests/non_region_v032_diff.rs
+export CARGO_TARGET_DIR="$HOME/.cache/oxwire-target" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+mkdir "$scratch/v032"
+git -C "$root" archive v0.3.2 | tar -xf - -C "$scratch/v032"
+cp "$root/$fixture" "$scratch/v032/$fixture"
+ability_test=crates/oxblade-laravel/tests/wp11_abilities.rs
+cmp "$scratch/v032/$ability_test" "$root/$ability_test"
+
+run() {
+    local source=$1 name=$2
+    if ! (cd "$source" && timeout 590s flock "$HOME/.cache/oxblade-build.lock" nice -n 10 \
+        cargo test --locked -j 2 -p oxblade-laravel --all-features \
+        --test non_region_v032_diff --test wp11_abilities -- --nocapture) \
+        > "$scratch/$name.log" 2>&1; then
+        cat "$scratch/$name.log"
+        return 1
+    fi
+    sed -n 's/^.*DIFF: //p' "$scratch/$name.log" > "$scratch/$name.out"
+    test -s "$scratch/$name.out"
+}
+
+run "$scratch/v032" released
+run "$root" head
+diff -u "$scratch/released.out" "$scratch/head.out"
+printf 'v0.3.2 and head match for all %s non-region probes.\n' "$(wc -l < "$scratch/head.out")"
