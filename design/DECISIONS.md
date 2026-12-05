@@ -152,3 +152,9 @@ reason.
   as Laravel does. The CSS change is breaking, so the release is 0.3.0. See [WP44](decisions/wp44.md).
 - **2026-12-05, WP45.** Fix the review's migration findings: keep explicit `collect(...)`, follow PHP
   8.4's implicit index after negative keys, and keep numeric CSS keys positional. See [WP45](decisions/wp45.md).
+- **2026-12-05, WP46.** Check class component views along their real render path: class props and
+  exposed methods carry into their includes, not into ordinary callers of the same file. Collection
+  methods dispatch on list/map unions. A test checks every renderable conformance fixture.
+  See [WP46](decisions/wp46.md).
+- **2026-12-05, WP47.** Keep collection identity through collection methods in migration, and migrate
+  every conformance case in a round-trip test against Laravel's bytes. See [WP47](decisions/wp47.md).
