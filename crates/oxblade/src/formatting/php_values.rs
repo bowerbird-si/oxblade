@@ -16,7 +16,15 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
     let mut limits = args.limits;
     let mut view = |index| PhpView::bounded(args.value(index)?, &mut limits);
     let result = dispatch!(name, args, {
-        "echo" => 1..=1, formatted(php::echo(view(0)?));
+        "echo" => 1..=1, {
+            // Blade's `e()` returns an `Htmlable` value unescaped, so trusted HTML passes through `php::echo` as it is.
+            let value = args.value(0)?;
+            if trusted_html(value) {
+                Ok(value.clone())
+            } else {
+                formatted(php::echo(view(0)?))
+            }
+        };
         "boolval" => 1..=1, Ok(Value::Bool(match view(0) {
             Ok(value) => php::boolval(&value),
             Err(error) if error.kind != ErrorKind::Limit && php_migration::contains_decoded_object(args.value(0)?, args.limits.data_depth() + 1) => true,
@@ -269,4 +277,13 @@ fn json_flags(args: Args<'_, '_, '_>) -> Result<JsonFlags> {
         return Err(args.invalid(1, "supported PHP JSON flags"));
     }
     Ok(flags)
+}
+
+/// Whether a value is markup the application marked as trusted.
+fn trusted_html(value: &Value<'_>) -> bool {
+    match value {
+        Value::Html(_) => true,
+        Value::Object(object) => object.is_trusted_html(),
+        _ => false,
+    }
 }

@@ -665,9 +665,11 @@ impl<'a> Translator<'a> {
             let then = self.expr(e)?;
             let truth = self.truth(condition);
             if otherwise.ty == Ty::None {
-                return Ok(
-                    Value::new(format!("if {truth} {{ {} }}", then.code), Ty::Unknown).at(10),
-                );
+                return Ok(Value::new(
+                    format!("if {truth} {{ {} }}", then.code),
+                    branch(then.ty, Ty::None),
+                )
+                .at(10));
             }
             let otherwise_code = if otherwise.code.starts_with("if ") {
                 otherwise.code.clone()

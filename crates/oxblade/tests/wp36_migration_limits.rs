@@ -96,3 +96,22 @@ fn php_values_share_an_entry_budget_across_subtrees_and_arguments() {
         assert_eq!(error.kind, ErrorKind::Limit, "{error}");
     }
 }
+
+#[test]
+fn php_echo_keeps_trusted_html_like_blade_e() {
+    use oxblade::value::{Value, ValueMap};
+
+    let views = MemoryLoader::new().view(
+        "test",
+        "[{{ php::echo(html ?? false) }}][{{ php::echo(text) }}][{{ php::echo(flag) }}]",
+    );
+    let env = Environment::builder(views).build();
+    let mut data = ValueMap::new();
+    data.insert("html".into(), Value::html("<b>bold</b>"));
+    data.insert("text".into(), Value::string("<b>text</b>"));
+    data.insert("flag".into(), Value::Bool(false));
+    assert_eq!(
+        env.render("test", data).unwrap(),
+        "[<b>bold</b>][&lt;b&gt;text&lt;/b&gt;][]"
+    );
+}
