@@ -5,12 +5,13 @@ use crate::{
     value::{Value, ValueMap, expansion_error},
 };
 use laravel_rust_format_core::{
-    ErrorKind as FormatErrorKind,
+    ErrorKind as FormatErrorKind, PhpNumber,
     php::PhpKeyRef,
     str::{Pattern, RegexLimits},
 };
 use serde_json::Value as Json;
 
+mod arrays_math;
 mod decode;
 pub(super) use decode::{contains_decoded_object, encode_decoded};
 
@@ -19,6 +20,13 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "is_array" => 1..=1, Ok(Value::Bool(is_array(args.value(0)?)));
         "is_string" => 1..=1, Ok(Value::Bool(args.value(0)?.as_str().is_some()));
         "is_null" => 1..=1, Ok(Value::Bool(args.value(0)?.is_null()));
+        "numeric_bound" => 1..=1, numeric_bound(args);
+        "descending_range" => 2..=2, descending_range(args);
+        "numeric_cmp" => 2..=2, numeric_cmp(args);
+        "pow" => 2..=2, arrays_math::pow(args);
+        "array_merge" => 0..=usize::MAX, arrays_math::array_merge(args);
+        "array_unique" => 1..=2, arrays_math::array_unique(args);
+        "array_search" => 2..=3, arrays_math::array_search(args);
         "is_numeric" => 1..=1, Ok(Value::Bool(is_numeric(args.value(0)?)));
         "array_key_exists" => 2..=2, array_key_exists(args);
         "array_slice" => 2..=4, array_slice(args);
@@ -27,6 +35,43 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "json_decode" => 1..=4, decode::json_decode(args);
         "preg_match" => 2..=2, preg_match(args);
     })
+}
+
+fn numeric_bound<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    Ok(
+        match crate::eval::range::bound(args.value(0)?, args.limits, true)? {
+            PhpNumber::Int(value) => Value::Int(value),
+            PhpNumber::Float(value) if value.is_nan() => {
+                return Err(render_error("NaN cannot be used as a numeric range bound"));
+            }
+            // Keep the exponent even for integral floats. Parsing it as an integer
+            // would lose PHP's float comparison near the ends of the i64 domain.
+            PhpNumber::Float(value) if value == f64::INFINITY => Value::string("1e9999"),
+            PhpNumber::Float(value) if value == f64::NEG_INFINITY => Value::string("-1e9999"),
+            PhpNumber::Float(value) => Value::string(format!("{value:e}")),
+        },
+    )
+}
+
+fn descending_range<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    use crate::eval::range::{bound, descending};
+    Ok(descending(
+        bound(args.value(0)?, args.limits, false)?,
+        bound(args.value(1)?, args.limits, false)?,
+    ))
+}
+
+fn numeric_cmp<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    use crate::eval::range::bound;
+    let lhs = bound(args.value(0)?, args.limits, true)?;
+    let rhs = bound(args.value(1)?, args.limits, true)?;
+    let order = match (lhs, rhs) {
+        (PhpNumber::Int(lhs), PhpNumber::Int(rhs)) => Some(lhs.cmp(&rhs)),
+        _ => lhs.as_f64().partial_cmp(&rhs.as_f64()),
+    };
+    Ok(Value::Int(
+        order.ok_or_else(|| render_error("NaN cannot be used as a numeric loop bound"))? as i64,
+    ))
 }
 
 fn is_numeric(value: &Value<'_>) -> bool {

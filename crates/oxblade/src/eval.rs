@@ -3,7 +3,7 @@
 pub(crate) mod imports;
 mod loop_state;
 mod operators;
-mod range;
+pub(crate) mod range;
 pub(crate) use loop_state::LoopState;
 mod statements;
 
@@ -726,11 +726,11 @@ impl<'a> Evaluator<'a> {
             } => {
                 let start = start
                     .as_ref()
-                    .map(|value| self.eval(value).and_then(|value| integer(&value)))
+                    .map(|value| range::bound(&self.eval(value)?, self.call_limits(), false))
                     .transpose()?;
                 let end = end
                     .as_ref()
-                    .map(|value| self.eval(value).and_then(|value| integer(&value)))
+                    .map(|value| range::bound(&self.eval(value)?, self.call_limits(), false))
                     .transpose()?;
                 Range::new(start, end, *inclusive).map(Value::object)
             }

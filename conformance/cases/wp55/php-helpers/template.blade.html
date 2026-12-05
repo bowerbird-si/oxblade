@@ -1,0 +1,5 @@
+{{ php::json_encode([php::pow('2', 10), php::pow(2, -3), php::pow(2, 63), php::pow(-2, 63), php::pow(-1, 9007199254740993)], 1024) }}
+{{ php::json_encode(php::array_merge({ '9': 'a', name: 'first' }, { '3': 'b', name: 'last', '03': 'kept' })) }}
+{{ php::json_encode(php::array_unique([1, '1', false, None, '01', 1.0], 2)) }}
+{{ php::json_encode(php::array_unique(['a', 'a', 'b'])) }}
+{{ php::json_encode([php::array_search(0, ['0', 'x']), php::array_search(0, ['0', 'x'], true), php::array_search('01', {name: 1}), php::array_search(0, ['x']), php::array_search({a: 1, b: 2}, [{b: 2, a: 1}], true), php::array_search({a: 1, b: 2}, [{b: 2, a: 1}])]) }}

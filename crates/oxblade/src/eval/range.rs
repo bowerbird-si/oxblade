@@ -1,8 +1,84 @@
+use laravel_rust_format_core::PhpNumber;
+
 use crate::{
     error::Result,
-    library::{fault, integer},
+    library::{CallLimits, fault, integer},
     value::{Arg, Object, Value, expansion_error},
 };
+
+/// Parse range operands without truncating decimal numeric strings.
+pub(crate) fn bound(value: &Value<'_>, limits: CallLimits, allow_float: bool) -> Result<PhpNumber> {
+    if let Some(text) = value.as_str() {
+        limits.check_bytes(Some(text.len()))?;
+        return PhpNumber::from_numeric_str(text).ok_or_else(|| {
+            fault("expected integer or numeric string range bound, got non-numeric string")
+        });
+    }
+    match value {
+        Value::Int(value) => Ok(PhpNumber::Int(*value)),
+        Value::Json(serde_json::Value::Number(number)) => {
+            if let Some(value) = number.as_i64() {
+                Ok(PhpNumber::Int(value))
+            } else if allow_float && let Some(value) = number.as_f64() {
+                Ok(PhpNumber::Float(value))
+            } else {
+                Err(bound_type(value))
+            }
+        }
+        Value::Float(value) if allow_float => Ok(PhpNumber::Float(*value)),
+        Value::Object(object) if let Some(value) = object.underlying() => {
+            bound(value, limits, allow_float)
+        }
+        _ => Err(bound_type(value)),
+    }
+}
+
+fn bound_type(value: &Value<'_>) -> crate::error::Error {
+    fault(format!(
+        "expected integer or numeric string range bound, got {}",
+        value.type_name()
+    ))
+}
+
+// First integer satisfying i >= number (or i > number for a strict lower
+// boundary). PHP compares a floating numeric string against i as a double.
+// At large magnitudes several adjacent integers can map to the same double.
+fn cut(number: PhpNumber, strict: bool) -> i128 {
+    match number {
+        PhpNumber::Int(value) => i128::from(value) + i128::from(strict),
+        PhpNumber::Float(value) if value.abs() < (1_u64 << 53) as f64 => {
+            if strict {
+                value.floor() as i128 + 1
+            } else {
+                value.ceil() as i128
+            }
+        }
+        PhpNumber::Float(value) => {
+            let mut first = i128::from(i64::MIN);
+            let mut last = i128::from(i64::MAX) + 1;
+            while first < last {
+                let mid = first + (last - first) / 2;
+                let candidate = mid as f64;
+                let past_cut = if strict {
+                    candidate > value
+                } else {
+                    candidate >= value
+                };
+                if past_cut {
+                    last = mid;
+                } else {
+                    first = mid + 1;
+                }
+            }
+            first
+        }
+    }
+}
+
+/// Descending integer range with an exclusive comparison against its lower bound.
+pub(crate) fn descending<'a>(start: PhpNumber, lower: PhpNumber) -> Value<'a> {
+    Value::object(Range::half_open(cut(lower, true), cut(start, true)).reverse())
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Range {
@@ -12,16 +88,22 @@ pub(super) struct Range {
 }
 
 impl Range {
-    pub(super) fn new(start: Option<i64>, end: Option<i64>, inclusive: bool) -> Result<Self> {
-        let start =
-            i128::from(start.ok_or_else(|| fault("iterable range requires a lower endpoint"))?);
-        let end =
-            i128::from(end.ok_or_else(|| fault("iterable range requires an upper endpoint"))?);
-        Ok(Self {
+    pub(super) fn new(
+        start: Option<PhpNumber>,
+        end: Option<PhpNumber>,
+        inclusive: bool,
+    ) -> Result<Self> {
+        let start = start.ok_or_else(|| fault("iterable range requires a lower endpoint"))?;
+        let end = end.ok_or_else(|| fault("iterable range requires an upper endpoint"))?;
+        Ok(Self::half_open(cut(start, false), cut(end, inclusive)))
+    }
+
+    fn half_open(start: i128, end: i128) -> Self {
+        Self {
             first: start,
             stride: 1,
-            count: (end - start + i128::from(inclusive)).max(0),
-        })
+            count: (end - start).max(0),
+        }
     }
 
     fn step(self, step: i64) -> Result<Self> {

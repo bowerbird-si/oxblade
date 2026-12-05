@@ -184,3 +184,5 @@ reason.
   collection methods pending, and fix the corpus render regressions. See [WP53](decisions/wp53.md).
 - **2026-12-05, WP54.** Close the final corpus, migration and compiler-cache review findings.
   See [WP54](decisions/wp54.md).
+- **2026-12-05, WP55.** Numeric string range endpoints are a deliberate exception to Rust-first typing.
+  Preserve PHP's comparison in migrated integer-counter loops. See [WP55](decisions/wp55.md).

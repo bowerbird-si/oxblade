@@ -191,9 +191,18 @@ impl Renderer for EnvironmentRenderer {
                 fragment,
             ) {
                 Ok(output) => Ok(Expected::Html(output.into_bytes())),
+                Err(error)
+                    if case.setup.contains_key("expected_render_error")
+                        && error.kind == ErrorKind::Render =>
+                {
+                    Ok(Expected::Error(error.message))
+                }
                 Err(error) => error_category(&error)
                     .map(|category| Expected::Error(category.to_owned()))
-                    .filter(|_| matches!(case.expected, Expected::Error(_)))
+                    .filter(|_| {
+                        matches!(case.expected, Expected::Error(_))
+                            && !case.setup.contains_key("expected_render_error")
+                    })
                     .ok_or_else(|| {
                         let chain = error
                             .chain

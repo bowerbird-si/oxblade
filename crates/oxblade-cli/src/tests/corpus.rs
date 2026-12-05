@@ -31,11 +31,12 @@ fn migrated_corpus_matches_laravel() {
             }
             Ok(actual @ Expected::Error(_)) if actual == case.expected => {
                 excepted += 1;
-                eprintln!(
-                    "{}: intentional oracle error, no HTML to compare ({})",
-                    case.id,
-                    describe(&actual)
-                );
+                let reason = if case.setup.contains_key("expected_render_error") {
+                    "documented oxblade divergence"
+                } else {
+                    "intentional oracle error"
+                };
+                eprintln!("{}: {reason} ({})", case.id, describe(&actual));
             }
             result => failures.push(format!(
                 "{}: expected {}, got {}\n{}",
@@ -173,6 +174,20 @@ fn wp53_render_regressions_match_laravel_and_check_clean() {
         "wp53/dynamic-offsets",
         "wp53/common-collection-methods",
         "spec-syntax/06-header",
+    ]);
+}
+
+#[test]
+fn wp55_migrated_bounds_and_helpers_match_laravel() {
+    check_migrated_fixtures([
+        "wp55/untyped-prop",
+        "wp55/include-forwarded-prop",
+        "wp55/fractional-prop",
+        "wp55/non-numeric-prop",
+        "wp55/typed-prop",
+        "wp55/range-comparisons",
+        "wp55/numeric-while",
+        "wp55/php-helpers",
     ]);
 }
 

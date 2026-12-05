@@ -990,6 +990,32 @@ impl Translator<'_> {
                 "perform this match in the view model and pass in its result and captures. The PHP matches argument is passed by reference",
             ));
         }
+        let arity = list.arguments.len();
+        if (function == "pow" && arity != 2)
+            || (function == "array_search" && !(2..=3).contains(&arity))
+            || (function == "array_unique" && !(1..=2).contains(&arity))
+        {
+            return Err(Issue(
+                "php-function",
+                "use the documented PHP argument count",
+            ));
+        }
+        if function == "array_unique" && arity == 2 {
+            if let [Argument::Positional(array), Argument::Positional(flags)] =
+                list.arguments.as_slice()
+                && matches!(
+                    self.raw(ungroup(flags.value)).trim(),
+                    "SORT_STRING" | r"\SORT_STRING" | "2"
+                )
+            {
+                let array = self.expr(array.value)?;
+                return Ok(call_value("php::array_unique", &[array], Ty::Unknown));
+            }
+            return Err(Issue(
+                "php-function",
+                "use the default SORT_STRING comparison or compute array_unique in the view model. Other modes are not supported",
+            ));
+        }
         let mut args = self.arguments(list)?;
         translation_arguments(&function, &mut args);
         if function == "array_keys" && args.len() != 1 {
@@ -1431,11 +1457,16 @@ const PHP_FUNCTIONS: &[(Ty, &[&str])] = &[
             "nl2br",
         ],
     ),
-    (Ty::PhpValue, &["preg_match", "json_decode"]),
+    (
+        Ty::PhpValue,
+        &["preg_match", "json_decode", "pow", "array_search"],
+    ),
     (
         Ty::Unknown,
         &[
             "array_filter",
+            "array_merge",
+            "array_unique",
             "array_slice",
             "array_column",
             "array_fill",

@@ -54,8 +54,8 @@ and documented differences beyond those comparisons.
   `illuminate/view`). The [parity matrix](#blade-parity) lists every one.
 - **Blade first, Laravel first, Rust first** ([principles](#blade-first-laravel-first-rust-first)).
   Markup and directives are Blade's, helpers are Laravel's, and the expression language is Rust's: conditions
-  are `bool`, integer division is Rust's, nothing converts implicitly. PHP's oddities are explicit `php::`
-  calls from `laravel-rust-format`, which the migration CLI inserts only where a migrated template needs
+  are `bool`, integer division is Rust's, and only integer range endpoints accept numeric strings
+  implicitly. Other PHP semantics are explicit `php::` calls from `laravel-rust-format`, which the migration CLI inserts only where a migrated template needs
   them. `$city->name` becomes `city.name`, closures are `|c| c.score >= 80`, `@php` becomes `@code` with Rust
   statements, and following `main` (which keeps shipping PHP) stays a diff of single lines.
 - **Byte-identical output is the target, proven case by case.** Blade's own output (whitespace, escaping,
@@ -113,8 +113,8 @@ and documented differences beyond those comparisons.
    with a written reason; [Blade parity](#blade-parity) is the contract and the conformance suite proves it.
 2. Rust's expressions with Rust's semantics: no `$`, `.` for fields, Rust operators, closures and method
    names, `bool` conditions, `if … { } else { }` as an expression, `match`, Rust `for … in` loops and
-   ranges, `@code` blocks of Rust statements, snake_case names. PHP's semantics only through explicit
-   `php::` helpers.
+   ranges, `@code` blocks of Rust statements, snake_case names. PHP semantics use explicit `php::`
+   helpers, except for numeric strings at integer range bounds.
 3. Output byte-identical to PHP Blade for the same template and data, proven by a conformance suite against
    real Laravel 13.
 4. Safe by default: `{{ }}` escapes exactly as Laravel's `e()`; `{!! !!}` prints only HTML marked as trusted
@@ -510,7 +510,9 @@ that would query the database is a view-model field instead.
 ```
 
 C-style `@for` becomes a range: `0..n`, `1..=n`, `(0..n).step_by(2)`, `(1..=n).rev()`. The CLI converts the
-canonical forms and marks the rest.
+canonical forms and marks the rest. The counter must start as an integer. A dynamic comparison
+bound is explicit in migrated code (for example `0..php::numeric_bound(n)`). This preserves
+PHP's comparison with numeric strings rather than truncating to an integer first.
 
 ### Template inheritance
 
@@ -960,7 +962,7 @@ Rules for printing:
 | `compact('a', 'b')` | | `{ a, b }` |
 | String interpolation | `"Hello {$name}"` | `format('Hello {name}')` |
 | `new X(..)` | | not applicable: a helper or a view-model field |
-| Ranges | `range(1, 5)` | `1..=5`, `0..n`, `(0..n).step_by(2)`, `.rev()` |
+| Ranges | `range(1, 5)` | `1..=5`, `0..n`, `(0..n).step_by(2)`, `.rev()`. Deliberate exception to Rust-first typing: integer range bounds also accept PHP numeric strings. Non-numeric strings are render errors. |
 | Count | `count($xs)`, `$xs->count()` | `xs.len()` |
 | Emptiness | `empty($x)`, `$xs->isEmpty()`, `filled($x)`, `blank($x)` | `blank(x)`, `xs.is_empty()`, `filled(x)` |
 | Defined | `isset($x)` | `isset(x)` |
@@ -972,6 +974,12 @@ Rules for printing:
 | App static call | `\App\Shared\Support\IconMap::tint($icon)` | `icon_map::tint(icon)` after `@use(crate::support::icon_map)`, or a registered helper `icon_tint(icon)` |
 | Service | `@inject('rates', Rates::class)`, `app(Rates::class)` | `@inject(rates: crate::money::Rates)` |
 | Instance check | `$x instanceof Money` | not applicable: values are data; test a field (`x.kind == 'money'`) or a type the view model declares |
+
+A numeric string range bound is parsed with PHP's numeric-string grammar. The range still yields
+integers: it includes precisely the integers `i` with `i >= start` and `i < end` (or `i <= end` for
+`..=`) using PHP's numeric comparison. For example, `0..'2.5'` yields 0, 1, 2. Strings parsed as
+integers retain their full precision. Range expansion and iteration limits are unchanged. This
+does not relax normal Rust-style comparisons or arithmetic.
 
 The grammar, loosest first: `..`/`..=` (ranges), `??` (right-associative), `||`, `&&`, `==`/`!=` and
 comparisons (non-associative: `a < b < c` is a syntax error), `^`, `+` and `-`, `*`, `/` and `%`, `as`, unary
@@ -1818,7 +1826,7 @@ views today.
 | --- | --- | --- | --- |
 | `@foreach ($xs as $k => $v)` (732) | `@foreach ((k, v) in xs)` | Adjusted | Rust's `for … in` and patterns |
 | `@forelse` … `@empty` (60) | same | Same | |
-| `@for ($i = 0; $i < $n; $i++)` (8) | `@for (i in 0..n)` | Adjusted | Ranges, `step_by`, `rev` |
+| `@for ($i = 0; $i < $n; $i++)` (8) | `@for (i in 0..php::numeric_bound(n))` | Adjusted | An untyped comparison bound uses PHP numeric conversion; a declared integer bound stays `n`. Ranges, `step_by`, `rev`. |
 | `@while` | same | Same | With `let mut` bindings |
 | `@break`, `@continue`, with conditions or a numeric depth (`@break(2)`) (66 / 11) | same | Adjusted | Oxblade restores loop metadata when a numeric jump leaves inner loops. Laravel can leave the inner metadata on its loop stack when the compiled PHP jump skips its cleanup, so later `loop.depth` and `loop.parent` values can differ. |
 | `$loop` and its fields | `loop` | Adjusted | Restored on numeric jumps as described above. Fields use snake_case: `index`, `iteration`, `remaining`, `count`, `first`, `last`, `even`, `odd`, `depth`, `parent` |

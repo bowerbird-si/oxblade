@@ -941,3 +941,56 @@ mod wp50;
 mod wp53;
 
 mod wp54;
+
+#[test]
+fn issue_31_only_untyped_numeric_comparison_bounds_need_conversion() {
+    let source = "@props(['rows' => 5]) @for($i = 0; $i < $rows; $i++){{ $i }}@endfor";
+    let config = toml::from_str::<Config>("[types]\nrows = 'int'\n").unwrap();
+    let (typed, report, _) = migration::migrate(source, "list.blade.php", &config);
+    assert_eq!(report.pending, 0, "{typed}");
+    assert!(
+        typed.contains("@props(rows: i64 = 5) @for(i in 0..rows)"),
+        "{typed}"
+    );
+
+    let (dynamic, report, _) = migration::migrate(source, "list.blade.php", &Config::default());
+    assert_eq!(report.pending, 0, "{dynamic}");
+    assert!(
+        dynamic.contains("@props(rows = 5) @for(i in 0..php::numeric_bound(rows))"),
+        "{dynamic}"
+    );
+
+    let (literal, report, _) = migration::migrate(
+        "@for($i = 0; $i <= 3; $i++){{ $i }}@endfor",
+        "list.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.pending, 0, "{literal}");
+    assert!(literal.contains("@for(i in 0..=3)"), "{literal}");
+
+    let (unknown_start, report, _) = migration::migrate(
+        "@for($i = $initial; $i < 3; $i++){{ $i }}@endfor",
+        "list.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.by_kind.get("php-raw"), Some(&1), "{unknown_start}");
+    assert!(
+        unknown_start.contains("declare the initial counter as int"),
+        "{unknown_start}"
+    );
+}
+
+#[test]
+fn issue_31_non_string_array_unique_modes_stay_pending() {
+    for flags in [
+        "SORT_REGULAR",
+        "SORT_NUMERIC",
+        "SORT_LOCALE_STRING",
+        "$flags",
+    ] {
+        let input = format!("{{{{ json_encode(array_unique($items, {flags})) }}}}");
+        let (output, report, _) = migration::migrate(&input, "list.blade.php", &Config::default());
+        assert_eq!(report.by_kind.get("php-function"), Some(&1), "{output}");
+        assert!(!output.contains("php::array_unique("), "{output}");
+    }
+}

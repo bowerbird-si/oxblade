@@ -116,6 +116,20 @@ operands are integers, including on the runtime path of an untyped component pro
 comparisons keep PHP's distinction between integers and floats. Check the report for numeric
 coercion warnings, especially where callers pass numeric strings.
 
+An untyped component prop can be a loop bound without declaring its type in each view.
+`@for($i = 0; $i < $rows; $i++)` becomes `@for(i in 0..php::numeric_bound(rows))`
+when `rows` is untyped. The attribute `rows="2"` works directly and through an
+`@include`. With `rows="2.5"` the loop runs three times. Do not use `php::intval`
+here, since it would truncate the bound and lose an iteration. A declared integer bound
+still generates `0..rows`. Non-numeric strings cause a render error instead of falling
+back to PHP's string ordering. The loop's initial counter must be an integer. If
+its type is unknown, declare it in `[types]` or supply an integer from the view model.
+
+The converter supports `pow` on numbers and numeric strings, `array_merge` with PHP's
+key rules, `array_unique` with the default `SORT_STRING` comparison of scalar values,
+and `array_search` with loose or strict comparison. Use the view model for other
+`array_unique` modes or search keys based on PHP object identity.
+
 CSS at-rules such as `@media` stay literal, as do calls to directives the converter doesn't know.
 If the PHP application registers a directive, condition or include alias, list its exact name
 under `[extensions]` in `oxblade-migrate.toml`. For example, with `directives = ["money"]`,

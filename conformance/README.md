@@ -44,6 +44,7 @@ Use `v` for a float's text representation, including `NAN`, `INF`, `-INF`, and `
 | `vite` | Load the fixture manifest with `"manifest"`, or enable the fixed development URL with `"hot"`. |
 | `register` | Use `"methods"` for the spec's example receivers. |
 | `expected_error` | Require the named PHP exception class and an empty `expected.html`. |
+| `expected_render_error` | Require this exact oxblade render error instead of comparing HTML. The PHP oracle still generates and checks its own successful output. Use only for a documented divergence and never with `expected_error`. |
 | `expected_warnings` | Require the ordered list of PHP diagnostics as `{"level": 2, "message": "..."}` objects. |
 
 The oracle registers `@money`, `@weekend`, the `@fixtureRow` include alias, a `fixture` anonymous component namespace pointing at `views/packages/`, the fixture `<x-alert>` class component, and the routes in `php/registrations.php`. The WP09 adapter can mirror these registrations.

@@ -937,7 +937,8 @@ fn directive_args(
             let truth = t.truth(Value::new(format!("({} ?? None)", v.code), Ty::Unknown));
             Ok(format!("if {truth} {{ 'set' }} else {{ None }}"))
         }
-        "if" | "elseif" | "unless" | "while" | "checked" | "selected" | "disabled" | "readonly"
+        "while" if args.arguments.len() == 1 => t.loop_condition(arg(0)?),
+        "if" | "elseif" | "unless" | "checked" | "selected" | "disabled" | "readonly"
         | "required" | "bool" | "break" | "continue"
             if args.arguments.len() == 1 =>
         {
