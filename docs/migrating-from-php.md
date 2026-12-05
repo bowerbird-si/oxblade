@@ -31,7 +31,7 @@ condition. Use an explicit `php::boolval` when you need PHP truthiness.
 ## 1. Install the command
 
 ```sh
-cargo install --locked oxblade-cli --version 0.3.1
+cargo install --locked oxblade-cli --version 0.3.2
 ```
 
 ## 2. Migrate the views
