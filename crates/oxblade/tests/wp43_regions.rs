@@ -991,11 +991,11 @@ fn optimized_layout_counts_entry_depth_with_or_without_unused_region() {
         (2, Ok("fallback")),
         (3, Ok("leaf")),
     ] {
-        let render = |register_region| {
+        let render = |page, register_region| {
             let leaf = Environment::builder(MemoryLoader::new().view("leaf", "leaf")).build();
             let builder = Environment::builder(
                 MemoryLoader::new()
-                    .view("page", "@extends('layout')")
+                    .view("page", page)
                     .view("layout", "@widget()"),
             )
             .options(oxblade::engine::Options {
@@ -1027,13 +1027,20 @@ fn optimized_layout_counts_entry_depth_with_or_without_unused_region() {
                 .render("page", ValueMap::new())
                 .map_err(|error| error.kind)
         };
-        let without_region = render(false);
-        assert_eq!(render(true), without_region, "depth {depth}");
-        assert_eq!(
-            without_region.as_deref().map_err(Clone::clone),
-            expected,
-            "depth {depth}"
-        );
+        for (path, page) in [
+            ("optimized", "@extends('layout')"),
+            // A local binding forces the general renderer without changing the output.
+            ("general", "@let(unused = true)@extends('layout')"),
+        ] {
+            for register_region in [false, true] {
+                let result = render(page, register_region);
+                assert_eq!(
+                    result.as_deref().map_err(Clone::clone),
+                    expected,
+                    "{path} path at depth {depth}, region registered: {register_region}",
+                );
+            }
+        }
     }
 }
 
