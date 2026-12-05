@@ -17,19 +17,16 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
     let mut view = |index| PhpView::bounded(args.value(index)?, &mut limits);
     let result = dispatch!(name, args, {
         "echo" => 1..=1, {
-            // Blade's `e()` returns an `Htmlable` value unescaped, so trusted HTML passes through `php::echo` as it is.
             let value = args.value(0)?;
-            if trusted_html(value) {
+            // Keep the registered display adapter and its trust bit. The final
+            // echo still escapes ordinary adapter output and charges its bytes.
+            if trusted_html(value) || matches!(value, Value::Object(object) if object.underlying().is_some()) {
                 Ok(value.clone())
             } else {
                 formatted(php::echo(view(0)?))
             }
         };
-        "boolval" => 1..=1, Ok(Value::Bool(match view(0) {
-            Ok(value) => php::boolval(&value),
-            Err(error) if error.kind != ErrorKind::Limit && php_migration::contains_decoded_object(args.value(0)?, args.limits.data_depth() + 1) => true,
-            Err(error) => return Err(error),
-        }));
+        "boolval" => 1..=1, Ok(Value::Bool(php_truth(args.value(0)?)));
         "intval" => 1..=1, Ok(Value::Int(php::intval(&view(0)?)));
         "floatval" => 1..=1, Ok(Value::Float(php::floatval(&view(0)?)));
         "strval" => 1..=1, formatted(php::strval(&view(0)?));
@@ -46,7 +43,20 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             }
             formatted(String::from_utf8(bytes).map_err(|_| render_error("PHP sprintf produced a non-UTF-8 byte string"))?)
         };
-        "array_filter" => 1..=1, array_result(php::array_filter(&view(0)?));
+        "array_filter" => 1..=1, {
+            let entries = array_entries(args)?;
+            php_array(entries.into_iter().filter(|(_, value)| php_truth(value)))
+        };
+        "array_keys" => 1..=1, array_keys(args);
+        "collection_entries" => 1..=1, {
+            let entries = array_entries(args)?;
+            let mut limits = args.limits;
+            limits.charge_entries(entries.len().saturating_mul(3))?;
+            Ok(Value::List(entries.into_iter().map(|(key, value)| {
+                Value::List(vec![normalize_key(key), value])
+            }).collect()))
+        };
+        "collection_chunk" => 2..=3, collection_chunk(args);
         "array_values" => 1..=1, array_result(php::array_values(&view(0)?));
         "json_encode" => 1..=2, {
             let flags = json_flags(args)?;
@@ -71,6 +81,122 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
     result
         .or_else(|| super::php_migration::function(name, args))
         .or_else(|| super::php_strings::function(name, args))
+}
+
+// PHP truthiness of a collection or object needs only its outer shape, not
+// conversion of its nested values. Slot objects are true even when empty.
+fn php_truth(value: &Value<'_>) -> bool {
+    match value {
+        Value::Object(_) => true,
+        Value::List(items) => !items.is_empty(),
+        Value::Map(items) => !items.is_empty(),
+        Value::Json(Json::Array(items)) => !items.is_empty(),
+        Value::Json(Json::Object(items)) => !items.is_empty(),
+        Value::Json(value) => php_truth(&Value::Json(value).scalar()),
+        Value::Null => false,
+        Value::Bool(value) => php::boolval(value),
+        Value::Int(value) => php::boolval(value),
+        Value::Float(value) => php::boolval(value),
+        Value::Str(value) | Value::Html(value) => php::boolval(value.as_ref()),
+    }
+}
+
+fn array_keys<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let value = args.value(0)?;
+    let len = match value {
+        Value::List(items) => items.len(),
+        Value::Map(items) => items.len(),
+        Value::Json(Json::Array(items)) => items.len(),
+        Value::Json(Json::Object(items)) => items.len(),
+        _ => return Err(args.invalid(0, "an array")),
+    };
+    let mut limits = args.limits;
+    limits.charge_entries(len)?;
+    let keys = match value {
+        Value::Map(items) => items
+            .keys()
+            .map(|key| normalize_key(Value::string(key.clone())))
+            .collect(),
+        Value::Json(Json::Object(items)) => items
+            .keys()
+            .map(|key| normalize_key(Value::string(key.as_str())))
+            .collect(),
+        _ => (0..len).map(|key| Value::Int(key as i64)).collect(),
+    };
+    Ok(Value::List(keys))
+}
+
+fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+    let value = args.value(0)?;
+    if !matches!(
+        value,
+        Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
+    ) {
+        return Err(args.invalid(0, "an array"));
+    }
+    if !value.owned_depth_within(args.limits.data_depth()) {
+        return Err(data_depth_error());
+    }
+    value.entries(args.limits.expansion)
+}
+
+fn normalize_key(key: Value<'_>) -> Value<'_> {
+    if let Some(key) = key.as_str()
+        && let PhpKeyRef::Int(key) = PhpKeyRef::from_string(key)
+    {
+        return Value::Int(key);
+    }
+    key
+}
+
+fn php_array<'a>(entries: impl Iterator<Item = (Value<'a>, Value<'a>)>) -> Result<Value<'a>> {
+    let entries: Vec<_> = entries.collect();
+    if entries.iter().zip(0..).all(|((key, _), index)| match key {
+        Value::Int(key) => *key == index,
+        Value::Str(key) => PhpKeyRef::from_string(key) == PhpKeyRef::Int(index),
+        _ => false,
+    }) {
+        Ok(Value::List(
+            entries.into_iter().map(|(_, item)| item).collect(),
+        ))
+    } else {
+        entries
+            .into_iter()
+            .map(|(key, value)| match key {
+                Value::Str(key) => Ok((key.into_owned(), value)),
+                Value::Int(key) => Ok((key.to_string(), value)),
+                _ => Err(render_error("PHP arrays require integer or string keys")),
+            })
+            .collect::<Result<_>>()
+            .map(Value::Map)
+    }
+}
+
+fn collection_chunk<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let size = args.int(1)?;
+    let preserve = args.bool_or(2, true)?;
+    if size <= 0 {
+        return Ok(Value::List(Vec::new()));
+    }
+    let entries = array_entries(args)?;
+    let size = usize::try_from(size).unwrap_or(usize::MAX);
+    let count = entries.len().div_ceil(size);
+    let mut limits = args.limits;
+    limits.charge_entries(entries.len())?;
+    limits.charge_entries(count)?;
+    let mut entries = entries.into_iter();
+    Ok(Value::List(
+        (0..count)
+            .map(|_| {
+                let group = entries.by_ref().take(size);
+                if preserve {
+                    php_array(group)
+                } else {
+                    Ok(Value::List(group.map(|(_, item)| item).collect()))
+                }
+            })
+            .collect::<Result<_>>()?,
+    ))
 }
 
 pub(super) enum PhpView<'s> {
@@ -285,5 +411,42 @@ fn trusted_html(value: &Value<'_>) -> bool {
         Value::Html(_) => true,
         Value::Object(object) => object.is_trusted_html(),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{formatting, value::Arg};
+
+    #[test]
+    fn php_collection_helpers_respect_expansion_limits() {
+        let limits = CallLimits {
+            expansion: 2,
+            ..CallLimits::default()
+        };
+        for (name, args) in [
+            (
+                "php::array_keys",
+                vec![Arg::Value(Value::List(vec![Value::Null; 3]))],
+            ),
+            (
+                "php::collection_entries",
+                vec![Arg::Value(Value::List(vec![Value::Null; 2]))],
+            ),
+            (
+                "php::collection_chunk",
+                vec![
+                    Arg::Value(Value::List(vec![Value::Null; 2])),
+                    Arg::Value(Value::Int(1)),
+                ],
+            ),
+        ] {
+            let result = formatting::call(name, args, None, limits);
+            assert!(
+                matches!(result, Some(Err(error)) if error.kind == ErrorKind::Limit),
+                "{name}"
+            );
+        }
     }
 }

@@ -145,11 +145,25 @@ echo, including in ternaries, `??` and `?:`. Collection-returning methods such a
 `map()`, `filter()`, `sortBy()`, `keys()` and `merge()` keep that distinction through the chain.
 If a branch selects null instead, the echo is empty.
 
+`skip(1)` on `collect(['a', 'b'])` keeps the key `1`. Its JSON is `{"1":"b"}`, not `["b"]`.
+The converter uses PHP-compatible helpers for supported filtering, slicing and chunking. These
+keep the original keys until an explicit `values()`. Native Rust list methods still reindex.
+Null-safe calls skip the operation and its arguments when the receiver is null.
+The converter leaves a TODO for unsupported overloads, such as a filter callback that needs the
+key or a sort whose PHP comparison cannot be inferred. Move those operations into the view
+model, keeping or reindexing keys there as needed.
+
+For an untyped `$chars['1'] ?? 'fallback'`, declare the receiver as `"list"` or `"map"` under
+`[types]` if it is an array. PHP string offsets select bytes, not Rust characters. If the receiver
+can be a string, pass the selected value from the view model.
+
 An item selected by `first()`, `last()`, `get()` or an index is a value, not a collection.
 Escaped echoes of untyped values use `php::echo`, so a selected `false` prints nothing and a
 float keeps PHP's precision. Declare known scalar or collection types in `[types]` when you can.
-A value using a PHP-registered display handler may need an equivalent Rust handler and an
-explicit mapping. Raw echoes still require trusted HTML.
+Register an equivalent Rust display adapter for values with application-defined PHP display
+handlers. Migrated escaped echoes keep the adapter and still escape its untrusted output.
+A named slot object is truthy even when empty. Use a slot content method when testing its content.
+Raw echoes still require trusted HTML.
 
 The converter follows PHP 8.4 when it assigns implicit integer keys. In
 `@class([-3 => 'head', 'auto', -2 => 'replaced'])`, the implicit key is `-2` and the later entry

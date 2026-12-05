@@ -1,0 +1,11 @@
+{{ php::json_encode(php::array_slice(['a', 'b'], 1, None, true)) }}|{{ php::json_encode(php::array_slice(['a', 'b'], -1, None, true)) }}|{{ php::json_encode(php::array_slice(['a', 'b'], -1, None, true)) }}
+{{ php::json_encode(php::array_filter(['a', 'b'], |x| x != 'a')) }}|{{ php::json_encode(php::array_filter([false, 'b'])) }}
+none|{{ php::json_encode(php::array_filter(['0', 'x'], |x| php::boolval(x))) }}
+{{ php::json_encode(php::collection_chunk([1, 2], 1)) }}|{{ php::json_encode(php::collection_chunk([1, 2], 1, false)) }}|{{ php::json_encode(php::collection_chunk([1, 2], 0)) }}
+{{ php::json_encode({ '1': 'b' }) }}|{{ php::json_encode({ '1': 'b' }) }}|{{ php::json_encode({ '1': 1, '2': 2, '0': 3 }) }}
+@foreach ((key, value) in php::array_slice(['a', 'b'], 1, None, true)){{ key }}={{ value }}@endforeach
+
+{{ php::json_encode({ '0': 3, '2': 2 }) }}|@json({ '1': 'b' })
+@foreach ([key, value] in php::collection_entries(php::array_slice(['a', 'b'], 1, None, true))){{ if key == 1 { 'int' } else { 'other' } }}:{{ value }}@endforeach
+
+@foreach ([key, value] in php::collection_entries(php::array_slice(['a', 'b'], 1, None, true)))@json({ key })@endforeach

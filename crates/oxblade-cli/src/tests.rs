@@ -346,6 +346,7 @@ fn higher_order_proxies_render_and_preserve_php_filter_keys() {
 [types]
 items = "list"
 "items[].active" = "bool"
+"items[].name" = "string"
 "#,
     )
     .unwrap();
@@ -490,6 +491,7 @@ fn collection_and_array_comparisons_keep_php_coercion() {
         r#"
 [types]
 "items[].active" = "bool"
+"items[].name" = "string"
 "#,
     )
     .unwrap();
@@ -879,3 +881,5 @@ fn interpolated_named_css_keys_match_laravel() {
     );
     assert_eq!(report.pending, 1);
 }
+
+mod wp50;

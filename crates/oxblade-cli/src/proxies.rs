@@ -178,7 +178,8 @@ impl Translator<'_> {
             Operation::Map => Value::new(
                 format!("{input}.map(|{binding}| {})", body.code),
                 Ty::Collection,
-            ),
+            )
+            .with_collection_items(body.ty),
             Operation::Filter | Operation::Reject => {
                 let truth = self.truth(body);
                 let predicate = if matches!(operation, Operation::Reject) {
@@ -190,6 +191,8 @@ impl Translator<'_> {
                     format!("php::array_filter({input}, |{binding}| {predicate})"),
                     Ty::Collection,
                 )
+                .with_collection_path(&receiver)
+                .with_collection_items(receiver.collection_items)
             }
             Operation::Predicate(method, ty) => {
                 let truth = self.truth(body);

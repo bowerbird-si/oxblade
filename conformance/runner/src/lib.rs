@@ -3,7 +3,7 @@
 #[cfg(feature = "render")]
 mod adapter;
 #[cfg(feature = "render")]
-pub use adapter::EnvironmentRenderer;
+pub use adapter::{EnvironmentRenderer, fixture_check_errors};
 
 use serde_json::{Map, Value};
 use std::fs;

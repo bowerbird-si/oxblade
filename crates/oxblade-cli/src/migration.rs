@@ -10,14 +10,14 @@ use mago_syntax::cst::*;
 
 use crate::{
     analysis::{CallSite, Fragment},
-    calls::{fallback_expr, join},
+    calls::{fallback_expr, join, translation_arguments},
     php::{
         Config, Issue, Result, Translator, Ty, UNSUPPORTED, Value, check_php_calls, closure_arity,
         direct, identifier, literal_string, name, parse,
     },
     reader::{self, Kind, Token},
     report::{FileReport, Todo, Warning},
-    statements::Scope,
+    statements::{LoopBody, Scope},
 };
 
 pub(crate) fn migrate(
@@ -97,7 +97,7 @@ impl Migration<'_> {
                     out.push_str(token.raw);
                 }
             } else {
-                out.push_str(&self.token(token, position));
+                out.push_str(&self.token(token, position, loop_body(source, &tokens, i)));
             }
             self.warnings(position);
             i += 1;
@@ -105,7 +105,7 @@ impl Migration<'_> {
         out
     }
 
-    fn token(&mut self, token: &Token<'_>, offset: usize) -> String {
+    fn token(&mut self, token: &Token<'_>, offset: usize, loop_body: Option<&str>) -> String {
         let raw = token.raw;
         let result = match &token.kind {
             Kind::Text | Kind::Comment | Kind::Verbatim => return raw.into(),
@@ -206,7 +206,12 @@ impl Migration<'_> {
                     }
                     let previous = self.translator.scope();
                     self.translator.line = self.line(offset + args.start);
-                    let result = directive(&mut self.translator, &lower, &raw[args.clone()]);
+                    let result = directive_with_body(
+                        &mut self.translator,
+                        &lower,
+                        &raw[args.clone()],
+                        loop_body,
+                    );
                     if lower == "error" {
                         self.translator.declared.insert("message".into());
                     }
@@ -288,7 +293,7 @@ impl Migration<'_> {
                     raw: &tail[..len],
                     kind,
                 };
-                output.push_str(&self.token(&token, offset + pos));
+                output.push_str(&self.token(&token, offset + pos, None));
                 self.warnings(offset + pos);
                 pos += len;
                 continue;
@@ -639,6 +644,33 @@ impl Migration<'_> {
     }
 }
 
+fn loop_body<'a>(source: &'a str, tokens: &[Token<'a>], index: usize) -> Option<&'a str> {
+    let opening = &tokens[index];
+    let Kind::Directive { name, .. } = opening.kind else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("foreach") && !name.eq_ignore_ascii_case("forelse") {
+        return None;
+    }
+    let body_start = opening.start + opening.raw.len();
+    let mut depth = 1;
+    for token in &tokens[index + 1..] {
+        let Kind::Directive { name, ref args } = token.kind else {
+            continue;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "foreach" | "forelse" | "for" | "while" => depth += 1,
+            "endforeach" | "endforelse" | "endfor" | "endwhile" => depth -= 1,
+            "empty" if depth == 1 && args.is_none() => return source.get(body_start..token.start),
+            _ => {}
+        }
+        if depth == 0 {
+            return source.get(body_start..token.start);
+        }
+    }
+    None
+}
+
 const SYNTHETIC: &str = "__oxblade_args";
 
 fn expression<T>(
@@ -689,13 +721,20 @@ fn with_php<T>(
     result
 }
 
-fn directive(translator: &mut Translator<'_>, directive: &str, raw: &str) -> Result<String> {
+fn directive_with_body(
+    translator: &mut Translator<'_>,
+    directive: &str,
+    raw: &str,
+    loop_body: Option<&str>,
+) -> Result<String> {
     match directive {
         "foreach" | "forelse" | "for" => {
             let keyword = if directive == "for" { "for" } else { "foreach" };
             let source = format!("<?php\n{keyword} ({raw}\n) {{}}");
             with_php(translator, &source, directive, |t, stmts| match stmts {
-                [Statement::OpeningTag(_), Statement::Foreach(node)] => t.foreach(node),
+                [Statement::OpeningTag(_), Statement::Foreach(node)] => {
+                    t.foreach(node, LoopBody::Blade(loop_body))
+                }
                 [Statement::OpeningTag(_), Statement::For(node)] => t.for_range(node),
                 _ => Err(UNSUPPORTED),
             })
@@ -793,6 +832,11 @@ fn directive_args(
                 let value = std::mem::replace(first, Value::new("", Ty::Unknown));
                 first.code = t.truth(value);
             }
+            Ok(join(&values))
+        }
+        "lang" | "choice" => {
+            let mut values = t.arguments(args)?;
+            translation_arguments(directive, &mut values);
             Ok(join(&values))
         }
         "json" | "js" => {
@@ -916,6 +960,9 @@ fn encoded(t: &mut Translator<'_>, e: &Expression<'_>) -> Result<String> {
         let method = t.raw(&m.method).to_ascii_lowercase();
         if method == "filter" || method == "reject" {
             let receiver = t.expr(m.object)?;
+            if matches!(receiver.ty, Ty::Collection | Ty::OptionalCollection) {
+                return Ok(t.expr(e)?.code);
+            }
             let args = t.arguments(&m.argument_list)?;
             if method == "filter" && args.is_empty() {
                 return Ok(format!("php::array_filter({})", receiver.code));

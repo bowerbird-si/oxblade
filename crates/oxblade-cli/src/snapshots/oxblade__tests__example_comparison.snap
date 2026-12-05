@@ -2,8 +2,8 @@
 source: crates/oxblade-cli/src/tests.rs
 expression: "format!(\"{exact_examples}/{examples} complete examples exactly match\\n{exact_fragments}/{fragments} Blade fragments exactly match\\n\\n{comparisons}\")"
 ---
-12/63 complete examples exactly match
-22/75 Blade fragments exactly match
+11/63 complete examples exactly match
+21/75 Blade fragments exactly match
 
 01.0 Escaped and raw echoes
 EXPECTED
@@ -236,16 +236,16 @@ GENERATED (0 TODOs)
 22.0 Nested data and optional chains
 EXPECTED
 <p>{{ city.country.name }} · {{ city.mayor?.name ?? 'No mayor listed' }} · {{ city.stats['population'] ?? 'unknown' }} · {{ city.tags[0] ?? 'untagged' }}</p>
-GENERATED (0 TODOs)
-<p>{{ php::echo(city.country.name) }} · {{ php::echo(city.mayor?.name ?? 'No mayor listed') }} · {{ php::echo(arr::get(city.stats ?? None, 'population') ?? 'unknown') }} · {{ php::echo(city.tags[0] ?? 'untagged') }}</p>
+GENERATED (1 TODOs)
+<p>{{ php::echo(city.country.name) }} · {{ php::echo(city.mayor?.name ?? 'No mayor listed') }} · {{ php::echo(arr::get(city.stats ?? None, 'population') ?? 'unknown') }} · {{ todo('string-offset: declare the receiver as a list, map or collection if it is an array, or select the byte in the view model. Rust indexing does not implement PHP string offsets\n$city->tags[0] ?? \'untagged\'') }}</p>
 
 23.0 Closures
 EXPECTED
 <p>{{ codes.map(|c| c.to_ascii_uppercase()).join(', ') }}</p>
 <p>{{ prices.map(|p, item| format('{item}: {p}')).join(' / ') }}</p>
-GENERATED (0 TODOs)
+GENERATED (1 TODOs)
 <p>{{ codes.map(|c| php::strtoupper(c)).join(', ') }}</p>
-<p>{{ collect(prices).map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).join(' / ') }}</p>
+<p>{{ todo('collection-method: compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload\ncollect($prices)->map(fn ($p, $item) => $item.\': \'.$p)->implode(\' / \')') }}</p>
 
 24.0 PHP functions you meet in views
 EXPECTED
@@ -261,9 +261,9 @@ GENERATED (3 TODOs)
 EXPECTED
 <p>{{ cities.where('country', 'Portugal').sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
-GENERATED (0 TODOs)
-<p>{{ php::array_filter(cities, |_oxblade_item| php::loose_eq(_oxblade_item.country ?? None, 'Portugal')).map_with_keys(|_oxblade_item, _oxblade_key| ({ [_oxblade_key]: _oxblade_item })).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
-<p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
+GENERATED (2 TODOs)
+<p>{{ todo('collection-method: compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload\n$cities->where(\'country\', \'Portugal\')->sortByDesc(\'score\')->pluck(\'name\')->join(\', \', \' and \')') }}</p>
+<p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$cities->filter(fn ($c) => $c->score >= 80)->count()') }} of {{ cities.len() }} score 80+</p>
 
 26.0 Group, key and map with keys
 EXPECTED
@@ -272,12 +272,12 @@ EXPECTED
 @endforeach
 <p>{{ cities.key_by('slug').keys().join(', ') }}</p>
 <p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
-GENERATED (0 TODOs)
-@foreach ((country, group) in cities.group_by('country'))
+GENERATED (3 TODOs)
+@foreach (_migration_item in todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n@foreach ($cities->groupBy(\'country\') as $country => $group)'))
 <h4>{{ php::echo(country) }} ({{ group.len() }})</h4>
 @endforeach
-<p>{{ cities.key_by('slug').keys().join(', ') }}</p>
-<p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
+<p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$cities->keyBy(\'slug\')->keys()->implode(\', \')') }}</p>
+<p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$cities->mapWithKeys(fn ($c) => [$c->slug => $c->score])->toJson()') }}</p>
 
 27.0 Aggregates
 EXPECTED
@@ -290,8 +290,8 @@ EXPECTED
 @foreach (row in photos.chunk(2))
 <div class="row">@foreach (photo in row)<img src="{{ photo }}">@endforeach</div>
 @endforeach
-GENERATED (0 TODOs)
-@foreach (row in photos.chunk(2))
+GENERATED (1 TODOs)
+@foreach (_migration_item in todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n@foreach ($photos->chunk(2) as $row)'))
 <div class="row">@foreach (photo in row)<img src="{{ php::echo(photo) }}">@endforeach</div>
 @endforeach
 
@@ -299,15 +299,21 @@ GENERATED (0 TODOs)
 EXPECTED
 <script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
 <script>window.list = @json(nums.filter(|n| n > 1));</script>
-GENERATED (0 TODOs)
+GENERATED (1 TODOs)
 <script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
-<script>window.list = @json(nums.filter(|n| n > 1).values());</script>
+<script>window.list = @json(todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n@json($nums->filter(fn ($n) => $n > 1)->values())'));</script>
 
 30.0 first, firstWhere, contains, isEmpty
 EXPECTED
 <p>{{ cities.first().name }} · {{ cities.first_where('slug', 'porto').name }} · {{ if cities.contains('slug', 'faro') { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
 GENERATED (0 TODOs)
 <p>{{ php::echo(cities.first().name) }} · {{ php::echo(cities.first(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'porto')).name) }} · {{ if cities.contains(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'faro')) { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
+
+31.0 unique, take, skip, reverse
+EXPECTED
+<p>{{ tags.unique().join(', ') }} · {{ tags.take(2).join(', ') }} · {{ tags.skip(3).join(', ') }} · {{ tags.rev().join(', ') }}</p>
+GENERATED (4 TODOs)
+<p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$tags->unique()->implode(\', \')') }} · {{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$tags->take(2)->implode(\', \')') }} · {{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$tags->skip(3)->implode(\', \')') }} · {{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$tags->reverse()->implode(\', \')') }}</p>
 
 36.0 One-line @php
 EXPECTED
@@ -576,8 +582,8 @@ EXPECTED
     <div hx-get="/places/{{ slug }}/costs" hx-trigger="revealed" hx-swap="outerHTML">Loading…</div>
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
-GENERATED (0 TODOs)
-<div x-data="{ open: false, tab: @js(tabs[0]) }" class="widget">
+GENERATED (1 TODOs)
+<div x-data="{ open: false, tab: @js(todo('string-offset: declare the receiver as a list, map or collection if it is an array, or select the byte in the view model. Rust indexing does not implement PHP string offsets\n@js($tabs[0])')) }" class="widget">
     @foreach (tab in tabs)
     <button @click="tab = '{{ php::echo(tab) }}'" :class="{ 'is-active': tab === '{{ php::echo(tab) }}' }">{{ php::ucfirst(tab) }}</button>
     @endforeach

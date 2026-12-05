@@ -221,7 +221,7 @@ fn dispatch_function<'a>(
         path
     };
     if path == "php::array_filter" && args.len() == 2 {
-        return Some(filter_php(args));
+        return Some(filter_php(args, limits));
     }
     if let Some(result) = builtin_function(path, &args, limits) {
         return Some(result);
@@ -517,12 +517,16 @@ fn safe_nl2br<'a>(value: &Value<'_>) -> Result<Value<'a>> {
         .and_then(|output| output.display().map(Value::html))
 }
 
-fn filter_php<'a>(mut args: Vec<Arg<'a, '_>>) -> Result<Value<'a>> {
+fn filter_php<'a>(mut args: Vec<Arg<'a, '_>>, limits: CallLimits) -> Result<Value<'a>> {
     let [Arg::Value(input), Arg::Closure(callback)] = args.as_mut_slice() else {
         return Err(fault("php::array_filter expects a collection and closure"));
     };
     let mut kept = Vec::new();
-    for (field, value) in input.entries(100_000)? {
+
+    if !input.owned_depth_within(limits.data_depth()) {
+        return Err(data_depth_error());
+    }
+    for (field, value) in input.entries(limits.expansion)? {
         let condition = callback.call(std::slice::from_ref(&value))?;
         let truthy = crate::formatting::function("php::boolval", vec![Arg::Value(condition)])
             .ok_or_else(|| fault("php::boolval is unavailable"))??;

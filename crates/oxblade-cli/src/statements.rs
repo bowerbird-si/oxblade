@@ -6,8 +6,22 @@ use crate::php::{
     IO, Issue, Result, Translator, Ty, UNSUPPORTED, bytes, direct, literal_items, name,
 };
 
+pub(crate) enum LoopBody<'a> {
+    Blade(Option<&'a str>),
+    Php(&'a str),
+}
+
+impl LoopBody<'_> {
+    fn observes_key(self, key: &str) -> bool {
+        match self {
+            Self::Blade(body) => body.is_none_or(|body| observes_key(body, key)),
+            Self::Php(body) => mentions_variable(body, key),
+        }
+    }
+}
+
 impl Translator<'_> {
-    pub(crate) fn foreach(&mut self, node: &Foreach<'_>) -> Result<String> {
+    pub(crate) fn foreach(&mut self, node: &Foreach<'_>, body: LoopBody<'_>) -> Result<String> {
         let collection = self.expr(node.expression)?;
         let value = self.pattern(node.target.value())?;
         if direct(node.target.value()).is_some() {
@@ -25,6 +39,14 @@ impl Translator<'_> {
                     if collection.ty == Ty::List {
                         self.variables.entry(key_pattern.clone()).or_insert(Ty::Int);
                     }
+                }
+                if collection.ty == Ty::Collection
+                    && direct(key).is_some_and(|key| body.observes_key(key))
+                {
+                    return Ok(format!(
+                        "[{key_pattern}, {value}] in php::collection_entries({})",
+                        collection.code
+                    ));
                 }
                 format!("({key_pattern}, {value})")
             }
@@ -239,7 +261,7 @@ impl Translator<'_> {
             }
             Statement::Foreach(node) => {
                 let state = self.scope();
-                let header = self.foreach(node)?;
+                let header = self.foreach(node, LoopBody::Php(self.raw(&node.body)))?;
                 let body = self.scoped_body(node.body.statements(), depth)?;
                 self.restore(state);
                 format!("for {header} {body}")
@@ -361,4 +383,36 @@ fn assignment_operator(operator: &AssignmentOperator) -> Result<&'static str> {
         AssignmentOperator::Modulo(_) => Ok("%="),
         _ => Err(UNSUPPORTED),
     }
+}
+
+// A view reached through an include can see the caller's loop locals even
+// when the variable is not mentioned in the include's argument list.
+fn observes_key(body: &str, key: &str) -> bool {
+    crate::reader::read(body)
+        .into_iter()
+        .any(|token| match token.kind {
+            crate::reader::Kind::Directive { name, .. }
+                if name.to_ascii_lowercase().starts_with("include") =>
+            {
+                true
+            }
+            crate::reader::Kind::Comment
+            | crate::reader::Kind::Verbatim
+            | crate::reader::Kind::Text => false,
+            _ => mentions_variable(token.raw, key),
+        })
+}
+
+fn mentions_variable(source: &str, variable: &str) -> bool {
+    if source.match_indices(variable).any(|(start, _)| {
+        source[start + variable.len()..]
+            .chars()
+            .next()
+            .is_none_or(|ch| ch != '_' && !ch.is_alphanumeric())
+    }) {
+        return true;
+    }
+    let name = variable.trim_start_matches('$');
+    (source.contains(&format!("'{name}'")) || source.contains(&format!("\"{name}\"")))
+        && source.to_ascii_lowercase().contains("compact")
 }

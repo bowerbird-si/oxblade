@@ -127,11 +127,11 @@ expression: snapshot
 <p>{{ php::intval(size) }} · {{ php::intval('12abc') }} · {{ php::echo(php::floatval(price)) }} · {{ if php::boolval(zero) { 'yes' } else { 'no' } }} · {{ php::strval(count) }}</p>
 
 === 22.0 Nested data and optional chains ===
-<p>{{ php::echo(city.country.name) }} · {{ php::echo(city.mayor?.name ?? 'No mayor listed') }} · {{ php::echo(arr::get(city.stats ?? None, 'population') ?? 'unknown') }} · {{ php::echo(city.tags[0] ?? 'untagged') }}</p>
+<p>{{ php::echo(city.country.name) }} · {{ php::echo(city.mayor?.name ?? 'No mayor listed') }} · {{ php::echo(arr::get(city.stats ?? None, 'population') ?? 'unknown') }} · {{ todo('string-offset: declare the receiver as a list, map or collection if it is an array, or select the byte in the view model. Rust indexing does not implement PHP string offsets\n$city->tags[0] ?? \'untagged\'') }}</p>
 
 === 23.0 Closures ===
 <p>{{ codes.map(|c| php::strtoupper(c)).join(', ') }}</p>
-<p>{{ collect(prices).map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).join(' / ') }}</p>
+<p>{{ todo('collection-method: compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload\ncollect($prices)->map(fn ($p, $item) => $item.\': \'.$p)->implode(\' / \')') }}</p>
 
 === 24.0 PHP functions you meet in views ===
 <p>{{ if (|_oxblade_needle, _oxblade_input| _oxblade_input.contains(|_oxblade_item| php::loose_eq(_oxblade_needle, _oxblade_item)))('pt', codes) { 'has PT' } else { 'no PT' } }} · {{ codes.len() }} · {{ codes.join('-') }} · {{ php::ucfirst(word) }} · {{ php::str_replace('-', ' ', slug) }} · {{ php::trim(padded) }} · {{ if slug.contains('card') { 'card' } else { '' } }}</p>
@@ -139,33 +139,33 @@ expression: snapshot
 <p>{!! nl2br(note) !!}</p>
 
 === 25.0 Filter, sort, pluck, join ===
-<p>{{ php::array_filter(cities, |_oxblade_item| php::loose_eq(_oxblade_item.country ?? None, 'Portugal')).map_with_keys(|_oxblade_item, _oxblade_key| ({ [_oxblade_key]: _oxblade_item })).sort_by_desc('score').pluck('name').join(', ', ' and ') }}</p>
-<p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
+<p>{{ todo('collection-method: compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload\n$cities->where(\'country\', \'Portugal\')->sortByDesc(\'score\')->pluck(\'name\')->join(\', \', \' and \')') }}</p>
+<p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$cities->filter(fn ($c) => $c->score >= 80)->count()') }} of {{ cities.len() }} score 80+</p>
 
 === 26.0 Group, key and map with keys ===
-@foreach ((country, group) in cities.group_by('country'))
+@foreach (_migration_item in todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n@foreach ($cities->groupBy(\'country\') as $country => $group)'))
 <h4>{{ php::echo(country) }} ({{ group.len() }})</h4>
 @endforeach
-<p>{{ cities.key_by('slug').keys().join(', ') }}</p>
-<p>{{ cities.map_with_keys(|c| ({ [c.slug]: c.score })).to_json() }}</p>
+<p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$cities->keyBy(\'slug\')->keys()->implode(\', \')') }}</p>
+<p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$cities->mapWithKeys(fn ($c) => [$c->slug => $c->score])->toJson()') }}</p>
 
 === 27.0 Aggregates ===
 <p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| php::floatval(c.amount) * 12.0)) }}/year</p>
 
 === 28.0 Chunks for a grid ===
-@foreach (row in photos.chunk(2))
+@foreach (_migration_item in todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n@foreach ($photos->chunk(2) as $row)'))
 <div class="row">@foreach (photo in row)<img src="{{ php::echo(photo) }}">@endforeach</div>
 @endforeach
 
 === 29.0 Kept keys: where Rust and PHP differ ===
 <script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
-<script>window.list = @json(nums.filter(|n| n > 1).values());</script>
+<script>window.list = @json(todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n@json($nums->filter(fn ($n) => $n > 1)->values())'));</script>
 
 === 30.0 first, firstWhere, contains, isEmpty ===
 <p>{{ php::echo(cities.first().name) }} · {{ php::echo(cities.first(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'porto')).name) }} · {{ if cities.contains(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'faro')) { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
 
 === 31.0 unique, take, skip, reverse ===
-<p>{{ tags.unique().join(', ') }} · {{ tags.take(2).join(', ') }} · {{ tags.skip(3).join(', ') }} · {{ tags.rev().join(', ') }}</p>
+<p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$tags->unique()->implode(\', \')') }} · {{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$tags->take(2)->implode(\', \')') }} · {{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$tags->skip(3)->implode(\', \')') }} · {{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$tags->reverse()->implode(\', \')') }}</p>
 
 === 32.0 Str helpers ===
 <p>{{ str::limit(title, 30) }} · {{ str::words(title, 4) }} · {{ str::slug(title) }} · {{ str::title(lower) }} · {{ str::headline('cost_of_living') }} · {{ str::plural('city', n) }}</p>
@@ -372,7 +372,7 @@ expression: snapshot
 <div x-data="{ tabs: @js(tabs), active: @js(active), none: @js([]) }"></div>
 
 === 55.0 An Alpine and htmx widget ===
-<div x-data="{ open: false, tab: @js(tabs[0]) }" class="widget">
+<div x-data="{ open: false, tab: @js(todo('string-offset: declare the receiver as a list, map or collection if it is an array, or select the byte in the view model. Rust indexing does not implement PHP string offsets\n@js($tabs[0])')) }" class="widget">
     @foreach (tab in tabs)
     <button @click="tab = '{{ php::echo(tab) }}'" :class="{ 'is-active': tab === '{{ php::echo(tab) }}' }">{{ php::ucfirst(tab) }}</button>
     @endforeach

@@ -1,7 +1,8 @@
 use std::{fs, path::Path};
 
 use oxblade_conformance::{
-    Case, EnvironmentRenderer, Expected, Renderer, default_cases_dir, load_cases,
+    Case, EnvironmentRenderer, Expected, Renderer, default_cases_dir, fixture_check_errors,
+    load_cases,
 };
 
 use super::*;
@@ -11,35 +12,23 @@ fn migrated_corpus_matches_laravel() {
     let (mut clean, mut pending, mut excepted) = (0, 0, 0);
     let mut failures = Vec::new();
     for mut case in load_cases(&default_cases_dir()).unwrap() {
-        let config = fixture_config(&case);
-        let migrate_view = |path: &Path| {
-            let input = fs::read_to_string(path).unwrap();
-            let (output, report, _) = migration::migrate(&input, path.to_str().unwrap(), &config);
-            (output, report.pending)
-        };
-        let (template, mut todos) = migrate_view(&case.path.join("template.blade.php"));
-        case.template = template;
-        for view in &mut case.views {
-            let (template, count) = migrate_view(
-                &case
-                    .path
-                    .join("views")
-                    .join(view.path.with_extension("php")),
-            );
-            view.template = template;
-            todos += count;
-        }
+        let todos = migrate_case(&mut case);
         if todos != 0 {
             pending += 1;
             continue;
         }
-        if let Some(reason) = exception(&case.id) {
-            excepted += 1;
-            eprintln!("{}: exception: {reason}", case.id);
-            continue;
-        }
         match EnvironmentRenderer.render(&case) {
-            Ok(actual @ Expected::Html(_)) if actual == case.expected => clean += 1,
+            Ok(actual @ Expected::Html(_))
+                if case.id != "extensions/source-hooks" && actual == case.expected =>
+            {
+                clean += 1;
+            }
+            Ok(Expected::Html(actual))
+                if case.id == "extensions/source-hooks"
+                    && source_hook_difference(&case.expected, &actual) =>
+            {
+                excepted += 1;
+            }
             Ok(actual @ Expected::Error(_)) if actual == case.expected => {
                 excepted += 1;
                 eprintln!(
@@ -64,6 +53,94 @@ fn migrated_corpus_matches_laravel() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn migrated_corpus_checks_clean() {
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for mut case in load_cases(&default_cases_dir()).unwrap() {
+        if migrate_case(&mut case) != 0 {
+            continue;
+        }
+        count += 1;
+        let actual = fixture_check_errors(&case);
+        // These are deliberate failing PHP fixtures, not working views with a
+        // checker regression. Require the exact corresponding failure.
+        let expected = match (case.id.as_str(), &case.expected) {
+            ("compiler-whitespace/switch-no-break-space", Expected::Error(class))
+                if class == "ParseError" =>
+            {
+                Err("non-ASCII whitespace before the first switch arm".to_owned())
+            }
+            ("directives/expected-missing-view", Expected::Error(class))
+                if class == "InvalidArgumentException" =>
+            {
+                Ok(vec![
+                    "[missing-include] cannot resolve template missing".to_owned(),
+                ])
+            }
+            _ => Ok(Vec::new()),
+        };
+        if actual != expected {
+            if let (Ok(errors), Ok(expected)) = (&actual, &expected)
+                && expected.is_empty()
+            {
+                failures.extend(errors.iter().map(|error| format!("{}: {error}", case.id)));
+            } else {
+                failures.push(format!(
+                    "{}: expected {expected:?}, got {actual:?}",
+                    case.id
+                ));
+            }
+        }
+    }
+    eprintln!("Checker ran on {count} zero-pending migrations");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn migrate_case(case: &mut Case) -> usize {
+    let config = fixture_config(case);
+    let migrate_view = |path: &Path| {
+        let input = fs::read_to_string(path).unwrap();
+        let (output, report, _) = migration::migrate(&input, path.to_str().unwrap(), &config);
+        (output, report.pending)
+    };
+    let (template, mut todos) = migrate_view(&case.path.join("template.blade.php"));
+    case.template = template;
+    for view in &mut case.views {
+        let (template, count) = migrate_view(
+            &case
+                .path
+                .join("views")
+                .join(view.path.with_extension("php")),
+        );
+        view.template = template;
+        todos += count;
+    }
+    todos
+}
+
+#[test]
+fn wp50_regression_fixtures_migrate_without_pending_work() {
+    for mut case in load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .filter(|case| {
+            matches!(
+                case.id.as_str(),
+                "wp50/key-preserving-collections"
+                    | "wp50/collection-keys"
+                    | "wp47/collection-method-echo"
+                    | "examples/h07-dynamic-and-legacy-components"
+                    | "spec-by-example/e13-dynamic"
+                    | "extensions/view-events"
+                    | "extensions/source-hooks"
+            )
+        })
+    {
+        assert_eq!(migrate_case(&mut case), 0, "{}: {}", case.id, case.template);
+    }
+}
+
 fn describe(outcome: &Expected) -> String {
     match outcome {
         Expected::Html(bytes) => format!("{:?}", String::from_utf8_lossy(bytes)),
@@ -85,17 +162,12 @@ fn fixture_config(case: &Case) -> Config {
     }
 }
 
-fn exception(id: &str) -> Option<&'static str> {
-    match id {
-        "examples/h07-dynamic-and-legacy-components" | "spec-by-example/e13-dynamic" => Some(
-            "PHP's named slot is an object tested for truthiness. The Rust fixture uses a slot object and filled().",
-        ),
-        "extensions/source-hooks" => Some(
-            "The Rust precompiler protects @code, while the registered PHP precompiler replaces text inside @php.",
-        ),
-        "extensions/view-events" => Some(
-            "The application registers a PHP ArrayObject string handler and a different Rust display adapter for the composed amount.",
-        ),
-        _ => None,
-    }
+fn source_hook_difference(expected: &Expected, actual: &[u8]) -> bool {
+    // Rust precompilers intentionally protect @code. Both hook pipelines must still
+    // transform the top line, preserve @verbatim and remove the Blade comment.
+    let Expected::Html(expected) = expected else {
+        return false;
+    };
+    expected.strip_suffix(b"WP14_PREPARED.\n") == actual.strip_suffix(b"WP14_COMPILED.\n")
+        && expected.ends_with(b"WP14_PREPARED.\n")
 }

@@ -1,0 +1,1 @@
+{{ php::json_encode(php::array_keys({tag: 'green'})) }}|{{ php::json_encode(php::array_keys({ '5': 'five', '00': 'double zero', '-0': 'negative zero', '9223372036854775808': 'large' })) }}|{{ php::json_encode(php::array_keys(php::array_slice(['a', 'b'], 1, None, true))) }}

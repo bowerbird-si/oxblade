@@ -321,8 +321,9 @@ fn with_fixture<T>(
     run(&environment, data, &settings, fragment)
 }
 
-#[cfg(test)]
+mod check_fixtures;
 mod checker;
+pub use checker::fixture_check_errors;
 
 struct FixturePagination<'e, 'case>(&'e Environment<CaseLoader<'case>>);
 

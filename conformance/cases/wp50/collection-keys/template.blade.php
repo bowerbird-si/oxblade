@@ -1,0 +1,1 @@
+{{ collect(['tag' => 'green'])->keys() }}|{{ collect([5 => 'five', '00' => 'double zero', '-0' => 'negative zero', '9223372036854775808' => 'large'])->keys() }}|{{ collect(['a','b'])->skip(1)->keys() }}

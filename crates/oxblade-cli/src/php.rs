@@ -148,6 +148,7 @@ pub(crate) struct Value {
     precedence: u8,
     collection_echo: Option<String>,
     collection_input: Option<String>,
+    pub(crate) collection_items: Ty,
 }
 
 impl Value {
@@ -158,6 +159,7 @@ impl Value {
             precedence: 100,
             collection_echo: None,
             collection_input: None,
+            collection_items: Ty::Unknown,
         }
     }
 
@@ -171,6 +173,16 @@ impl Value {
         let mut collection = Self::new(code, Ty::Collection);
         collection.collection_input = Some(input.collection_path().to_owned());
         collection
+    }
+
+    pub(crate) fn with_collection_items(mut self, item_type: Ty) -> Self {
+        self.collection_items = item_type;
+        self
+    }
+
+    pub(crate) fn with_collection_path(mut self, input: &Self) -> Self {
+        self.collection_input = Some(input.collection_path().to_owned());
+        self
     }
 
     /// The original input path used for collection item mappings in the migration config.
@@ -498,10 +510,25 @@ impl<'a> Translator<'a> {
             Expression::ArrayAccess(a) => {
                 let receiver = self.expr(a.array)?;
                 let index = self.expr(a.index)?;
-                Ok(self.typed(
-                    format!("{}[{}]", receiver.wrap(90), index.code),
-                    Ty::Unknown,
-                ))
+                if receiver.ty == Ty::String
+                    || receiver.ty == Ty::Unknown
+                        && literal_string(ungroup(a.index))
+                            .is_none_or(|key| php_string_offset(key) || key.contains('.'))
+                {
+                    return Err(Issue(
+                        "string-offset",
+                        "declare the receiver as a list, map or collection if it is an array, or select the byte in the view model. Rust indexing does not implement PHP string offsets",
+                    ));
+                }
+
+                let index = if receiver.ty == Ty::List {
+                    literal_string(ungroup(a.index))
+                        .and_then(|key| key.parse::<i64>().ok().filter(|n| n.to_string() == key))
+                        .map_or(index.code, |key| key.to_string())
+                } else {
+                    index.code
+                };
+                Ok(self.typed(format!("{}[{index}]", receiver.wrap(90)), Ty::Unknown))
             }
             Expression::Access(Access::Property(p)) => self.field(p.object, &p.property, "."),
             Expression::Access(Access::NullSafeProperty(p)) => {
@@ -598,8 +625,13 @@ impl<'a> Translator<'a> {
     /// Look up the declared type of a field projected from a collection.
     pub(crate) fn item_type(&self, collection: &Value, field: &str) -> Ty {
         let field = field.split('.').map(name).collect::<Vec<_>>().join(".");
+        let suffix = if field.is_empty() {
+            String::new()
+        } else {
+            format!(".{field}")
+        };
         self.variables
-            .get(&format!("{}[].{field}", collection.collection_path()))
+            .get(&format!("{}[]{suffix}", collection.collection_path()))
             .copied()
             .unwrap_or(Ty::Unknown)
     }
@@ -904,7 +936,7 @@ impl<'a> Translator<'a> {
                     && !key.contains('.')
                 {
                     let array = self.expr(access.array)?;
-                    if matches!(array.ty, Ty::Unknown | Ty::List) {
+                    if matches!(array.ty, Ty::Unknown | Ty::List | Ty::Collection) {
                         // PHP treats a named key on a positional array as missing here.
                         left = Value::new(
                             format!(
@@ -1347,7 +1379,15 @@ fn branch(a: Ty, b: Ty) -> Ty {
     }
 }
 
-fn ungroup<'a, 'php>(mut expr: &'a Expression<'php>) -> &'a Expression<'php> {
+fn php_string_offset(key: &str) -> bool {
+    let key = key.trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let digits = key.strip_prefix(['+', '-']).unwrap_or(key);
+    // PHP accepts an integer prefix even for some invalid string offsets,
+    // with a warning. Without a receiver type we must not choose an array.
+    digits.as_bytes().first().is_some_and(u8::is_ascii_digit)
+}
+
+pub(crate) fn ungroup<'a, 'php>(mut expr: &'a Expression<'php>) -> &'a Expression<'php> {
     while let Expression::Parenthesized(group) = expr {
         expr = group.expression;
     }

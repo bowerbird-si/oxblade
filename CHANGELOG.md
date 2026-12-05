@@ -66,6 +66,13 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Report session-object operations and paginator mutations as pending instead of generating
   calls with different runtime behavior.
 
+- Preserve PHP keys in supported migrated collection filters, slices, chunks, keyed loops and
+  sorting, and report unsupported collection calls as pending.
+- Preserve named slot truthiness and registered display adapters in migrated echoes and conditions.
+- Check zero-pending migrated conformance fixtures against the checker as well as the Laravel output.
+- Migrate empty translation replacement arrays as maps so they pass the checker.
+- Report ambiguous PHP string byte offsets as pending instead of treating them as array lookups.
+
 ### Migration from 0.2.0
 
 To keep the literal class token `00`, change `@class({ '00': true })` to `@class(['00'])`.

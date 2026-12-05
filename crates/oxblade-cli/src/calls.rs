@@ -4,7 +4,7 @@ use mago_syntax::cst::*;
 
 use crate::php::{
     IO, Issue, Result, Translator, Ty, UNSUPPORTED, Value, closure_arity, direct, identifier,
-    literal_items, literal_string, member_name, name, string,
+    literal_items, literal_string, member_name, name, string, ungroup,
 };
 
 impl Translator<'_> {
@@ -253,45 +253,28 @@ impl Translator<'_> {
             } else {
                 self.arguments(list)?
             };
-        let collection = matches!(receiver.ty, Ty::Collection | Ty::OptionalCollection);
+        if matches!(
+            receiver.ty,
+            Ty::Collection | Ty::OptionalCollection | Ty::List | Ty::Map
+        ) {
+            return self.collection_method(object, &receiver, &normal, list, &args, arrow);
+        }
+        if receiver.ty == Ty::Unknown
+            && matches!(
+                normal.as_str(),
+                "random" | "shuffle" | "lazy" | "each" | "each_spread"
+            )
+        {
+            return Err(Issue(
+                "collection-method",
+                "perform this operation in the view model. Oxblade has no equivalent collection method",
+            ));
+        }
         if receiver.ty == Ty::Unknown
             && (matches!(normal.as_str(), "appends" | "on_each_side")
                 || (normal == "fragment" && !args.is_empty()))
         {
             return Err(IO);
-        }
-        if collection
-            && matches!(
-                normal.as_str(),
-                "pop" | "shift" | "pull" | "splice" | "get_or_put" | "offset_set" | "offset_unset"
-            )
-        {
-            return Err(Issue(
-                "collection-mutation",
-                "move this mutation into the view model. PHP changes the collection in place and the call does not return the replacement collection",
-            ));
-        }
-        if collection && arrow == "." && normal == "filter" {
-            let code = match list.arguments.as_slice() {
-                [] => format!("php::array_filter({})", receiver.code),
-                [Argument::Positional(p)]
-                    if matches!(p.value, Expression::Literal(Literal::Null(_))) =>
-                {
-                    format!("php::array_filter({})", receiver.code)
-                }
-                [Argument::Positional(p)]
-                    if closure_arity(p.value).is_some_and(|arity| arity <= 1) =>
-                {
-                    format!("php::array_filter({}, {})", receiver.code, join(&args))
-                }
-                _ => {
-                    return Err(Issue(
-                        "collection-keys",
-                        "prepare the filtered collection in the view model. This callback cannot use the key-preserving PHP filter",
-                    ));
-                }
-            };
-            return Ok(self.typed(code, Ty::Collection));
         }
         if matches!(
             normal.as_str(),
@@ -313,6 +296,12 @@ impl Translator<'_> {
         {
             return Ok(value);
         }
+        if receiver.ty == Ty::Unknown && key_sensitive_method(&normal) {
+            return Err(Issue(
+                "collection-method",
+                "declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps",
+            ));
+        }
         let (method, negated) = match normal.as_str() {
             "count" => ("len", false),
             "reverse" => ("rev", false),
@@ -324,10 +313,6 @@ impl Translator<'_> {
             _ => (&*normal, false),
         };
         let ty = match method {
-            _ if collection && returns_collection(method) => Ty::Collection,
-            "all" | "to_array" | "json_serialize" | "reduce_spread" | "mode" if collection => {
-                Ty::List
-            }
             "len" | "first_item" | "last_item" | "total" | "current_page" | "last_page"
             | "per_page" => Ty::Int,
             "is_empty" | "is_not_empty" | "is_past" | "is_today" | "is_future"
@@ -378,21 +363,6 @@ impl Translator<'_> {
                 "pluck"
             };
             format!("{}{arrow}{projection}({})", receiver.wrap(90), field.code)
-        } else if collection
-            && arrow == "."
-            && matches!(
-                method,
-                "sort" | "sort_desc" | "sort_by" | "sort_by_desc" | "rev"
-            )
-        {
-            // Oxblade reindexes lists in these operations. A keyed receiver
-            // keeps Laravel's indices, even when those indices are reordered.
-            let item = self.fresh_binding("_oxblade_item");
-            let key = self.fresh_binding("_oxblade_key");
-            format!(
-                "{}.map_with_keys(|{item}, {key}| ({{ [{key}]: {item} }}))",
-                receiver.wrap(90)
-            )
         } else if matches!(
             method,
             "format"
@@ -413,16 +383,324 @@ impl Translator<'_> {
             args.push(Value::new("''", Ty::String));
         }
         let prefix = if negated { "!" } else { "" };
-        let mut code = format!("{prefix}{receiver}{arrow}{method}({})", join(&args));
-        if collection && method == "keys" {
-            // Oxblade maps store keys as strings; PHP preserves integer keys.
-            let k = self.fresh_binding("_oxblade_key");
-            code.push_str(&format!(
-                "{arrow}map(|{k}| if php::strval({k}) == php::strval(php::intval({k})) {{ php::intval({k}) }} else {{ {k} }})"
-            ));
-        }
+        let code = format!("{prefix}{receiver}{arrow}{method}({})", join(&args));
         let ty = if arrow == "?." { ty.nullable() } else { ty };
         Ok(self.typed(code, ty).at(if negated { 80 } else { 100 }))
+    }
+
+    fn collection_method(
+        &mut self,
+        object: &Expression<'_>,
+        receiver: &Value,
+        method: &str,
+        list: &ArgumentList<'_>,
+        args: &[Value],
+        arrow: &str,
+    ) -> Result<Value> {
+        const PENDING: Issue = Issue(
+            "collection-method",
+            "compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload",
+        );
+        if list
+            .arguments
+            .iter()
+            .any(|arg| matches!(arg, Argument::Named(_)))
+        {
+            return Err(PENDING);
+        }
+        if matches!(
+            method,
+            "pop"
+                | "shift"
+                | "pull"
+                | "splice"
+                | "get_or_put"
+                | "offset_set"
+                | "offset_unset"
+                | "transform"
+                | "push"
+                | "add"
+                | "unshift"
+                | "prepend"
+                | "put"
+                | "forget"
+        ) {
+            return Err(Issue(
+                "collection-mutation",
+                "move this mutation into the view model. The PHP call changes the collection in place and may affect other references",
+            ));
+        }
+
+        // Helpers need a branch for null-safe calls so their arguments are not
+        // evaluated when PHP would short-circuit the receiver.
+        let null_safe = arrow == "?.";
+        let binding = self.fresh_binding("_oxblade_collection");
+        let input = if null_safe {
+            Value::new(binding.clone(), Ty::Collection)
+        } else {
+            Value::new(receiver.wrap(90), Ty::Collection)
+        }
+        .with_collection_path(receiver);
+        let direct = |name, ty| method_value(&input, name, args, ty);
+        let original_arg = |index| match list.arguments.get(index) {
+            Some(Argument::Positional(arg)) => Some(ungroup(arg.value)),
+            _ => None,
+        };
+        let one_arg_closure = || {
+            original_arg(0)
+                .and_then(closure_arity)
+                .is_some_and(|arity| arity <= 1)
+        };
+        let item_ty = self.item_type(receiver, "");
+        let item_ty = if item_ty != Ty::Unknown {
+            item_ty
+        } else if receiver.collection_items != Ty::Unknown {
+            receiver.collection_items
+        } else {
+            self.collection_argument(object)
+                .map_or(Ty::Unknown, literal_items)
+        };
+        let key = |value: &Value| matches!(value.ty, Ty::Int | Ty::String);
+        let keys = || match args {
+            [arg] if key(arg) || arg.ty == Ty::None => true,
+            [arg] if arg.ty == Ty::List => original_arg(0).is_some_and(|e| {
+                matches!(literal_items(e), Ty::Int | Ty::String) || arg.code == "[]"
+            }),
+            _ => false,
+        };
+        let keyed = || {
+            let item = self.fresh_binding("_oxblade_item");
+            let key = self.fresh_binding("_oxblade_key");
+            format!(
+                "{}.map_with_keys(|{item}, {key}| ({{ [{key}]: {item} }}))",
+                input.code
+            )
+        };
+        let from_keyed = |operation: &str, values: &[Value]| {
+            Value::new(
+                format!(
+                    "php::array_slice({}.{}({}), 0, None, true)",
+                    keyed(),
+                    operation,
+                    join(values)
+                ),
+                Ty::Collection,
+            )
+        };
+
+        let result = match (method, args) {
+            ("count", []) => direct("len", Ty::Int),
+            ("is_empty" | "is_not_empty", []) => direct(method, Ty::Bool),
+            ("all", []) => direct(method, Ty::List),
+            ("collect" | "to_base" | "values", []) => direct(method, Ty::Collection),
+            ("first" | "last", []) => direct(method, Ty::Unknown),
+            ("get" | "offset_get", [index]) if key(index) => direct(method, Ty::Unknown),
+            ("get", [index, fallback]) if key(index) && fallback.ty != Ty::Callable => {
+                direct(method, Ty::Unknown)
+            }
+            ("offset_exists", [index]) if key(index) => direct(method, Ty::Bool),
+            ("has" | "has_any", _) if keys() && args[0].ty != Ty::None => direct(method, Ty::Bool),
+            ("keys", []) => Value::new(format!("php::array_keys({})", input.code), Ty::Collection),
+            ("filter", [] | [_]) if args.is_empty() || args[0].code == "None" => {
+                Value::new(format!("php::array_filter({})", input.code), Ty::Collection)
+            }
+            ("filter" | "reject", [callback]) if one_arg_closure() => {
+                let (params, body) = callback.code.split_once("| ").ok_or(PENDING)?;
+                let negate = if method == "reject" { "!" } else { "" };
+                Value::new(
+                    format!(
+                        "php::array_filter({}, {params}| {negate}php::boolval({body}))",
+                        input.code
+                    ),
+                    Ty::Collection,
+                )
+            }
+            ("reject", [] | [_])
+                if args.is_empty()
+                    || matches!(
+                        args[0].ty,
+                        Ty::Bool | Ty::Int | Ty::Float | Ty::String | Ty::None
+                    ) =>
+            {
+                let item = self.fresh_binding("_oxblade_item");
+                let needle = self.fresh_binding("_oxblade_needle");
+                let predicate = |input: &str, needle: &str| {
+                    format!("php::array_filter({input}, |{item}| !php::loose_eq({item}, {needle}))")
+                };
+                let code = if let [value] = args {
+                    let collection = self.fresh_binding("_oxblade_input");
+                    format!(
+                        "(|{collection}, {needle}| {})({}, {})",
+                        predicate(&collection, &needle),
+                        input.code,
+                        value.code
+                    )
+                } else {
+                    predicate(&input.code, "true")
+                };
+                Value::new(code, Ty::Collection)
+            }
+            ("where" | "first_where" | "contains" | "some" | "doesnt_contain", [_, _]) => self
+                .collection_comparison(&input, method, list, args)?
+                .ok_or(PENDING)?,
+            ("where_null" | "where_not_null", [] | [_])
+                if args.is_empty()
+                    || args[0].code == "None"
+                    || original_arg(0).and_then(literal_string).is_some() =>
+            {
+                let item = self.fresh_binding("_oxblade_item");
+                let subject = if let [field] = args
+                    && field.ty == Ty::String
+                {
+                    format!("data_get({item}, {})", field.code)
+                } else {
+                    item.clone()
+                };
+                let negate = if method == "where_null" { "!" } else { "" };
+                Value::new(
+                    format!(
+                        "php::array_filter({}, |{item}| {negate}isset({subject}))",
+                        input.code
+                    ),
+                    Ty::Collection,
+                )
+            }
+            ("skip" | "slice", [offset]) => Value::new(
+                format!(
+                    "php::array_slice({}, {}, None, true)",
+                    input.code, offset.code
+                ),
+                Ty::Collection,
+            ),
+            ("slice", [offset, length]) => Value::new(
+                format!(
+                    "php::array_slice({}, {}, {}, true)",
+                    input.code, offset.code, length.code
+                ),
+                Ty::Collection,
+            ),
+            ("take", [limit]) if limit.ty == Ty::Int => {
+                let count = self.fresh_binding("_oxblade_count");
+                let items = self.fresh_binding("_oxblade_input");
+                Value::new(
+                    format!(
+                        "(|{items}, {count}| if {count} < 0 {{ php::array_slice({items}, {count}, -{count}, true) }} else {{ php::array_slice({items}, 0, {count}, true) }})({}, {})",
+                        input.code, limit.code
+                    ),
+                    Ty::Collection,
+                )
+            }
+            ("chunk", [size]) | ("chunk", [size, Value { ty: Ty::Bool, .. }])
+                if size.ty == Ty::Int =>
+            {
+                Value::new(
+                    format!("php::collection_chunk({}, {})", input.code, join(args)),
+                    Ty::Collection,
+                )
+            }
+            ("only" | "except", _) if keys() => from_keyed(method, args),
+            ("reverse", []) => from_keyed("rev", args),
+            ("sort" | "sort_desc", []) if item_ty == Ty::Int => from_keyed(method, args),
+            ("sort_by" | "sort_by_desc", [selector])
+                if original_arg(0)
+                    .and_then(literal_string)
+                    .is_some_and(|field| {
+                        identifier(field)
+                            && (self.item_type(receiver, field) == Ty::Int
+                                || collection_field_items(self.collection_argument(object), field)
+                                    == Ty::Int)
+                    })
+                    || item_ty == Ty::Int
+                        && one_arg_closure()
+                        && identity_callback(&selector.code) =>
+            {
+                from_keyed(method, args)
+            }
+            ("unique" | "unique_strict", []) if item_ty == Ty::Int => {
+                from_keyed("unique_strict", args)
+            }
+            ("map", [_]) if one_arg_closure() => direct(method, Ty::Collection),
+            ("pluck", [field]) | ("pluck", [field, Value { ty: Ty::String, .. }])
+                if field.ty == Ty::String =>
+            {
+                direct(method, Ty::Collection)
+            }
+            ("merge", [other]) if other.ty == Ty::List && self.packed_collection(object) => {
+                direct(method, Ty::Collection)
+            }
+            ("concat", [other]) if other.ty.is_collection() && self.packed_collection(object) => {
+                direct(method, Ty::Collection)
+            }
+            ("min" | "max", []) if matches!(item_ty, Ty::Int | Ty::Float) => {
+                direct(method, Ty::Unknown)
+            }
+            ("join" | "implode", [glue])
+                if glue.ty == Ty::String && matches!(item_ty, Ty::Int | Ty::String) =>
+            {
+                direct("join", Ty::String)
+            }
+            ("to_json", []) => Value::new(format!("php::json_encode({})", input.code), Ty::String),
+            _ => return Err(PENDING),
+        };
+
+        let result = if null_safe {
+            self.typed(
+                format!(
+                    "(|{binding}| if isset({binding}) {{ {} }} else {{ None }})({})",
+                    result.code, receiver.code
+                ),
+                result.ty.nullable(),
+            )
+        } else {
+            self.typed(result.code, result.ty)
+        };
+        Ok(match method {
+            "collect" | "to_base" | "values" | "filter" | "reject" | "where" | "where_null"
+            | "where_not_null" | "skip" | "slice" | "take" | "reverse" | "only" | "except"
+            | "sort" | "sort_desc" | "sort_by" | "sort_by_desc" | "unique" | "unique_strict" => {
+                result
+                    .with_collection_path(receiver)
+                    .with_collection_items(item_ty)
+            }
+            "pluck" => {
+                let item_ty = original_arg(0)
+                    .and_then(literal_string)
+                    .map_or(Ty::Unknown, |field| self.item_type(receiver, field));
+                result.with_collection_items(item_ty)
+            }
+            _ => result,
+        })
+    }
+
+    fn collection_argument<'e, 'php>(
+        &self,
+        object: &'e Expression<'php>,
+    ) -> Option<&'e Expression<'php>> {
+        let Expression::Call(Call::Function(call)) = ungroup(object) else {
+            return None;
+        };
+        if !self
+            .raw(call.function)
+            .trim_start_matches('\\')
+            .eq_ignore_ascii_case("collect")
+        {
+            return None;
+        }
+        let [Argument::Positional(arg)] = call.argument_list.arguments.as_slice() else {
+            return None;
+        };
+        Some(arg.value)
+    }
+
+    fn packed_collection(&self, object: &Expression<'_>) -> bool {
+        if self.collection_argument(object).is_some_and(packed_array) {
+            return true;
+        }
+        let Expression::Call(Call::Method(call)) = ungroup(object) else {
+            return false;
+        };
+        member_name(&call.method)
+            .is_ok_and(|method| matches!(name(method).as_str(), "keys" | "values" | "chunk"))
     }
 
     fn collection_comparison(
@@ -494,7 +772,12 @@ impl Translator<'_> {
                 needle.code
             )
         };
-        Ok(Some(Value::new(value, ty)))
+        let value = Value::new(value, ty);
+        Ok(Some(if method == "where" {
+            value.with_collection_path(receiver)
+        } else {
+            value
+        }))
     }
 
     fn function(&mut self, raw: &str, list: &ArgumentList<'_>) -> Result<Value> {
@@ -585,14 +868,20 @@ impl Translator<'_> {
                 "perform this match in the view model and pass in its result and captures. The PHP matches argument is passed by reference",
             ));
         }
-        let args = self.arguments(list)?;
+        let mut args = self.arguments(list)?;
+        translation_arguments(&function, &mut args);
+        if function == "array_keys" && args.len() != 1 {
+            return Err(Issue(
+                "php-function",
+                "select the matching keys in the view model. The PHP helper supports only the one-argument form",
+            ));
+        }
         let a = args.first();
         let method = match function.as_str() {
             "count" | "sizeof" if args.len() == 1 => Some(("len", Ty::Int)),
             "strlen" if args.len() == 1 && a.is_some_and(|v| v.ty == Ty::String) => {
                 Some(("len", Ty::Int))
             }
-            "array_keys" if args.len() == 1 => Some(("keys", Ty::List)),
             "array_values" if args.len() == 1 => Some(("values", Ty::List)),
             "strtoupper" | "strtolower"
                 if args.len() == 1 && a.is_some_and(|v| v.ty == Ty::String) =>
@@ -796,15 +1085,15 @@ impl Translator<'_> {
     }
 }
 
-// These Laravel methods return another collection, not an array or a selected
-// value. The renderer uses the same list/map types for both representations.
-fn returns_collection(method: &str) -> bool {
+// These collection calls are not safe to guess on an untyped receiver. The
+// two-argument comparison rewrite above already handles its explicit selectors.
+fn key_sensitive_method(method: &str) -> bool {
     matches!(
         method,
         "filter"
             | "reject"
             | "where"
-            | "where_by"
+            | "first_where"
             | "where_strict"
             | "where_null"
             | "where_not_null"
@@ -815,38 +1104,22 @@ fn returns_collection(method: &str) -> bool {
             | "where_between"
             | "where_not_between"
             | "where_instance_of"
-            | "partition"
-            | "ensure"
-            | "diff"
-            | "diff_using"
-            | "diff_assoc"
-            | "diff_assoc_using"
-            | "diff_keys"
-            | "diff_keys_using"
-            | "intersect"
-            | "intersect_using"
-            | "intersect_assoc"
-            | "intersect_assoc_using"
-            | "intersect_by_keys"
-            | "collect"
-            | "to_base"
-            | "map"
-            | "transform"
-            | "map_spread"
-            | "map_to_dictionary"
-            | "map_to_groups"
-            | "map_with_keys"
-            | "flat_map"
-            | "pluck"
-            | "key_by"
-            | "group_by"
-            | "count_by"
+            | "skip"
+            | "skip_until"
+            | "skip_while"
+            | "slice"
+            | "for_page"
+            | "take"
+            | "take_until"
+            | "take_while"
+            | "chunk"
+            | "chunk_by"
+            | "chunk_while"
+            | "split"
+            | "split_in"
+            | "sliding"
             | "keys"
-            | "values"
-            | "divide"
-            | "flip"
-            | "select"
-            | "rev"
+            | "reverse"
             | "sort"
             | "sort_desc"
             | "sort_by"
@@ -860,48 +1133,93 @@ fn returns_collection(method: &str) -> bool {
             | "unique_strict"
             | "duplicates"
             | "duplicates_strict"
-            | "chunk"
-            | "chunk_while"
-            | "split"
-            | "split_in"
-            | "sliding"
-            | "take"
-            | "take_until"
-            | "take_while"
-            | "skip"
-            | "skip_until"
-            | "skip_while"
-            | "slice"
-            | "for_page"
-            | "nth"
-            | "flatten"
-            | "collapse"
-            | "collapse_with_keys"
-            | "dot"
-            | "undot"
-            | "zip"
-            | "cross_join"
-            | "push"
-            | "add"
-            | "unshift"
-            | "prepend"
-            | "put"
-            | "forget"
-            | "merge"
-            | "merge_recursive"
-            | "replace"
-            | "replace_recursive"
-            | "concat"
-            | "union"
-            | "combine"
-            | "multiply"
-            | "pad"
-            | "prepend_keys_with"
+            | "diff"
+            | "diff_assoc"
+            | "diff_keys"
+            | "diff_using"
+            | "diff_assoc_using"
+            | "diff_keys_using"
+            | "intersect"
+            | "intersect_assoc"
+            | "intersect_assoc_using"
+            | "intersect_using"
+            | "intersect_by_keys"
+            | "partition"
             | "only"
             | "except"
-            | "only_values"
-            | "except_values"
+            | "map"
+            | "map_with_keys"
+            | "pluck"
+            | "key_by"
+            | "group_by"
+            | "count_by"
+            | "values"
+            | "merge"
+            | "concat"
     )
+}
+
+// A known integer domain is necessary for the native order and equality
+// operations to match PHP's default comparison mode.
+fn packed_array(object: &Expression<'_>) -> bool {
+    match ungroup(object) {
+        Expression::Array(array) => array
+            .elements
+            .iter()
+            .all(|e| matches!(e, ArrayElement::Value(_))),
+        Expression::LegacyArray(array) => array
+            .elements
+            .iter()
+            .all(|e| matches!(e, ArrayElement::Value(_))),
+        _ => false,
+    }
+}
+
+fn collection_field_items(input: Option<&Expression<'_>>, field: &str) -> Ty {
+    let Some(Expression::Array(rows)) = input.map(ungroup) else {
+        return Ty::Unknown;
+    };
+    let integer_field = |row: &ArrayElement<'_>| {
+        let row = match row {
+            ArrayElement::Value(row) => row.value,
+            ArrayElement::KeyValue(row) => row.value,
+            _ => return false,
+        };
+        let Expression::Array(row) = ungroup(row) else {
+            return false;
+        };
+        if row.elements.iter().any(|entry| match entry {
+            ArrayElement::Value(_) => false,
+            ArrayElement::KeyValue(entry) => !matches!(
+                ungroup(entry.key),
+                Expression::Literal(Literal::String(_) | Literal::Integer(_))
+            ),
+            _ => true,
+        }) {
+            return false;
+        }
+        let selected = row.elements.iter().rev().find_map(|item| match item {
+            ArrayElement::KeyValue(item) if literal_string(ungroup(item.key)) == Some(field) => {
+                Some(item.value)
+            }
+            _ => None,
+        });
+        matches!(
+            selected.map(ungroup),
+            Some(Expression::Literal(Literal::Integer(_)))
+        )
+    };
+    if !rows.elements.is_empty() && rows.elements.iter().all(integer_field) {
+        Ty::Int
+    } else {
+        Ty::Unknown
+    }
+}
+
+fn identity_callback(code: &str) -> bool {
+    code.strip_prefix('|')
+        .and_then(|code| code.split_once("| "))
+        .is_some_and(|(parameter, value)| parameter == value)
 }
 
 const PHP_FUNCTIONS: &[(Ty, &[&str])] = &[
@@ -918,6 +1236,7 @@ const PHP_FUNCTIONS: &[(Ty, &[&str])] = &[
     ),
     (Ty::Int, &["intval", "strlen"]),
     (Ty::Float, &["floatval"]),
+    (Ty::List, &["array_keys"]),
     (
         Ty::String,
         &[
@@ -999,6 +1318,19 @@ fn method_value(receiver: &Value, method: &str, args: &[Value], ty: Ty) -> Value
 
 pub(crate) fn call_value(name: &str, args: &[Value], ty: Ty) -> Value {
     Value::new(format!("{name}({})", join(args)), ty)
+}
+
+pub(crate) fn translation_arguments(name: &str, values: &mut [Value]) {
+    let replacements = match name {
+        "__" | "trans" | "lang" => 1,
+        "trans_choice" | "choice" => 2,
+        _ => return,
+    };
+    if let Some(value) = values.get_mut(replacements)
+        && value.code == "[]"
+    {
+        *value = Value::new("{}", Ty::Map);
+    }
 }
 
 pub(crate) fn join(args: &[Value]) -> String {
