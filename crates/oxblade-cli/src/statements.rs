@@ -1,9 +1,11 @@
 //! Translate PHP control flow and assignments using the same CST as expressions.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use mago_syntax::cst::*;
 
 use crate::php::{
-    IO, Issue, Result, Translator, Ty, UNSUPPORTED, bytes, direct, literal_items, name,
+    IO, Issue, Result, Translator, Ty, UNSUPPORTED, branch, bytes, direct, literal_items, name,
 };
 
 pub(crate) enum LoopBody<'a> {
@@ -279,49 +281,7 @@ impl Translator<'_> {
                 let body = self.scoped_body(node.body.statements(), depth)?;
                 format!("while {condition} {body}")
             }
-            Statement::If(node) => {
-                let value = self.expr(node.condition)?;
-                let condition = self.truth(value);
-                let mut code = format!(
-                    "if {condition} {}",
-                    self.scoped_body(node.body.statements(), depth)?
-                );
-                match &node.body {
-                    IfBody::Statement(body) => {
-                        for arm in body.else_if_clauses.iter() {
-                            let value = self.expr(arm.condition)?;
-                            code.push_str(&format!(
-                                " else if {} {}",
-                                self.truth(value),
-                                self.scoped_body(std::slice::from_ref(arm.statement), depth)?
-                            ));
-                        }
-                        if let Some(arm) = &body.else_clause {
-                            code.push_str(&format!(
-                                " else {}",
-                                self.scoped_body(std::slice::from_ref(arm.statement), depth)?
-                            ));
-                        }
-                    }
-                    IfBody::ColonDelimited(body) => {
-                        for arm in body.else_if_clauses.iter() {
-                            let value = self.expr(arm.condition)?;
-                            code.push_str(&format!(
-                                " else if {} {}",
-                                self.truth(value),
-                                self.scoped_body(arm.statements.as_slice(), depth)?
-                            ));
-                        }
-                        if let Some(arm) = &body.else_clause {
-                            code.push_str(&format!(
-                                " else {}",
-                                self.scoped_body(arm.statements.as_slice(), depth)?
-                            ));
-                        }
-                    }
-                }
-                code
-            }
+            Statement::If(node) => self.if_statement(node, depth)?,
             Statement::Block(b) => self.scoped_body(b.statements.as_slice(), depth)?,
             Statement::Continue(c) if c.level.is_none() => "continue;".into(),
             Statement::Break(b) if b.level.is_none() => "break;".into(),
@@ -332,7 +292,56 @@ impl Translator<'_> {
         Ok(code)
     }
 
+    fn if_statement(&mut self, node: &If<'_>, depth: usize) -> Result<String> {
+        let arms = if_arms(node);
+        let hoisted = definite_if_assignments(&arms)
+            .difference(&self.declared)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut code = String::new();
+        let indent = "    ".repeat(depth);
+        for var in hoisted {
+            code.push_str(&format!("let mut {var}: Any = {var} ?? None;\n{indent}"));
+            self.declared.insert(var);
+        }
+        let mut outcomes = Vec::new();
+        for (i, (condition, statements)) in arms.iter().enumerate() {
+            if i != 0 {
+                code.push_str(" else ");
+            }
+            if let Some(condition) = condition {
+                let value = self.expr(condition)?;
+                code.push_str(&format!("if {} ", self.truth(value)));
+            }
+            let (body, exit) = self.translated_body(statements, depth)?;
+            code.push_str(&body);
+            outcomes.push(exit.0);
+        }
+        if !matches!(arms.last(), Some((None, _))) {
+            outcomes.push(self.variables.clone());
+        }
+        for var in &self.declared {
+            if let Some(ty) = outcomes
+                .iter()
+                .map(|state| state.get(var).copied().unwrap_or(Ty::Unknown))
+                .reduce(branch)
+            {
+                self.variables.insert(var.clone(), ty);
+            }
+        }
+        Ok(code)
+    }
+
     fn scoped_body(&mut self, statements: &[Statement<'_>], depth: usize) -> Result<String> {
+        self.translated_body(statements, depth)
+            .map(|(code, _)| code)
+    }
+
+    fn translated_body(
+        &mut self,
+        statements: &[Statement<'_>],
+        depth: usize,
+    ) -> Result<(String, Scope)> {
         let state = self.scope();
         let statements = if let [Statement::Block(b)] = statements {
             b.statements.as_slice()
@@ -352,11 +361,13 @@ impl Translator<'_> {
                 "Verify PHP variables declared inside control flow are unused outside that scope.",
             );
         }
-        self.restore(state);
-        Ok(format!(
-            "{{\n{}\n{}}}",
-            lines.join("\n"),
-            "    ".repeat(depth)
+        let exit = (
+            std::mem::replace(&mut self.variables, state.0),
+            std::mem::replace(&mut self.declared, state.1),
+        );
+        Ok((
+            format!("{{\n{}\n{}}}", lines.join("\n"), "    ".repeat(depth)),
+            exit,
         ))
     }
 
@@ -369,10 +380,70 @@ impl Translator<'_> {
     }
 }
 
-pub(crate) type Scope = (
-    std::collections::BTreeMap<String, Ty>,
-    std::collections::BTreeSet<String>,
-);
+pub(crate) type Scope = (BTreeMap<String, Ty>, BTreeSet<String>);
+
+type IfArm<'node, 'php> = (Option<&'node Expression<'php>>, &'node [Statement<'php>]);
+
+fn if_arms<'node, 'php>(node: &'node If<'php>) -> Vec<IfArm<'node, 'php>> {
+    let mut arms = vec![(Some(node.condition), node.body.statements())];
+    match &node.body {
+        IfBody::Statement(body) => {
+            arms.extend(
+                body.else_if_clauses
+                    .iter()
+                    .map(|arm| (Some(arm.condition), std::slice::from_ref(arm.statement))),
+            );
+            if let Some(arm) = &body.else_clause {
+                arms.push((None, std::slice::from_ref(arm.statement)));
+            }
+        }
+        IfBody::ColonDelimited(body) => {
+            arms.extend(
+                body.else_if_clauses
+                    .iter()
+                    .map(|arm| (Some(arm.condition), arm.statements.as_slice())),
+            );
+            if let Some(arm) = &body.else_clause {
+                arms.push((None, arm.statements.as_slice()));
+            }
+        }
+    }
+    arms
+}
+
+// A local survives an if only when every path through it initializes the local.
+// A loop or an if without else cannot prove initialization.
+fn definite_if_assignments(arms: &[IfArm<'_, '_>]) -> BTreeSet<String> {
+    if !matches!(arms.last(), Some((None, _))) {
+        return BTreeSet::new();
+    }
+    let mut branches = arms.iter().map(|(_, stmts)| definite_assignments(stmts));
+    let mut definite = branches.next().unwrap_or_default();
+    for branch in branches {
+        definite.retain(|name| branch.contains(name));
+    }
+    definite
+}
+
+fn definite_assignments(statements: &[Statement<'_>]) -> BTreeSet<String> {
+    let mut bindings = BTreeSet::new();
+    for statement in statements {
+        match statement {
+            Statement::Expression(e) => {
+                if let Expression::Assignment(a) = e.expression
+                    && a.operator.is_assign()
+                    && let Some(local) = direct(a.lhs)
+                {
+                    bindings.insert(name(local));
+                }
+            }
+            Statement::Block(b) => bindings.extend(definite_assignments(b.statements.as_slice())),
+            Statement::If(node) => bindings.extend(definite_if_assignments(&if_arms(node))),
+            _ => {}
+        }
+    }
+    bindings
+}
 
 fn assignment_operator(operator: &AssignmentOperator) -> Result<&'static str> {
     match operator {

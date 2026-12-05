@@ -72,6 +72,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Check zero-pending migrated conformance fixtures against the checker as well as the Laravel output.
 - Migrate empty translation replacement arrays as maps so they pass the checker.
 - Report ambiguous PHP string byte offsets as pending instead of treating them as array lookups.
+- Make map-valued PHP `match` arms compile after migration.
+- Normalize PHP Blade conditional closers and report unclosed conditionals as pending.
+- Migrate Blade echoes inside quoted event attributes on components.
+- Keep PHP locals that are initialized on every branch of a migrated `if`.
+- Preserve integer arithmetic and strict integer-versus-float comparisons in migrated views.
+- Preserve CSS at-rules and unregistered directive arguments as literal source.
 
 ### Migration from 0.2.0
 

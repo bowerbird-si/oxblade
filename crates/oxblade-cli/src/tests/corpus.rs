@@ -171,3 +171,77 @@ fn source_hook_difference(expected: &Expected, actual: &[u8]) -> bool {
     expected.strip_suffix(b"WP14_PREPARED.\n") == actual.strip_suffix(b"WP14_COMPILED.\n")
         && expected.ends_with(b"WP14_PREPARED.\n")
 }
+
+fn check_wp49(name: &str) {
+    let id = format!("wp49/{name}");
+    let mut case = load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .find(|case| case.id == id)
+        .unwrap();
+    let migrate = |path: &Path| {
+        let input = fs::read_to_string(path).unwrap();
+        let (output, report, _) =
+            migration::migrate(&input, path.to_str().unwrap(), &Config::default());
+        assert_eq!(report.pending, 0, "{output}");
+        output
+    };
+    case.template = migrate(&case.path.join("template.blade.php"));
+    for view in &mut case.views {
+        view.template = migrate(
+            &case
+                .path
+                .join("views")
+                .join(view.path.with_extension("php")),
+        );
+    }
+    let rendered = EnvironmentRenderer.render(&case);
+    assert!(
+        rendered.as_ref().is_ok_and(|value| *value == case.expected),
+        "expected {}, got {}\n{}",
+        describe(&case.expected),
+        rendered.map_or_else(|error| error, |actual| describe(&actual)),
+        case.template
+    );
+}
+
+#[test]
+fn wp49_match_array_arms_compile() {
+    check_wp49("match-map");
+}
+
+#[test]
+fn wp49_php_conditional_closers_compile() {
+    check_wp49("conditional-closers");
+}
+
+#[test]
+fn wp49_component_event_attributes_migrate_echoes() {
+    check_wp49("component-events");
+}
+
+#[test]
+fn wp49_complete_branches_share_php_variables() {
+    check_wp49("branch-assignments");
+}
+
+#[test]
+fn wp49_strict_arithmetic_preserves_runtime_numeric_types() {
+    check_wp49("strict-arithmetic");
+}
+
+#[test]
+fn wp49_unknown_directives_and_css_stay_literal() {
+    check_wp49("literal-directives");
+}
+
+#[test]
+fn wp49_unclosed_if_is_pending() {
+    let (_, report, _) = migration::migrate(
+        "Example: `@if(true)`",
+        "example.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.pending, 1);
+    assert_eq!(report.todos[0].original, "@if(true)");
+}

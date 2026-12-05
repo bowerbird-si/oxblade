@@ -110,6 +110,16 @@ command leaves a marker that fails loudly instead of guessing:
 
 `migrate-report.json` lists every marker with its file, line and the original PHP.
 
+PHP locals initialized in every branch of an `if` inside `@php` stay available after the
+conditional. Integer addition, subtraction and multiplication keep integer results when both
+operands are integers, including on the runtime path of an untyped component prop. Strict scalar
+comparisons keep PHP's distinction between integers and floats. Check the report for numeric
+coercion warnings, especially where callers pass numeric strings.
+
+CSS at-rules such as `@media` are literal text, not migration expressions. Likewise, the command
+does not rewrite the PHP arguments of a directive the bare Laravel compiler doesn't register.
+If the PHP application registers that directive, migrate its implementation and calls explicitly.
+
 ## 3. Map what the command can't know
 
 Values that came from PHP services become shared data, and types the command couldn't infer from the template are

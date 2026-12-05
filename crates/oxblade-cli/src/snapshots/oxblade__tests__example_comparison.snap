@@ -182,7 +182,7 @@ GENERATED (0 TODOs)
 @let(mut n = 1)
 @while (n < 100)<i>{{ n }}</i>@code(n *= 3)@endwhile
 @foreach (id in ids)
-@continue(id == 2)
+@continue([id].contains_strict(2))
 @break(id > 4)
 <u>{{ php::echo(id) }}</u>
 @endforeach
@@ -226,6 +226,12 @@ EXPECTED
 <p>{{ 'Hello ' + name + '!' }} · {{ format('Welcome to {city}') }} · {{ php::sprintf('%s has %d coworkings', city, count) }} · {{ format('{} ({})', city, count) }}</p>
 GENERATED (0 TODOs)
 <p>{{ format('Hello {}!', php::strval(name)) }} · {{ format('Welcome to {}', php::strval(city)) }} · {{ php::sprintf('%s has %d coworkings', city, count) }} · {{ format('{} ({})', php::strval(city), php::strval(count)) }}</p>
+
+20.0 Comparisons, strict and loose
+EXPECTED
+<p>{{ if a == b { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ x.cmp(y) as i8 }}</p>
+GENERATED (0 TODOs)
+<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ x.cmp(y) as i8 }}</p>
 
 21.0 Casts
 EXPECTED
@@ -283,7 +289,7 @@ GENERATED (3 TODOs)
 EXPECTED
 <p>Total {{ costs.sum('amount') }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ costs.max('amount') }} · min {{ costs.min('amount') }} · {{ costs.sum(|c| c.amount * 12) }}/year</p>
 GENERATED (0 TODOs)
-<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| php::floatval(c.amount) * 12.0)) }}/year</p>
+<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { php::intval(__blade_lhs) * php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) * php::floatval(__blade_rhs) })(c.amount, 12))) }}/year</p>
 
 28.0 Chunks for a grid
 EXPECTED
@@ -320,7 +326,7 @@ EXPECTED
 @let(label = if count == 1 { 'mission' } else { 'missions' })
 <p>{{ count }} {{ label }}</p>
 GENERATED (0 TODOs)
-@let(label = if count == 1 { 'mission' } else { 'missions' })
+@let(label = if [count].contains_strict(1) { 'mission' } else { 'missions' })
 <p>{{ php::echo(count) }} {{ label }}</p>
 
 37.0 A block that builds a list
@@ -437,7 +443,7 @@ EXPECTED
 <x-demo-badge :count="count * 2" />
 GENERATED (0 TODOs)
 <x-demo-badge :$count pill x-show="open" ::class="{ 'is-new': fresh }" />
-<x-demo-badge :count="php::floatval(count) * 2.0" />
+<x-demo-badge :count="(|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { php::intval(__blade_lhs) * php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) * php::floatval(__blade_rhs) })(count, 2)" />
 
 43.1 Shorthand, Alpine and bare attributes
 EXPECTED
@@ -591,6 +597,14 @@ GENERATED (1 TODOs)
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
 
+57.0 Custom directives and conditions
+EXPECTED
+<p>@money(price)</p>
+@weekend(day)<p>Closed</p>@elseweekend('Sun')<p>Sunday</p>@else<p>Open</p>@endweekend
+GENERATED (0 TODOs)
+<p>@money($price)</p>
+@weekend($day)<p>Closed</p>@elseweekend('Sun')<p>Sunday</p>@else<p>Open</p>@endweekend
+
 58.0 Fragments for htmx
 EXPECTED
 <ul id="results">
@@ -655,7 +669,7 @@ GENERATED (0 TODOs)
     @code
         let score = round(php::floatval(city.score) / 10.0, 1);
         let tone = if score >= 8.0 { 'ok' } else if score >= 6.0 { 'warn' } else { 'bad' };
-        let monthly = php::floatval(city.costs['rent']) + php::floatval(city.costs['food']) + php::floatval(city.costs['coworking']);
+        let monthly = (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { php::intval(__blade_lhs) + php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) + php::floatval(__blade_rhs) })((|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { php::intval(__blade_lhs) + php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) + php::floatval(__blade_rhs) })(city.costs['rent'], city.costs['food']), city.costs['coworking']);
     @endcode
     <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ php::echo(city.slug) }}">
         <header>
@@ -668,7 +682,7 @@ GENERATED (0 TODOs)
                 <li>{{ str::headline(item) }} <b>€{{ number_format(price) }}</b></li>
             @endforeach
         </ul>
-        <p class="total">About €{{ number_format(monthly) }} a month ({{ php::echo(round(monthly / php::floatval(budget) * 100.0)) }}% of your budget)</p>
+        <p class="total">About €{{ number_format(monthly) }} a month ({{ php::echo(round(php::floatval(monthly) / php::floatval(budget) * 100.0)) }}% of your budget)</p>
         @if (city.tags.len() != 0)
             <p class="tags">{{ city.tags.map(|_oxblade_item| php::ucfirst(_oxblade_item)).join(' · ') }}</p>
         @endif
@@ -717,7 +731,7 @@ GENERATED (0 TODOs)
     <x-demo-card title="Home base">
         <select name="city">
             @foreach ((slug, name) in cities)
-                <option value="{{ php::echo(slug) }}" @selected(old('city', user.city) == slug)>{{ php::echo(name) }}</option>
+                <option value="{{ php::echo(slug) }}" @selected([old('city', user.city)].contains_strict(slug))>{{ php::echo(name) }}</option>
             @endforeach
         </select>
         <p>{{ trans_choice('{0} No saved cities|{1} One saved city|[2,*] :count saved cities', user.saved.len()) }}</p>

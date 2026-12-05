@@ -1,0 +1,6 @@
+@code
+    let payload = match 'ready' { 'ready' => ({ class: 'success' }), _ => ({ class: 'muted' }) };
+    let state = match () { _ if false => [], _ if true => ({ selected: [1, 2] }), _ => ({ selected: false }) };
+@endcode
+{{ php::echo(payload['class']) }}
+@json(state)

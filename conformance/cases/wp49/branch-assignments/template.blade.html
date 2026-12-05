@@ -1,0 +1,29 @@
+@code
+    let pick = 2;
+    let mut count: Any = count ?? None;
+    let mut label: Any = label ?? None;
+    if pick == 1 {
+        label = 'first';
+        count = 1;
+    } else if pick == 2 {
+        if true {
+            label = 'second';
+        } else {
+            label = 'unused';
+        }
+        count = 2;
+    } else {
+        label = 'last';
+        count = 3;
+    }
+@endcode
+{{ label }}:{{ count + 1 }}
+@code
+    let mut selection: Any = selection ?? None;
+    if [selection].contains_strict('initial') {
+        selection = 'changed';
+    } else {
+        selection = 'unexpected';
+    }
+@endcode
+{{ selection }}

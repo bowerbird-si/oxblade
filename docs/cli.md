@@ -49,6 +49,13 @@ cannot be inferred, or an implicit index that depends on a computed key, is repo
 Session-object operations and paginator mutations also remain pending so their side effects can
 be moved to application code.
 
+The converter parenthesizes map-valued PHP `match` arms and normalizes interchangeable PHP closers for
+`@if`, `@isset`, `@unless` and `@empty(...)` blocks. An unclosed conditional is reported as pending
+when the view has no other pending migration work.
+Blade echoes in quoted component attributes are converted without rewriting the surrounding
+Alpine or JavaScript code. CSS at-rules and arguments to unregistered directives stay literal.
+Register any application directives you rely on in Rust and port their arguments explicitly.
+
 A generated `php::` call must exist in the engine's built-in function table. Missing functions
 produce a `php-function` TODO and count as pending. The built-in `php::preg_match(pattern, subject)`
 returns PHP's match status. Calls that use PHP's by-reference captures argument also produce a
