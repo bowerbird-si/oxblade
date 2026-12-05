@@ -93,6 +93,49 @@ printing the stack each count against the render's output budget. New stack name
 explicit once keys also charge that budget by byte length. Each capture, even an empty one,
 and each new once key spends one expansion entry. The same rules apply to template directives.
 
+## Register function block directives
+
+Register matching names with `block_directive_fn("wrap", "endwrap", callback)` to
+receive the body as already rendered HTML. Use `block_directive_fn_lazy` when the
+callback needs to decide whether to render it, such as a cache hit that must not
+rerun the template.
+
+```rust
+use oxblade::{engine::Environment, extend::Body, loader::MemoryLoader};
+
+let blade = Environment::builder(MemoryLoader::new())
+    .block_directive_fn_lazy("show", "endshow", |args, body: Body, out, _| {
+        if args.string(0)? == "yes" {
+            let html = body.render()?;
+            out.raw(html.as_str())?;
+        }
+        Ok(())
+    })?
+    .build();
+
+let html = blade.render_str(
+    "@show('no'){{ not_evaluated() }}@endshow",
+    Default::default(),
+)?;
+assert!(html.is_empty());
+```
+
+The opener arguments are always evaluated. Call `body.render()` once to render the
+body at that point, in the current view's nested block scope. A second call returns
+an error, even if the first call failed. The handle is borrowed for the callback,
+but the returned `Html` is owned and can be stored. Skipping the call skips the
+body's output, stack writes, `@once` keys, component renders and budget charges.
+
+The first write of the exact captured HTML with `out.raw(html.as_str())` reuses
+the capture's output charge. A copy, a repeated or transformed write, or a write
+to another sink incurs a new charge. Discarding a rendered capture does not
+refund its cost.
+
+The checker still checks the body. The `_with_signature` variants of both block
+registrations let you declare the argument types for static checks. Both forms
+return an error for conflicting closing names, including a condition's
+`unless`, `else` and `end` forms.
+
 ## Extend Blade from a package
 
 Call `register_blade_extensions` from the package's service provider configuration hook.

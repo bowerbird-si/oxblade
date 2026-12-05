@@ -6,7 +6,7 @@ mod views;
 
 pub(crate) use source::{compile, compile_program};
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -36,7 +36,7 @@ pub(crate) struct Extensions {
     pub(crate) region_scopes: IndexMap<String, crate::check::Scope>,
     pub(crate) templates: IndexMap<String, String>,
     pub(crate) function_directives: IndexMap<String, FunctionDirective>,
-    pub(crate) block_directives: IndexMap<String, BlockDirective>,
+    pub(crate) block_directives: IndexMap<String, BlockCallback>,
     pub(crate) helper_signatures: IndexMap<String, crate::check::Signature>,
     pub(crate) directive_signatures: IndexMap<String, crate::check::Signature>,
     pub(crate) conditions: IndexMap<String, (Helper, Vec<TypeDesc>)>,
@@ -69,6 +69,65 @@ type BlockDirective = Arc<
         + Send
         + Sync,
 >;
+
+type LazyBlockDirective = Arc<
+    dyn for<'r, 'a> Fn(
+            DirectiveArgs<'r, 'a>,
+            Body<'_>,
+            &mut DirectiveOutput<'_>,
+            &DirectiveContext<'r, 'a>,
+        ) -> Result<()>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone)]
+pub(crate) enum BlockCallback {
+    Eager(BlockDirective),
+    Lazy(LazyBlockDirective),
+}
+
+fn default_block_signature() -> crate::check::Signature {
+    crate::check::Signature {
+        parameters: Vec::new(),
+        variadic: Some(TypeDesc::Any),
+        returns: TypeDesc::Null,
+    }
+}
+
+/// Single-use access to the body of a lazy block directive.
+///
+/// The handle borrows the active render and cannot escape its callback. The owned
+/// [`Html`] returned by [`Self::render`] can be stored, for example in a cache.
+///
+/// ```compile_fail
+/// use oxblade::extend::Body;
+///
+/// fn retain(body: Body<'_>) -> Body<'static> {
+///     body
+/// }
+/// ```
+pub struct Body<'r> {
+    render: Cell<Option<&'r mut dyn FnMut() -> Result<Html>>>,
+}
+
+impl<'r> Body<'r> {
+    pub(crate) fn new(render: &'r mut dyn FnMut() -> Result<Html>) -> Self {
+        Self {
+            render: Cell::new(Some(render)),
+        }
+    }
+
+    /// Renders the body now, in a nested scope of the current view.
+    ///
+    /// Not calling this method skips the body and its effects entirely. A second call
+    /// returns a render error, even if the first call failed.
+    pub fn render(&self) -> Result<Html> {
+        self.render
+            .take()
+            .ok_or_else(|| fault("a block directive body can only be rendered once"))?()
+    }
+}
 
 /// Evaluated arguments of a registered inline or block function directive.
 pub struct DirectiveArgs<'r, 'a> {
@@ -227,9 +286,11 @@ impl DirectiveOutput<'_> {
 pub struct DirectiveContext<'r, 'a> {
     pub(crate) request: &'r RequestContext<'a>,
     pub(crate) region_state: Option<&'r crate::region::RegionState>,
-    pub(crate) evaluator: &'r crate::eval::Evaluator<'a>,
+    pub(crate) helper_call: &'r DirectiveHelperCall<'r, 'a>,
     pub(crate) stacks: StackContext<'r>,
 }
+
+type DirectiveHelperCall<'r, 'a> = dyn Fn(&str, Vec<Value<'a>>) -> Result<Value<'a>> + 'r;
 
 impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// Returns the request facts for this render.
@@ -249,7 +310,7 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
 
     /// Calls an application helper or built-in function with evaluated values.
     pub fn call(&self, name: &str, values: Vec<Value<'a>>) -> Result<Value<'a>> {
-        self.evaluator.function(name, values)
+        (self.helper_call)(name, values)
     }
 
     /// Translates a message through the registered application translator.
@@ -448,16 +509,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             + Sync
             + 'static,
     {
-        self.block_directive_fn_with_signature(
-            name,
-            end,
-            callback,
-            crate::check::Signature {
-                parameters: Vec::new(),
-                variadic: Some(TypeDesc::Any),
-                returns: TypeDesc::Null,
-            },
-        )
+        self.block_directive_fn_with_signature(name, end, callback, default_block_signature())
     }
 
     /// Registers a block function directive with an explicit argument signature for the checker.
@@ -466,7 +518,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// The signature checks argument positions. Labels are metadata for the callback.
     /// Returns the same registration errors as [`Self::block_directive_fn`].
     pub fn block_directive_fn_with_signature<F>(
-        mut self,
+        self,
         name: &str,
         end: &str,
         callback: F,
@@ -483,6 +535,94 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             + Sync
             + 'static,
     {
+        self.register_block(
+            name,
+            end,
+            BlockCallback::Eager(Arc::new(callback)),
+            signature,
+        )
+    }
+
+    /// Registers a block whose callback decides whether to render its body.
+    ///
+    /// The opener arguments are evaluated before the callback. Call [`Body::render`]
+    /// at most once to capture the body as trusted HTML. Its first unchanged write
+    /// through `out.raw(html.as_str())` is already charged, just as for an eager block.
+    ///
+    /// Syntax and registration errors are the same as for [`Self::block_directive_fn`].
+    /// The checker always visits the body, even if the callback never renders it.
+    ///
+    /// ```
+    /// # fn main() -> oxblade::error::Result<()> {
+    /// use oxblade::{engine::Environment, extend::Body, loader::MemoryLoader};
+    ///
+    /// let blade = Environment::builder(MemoryLoader::new())
+    ///     .block_directive_fn_lazy("show", "endshow", |args, body: Body, out, _| {
+    ///         if args.string(0)? == "yes" {
+    ///             out.raw(body.render()?.as_str())?;
+    ///         }
+    ///         Ok(())
+    ///     })?
+    ///     .build();
+    /// assert_eq!(
+    ///     blade.render_str("@show('no'){{ not_evaluated() }}@endshow", Default::default())?,
+    ///     ""
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn block_directive_fn_lazy<F>(self, name: &str, end: &str, callback: F) -> Result<Self>
+    where
+        F: for<'r, 'a> Fn(
+                DirectiveArgs<'r, 'a>,
+                Body<'_>,
+                &mut DirectiveOutput<'_>,
+                &DirectiveContext<'r, 'a>,
+            ) -> Result<()>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.block_directive_fn_lazy_with_signature(name, end, callback, default_block_signature())
+    }
+
+    /// Registers a lazy block function directive with an explicit argument signature.
+    ///
+    /// The signature is for static checking and its return type is not used.
+    /// Returns the same registration errors as [`Self::block_directive_fn_lazy`].
+    pub fn block_directive_fn_lazy_with_signature<F>(
+        self,
+        name: &str,
+        end: &str,
+        callback: F,
+        signature: crate::check::Signature,
+    ) -> Result<Self>
+    where
+        F: for<'r, 'a> Fn(
+                DirectiveArgs<'r, 'a>,
+                Body<'_>,
+                &mut DirectiveOutput<'_>,
+                &DirectiveContext<'r, 'a>,
+            ) -> Result<()>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.register_block(
+            name,
+            end,
+            BlockCallback::Lazy(Arc::new(callback)),
+            signature,
+        )
+    }
+
+    fn register_block(
+        mut self,
+        name: &str,
+        end: &str,
+        callback: BlockCallback,
+        signature: crate::check::Signature,
+    ) -> Result<Self> {
         use crate::ast::DirectiveName::EndCustomBlock;
 
         if name == end {
@@ -503,11 +643,15 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             ));
         }
         self.clear_inline(name)?;
-        self.0.directives.register_block_directive(name, end);
+        self.0.directives.register_block_directive(
+            name,
+            end,
+            matches!(callback, BlockCallback::Lazy(_)),
+        );
         let extensions = Arc::make_mut(&mut self.0.extensions);
         extensions
             .block_directives
-            .insert(name.to_owned(), Arc::new(callback));
+            .insert(name.to_owned(), callback);
         extensions
             .directive_signatures
             .insert(name.to_owned(), signature);

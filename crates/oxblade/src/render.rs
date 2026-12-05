@@ -104,7 +104,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     component_targets: HashMap<String, components::Target>,
     frames: Vec<Frame>,
     sections: IndexMap<String, Buffer>,
-    stacks: RefCell<StackState>,
+    stacks: Rc<RefCell<StackState>>,
     fragments: IndexMap<String, String>,
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
@@ -129,7 +129,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             component_targets: HashMap::new(),
             frames: Vec::new(),
             sections: IndexMap::new(),
-            stacks: RefCell::default(),
+            stacks: Rc::default(),
             fragments: IndexMap::new(),
             slots: Vec::new(),
             component_data: Vec::new(),
@@ -645,10 +645,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             }
             NodeKind::Block { kind, args, body } => match kind {
                 BlockKind::Custom(name) => {
-                    let args = eval.directive_arguments(args)?;
-                    let (captured, flow) = self.capture(body, eval, state)?;
-                    self.block_directive(name, args.as_args(), captured.text, eval, out)?;
-                    return Ok(flow);
+                    return self.block_directive(name, args, body, eval, state, out);
                 }
                 BlockKind::Once => {
                     if self.once_key(args.first(), node.span, eval)? {
@@ -803,10 +800,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 value = eval.eval(name)?;
                 crate::library::string(&value)?
             };
-        self.stacks.get_mut().reserve_capture(name, &self.budget)?;
+        self.stacks
+            .borrow_mut()
+            .reserve_capture(name, &self.budget)?;
         let (buffer, flow) = self.capture(nodes, eval, state)?;
         self.stacks
-            .get_mut()
+            .borrow_mut()
             .add(self.frames.len(), name, buffer, prepend);
         Ok(flow)
     }
@@ -827,10 +826,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         eval: &mut Evaluator<'a>,
     ) -> Result<bool> {
         let Some(expr) = expr else {
-            return self.stacks.get_mut().mark_source_once(span, &self.budget);
+            return self
+                .stacks
+                .borrow_mut()
+                .mark_source_once(span, &self.budget);
         };
         if let crate::ast::ExprKind::Literal(crate::ast::Literal::String(key)) = &expr.kind {
-            return self.stacks.get_mut().mark_explicit_once(key, &self.budget);
+            return self
+                .stacks
+                .borrow_mut()
+                .mark_explicit_once(key, &self.budget);
         }
         let value = eval.eval(expr)?;
         // Use the unescaped display value without copying borrowed strings before the charge.
@@ -838,7 +843,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         value.write_text(None, |key| {
             first = self
                 .stacks
-                .get_mut()
+                .borrow_mut()
                 .mark_explicit_once(key, &self.budget)?;
             Ok(())
         })?;

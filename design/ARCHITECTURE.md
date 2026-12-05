@@ -88,13 +88,18 @@ crate root.
   closing token. The parser lowers it to `NodeKind::Block` with `BlockKind::Custom` so compiler
   passes and the checker still visit its nested nodes. The opaque `CompileConfig` carries the
   inline names and newline policy, condition names (which determine their derived names), block
-  opener/closer pairs, tag namespaces and the component tag setting. Shared loaders partition the
-  program cache by all of these rules. Render-local cache keys use the exact source name and text
+  opener/closer pairs and lazy registrations, tag namespaces and the component tag setting.
+  Shared loaders partition the program cache by all of these rules. Render-local cache keys use
+  the exact source name and text
   so different views with the same diagnostic name have distinct spans and returning views keep
   their original spans.
 - Custom function directives reuse the call parser's `ExprKind::NamedArgument`. The evaluator
   pairs the original expression slice with ordered values for the callback, so labels and spans
   are available without adding metadata to `Value` or changing evaluator dispatch.
+- Eager and lazy function blocks use the same AST and checker. The renderer gives lazy callbacks
+  a single-use borrow of the capture operation while their context and output share the render's
+  stack state and budget. The output writer keeps the original lazy capture allocation alive until
+  it uses the one-time forwarding credit or the callback ends.
 - `Value<'a>` borrows JSON nodes, uses `Cow<str>` for plain strings and trusted HTML, keeps lists in vectors and maps in insertion-ordered maps, and holds render-local objects behind `Rc`.
 - The Laravel adapter represents numbered pagination entries as render objects. The checker
   tracks the URL range's integer keys and string values without treating it as an ordinary map.

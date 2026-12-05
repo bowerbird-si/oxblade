@@ -2027,7 +2027,7 @@ The names are case-sensitive and use the same word boundary and newline rule as 
 directives. Put adjacent closers on separate lines. The closer takes no arguments. A missing,
 mismatched or unpaired closer fails compilation with a source span.
 
-Both registration methods return `Result<Self>`. A closing name cannot already be an inline
+Block registration methods return `Result<Self>`. A closing name cannot already be an inline
 directive, and inline registration also returns an error if its name already closes a block.
 This applies to template and function directives, helper-backed directives and include aliases.
 Condition registration also returns `Result<Self>`. A block closer cannot occupy the base or
@@ -2069,8 +2069,23 @@ The default registration records a variadic, unchecked argument signature.
 `block_directive_fn_with_signature(name, end, callback, signature)` records explicit argument
 types. `blade:check` checks the opening arguments against that contract and checks the body in
 its nested scope.
-Laravel packages can use either method via `register_blade_extensions`. Applications can
-register them through `BladeEngine::extend`.
+A lazy callback registered with `block_directive_fn_lazy` receives a borrowed
+`Body<'_>` handle instead of `&Html`. The opener arguments are still evaluated
+first. `Body::render(&self) -> Result<Html>` captures the body in the block's
+nested scope at the time of the call and returns owned trusted HTML. Dropping
+the handle without calling it skips all body work and effects. A second call
+returns an error even if the first one failed. A first unchanged write can
+reuse the capture's output charge as for an eager block, and any control flow
+out of the body continues after the callback returns successfully.
+
+The lazy registration has the same syntax, collision rules and static body
+checks as the eager registration. `block_directive_fn_lazy_with_signature`
+provides explicit argument types. Shared compile keys distinguish lazy blocks
+from both eager and unregistered blocks, but not different callbacks for the
+same block registration.
+
+Laravel packages can use these methods via `register_blade_extensions`.
+Applications can register them through `BladeEngine::extend`.
 
 ## Where logic should go
 

@@ -282,8 +282,14 @@ impl std::fmt::Display for Text {
 }
 
 /// Explicitly trusted HTML from application code. Serializes as a string and cannot be deserialized.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Html(String);
+pub struct Html(HtmlText);
+
+enum HtmlText {
+    Owned(String),
+    // A lazy block writer retains this allocation until the callback is done so a
+    // dropped capture's address cannot be reused by an unrelated write.
+    Captured(std::sync::Arc<String>),
+}
 
 impl Html {
     /// Serde newtype marker that the engine's view serializer can observe for provenance.
@@ -291,18 +297,46 @@ impl Html {
 
     /// Marks an already safe string as trusted. The caller must escape any untrusted fragments first.
     pub fn new(html: impl Into<String>) -> Self {
-        Self(html.into())
+        Self(HtmlText::Owned(html.into()))
+    }
+
+    pub(crate) fn captured(html: std::sync::Arc<String>) -> Self {
+        Self(HtmlText::Captured(html))
     }
 
     /// Returns the trusted markup.
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            HtmlText::Owned(text) => text,
+            HtmlText::Captured(text) => text,
+        }
     }
 }
 
+impl Clone for Html {
+    fn clone(&self) -> Self {
+        // Copies must not inherit the original capture's output credit.
+        Self::new(self.as_str())
+    }
+}
+
+impl std::fmt::Debug for Html {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("Html").field(&self.as_str()).finish()
+    }
+}
+
+impl PartialEq for Html {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Html {}
+
 impl serde::Serialize for Html {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_newtype_struct(Self::SERDE_NAME, &self.0)
+        serializer.serialize_newtype_struct(Self::SERDE_NAME, self.as_str())
     }
 }
 

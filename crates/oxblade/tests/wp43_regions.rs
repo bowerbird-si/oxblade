@@ -103,6 +103,123 @@ fn region_names_cannot_collide_with_other_directives_in_either_order() {
     );
 }
 
+#[test]
+fn lazy_block_and_region_names_collide_in_both_registration_orders() {
+    let builder = || Environment::builder(MemoryLoader::new());
+    for block_name in ["lazy", "endlazy"] {
+        for (open, close) in [(block_name, "endpart"), ("part", block_name)] {
+            let block_first = builder()
+                .block_directive_fn_lazy("lazy", "endlazy", |_, _, _, _| Ok(()))
+                .unwrap()
+                .region_fn(open, close, REG, passthrough);
+            let region_first = builder()
+                .region_fn(open, close, REG, passthrough)
+                .unwrap()
+                .block_directive_fn_lazy("lazy", "endlazy", |_, _, _, _| Ok(()));
+            for result in [block_first, region_first] {
+                let error = result.err().unwrap();
+                assert_eq!(error.kind, ErrorKind::Compile);
+                assert!(error.message.contains(&format!("@{block_name}")), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lazy_block_renders_in_a_standalone_region() {
+    let selection = Arc::new(Mutex::new(None));
+    let saved = Arc::clone(&selection);
+    let source = "<main>@part()@lazy(value){{ value }}@endlazy
+@endpart</main>";
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .region_view("page")
+        .region_fn("part", "endpart", REG, move |region| {
+            let value = if region.mode() == RegionMode::Inline {
+                *saved.lock().unwrap() = region.selection().cloned();
+                "inline"
+            } else {
+                "standalone"
+            };
+            let capture = region.render_body(scope("value", value), |body| {
+                body.set_body_state(RegionState::new(value));
+                Ok(())
+            })?;
+            region.out().write_body(capture)
+        })
+        .unwrap()
+        .block_directive_fn_lazy("lazy", "endlazy", |args, body, out, cx| {
+            assert!(cx.request().budget.is_some());
+            assert_eq!(
+                cx.region_state()
+                    .and_then(RegionState::get::<&str>)
+                    .copied(),
+                Some(args.string(0)?)
+            );
+            out.raw("[")?;
+            out.raw(body.render()?.as_str())?;
+            out.raw("]")
+        })
+        .unwrap()
+        .build();
+    assert_eq!(
+        env.render("page", Default::default()).unwrap(),
+        "<main>[inline]</main>"
+    );
+    let selection = selection.lock().unwrap().take().unwrap();
+    assert_eq!(
+        env.render_region(
+            &selection,
+            &RegionState::default(),
+            &RequestContext::default(),
+        )
+        .unwrap(),
+        "[standalone]"
+    );
+}
+
+#[test]
+fn skipping_a_lazy_body_skips_nested_region_entry_and_opener() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let entries = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&entries);
+    let openers = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&openers);
+    let source = "@lazy(show)@part(probe())<inner/>@endpart
+@endlazy";
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .helper(
+            "probe",
+            Arc::new(move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Value::Int(42))
+            }),
+        )
+        .region_fn("part", "endpart", REG, move |region| {
+            count.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(region.eval_caller_args()?.args().integer(0)?, 42);
+            passthrough(region)
+        })
+        .unwrap()
+        .block_directive_fn_lazy("lazy", "endlazy", |args, body, out, cx| {
+            assert!(cx.request().budget.is_some());
+            if matches!(args.get(0)?, Value::Bool(true)) {
+                out.raw(body.render()?.as_str())
+            } else {
+                out.raw("hit")
+            }
+        })
+        .unwrap()
+        .build();
+    let data = |show| [("show".into(), Value::Bool(show))].into_iter().collect();
+    assert_eq!(env.render("page", data(false)).unwrap(), "hit");
+    assert_eq!(entries.load(Ordering::SeqCst), 0);
+    assert_eq!(openers.load(Ordering::SeqCst), 0);
+    assert_eq!(env.render("page", data(true)).unwrap(), "<inner/>");
+    assert_eq!(entries.load(Ordering::SeqCst), 1);
+    assert_eq!(openers.load(Ordering::SeqCst), 1);
+}
+
 fn passthrough(region: &mut Region<'_, '_>) -> Result<()> {
     let capture = region.render_body_plain(ValueMap::new())?;
     region.out().write_body(capture)

@@ -93,6 +93,13 @@ impl ServiceProvider for Widgets {
                     Signature::new(vec![TypeDesc::String], TypeDesc::Null),
                 )
                 .unwrap()
+                .block_directive_fn_lazy_with_signature(
+                    "widget_lazy",
+                    "endwidget_lazy",
+                    |_, _, out, _| out.raw("hit"),
+                    Signature::new(vec![TypeDesc::String], TypeDesc::Null),
+                )
+                .unwrap()
                 .helper_with_signature(
                     "widget_add",
                     Arc::new(|args| {
@@ -257,6 +264,31 @@ async fn package_block_signatures_match_the_render_path() {
         })
         .await;
     }
+}
+
+#[tokio::test]
+async fn checker_visits_skipped_package_block_arguments_and_body() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path(), false, Arc::default());
+    write(
+        root.path(),
+        "page",
+        "@widget_lazy(7){{ missing_in_lazy_body }}@endwidget_lazy",
+    );
+    let command = app.command("blade:check").await;
+    command.assert_failed();
+    command.assert_output_contains("argument-type");
+    command.assert_output_contains("missing_in_lazy_body");
+    app.scope(async || {
+        assert_eq!(
+            view("page", json!({"title": "Label"}))
+                .render()
+                .unwrap()
+                .as_str(),
+            "hit"
+        );
+    })
+    .await;
 }
 
 #[tokio::test]

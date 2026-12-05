@@ -144,10 +144,16 @@ fn forwards_partial_capture_before_continuing_the_enclosing_loop() {
 
 #[test]
 fn reports_missing_mismatched_and_argument_bearing_closers() {
-    let env = Environment::builder(MemoryLoader::new())
+    let eager = Environment::builder(MemoryLoader::new())
         .block_directive_fn("persist", "endpersist", |_, _, _, _| Ok(()))
         .unwrap()
         .block_directive_fn("script", "endscript", |_, _, _, _| Ok(()))
+        .unwrap()
+        .build();
+    let lazy = Environment::builder(MemoryLoader::new())
+        .block_directive_fn_lazy("persist", "endpersist", |_, _, _, _| Ok(()))
+        .unwrap()
+        .block_directive_fn_lazy("script", "endscript", |_, _, _, _| Ok(()))
         .unwrap()
         .build();
     for (source, message, at) in [
@@ -178,10 +184,12 @@ fn reports_missing_mismatched_and_argument_bearing_closers() {
             "1",
         ),
     ] {
-        let error = env.render_str(source, Default::default()).unwrap_err();
-        assert!(matches!(error.kind, ErrorKind::Parse | ErrorKind::Compile));
-        assert!(error.message.contains(message), "{error}");
-        assert_eq!(error.span.unwrap().slice(source), Some(at));
+        for env in [&eager, &lazy] {
+            let error = env.render_str(source, Default::default()).unwrap_err();
+            assert!(matches!(error.kind, ErrorKind::Parse | ErrorKind::Compile));
+            assert!(error.message.contains(message), "{error}");
+            assert_eq!(error.span.unwrap().slice(source), Some(at));
+        }
     }
 }
 
@@ -472,4 +480,124 @@ fn rejects_condition_and_closer_collisions_in_both_registration_orders() {
             .unwrap(),
         "ok "
     );
+}
+
+#[test]
+fn shared_loader_separates_lazy_blocks_from_plain_and_eager_environments() {
+    let source = "@cache()<p/>@endcache";
+    let loader = SourceCache(Default::default(), source);
+    let plain = Environment::builder(loader.clone()).build();
+    let eager = Environment::builder(loader.clone())
+        .block_directive_fn("cache", "endcache", |_, body, out, _| {
+            out.raw(body.as_str())
+        })
+        .unwrap()
+        .build();
+    assert_eq!(plain.render("page", Default::default()).unwrap(), source);
+    assert_eq!(eager.render("page", Default::default()).unwrap(), "<p/>");
+    for hit in ["hit", "different callback"] {
+        let lazy = Environment::builder(loader.clone())
+            .block_directive_fn_lazy("cache", "endcache", move |_, _, out, _| out.raw(hit))
+            .unwrap()
+            .build();
+        assert_eq!(lazy.render("page", Default::default()).unwrap(), hit);
+        assert_eq!(loader.0.borrow().len(), 3);
+    }
+
+    let eager_replacement = Environment::builder(loader.clone())
+        .block_directive_fn_lazy("cache", "endcache", |_, _, _, _| Ok(()))
+        .unwrap()
+        .block_directive_fn("cache", "endcache", |_, body, out, _| {
+            out.raw(body.as_str())
+        })
+        .unwrap()
+        .build();
+    assert_eq!(
+        eager_replacement
+            .render("page", Default::default())
+            .unwrap(),
+        "<p/>"
+    );
+
+    let inline = |builder: oxblade::engine::EnvironmentBuilder<SourceCache>| {
+        builder
+            .directive_fn("cache", |_, out, _| out.raw("inline"))
+            .unwrap()
+            .build()
+    };
+    let inline_replacement = inline(
+        Environment::builder(loader.clone())
+            .block_directive_fn_lazy("cache", "endcache", |_, _, _, _| Ok(()))
+            .unwrap(),
+    );
+    let inline_only = inline(Environment::builder(loader.clone()));
+    for env in [inline_replacement, inline_only] {
+        assert_eq!(
+            env.render("page", Default::default()).unwrap(),
+            "inline<p/>@endcache"
+        );
+        assert_eq!(loader.0.borrow().len(), 4);
+    }
+}
+
+#[test]
+fn lazy_block_closers_obey_the_same_collision_rules_in_both_orders() {
+    let builder = || Environment::builder(MemoryLoader::new());
+    // Each opener or inline registration can precede a lazy block or follow it.
+    for register in [
+        (|b: oxblade::engine::EnvironmentBuilder<MemoryLoader>| b.directive("stop_here", "inline"))
+            as fn(_) -> _,
+        |b| b.directive_fn("stop_here", |_, _, _| Ok(())),
+        |b| b.alias_include("partial", "stop_here"),
+        |b| b.block_directive_fn("stop_here", "end_other", |_, _, _, _| Ok(())),
+        |b| b.block_directive_fn_lazy("stop_here", "end_other", |_, _, _, _| Ok(())),
+    ] {
+        for result in [
+            register(builder()).unwrap().block_directive_fn_lazy(
+                "lazy",
+                "stop_here",
+                |_, _, _, _| Ok(()),
+            ),
+            register(
+                builder()
+                    .block_directive_fn_lazy("lazy", "stop_here", |_, _, _, _| Ok(()))
+                    .unwrap(),
+            ),
+        ] {
+            let error = result.err().unwrap();
+            assert_eq!(error.kind, ErrorKind::Compile);
+            assert!(error.message.contains("stop_here"), "{error}");
+        }
+    }
+
+    for name in ["flag", "endflag", "elseflag", "unlessflag"] {
+        let block = || {
+            builder()
+                .block_directive_fn_lazy("lazy", name, |_, _, _, _| Ok(()))
+                .unwrap()
+        };
+        for result in [
+            block().condition("flag", || true),
+            block().condition_helper("flag"),
+            builder()
+                .condition("flag", || true)
+                .unwrap()
+                .block_directive_fn_lazy("lazy", name, |_, _, _, _| Ok(())),
+            builder()
+                .condition_helper("flag")
+                .unwrap()
+                .block_directive_fn_lazy("lazy", name, |_, _, _, _| Ok(())),
+        ] {
+            let error = result.err().unwrap();
+            assert_eq!(error.kind, ErrorKind::Compile);
+            assert!(error.message.contains(&format!("@{name}")), "{error}");
+        }
+    }
+
+    let error = builder()
+        .block_directive_fn_lazy("lazy", "lazy", |_, _, _, _| Ok(()))
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, ErrorKind::Compile);
+    assert!(error.message.contains("cannot close with its own name"));
 }

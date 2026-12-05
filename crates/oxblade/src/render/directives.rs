@@ -1,21 +1,30 @@
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use crate::{
     ast::{Condition, ConditionKind, EchoKind, Expr, ExprKind, InlineKind, Literal},
     error::Result,
     eval::Evaluator,
-    extend::DirectiveArgs,
+    extend::{BlockCallback, Body, DirectiveContext, DirectiveOutput},
     library::{self, boolean, fault, integer, key, string},
     value::{Value, ValueMap},
 };
 
 use super::{Buffer, Flow, Layout, Loader, Renderer, Source, Span, ViewState};
 
+enum CaptureCredit<'a> {
+    Eager(&'a str),
+    Lazy(Arc<String>),
+}
+
 // Only the first write of the entire original body can reuse its capture charge.
 struct CapturedBodyBudget<'a> {
     budget: &'a crate::engine::RenderBudget,
-    body: &'a str,
-    forwarded: std::cell::Cell<bool>,
+    credit: Cell<Option<CaptureCredit<'a>>>,
 }
 
 impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
@@ -24,8 +33,15 @@ impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
     }
 
     fn charge(&self, html: &str) -> Result<()> {
-        if std::ptr::eq(html, self.body) && !self.forwarded.replace(true) {
-            return Ok(());
+        if let Some(credit) = self.credit.take() {
+            let original = match &credit {
+                CaptureCredit::Eager(body) => body,
+                CaptureCredit::Lazy(body) => body.as_str(),
+            };
+            if std::ptr::eq(html, original) {
+                return Ok(());
+            }
+            self.credit.set(Some(credit));
         }
         self.budget.charge_output(html.len())
     }
@@ -169,7 +185,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let context = crate::extend::DirectiveContext {
                     request: self.callback_request(),
                     region_state: self.region_state.as_ref(),
-                    evaluator: eval,
+                    helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(self.frames.len()),
                 };
                 directive(args.as_args(), &mut output, &context)?;
@@ -182,39 +198,103 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         Ok(Flow::Normal)
     }
 
-    pub(super) fn block_directive(
-        &self,
+    pub(super) fn block_directive<'p>(
+        &mut self,
         name: &str,
-        args: DirectiveArgs<'_, 'a>,
-        body: String,
-        eval: &Evaluator<'a>,
+        args: &'p [Expr],
+        nodes: &'p [crate::ast::Node],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
-    ) -> Result<()> {
+    ) -> Result<Flow> {
+        let args = eval.directive_arguments(args)?;
         let callback = self
             .env
             .extensions
             .block_directives
             .get(name)
             .ok_or_else(|| fault(format!("missing block directive `{name}`")))?;
-        let body = crate::Html::new(body);
-        let budget = CapturedBodyBudget {
-            budget: &self.budget,
-            body: body.as_str(),
-            forwarded: std::cell::Cell::new(false),
-        };
-        let mut output = crate::extend::DirectiveOutput {
-            text: &mut out.text,
-            parents: &mut out.parents,
-            budget: &budget,
-            double_encode: self.env.options.double_encode,
-        };
-        let context = crate::extend::DirectiveContext {
-            request: self.callback_request(),
-            region_state: self.region_state.as_ref(),
-            evaluator: eval,
-            stacks: self.stack_context(self.frames.len()),
-        };
-        callback(args, &body, &mut output, &context)
+        match callback {
+            BlockCallback::Eager(callback) => {
+                let (captured, flow) = self.capture(nodes, eval, state)?;
+                let body = crate::Html::new(captured.text);
+                let budget = CapturedBodyBudget {
+                    budget: &self.budget,
+                    credit: Cell::new(Some(CaptureCredit::Eager(body.as_str()))),
+                };
+                let mut output = DirectiveOutput {
+                    text: &mut out.text,
+                    parents: &mut out.parents,
+                    budget: &budget,
+                    double_encode: self.env.options.double_encode,
+                };
+                let context = DirectiveContext {
+                    request: self.callback_request(),
+                    region_state: self.region_state.as_ref(),
+                    helper_call: &|name, values| eval.function(name, values),
+                    stacks: self.stack_context(self.frames.len()),
+                };
+                callback(args.as_args(), &body, &mut output, &context)?;
+                Ok(flow)
+            }
+            BlockCallback::Lazy(callback) => {
+                // Share the active context without borrowing through the renderer while
+                // the deferred body has mutable access to it.
+                let effective_request = self.callback_request_owner().cloned();
+                let region_state = self.region_state.clone();
+                let stacks = Rc::clone(&self.stacks);
+                let shared_budget = self.budget.clone();
+                let double_encode = self.env.options.double_encode;
+                let budget = CapturedBodyBudget {
+                    budget: &shared_budget,
+                    credit: Cell::new(None),
+                };
+                let mut output = DirectiveOutput {
+                    text: &mut out.text,
+                    parents: &mut out.parents,
+                    budget: &budget,
+                    double_encode,
+                };
+                let eval = RefCell::new(eval);
+                let context = DirectiveContext {
+                    request: effective_request.as_deref().unwrap_or(self.request),
+                    region_state: region_state.as_ref(),
+                    helper_call: &|name, values| {
+                        eval.try_borrow()
+                            .map_err(|_| {
+                                fault("cannot call a directive helper while rendering its body")
+                            })?
+                            .function(name, values)
+                    },
+                    stacks: super::StackContext::new(
+                        &stacks,
+                        &shared_budget,
+                        self.frames.len(),
+                        double_encode,
+                    ),
+                };
+                let mut flow = Flow::Normal;
+                let mut render = || {
+                    let mut eval = eval.try_borrow_mut().map_err(|_| {
+                        fault("cannot render a directive body during a directive helper call")
+                    })?;
+                    let (captured, body_flow) = self.capture(nodes, &mut eval, state)?;
+                    flow = body_flow;
+                    let text = Arc::new(captured.text);
+                    budget
+                        .credit
+                        .set(Some(CaptureCredit::Lazy(Arc::clone(&text))));
+                    Ok(crate::Html::captured(text))
+                };
+                callback(
+                    args.as_args(),
+                    Body::new(&mut render),
+                    &mut output,
+                    &context,
+                )?;
+                Ok(flow)
+            }
+        }
     }
 
     fn include_alias(
@@ -261,7 +341,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             Stack => {
                 let name = self.name_arg(args.first(), eval)?;
-                let found = self.stacks.get_mut().write(&name, out, &self.budget)?;
+                let found = self.stacks.borrow().write(&name, out, &self.budget)?;
                 if !found && let Some(default) = args.get(1) {
                     self.echo(out, EchoKind::Escaped, &eval.eval(default)?)?;
                 }
@@ -578,7 +658,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             for (key, value) in entries {
                 if span.is_none() {
                     self.sections.clear();
-                    self.stacks.get_mut().clear();
+                    self.stacks.borrow_mut().clear();
                     self.fragments.clear();
                 }
                 eval.charge_iteration()?;

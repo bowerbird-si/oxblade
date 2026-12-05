@@ -38,6 +38,7 @@ pub struct CompileConfig(Arc<CompileSettings>);
 struct CompileSettings {
     tag_namespaces: BTreeMap<String, String>,
     block_directives: BTreeMap<String, String>,
+    lazy_blocks: BTreeSet<String>,
     inline_directives: BTreeMap<String, bool>,
     conditions: BTreeSet<String>,
     component_tags_disabled: bool,
@@ -91,18 +92,25 @@ impl CompileConfig {
         &self.0.block_directives
     }
 
-    pub(crate) fn set_block_directive(&mut self, name: &str, end: &str) {
-        Arc::make_mut(&mut self.0)
+    pub(crate) fn set_block_directive(&mut self, name: &str, end: &str, lazy: bool) {
+        let config = Arc::make_mut(&mut self.0);
+        config
             .block_directives
             .insert(name.to_owned(), end.to_owned());
+        if lazy {
+            config.lazy_blocks.insert(name.to_owned());
+        } else {
+            config.lazy_blocks.remove(name);
+        }
     }
 
     pub(crate) fn remove_block_directive(&mut self, name: &str) -> bool {
-        self.0.block_directives.contains_key(name)
-            && Arc::make_mut(&mut self.0)
-                .block_directives
-                .remove(name)
-                .is_some()
+        if !self.0.block_directives.contains_key(name) {
+            return false;
+        }
+        let config = Arc::make_mut(&mut self.0);
+        config.lazy_blocks.remove(name);
+        config.block_directives.remove(name).is_some()
     }
 
     pub(crate) fn regions(&self) -> &BTreeMap<String, (String, Registration)> {

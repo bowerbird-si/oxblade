@@ -51,9 +51,9 @@ impl DirectiveTable {
         self.register_directive(name, consumes_newline);
     }
 
-    pub(crate) fn register_block_directive(&mut self, name: &str, end: &str) {
+    pub(crate) fn register_block_directive(&mut self, name: &str, end: &str, lazy: bool) {
         self.compile_config.remove_inline_directive(name);
-        self.compile_config.set_block_directive(name, end);
+        self.compile_config.set_block_directive(name, end, lazy);
         self.update_block_ends();
     }
 
