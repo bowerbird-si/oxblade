@@ -1,0 +1,3 @@
+@props(enabled = false, price = 1e20)
+[{{ php::echo(enabled) }}][{{ php::echo(price) }}]
+@if (php::boolval(enabled))on @endif

@@ -136,3 +136,6 @@ reason.
 - **2026-12-05, WP36.** Provide the PHP helpers migrated views call, check every emitted `php::` call
   against the runtime, keep migrated props untyped unless `[types]` declares them, and leave
   component-like text inside script template literals alone. See [WP36](decisions/wp36.md).
+- **2026-12-05, WP37.** Fix the release review's six findings in prefix resolution, PHP helper limits,
+  migration output, decoded object iteration and the adapter checker. The migration default changes in
+  0.2.0. See [WP37](decisions/wp37.md).

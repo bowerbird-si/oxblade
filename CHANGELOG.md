@@ -11,12 +11,30 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Register component families by tag prefix, with access to the tag name, props, attributes and slots.
 - Register a Laravel package's Blade extensions through its service provider for reuse across renders.
 
+### Changed
+
+- **Breaking:** The migration CLI leaves component props untyped unless they have an explicit
+  `[types]` entry. This changes the default in 0.2.0 and lets props accept values of different types.
+
 ### Fixed
 
 - Support the ten PHP helpers reported in [#31](https://github.com/bowerbird-si/oxblade/issues/31) and
   report unavailable `php::` calls as pending migration work.
-- Preserve dynamic component prop values by applying types only when declared in migration configuration.
+- Preserve PHP echo formatting for migrated props whose defaults are booleans or floats.
+- Keep rendered slots separate from props, validate runtime prefix tags, and resolve prefix handlers in `blade:check`.
+- Bound PHP array expansion for borrowed JSON and allow iteration over decoded JSON object properties.
 - Preserve malformed or unterminated component-like text in templates, including JavaScript template literals.
+
+### Migration from 0.1.0
+
+A Blade declaration such as `@props(['enabled' => false])` now migrates to
+`@props(enabled = false)`. To retain the old generated declaration, `@props(enabled: bool = false)`,
+add the type to `oxblade-migrate.toml` before rerunning migration:
+
+```toml
+[types]
+enabled = "bool"
+```
 
 ## [0.1.0] - 2026-12-04
 

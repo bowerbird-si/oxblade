@@ -97,6 +97,7 @@ impl ComponentServices {
 pub struct ComponentContext<'cx, 'a> {
     attributes: &'cx AttributeBag,
     data: &'cx ValueMap<'a>,
+    slots: &'cx ValueMap<'a>,
     services: &'cx ComponentServices,
 }
 
@@ -104,11 +105,13 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     pub(super) fn new(
         attributes: &'cx AttributeBag,
         data: &'cx ValueMap<'a>,
+        slots: &'cx ValueMap<'a>,
         services: &'cx ComponentServices,
     ) -> Self {
         Self {
             attributes,
             data,
+            slots,
             services,
         }
     }
@@ -130,7 +133,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
 
     /// Reads the rendered default and named slots.
     pub fn slots(&self) -> Slots<'cx, 'a> {
-        Slots(self.data)
+        Slots(self.slots)
     }
 }
 

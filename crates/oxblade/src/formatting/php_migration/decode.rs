@@ -48,6 +48,17 @@ impl<'a> Object<'a> for DecodedObject<'a> {
         self.0.get(name).cloned()
     }
 
+    fn entries(&self, limit: usize) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+        if self.0.len() > limit {
+            return Err(expansion_error());
+        }
+        Ok(self
+            .0
+            .iter()
+            .map(|(key, value)| (Value::string(key.clone()), value.clone()))
+            .collect())
+    }
+
     fn json_kind(&self) -> JsonKind<'_> {
         JsonKind::Object(Box::new(self.0.iter().map(|(key, value)| {
             (ArrayKey::from(key.as_str()), value as &dyn JsonValue)

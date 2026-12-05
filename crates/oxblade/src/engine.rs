@@ -16,7 +16,7 @@ use crate::{
 
 use crate::render::components::{
     ComponentContext, ComponentRegistration, ComponentServices, MethodRegistration, Output,
-    PrefixComponentRender, RegisteredComponent,
+    PrefixComponent, PrefixComponentRender, RegisteredComponent,
 };
 
 /// Per-render resource limits.
@@ -271,6 +271,31 @@ impl<L: Loader> Environment<L> {
         })
     }
 
+    /// Reports whether a component tag resolves to a registered prefix handler.
+    ///
+    /// Aliases and exact class registrations take precedence.
+    pub fn has_prefix_component(&self, name: &str) -> bool {
+        !self.component_aliases.contains_key(name)
+            && !self.components.contains_key(name)
+            && self.prefix_component(name).is_some()
+    }
+
+    pub(crate) fn prefix_component(&self, name: &str) -> Option<(&PrefixComponent, usize)> {
+        if self.extensions.component_prefixes.is_empty()
+            || !name.bytes().all(crate::lexer::component_name_byte)
+        {
+            return None;
+        }
+        self.extensions
+            .component_prefixes
+            .iter()
+            .filter_map(|(prefix, render)| {
+                let suffix = name.strip_prefix(prefix)?.strip_prefix('-')?;
+                (!prefix.is_empty() && !suffix.is_empty()).then_some((render, prefix.len() + 1))
+            })
+            .max_by_key(|(_, suffix_start)| *suffix_start)
+    }
+
     /// Renders a view with one layer of values and default request context.
     pub fn render<'a>(&self, name: &str, data: ValueMap<'a>) -> Result<String> {
         self.render_layers(name, [data], &RequestContext::default(), None)
@@ -505,8 +530,9 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Handles tags of the form `<x-prefix-name>` with one callback.
     ///
     /// The callback receives the tag name without `x-`, the nonempty suffix after the prefix
-    /// and hyphen, the component context, and a bounded output buffer. The context exposes
-    /// supplied values as snake-case props, the full attribute bag, and the rendered slots.
+    /// and hyphen, the component context, and a bounded output buffer. Names supplied at
+    /// runtime follow the static tag grammar: ASCII letters, digits, underscores, hyphens,
+    /// dots and colons. The context exposes supplied values as snake-case props, the full attribute bag, and the rendered slots.
     /// Aliases and exact class registrations win first, then the longest matching prefix, then
     /// anonymous views. Registering the same prefix again replaces its callback.
     pub fn component_prefix(

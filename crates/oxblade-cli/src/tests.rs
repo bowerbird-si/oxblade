@@ -637,3 +637,22 @@ fn issue_31_script_literals_stay_text_during_migration() {
         )
     );
 }
+
+#[test]
+fn untyped_prop_defaults_preserve_php_echo() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let source = include_str!("../../../conformance/cases/issue-31/prop-echo/template.blade.php");
+    let (output, file, _) = migration::migrate(source, "props.blade.php", &Config::default());
+    assert_eq!(file.pending, 0, "{output}");
+    assert!(
+        output.contains("@props(enabled = false, price = 1e20)"),
+        "{output}"
+    );
+    assert!(output.contains("php::boolval(enabled)"), "{output}");
+    let env = Environment::builder(MemoryLoader::new().view("main", output)).build();
+    assert_eq!(
+        env.render("main", Default::default()).unwrap(),
+        include_str!("../../../conformance/cases/issue-31/prop-echo/expected.html")
+    );
+}

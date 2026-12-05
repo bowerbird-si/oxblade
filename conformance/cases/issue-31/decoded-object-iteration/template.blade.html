@@ -1,0 +1,2 @@
+@foreach ((key, value) in php::json_decode('{"theme":"dark"}')){{ key }}={{ value }}@endforeach
+|@foreach ((key, value) in php::json_decode('{"z":1,"a":2,"1":3}')){{ key }}={{ value }};@endforeach

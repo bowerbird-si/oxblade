@@ -132,3 +132,41 @@ fn bounds_direct_output_and_recursive_views() {
         assert!(error.chain.iter().any(|frame| frame.name == tag));
     }
 }
+
+#[test]
+fn slot_text_only_reads_captured_slots() {
+    let views = MemoryLoader::new().view(
+        "page",
+        concat!(
+            r#"<x-badge-green :title="title" />|"#,
+            r#"<x-badge-green :title="title"><x-slot:title><b>{{ title }}</b></x-slot:title></x-badge-green>"#,
+        ),
+    );
+    let env = Environment::builder(views)
+        .component_prefix("badge", |_, _, context, out| {
+            out.raw(&context.slots().text("title"))?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+    let data = ValueMap::from_iter([("title".into(), Value::string("<user>"))]);
+    assert_eq!(env.render("page", data).unwrap(), "|<b>&lt;user&gt;</b>");
+}
+
+#[test]
+fn dynamic_prefix_handlers_receive_only_component_tag_names() {
+    let views = MemoryLoader::new().view("page", r#"<x-dynamic-component :component="name" />"#);
+    let env = Environment::builder(views)
+        .component_prefix("icon", |_, suffix, _, out| {
+            out.raw(suffix)?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+    let data = |name| ValueMap::from_iter([("name".into(), Value::string(name))]);
+    assert_eq!(
+        env.render("page", data("icon-two_tone.2")).unwrap(),
+        "two_tone.2"
+    );
+    for name in ["icon-../bell", "icon-dark bell", "icon-é"] {
+        assert!(env.render("page", data(name)).is_err(), "{name}");
+    }
+}

@@ -115,6 +115,11 @@ pub trait Resolver {
     /// Resolves a component tag or legacy component name.
     fn component(&self, name: &str) -> Option<ComponentDefinition<'_>>;
 
+    /// Reports whether a tag is handled at runtime with no static prop or slot contract.
+    fn has_runtime_component(&self, _name: &str) -> bool {
+        false
+    }
+
     /// Returns an application-expanded directive, when available for this invocation.
     fn directive(&self, _name: &str, _arguments: Option<Span>) -> Option<&Template> {
         None

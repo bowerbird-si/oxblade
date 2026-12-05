@@ -757,6 +757,9 @@ impl Run<'_, '_> {
         } else {
             component.name.clone()
         };
+        if resolver.has_runtime_component(&name) {
+            return;
+        }
         if let Some(definition) = resolver.component(&name) {
             self.component_contract(&name, definition, &inputs, &slots, spread, span);
         } else {

@@ -1865,7 +1865,7 @@ views today.
 | Constructor injection | `#[inject]` fields | Adjusted | Built services only, as for `@inject` |
 | Inline components (`render()` returns a string), and `render()` returning a closure over the data | `fn template() -> &'static str`, `fn render(&self, data) -> String` | Adjusted | |
 | `Blade::component`, `componentNamespace`, `anonymousComponentPath`, `anonymousComponentNamespace`, `aliasComponent`, `withoutComponentTags` | builder methods of the same names | Same | |
-| Component families built with prefixed `Blade::component` aliases | `EnvironmentBuilder::component_prefix`, `BladeEngine::component_prefix` | Adjusted | One registration handles a prefix followed by a hyphen and a nonempty suffix. The callback sees the full name, suffix, props, attributes and slots and can return bounded output or a named view. |
+| Component families built with prefixed `Blade::component` aliases | `EnvironmentBuilder::component_prefix`, `BladeEngine::component_prefix` | Adjusted | One registration handles a prefix followed by a hyphen and a nonempty suffix. The callback sees the full name, suffix, props, attributes and slots and can return bounded output or a named view. Runtime names use the same ASCII tag characters as static names. `blade:check` resolves effective handlers and leaves their props and slots to runtime validation. |
 
 **Translations, assets and debugging**
 
@@ -2489,7 +2489,7 @@ scalar prop type the same way. Use `[helpers]` to map a pure item method, with a
 | `empty($x)`, `isset($x)` | `blank(x)`, `isset(x)` | Automatic |
 | `$loop->first`, `$loop->iteration` | `loop.first`, `loop.iteration` | Automatic |
 | `@foreach ($a as $k => [$x, $y])`, `@for ($i = 0; $i < $n; $i++)` | `@foreach ((k, [x, y]) in a)`, `@for (i in 0..n)` | Automatic for canonical `for` loops |
-| `@props(['a', 'b' => false])` | `@props(a, b = false)` | Automatic. A default doesn't fix the prop's type, since callers may pass other types; declare a type in `[types]` to get `b: bool = false` |
+| `@props(['a', 'b' => false])` | `@props(a, b = false)` | Automatic. Props stay untyped unless declared in `[types]`. Boolean and float defaults cause escaped echoes of those untyped props to use `php::echo`. Set `b = "bool"` in `[types]` to generate `@props(a, b: bool = false)`. |
 | `number_format`, `round`, `Str::*`, `Str::of()->…`, `Number::*`, `Carbon::parse(..)->…`, `now()` | the formatting helpers and methods | Automatic |
 | About 80 PHP functions (`sprintf`, `in_array`, `implode`, `ucfirst`, `str_replace`, `nl2br`, `array_*`) | methods or PHP-exact helpers | Automatic, from a built-in table |
 | `route('n', $p)` | `route('n', p)` | Automatic; names kept |

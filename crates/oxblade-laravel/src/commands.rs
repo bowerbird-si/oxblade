@@ -95,7 +95,6 @@ impl<'a> BladeCheck<'a> {
             );
         }
         let mut sources = SourceMap::new();
-        let mut parsed = Templates::default();
         let mut parse_failures = Vec::new();
         let builder = Environment::builder(FinderLoader::for_check())
             .condition_helper("feature")
@@ -105,6 +104,10 @@ impl<'a> BladeCheck<'a> {
             None => builder,
         }
         .build();
+        let mut parsed = Templates {
+            views: BTreeMap::new(),
+            env: &env,
+        };
         for (name, source) in inputs {
             let result = match env.parse_source(&source, &mut sources) {
                 Ok(result) => result,
@@ -130,7 +133,7 @@ impl<'a> BladeCheck<'a> {
                     error,
                 ));
             }
-            parsed.0.insert(name, result.template);
+            parsed.views.insert(name, result.template);
         }
 
         let mut registry = TypeRegistry::default();
@@ -142,7 +145,7 @@ impl<'a> BladeCheck<'a> {
             .collect();
         models.sort_by_key(|(name, _)| *name);
         let callback_shapes: BTreeMap<_, _> = parsed
-            .0
+            .views
             .keys()
             .map(|name| (name.clone(), env.view_shapes(name, &mut registry)))
             .collect();
@@ -293,12 +296,18 @@ impl fmt::Display for CheckResult {
     }
 }
 
-#[derive(Default)]
-struct Templates(BTreeMap<String, Template>);
+struct Templates<'a> {
+    views: BTreeMap<String, Template>,
+    env: &'a Environment<FinderLoader<'a>>,
+}
 
-impl Resolver for Templates {
+impl Resolver for Templates<'_> {
     fn include(&self, name: &str) -> Option<&Template> {
-        self.0.get(&logical_name(name))
+        self.views.get(&logical_name(name))
+    }
+
+    fn has_runtime_component(&self, name: &str) -> bool {
+        self.env.has_prefix_component(name)
     }
 
     fn component(&self, name: &str) -> Option<ComponentDefinition<'_>> {

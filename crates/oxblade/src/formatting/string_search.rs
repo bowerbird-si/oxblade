@@ -105,11 +105,12 @@ pub(super) fn substr_replace<'a>(
     Some((|| {
         let start = usize::from(receiver.is_none());
         args.check(start + 1, start + 3)?;
-        let php_value = |index| {
+        let mut limits = args.limits;
+        let mut php_value = |index| {
             if args.is_null(index) {
                 Ok(PhpValue::Null)
             } else {
-                PhpView::from_value(args.value(index)?)?.into_owned()
+                PhpView::bounded(args.value(index)?, &mut limits)?.into_owned()
             }
         };
         let subject = match receiver {

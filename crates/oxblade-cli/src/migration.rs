@@ -855,10 +855,16 @@ fn props<'a>(
         let nullable = default.as_ref().is_some_and(|value| value.ty == Ty::None);
         t.variables.insert(
             key.clone(),
-            if nullable {
-                declared.nullable()
-            } else {
-                declared
+            match declared {
+                Ty::Unknown
+                    if default
+                        .as_ref()
+                        .is_some_and(|value| matches!(value.ty, Ty::Bool | Ty::Float)) =>
+                {
+                    Ty::PhpValue
+                }
+                declared if nullable => declared.nullable(),
+                declared => declared,
             },
         );
         let annotation = match declared.prop_annotation() {

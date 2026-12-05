@@ -216,36 +216,52 @@ fn array_fill<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
 }
 
 fn fill_value_cost(value: &Value<'_>, limits: &mut CallLimits, depth: usize) -> Result<()> {
+    let mut charge_text = |text: &str| {
+        limits.check_bytes(Some(text.len()))?;
+        limits.output -= text.len();
+        Ok(())
+    };
     match value {
-        Value::Str(text) | Value::Html(text) => {
-            limits.check_bytes(Some(text.len()))?;
-            limits.output -= text.len();
-        }
+        Value::Str(text) | Value::Html(text) => charge_text(text),
+        Value::Json(Json::String(text)) => charge_text(text),
         Value::List(values) => {
             let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
-            limits.expansion = limits
-                .expansion
-                .checked_sub(values.len())
-                .ok_or_else(expansion_error)?;
+            limits.charge_entries(values.len())?;
             for item in values {
                 fill_value_cost(item, limits, depth)?;
             }
+            Ok(())
         }
         Value::Map(fields) => {
             let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
-            limits.expansion = limits
-                .expansion
-                .checked_sub(fields.len())
-                .ok_or_else(expansion_error)?;
+            limits.charge_entries(fields.len())?;
             for (key, item) in fields {
                 limits.check_bytes(Some(key.len()))?;
                 limits.output -= key.len();
                 fill_value_cost(item, limits, depth)?;
             }
+            Ok(())
         }
-        _ => {}
+        Value::Json(Json::Array(values)) => {
+            let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+            limits.charge_entries(values.len())?;
+            for item in values {
+                fill_value_cost(&Value::Json(item), limits, depth)?;
+            }
+            Ok(())
+        }
+        Value::Json(Json::Object(fields)) => {
+            let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
+            limits.charge_entries(fields.len())?;
+            for (key, item) in fields {
+                limits.check_bytes(Some(key.len()))?;
+                limits.output -= key.len();
+                fill_value_cost(&Value::Json(item), limits, depth)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn column_key(args: Args<'_, '_, '_>, index: usize) -> Result<Option<String>> {
@@ -338,13 +354,14 @@ fn weak_int(args: Args<'_, '_, '_>, index: usize) -> Result<i64> {
     }
 }
 
-fn weak_bool(args: Args<'_, '_, '_>, index: usize) -> Result<bool> {
+fn weak_bool(mut args: Args<'_, '_, '_>, index: usize) -> Result<bool> {
     let value = args.value(index)?;
     if is_array(value) || matches!(value, Value::Object(_)) {
         return Err(args.invalid(index, "a boolean"));
     }
     use laravel_rust_format_core::php;
     Ok(php::boolval(&super::php_values::PhpView::bounded(
-        value, 0,
+        value,
+        &mut args.limits,
     )?))
 }

@@ -190,8 +190,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             return Ok(target.clone());
         }
         let target = self.resolve_component(name)?;
-        self.component_targets
-            .insert(name.to_owned(), target.clone());
+        if !matches!(target, Target::Prefix(..)) {
+            self.component_targets
+                .insert(name.to_owned(), target.clone());
+        }
         Ok(target)
     }
 
@@ -210,24 +212,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if let Some(class) = self.env.components.get(name) {
             return Ok(Target::Class(class.clone(), name.to_owned()));
         }
-        let prefix = self
-            .env
-            .extensions
-            .component_prefixes
-            .iter()
-            .filter(|(prefix, _)| {
-                !prefix.is_empty()
-                    && name
-                        .strip_prefix(prefix.as_str())
-                        .and_then(|rest| rest.strip_prefix('-'))
-                        .is_some_and(|suffix| !suffix.is_empty())
-            })
-            .max_by_key(|(prefix, _)| prefix.len());
-        if let Some((prefix, render)) = prefix {
+        if let Some((render, suffix_start)) = self.env.prefix_component(name) {
             return Ok(Target::Prefix(
                 Arc::clone(render),
                 name.into(),
-                prefix.len() + 1,
+                suffix_start,
             ));
         }
         if let Some((namespace, local)) = name.split_once("::") {
@@ -354,22 +343,29 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let flow = eval.with_component_binding(component, |eval| {
                 self.nodes(body, eval, state, &mut captured)
             });
-            let slots = self.slots.pop().unwrap_or_default();
+            let mut slots = self.slots.pop().unwrap_or_default();
             let flow = flow?;
 
-            data.insert(
-                "slot".into(),
-                slot_value(captured, AttributeBag::default(), eval),
-            );
-            data.extend(slots);
+            let default = slot_value(captured, AttributeBag::default(), eval);
+            data.insert("slot".into(), default.clone());
+            if class.is_some() || matches!(target, Target::Prefix(..)) {
+                slots.entry("slot".into()).or_insert(default);
+                data.extend(slots.clone());
+            } else {
+                data.extend(std::mem::take(&mut slots));
+            }
             let buffer = match (target, class) {
                 (Target::Anonymous(source) | Target::Legacy(source), None) => eval
                     .with_component_view(data, incoming, |eval| {
                         self.view(&source, eval, Some(span), Some(markup))
                     })?,
                 (Target::Class(_, component_name), Some(instance)) => {
-                    let context =
-                        ComponentContext::new(&markup.bag, &data, &self.env.component_services);
+                    let context = ComponentContext::new(
+                        &markup.bag,
+                        &data,
+                        &slots,
+                        &self.env.component_services,
+                    );
                     for (field, value) in instance.view_data(&context)? {
                         if data.contains_key(&field) {
                             return Err(fault(format!(
@@ -385,7 +381,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         data,
                         span,
                         |data, output| {
-                            let context = ComponentContext::new(&markup.bag, data, services);
+                            let context =
+                                ComponentContext::new(&markup.bag, data, &slots, services);
                             instance.render(&context, output)
                         },
                     )?
@@ -393,7 +390,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 (Target::Prefix(render, name, suffix_start), None) => {
                     let services = &self.env.component_services;
                     self.render_registered_component(&name, eval, data, span, |data, output| {
-                        let context = ComponentContext::new(&markup.bag, data, services);
+                        let context = ComponentContext::new(&markup.bag, data, &slots, services);
                         render(&name, &name[suffix_start..], &context, output)
                             .map(ComponentRender::from)
                     })?
@@ -885,4 +882,44 @@ pub(super) fn snake_case(name: &str) -> Cow<'_, str> {
         previous_lowercase = ch.is_lowercase() || ch.is_ascii_digit();
     }
     Cow::Owned(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        engine::{Environment, RequestContext},
+        loader::MemoryLoader,
+    };
+
+    #[test]
+    fn distinct_dynamic_prefix_targets_are_not_cached() -> Result<()> {
+        let views = MemoryLoader::new().view(
+            "page",
+            r#"@foreach(name in names)<x-dynamic-component :component="name" />@endforeach"#,
+        );
+        let env = Environment::builder(views)
+            .component_prefix("icon", |_, _, _, _| Ok(PrefixComponentRender::Direct))
+            .build();
+        let data = ValueMap::from_iter([(
+            "names".into(),
+            Value::List(
+                (0..1024)
+                    .map(|id| Value::string(format!("icon-{id}")))
+                    .collect(),
+            ),
+        )]);
+        let request = RequestContext::default();
+        let mut renderer = Renderer::new(&env, &request);
+        let mut eval = env.evaluator([data], &request, renderer.budget.clone());
+        let source = env.loader.load("page")?;
+        assert!(
+            renderer
+                .view(&source, &mut eval, None, None)?
+                .text
+                .is_empty()
+        );
+        assert_eq!(renderer.component_targets.len(), 0);
+        Ok(())
+    }
 }

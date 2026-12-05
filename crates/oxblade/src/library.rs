@@ -38,6 +38,14 @@ impl CallLimits {
         Ok(())
     }
 
+    pub(crate) fn charge_entries(&mut self, entries: usize) -> Result<()> {
+        self.expansion = self
+            .expansion
+            .checked_sub(entries)
+            .ok_or_else(expansion_error)?;
+        Ok(())
+    }
+
     pub(crate) fn data_depth(self) -> usize {
         self.depth.min(64)
     }

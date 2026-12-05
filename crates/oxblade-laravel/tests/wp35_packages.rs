@@ -12,6 +12,7 @@ use laravel::{
     Application,
     config::{Config, Env},
     foundation::ServiceProvider,
+    testing::MakesConsoleRequests,
     view::view,
 };
 use oxblade::{extend::PrefixComponentRender, value::Value};
@@ -109,4 +110,48 @@ async fn application_registrations_override_packages() {
     });
     assert_eq!(render(&app).await, "panel|app directive|app helper");
     assert_eq!(builds.load(Ordering::SeqCst), 2);
+}
+
+#[derive(serde::Serialize, oxblade::Shape, oxblade::View)]
+#[view("page")]
+struct Page {
+    title: String,
+}
+
+#[tokio::test]
+async fn check_resolves_package_prefix_without_a_view_file() {
+    let root = tempfile::tempdir().unwrap();
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = app(&root, &builds, BladeEngine::new);
+    fs::write(
+        root.path().join("resources/views/page.blade.html"),
+        "<x-widget-panel />",
+    )
+    .unwrap();
+    app.command("blade:check").await.assert_successful();
+}
+
+#[tokio::test]
+async fn check_uses_the_app_prefix_instead_of_a_shadowed_view_contract() {
+    let root = tempfile::tempdir().unwrap();
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = app(&root, &builds, || {
+        BladeEngine::new().extend(|builder| {
+            builder.component_prefix("badge", |_, _, _, _| Ok(PrefixComponentRender::Direct))
+        })
+    });
+    let views = root.path().join("resources/views");
+    let components = views.join("components");
+    fs::create_dir(&components).unwrap();
+    fs::write(
+        components.join("badge-green.blade.html"),
+        "@props(id: i64){{ id }}",
+    )
+    .unwrap();
+    fs::write(
+        views.join("page.blade.html"),
+        r#"<x-badge-green id="custom"><x-slot:title>{{ title }}</x-slot:title></x-badge-green>"#,
+    )
+    .unwrap();
+    app.command("blade:check").await.assert_successful();
 }

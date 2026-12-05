@@ -314,9 +314,7 @@ impl Lexer<'_> {
                 continue;
             }
             let name_start = name_at + 2;
-            let name_end = take_while(&self.masked, name_start, |b| {
-                word(b) || matches!(b, b'-' | b'.' | b':')
-            });
+            let name_end = take_while(&self.masked, name_start, component_name_byte);
             if name_start == name_end
                 || !self
                     .masked
@@ -582,6 +580,10 @@ pub(crate) fn newline_len(source: &[u8]) -> usize {
 
 pub(crate) fn word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+pub(crate) fn component_name_byte(byte: u8) -> bool {
+    word(byte) || matches!(byte, b'-' | b'.' | b':')
 }
 
 fn take_while(source: &[u8], mut at: usize, test: impl Fn(u8) -> bool) -> usize {

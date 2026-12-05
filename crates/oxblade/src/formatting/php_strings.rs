@@ -6,7 +6,8 @@ use crate::value::Value;
 use laravel_rust_format_core::php;
 
 pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
-    let view = |index| args.value(index).and_then(PhpView::from_value);
+    let mut limits = args.limits;
+    let mut view = |index| PhpView::bounded(args.value(index)?, &mut limits);
     let flags = |index| {
         args.int_or(
             index,
@@ -73,7 +74,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "str_replace" => 3..=3, Ok(from_php(&upstream(php::str_replace(&view(0)?, &view(1)?, &view(2)?))?.0));
         "str_ireplace" => 3..=3, Ok(from_php(&upstream(php::str_ireplace(&view(0)?, &view(1)?, &view(2)?))?.0));
         "strip_tags" => 1..=2, {
-            let allowed = if args.len() == 1 { PhpView::from_value(&Value::Null)? } else { view(1)? };
+            let allowed = if args.len() == 1 { PhpView::Scalar(php::PhpKind::Null) } else { view(1)? };
             formatted(php::strip_tags(args.str(0)?, &allowed))
         };
         "htmlspecialchars" | "htmlspecialchars_with" => 1..=4,
