@@ -167,3 +167,5 @@ reason.
   body. Keep captured bytes charged and allow one unchanged forward. See [WP41](decisions/wp41.md).
 - **2026-12-05, WP48.** Fetch a pinned views-only upstream corpus and ratchet per-project migration,
   compile and byte-parity counts. Run third-party Blade PHP in an isolated oracle. See [WP48](decisions/wp48.md).
+- **2026-12-05, WP49.** Fix the corpus's migration findings: no zero-pending compile failures remain,
+  and CSS at-rules and unknown directives stay literal. See [WP49](decisions/wp49.md).
