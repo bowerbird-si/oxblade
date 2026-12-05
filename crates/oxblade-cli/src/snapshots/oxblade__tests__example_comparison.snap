@@ -2,8 +2,8 @@
 source: crates/oxblade-cli/src/tests.rs
 expression: "format!(\"{exact_examples}/{examples} complete examples exactly match\\n{exact_fragments}/{fragments} Blade fragments exactly match\\n\\n{comparisons}\")"
 ---
-11/63 complete examples exactly match
-21/75 Blade fragments exactly match
+10/63 complete examples exactly match
+20/75 Blade fragments exactly match
 
 01.0 Escaped and raw echoes
 EXPECTED
@@ -289,7 +289,7 @@ GENERATED (3 TODOs)
 EXPECTED
 <p>Total {{ costs.sum('amount') }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ costs.max('amount') }} · min {{ costs.min('amount') }} · {{ costs.sum(|c| c.amount * 12) }}/year</p>
 GENERATED (0 TODOs)
-<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { php::intval(__blade_lhs) * php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) * php::floatval(__blade_rhs) })(c.amount, 12))) }}/year</p>
+<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { arr::get([php::intval(__blade_lhs) * php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) * php::floatval(__blade_rhs)], 0) })(c.amount, 12))) }}/year</p>
 
 28.0 Chunks for a grid
 EXPECTED
@@ -443,7 +443,7 @@ EXPECTED
 <x-demo-badge :count="count * 2" />
 GENERATED (0 TODOs)
 <x-demo-badge :$count pill x-show="open" ::class="{ 'is-new': fresh }" />
-<x-demo-badge :count="(|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { php::intval(__blade_lhs) * php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) * php::floatval(__blade_rhs) })(count, 2)" />
+<x-demo-badge :count="(|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { arr::get([php::intval(__blade_lhs) * php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) * php::floatval(__blade_rhs)], 0) })(count, 2)" />
 
 43.1 Shorthand, Alpine and bare attributes
 EXPECTED
@@ -597,14 +597,6 @@ GENERATED (1 TODOs)
     <p x-show="open" x-cloak>@{{ not_blade }}</p>
 </div>
 
-57.0 Custom directives and conditions
-EXPECTED
-<p>@money(price)</p>
-@weekend(day)<p>Closed</p>@elseweekend('Sun')<p>Sunday</p>@else<p>Open</p>@endweekend
-GENERATED (0 TODOs)
-<p>@money($price)</p>
-@weekend($day)<p>Closed</p>@elseweekend('Sun')<p>Sunday</p>@else<p>Open</p>@endweekend
-
 58.0 Fragments for htmx
 EXPECTED
 <ul id="results">
@@ -669,7 +661,7 @@ GENERATED (0 TODOs)
     @code
         let score = round(php::floatval(city.score) / 10.0, 1);
         let tone = if score >= 8.0 { 'ok' } else if score >= 6.0 { 'warn' } else { 'bad' };
-        let monthly = (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { php::intval(__blade_lhs) + php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) + php::floatval(__blade_rhs) })((|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { php::intval(__blade_lhs) + php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) + php::floatval(__blade_rhs) })(city.costs['rent'], city.costs['food']), city.costs['coworking']);
+        let monthly = (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { arr::get([php::intval(__blade_lhs) + php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) + php::floatval(__blade_rhs)], 0) })((|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { arr::get([php::intval(__blade_lhs) + php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) + php::floatval(__blade_rhs)], 0) })(city.costs['rent'], city.costs['food']), city.costs['coworking']);
     @endcode
     <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ php::echo(city.slug) }}">
         <header>

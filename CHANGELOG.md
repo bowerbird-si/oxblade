@@ -16,6 +16,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Register Rust block directives that receive evaluated arguments and a trusted rendered body.
 - Read optional argument labels and source spans in registered Rust function directives with
   `DirectiveArgs::iter_labeled` and `DirectiveArgs::iter_spanned`. Positional access is unchanged.
+- List application directives, conditions and include aliases in the migration CLI's `[extensions]`
+  config to translate their arguments without touching unregistered directives.
 
 ### Changed
 
@@ -77,6 +79,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Migrate Blade echoes inside quoted event attributes on components.
 - Keep PHP locals that are initialized on every branch of a migrated `if`.
 - Preserve integer arithmetic and strict integer-versus-float comparisons in migrated views.
+- Keep dynamic integer-or-float arithmetic valid in migrated echoes, helper calls and component
+  attributes without casting integer results to floats.
 - Preserve CSS at-rules and unregistered directive arguments as literal source.
 
 ### Migration from 0.2.0

@@ -54,7 +54,20 @@ The converter parenthesizes map-valued PHP `match` arms and normalizes interchan
 when the view has no other pending migration work.
 Blade echoes in quoted component attributes are converted without rewriting the surrounding
 Alpine or JavaScript code. CSS at-rules and arguments to unregistered directives stay literal.
-Register any application directives you rely on in Rust and port their arguments explicitly.
+To translate arguments to application extensions, list their exact names without the leading
+`@` in `oxblade-migrate.toml`:
+
+```toml
+[extensions]
+directives = ["money"]
+conditions = ["weekend"]
+include_aliases = ["fixtureRow"]
+```
+
+Names are case-sensitive. A condition entry covers `@weekend`, `@unlessweekend`,
+`@elseweekend` and `@endweekend`. This configuration translates calls, not implementations.
+Register the corresponding extensions separately in the Rust application. For a PHP directive
+that consumes custom syntax instead of expressions, port its calls by hand.
 
 A generated `php::` call must exist in the engine's built-in function table. Missing functions
 produce a `php-function` TODO and count as pending. The built-in `php::preg_match(pattern, subject)`

@@ -141,6 +141,54 @@ fn wp50_regression_fixtures_migrate_without_pending_work() {
     }
 }
 
+#[test]
+fn wp52_registered_fixtures_migrate_and_match_laravel() {
+    check_wp52([
+        "examples/l02-custom-directives-and-conditions",
+        "spec-by-example/e17-directives",
+        "compiler/include-alias-nested-data",
+        "directives/include-alias",
+        "extensions/include-alias",
+    ]);
+}
+
+#[test]
+fn wp52_dynamic_numeric_fixtures_check_and_match_laravel() {
+    check_wp52([
+        "components/tag-attributes-and-typed-literals",
+        "examples/h05-shorthand-alpine-and-bare-attributes",
+        "examples/n01-a-city-card-in-a-loop",
+        "spec-syntax/10-format",
+        "wp49/strict-arithmetic",
+    ]);
+}
+
+fn check_wp52<const N: usize>(ids: [&str; N]) {
+    let mut count = 0;
+    for mut case in load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .filter(|case| ids.contains(&case.id.as_str()))
+    {
+        count += 1;
+        assert_eq!(migrate_case(&mut case), 0, "{}: {}", case.id, case.template);
+        assert_eq!(
+            fixture_check_errors(&case),
+            Ok(Vec::new()),
+            "{}: {}",
+            case.id,
+            case.template
+        );
+        assert_eq!(
+            EnvironmentRenderer.render(&case),
+            Ok(case.expected),
+            "{}",
+            case.id
+        );
+    }
+    assert_eq!(count, N);
+}
+
 fn describe(outcome: &Expected) -> String {
     match outcome {
         Expected::Html(bytes) => format!("{:?}", String::from_utf8_lossy(bytes)),
@@ -152,6 +200,12 @@ fn fixture_config(case: &Case) -> Config {
     // The oracle tags collection objects in the view model. Rust receives
     // them as lists/maps and needs the same [types] contract as an app.
     Config {
+        extensions: fixture_extensions(
+            case.setup
+                .get("register")
+                .and_then(serde_json::Value::as_str)
+                == Some("extensions"),
+        ),
         types: case
             .data
             .iter()

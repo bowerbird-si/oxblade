@@ -116,9 +116,14 @@ operands are integers, including on the runtime path of an untyped component pro
 comparisons keep PHP's distinction between integers and floats. Check the report for numeric
 coercion warnings, especially where callers pass numeric strings.
 
-CSS at-rules such as `@media` are literal text, not migration expressions. Likewise, the command
-does not rewrite the PHP arguments of a directive the bare Laravel compiler doesn't register.
-If the PHP application registers that directive, migrate its implementation and calls explicitly.
+CSS at-rules such as `@media` stay literal, as do calls to directives the converter doesn't know.
+If the PHP application registers a directive, condition or include alias, list its exact name
+under `[extensions]` in `oxblade-migrate.toml`. For example, with `directives = ["money"]`,
+`@money($totalPrice)` becomes `@money(total_price)`. For `Blade::if('weekend', …)`, list
+`conditions = ["weekend"]` to translate the condition and its `@unlessweekend` and
+`@elseweekend` forms. For `Blade::include('row', 'fixtureRow')`, list
+`include_aliases = ["fixtureRow"]` to migrate the data arguments. Register the equivalent
+extensions in Rust. See the [CLI options](cli.md#convert-templates) for a complete example.
 
 ## 3. Map what the command can't know
 

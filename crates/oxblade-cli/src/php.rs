@@ -17,6 +17,15 @@ pub(crate) struct Config {
     pub(crate) classes: BTreeMap<String, String>,
     pub(crate) models: BTreeMap<String, String>,
     pub(crate) types: BTreeMap<String, Ty>,
+    pub(crate) extensions: Extensions,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Extensions {
+    pub(crate) directives: BTreeSet<String>,
+    pub(crate) conditions: BTreeSet<String>,
+    pub(crate) include_aliases: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -243,6 +252,9 @@ impl Value {
     pub(crate) fn echo(self) -> String {
         if let Some(echo) = self.collection_echo {
             return echo;
+        }
+        if let Some(arithmetic) = self.arithmetic {
+            return arithmetic.lower(|value| format!("php::echo({value})"), None);
         }
         match self.ty {
             Ty::Bool
@@ -1185,7 +1197,11 @@ impl<'a> Translator<'a> {
             operands: format!("{}, {}", left.code, right.code),
             test,
         };
-        let mut result = Value::new(arithmetic.lower(str::to_owned, None), Ty::PhpValue).at(90);
+        // A prop, binding or helper argument still needs the actual number.
+        // Look up each arm's one value through the dynamic array helper so
+        // both arms type-check without casting the integer to a float.
+        let code = arithmetic.lower(|value| format!("arr::get([{value}], 0)"), None);
+        let mut result = Value::new(code, Ty::PhpValue).at(90);
         result.arithmetic = Some(Box::new(arithmetic));
         result
     }

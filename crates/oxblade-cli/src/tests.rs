@@ -12,6 +12,10 @@ fn example_snapshots() {
     let mut fragments = 0;
     let mut exact_examples = 0;
     let mut exact_fragments = 0;
+    let config = Config {
+        extensions: fixture_extensions(false),
+        ..Config::default()
+    };
     for section in EXAMPLES.split("\n### ").skip(1) {
         let heading = section.lines().next().unwrap();
         let chapter = section.split("\n## ").next().unwrap();
@@ -41,7 +45,7 @@ fn example_snapshots() {
         for (i, (php, expected)) in pairs.into_iter().enumerate() {
             fragments += 1;
             let file = format!("example-{examples:02}-{i}.blade.php");
-            let (generated, report, _) = migration::migrate(php, &file, &Config::default());
+            let (generated, report, _) = migration::migrate(php, &file, &config);
             writeln!(snapshot, "=== {examples:02}.{i} {heading} ===\n{generated}").unwrap();
             if generated == expected {
                 exact_fragments += 1;
@@ -61,6 +65,56 @@ fn example_snapshots() {
             "{exact_examples}/{examples} complete examples exactly match\n{exact_fragments}/{fragments} Blade fragments exactly match\n\n{comparisons}"
         )
     );
+}
+
+fn fixture_extensions(extended: bool) -> crate::php::Extensions {
+    // Match the common registrations in both conformance adapters.
+    let mut directives = vec!["money"];
+    if extended {
+        directives.extend(["pair", "badge"]);
+    }
+    crate::php::Extensions {
+        directives: directives.into_iter().map(str::to_owned).collect(),
+        conditions: ["weekend".to_owned()].into(),
+        include_aliases: ["fixtureRow".to_owned()].into(),
+    }
+}
+
+#[test]
+fn configured_blade_extensions_translate_only_registered_arguments() {
+    let config = toml::from_str::<Config>(
+        r#"
+[extensions]
+directives = ["money"]
+conditions = ["weekend"]
+include_aliases = ["fixtureRow"]
+"#,
+    )
+    .unwrap();
+    let input = r#"@money( $totalPrice )
+@weekend($dayOfWeek)@elseweekend($nextDay)@endweekend
+@unlessweekend($holiday)@endweekend
+@fixtureRow(['row' => $currentRow]) @fixtureRow([])
+<x-demo @money($totalPrice) @click="load()"/>
+@Money($notRegistered) @fixturerow($unchanged) @elseother($unchanged)
+<style>@media (min-width: 40em) {}</style>
+@@money($escaped)
+"#;
+    let expected = r#"@money( total_price )
+@weekend(day_of_week)@elseweekend(next_day)@endweekend
+@unlessweekend(holiday)@endweekend
+@fixtureRow({ row: current_row }) @fixtureRow({})
+<x-demo @money(total_price) @click="load()"/>
+@Money($notRegistered) @fixturerow($unchanged) @elseother($unchanged)
+<style>@media (min-width: 40em) {}</style>
+@@money($escaped)
+"#;
+    let (output, report, _) = migration::migrate(input, "registered.blade.php", &config);
+    assert_eq!(report.pending, 0, "{output}");
+    assert_eq!(output, expected);
+    let (output, report, _) =
+        migration::migrate("@money(exec($value))", "registered.blade.php", &config);
+    assert_eq!(report.pending, 1, "{output}");
 }
 
 #[test]

@@ -150,7 +150,7 @@ expression: snapshot
 <p>{{ todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n$cities->mapWithKeys(fn ($c) => [$c->slug => $c->score])->toJson()') }}</p>
 
 === 27.0 Aggregates ===
-<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { php::intval(__blade_lhs) * php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) * php::floatval(__blade_rhs) })(c.amount, 12))) }}/year</p>
+<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { arr::get([php::intval(__blade_lhs) * php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) * php::floatval(__blade_rhs)], 0) })(c.amount, 12))) }}/year</p>
 
 === 28.0 Chunks for a grid ===
 @foreach (_migration_item in todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n@foreach ($photos->chunk(2) as $row)'))
@@ -264,7 +264,7 @@ expression: snapshot
 
 === 43.0 Shorthand, Alpine and bare attributes ===
 <x-demo-badge :$count pill x-show="open" ::class="{ 'is-new': fresh }" />
-<x-demo-badge :count="(|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { php::intval(__blade_lhs) * php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) * php::floatval(__blade_rhs) })(count, 2)" />
+<x-demo-badge :count="(|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { arr::get([php::intval(__blade_lhs) * php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) * php::floatval(__blade_rhs)], 0) })(count, 2)" />
 
 === 43.1 Shorthand, Alpine and bare attributes ===
 @props(count = 0, pill = false)
@@ -385,8 +385,8 @@ expression: snapshot
 <p>@choice('{0} No cities|{1} One city|[2,*] :count cities', n) · {{ trans_choice('{0} No cities|{1} One city|[2,*] :count cities', 0) }}</p>
 
 === 57.0 Custom directives and conditions ===
-<p>@money($price)</p>
-@weekend($day)<p>Closed</p>@elseweekend('Sun')<p>Sunday</p>@else<p>Open</p>@endweekend
+<p>@money(price)</p>
+@weekend(day)<p>Closed</p>@elseweekend('Sun')<p>Sunday</p>@else<p>Open</p>@endweekend
 
 === 58.0 Fragments for htmx ===
 <ul id="results">
@@ -412,7 +412,7 @@ expression: snapshot
     @code
         let score = round(php::floatval(city.score) / 10.0, 1);
         let tone = if score >= 8.0 { 'ok' } else if score >= 6.0 { 'warn' } else { 'bad' };
-        let monthly = (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { php::intval(__blade_lhs) + php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) + php::floatval(__blade_rhs) })((|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { php::intval(__blade_lhs) + php::intval(__blade_rhs) } else { php::floatval(__blade_lhs) + php::floatval(__blade_rhs) })(city.costs['rent'], city.costs['food']), city.costs['coworking']);
+        let monthly = (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { arr::get([php::intval(__blade_lhs) + php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) + php::floatval(__blade_rhs)], 0) })((|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { arr::get([php::intval(__blade_lhs) + php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) + php::floatval(__blade_rhs)], 0) })(city.costs['rent'], city.costs['food']), city.costs['coworking']);
     @endcode
     <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ php::echo(city.slug) }}">
         <header>

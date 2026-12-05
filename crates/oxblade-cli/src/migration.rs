@@ -12,8 +12,8 @@ use crate::{
     analysis::{CallSite, Fragment},
     calls::{fallback_expr, join, translation_arguments},
     php::{
-        Config, Issue, Result, Translator, Ty, UNSUPPORTED, Value, check_php_calls, closure_arity,
-        direct, identifier, literal_string, name, parse,
+        Config, Extensions, Issue, Result, Translator, Ty, UNSUPPORTED, Value, check_php_calls,
+        closure_arity, direct, identifier, literal_string, name, parse,
     },
     reader::{self, Kind, Token},
     report::{FileReport, Todo, Warning},
@@ -48,7 +48,7 @@ pub(crate) fn migrate(
             .scopes
             .iter()
             .rev()
-            .find(|scope| conditional_closer(scope.closer))
+            .find(|scope| scope.conditional)
     {
         let start = scope.start;
         let original = &source[start..scope.end];
@@ -75,7 +75,8 @@ struct Migration<'a> {
 }
 
 struct TemplateScope {
-    closer: &'static str,
+    closer: String,
+    conditional: bool,
     state: Scope,
     start: usize,
     end: usize,
@@ -216,7 +217,35 @@ impl Migration<'_> {
             }
             Kind::Directive { name, args } => {
                 let lower = name.to_ascii_lowercase();
-                if !reader::laravel_directive(&lower) {
+                let extension = extension_directive(&self.translator.config.extensions, name);
+                if let Some(extension) = extension {
+                    match extension {
+                        ExtensionDirective::Open(condition) => self.scopes.push(TemplateScope {
+                            closer: format!("end{condition}"),
+                            conditional: true,
+                            state: self.translator.scope(),
+                            start: offset,
+                            end: offset + raw.len(),
+                        }),
+                        ExtensionDirective::Branch(condition) => {
+                            if let Some(scope) = self.scopes.last()
+                                && scope.closer.strip_prefix("end") == Some(condition)
+                            {
+                                self.translator.restore(scope.state.clone());
+                            }
+                        }
+                        ExtensionDirective::Close => {
+                            self.scope_boundary(name);
+                            // Laravel's condition closer discards its operands.
+                            if let Some(args) = args {
+                                self.report.converted += 1;
+                                return raw[..args.start - 1].trim_end().into();
+                            }
+                            return raw.into();
+                        }
+                        ExtensionDirective::Inline | ExtensionDirective::IncludeAlias => {}
+                    }
+                } else if !reader::laravel_directive(&lower) {
                     if args.as_ref().is_some_and(|args| {
                         let args = &raw[args.clone()];
                         args.contains("{{") || args.contains("{!!")
@@ -238,32 +267,37 @@ impl Migration<'_> {
                     return raw.into();
                 }
                 if let Some(args) = args {
-                    if name.eq_ignore_ascii_case("php") {
+                    if extension.is_none() && name.eq_ignore_ascii_case("php") {
                         return self.php_block(raw, &raw[args.clone()], offset);
                     }
-                    if name.eq_ignore_ascii_case("case")
+                    if extension.is_none()
+                        && name.eq_ignore_ascii_case("case")
                         && let Some(n) = self.case_numbers.remove(&offset)
                     {
                         self.report.converted += 1;
                         return replace(raw, args.clone(), &n.to_string());
                     }
-                    if lower == "elseif" {
+                    if extension.is_none() && lower == "elseif" {
                         self.scope_boundary(&lower);
                     }
                     let previous = self.translator.scope();
                     self.translator.line = self.line(offset + args.start);
                     let result = directive_with_body(
                         &mut self.translator,
-                        &lower,
+                        if extension.is_some() { name } else { &lower },
                         &raw[args.clone()],
                         loop_body,
+                        extension,
                     );
-                    if lower == "error" {
+                    if extension.is_none() && lower == "error" {
                         self.translator.declared.insert("message".into());
                     }
-                    if let Some(closer) = scope_closer(&lower) {
+                    if extension.is_none()
+                        && let Some(closer) = scope_closer(&lower)
+                    {
                         self.scopes.push(TemplateScope {
-                            closer,
+                            closer: closer.into(),
+                            conditional: conditional_closer(closer),
                             state: previous,
                             start: offset,
                             end: offset + raw.len(),
@@ -278,6 +312,9 @@ impl Migration<'_> {
                         ))
                     })
                 } else {
+                    if extension.is_some() {
+                        return raw.into();
+                    }
                     let closer = self.scope_boundary(&lower);
                     if let Some(closer) = closer
                         && closer != lower
@@ -346,7 +383,9 @@ impl Migration<'_> {
                 && let Some((len, kind)) = reader::at(tail, raw[..pos].chars().next_back())
                 && match &kind {
                     Kind::Directive { name, args } => {
-                        reader::laravel_directive(name)
+                        (reader::laravel_directive(name)
+                            || extension_directive(&self.translator.config.extensions, name)
+                                .is_some())
                             && (args.is_some()
                                 || !tail[len..].trim_start().starts_with(['=', '.', '-', ':']))
                     }
@@ -454,12 +493,12 @@ impl Migration<'_> {
         output
     }
 
-    fn scope_boundary(&mut self, name: &str) -> Option<&'static str> {
+    fn scope_boundary(&mut self, name: &str) -> Option<String> {
         let scope = self.scopes.last()?;
         let closes =
-            scope.closer == name || conditional_closer(name) && conditional_closer(scope.closer);
+            scope.closer == name || conditional_closer(name) && conditional_closer(&scope.closer);
         let branches = match name {
-            "elseif" | "else" => conditional_closer(scope.closer),
+            "elseif" | "else" => scope.conditional,
             "empty" => scope.closer == "endforelse",
             _ => false,
         };
@@ -792,9 +831,10 @@ fn directive_with_body(
     directive: &str,
     raw: &str,
     loop_body: Option<&str>,
+    extension: Option<ExtensionDirective<'_>>,
 ) -> Result<String> {
-    match directive {
-        "foreach" | "forelse" | "for" => {
+    match (directive, extension) {
+        ("foreach" | "forelse" | "for", None) => {
             let keyword = if directive == "for" { "for" } else { "foreach" };
             let source = format!("<?php\n{keyword} ({raw}\n) {{}}");
             with_php(translator, &source, directive, |t, stmts| match stmts {
@@ -805,7 +845,7 @@ fn directive_with_body(
                 _ => Err(UNSUPPORTED),
             })
         }
-        "unset" => {
+        ("unset", None) => {
             let source = format!("<?php\nunset({raw}\n);");
             with_php(translator, &source, directive, |t, stmts| {
                 let [Statement::OpeningTag(_), Statement::Unset(unset)] = stmts else {
@@ -832,7 +872,18 @@ fn directive_with_body(
                 let Expression::Call(Call::Function(call)) = stmt.expression else {
                     return Err(UNSUPPORTED);
                 };
-                directive_args(t, directive, &call.argument_list)
+                if let Some(extension) = extension {
+                    let mut values = t.arguments(&call.argument_list)?;
+                    if matches!(extension, ExtensionDirective::IncludeAlias)
+                        && let [value] = values.as_mut_slice()
+                        && value.code == "[]"
+                    {
+                        *value = Value::new("{}", Ty::Map);
+                    }
+                    Ok(join(&values))
+                } else {
+                    directive_args(t, directive, &call.argument_list)
+                }
             })
         }
     }
@@ -1182,6 +1233,39 @@ fn fallback_expr_in_attribute(
 ) -> String {
     fallback_expr(raw, issue, inner_quote)
         .replace(outer_quote, &format!("\\u{{{:x}}}", u32::from(outer_quote)))
+}
+
+#[derive(Clone, Copy)]
+enum ExtensionDirective<'a> {
+    Inline,
+    IncludeAlias,
+    Open(&'a str),
+    Branch(&'a str),
+    Close,
+}
+
+fn extension_directive<'a>(
+    extensions: &Extensions,
+    name: &'a str,
+) -> Option<ExtensionDirective<'a>> {
+    use ExtensionDirective::*;
+    if extensions.directives.contains(name) {
+        return Some(Inline);
+    }
+    if extensions.include_aliases.contains(name) {
+        return Some(IncludeAlias);
+    }
+    if extensions.conditions.contains(name) {
+        return Some(Open(name));
+    }
+    let registered_suffix = |prefix| {
+        name.strip_prefix(prefix)
+            .filter(|condition| extensions.conditions.contains(*condition))
+    };
+    registered_suffix("unless")
+        .map(Open)
+        .or_else(|| registered_suffix("else").map(Branch))
+        .or_else(|| registered_suffix("end").map(|_| Close))
 }
 
 fn conditional_closer(name: &str) -> bool {
