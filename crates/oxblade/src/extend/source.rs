@@ -50,7 +50,7 @@ pub(crate) fn compile(
         text: text.into_owned(),
         mapping: Vec::new(),
     };
-    let tokens = match expansion.tokens(tokens, 0) {
+    let mut tokens = match expansion.tokens(tokens, 0) {
         Ok(tokens) => tokens,
         Err(error) => {
             let file = add_source(sources, source, expansion.text)?;
@@ -60,25 +60,26 @@ pub(crate) fn compile(
             return Err(error);
         }
     };
-    let file = add_source(sources, source, expansion.text)?;
-    if table.has_regions() {
-        sources.map_generated(file, expansion.mapping.clone());
-    }
-    let text = sources.source(file).ok_or_else(source_limit)?;
     if !table.has_regions() {
         // Preserve the legacy path for generated token streams.
+        let file = add_source(sources, source, expansion.text)?;
+        let text = sources.source(file).ok_or_else(source_limit)?;
         return Program::compile_tokens(file, text, table, &tokens).map(Arc::new);
     }
-    let prepared = Source::new(&source.name, text);
-    compile_prepared(
-        loader,
-        source,
-        &prepared,
-        file,
-        table,
-        Some((&tokens, &expansion.mapping)),
-        || Program::compile_tokens(file, text, table, &tokens),
-    )
+    let prepared = Source::new(&source.name, expansion.text);
+    let input = region_input(source, &prepared.text, Some((&tokens, &expansion.mapping)));
+    let registered = sources
+        .add_revision(input.revision, &prepared.name, &prepared.text)
+        .ok_or_else(source_limit)?;
+    sources.map_generated(registered, expansion.mapping);
+    if file != registered {
+        for token in &mut tokens {
+            map_token_spans(token, |span| span.file = registered);
+        }
+    }
+    compile_prepared(loader, &prepared, registered, table, Some(input), || {
+        Program::compile_tokens(registered, &prepared.text, table, &tokens)
+    })
 }
 
 fn compile_plain(
@@ -88,15 +89,26 @@ fn compile_plain(
     text: &str,
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
-    let file = add_source(sources, source, text)?;
-    if text == source.text.as_ref() {
-        compile_program(loader, source, file, table)
+    let input = table
+        .has_regions()
+        .then(|| region_input(source, text, None));
+    let file = if let Some(input) = input {
+        sources
+            .add_revision(input.revision, &source.name, text)
+            .ok_or_else(source_limit)?
     } else {
-        let prepared = Source::new(&source.name, text);
-        compile_prepared(loader, source, &prepared, file, table, None, || {
-            Program::compile(file, text, table)
-        })
-    }
+        add_source(sources, source, text)?
+    };
+    let transformed;
+    let prepared = if text == source.text.as_ref() {
+        source
+    } else {
+        transformed = Source::new(&source.name, text);
+        &transformed
+    };
+    compile_prepared(loader, prepared, file, table, input, || {
+        Program::compile(file, text, table)
+    })
 }
 
 pub(crate) fn compile_program(
@@ -105,30 +117,32 @@ pub(crate) fn compile_program(
     file: FileId,
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
-    compile_prepared(loader, source, source, file, table, None, || {
+    let input = table
+        .has_regions()
+        .then(|| region_input(source, &source.text, None));
+    compile_prepared(loader, source, file, table, input, || {
         Program::compile(file, &source.text, table)
     })
 }
 
 type DiagnosticMapping<'a> = (&'a [Token], &'a [(Range<u32>, u32)]);
 
-fn compile_prepared(
-    loader: &impl Loader,
+#[derive(Clone, Copy)]
+struct RegionInput {
+    raw: [u8; 32],
+    revision: [u8; 32],
+    transformed: bool,
+}
+
+fn region_input(
     original: &Source,
-    prepared: &Source,
-    file: FileId,
-    table: &DirectiveTable,
+    text: &str,
     mapping: Option<DiagnosticMapping<'_>>,
-    mut compile: impl FnMut() -> Result<Program>,
-) -> Result<Arc<Program>> {
-    let config = &table.compile_config;
-    if !table.has_regions() {
-        return loader.compile_with_config(prepared, file, config, &mut compile);
-    }
+) -> RegionInput {
     let raw = source_revision(original);
     let mut digest = blake3::Hasher::new();
     hash_field(&mut digest, &raw);
-    hash_field(&mut digest, prepared.text.as_bytes());
+    hash_field(&mut digest, text.as_bytes());
     if let Some((tokens, origins)) = mapping {
         // Equal prepared bytes can map to different authored call sites, or have
         // their generated tokens delivered to the parser in a different order.
@@ -147,17 +161,35 @@ fn compile_prepared(
     } else {
         digest.update(&[0]);
     }
-    let revision = *digest.finalize().as_bytes();
+    RegionInput {
+        raw,
+        revision: *digest.finalize().as_bytes(),
+        transformed: mapping.is_some() || text != original.text.as_ref(),
+    }
+}
+
+fn compile_prepared(
+    loader: &impl Loader,
+    prepared: &Source,
+    file: FileId,
+    table: &DirectiveTable,
+    input: Option<RegionInput>,
+    mut compile: impl FnMut() -> Result<Program>,
+) -> Result<Arc<Program>> {
+    let config = &table.compile_config;
+    let Some(input) = input else {
+        return loader.compile_with_config(prepared, file, config, &mut compile);
+    };
     let transformed;
-    let config = if mapping.is_some() || !std::ptr::eq(original, prepared) {
-        transformed = config.with_region_input_revision(revision);
+    let config = if input.transformed {
+        transformed = config.with_region_input_revision(input.revision);
         &transformed
     } else {
         config
     };
     loader.compile_with_config(prepared, file, config, &mut || {
         let mut program = compile()?;
-        program.revision = Some((raw, revision));
+        program.revision = Some((input.raw, input.revision));
         Ok(program)
     })
 }
@@ -310,28 +342,31 @@ impl Expansion<'_> {
 }
 
 fn shifted(mut token: Token, offset: u32) -> Token {
-    fn shift(span: &mut Span, offset: u32) {
+    map_token_spans(&mut token, |span| {
         span.start += offset;
         span.end += offset;
-    }
-    shift(&mut token.span, offset);
+    });
+    token
+}
+
+fn map_token_spans(token: &mut Token, map: impl Fn(&mut Span)) {
+    map(&mut token.span);
     match &mut token.kind {
         TokenKind::Directive(_, Some(span))
         | TokenKind::Echo(_, span)
         | TokenKind::Verbatim(span)
         | TokenKind::Code(span)
         | TokenKind::Php(span)
-        | TokenKind::RawPhp(span) => shift(span, offset),
+        | TokenKind::RawPhp(span) => map(span),
         TokenKind::Escaped { head, arguments } => {
-            shift(head, offset);
+            map(head);
             if let Some(arguments) = arguments {
-                shift(arguments, offset);
+                map(arguments);
             }
         }
-        TokenKind::Tag(tag) => shift(&mut tag.attributes, offset),
+        TokenKind::Tag(tag) => map(&mut tag.attributes),
         _ => {}
     }
-    token
 }
 
 fn substitute(template: &str, raw_args: Option<Span>, call: Span, text: &str) -> Result<String> {

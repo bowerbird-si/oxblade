@@ -1107,3 +1107,149 @@ fn precompile_rejects_code_transfers_in_expression_blocks_without_a_loop() {
         );
     }
 }
+
+#[test]
+fn unused_region_preserves_implicit_once_across_evicted_source_variants() {
+    struct AliasedSources {
+        generated: bool,
+    }
+
+    impl Loader for AliasedSources {
+        fn load(&self, name: &str) -> Result<Source> {
+            match name {
+                "page" => Ok(Source::new(
+                    "page",
+                    "@include('a')@include('b')@include('a')",
+                )),
+                "a" => Ok(Source::new(
+                    "aliased",
+                    if self.generated {
+                        "@stamp()"
+                    } else {
+                        "@once()<b>A</b>@endonce"
+                    },
+                )),
+                "b" => Ok(Source::new("aliased", "{{-- nothing --}}")),
+                _ => Err(missing_view(name)),
+            }
+        }
+    }
+
+    for generated in [false, true] {
+        let build = || {
+            let builder = Environment::builder(AliasedSources { generated });
+            if generated {
+                builder
+                    .directive("stamp", "@once()<b>A</b>@endonce")
+                    .unwrap()
+            } else {
+                builder
+            }
+        };
+        let legacy = build().build().render("page", ValueMap::new()).unwrap();
+        let registered = build()
+            .region_fn("unusedPart", "endUnusedPart", REG, |_| {
+                panic!("unused directive")
+            })
+            .build()
+            .render("page", ValueMap::new())
+            .unwrap();
+        assert_eq!(legacy, "<b>A</b>");
+        assert_eq!(registered, legacy, "generated: {generated}");
+    }
+}
+
+#[test]
+fn checker_models_the_optional_request_user_inside_an_isolated_region_child() {
+    use oxblade::{
+        ast::Template,
+        check::{Checker, ComponentDefinition, DiagnosticKind, Resolver, Scope},
+        shape::{TypeDesc, TypeRegistry},
+    };
+
+    struct Child(Template);
+    impl Resolver for Child {
+        fn include(&self, name: &str) -> Option<&Template> {
+            (name == "child").then_some(&self.0)
+        }
+
+        fn component(&self, _: &str) -> Option<ComponentDefinition<'_>> {
+            None
+        }
+    }
+
+    let page = "@part()@includeIsolated('child')@endpart";
+    let child = "{{ user }}";
+    let env = Environment::builder(MemoryLoader::new().view("page", page).view("child", child))
+        .region_fn("part", "endpart", REG, passthrough)
+        .build();
+    let mut sources = SourceMap::new();
+    let page = env
+        .parse_source(&Source::new("page", page), &mut sources)
+        .unwrap();
+    let child = env
+        .parse_source(&Source::new("child", child), &mut sources)
+        .unwrap();
+    assert!(page.errors.is_empty() && child.errors.is_empty());
+    let resolver = Child(child.template);
+    let types = TypeRegistry::default();
+    let mut checker = Checker::new(&types, &sources, &resolver);
+    // The host can describe the request-user type without making other app data visible.
+    checker.shared.insert("user".into(), TypeDesc::String);
+    let report = checker.check(&page.template, &Scope::new());
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.kind == DiagnosticKind::Error),
+        "{report:?}"
+    );
+    let request = RequestContext {
+        user: Some(Value::string("Ada")),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("page", [], &request, None).unwrap(),
+        "Ada"
+    );
+    assert_eq!(
+        env.render("page", ValueMap::new()).unwrap_err().kind,
+        ErrorKind::Render
+    );
+}
+
+#[test]
+fn default_request_charges_both_region_opener_evaluation_sites() {
+    let env = Environment::builder(
+        MemoryLoader::new().view("page", "@part(items: [1, 2])@endpart\n@let(after = [3])"),
+    )
+    .options(oxblade::engine::Options {
+        limits: Limits {
+            expansion: 5,
+            ..Limits::default()
+        },
+        ..Default::default()
+    })
+    .region_fn("part", "endpart", REG, |region| {
+        let before = region.budget().remaining_expansion();
+        let caller = region.eval_caller_args()?;
+        assert_eq!(
+            caller.args().iter_labeled().next().unwrap().0,
+            Some("items")
+        );
+        let after_caller = region.budget().remaining_expansion();
+        assert_eq!(before - after_caller, 2);
+        let capture = region.render_body(ValueMap::new(), |prologue| {
+            let body = prologue.eval_opener()?;
+            assert!(matches!(
+                body.args().values(),
+                [Value::List(items)] if matches!(items.as_slice(), [Value::Int(1), Value::Int(2)])
+            ));
+            Ok(())
+        })?;
+        assert_eq!(after_caller - region.budget().remaining_expansion(), 3);
+        region.out().write_body(capture)
+    })
+    .build();
+    assert_eq!(env.render("page", ValueMap::new()).unwrap(), "");
+}

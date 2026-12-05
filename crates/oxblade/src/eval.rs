@@ -441,6 +441,13 @@ impl<'a> Evaluator<'a> {
         self.shared_budget
     }
 
+    pub(crate) fn with_shared_budget<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = std::mem::replace(&mut self.shared_budget, true);
+        let result = run(self);
+        self.shared_budget = previous;
+        result
+    }
+
     pub(crate) fn charge_expansion(&self, entries: usize) -> Result<()> {
         if self.shared_budget {
             self.budget.charge_expansion(entries)?;

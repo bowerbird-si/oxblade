@@ -176,7 +176,9 @@ impl<'r, 'a> Region<'r, 'a> {
                 self.span,
             )
         })?;
-        caller.directive_arguments(self.args).map(EvaluatedArgs)
+        caller
+            .with_shared_budget(|eval| eval.directive_arguments(self.args))
+            .map(EvaluatedArgs)
     }
 
     /// Renders the body in a fresh scope after running an optional package prologue.

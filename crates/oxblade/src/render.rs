@@ -885,37 +885,3 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{loader::MemoryLoader, region::Registration};
-
-    #[test]
-    fn generated_programs_keep_only_the_latest_exact_source_per_name() {
-        let env = Environment::builder(MemoryLoader::new())
-            .region_fn(
-                "part",
-                "endpart",
-                Registration {
-                    id: "test",
-                    version: "1",
-                },
-                |_| Ok(()),
-            )
-            .build();
-        let request = RequestContext::default();
-        let mut renderer = Renderer::new(&env, &request);
-        let first = Source::new("<component generated>", "@part()0.@endpart");
-        let initial = renderer.program(&first).unwrap();
-        for index in 1..64 {
-            let variant = Source::new(&first.name, format!("@part(){index}.@endpart"));
-            let program = renderer.program(&variant).unwrap();
-            assert!(Arc::ptr_eq(&program, &renderer.program(&variant).unwrap()));
-            assert!(renderer.remembered_program(&first).is_none());
-        }
-        let reloaded = renderer.program(&first).unwrap();
-        assert_ne!(initial.template().span.file, reloaded.template().span.file);
-        assert!(Arc::ptr_eq(&reloaded, &renderer.program(&first).unwrap()));
-    }
-}

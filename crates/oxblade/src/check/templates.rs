@@ -671,6 +671,13 @@ impl Run<'_, '_> {
         let mut scope = Environment::default();
         scope.region_isolation = true;
         scope.bind("errors".into(), Ty::Errors, false);
+        let user = self
+            .config
+            .shared
+            .bindings
+            .get("user")
+            .map_or(Ty::Any, |ty| Ty::shape(ty.clone(), Direction::Serialize));
+        scope.bind("user".into(), user.optional(), false);
         scope
     }
 
@@ -816,8 +823,11 @@ impl Run<'_, '_> {
         if props.peek().is_none() {
             return caller;
         }
-        let mut scope = Environment::default();
-        scope.region_isolation = caller.region_isolation;
+        let mut scope = if caller.region_isolation {
+            self.isolated_root(true)
+        } else {
+            Environment::default()
+        };
         scope.untyped = caller.untyped;
         scope.optional_slots = caller.optional_slots;
         scope.dynamic_slots = caller.dynamic_slots;
