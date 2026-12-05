@@ -2,6 +2,7 @@
 
 use crate::error::Result;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -26,6 +27,44 @@ impl Source {
     }
 }
 
+/// The engine's compilation settings that partition a loader's program cache.
+///
+/// Clones share their settings. Use the complete value as a cache key alongside
+/// the prepared source and span file ID rather than inspecting individual settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CompileConfig(Arc<CompileSettings>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct CompileSettings {
+    tag_namespaces: BTreeMap<String, String>,
+    component_tags_disabled: bool,
+}
+
+impl CompileConfig {
+    /// Returns whether this configuration uses the default compilation settings.
+    pub fn is_default(&self) -> bool {
+        *self.0 == CompileSettings::default()
+    }
+
+    pub(crate) fn tag_namespaces(&self) -> &BTreeMap<String, String> {
+        &self.0.tag_namespaces
+    }
+
+    pub(crate) fn register_tag_namespace(&mut self, namespace: String, prefix: String) {
+        Arc::make_mut(&mut self.0)
+            .tag_namespaces
+            .insert(namespace, prefix);
+    }
+
+    pub(crate) fn component_tags_enabled(&self) -> bool {
+        !self.0.component_tags_disabled
+    }
+
+    pub(crate) fn disable_component_tags(&mut self) {
+        Arc::make_mut(&mut self.0).component_tags_disabled = true;
+    }
+}
+
 /// Resolves a view name to its source. Implementations own namespace and path lookup.
 pub trait Loader {
     /// Loads a view by its logical name.
@@ -33,8 +72,9 @@ pub trait Loader {
 
     /// Compiles a prepared source or reuses a program for its exact source and span file ID.
     ///
-    /// The callback uses the environment's directives. Cache entries must be scoped to a
-    /// configuration whose compilation rules agree.
+    /// The engine uses this hook only for the default [`CompileConfig`]. The callback
+    /// uses the environment's directives. Cache entries must be scoped to compatible
+    /// directive registrations.
     fn compile(
         &self,
         _source: &Source,
@@ -44,20 +84,23 @@ pub trait Loader {
         compile().map(Arc::new)
     }
 
-    /// Compiles a view with custom tag namespaces in its configuration.
+    /// Compiles a prepared source with the engine's compilation settings.
     ///
-    /// The default compiles without using [`Self::compile`]'s cache, which may not know
-    /// about namespaces. An overriding cache must include both the namespace-to-prefix
-    /// map and the component tag enablement flag in its key.
-    fn compile_with_tag_namespaces(
+    /// The default implementation delegates to [`Self::compile`] for the default
+    /// configuration and calls the compiler directly for any other configuration.
+    /// A shared cache must include the complete configuration in its key.
+    fn compile_with_config(
         &self,
-        _source: &Source,
-        _file: crate::span::FileId,
-        _tag_namespaces: &std::collections::BTreeMap<String, String>,
-        _component_tags_disabled: bool,
+        source: &Source,
+        file: crate::span::FileId,
+        config: &CompileConfig,
         compile: &mut dyn FnMut() -> Result<crate::compile::Program>,
     ) -> Result<Arc<crate::compile::Program>> {
-        compile().map(Arc::new)
+        if config.is_default() {
+            self.compile(source, file, compile)
+        } else {
+            compile().map(Arc::new)
+        }
     }
 
     /// Observes a render failure while the render's source map is still available.

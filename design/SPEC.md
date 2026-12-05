@@ -1963,8 +1963,14 @@ attribute and slot rules, including `<x-slot:title>` for a named slot. Their clo
 tags must match the written namespace and local name. Unregistered namespace tags
 are plain text. Names are case-sensitive and must start with an ASCII letter,
 followed by ASCII letters, digits, underscores, hyphens or dots. The lexer reserves
-`x` and names beginning with `x-`. The namespace mapping is part of the compilation
-cache key. Invoked tag names are not view cache keys.
+`x` and names beginning with `x-`. Namespaced tags follow the x-tag lexer rules
+inside verbatim blocks, Blade comments, scripts and styles. Unregistered namespace
+tags such as `<svg:rect>`, `<o:p>` and `<v:shape>` stay as written.
+
+The engine supplies an opaque `CompileConfig` to `Loader::compile_with_config`.
+Shared program caches key by that full configuration, including the namespace
+mapping and component tag enablement. The default hook uses `Loader::compile`
+only for default settings. Invoked tag names are not view cache keys.
 
 ```rust
 use oxblade::{engine::Environment, extend::PrefixComponentRender, loader::MemoryLoader};

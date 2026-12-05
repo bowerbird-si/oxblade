@@ -82,17 +82,7 @@ pub(crate) fn compile_program(
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
     let mut compile = || Program::compile(file, &source.text, table);
-    if table.tag_namespaces.is_empty() {
-        loader.compile(source, file, &mut compile)
-    } else {
-        loader.compile_with_tag_namespaces(
-            source,
-            file,
-            &table.tag_namespaces,
-            table.component_tags_disabled,
-            &mut compile,
-        )
-    }
+    loader.compile_with_config(source, file, &table.compile_config, &mut compile)
 }
 
 fn add_source(sources: &mut SourceMap, source: &Source, text: impl Into<String>) -> Result<FileId> {

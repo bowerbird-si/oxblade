@@ -57,7 +57,7 @@ crate root.
 | `error` | `Error` (kind, message, span, help, chain of views and components), `Result<T>` |
 | `ast` | `Template`, `Node`, `Expr`, `Stmt`, `Pattern`, `ComponentAttr`, `DirectiveName` |
 | `value` | `Value<'a>`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Html` (trusted), borrowed `Json(&'a serde_json::Value)`, `List`, `Map` (ordered), `Object(Rc<dyn Object<'a>>)` for engine objects (loop, slot, attribute bag, date, paginator, errors, closure) |
-| `loader` | `trait Loader { fn load(&self, name: &str) -> Result<Source>; }` with namespaces, index components and anonymous component paths. The optional `compile_with_tag_namespaces` hook scopes shared caches to the configured tag namespace map and enablement. |
+| `loader` | `trait Loader { fn load(&self, name: &str) -> Result<Source>; }` with namespaces, index components and anonymous component paths. The defaulted `compile_with_config` hook scopes shared caches by opaque `CompileConfig`. |
 | `engine` | `Environment` builder and `render(name, data) -> Result<String>` |
 
 ## Ownership

@@ -6,6 +6,7 @@
 use crate::{
     ast::{DirectiveName, EchoKind},
     error::{Error, ErrorKind},
+    loader::CompileConfig,
     span::{FileId, Span},
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -19,8 +20,7 @@ use ends::{Ends, Scan};
 pub struct DirectiveTable {
     directives: HashMap<String, bool>,
     conditions: HashSet<String>,
-    pub(crate) component_tags_disabled: bool,
-    pub(crate) tag_namespaces: BTreeMap<String, String>,
+    pub(crate) compile_config: CompileConfig,
 }
 
 impl DirectiveTable {
@@ -30,7 +30,7 @@ impl DirectiveTable {
     }
 
     pub(crate) fn disable_component_tags(&mut self) {
-        self.component_tags_disabled = true;
+        self.compile_config.disable_component_tags();
     }
 
     /// Registers a case-sensitive inline directive. The newline flag models W2 for its expansion.
@@ -244,7 +244,7 @@ pub fn lex(file: FileId, source: &str, table: &DirectiveTable, mode: Mode) -> Le
     lexer.raw_blocks("php", TokenKind::Php, true);
     lexer.raw_blocks("code", TokenKind::Code, true);
     lexer.comments();
-    if !table.component_tags_disabled {
+    if table.compile_config.component_tags_enabled() {
         lexer.tags();
     }
     lexer.statements();
@@ -404,14 +404,20 @@ impl Lexer<'_> {
         if rest.starts_with(b"x-") || rest.starts_with(b"x:") {
             return Some((at + 2, None));
         }
-        if self.table.tag_namespaces.is_empty() || !rest.first()?.is_ascii_alphabetic() {
+        if self.table.compile_config.tag_namespaces().is_empty()
+            || !rest.first()?.is_ascii_alphabetic()
+        {
             return None;
         }
         let end = take_while(&self.masked, at, namespace_name_byte);
         if self.masked.get(end) != Some(&b':') {
             return None;
         }
-        let prefix = self.table.tag_namespaces.get(self.source.get(at..end)?)?;
+        let prefix = self
+            .table
+            .compile_config
+            .tag_namespaces()
+            .get(self.source.get(at..end)?)?;
         Some((end + 1, Some(prefix)))
     }
 

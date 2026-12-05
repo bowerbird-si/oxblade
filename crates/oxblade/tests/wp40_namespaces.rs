@@ -238,3 +238,119 @@ fn extensions_read_supplied_request_facts_and_defaults() {
         "production|production|production",
     );
 }
+
+#[test]
+fn namespace_tags_respect_the_same_lexical_contexts_as_x_tags() {
+    let env = Environment::builder(MemoryLoader::new())
+        .tag_namespace("wire", "package")
+        .unwrap()
+        .component_prefix("package", |_, _, _, out| {
+            out.raw("rendered")?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+    let render = |source: &str| env.render_str(source, Default::default()).unwrap();
+    let check = |source: &str, expected: &str| {
+        let as_x_tag = |text: &str| {
+            text.replace("<wire:", "<x-package-")
+                .replace("</wire:", "</x-package-")
+        };
+        assert_eq!(render(&as_x_tag(source)), as_x_tag(expected));
+        assert_eq!(render(source), expected);
+    };
+
+    check(
+        "@verbatim<wire:row><wire:leaf /></wire:row>@endverbatim",
+        "<wire:row><wire:leaf /></wire:row>",
+    );
+    check(
+        "before{{-- <wire:row /><wire:unclosed> --}}after",
+        "beforeafter",
+    );
+
+    for element in ["script", "style"] {
+        check(
+            &format!("<{element}>@verbatim<wire:row />@endverbatim</{element}>"),
+            &format!("<{element}><wire:row /></{element}>"),
+        );
+    }
+
+    let script = r#"<script>const text = '<wire:row ?"value" />';</script>"#;
+    let style = r#"<style>.sample::after { content: '<wire:row ?"value" />'; }</style>"#;
+    check(script, script);
+    check(style, style);
+
+    check(
+        "<script>const text = '<wire:row />';</script>",
+        "<script>const text = 'rendered';</script>",
+    );
+    check(
+        "<style>.sample::after { content: '<wire:row />'; }</style>",
+        "<style>.sample::after { content: 'rendered'; }</style>",
+    );
+}
+
+#[test]
+fn unregistered_email_namespace_tags_are_preserved_byte_for_byte() {
+    let source = "<svg:rect width=\"5\" />\r\n<o:p>text</o:p><v:shape id=\"shape\"></v:shape>";
+    let loader = MemoryLoader::new().view("page", source);
+    let default = Environment::builder(loader.clone()).build();
+    let configured = Environment::builder(loader)
+        .tag_namespace("wire", "package")
+        .unwrap()
+        .build();
+    for env in [default, configured] {
+        assert_eq!(env.render("page", Default::default()).unwrap(), source);
+    }
+}
+
+#[test]
+fn loader_default_hook_bypasses_legacy_cache_for_nondefault_config() {
+    use oxblade::{
+        compile::Program,
+        error::Result,
+        loader::{CompileConfig, Loader, Source},
+        span::FileId,
+    };
+    use std::{cell::Cell, sync::Arc};
+
+    #[derive(Clone, Copy)]
+    struct Probe<'a>(&'a Cell<usize>);
+
+    impl Loader for Probe<'_> {
+        fn load(&self, name: &str) -> Result<Source> {
+            Ok(Source::new(name, "<x-package-row />|<wire:row />"))
+        }
+
+        fn compile(
+            &self,
+            _: &Source,
+            _: FileId,
+            compile: &mut dyn FnMut() -> Result<Program>,
+        ) -> Result<Arc<Program>> {
+            self.0.set(self.0.get() + 1);
+            compile().map(Arc::new)
+        }
+    }
+
+    assert!(CompileConfig::default().is_default());
+    let calls = Cell::new(0);
+    let builder = || {
+        Environment::builder(Probe(&calls)).component_prefix("package", |_, _, _, out| {
+            out.raw("rendered")?;
+            Ok(PrefixComponentRender::Direct)
+        })
+    };
+    let render = |env: Environment<Probe<'_>>| env.render("page", Default::default()).unwrap();
+    assert_eq!(render(builder().build()), "rendered|<wire:row />");
+    assert_eq!(calls.get(), 1);
+    assert_eq!(
+        render(builder().tag_namespace("wire", "package").unwrap().build()),
+        "rendered|rendered"
+    );
+    assert_eq!(
+        render(builder().without_component_tags().build()),
+        "<x-package-row />|<wire:row />"
+    );
+    assert_eq!(calls.get(), 1);
+}

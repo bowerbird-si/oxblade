@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::{Arc, PoisonError, RwLock, Weak},
@@ -10,7 +10,7 @@ use laravel::view::{Template, TemplateError, ViewError, ViewFile, ViewFinder};
 use oxblade::{
     compile::Program,
     error::{Error, ErrorKind, Result},
-    loader::{Loader, Source, missing_view},
+    loader::{CompileConfig, Loader, Source, missing_view},
     span::{FileId, SourceMap},
 };
 
@@ -52,8 +52,7 @@ pub(crate) struct Programs {
 struct CompiledKey {
     source: String,
     file: FileId,
-    tag_namespaces: BTreeMap<String, String>,
-    component_tags_disabled: bool,
+    config: CompileConfig,
 }
 
 struct Compiled {
@@ -281,22 +280,20 @@ impl Loader for FinderLoader<'_> {
         file: FileId,
         compile: &mut dyn FnMut() -> Result<Program>,
     ) -> Result<Arc<Program>> {
-        self.compile_with_tag_namespaces(source, file, &BTreeMap::new(), false, compile)
+        self.compile_with_config(source, file, &CompileConfig::default(), compile)
     }
 
-    fn compile_with_tag_namespaces(
+    fn compile_with_config(
         &self,
         source: &Source,
         file: FileId,
-        tag_namespaces: &BTreeMap<String, String>,
-        component_tags_disabled: bool,
+        config: &CompileConfig,
         compile: &mut dyn FnMut() -> Result<Program>,
     ) -> Result<Arc<Program>> {
         let key = CompiledKey {
             source: source.name.clone(),
             file,
-            tag_namespaces: tag_namespaces.clone(),
-            component_tags_disabled,
+            config: config.clone(),
         };
         let mut hasher = DefaultHasher::new();
         source.text.hash(&mut hasher);

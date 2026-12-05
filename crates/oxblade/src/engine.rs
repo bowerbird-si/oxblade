@@ -584,8 +584,8 @@ impl<L: Loader> EnvironmentBuilder<L> {
     pub fn with_tag_namespace(mut self, registration: TagNamespace) -> Self {
         self.0
             .directives
-            .tag_namespaces
-            .insert(registration.namespace, registration.prefix);
+            .compile_config
+            .register_tag_namespace(registration.namespace, registration.prefix);
         self
     }
 

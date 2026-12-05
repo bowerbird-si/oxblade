@@ -95,7 +95,7 @@ async fn finder_cache_separates_namespace_registrations_for_the_same_view() {
     let root = tempfile::tempdir().unwrap();
     let views = root.path().join("resources/views");
     fs::create_dir_all(&views).unwrap();
-    let source = "<wire:counter />";
+    let source = "<wire:counter />|<x-one-counter />";
     fs::write(views.join("page.blade.html"), source).unwrap();
     let registration = Arc::new(AtomicU8::new(0));
     let app = Application::configure()
@@ -122,6 +122,7 @@ async fn finder_cache_separates_namespace_registrations_for_the_same_view() {
                                 .tag_namespace("wire", "one")
                                 .unwrap()
                                 .without_component_tags(),
+                            4 => builder.without_component_tags(),
                             _ => builder,
                         })
                 }));
@@ -130,12 +131,13 @@ async fn finder_cache_separates_namespace_registrations_for_the_same_view() {
         .create();
 
     for (mode, expected) in [
-        (0, source),
-        (1, "one-counter"),
-        (2, "two-counter"),
+        (0, "<wire:counter />|one-counter"),
+        (1, "one-counter|one-counter"),
+        (2, "two-counter|one-counter"),
         (3, source),
-        (1, "one-counter"),
-        (0, source),
+        (4, source),
+        (1, "one-counter|one-counter"),
+        (0, "<wire:counter />|one-counter"),
     ] {
         registration.store(mode, Ordering::Relaxed);
         let actual = app
