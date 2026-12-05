@@ -143,6 +143,38 @@ Plain-text pushes never enter the HTML stack namespace. Ordinary HTML echoes
 escape slots captured in plain-text renders, and those slots cannot be
 converted with `to_html()`. Region body captures require an HTML render.
 
+### Render a nested Laravel view
+
+Use `oxblade_laravel::render_view_with_request(&view, request)` when a Rust
+callback needs to render a named Laravel view. It runs the usual Laravel
+finder and Blade engine, including shared data, creators, composers, package
+extensions and fragment selection. It shares the supplied budget and its
+attachments. Laravel still supplies the view's request facts, and the child
+still obeys its Blade engine's limits.
+
+Start the outermost Laravel view with this function and attach a fresh
+`RenderState` to its request budget, as in the example above. In a prefix
+component, pass on the request from the callback:
+
+```rust
+use laravel::view::view;
+use oxblade::{error::{Error, ErrorKind}, extend::PrefixComponentRender};
+use oxblade_laravel::{BladeEngine, render_view_with_request};
+
+let engine = BladeEngine::new().component_prefix("widget", |_, _, cx, out| {
+    let child = view("widgets.summary", ());
+    render_view_with_request(&child, cx.request())
+        .map_err(|error| Error::new(ErrorKind::Render, error.to_string(), None))?
+        .write_to(out)?;
+    Ok(PrefixComponentRender::Direct)
+});
+```
+
+The result is `RenderedView::Html` for trusted markup or
+`RenderedView::PlainText` for unescaped text. When writing to an HTML
+component, `write_to` forwards markup unchanged and escapes plain text.
+Ordinary `View::render()` calls still start an independent render.
+
 ## Register function block directives
 
 Register matching names with `block_directive_fn("wrap", "endwrap", callback)` to

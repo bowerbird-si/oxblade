@@ -116,6 +116,9 @@ crate root.
   once store is synchronized, not the renderer, data, or counters. Shared implicit once keys use a
   source revision and byte range instead of renderer-local file IDs. Compile cache keys do not
   include runtime state. See [WP57](decisions/wp57-shared-render-state.md).
+- The Laravel adapter passes an explicit budget through the framework's synchronous
+  `View::render` using a one-shot handoff, consumed before any Blade callbacks run. See
+  [nested Laravel views](decisions/laravel-nested-views.md).
 - Evaluator dispatch passes the active output, expansion and data-depth caps to built-in operations.
   The engine uses its configured render depth as the cap for built-in traversal. Captured evaluators retain these limits.
 - Owned lists and maps have a 128-container ceiling to protect Rust's recursive cloning and destruction

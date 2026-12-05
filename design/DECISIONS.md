@@ -203,3 +203,5 @@ reason.
   marker accounting and capture lifetime. See [WP58](decisions/wp58.md).
 - **2026-12-05, WP59.** Expose package boot errors, lazy body interruption and render mode.
   Preserve deferred parent markers on unchanged block forwards. See [WP59](decisions/wp59.md).
+- **2026-12-05, GIN-3088.** Pass an explicit response budget through Laravel's existing view
+  path and preserve the rendered view's trust. See [nested Laravel views](decisions/laravel-nested-views.md).

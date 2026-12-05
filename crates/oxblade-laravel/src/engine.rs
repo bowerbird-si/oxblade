@@ -25,6 +25,7 @@ use crate::{
     finder::{Cache, FinderLoader, MailFormat, message},
     helpers::{self, fault, owned_json},
     input,
+    nested::{RenderedView, take_pending_render},
     pagination::{PaginationRuntime, template_value},
     trust::data_field,
     views::{EachInput, Operation, VIEW_OPERATION, operation_response, take_each_input},
@@ -320,6 +321,32 @@ impl BladeEngine {
 
 impl Engine for BladeEngine {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        let pending = take_pending_render(template.name());
+        let rendered = self.render_template(
+            template,
+            pending.as_ref().and_then(|pending| pending.budget.as_ref()),
+        )?;
+        let html = match rendered {
+            RenderedView::Html(html) => html,
+            RenderedView::PlainText(text) => {
+                if let Some(pending) = pending {
+                    pending.plain_text.set(Some(text));
+                    return Ok(Html::raw(""));
+                }
+                // Laravel expects its Html carrier for every Engine render, even mail text.
+                Html::raw(text)
+            }
+        };
+        Ok(html)
+    }
+}
+
+impl BladeEngine {
+    fn render_template(
+        &self,
+        template: &Template<'_>,
+        inherited_budget: Option<&RenderBudget>,
+    ) -> laravel::Result<RenderedView> {
         #[cfg(feature = "mail")]
         let mail = if template.is_plain_text()
             && template
@@ -372,6 +399,16 @@ impl Engine for BladeEngine {
             .configure(builder)
             .map_err(|error| TemplateError::new(message(&error), template.path()).caused_by(error))?
             .build();
+        let plain_text = env.is_plain_text();
+        #[cfg(feature = "mail")]
+        let plain_text = plain_text || mail == MailFormat::Text;
+        let output = |html: Html| {
+            if plain_text {
+                RenderedView::PlainText(html.into_string())
+            } else {
+                RenderedView::Html(html)
+            }
+        };
         if source_layers
             .markup
             .iter()
@@ -386,7 +423,7 @@ impl Engine for BladeEngine {
                     })
                     .into());
             }
-            return Ok(Html::raw(""));
+            return Ok(output(Html::raw("")));
         }
         let operation = source_layers
             .markup
@@ -394,7 +431,10 @@ impl Engine for BladeEngine {
             .find(|(name, _)| name == VIEW_OPERATION)
             .map(|(_, markup)| serde_json::from_str::<Operation>(markup.as_str()))
             .transpose()?;
-        let budget = RenderBudget::new(self.options.limits);
+        let budget = match inherited_budget {
+            Some(budget) => budget.with_ceiling(self.options.limits),
+            None => RenderBudget::new(self.options.limits),
+        };
         let each = if matches!(operation, Some(Operation::Each)) {
             Some(take_each_input().ok_or_else(|| fault("missing repeated view data"))?)
         } else {
@@ -402,7 +442,7 @@ impl Engine for BladeEngine {
         };
         if let Some(EachInput::Html(html)) = &each {
             budget.charge_output(html.as_str().len())?;
-            return Ok(operation_response(html.as_str().to_owned()));
+            return Ok(output(operation_response(html.as_str().to_owned())));
         }
         let trust = TrustedNodes::from_layers(source_layers);
         let session = template
@@ -485,7 +525,7 @@ impl Engine for BladeEngine {
                     .render_section_layers(name, layers, &request)
                     .map_err(diagnose)?;
                 let wire = serde_json::to_string(&sections.into_iter().collect::<Vec<_>>())?;
-                return Ok(operation_response(wire));
+                return Ok(output(operation_response(wire)));
             }
             Some(Operation::Fragments(ref names)) => {
                 let names = names
@@ -504,9 +544,11 @@ impl Engine for BladeEngine {
         .map_err(diagnose)?;
 
         if operation.is_some() {
-            return Ok(operation_response(rendered));
+            return Ok(output(operation_response(rendered)));
         }
 
+        #[cfg(feature = "mail")]
+        let mut rendered = rendered;
         #[cfg(feature = "mail")]
         if status.used_mail_layout.get() && template.block().is_none() {
             let theme = source_layers
@@ -528,10 +570,14 @@ impl Engine for BladeEngine {
                     ))
                 })?;
             budget.charge_output(finished.len()).map_err(diagnose)?;
-            return Ok(Html::raw(finished));
+            rendered = finished;
         }
 
-        Ok(Html::raw(rendered))
+        Ok(if plain_text {
+            RenderedView::PlainText(rendered)
+        } else {
+            RenderedView::Html(Html::raw(rendered))
+        })
     }
 }
 

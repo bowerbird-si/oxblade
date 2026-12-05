@@ -22,6 +22,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Preserve `@parent` on every unchanged forward of a function block body. Report a render error
   when a captured marker cannot be forwarded, including in a separately selected fragment.
+- `oxblade_laravel::render_view_with_request` renders a Laravel view with an explicit
+  response budget and shared stack and once state. The registered Blade engine keeps
+  its own limits, and the result distinguishes trusted HTML from plain text.
 
 ## [0.3.1] - 2026-12-05
 

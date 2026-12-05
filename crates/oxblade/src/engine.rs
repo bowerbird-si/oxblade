@@ -128,6 +128,15 @@ impl RenderBudget {
         BudgetIdentity(Rc::downgrade(&self.counters))
     }
 
+    /// Returns a handle that shares these counters and extensions with tighter limits.
+    ///
+    /// An output, iteration or expansion ceiling starts at the current remaining allowance.
+    /// The depth ceiling applies to the shared active view depth. Siblings using the original
+    /// handle can still spend any allowance this handle cannot use.
+    pub fn with_ceiling(&self, limits: Limits) -> Self {
+        self.constrained(limits).unwrap_or_else(|| self.clone())
+    }
+
     pub(crate) fn constrained(&self, limits: Limits) -> Option<Self> {
         let inherited = self.limits();
         if limits.depth >= inherited.depth
@@ -477,6 +486,11 @@ impl<L: Loader> Environment<L> {
     /// Renders a view with one layer of values and default request context.
     pub fn render<'a>(&self, name: &str, data: ValueMap<'a>) -> Result<String> {
         self.render_layers(name, [data], &RequestContext::default(), None)
+    }
+
+    /// Returns whether this environment renders values as plain text rather than HTML.
+    pub fn is_plain_text(&self) -> bool {
+        self.plain_text
     }
 
     /// Renders a view with the fields of a JSON object as its data.
