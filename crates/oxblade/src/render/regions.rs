@@ -235,6 +235,17 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 state: &mut state,
             })?;
         }
+        let (_, registration) = self
+            .env
+            .directives
+            .compile_config
+            .regions()
+            .get(&body.syntax.kind)
+            .ok_or_else(invalid_selection)?;
+        let completion = registration
+            .early_completion_allowed()
+            .then(|| Rc::new(Cell::new(false)));
+        let previous_completion = mem::replace(&mut self.region_completion, completion);
         let previous_state = self.region_state.replace(state);
         let slots = mem::take(&mut self.slots);
         let component_data = mem::take(&mut self.component_data);
@@ -247,10 +258,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 directive_source: Some(directive_source),
                 ..ViewState::default()
             };
-            if self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)? != Flow::Normal {
+            let flow = self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
+            if matches!(flow, Flow::Break(_) | Flow::Continue(_)) {
                 return Err(fault("break or continue crosses a region boundary"));
             }
-            self.finalize_view(out, view, body.layout_separator, &mut eval)
+            self.finalize_view(out, view, body.layout_separator, &mut eval, flow)
                 .map(|buffer| RenderedBody {
                     html: Html::new(buffer.text),
                     parents: buffer.parents,
@@ -261,6 +273,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         self.component_data = component_data;
         self.slots = slots;
         self.region_state = previous_state;
+        self.region_completion = previous_completion;
         result
     }
 
@@ -293,14 +306,7 @@ mod tests {
         };
 
         let mut table = DirectiveTable::new();
-        table.register_region(
-            "part",
-            "endpart",
-            Registration {
-                id: "test",
-                version: "1",
-            },
-        );
+        table.register_region("part", "endpart", Registration::new("test", "1"));
         let source = concat!(
             "{{-- @part() @endpart --}}@verbatim @part() @endpart @endverbatim",
             " @@part() @part('x')\r\nbody.\r\n@endpart\n",
@@ -339,17 +345,9 @@ mod tests {
         let loader = MemoryLoader::new().view("page", "@part(){{ 'body' }}@endpart");
         let env = Environment::builder(loader)
             .region_view("page")
-            .region_fn(
-                "part",
-                "endpart",
-                Registration {
-                    id: "test",
-                    version: "1",
-                },
-                |_| {
-                    panic!("unknown entries must not invoke a callback");
-                },
-            )
+            .region_fn("part", "endpart", Registration::new("test", "1"), |_| {
+                panic!("unknown entries must not invoke a callback");
+            })
             .unwrap()
             .build();
         let source = env.loader.load("page").unwrap();

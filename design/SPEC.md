@@ -2346,7 +2346,7 @@ use oxblade::{engine::Environment, loader::MemoryLoader, region::Registration, v
 let loader = MemoryLoader::new().view("page", "@part('name')<p>Body</p>@endpart");
 let env = Environment::builder(loader)
     .region_view("page")
-    .region_fn("part", "endpart", Registration { id: "example.part", version: "1" },
+    .region_fn("part", "endpart", Registration::new("example.part", "1"),
         |region| {
             let capture = region.render_body_plain(ValueMap::new())?;
             region.out().write_body(capture)

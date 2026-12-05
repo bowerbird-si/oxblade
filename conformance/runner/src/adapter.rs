@@ -279,10 +279,7 @@ fn with_fixture<T>(
             .region_fn(
                 "unusedConformanceRegion",
                 "endUnusedConformanceRegion",
-                oxblade::region::Registration {
-                    id: "conformance.unused-region",
-                    version: "1",
-                },
+                oxblade::region::Registration::new("conformance.unused-region", "1"),
                 |_| panic!("conformance fixtures must not invoke the unused registration"),
             )
             .map_err(|error| error.to_string())?;

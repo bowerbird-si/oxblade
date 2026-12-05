@@ -17,11 +17,44 @@ use crate::{
 
 /// A stable identity for a package's compiler extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Registration {
-    /// Package-qualified identity.
-    pub id: &'static str,
-    /// Version to bump when the extension's compilation rules change.
-    pub version: &'static str,
+    id: &'static str,
+    version: &'static str,
+    early_completion: bool,
+}
+
+impl Registration {
+    /// Identifies a region extension and the version of its compilation rules.
+    pub const fn new(id: &'static str, version: &'static str) -> Self {
+        Self {
+            id,
+            version,
+            early_completion: false,
+        }
+    }
+
+    /// Allows function directives to finish this region body early.
+    ///
+    /// This capability is off by default and participates in the compile cache key.
+    pub const fn allow_early_completion(mut self) -> Self {
+        self.early_completion = true;
+        self
+    }
+
+    pub(crate) const fn early_completion_allowed(&self) -> bool {
+        self.early_completion
+    }
+
+    /// The package-qualified identity of the extension.
+    pub const fn id(&self) -> &'static str {
+        self.id
+    }
+
+    /// The version to bump when the extension's compilation rules change.
+    pub const fn version(&self) -> &'static str {
+        self.version
+    }
 }
 
 /// An opaque loader key from an environment's trusted source catalogue.

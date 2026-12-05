@@ -9,7 +9,13 @@ mod read_only;
 mod regions;
 pub(crate) mod stacks;
 
-use std::{cell::OnceCell, collections::HashMap, fmt::Write as _, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::HashMap,
+    fmt::Write as _,
+    rc::Rc,
+    sync::Arc,
+};
 
 use indexmap::IndexMap;
 
@@ -29,6 +35,7 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flow {
     Normal,
+    CompleteRegion,
     Break(usize),
     Continue(usize),
 }
@@ -37,6 +44,7 @@ impl Flow {
     fn leave_loop(self) -> Option<Self> {
         match self {
             Self::Normal | Self::Continue(1) => None,
+            Self::CompleteRegion => Some(self),
             Self::Break(1) => Some(Self::Normal),
             Self::Break(depth) => Some(Self::Break(depth.saturating_sub(1))),
             Self::Continue(depth) => Some(Self::Continue(depth.saturating_sub(1))),
@@ -119,6 +127,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     component_data: Vec<components::Incoming<'a>>,
     translation_replacements: Option<Value<'a>>,
     region_state: Option<crate::region::RegionState>,
+    region_completion: Option<Rc<Cell<bool>>>,
     projected_values: Vec<Value<'a>>,
     pub(crate) budget: crate::engine::RenderBudget,
     buffers: Vec<Buffer>,
@@ -145,6 +154,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             component_data: Vec::new(),
             translation_replacements: None,
             region_state: None,
+            region_completion: None,
             projected_values: Vec::new(),
             budget: request
                 .budget
@@ -295,13 +305,18 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             directive_source: Some(&directive_source),
             props,
         };
-        if self.nodes(&program.template.nodes, eval, &mut state, &mut output)? != Flow::Normal {
+        let flow = self.nodes(&program.template.nodes, eval, &mut state, &mut output)?;
+        if matches!(flow, Flow::Break(_) | Flow::Continue(_)) {
             return Err(at(
                 fault("break or continue exceeds enclosing loop depth"),
                 program.template.span,
             ));
         }
-        self.finalize_view(output, state, program.layout_separator, eval)
+        self.finalize_view(output, state, program.layout_separator, eval, flow)
+    }
+
+    fn region_completed(&self) -> bool {
+        self.region_completion.as_deref().is_some_and(Cell::get)
     }
 
     fn finalize_view(
@@ -310,13 +325,19 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         state: ViewState<'a, '_>,
         layout_separator: bool,
         eval: &mut Evaluator<'a>,
+        flow: Flow,
     ) -> Result<Buffer> {
-        if layout_separator && !state.layouts.is_empty() {
-            self.write(&mut output, "\n")?;
-        }
-        for layout in state.layouts.into_iter().rev() {
-            let rendered = self.layout(layout, eval)?;
-            self.append(&mut output, rendered)?;
+        if flow != Flow::CompleteRegion {
+            if layout_separator && !state.layouts.is_empty() {
+                self.write(&mut output, "\n")?;
+            }
+            for layout in state.layouts.into_iter().rev() {
+                let rendered = self.layout(layout, eval)?;
+                self.append(&mut output, rendered)?;
+                if self.region_completed() {
+                    break;
+                }
+            }
         }
         output.trim_view();
         Ok(output)
@@ -384,6 +405,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             let flow = self
                 .node(node, eval, state, out)
                 .map_err(|error| at(error, node.span))?;
+            if self.region_completed() {
+                return Ok(Flow::CompleteRegion);
+            }
             if flow != Flow::Normal {
                 return Ok(flow);
             }
@@ -581,6 +605,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     for arm in &arms[first..] {
                         match self.scoped_nodes(&arm.body, eval, state, out)? {
                             Flow::Normal => {}
+                            Flow::CompleteRegion => return Ok(Flow::CompleteRegion),
                             Flow::Break(1) | Flow::Continue(1) => break,
                             Flow::Break(depth) => return Ok(Flow::Break(depth - 1)),
                             Flow::Continue(depth) => return Ok(Flow::Continue(depth - 1)),
