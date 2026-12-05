@@ -6,7 +6,10 @@ mod views;
 
 pub(crate) use source::{compile, compile_program};
 
-use std::{cell::Cell, sync::Arc};
+use std::{
+    cell::{Cell, OnceCell},
+    sync::Arc,
+};
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -16,6 +19,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     eval::Helper,
     library::{boolean, fault, integer, string},
+    loader::Source,
     shape::{Html, TypeDesc},
     span::Span,
     value::Value,
@@ -287,8 +291,59 @@ impl DirectiveOutput<'_> {
     }
 }
 
-/// Request and helper access made available to a function directive.
+/// The source location of a registered function directive's opener.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Site {
+    key: String,
+}
+
+impl Site {
+    /// Returns an opaque key for this opener in this template revision.
+    ///
+    /// The key is stable across independent renders and processes using the same
+    /// loader name, source revision, and opener byte offset. Sources without a
+    /// loader name use their diagnostic name. Editing the view can change its keys, even if an
+    /// opener does not move. Repeated execution of one opener uses the same key.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+pub(crate) struct DirectiveSource<'a> {
+    source: &'a Source,
+    pub(crate) loader_key: Option<&'a str>,
+    revision: OnceCell<blake3::Hash>,
+}
+
+impl<'a> DirectiveSource<'a> {
+    pub(crate) fn new(source: &'a Source, loader_key: Option<&'a str>) -> Self {
+        Self {
+            source,
+            loader_key,
+            revision: OnceCell::new(),
+        }
+    }
+
+    fn site(&self, offset: u32) -> Site {
+        let name = self.loader_key.unwrap_or(&self.source.name);
+        let revision = self
+            .revision
+            .get_or_init(|| blake3::hash(self.source.text.as_bytes()));
+        let mut digest = blake3::Hasher::new();
+        digest.update(b"oxblade:directive-site:v1");
+        crate::region::hash_field(&mut digest, name.as_bytes());
+        digest.update(&offset.to_le_bytes());
+        digest.update(revision.as_bytes());
+        Site {
+            key: digest.finalize().to_hex().to_string(),
+        }
+    }
+}
+
+/// Source, request and helper access made available to a function directive.
 pub struct DirectiveContext<'r, 'a> {
+    pub(crate) opener: (&'r DirectiveSource<'r>, u32),
     pub(crate) request: &'r RequestContext<'a>,
     pub(crate) region_state: Option<&'r crate::region::RegionState>,
     pub(crate) helper_call: &'r DirectiveHelperCall<'r, 'a>,
@@ -298,6 +353,25 @@ pub struct DirectiveContext<'r, 'a> {
 type DirectiveHelperCall<'r, 'a> = dyn Fn(&str, Vec<Value<'a>>) -> Result<Value<'a>> + 'r;
 
 impl<'r, 'a> DirectiveContext<'r, 'a> {
+    /// Identifies the opener of this inline, eager block, or lazy block directive.
+    ///
+    /// This describes where the directive was compiled, not where its view was called.
+    ///
+    /// ```
+    /// use oxblade::{engine::Environment, loader::MemoryLoader};
+    ///
+    /// let blade = Environment::builder(MemoryLoader::new())
+    ///     .directive_fn("site_key", |_, out, cx| out.escaped(cx.site().key()))?
+    ///     .build();
+    /// let first = blade.render_str("@site_key", Default::default())?;
+    /// let second = blade.render_str("@site_key", Default::default())?;
+    /// assert_eq!(first, second);
+    /// # Ok::<(), oxblade::Error>(())
+    /// ```
+    pub fn site(&self) -> Site {
+        self.opener.0.site(self.opener.1)
+    }
+
     /// Returns the request facts for this render.
     pub fn request(&self) -> &'r RequestContext<'a> {
         self.request

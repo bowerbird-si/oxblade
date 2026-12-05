@@ -25,6 +25,7 @@ use crate::{
     engine::{Environment, RequestContext},
     error::{Error, ErrorKind, Frame, Result},
     eval::{Evaluator, at, equal},
+    extend::DirectiveSource,
     library::{boolean, fault, php_space},
     loader::{Loader, Source},
     span::{FileId, SourceMap, Span},
@@ -93,7 +94,7 @@ struct ViewState<'a, 'p> {
     layouts: Vec<Layout<'p>>,
     program: Option<&'p Program>,
     rows: Option<&'p HashMap<Span, crate::compile::RowProgram>>,
-    loader_key: Option<&'p str>,
+    directive_source: Option<&'p DirectiveSource<'p>>,
     props: Option<components::Markup<'a>>,
 }
 
@@ -289,12 +290,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
         let program = self.program(source)?;
+        let directive_source = DirectiveSource::new(source, loader_key);
         let mut output = self.buffers.pop().unwrap_or_default();
         let mut state = ViewState {
             layouts: Vec::new(),
             program: Some(&program),
             rows: Some(&program.row_programs),
-            loader_key,
+            directive_source: Some(&directive_source),
             props,
         };
         if self.nodes(&program.template.nodes, eval, &mut state, &mut output)? != Flow::Normal {
@@ -658,7 +660,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             }
             NodeKind::Block { kind, args, body } => match kind {
                 BlockKind::Custom(name) => {
-                    return self.block_directive(name, args, body, eval, state, out);
+                    return self.block_directive((name, node.span), args, body, eval, state, out);
                 }
                 BlockKind::Once => {
                     if self.once_key(args.first(), node.span, eval)? {

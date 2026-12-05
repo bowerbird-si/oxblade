@@ -9,7 +9,7 @@ use crate::{
     ast::{Condition, ConditionKind, EchoKind, Expr, ExprKind, InlineKind, Literal},
     error::Result,
     eval::Evaluator,
-    extend::{BlockCallback, Body, DirectiveContext, DirectiveOutput},
+    extend::{BlockCallback, Body, DirectiveContext, DirectiveOutput, DirectiveSource},
     library::{self, boolean, fault, integer, key, string},
     value::{Value, ValueMap},
 };
@@ -182,7 +182,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     budget: &self.budget,
                     double_encode: self.env.options.double_encode,
                 };
-                let context = crate::extend::DirectiveContext {
+                let context = DirectiveContext {
+                    opener: directive_opener(state, span)?,
                     request: self.callback_request(),
                     region_state: self.region_state.as_ref(),
                     helper_call: &|name, values| eval.function(name, values),
@@ -200,7 +201,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 
     pub(super) fn block_directive<'p>(
         &mut self,
-        name: &str,
+        (name, span): (&str, Span),
         args: &'p [Expr],
         nodes: &'p [crate::ast::Node],
         eval: &mut Evaluator<'a>,
@@ -214,6 +215,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .block_directives
             .get(name)
             .ok_or_else(|| fault(format!("missing block directive `{name}`")))?;
+        let opener = directive_opener(state, span)?;
         match callback {
             BlockCallback::Eager(callback) => {
                 if self.env.plain_text {
@@ -234,6 +236,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     double_encode: self.env.options.double_encode,
                 };
                 let context = DirectiveContext {
+                    opener,
                     request: self.callback_request(),
                     region_state: self.region_state.as_ref(),
                     helper_call: &|name, values| eval.function(name, values),
@@ -262,6 +265,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 };
                 let eval = RefCell::new(eval);
                 let context = DirectiveContext {
+                    opener,
                     request: effective_request.as_deref().unwrap_or(self.request),
                     region_state: region_state.as_ref(),
                     helper_call: &|name, values| {
@@ -719,6 +723,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .map(|(field, value)| Ok((key(&field)?, value)))
             .collect()
     }
+}
+
+fn directive_opener<'p>(
+    state: &ViewState<'_, 'p>,
+    span: Span,
+) -> Result<(&'p DirectiveSource<'p>, u32)> {
+    let source = state
+        .directive_source
+        .ok_or_else(|| fault("missing directive source"))?;
+    Ok((source, span.start))
 }
 
 fn blade_empty(value: &Value<'_>) -> bool {

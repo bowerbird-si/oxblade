@@ -19,7 +19,7 @@ struct Call<'r, 'a> {
     body: &'r RegionProgram,
     selection: Option<&'r RegionSelection>,
     state: RegionState,
-    loader_key: Option<&'r str>,
+    directive_source: &'r DirectiveSource<'r>,
     caller: Option<&'r mut Evaluator<'a>>,
 }
 
@@ -88,7 +88,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     body,
                     selection: Some(selection),
                     state: state.clone(),
-                    loader_key: Some(key),
+                    directive_source: &DirectiveSource::new(&source, Some(key)),
                     caller: None,
                 },
                 &mut out,
@@ -113,7 +113,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .index(region.opener)
             .ok_or_else(invalid_selection)?;
         let body = owner.regions.entry(entry).ok_or_else(invalid_selection)?;
-        let selection = state.loader_key.and_then(|key| {
+        let directive_source = state.directive_source.ok_or_else(invalid_selection)?;
+        let selection = directive_source.loader_key.and_then(|key| {
             let (source_revision, revision) = owner.revision?;
             let key = self.env.extensions.region_views.get(key)?;
             Some(RegionSelection {
@@ -133,7 +134,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 body,
                 selection: selection.as_ref(),
                 state: self.region_state.clone().unwrap_or_default(),
-                loader_key: state.loader_key,
+                directive_source,
                 caller: Some(eval),
             },
             out,
@@ -173,7 +174,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 self.region_body(
                     call.owner,
                     call.body,
-                    call.loader_key,
+                    call.directive_source,
                     call.state.clone(),
                     scope,
                     prologue,
@@ -207,7 +208,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         owner: &Program,
         body: &RegionProgram,
-        loader_key: Option<&str>,
+        directive_source: &DirectiveSource<'_>,
         mut state: RegionState,
         scope: ValueMap<'a>,
         prologue: Option<&mut Prologue<'_, 'a>>,
@@ -240,7 +241,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let mut view = ViewState {
                 program: Some(owner),
                 rows: Some(&body.rows),
-                loader_key,
+                directive_source: Some(directive_source),
                 ..ViewState::default()
             };
             if self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)? != Flow::Normal {

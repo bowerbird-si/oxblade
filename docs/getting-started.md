@@ -142,6 +142,32 @@ registrations let you declare the argument types for static checks. Both forms
 return an error for conflicting closing names, including a condition's
 `unless`, `else` and `end` forms.
 
+## Identify where a directive was called
+
+Use `cx.site().key()` in inline, eager block or lazy block callbacks when you need
+one key per opener. For example, a lazy block can add its HTML to a stack just
+once even if a loop runs the same opener several times.
+
+```rust
+use oxblade::{engine::Environment, loader::MemoryLoader};
+
+let blade = Environment::builder(MemoryLoader::new())
+    .block_directive_fn_lazy("sidebar_asset", "endsidebar_asset", |_, body, _, cx| {
+        let site = cx.site();
+        cx.stacks().once(site.key(), || {
+            let html = body.render()?;
+            cx.stacks().push("sidebar-assets", |capture| capture.raw(html.as_str()))
+        })
+    })?
+    .build();
+```
+
+The same opener in the same view revision yields the same key across renders and
+workers. Two openers in a view have different keys. An include or component uses
+the view containing the opener, not the view that called it. A view without a
+known loader name uses its diagnostic name, such as `<inline>` for `render_str`. Treat
+the key as opaque. An edit can change it even if the opener stays in place.
+
 ## Extend Blade from a package
 
 Call `register_blade_extensions` from the package's service provider configuration hook.

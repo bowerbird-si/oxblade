@@ -13,6 +13,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   render the body once or skip it entirely, including its side effects and render cost.
 - Configure tag namespace and directive renames in the migration CLI, with optional PHP argument
   translation. Select `--preset livewire` to convert Livewire tags and directives to Oxwire.
+- Identify inline and block directive openers across renders and workers with
+  `DirectiveContext::site()`. Keys can change when a template is edited.
 
 ### Fixed
 
