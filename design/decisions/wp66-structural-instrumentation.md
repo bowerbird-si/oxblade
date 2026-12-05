@@ -60,6 +60,12 @@ impl<'r> MountSite<'r> {
     pub fn source_identity(&self) -> &'r str;
 }
 
+pub struct LoopSite<'r> { /* private */ }
+impl<'r> LoopSite<'r> {
+    pub fn ordinal(&self) -> u32;
+    pub fn source_identity(&self) -> &'r str;
+}
+
 pub struct StructuralFrames<'r> { /* private */ }
 impl<'r> StructuralFrames<'r> {
     pub fn root_to_current(&self) -> &'r [StructuralFrame];
@@ -68,6 +74,7 @@ pub struct StructuralFrame { /* private */ }
 impl StructuralFrame {
     pub fn nested_loop_ordinal(&self) -> Option<usize>;
     pub fn iteration_index(&self) -> Option<usize>;
+    pub fn isolated_loop_site(&self) -> Option<LoopSite<'_>>;
     pub fn attribute(&self) -> Option<ObservedAttribute<'_>>;
 }
 
@@ -353,6 +360,91 @@ signatures through existing checker registrations. Built-in chain methods still
 produce the attributes receiver type. An absent extension follows the normal
 unknown-method diagnostic, and a checked runtime bag method never executes during checking.
 
+## Loop frames and automatic keys
+
+Frame tracking is independent of the marker flag and follows the original lexical
+boundary classification, not the output writer. It begins with an empty root.
+The loop opener's actual execution increments the enclosing ordinal only in the
+first of these two modes:
+
+- **Upstream mode, both boundaries eligible.** Use the Livewire loop hooks in
+  the same execution order. On enter, increment the current frame's nested-loop
+  ordinal (unset becomes zero), push it and start an empty child. Start an
+  iteration after the iteration limit and loop binding succeed. Increment the
+  index from unset to zero, then by one. On an executed normal tail clear the child's
+  attribute and nested-loop ordinal but keep its index. Continue skips that tail.
+  Pop only when the upstream close hook would execute. For foreach, for and while
+  this is the matching closer, including a locally consumed break. A transfer
+  that jumps over an inner close hook does not synthesize a key-frame pop there.
+  Closing a hook pops the top frame, even if an earlier transfer left a frame
+  on it. For forelse with a bare `@empty`, the executed empty arm pops before
+  its body and a populated execution does not pop there. Preserve that
+  observable suffix, even though marker unwinding is balanced separately.
+  Rust-only forms with no corresponding PHP program, such as a forelse without
+  the empty token, use balanced frames and their actual closer. Do not promise
+  that a later child's key stays fixed when toggling an upstream-mode loop.
+  Entering an empty upstream-mode loop still advances the enclosing ordinal.
+- **Isolated mode, either boundary excluded.** Enter a local frame for actual
+  execution without touching the parent, including when there are zero rows.
+  Advance the local iteration index normally. Track authored attributes and
+  nested-loop facts locally, then restore the unchanged parent on all exits.
+  Discard any upstream-mode frames retained inside that isolation scope. An
+  isolated forelse keeps its local scope through an executed empty arm, with
+  no iteration index in that arm, and restores the parent afterward. The outside
+  frame is identical whether the isolated loop ran or not.
+
+The compiler assigns each loop opener a zero-based ordinal in deterministic
+opener order, separate from mount ordinals, within its defining program. Use
+the same logical source identity and prepared-source revision rules as for
+mounts. Reuse its identity in standalone regions. The ordinal is not affected
+by branch choice, cache hits or environment flags. An isolated frame exposes
+this borrowed identity through `isolated_loop_site()`; an ordinary frame
+returns `None`. Includes and caller-side slots inherit the live frame path,
+including enclosing isolated sites from another source. No source path copy or
+key creation is needed for events.
+
+Loop events report the associated state after the hook. Enter, iteration-start
+and normal-tail report the loop opener. Ordinary leave reports the closing
+hook's span (the closer or the bare empty token). An isolated scope left by a
+non-local transfer reports its own loop opener and restores its saved parent.
+For isolated forelse, report the empty transition before its empty body with
+the local identity still active, then leave at the closer when the scope pops.
+If that arm is skipped, leave once at the closer. Early region completion,
+errors and discarded captures restore any enclosing isolation checkpoint without
+publishing phantom upstream hook events. Pending compatibility frames are
+render-local and cannot outlive a render. This is separate from the obligations
+to close output markers and unwind ordinary engine control flow.
+
+### Consumer key encoding
+
+A host without isolated frames uses its existing upstream-shaped automatic key,
+including the existing precedence of authored attribute over iteration index
+and the enclosing ordinal. An explicit mount key keeps its normal precedence.
+For this consumer, when any active frame is isolated, generate the following
+automatic key instead. This is a **host format**, not engine markup or an
+oxblade naming policy.
+
+```text
+iso-v1:<hex(mount-base)>:<frame>/<frame>/...
+ordinary frame  = u:<key>:<index>:<count>
+isolated frame  = i:<hex(source-identity)>:<loop-ordinal>:<key>:<index>:<count>
+key             = n | k<hex(evaluated-key-text)>
+index, count    = n | <unsigned decimal with no leading zeroes>
+```
+
+List frames root first through the current frame. The loop ordinal is unsigned
+decimal with no leading zeroes. Hex is lowercase over UTF-8 bytes with no
+prefix. Apply the consumer's existing attribute-to-key conversion and preserve
+the difference between a missing key (`n`) and an authored empty key (`k`).
+Encode the iteration index even when a key field is present in isolated mode.
+All delimiters are outside the field alphabets, so two different isolated
+sites or different indices encode differently, including an included mount
+with the same mount base. The `iso-v1:` namespace is disjoint from the
+consumer's upstream-shaped generated keys. Explicit duplicate keys remain a
+host/author concern. Encode the final key for HTML in the existing writer,
+separately from composing the key for the memo. Recompute the same frame path
+on replay, and validate identity before reusing a child.
+
 ## Runtime order and isolation
 
 - **Marker writes.** For a planned pair, write open before evaluating the structure
@@ -380,31 +472,6 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
   a partially closed capture as successful output. This balance guarantee is
   for engine-written structural pairs, not comments emitted by host code or
   recovery from a failed writer.
-- **Loop frames.** With frame tracking enabled, follow actual loop execution
-  independently of the marker flag. Frames start with one empty root. Before
-  evaluating the iterable/first test, create the loop's child frame and advance
-  the parent's nested-loop ordinal (unset becomes zero) **unless both lexical
-  loop boundaries are excluded**. A loop with both excluded is isolated for
-  key accounting. Entering it does not touch the parent, including when there
-  are no rows. Its child frame still advances a zero-based iteration index and
-  accepts authored attributes and nested-loop facts. On leave, restore the
-  untouched parent without copying back any child facts. One excluded boundary
-  does not isolate a loop. Iteration-start advances the child index after the
-  existing iteration limit and binding succeed, before the body runs. On a
-  normal body tail, clear the child attribute and nested-loop ordinal, retain
-  its index and publish normal-tail. Same-loop continue skips normal-tail.
-  Always pop the loop's child frame when exited.
-- **Loop exits and spans.** On normal exhaustion use the matching closer for leave,
-  or the bare forelse `@empty` if present. At that token report one
-  `ForelseTransition`, whether populated or empty, before the empty arm runs if
-  selected. Without that token emit `Exhausted` at `@endforelse`, even with zero
-  entries. On break, outward continue or early region completion, each exited loop
-  pops and publishes leave innermost first, using **that loop's own opener span**.
-  Enter, iteration-start and normal-tail use the loop opener span. A marker close due to a transfer uses the original break/continue span for
-  diagnostics, while its owning wrapper determines where the bytes are written. Leave
-  reports the restored parent snapshot. Use the actual post-transition state,
-  never infer an index from collection keys. Switch is a transfer boundary, not a
-  loop frame.
 - **Attributes and mounts.** An executed attribute replaces the current frame's attribute
   fact without introducing element scope. A missing entry leaves it alone. A present
   null publishes a null bag value so the host can choose its fallback. For a
@@ -445,8 +512,8 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
   the callback and supply its own ambient key prefix. Reopen using existing region
   origin/source/config checks ([WP43](wp43.md), [WP65][selected]). Never run the caller
   or synthesize entry events for lexical ancestors skipped by a selected region. Region
-  completion unwinds active loop frames without normal tails and closes only marker
-  pairs that actually opened.
+  completion restores any exited isolation scope without normal tails and closes only
+  marker pairs that actually opened.
   A replay that actually executes a template recomputes facts and events; forwarding
   prepared bytes does not. Use [WP60](wp60.md) and WP64's invocation-bound replay, not
   a trace cache. The consumer must reuse equivalent flags/input and reject a prepared
@@ -534,7 +601,7 @@ lists the order of writes and events, followed by the exact output.
 | --- | --- | --- |
 | `@forelse` with no `@empty`, zero rows | O, Enter(F), Leave(Exhausted, EndF), C at EndF | `<!--open--><!--close-->` |
 | Same, one row and body `<i></i>` | O, Enter(F), IterationStart(F), write `<i></i>`, NormalTail(F), Leave(Exhausted, EndF), C at EndF | `<!--open--><i></i><!--close-->` |
-| Nested foreach, inner body `@break(2)` | O at F, Enter(F), IterationStart(F), O at G, Enter(G), IterationStart(G), Leave(Break, G), C at AtBreak, Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
+| Nested foreach, inner body `@break(2)` | O at F, Enter(F), IterationStart(F), O at G, Enter(G), IterationStart(G), C at AtBreak, Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
 | Foreach contains switch, matching case runs `@break(2)` | O at F, Enter(F), IterationStart(F), O at switch, C at AtBreak, Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
 
 The inner foreach or switch closes its own pair during propagation. The outer
@@ -542,9 +609,11 @@ foreach consumes the transfer and closes its pair once. This deliberately does
 not reproduce an extra upstream exit close when no paired structure would be
 left open. For example, an unconditionally taken switch break emits just O,
 the body text, then C, not a second C. No exited iteration has a normal
-tail. Assert snapshots as well as positions. In the nested foreach fixture the
-first leave sees the outer iteration (index zero, nested-loop ordinal zero).
-The second leave sees the root (no index, nested-loop ordinal zero).
+tail. Assert snapshots as well as positions. In the nested foreach fixture
+the inner key-frame closer is skipped. The outer closing hook pops the current
+inner frame and reports the restored outer iteration (index zero, nested-loop
+ordinal zero), just as the upstream key hooks do. Output closes are still
+balanced independently.
 
 ## Compatibility decisions and fixtures
 
@@ -560,14 +629,17 @@ boundaries rather than depending on rendered output.
 | Fixture | Required oxblade outcome |
 | --- | --- |
 | A foreach wholly inside `<script>`, then a mount outside | No markers. Frame events still follow execution. The outside mount uses `base`, matching Livewire. The loop cannot advance the root's ordinal. |
-| `<script>@foreach(rows as row)</script>@endforeach` followed by a mount, one row | Excluded opener, eligible closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base-0`. |
-| `@foreach(rows as row)<script>@endforeach</script>` followed by a mount, one row | Eligible opener, excluded closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base-0`. |
-| `<script>@foreach(rows as row)</script>`, a selected child mount, then `<script>@endforeach</script>`, two rows | Neither loop boundary emits markers. Both mounts execute the same compiled site. The trace has Enter, then IterationStart(0), Mount(`base-0`), NormalTail, IterationStart(1), Mount(`base-1`), NormalTail, then Leave(Exhausted). Assert distinct keys in discovery and the same two keys in replay. |
+| `<script>@foreach(rows as row)</script>@endforeach` followed by a mount, one row | Excluded opener, eligible closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base`. |
+| `@foreach(rows as row)<script>@endforeach</script>` followed by a mount, one row | Eligible opener, excluded closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base`. |
+| `<script>@foreach(rows as row)</script>`, a selected child mount, then `<script>@endforeach</script>`, two rows | Neither loop boundary emits markers. Both mounts execute the same compiled site. The trace has Enter, then IterationStart(0), Mount with isolated index 0, NormalTail, IterationStart(1), Mount with isolated index 1, NormalTail, then Leave(Exhausted). For source `view`, loop ordinal 0 and base `base`, the exact keys are `iso-v1:62617365:u:n:n:n/i:76696577:0:n:0:n` and `iso-v1:62617365:u:n:n:n/i:76696577:0:n:1:n`. Assert the same keys in replay. |
 | `<script>@if(flag) @foreach(rows as row) @endforeach @endif</script>` followed by a selected mount | Mount with `flag=false`, then update to `true` with zero rows and again with populated rows. Outside key remains `base` and the same child ID and state survive. Also check that an already-set outer ordinal or attribute survives an isolated loop unchanged. |
 | An eligible conditional breaks inside a foreach whose opener lies in an authored tag | Only the conditional writes a pair. With `stop=true`, its open and unwind close both precede the following sibling. No close is generated for the unpaired loop. |
 | Two nested eligible conditionals take a same-loop continue | Close both conditionals inside-out exactly once at the transfer. Keep the loop open until its normal join. With one row and no body text, the marker sequence is O O O C C C. |
-| Forelse with a bare `@empty`, a populated body and then a mount outside | A body iteration and normal-tail, then one Leave(ForelseTransition) at the bare token and no empty arm. Outside key `base-0`. Livewire's emitted close sits in the empty arm only and can leave the populated frame on its stack. Do not copy that lowering accident. |
-| Same forelse, zero rows, with mounts in the empty arm and after the loop | Enter, then one Leave(ForelseTransition) before the empty arm. Both mounts use their own `base-0` with no child loop frame. No iteration-start or normal-tail. |
+| A mixed-boundary loop inside `@if(flag)`, then a child outside that conditional | Toggle from absent to executed with zero rows and then with rows. The child's key stays `base` and its ID and state survive. The loop is isolated in all executions. |
+| Two different isolated loops in source `view`, each including the same partial with a selected mount, one row each | The mount in the partial has the same base `base` both times. The expected keys are `iso-v1:62617365:u:n:n:n/i:76696577:0:n:0:n` and `iso-v1:62617365:u:n:n:n/i:76696577:1:n:0:n`. Require distinct child IDs and the same two IDs on replay. A mount outside both loops keeps its own bare base. |
+| Eligible foreach under a conditional, then a child outside, with zero rows | With the flag off, the outside child uses `base`. With it on, the open and close hooks execute and the outside key is `base-0`, matching the PHP probe. |
+| Eligible forelse with a bare `@empty`, two populated rows and then a mount outside | Two iterations and normal tails but no empty-arm close. Pin the native suffix `-0-1` on the outside key. |
+| Same eligible forelse, zero rows, with mounts in the empty arm and after the loop | Enter, then Leave(ForelseTransition) before the empty arm. Both mounts use their own `base-0`. No iteration-start or normal-tail. |
 | Selected mount A with explicit key `fixed`, then an unkeyed selected mount B | A uses `fixed`. Its bag contributes no caller event. B uses its own `base`, not `base-fixed`. |
 | Non-mount panel with `data-k="panel"` around a selected mount in the slot | Panel's bag event precedes the slot child and the child uses `base-panel`. Assert the same event and key when the panel renders the slot and when it discards it. Run for an anonymous panel as well as a class panel. |
 | `<script>@if(true)X @endif</script >@if(true)Y @endif` | `<script>X </script >` followed by O, `"Y "`, C. A whitespace-bearing close ends the paired range. The upstream range regex requires the exact closer and may instrument inside the script. |
@@ -575,6 +647,24 @@ boundaries rather than depending on rendered output.
 | Free text containing ` data-k="ghost" ` followed by a selected mount | Leave the text alone, publish no attribute event and use the mount's `base`. It is not an attribute, even if the upstream search matches the spelling. |
 | A single-quoted authored `data-k='row-{{ value }}'` with `value` equal to `a&b` | Emit `Text` with `Single` quote form and `row-a&amp;b`, and use the evaluated suffix for the following mount, not the empty string caused by the upstream capture-group mismatch. |
 | Two authored double-quoted assignments with identical spelling and a counted echo | Each occurrence emits one fact and evaluates its echo once. Do not reproduce global source replacement or redundant runtime evaluation. |
+
+**Native list-break recording.** In the same CLI harness, with one row, the
+exact authored list shape `<ul>@foreach($rows as $row)<li>A@break </li>@endforeach</ul>`
+rendered `<ul>` O `"<li>A@break </li>"` C `</ul>`. Here O and C are the full
+upstream comments defined for the PHP recordings above, with no added whitespace.
+`A@break` is literal in this shape, not an executed break. Pin those exact
+bytes using the authored word-boundary case and the registered O/C strings.
+The close is an actual sibling of the opener, after the list item. Do not
+reinterpret a word-adjacent literal as a transfer to reproduce the review's
+hypothetical output.
+
+As a control, adding a space before `@break` really took the break. Native
+bytes were `<ul>` O `"<li>A "` C C `</ul>`. A true transfer over a literal
+HTML end tag can therefore leave the markers under different DOM parents in
+upstream too. WP66 balances the engine's own marker pairs, not authored tags
+skipped by control flow. Do not infer closing tags or move marker bytes across
+DOM parents. The separate append fixture exercises an abandoned **marker**
+wrapper without requiring recovery of skipped authored HTML.
 
 **Client append regression.** Livewire 4.4.11's morph client scans siblings for
 a closing comment when it sees an opening one and constructs a `Block`.
