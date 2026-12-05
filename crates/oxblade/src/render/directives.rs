@@ -8,7 +8,9 @@ use crate::{
     ast::{Condition, ConditionKind, EchoKind, Expr, ExprKind, InlineKind, Literal},
     error::Result,
     eval::Evaluator,
-    extend::{BlockCallback, Body, DirectiveContext, DirectiveOutput, DirectiveSource},
+    extend::{
+        BlockCallback, Body, BodyCapture, DirectiveContext, DirectiveOutput, DirectiveSource,
+    },
     library::{self, boolean, fault, integer, key, string},
     value::{Value, ValueMap},
 };
@@ -23,6 +25,7 @@ enum CapturedText<'a> {
 struct CaptureCredit<'a> {
     text: CapturedText<'a>,
     parents: Vec<usize>,
+    forwarded: bool,
 }
 
 // Only the first write of the entire original body can reuse its capture charge.
@@ -36,7 +39,7 @@ impl CapturedBodyBudget<'_> {
         if self
             .credit
             .take()
-            .is_some_and(|credit| !credit.parents.is_empty())
+            .is_some_and(|credit| !credit.forwarded && !credit.parents.is_empty())
         {
             return Err(fault(
                 "`@parent` inside a block directive body requires forwarding the body unchanged",
@@ -51,19 +54,31 @@ impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
         self.budget
     }
 
-    fn charge(&self, html: &str) -> Result<Vec<usize>> {
-        if let Some(credit) = self.credit.take() {
-            let original = match &credit.text {
-                CapturedText::Eager(body) => body,
-                CapturedText::Lazy(body) => body.as_str(),
+    fn charge_write(&self, html: &str, parents: &mut Vec<usize>, offset: usize) -> Result<()> {
+        let Some(mut credit) = self.credit.take() else {
+            return self.budget.charge_output(html.len());
+        };
+        let original = match &credit.text {
+            CapturedText::Eager(body) => body,
+            CapturedText::Lazy(body) => body.as_str(),
+        };
+        let result = if std::ptr::eq(html, original) {
+            let charge = if credit.forwarded {
+                self.budget.charge_buffer_copy(html, &credit.parents)
+            } else {
+                Ok(())
             };
-            if std::ptr::eq(html, original) {
-                return Ok(credit.parents);
-            }
+            charge.map(|()| {
+                parents.extend(credit.parents.iter().map(|pos| pos + offset));
+                credit.forwarded = true;
+            })
+        } else {
+            self.budget.charge_output(html.len())
+        };
+        if !credit.forwarded || !credit.parents.is_empty() {
             self.credit.set(Some(credit));
         }
-        self.budget.charge_output(html.len())?;
-        Ok(Vec::new())
+        result
     }
 }
 
@@ -223,6 +238,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(0),
                     plain_text: self.env.plain_text,
+                    body_has_deferred_parent: false,
                 };
                 directive(args.as_args(), &mut output, &context)?;
             }
@@ -264,11 +280,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
                 let captured = distinct_capture(captured);
                 let body = crate::Html::new(captured.text);
+                let body_has_deferred_parent = !captured.parents.is_empty();
                 let budget = CapturedBodyBudget {
                     budget: &self.budget,
                     credit: Cell::new(Some(CaptureCredit {
                         text: CapturedText::Eager(body.as_str()),
                         parents: captured.parents,
+                        forwarded: false,
                     })),
                 };
                 let mut output = DirectiveOutput {
@@ -287,6 +305,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(0),
                     plain_text: self.env.plain_text,
+                    body_has_deferred_parent,
                 };
                 callback(args.as_args(), &body, &mut output, &context)?;
                 budget.finish()?;
@@ -333,6 +352,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         double_encode,
                     ),
                     plain_text: self.env.plain_text,
+                    body_has_deferred_parent: false,
                 };
                 let mut flow = Flow::Normal;
                 let mut render = || {
@@ -355,14 +375,17 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     flow = body_flow;
                     let captured = distinct_capture(captured);
                     let text = Arc::new(captured.text);
+                    let has_deferred_parent = !captured.parents.is_empty();
                     budget.credit.set(Some(CaptureCredit {
                         text: CapturedText::Lazy(Arc::clone(&text)),
                         parents: captured.parents,
+                        forwarded: false,
                     }));
-                    Ok((
-                        crate::Html::captured(text),
-                        matches!(body_flow, Flow::Break(_) | Flow::Continue(_)),
-                    ))
+                    Ok(BodyCapture {
+                        html: crate::Html::captured(text),
+                        interrupted: matches!(body_flow, Flow::Break(_) | Flow::Continue(_)),
+                        has_deferred_parent,
+                    })
                 };
                 callback(
                     args.as_args(),

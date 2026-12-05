@@ -14,11 +14,13 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Register fallible package extensions with `try_register_blade_extensions` to report errors at boot
   without changing provider order.
 - Check `Body::interrupted()` to avoid storing a lazy block capture cut short by `@break` or `@continue`.
+- Detect unresolved `@parent` markers before transforming or storing a block body with
+  `Body::has_deferred_parent()` or `DirectiveContext::body_has_deferred_parent()`.
 - Check `DirectiveContext::plain_text()` and `ComponentContext::plain_text()` for the current render mode.
 
 ### Fixed
 
-- Preserve `@parent` on the first unchanged forward of a function block body. Report a render error
+- Preserve `@parent` on every unchanged forward of a function block body. Report a render error
   when a captured marker cannot be forwarded, including in a separately selected fragment.
 
 ## [0.3.1] - 2026-12-05

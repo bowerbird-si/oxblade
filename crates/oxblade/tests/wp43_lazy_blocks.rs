@@ -7,8 +7,8 @@ use std::sync::{
 
 use oxblade::{
     engine::{Environment, Limits, Options, RenderBudget, RequestContext},
-    error::ErrorKind,
-    extend::{Body, PrefixComponentRender},
+    error::{Error, ErrorKind, Result},
+    extend::{Body, DirectiveContext, DirectiveOutput, PrefixComponentRender},
     loader::MemoryLoader,
     value::Value,
 };
@@ -75,6 +75,7 @@ fn second_render_errors_even_if_the_first_failed() {
         .block_directive_fn_lazy("recover", "endrecover", |_, body, out, _| {
             let first = body.render().unwrap_err();
             assert!(!body.interrupted());
+            assert!(!body.has_deferred_parent());
             assert!(first.message.contains("zero"), "{first}");
             let second = body.render().unwrap_err();
             assert!(second.message.contains("only be rendered once"), "{second}");
@@ -179,6 +180,7 @@ fn function_blocks_capture_escaped_html_but_not_plain_text() {
             })
             .block_directive_fn("eager", "endeager", |_, html, out, cx| {
                 assert!(!cx.plain_text());
+                assert!(!cx.body_has_deferred_parent());
                 out.raw(html.as_str())
             })
             .unwrap()
@@ -291,7 +293,7 @@ fn cache_skips_an_interrupted_body_but_writes_it_once() {
             }
             let html = body.render()?;
             out.raw(html.as_str())?;
-            if !body.interrupted() {
+            if !body.interrupted() && !body.has_deferred_parent() {
                 *cached = Some(html);
             }
             Ok(())
@@ -338,6 +340,131 @@ fn forwarding_a_block_unchanged_preserves_parent_substitution() {
             env.render("page", Default::default()).unwrap(),
             "A  <b>x</b> <u>BASE</u> <i>y</i>  Z\n",
         );
+    }
+}
+
+#[test]
+fn repeated_unchanged_forwards_preserve_and_charge_for_parent_markers() {
+    fn forward_twice(
+        html: &str,
+        out: &mut DirectiveOutput<'_>,
+        cx: &DirectiveContext<'_, '_>,
+    ) -> Result<()> {
+        let budget = cx.request().budget.as_ref().unwrap();
+        let before = budget.remaining_output();
+        out.raw(html)?;
+        assert_eq!(budget.remaining_output(), before);
+        out.raw(html)?;
+        assert_eq!(
+            before - budget.remaining_output(),
+            html.len() + size_of::<usize>()
+        );
+        Ok(())
+    }
+
+    for (body, expected) in [
+        ("<i>@parent()</i>", "<i><b>BASE</b></i><i><b>BASE</b></i>"),
+        ("@parent()", "<b>BASE</b><b>BASE</b>"),
+    ] {
+        let env = Environment::builder(parent_layout(body))
+            .block_directive_fn("wrap", "endwrap", |_, html, out, cx| {
+                assert!(cx.body_has_deferred_parent());
+                forward_twice(html.as_str(), out, cx)
+            })
+            .unwrap()
+            .block_directive_fn_lazy("lazy", "endlazy", |_, body, out, cx| {
+                assert!(!body.has_deferred_parent());
+                assert!(!cx.body_has_deferred_parent());
+                let html = body.render()?;
+                assert!(body.has_deferred_parent());
+                forward_twice(html.as_str(), out, cx)?;
+                assert!(body.has_deferred_parent());
+                Ok(())
+            })
+            .unwrap()
+            .build();
+        for view in ["eager", "lazy"] {
+            let request = RequestContext {
+                budget: Some(RenderBudget::new(Limits::default())),
+                ..RequestContext::default()
+            };
+            assert_eq!(
+                env.render_layers(view, [Default::default()], &request, None)
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+fn parent_layout(body: &str) -> MemoryLoader {
+    let page = |open, close| {
+        format!("@extends('layout')\n@section('s')@{open}(){body}@{close}\n@endsection")
+    };
+    MemoryLoader::new()
+        .view("layout", "@section('s')<b>BASE</b>@show")
+        .view("eager", page("wrap", "endwrap"))
+        .view("lazy", page("lazy", "endlazy"))
+}
+
+#[test]
+fn cache_never_stores_a_body_with_deferred_parents() {
+    for (source, transform, expected) in [
+        ("<i>@parent()</i>", false, Some("<i><b>BASE</b></i>")),
+        ("<i>@parent()</i>", true, None),
+        ("<i>complete</i>", true, Some("[<i>complete</i>]")),
+    ] {
+        let stored = Arc::new(Mutex::new(None::<oxblade::Html>));
+        let cache = Arc::clone(&stored);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let captures = Arc::clone(&calls);
+        let env = Environment::builder(parent_layout(source))
+            .block_directive_fn_lazy("lazy", "endlazy", move |_, body, out, _| {
+                let mut cached = cache.lock().unwrap();
+                if let Some(hit) = &*cached {
+                    return out.raw(hit.as_str());
+                }
+                let html = body.render()?;
+                captures.fetch_add(1, Ordering::SeqCst);
+                let retain = !body.interrupted() && !body.has_deferred_parent();
+                let html = if transform {
+                    if body.has_deferred_parent() {
+                        return Err(Error::new(
+                            ErrorKind::Render,
+                            "cannot transform a body with deferred parents",
+                            None,
+                        ));
+                    }
+                    oxblade::Html::new(format!("[{}]", html.as_str()))
+                } else {
+                    html
+                };
+                out.raw(html.as_str())?;
+                if retain {
+                    *cached = Some(html);
+                }
+                Ok(())
+            })
+            .unwrap()
+            .build();
+        let cacheable = !source.contains("@parent");
+        for _ in 0..2 {
+            let output = env.render("lazy", Default::default());
+            if let Some(expected) = expected {
+                assert_eq!(output.unwrap(), expected);
+            } else {
+                let error = output.unwrap_err();
+                assert_eq!(error.kind, ErrorKind::Render);
+                assert!(
+                    error
+                        .message
+                        .contains("cannot transform a body with deferred parents")
+                );
+                assert!(error.span.is_some());
+            }
+            assert_eq!(stored.lock().unwrap().is_some(), cacheable);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), if cacheable { 1 } else { 2 });
     }
 }
 

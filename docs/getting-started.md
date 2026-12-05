@@ -175,9 +175,25 @@ body at that point, in the current view's nested block scope. A second call retu
 an error, even if the first call failed. The handle is borrowed for the callback,
 but the returned `Html` is owned and can be stored. Skipping the call skips the
 body's output, stack writes, `@once` keys, component renders and budget charges.
-After rendering, check `body.interrupted()` before storing the capture. If
-`@break` or `@continue` left the body early, write the partial HTML once without
-storing it. The renderer applies that loop control after the callback returns.
+
+After rendering, check `body.interrupted()` and `body.has_deferred_parent()`
+before storing the capture. The first is true when `@break` or `@continue` left
+the body early. The second is true when the body contains unresolved `@parent`
+markers. In either case, forward the original HTML without storing it. Replaying a
+stored value would skip loop control or section inheritance.
+
+On a cache miss, use this pattern with your own cache and key.
+
+```rust
+let html = body.render()?;
+out.raw(html.as_str())?;
+if !body.interrupted() && !body.has_deferred_parent() {
+    cache.store(key, html)?;
+}
+```
+
+In an eager callback, use `cx.body_has_deferred_parent()` to check for unresolved
+markers before transforming or storing the body.
 
 Use `cx.plain_text()` to check whether the current render disables HTML escaping
 for ordinary echoes. Inline and lazy callbacks can check either mode. A lazy cache
@@ -191,15 +207,15 @@ If a callback catches a body error, the captured output is discarded. Effects
 already completed, such as a push to a stack or marking an `@once` key, still
 apply. Work already charged to the render budget stays charged.
 
-The first write of the exact captured HTML with `out.raw(html.as_str())` reuses
-the capture's output charge. A copy, a repeated or transformed write, or a write
-to another sink incurs a new charge. Discarding a rendered capture does not
-refund its cost.
+Every write of the original HTML with `out.raw(html.as_str())` preserves its
+`@parent` markers. The first reuses the capture's output charge. Repeated original
+writes are charged for the HTML and the copied markers. Copies, transformed
+writes, and writes to another sink don't carry the markers. Discarding a
+rendered capture does not refund its cost.
 
-That first unchanged write also preserves any `@parent` markers for section
-inheritance. A callback that renders a body containing `@parent` but never
-forwards it unchanged gets a render error. The markers belong to the active
-render, not the returned `Html`, so don't cache bodies that use `@parent`.
+A callback that renders a body containing `@parent` but never forwards it
+unchanged gets a render error. The markers belong to the active render, not
+the returned `Html`.
 A fragment containing `@parent` preserves it when included in the full page,
 but selecting that fragment by itself returns a render error.
 

@@ -103,9 +103,10 @@ fn default_block_signature() -> crate::check::Signature {
 ///
 /// The handle borrows the active render and cannot escape its callback. The owned
 /// [`Html`] returned by [`Self::render`] can be stored, for example in a cache.
-/// Check [`Self::interrupted`] after rendering. Forward the partial HTML as usual,
-/// but don't store it when interrupted. Replaying a cached capture would skip the
-/// loop control the renderer applies after the callback returns successfully.
+/// Check [`Self::interrupted`] and [`Self::has_deferred_parent`] after rendering.
+/// Forward the original HTML as usual, but don't store it when either is true.
+/// Replaying cached HTML would lose the loop control or section inheritance
+/// that the renderer still needs to apply.
 ///
 /// ```compile_fail
 /// use oxblade::extend::Body;
@@ -117,15 +118,23 @@ fn default_block_signature() -> crate::check::Signature {
 pub struct Body<'r> {
     render: Cell<Option<&'r mut RenderBody<'r>>>,
     interrupted: Cell<bool>,
+    has_deferred_parent: Cell<bool>,
 }
 
-type RenderBody<'r> = dyn FnMut() -> Result<(Html, bool)> + 'r;
+type RenderBody<'r> = dyn FnMut() -> Result<BodyCapture> + 'r;
+
+pub(crate) struct BodyCapture {
+    pub(crate) html: Html,
+    pub(crate) interrupted: bool,
+    pub(crate) has_deferred_parent: bool,
+}
 
 impl<'r> Body<'r> {
     pub(crate) fn new(render: &'r mut RenderBody<'r>) -> Self {
         Self {
             render: Cell::new(Some(render)),
             interrupted: Cell::new(false),
+            has_deferred_parent: Cell::new(false),
         }
     }
 
@@ -145,9 +154,10 @@ impl<'r> Body<'r> {
             .render
             .take()
             .ok_or_else(|| fault("a block directive body can only be rendered once"))?;
-        let (html, interrupted) = render()?;
-        self.interrupted.set(interrupted);
-        Ok(html)
+        let capture = render()?;
+        self.interrupted.set(capture.interrupted);
+        self.has_deferred_parent.set(capture.has_deferred_parent);
+        Ok(capture.html)
     }
 
     /// Returns whether [`Self::render`] stopped at a `@break` or `@continue` that left the body.
@@ -156,6 +166,14 @@ impl<'r> Body<'r> {
     /// its first render returns an error.
     pub fn interrupted(&self) -> bool {
         self.interrupted.get()
+    }
+
+    /// Returns whether a successful [`Self::render`] captured unresolved `@parent` markers.
+    ///
+    /// Returns false before rendering or if the first render fails. When true, forward
+    /// the original HTML to the active directive output instead of storing it for reuse.
+    pub fn has_deferred_parent(&self) -> bool {
+        self.has_deferred_parent.get()
     }
 }
 
@@ -267,14 +285,13 @@ pub struct DirectiveOutput<'a> {
 }
 
 pub(crate) trait DirectiveBudget {
-    fn charge(&self, html: &str) -> Result<Vec<usize>>;
+    fn charge_write(&self, html: &str, parents: &mut Vec<usize>, offset: usize) -> Result<()>;
     fn response_budget(&self) -> &RenderBudget;
 }
 
 impl DirectiveBudget for RenderBudget {
-    fn charge(&self, html: &str) -> Result<Vec<usize>> {
-        self.charge_output(html.len())?;
-        Ok(Vec::new())
+    fn charge_write(&self, html: &str, _: &mut Vec<usize>, _: usize) -> Result<()> {
+        self.charge_output(html.len())
     }
 
     fn response_budget(&self) -> &RenderBudget {
@@ -309,14 +326,13 @@ impl DirectiveOutput<'_> {
 
     /// Writes explicitly trusted markup supplied by the registered application function.
     ///
-    /// The first unchanged write of the original block body preserves its deferred
-    /// `@parent` markers for section inheritance.
+    /// Every unchanged write of the original block body preserves its deferred
+    /// `@parent` markers for section inheritance. The first reuses the capture's
+    /// output charge. Later writes charge for both the HTML and the copied markers.
     pub fn raw(&mut self, html: &str) -> Result<()> {
-        let parents = self.budget.charge(html)?;
-        let offset = self.text.len();
+        self.budget
+            .charge_write(html, self.parents, self.text.len())?;
         self.text.push_str(html);
-        self.parents
-            .extend(parents.into_iter().map(|pos| pos + offset));
         Ok(())
     }
 }
@@ -382,6 +398,7 @@ pub struct DirectiveContext<'r, 'a> {
     pub(crate) helper_call: &'r DirectiveHelperCall<'r, 'a>,
     pub(crate) stacks: StackContext<'r>,
     pub(crate) plain_text: bool,
+    pub(crate) body_has_deferred_parent: bool,
 }
 
 type DirectiveHelperCall<'r, 'a> = dyn Fn(&str, Vec<Value<'a>>) -> Result<Value<'a>> + 'r;
@@ -414,6 +431,15 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// Returns whether the current render disables HTML escaping for ordinary echoes.
     pub fn plain_text(&self) -> bool {
         self.plain_text
+    }
+
+    /// Returns whether the eager block's body contains unresolved `@parent` markers.
+    ///
+    /// When true, forward the original HTML to the active directive output instead of
+    /// storing it for reuse. Returns false for inline or lazy callbacks. Use
+    /// [`Body::has_deferred_parent`] after rendering a lazy body.
+    pub fn body_has_deferred_parent(&self) -> bool {
+        self.body_has_deferred_parent
     }
 
     /// Returns host state while executing a region body.
