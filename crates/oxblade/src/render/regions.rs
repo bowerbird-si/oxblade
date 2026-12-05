@@ -293,14 +293,7 @@ mod tests {
         };
 
         let mut table = DirectiveTable::new();
-        table.register_region(
-            "part",
-            "endpart",
-            Registration {
-                id: "test",
-                version: "1",
-            },
-        );
+        table.register_region("part", "endpart", Registration::new("test", "1"));
         let source = concat!(
             "{{-- @part() @endpart --}}@verbatim @part() @endpart @endverbatim",
             " @@part() @part('x')\r\nbody.\r\n@endpart\n",
@@ -339,17 +332,9 @@ mod tests {
         let loader = MemoryLoader::new().view("page", "@part(){{ 'body' }}@endpart");
         let env = Environment::builder(loader)
             .region_view("page")
-            .region_fn(
-                "part",
-                "endpart",
-                Registration {
-                    id: "test",
-                    version: "1",
-                },
-                |_| {
-                    panic!("unknown entries must not invoke a callback");
-                },
-            )
+            .region_fn("part", "endpart", Registration::new("test", "1"), |_| {
+                panic!("unknown entries must not invoke a callback");
+            })
             .unwrap()
             .build();
         let source = env.loader.load("page").unwrap();

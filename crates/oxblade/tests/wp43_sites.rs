@@ -152,10 +152,7 @@ fn standalone_region_keeps_the_owning_view_site() {
     .region_fn(
         "part",
         "endpart",
-        Registration {
-            id: "fixture.site",
-            version: "1",
-        },
+        Registration::new("fixture.site", "1"),
         move |region| {
             if let Some(selection) = region.selection() {
                 *saved.lock().unwrap() = Some(selection.clone());
