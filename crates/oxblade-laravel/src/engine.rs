@@ -1,13 +1,14 @@
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
 use laravel::{
     config::Config,
     context::{self, Context},
-    view::{DataLayers, Engine, Html, Template, TemplateError},
+    view::{Engine, Html, Template, TemplateError, ViewFinder},
 };
 use oxblade::{
     engine::{Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RequestContext},
@@ -22,12 +23,13 @@ use serde_json::{Map, Value as Json};
 use crate::{
     BladeExtensions, InjectedServices, RouteAliases, TRUST_KEY, TrustedNodes,
     commands::COMPILE_ONLY,
-    finder::{Cache, FinderLoader, MailFormat, message},
-    helpers::{self, fault, owned_json},
+    finder::{Cache, FinderLoader, MailFormat, RootView, message},
+    helpers::{self, HelperInputs, fault, owned_json},
     input,
     nested::{RenderedView, take_pending_render},
     pagination::{PaginationRuntime, template_value},
-    trust::data_field,
+    recipe::{Capture, RecipeData, RenderRecipe},
+    trust::{Layers, data_field},
     views::{EachInput, Operation, VIEW_OPERATION, operation_response, take_each_input},
 };
 
@@ -37,7 +39,7 @@ const TEXT_MAIL: &str = "__oxblade_mail_text";
 const MAIL_THEME: &str = "__oxblade_mail_theme";
 
 type AssetResolver = Arc<dyn Fn(&str) -> String + Send + Sync>;
-type Extension = Box<
+type Extension = Arc<
     dyn for<'a> Fn(
             EnvironmentBuilder<FinderLoader<'a>>,
         ) -> oxblade::error::Result<EnvironmentBuilder<FinderLoader<'a>>>
@@ -48,9 +50,9 @@ type ConfigReader = Arc<dyn Fn(&Config) -> Json + Send + Sync>;
 
 /// A Laravel engine for files with the `.blade.html` extension.
 pub struct BladeEngine {
-    cache: Cache,
+    cache: Arc<Cache>,
     options: Options,
-    translations: crate::translation::TranslationRuntime,
+    translations: Arc<crate::translation::TranslationRuntime>,
     pub(crate) routes: Arc<RouteAliases>,
     pub(crate) assets: Option<AssetResolver>,
     pub(crate) auth_user: String,
@@ -59,7 +61,7 @@ pub struct BladeEngine {
     services: BTreeMap<String, Helper>,
     helpers: BTreeMap<String, Helper>,
     extensions: Vec<Extension>,
-    package_extensions: OnceLock<BladeExtensions>,
+    package_extensions: Arc<OnceLock<BladeExtensions>>,
     pub(crate) namespaces: BTreeMap<String, PathBuf>,
     pub(crate) locations: Vec<PathBuf>,
     pub(crate) catalogue: BTreeMap<String, &'static str>,
@@ -75,7 +77,7 @@ impl BladeEngine {
     /// Creates an engine with the default limits and public application configuration fields.
     pub fn new() -> Self {
         Self {
-            cache: Cache::default(),
+            cache: Arc::default(),
             options: Options::default(),
             translations: Default::default(),
             routes: Arc::default(),
@@ -86,7 +88,7 @@ impl BladeEngine {
             services: BTreeMap::new(),
             helpers: BTreeMap::new(),
             extensions: Vec::new(),
-            package_extensions: OnceLock::new(),
+            package_extensions: Arc::default(),
             namespaces: BTreeMap::new(),
             locations: Vec::new(),
             catalogue: BTreeMap::new(),
@@ -190,7 +192,7 @@ impl BladeEngine {
         + 'static,
     ) -> Self {
         self.extensions
-            .push(Box::new(move |builder| Ok(configure(builder))));
+            .push(Arc::new(move |builder| Ok(configure(builder))));
         self
     }
 
@@ -214,7 +216,7 @@ impl BladeEngine {
         let open = open.to_owned();
         let close = close.to_owned();
         let callback = Arc::new(callback);
-        self.extensions.push(Box::new(move |builder| {
+        self.extensions.push(Arc::new(move |builder| {
             let callback = Arc::clone(&callback);
             builder.region_fn(&open, &close, registration, move |region| callback(region))
         }));
@@ -322,7 +324,7 @@ impl BladeEngine {
 impl Engine for BladeEngine {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
         let pending = take_pending_render(template.name());
-        let rendered = self.render_template(
+        let rendered = self.render_framework_template(
             template,
             pending.as_ref().and_then(|pending| pending.budget.as_ref()),
         )?;
@@ -342,7 +344,7 @@ impl Engine for BladeEngine {
 }
 
 impl BladeEngine {
-    fn render_template(
+    fn render_framework_template(
         &self,
         template: &Template<'_>,
         inherited_budget: Option<&RenderBudget>,
@@ -361,43 +363,179 @@ impl BladeEngine {
         };
         #[cfg(not(feature = "mail"))]
         let mail = MailFormat::Html;
-        let loader = FinderLoader::template(template, &self.cache, mail, self.locations.len())?;
+        let layers = template.data_layers().into();
+        let read_source = || template.source();
+        let loader = FinderLoader::root(
+            RootView {
+                name: template.name(),
+                path: template.path(),
+                finder: template.finder(),
+                debug: template.debug(),
+                source: &read_source,
+            },
+            &self.cache,
+            mail,
+            self.locations.len(),
+        )?;
+        let capture = crate::recipe::claim(template.name());
+        self.render_template(RenderInput {
+            loader,
+            name: template.name(),
+            path: template.path(),
+            block: template.block(),
+            plain_text: template.is_plain_text(),
+            layers,
+            config: template.config(),
+            old_input: template.old_input(),
+            framework: Some(template),
+            replay: None,
+            inherited_budget,
+            capture: capture.as_ref().map(|capture| (capture, template.finder())),
+        })
+    }
+}
+
+struct RenderInput<'a> {
+    loader: FinderLoader<'a>,
+    name: &'a str,
+    path: &'a Path,
+    block: Option<&'a str>,
+    plain_text: bool,
+    layers: Layers<'a>,
+    config: &'a Config,
+    old_input: Option<&'a Map<String, Json>>,
+    framework: Option<&'a Template<'a>>,
+    replay: Option<&'a RecipeData>,
+    inherited_budget: Option<&'a RenderBudget>,
+    capture: Option<(&'a Capture, &'a Arc<ViewFinder>)>,
+}
+
+impl BladeEngine {
+    fn for_replay(&self) -> Self {
+        Self {
+            cache: Arc::clone(&self.cache),
+            options: self.options,
+            translations: Arc::clone(&self.translations),
+            routes: Arc::clone(&self.routes),
+            assets: self.assets.clone(),
+            auth_user: self.auth_user.clone(),
+            ability_keys: Arc::clone(&self.ability_keys),
+            config: self.config.clone(),
+            services: self.services.clone(),
+            helpers: self.helpers.clone(),
+            extensions: self.extensions.clone(),
+            package_extensions: Arc::clone(&self.package_extensions),
+            namespaces: self.namespaces.clone(),
+            locations: self.locations.clone(),
+            catalogue: self.catalogue.clone(),
+        }
+    }
+
+    pub(crate) fn replay(
+        &self,
+        data: &RecipeData,
+        request: &RequestContext<'_>,
+    ) -> laravel::Result<Html> {
+        let loader = FinderLoader::recorded(
+            &data.name,
+            &data.finder,
+            data.config.app.debug,
+            data.source.clone(),
+            &self.cache,
+            self.locations.len(),
+        );
+        self.render_template(RenderInput {
+            loader,
+            name: &data.name,
+            path: &data.path,
+            block: data.block.as_deref(),
+            plain_text: false,
+            layers: data.layers(),
+            config: &data.config,
+            old_input: data.old_input.as_ref(),
+            framework: None,
+            replay: Some(data),
+            inherited_budget: request.budget.as_ref(),
+            capture: None,
+        })
+        .map(|rendered| match rendered {
+            RenderedView::Html(html) => html,
+            RenderedView::PlainText(text) => Html::raw(text),
+        })
+    }
+
+    fn render_template(&self, input: RenderInput<'_>) -> laravel::Result<RenderedView> {
+        let RenderInput {
+            loader,
+            name,
+            path,
+            block,
+            plain_text,
+            layers: source_layers,
+            config,
+            old_input,
+            framework,
+            replay,
+            inherited_budget,
+            capture,
+        } = input;
+        let mail = loader.mail;
         let status = loader.status.clone();
-        let source_layers = template.data_layers();
+        let source = capture.and_then(|_| loader.recorded_source());
         for fields in [
             source_layers.shared,
             source_layers.request,
             source_layers.view,
         ]
         .into_iter()
-        .chain(template.old_input())
+        .chain(old_input)
         {
             input::validate_map(fields)?;
         }
+        let session_handle = framework.and_then(Template::session);
+        let token = replay.map_or_else(
+            || session_handle.map(|session| session.token()),
+            |data| data.token.clone(),
+        );
+        let saved_input = replay.map_or_else(
+            || session_handle.and_then(|session| session.get::<Map<String, Json>>("_old_input")),
+            |data| data.saved_input.clone(),
+        );
+        let capture = capture.filter(|_| {
+            !plain_text
+                && mail == MailFormat::Html
+                && saved_input
+                    .as_ref()
+                    .is_none_or(|saved| input::validate_map(saved).is_ok())
+        });
+        let saved_snapshot = capture.and_then(|_| saved_input.clone());
+        let token_snapshot = capture.and_then(|_| token.clone());
         let mut builder = helpers::register(
             Environment::builder(loader)
                 .options(self.options)
-                .debug_directives(template.debug())
+                .debug_directives(config.app.debug)
                 .shared_layers(3)
-                .plain_text(template.is_plain_text() && mail == MailFormat::Html)
+                .plain_text(plain_text && mail == MailFormat::Html)
                 .condition_helper("feature")
-                .map_err(|error| {
-                    TemplateError::new(message(&error), template.path()).caused_by(error)
-                })?,
+                .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?,
             self,
-            template,
+            HelperInputs {
+                layers: source_layers,
+                config,
+                saved_input,
+                current_input: old_input,
+                token,
+            },
             #[cfg(feature = "mail")]
             mail,
         );
         builder = self
             .translations
-            .configure(builder, template.config())
-            .map_err(|error| {
-                TemplateError::new(message(&error), template.path()).caused_by(error)
-            })?;
+            .configure(builder, config)
+            .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
         let env = self
             .configure(builder)
-            .map_err(|error| TemplateError::new(message(&error), template.path()).caused_by(error))?
+            .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?
             .build();
         let plain_text = env.is_plain_text();
         #[cfg(feature = "mail")]
@@ -414,13 +552,11 @@ impl BladeEngine {
             .iter()
             .any(|(name, _)| name == COMPILE_ONLY)
         {
-            if let Some(error) = env.compile_views([template.name()]).into_iter().next() {
+            if let Some(error) = env.compile_views([name]).into_iter().next() {
                 return Err(status
                     .diagnosis
                     .take()
-                    .unwrap_or_else(|| {
-                        TemplateError::new(message(&error), template.path()).caused_by(error)
-                    })
+                    .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
                     .into());
             }
             return Ok(output(Html::raw("")));
@@ -444,18 +580,22 @@ impl BladeEngine {
             budget.charge_output(html.as_str().len())?;
             return Ok(output(operation_response(html.as_str().to_owned())));
         }
-        let trust = TrustedNodes::from_layers(source_layers);
-        let session = template
-            .session()
-            .map(|session| {
-                let mut fields = session.all();
-                fields.insert("_token".into(), Json::String(session.token()));
-                fields
-            })
-            .unwrap_or_default();
-        let context = Context::current()
-            .map(|_| context::all())
-            .unwrap_or_default();
+        let trust = TrustedNodes::resolve(source_layers);
+        let (session, context) = if let Some(data) = replay {
+            (Cow::Borrowed(&data.session), Cow::Borrowed(&data.context))
+        } else {
+            let session = session_handle
+                .map(|session| {
+                    let mut fields = session.all();
+                    fields.insert("_token".into(), Json::String(session.token()));
+                    fields
+                })
+                .unwrap_or_default();
+            let context = Context::current()
+                .map(|_| context::all())
+                .unwrap_or_default();
+            (Cow::Owned(session), Cow::Owned(context))
+        };
 
         let links = RenderContext {
             env: &env,
@@ -463,21 +603,16 @@ impl BladeEngine {
             trust,
             session: &session,
             context: &context,
-            environment: template.config().app.env.as_str(),
+            environment: config.app.env.as_str(),
             auth_user: &self.auth_user,
             budget: &budget,
             limits: self.options.limits,
+            recorded_locale: replay.map(|data| data.locale.as_deref()),
         };
         #[cfg(feature = "mail")]
         let mail_defaults: ValueMap<'_> = [
-            (
-                "app_name".into(),
-                Value::string(template.config().app.name.as_str()),
-            ),
-            (
-                "app_url".into(),
-                Value::string(template.config().app.url.as_str()),
-            ),
+            ("app_name".into(), Value::string(config.app.name.as_str())),
+            ("app_url".into(), Value::string(config.app.url.as_str())),
             ("app_locale".into(), Value::string("en")),
             (
                 "year".into(),
@@ -514,11 +649,11 @@ impl BladeEngine {
         let layers = std::iter::once(mail_defaults).chain(layers).chain([markup]);
         let request = links.request();
         let diagnose = |error| {
-            status.diagnosis.take().unwrap_or_else(|| {
-                TemplateError::new(message(&error), template.path()).caused_by(error)
-            })
+            status
+                .diagnosis
+                .take()
+                .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
         };
-        let name = template.name();
         let rendered = match operation {
             Some(Operation::Sections) => {
                 let sections = env
@@ -539,7 +674,7 @@ impl BladeEngine {
                 };
                 env.render_each_layers(name, Value::Json(items), binding, None, layers, &request)
             }
-            None => env.render_layers(name, layers, &request, template.block()),
+            None => env.render_layers(name, layers, &request, block),
         }
         .map_err(diagnose)?;
 
@@ -548,9 +683,7 @@ impl BladeEngine {
         }
 
         #[cfg(feature = "mail")]
-        let mut rendered = rendered;
-        #[cfg(feature = "mail")]
-        if status.used_mail_layout.get() && template.block().is_none() {
+        let rendered = if status.used_mail_layout.get() && block.is_none() {
             let theme = source_layers
                 .markup
                 .iter()
@@ -570,20 +703,48 @@ impl BladeEngine {
                     ))
                 })?;
             budget.charge_output(finished.len()).map_err(diagnose)?;
-            rendered = finished;
-        }
-
-        Ok(if plain_text {
-            RenderedView::PlainText(rendered)
+            finished
         } else {
-            RenderedView::Html(Html::raw(rendered))
-        })
+            rendered
+        };
+
+        let locale = capture.and_then(|_| request.locale.clone());
+        drop(request);
+        if let (Some((capture, finder)), Some(source), Cow::Owned(session), Cow::Owned(context)) =
+            (capture, source, session, context)
+            && Context::current().is_some_and(|context| context.is_request())
+            && input::validate_map(&session).is_ok()
+            && input::validate_map(&context).is_ok()
+        {
+            capture.record(RenderRecipe {
+                engine: self.for_replay(),
+                data: RecipeData {
+                    name: name.into(),
+                    path: path.into(),
+                    finder: Arc::clone(finder),
+                    source,
+                    config: laravel::config(),
+                    block: block.map(str::to_owned),
+                    shared: source_layers.shared.clone(),
+                    request: source_layers.request.clone(),
+                    view: source_layers.view.clone(),
+                    markup: source_layers.markup.to_vec(),
+                    old_input: old_input.cloned(),
+                    saved_input: saved_snapshot,
+                    token: token_snapshot,
+                    session,
+                    context,
+                    locale,
+                },
+            });
+        }
+        Ok(output(Html::raw(rendered)))
     }
 }
 
 struct RenderContext<'a, 'loader> {
     env: &'a Environment<FinderLoader<'loader>>,
-    layers: DataLayers<'a>,
+    layers: Layers<'a>,
     trust: TrustedNodes<'a>,
     session: &'a Map<String, Json>,
     context: &'a Map<String, Json>,
@@ -591,29 +752,52 @@ struct RenderContext<'a, 'loader> {
     auth_user: &'a str,
     budget: &'a RenderBudget,
     limits: Limits,
+    recorded_locale: Option<Option<&'a str>>,
 }
 
 impl<'a> RenderContext<'a, '_> {
     fn request(&self) -> RequestContext<'a> {
-        let mut errors = data_field(self.layers, "form_errors")
-            .and_then(Json::as_object)
-            .map(borrowed_map)
-            .unwrap_or_default();
-        if let Some(default) = data_field(self.layers, "errors") {
-            errors.insert("default".into(), Value::Json(default));
-        }
-        RequestContext {
-            environment: self.environment.to_owned(),
-            locale: crate::translation::request_locale(),
-            user: data_field(self.layers, self.auth_user)
-                .filter(|user| !user.is_null())
-                .map(Value::Json),
-            session: borrowed_map(self.session),
-            context: borrowed_map(self.context),
-            errors,
-            budget: Some(self.budget.clone()),
-            ..Default::default()
-        }
+        let mut request = request_context(
+            self.layers,
+            self.auth_user,
+            self.environment,
+            self.session,
+            self.context,
+            self.recorded_locale
+                .map_or_else(crate::translation::request_locale, |locale| {
+                    locale.map(str::to_owned)
+                }),
+        );
+        request.budget = Some(self.budget.clone());
+        request
+    }
+}
+
+pub(crate) fn request_context<'a>(
+    layers: Layers<'a>,
+    auth_user: &str,
+    environment: &str,
+    session: &'a Map<String, Json>,
+    context: &'a Map<String, Json>,
+    locale: Option<String>,
+) -> RequestContext<'a> {
+    let mut errors = data_field(layers, "form_errors")
+        .and_then(Json::as_object)
+        .map(borrowed_map)
+        .unwrap_or_default();
+    if let Some(default) = data_field(layers, "errors") {
+        errors.insert("default".into(), Value::Json(default));
+    }
+    RequestContext {
+        environment: environment.to_owned(),
+        locale,
+        user: data_field(layers, auth_user)
+            .filter(|user| !user.is_null())
+            .map(Value::Json),
+        session: borrowed_map(session),
+        context: borrowed_map(context),
+        errors,
+        ..Default::default()
     }
 }
 

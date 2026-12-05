@@ -205,3 +205,5 @@ reason.
   Preserve deferred parent markers on unchanged block forwards. See [WP59](decisions/wp59.md).
 - **2026-12-05, GIN-3088.** Pass an explicit response budget through Laravel's existing view
   path and preserve the rendered view's trust. See [nested Laravel views](decisions/laravel-nested-views.md).
+- **2026-12-05, WP60.** Record only an explicitly wrapped Laravel response view, preserving
+  the trust and separation of its original data layers. See [WP60](decisions/wp60.md).

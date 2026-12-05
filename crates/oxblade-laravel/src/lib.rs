@@ -13,6 +13,7 @@ mod input;
 mod nested;
 mod packages;
 mod provider;
+mod recipe;
 mod routing;
 mod trust;
 mod views;
@@ -27,6 +28,7 @@ pub use finder::FinderLoader;
 pub use nested::{RenderedView, render_view_with_request};
 pub use packages::{BladeExtensions, register_blade_extensions, try_register_blade_extensions};
 pub use provider::{BladeServiceProvider, InjectedServices};
+pub use recipe::{CaptureRenderRecipe, RecordedView, RenderRecipe};
 pub use routing::{
     RouteAliases, RouteArguments, asset, route_is, secure_url, share_route_alias, url,
 };

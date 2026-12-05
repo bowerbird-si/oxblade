@@ -54,6 +54,35 @@ Views live in `resources/views`, as `.blade.html` files. `route()`, `url()`, `as
 Register additional public values with `BladeEngine::allow_config`. A key outside the allow-list
 returns a render error.
 
+## Replay a Laravel response view
+
+For middleware that needs a second render, return a `RecordedView` in place of a bare
+`View`. It keeps Laravel's normal response status, headers, body and view assertions.
+
+```rust
+use laravel::{http::Request, view::view};
+use oxblade_laravel::RecordedView;
+
+async fn report(request: Request) -> RecordedView {
+    RecordedView::new(view("reports.show", ()), &request)
+}
+```
+
+In middleware, insert a fresh `CaptureRenderRecipe::default()` into the request extensions
+and keep a clone before calling `next.run(request).await`. Call `marker.take(&response)`
+afterward. The recipe is available once, only for that response. Use
+`recipe.request_context()` to restore the recorded facts, set its budget to share counters
+or stacks with another render, and pass it to `recipe.render(&context)` to get new HTML.
+Replay uses the recipe's request facts and takes the budget and its extensions from the
+supplied context. Replay while the original Laravel request context is still active.
+
+The recipe preserves the fragment and data layers, including trusted markup. Ordinary strings
+stay plain. Creators and composers run again on replay and should be side-effect-free.
+Recording uses an extra copy of the input data, markup and request facts, held until the
+recipe is dropped or the middleware finishes without taking it. Nothing is copied for
+recording without a marker. Returning a bare `View` or rendering a partial never records a
+recipe. Laravel 0.2 does not let the adapter distinguish a bare response view from a partial.
+
 ## Register component families
 
 Use `EnvironmentBuilder::component_prefix` to handle a family of tags with one callback.

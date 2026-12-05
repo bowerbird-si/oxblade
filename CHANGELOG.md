@@ -17,6 +17,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Detect unresolved `@parent` markers before transforming or storing a block body with
   `Body::has_deferred_parent()` or `DirectiveContext::body_has_deferred_parent()`.
 - Check `DirectiveContext::plain_text()` and `ComponentContext::plain_text()` for the current render mode.
+- Opt in to recording a Laravel response view with `RecordedView` and `CaptureRenderRecipe`.
+  Middleware can take its inputs once and replay with an explicit request context, preserving
+  trusted markup, shared data, and fragment selection.
 
 ### Fixed
 

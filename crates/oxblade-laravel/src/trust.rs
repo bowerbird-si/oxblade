@@ -115,6 +115,26 @@ impl ViewBuilder {
     }
 }
 
+// A constructible counterpart to Laravel's non-exhaustive DataLayers.
+#[derive(Clone, Copy)]
+pub(crate) struct Layers<'a> {
+    pub(crate) shared: &'a Map<String, Value>,
+    pub(crate) request: &'a Map<String, Value>,
+    pub(crate) view: &'a Map<String, Value>,
+    pub(crate) markup: &'a [(String, Html)],
+}
+
+impl<'a> From<DataLayers<'a>> for Layers<'a> {
+    fn from(layers: DataLayers<'a>) -> Self {
+        Self {
+            shared: layers.shared,
+            request: layers.request,
+            view: layers.view,
+            markup: layers.markup,
+        }
+    }
+}
+
 /// The JSON nodes whose current value matches the view's recorded trusted HTML.
 ///
 /// Membership is by node identity. Reusing an original node retains its trust and copying it
@@ -131,6 +151,10 @@ impl<'a> TrustedNodes<'a> {
     /// Call before exposing template locals, and exclude [`TRUST_KEY`] from all locals.
     /// Explicit HTML passed through the framework's markup layer is handled separately.
     pub fn from_layers(layers: DataLayers<'a>) -> Self {
+        Self::resolve(layers.into())
+    }
+
+    pub(crate) fn resolve(layers: Layers<'a>) -> Self {
         let Some(record) = layers.markup.iter().find(|(name, _)| name == TRUST_KEY) else {
             return Self::default();
         };
@@ -166,7 +190,8 @@ impl<'a> TrustedNodes<'a> {
     }
 }
 
-pub(crate) fn data_field<'a>(layers: DataLayers<'a>, name: &str) -> Option<&'a Value> {
+pub(crate) fn data_field<'a>(layers: impl Into<Layers<'a>>, name: &str) -> Option<&'a Value> {
+    let layers = layers.into();
     if name == TRUST_KEY || layers.markup.iter().any(|(key, _)| key == name) {
         return None;
     }

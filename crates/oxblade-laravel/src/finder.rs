@@ -1,12 +1,14 @@
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
     rc::Rc,
     sync::{Arc, PoisonError, RwLock, Weak},
 };
 
-use laravel::view::{Template, TemplateError, ViewError, ViewFile, ViewFinder};
+use laravel::view::{TemplateError, ViewError, ViewFile, ViewFinder};
 use oxblade::{
     compile::Program,
     error::{Error, ErrorKind, Result},
@@ -87,39 +89,70 @@ pub(crate) enum MailFormat {
     Text,
 }
 
+pub(crate) struct RootView<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) path: &'a Path,
+    pub(crate) finder: &'a Arc<ViewFinder>,
+    pub(crate) debug: bool,
+    pub(crate) source: &'a dyn Fn() -> laravel::Result<Cow<'static, str>>,
+}
+
 impl<'a> FinderLoader<'a> {
-    pub(crate) fn template(
-        template: &'a Template<'_>,
+    pub(crate) fn root(
+        input: RootView<'a>,
         cache: &Cache,
         mail: MailFormat,
         locations: usize,
     ) -> laravel::Result<Self> {
-        let finder = template.finder();
+        let RootView {
+            name,
+            path,
+            finder,
+            debug,
+            source,
+        } = input;
         let programs = cache.for_finder(finder);
-        let root = programs.source(template.name(), template.debug(), || {
-            template
-                .source()
-                .map(|text| {
-                    Some(Source::new(
-                        template.path().to_string_lossy(),
-                        text.as_ref(),
-                    ))
-                })
+        let root = programs.source(name, debug, || {
+            source()
+                .map(|text| Some(Source::new(path.to_string_lossy(), text.as_ref())))
                 .map_err(|error| {
-                    TemplateError::new("could not read Blade template", template.path())
-                        .caused_by(error)
+                    TemplateError::new("could not read Blade template", path).caused_by(error)
                 })
         })?;
         Ok(Self {
             finder: Some(finder),
             locations,
-            debug: template.debug(),
-            root_name: template.name(),
+            debug,
+            root_name: name,
             root,
             programs,
             status: Rc::default(),
             mail,
         })
+    }
+
+    pub(crate) fn recorded(
+        name: &'a str,
+        finder: &'a Arc<ViewFinder>,
+        debug: bool,
+        root: Source,
+        cache: &Cache,
+        locations: usize,
+    ) -> Self {
+        Self {
+            finder: Some(finder),
+            locations,
+            debug,
+            root_name: name,
+            root: Some(root),
+            programs: cache.for_finder(finder),
+            status: Rc::default(),
+            mail: MailFormat::Html,
+        }
+    }
+
+    pub(crate) fn recorded_source(&self) -> Option<Source> {
+        self.root.clone()
     }
 
     pub(crate) fn for_check() -> Self {

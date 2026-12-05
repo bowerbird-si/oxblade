@@ -1,16 +1,20 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use laravel::{context::Context, view::Template};
+use laravel::{config::Config, context::Context};
 use oxblade::{
     engine::EnvironmentBuilder,
     error::{Error, ErrorKind, Result},
     value::{Arg, Object, Value},
 };
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 use crate::{
-    RequestFacts, RouteAliases, RouteArguments, engine::BladeEngine, facts::input_at,
-    finder::FinderLoader, routing::ROUTE_ALIAS_KEY, trust::data_field,
+    RouteAliases, RouteArguments,
+    engine::BladeEngine,
+    facts::input_at,
+    finder::FinderLoader,
+    routing::ROUTE_ALIAS_KEY,
+    trust::{Layers, data_field},
 };
 
 pub(crate) fn fault(message: impl Into<String>) -> Error {
@@ -62,14 +66,27 @@ fn context(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct HelperInputs<'a> {
+    pub(crate) layers: Layers<'a>,
+    pub(crate) config: &'a Config,
+    pub(crate) saved_input: Option<Map<String, Json>>,
+    pub(crate) current_input: Option<&'a Map<String, Json>>,
+    pub(crate) token: Option<String>,
+}
+
 pub(crate) fn register<'a>(
     mut builder: EnvironmentBuilder<FinderLoader<'a>>,
     engine: &BladeEngine,
-    template: &Template<'_>,
+    inputs: HelperInputs<'_>,
     #[cfg(feature = "mail")] mail: crate::finder::MailFormat,
 ) -> EnvironmentBuilder<FinderLoader<'a>> {
-    let layers = template.data_layers();
-    let facts = RequestFacts::new(template);
+    let HelperInputs {
+        layers,
+        config,
+        saved_input,
+        current_input,
+        token,
+    } = inputs;
     let auth_user = data_field(layers, &engine.auth_user).cloned().map(Arc::new);
     let guard_snapshot = auth_user.clone();
     let features = data_field(layers, "features").cloned().unwrap_or_default();
@@ -79,18 +96,10 @@ pub(crate) fn register<'a>(
         engine
             .config
             .iter()
-            .map(|(name, read)| {
-                (
-                    name.clone(),
-                    crate::input::check_owned(read(template.config())),
-                )
-            })
+            .map(|(name, read)| (name.clone(), crate::input::check_owned(read(config))))
             .collect(),
     );
-    let saved_input = template
-        .session()
-        .and_then(|session| session.get::<serde_json::Map<String, Json>>("_old_input"));
-    let current_input = template.old_input().cloned();
+    let current_input = current_input.cloned();
     let alias = layers
         .request
         .get(ROUTE_ALIAS_KEY)
@@ -100,7 +109,6 @@ pub(crate) fn register<'a>(
     let assets = engine.assets.clone();
     let errors = data_field(layers, "errors").cloned();
     let form_errors = data_field(layers, "form_errors").cloned();
-    let token = facts.csrf_token().ok();
 
     builder = builder
         .authentication(Arc::new(move |args| {
