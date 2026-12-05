@@ -196,3 +196,5 @@ reason.
   and expected range errors include their location. See [WP56](decisions/wp56.md).
 - **2026-12-05, GIN-4841.** Resolve opt-in migration presets to generic extension rename tables.
   See [Migration rename tables and presets](decisions/migration-renames.md).
+- **2026-12-05, WP57.** Let separate renders share an explicit request-scoped stack and once store,
+  without sharing compiled or rendered output. See [WP57](decisions/wp57-shared-render-state.md).
