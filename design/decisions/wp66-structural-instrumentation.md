@@ -166,14 +166,14 @@ registered condition. [Tag namespaces](wp40.md) already canonicalize before sele
 [WP47](wp47.md) and [WP48](wp48.md) migration/corpus behavior is unchanged.
 
 **Lexical placement.** Use source spans, not what the destination buffer happens to
-contain. The shared marker and loop-frame plan asks whether each boundary is lexically
-outside an authored tag interior, a paired script/style range and protected
-source. Apply those checks independently at each original token, as the
-precompiler does. A protected or escaped directive has no executable token. A
-well-formed block with both boundaries eligible gets its outer pair even if
-its branch never executes. If only one boundary is eligible, do not relocate it
-or synthesize its counterpart. An exit at an eligible location gets a close
-only when taken. No runtime HTML state, branch-context joins, output proofs, or
+contain. A structure gets a marker plan only if **both** its opener and matching
+closer are lexically outside authored tag interiors, paired script/style ranges,
+and protected source. A protected or escaped directive has no executable token.
+If either boundary is excluded, emit neither marker. An eligible pair is planned
+even for an untaken branch. A taken exit must itself be lexically eligible and
+belong to an instrumented structure. This guards against a stray exit close from
+a structure whose pair was suppressed. It does not rebalance the established
+exit sequences of instrumented structures. No runtime HTML state, branch-context joins, output proofs, or
 callee summaries. Trusted or raw output, prior mounts, and previous rows
 do not affect compiled sites. Plain-text mode still disables HTML instrumentation.
 
@@ -186,7 +186,7 @@ component tags disabled. The same recognizer skips over quoted `>`, Blade
 echo delimiters and directive arguments, and records the existing parser token
 spans against those facts. Only recognized Blade argument/echo syntax can
 shield a boundary via expression nesting. A literal `(` in a tag attribute
-is just attribute text. The paired ranges used by markers and loop frames
+is just attribute text. The paired ranges used by markers
 use ASCII-insensitive script/style names and accept HTML whitespace before
 the closing tag's `>`. Do not treat iframe or textarea bodies as excluded HTML
 states. Protected payloads do not end, start, or extend an exclusion range in
@@ -197,7 +197,7 @@ host's exact, case-sensitive name on ordinary lexical tag shapes. Observe only
 single- or double-quoted assignments with statically authored names and delimiters,
 whose recipes consist of literals and existing Blade echo expressions. No bare
 or unquoted ordinary assignments, names manufactured by output, or deferred
-insertion recipes. Do not apply the marker and loop-frame script/style ranges to this plan.
+insertion recipes. Do not apply the marker-only script/style ranges to this plan.
 An authored tag-shaped assignment in such a range can qualify. A lookalike
 assignment in free text or protected source does not. Component bags instead
 use their normal evaluated effective entry, including forwarded values and
@@ -361,39 +361,31 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
   and while. Branch/case tokens and bare forelse `@empty` generate no writes.
   Zero entries and no selected branch still produce the pair. In the actual
   `Break | Continue` handler, after evaluating its condition and validating its positive
-  depth, write **one** close before returning the non-normal `Flow`. A false condition
+  depth, write **one** close before returning the non-normal `Flow` if the exit
+  site is eligible and its innermost lexical loop or switch has a planned pair. A false condition
   writes none. A switch may consume the transfer and then write its normal close.
   A transfer propagating through enclosing bodies skips their normal joins. Do not
   balance marker pairs on exits, errors, early completion or teardown.
-- **Loop frames.** Frames start with one empty root. Use the same lexical predicate as
-  markers at each relevant boundary, independently of the marker flag. An eligible
-  opener increments the parent's nested-loop ordinal (unset becomes zero) and pushes
-  an empty child before iterable/first-test evaluation. Iteration-start shares the
-  opener's eligibility and advances the child index after the iteration limit and
-  loop binding succeed, before the body runs. On a normal body tail, clear the child
-  attribute and nested-loop ordinal, retain its index and publish normal-tail only if
-  the tail boundary is eligible. The tail boundary is the bare forelse `@empty` if
-  present and the matching closer otherwise. A same-loop continue skips normal-tail.
-  A loop without an eligible opener never owns a child frame, so neither its tail
-  nor its leave can update or publish against the parent. A loop with an eligible
-  opener always releases its own frame when exited. If the corresponding leave
-  boundary is excluded, restore the parent silently, without synthesizing a leave
-  event. This cleanup is not an implicit event or marker. A wholly excluded loop
-  has no frame transitions and does not advance the parent's ordinal.
-- **Loop exits and spans.** On normal exhaustion use the tail boundary for leave.
-  For a forelse with a bare `@empty` this is one `ForelseTransition`, whether
-  populated or empty, and it occurs before the empty arm runs if selected. Without
-  that token report `Exhausted` at `@endforelse`, even with zero entries. Other
-  normal exhaustions use their matching closer. On a break or continue to an
-  outer loop, carry the transfer site's lexical eligibility while unwinding.
-  Each exited loop pops innermost first, publishes a leave only if it owned a
-  frame and the transfer site qualifies, and reports **that loop's own opener
-  span**. On region completion use each loop's matching closer for eligibility
-  and its own opener for the leave span. Enter, iteration-start and normal-tail
-  use the loop opener span. The taken-exit marker still uses the original
-  break/continue span. Leave reports the restored parent snapshot. Use the actual
-  post-transition state, never infer an index from collection keys. Switch is a
-  transfer boundary, not a loop frame.
+- **Loop frames.** With frame tracking enabled, follow actual loop execution,
+  independent of marker placement or the marker flag. Frames start with one empty
+  root. Every entered loop increments the parent's nested-loop ordinal (unset becomes
+  zero) and pushes an empty child before iterable/first-test evaluation. Iteration-start
+  advances the child index after the iteration limit and loop binding succeed, before
+  the body runs. On a normal body tail, clear the child attribute and nested-loop
+  ordinal, retain its index and publish normal-tail. A same-loop continue skips
+  normal-tail. A loop always releases its own frame when exited, including loops
+  with either or both lexical marker boundaries excluded.
+- **Loop exits and spans.** On normal exhaustion use the matching closer for leave,
+  or the bare forelse `@empty` if present. At that token report one
+  `ForelseTransition`, whether populated or empty, before the empty arm runs if
+  selected. Without that token emit `Exhausted` at `@endforelse`, even with zero
+  entries. On break, outward continue or early region completion, each exited loop
+  pops and publishes leave innermost first, using **that loop's own opener span**.
+  Enter, iteration-start and normal-tail use the loop opener span. An independently
+  eligible taken-exit marker still uses the original break/continue span. Leave
+  reports the restored parent snapshot. Use the actual post-transition state,
+  never infer an index from collection keys. Switch is a transfer boundary, not a
+  loop frame.
 - **Attributes and mounts.** An executed attribute replaces the current frame's attribute
   fact without introducing element scope. A missing entry leaves it alone. A present
   null publishes a null bag value so the host can choose its fallback. For a
@@ -444,8 +436,8 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
 
 Apply the work charges to the **effective active** WP63 budget so local ceilings and the
 optional atomic shared allowance apply. Existing base node/expression, iteration,
-expansion and output charges remain. Skip marker and event dispatch work when disabled
-or lexically excluded. An enabled render may bypass read-only, projected-component and row-output
+expansion and output charges remain. Skip marker dispatch work when disabled or lexically excluded. Skip event
+dispatch work when the corresponding capability is off. An enabled render may bypass read-only, projected-component and row-output
 shortcuts unless the shortcut executes the identical structural plan and debits; never
 let an optimized component warmup or cached row bypass an event.
 
@@ -543,9 +535,10 @@ boundaries rather than depending on rendered output.
 
 | Fixture | Required oxblade outcome |
 | --- | --- |
-| A foreach wholly inside `<script>`, then a mount outside | No loop events, no markers inside script, and outside mount key `base`. |
-| `<script>@foreach(rows as row)</script>@endforeach` followed by a mount, one row | Excluded opener, eligible closer. Only C at the loop closer, no loop events, mount key `base`. The tail and closer cannot operate on the root as if it were the loop's child. |
-| `@foreach(rows as row)<script>@endforeach</script>` followed by a mount, one row | Eligible opener, excluded closer. Only O at the opener. Enter and IterationStart, but no NormalTail or Leave. Restore the root on exit and keep its earned nested-loop ordinal, so the outside mount gets `base-0`, not a leaked iteration suffix. |
+| A foreach wholly inside `<script>`, then a mount outside | No markers. Frame events still follow execution. The outside mount uses `base-0`, rather than Livewire's `base`. This is a stable spelling difference under opaque-key comparison. |
+| `<script>@foreach(rows as row)</script>@endforeach` followed by a mount, one row | Excluded opener, eligible closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base-0`. |
+| `@foreach(rows as row)<script>@endforeach</script>` followed by a mount, one row | Eligible opener, excluded closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base-0`. |
+| `<script>@foreach(rows as row)</script>`, a selected child mount, then `<script>@endforeach</script>`, two rows | Neither loop boundary emits markers. Both mounts execute the same compiled site. The trace has Enter, then IterationStart(0), Mount(`base-0-0`), NormalTail, IterationStart(1), Mount(`base-0-1`), NormalTail, then Leave(Exhausted). Assert distinct keys in discovery and the same two keys in replay. |
 | Forelse with a bare `@empty`, a populated body and then a mount outside | A body iteration and normal-tail, then one Leave(ForelseTransition) at the bare token and no empty arm. Outside key `base-0`. Livewire's emitted close sits in the empty arm only and can leave the populated frame on its stack. Do not copy that lowering accident. |
 | Same forelse, zero rows, with mounts in the empty arm and after the loop | Enter, then one Leave(ForelseTransition) before the empty arm. Both mounts use their own `base-0` with no child loop frame. No iteration-start or normal-tail. |
 | Selected mount A with explicit key `fixed`, then an unkeyed selected mount B | A uses `fixed`. Its bag contributes no caller event. B uses its own `base`, not `base-fixed`. |
@@ -555,6 +548,18 @@ boundaries rather than depending on rendered output.
 | Free text containing ` data-k="ghost" ` followed by a selected mount | Leave the text alone, publish no attribute event and use the mount's `base`. It is not an attribute, even if the upstream search matches the spelling. |
 | A single-quoted authored `data-k='row-{{ value }}'` with `value` equal to `a&b` | Emit `Text` with `Single` quote form and `row-a&amp;b`, and use the evaluated suffix for the following mount, not the empty string caused by the upstream capture-group mismatch. |
 | Two authored double-quoted assignments with identical spelling and a counted echo | Each occurrence emits one fact and evaluates its echo once. Do not reproduce global source replacement or redundant runtime evaluation. |
+
+**Client append regression.** Livewire 4.4.11's morph client scans siblings for
+a closing comment when it sees an opening one and constructs a `Block`.
+`Block.appendChild` calls `this.endComment.before(child)` without a null check.
+An orphan opener is not a tolerable opaque-key difference. In the consumer's
+client fixture, render the eligible-opener/excluded-closer loop above inside a
+stable root, then update the same root to append a new sibling immediately after
+the loop's emitted markup. Assert neither render has a structural comment for
+that loop, morph completes without an exception, the existing sibling keeps its
+identity, and the newly appended sibling appears exactly once. Keep the fixture
+at the consumer's client boundary, not as browser behavior inferred from an
+oxblade byte test. [Block discovery][client-discovery] · [Block append][client-append]
 
 ## Verification and delivery
 
@@ -585,7 +590,7 @@ boundaries rather than depending on rendered output.
    fallback. Assert that quoted ordinary-string input `a&b` yields evaluated text
    `a&amp;b`; test static and dynamic quoted values, preserved quote form,
    quoted raw/trusted values and suppression of unquoted or free-text lookalikes.
-   Test that script/style ranges gate loop boundaries but not authored attribute recipes. In a
+   Test that script/style ranges gate markers but not executed loops or authored attribute recipes. In a
    section put a deferred `@parent` in a selected attribute immediately after a
    recognized occurrence of the same name. Only the neighbor publishes and no
    event appears at substitution. Check duplicates, dynamic-name exclusions
@@ -627,3 +632,6 @@ migration-preset changes ship from it.
 [key-runtime]: https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportCompiledWireKeys/SupportCompiledWireKeys.php#L149
 [mount-tags]: https://github.com/livewire/livewire/blob/v4.4.11/src/Mechanisms/CompileLivewireTags/LivewireTagPrecompiler.php#L54
 [consumer]: https://github.com/bowerbird-si/oxwire/pull/41
+
+[client-discovery]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10460
+[client-append]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10624
