@@ -95,8 +95,9 @@ entire discovery phase one [shared resource allowance](template-safety.md). Crea
 with `engine.shared_budget()` using the configured `BladeEngine`, or with
 `oxblade::engine::SharedBudget::new(limits)`. Insert `shared.clone()` into
 `request.extensions_mut()` before calling the handler. `RecordedView` charges its
-initial Blade render to that allowance, even if recipe capture is not enabled.
-An ordinary Laravel `View` does not use this request extension.
+initial Blade render to that allowance when converted in the originating request,
+even if recipe capture is not enabled. A conversion in another request uses a fresh
+budget. An ordinary Laravel `View` does not use this request extension.
 
 Keep the `SharedBudget` across awaits. For each later synchronous discovery render,
 set `RequestContext::budget` to `Some(RenderBudget::from_shared(&shared))`

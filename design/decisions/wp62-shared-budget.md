@@ -119,16 +119,21 @@ reentrancy limitation.
 
 WP60's `RecordedView::new(view, &request)` also clones an optional
 `SharedBudget` HTTP request extension. Pass it through the synchronous
-exact-live-view handoff, alongside but independent of capture authority.
-The matching Blade engine entry consumes it once, constructs the local
-budget, and bounds it by the same adapter and environment limits as any
-other explicit budget. Do not retain the allowance in a recipe or let
-unrelated ordinary renders claim it. Whether an initial render can record a
-recipe does not decide whether it spends the installed allowance. In
-particular, no capture marker or an unavailable capture slot must not turn
-the initial render into discovery with a fresh allowance. Preserve normal response
-conversion, capture eligibility, body binding, and output trust. With no
-shared extension, the initial render is unchanged.
+exact-live-view handoff, alongside but independent of capture authority. Use the
+same weak request-local identity as the recipe to constrain the handoff to the
+originating request, even without a capture marker. A wrapper converted elsewhere
+uses the ordinary fresh budget. The matching Blade engine entry consumes the
+handoff once, constructs the local budget, and bounds it by both adapter and
+environment limits. The adapter keeps that constrained handle through
+finalization so an extension's tighter ceiling still covers mail output after
+the core render.
+
+Do not retain the allowance in a recipe or let unrelated ordinary renders claim
+it. Whether an initial render can record a recipe does not decide whether it
+spends the installed allowance. In particular, no capture marker or an unavailable
+capture slot must not turn the initial render into discovery with a fresh allowance.
+Preserve normal response conversion, capture eligibility, body binding, and
+output trust. With no shared extension, the initial render is unchanged.
 
 Later discovery roots make their own local budget from the same shared handle.
 `RenderRecipe::render` never picks up the HTTP discovery extension. Replay

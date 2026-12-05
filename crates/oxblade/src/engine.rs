@@ -577,6 +577,14 @@ impl<L: Loader> Environment<L> {
         self.render_layers(name, [data], &RequestContext::default(), None)
     }
 
+    /// Returns the configured limits before applying any inherited request budget.
+    ///
+    /// Adapters can apply these ceilings to their budget before rendering so
+    /// any work they perform after rendering respects the same limits.
+    pub fn limits(&self) -> Limits {
+        self.options.limits
+    }
+
     /// Returns whether this environment renders values as plain text rather than HTML.
     pub fn is_plain_text(&self) -> bool {
         self.plain_text

@@ -34,6 +34,11 @@ fn request_recipes() -> Option<Arc<RequestRecipes>> {
     Some(Context::current()?.request()?.local())
 }
 
+fn current_request_slot(origin: &Weak<RequestRecipes>) -> Option<Arc<RequestRecipes>> {
+    let recipes = request_recipes()?;
+    origin.ptr_eq(&Arc::downgrade(&recipes)).then_some(recipes)
+}
+
 #[derive(Default)]
 enum Slot {
     #[default]
@@ -70,8 +75,7 @@ impl CaptureRenderRecipe {
     }
 
     fn current_slot(&self) -> Option<Arc<RequestRecipes>> {
-        let recipes = request_recipes()?;
-        self.0.ptr_eq(&Arc::downgrade(&recipes)).then_some(recipes)
+        current_request_slot(&self.0)
     }
 
     /// Takes the recipe if this response still carries its original rendered body.
@@ -147,13 +151,19 @@ impl CaptureRenderRecipe {
 /// A Laravel response view whose render inputs can be recorded by opted-in middleware.
 ///
 /// Uses the view's normal response conversion, including status, headers and view-test
-/// metadata. A [SharedBudget] extension charges the initial Blade render, independently of
-/// whether a [CaptureRenderRecipe] extension is present or can record a recipe.
+/// metadata. A [SharedBudget] extension charges the initial Blade render when converted in
+/// the originating Laravel request, independently of whether a [CaptureRenderRecipe]
+/// extension is present or can record a recipe.
 #[must_use = "a view does nothing unless returned as a response"]
 pub struct RecordedView {
     view: View,
     marker: Option<CaptureRenderRecipe>,
-    shared: Option<SharedBudget>,
+    discovery: Option<RequestDiscovery>,
+}
+
+struct RequestDiscovery {
+    origin: Weak<RequestRecipes>,
+    budget: SharedBudget,
 }
 
 impl RecordedView {
@@ -162,7 +172,12 @@ impl RecordedView {
         Self {
             view,
             marker: request.extension::<CaptureRenderRecipe>().cloned(),
-            shared: request.extension::<SharedBudget>().cloned(),
+            discovery: request.extension::<SharedBudget>().and_then(|budget| {
+                Some(RequestDiscovery {
+                    origin: Arc::downgrade(&request_recipes()?),
+                    budget: budget.clone(),
+                })
+            }),
         }
     }
 }
@@ -172,9 +187,11 @@ impl IntoResponse for RecordedView {
         let Self {
             view,
             marker,
-            shared,
+            discovery,
         } = self;
-        let _discovery = shared.map(|shared| DiscoveryScope::enter(view.name(), shared));
+        let _discovery = discovery
+            .filter(|discovery| current_request_slot(&discovery.origin).is_some())
+            .map(|discovery| DiscoveryScope::enter(view.name(), discovery.budget));
         let Some(recipes) = marker.as_ref().and_then(CaptureRenderRecipe::current_slot) else {
             return view.into_response();
         };
@@ -686,6 +703,81 @@ mod tests {
         assert_eq!(budget.remaining_output(), 4);
         drop(outer);
         assert!(claim_budget(&original).is_none());
+    }
+
+    struct DeferredDiscovery {
+        view: RecordedView,
+        shared: SharedBudget,
+        _origin: Context,
+    }
+
+    #[derive(Clone, Default)]
+    struct DeferDiscovery(Arc<Mutex<Option<DeferredDiscovery>>>);
+
+    impl Middleware for DeferDiscovery {
+        async fn handle(&self, mut request: Request, _next: Next) -> laravel::Result<Response> {
+            if request.path() == "/convert" {
+                let DeferredDiscovery {
+                    view,
+                    shared,
+                    _origin,
+                } = self.0.lock().unwrap().take().unwrap();
+                // Even if the origin is still alive and the current request
+                // has its own tiny allowance, conversion must use neither.
+                let current = SharedBudget::new(phase_limits(1));
+                request.extensions_mut().insert(current.clone());
+                let response = view.into_response();
+                assert!(response.extensions().get::<ResponseKey>().is_none());
+                assert_eq!(RenderBudget::from_shared(&shared).remaining_output(), 6);
+                assert_eq!(RenderBudget::from_shared(&current).remaining_output(), 1);
+                return Ok(response);
+            }
+            if request.path() == "/record-with-marker" {
+                CaptureRenderRecipe::install(&mut request)?;
+            }
+            let shared = SharedBudget::new(phase_limits(6));
+            request.extensions_mut().insert(shared.clone());
+            *self.0.lock().unwrap() = Some(DeferredDiscovery {
+                view: RecordedView::new(view("phase", ()), &request),
+                shared,
+                _origin: Context::current().unwrap(),
+            });
+            Ok(Response::new("deferred"))
+        }
+    }
+
+    #[tokio::test]
+    async fn recorded_view_converted_in_another_request_does_not_spend_discovery() {
+        let root = tempfile::tempdir().unwrap();
+        let views = root.path().join("resources/views");
+        fs::create_dir_all(&views).unwrap();
+        fs::write(views.join("phase.blade.html"), "page").unwrap();
+        let middleware = DeferDiscovery::default();
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_middleware(move |global, _| {
+                global.append(middleware.clone());
+            })
+            .with_views(|views, _| {
+                views.engine("blade.html", phase_engine(6));
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    for path in ["/record", "/record-with-marker", "/convert"] {
+                        routes.get(path, || async { "unused" });
+                    }
+                });
+            })
+            .create();
+
+        for origin in ["/record", "/record-with-marker"] {
+            let first = app.get(origin).await;
+            first.assert_ok();
+            assert_eq!(first.text(), "deferred");
+            let second = app.get("/convert").await;
+            second.assert_ok();
+            assert_eq!(second.text(), "page");
+        }
     }
 
     struct DropProbe {

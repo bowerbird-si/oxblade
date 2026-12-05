@@ -184,3 +184,69 @@ async fn css_inlining_spends_the_remaining_mail_render_budget() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn mail_finalization_respects_a_tighter_extension_ceiling_with_shared_budget() {
+    use oxblade::engine::{Limits, Options, RenderBudget, RequestContext, SharedBudget};
+    use oxblade_laravel::render_view_with_request;
+
+    const CEILING: usize = 1_000;
+    const ALLOWANCE: usize = 10_000;
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/message.blade.html",
+        "<x-mail::layout />",
+    );
+    write(
+        root.path(),
+        "resources/views/vendor/mail/html/layout.blade.html",
+        &"<p>x</p>".repeat(32),
+    );
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| {
+                    builder.options(Options {
+                        limits: Limits {
+                            output: CEILING,
+                            ..Limits::default()
+                        },
+                        ..Options::default()
+                    })
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let shared = SharedBudget::new(Limits {
+            output: ALLOWANCE,
+            ..Limits::default()
+        });
+        let mut request = RequestContext {
+            budget: Some(RenderBudget::from_shared(&shared)),
+            ..Default::default()
+        };
+        let minimal = view("message", ()).with_html("__oxblade_mail_theme", Html::raw(""));
+        assert!(render_view_with_request(&minimal, &request).is_ok());
+
+        let probe = RenderBudget::from_shared(&shared);
+        let before = probe.remaining_output();
+        request.budget = Some(probe.clone());
+        let css = format!("p {{ font-family: {}; }}", "test".repeat(50));
+        let expanded = view("message", ()).with_html("__oxblade_mail_theme", Html::raw(css));
+        let Err(error) = render_view_with_request(&expanded, &request) else {
+            panic!("mail finalization escaped the extension ceiling");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("mail finalization limit exceeded"),
+            "{error}"
+        );
+        let spent = before - probe.remaining_output();
+        assert!((1..=CEILING).contains(&spent), "spent {spent} bytes");
+    })
+    .await;
+}
