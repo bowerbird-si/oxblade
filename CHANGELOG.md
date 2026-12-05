@@ -21,10 +21,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   `DirectiveArgs::iter_labeled` and `DirectiveArgs::iter_spanned`. Positional access is unchanged.
 - List application directives, conditions and include aliases in the migration CLI's `[extensions]`
   config to translate their arguments without touching unregistered directives.
-- preserve function directive argument labels
-- check block directive opener signatures
-- add registered function block directives
-- add component tag namespaces and request access
 
 ### Changed
 
@@ -39,7 +35,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - **Breaking:** `condition` and `condition_helper` now return `Result<Self>` and reject
   names that would steal a block closer, including derived condition names.
-- key compiled views by opaque configuration
 
 ### Fixed
 
