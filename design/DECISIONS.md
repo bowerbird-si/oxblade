@@ -177,3 +177,8 @@ reason.
   expected errors. See [WP51](decisions/wp51.md).
 - **2026-12-05, WP53.** Migrate dynamic reads through explicit PHP offset helpers and recover
   verified collection overloads without changing native Rust indexing. See [WP53](decisions/wp53.md).
+- **2026-12-05, WP52.** Let the migration config list an application's directives, conditions and
+  include aliases, translate only their arguments, and keep numeric branches one type.
+  See [WP52](decisions/wp52.md).
+- **2026-12-05, WP53.** Migrate untyped offsets through `php::offset_get`, keep only behaviour-changing
+  collection methods pending, and fix the corpus render regressions. See [WP53](decisions/wp53.md).

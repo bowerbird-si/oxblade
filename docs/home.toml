@@ -2,7 +2,7 @@
 # docs/index.md. Keep the claims in step with the README.
 
 tagline = "Laravel's Blade templates with Rust-style expressions."
-lead = "Oxblade matches Laravel 13.39.0 byte for byte on all 998 paired conformance cases in CI. Separate suites check pagination views, Markdown mail and translations. Templates use Rust-style expressions such as `user.name`, `items.len()` and `|c| c.score >= 80`."
+lead = "Oxblade matches Laravel 13.39.0 byte for byte on all 1004 paired conformance cases in CI. Separate suites check pagination views, Markdown mail and translations. Templates use Rust-style expressions such as `user.name`, `items.len()` and `|c| c.score >= 80`."
 install = "cargo add oxblade@0.2 serde_json@1"
 
 [[feature]]
