@@ -1999,6 +1999,51 @@ through `ComponentContext::request()`, just as function directives can through
 `RequestContext`. Standalone render entry points that do not take a context use
 the default. The Laravel adapter supplies its existing render facts.
 
+### Function block directives
+
+Register a paired directive with `EnvironmentBuilder::block_directive_fn(name, end, callback)`.
+The names are case-sensitive and use the same word boundary and newline rule as inline function
+directives. Give the closer a name that does not collide with another directive and put adjacent
+closers on separate lines. The closer takes no arguments. A missing or mismatched closer fails
+compilation with a source span.
+
+For example, this toy `@persist` adds a key to the markup so a client could identify the same
+element across page updates. The directive itself does not store anything.
+
+```rust
+use oxblade::{engine::Environment, loader::MemoryLoader};
+
+let blade = Environment::builder(MemoryLoader::new())
+    .block_directive_fn("persist", "endpersist", |args, body, out, _cx| {
+        out.raw("<div data-persist=\"")?;
+        out.escaped(args.string(0)?)?;
+        out.raw("\">")?;
+        out.raw(body.as_str())?;
+        out.raw("</div>")
+    })
+    .build();
+
+let html = blade.render_str(
+    "@persist('sidebar')<p>{{ '<welcome>' }}</p>@endpersist",
+    Default::default(),
+)?;
+assert_eq!(html, "<div data-persist=\"sidebar\"><p>&lt;welcome&gt;</p></div>");
+```
+
+The renderer evaluates the opening arguments first, then renders the body in a nested scope, then
+calls the function with `(DirectiveArgs, &Html, &mut DirectiveOutput, &DirectiveContext)`. The body is
+already rendered, so this API cannot skip its evaluation. Use `out.escaped(..)` for untrusted text
+and `out.raw(body.as_str())` to forward the trusted body verbatim. The capture costs output bytes
+even if discarded. Its first unchanged write to this output is already charged, while transformed
+output, repeated writes and writes to other sinks cost bytes again.
+
+The default registration records a variadic, unchecked argument signature.
+`block_directive_fn_with_signature(name, end, callback, signature)` records explicit argument
+types. `blade:check` parses the block and checks its contents. Applying the registered argument
+contract at the opening tag is the checker follow-up recorded in [WP41](decisions/wp41.md).
+Laravel packages can use either method via `register_blade_extensions`. Applications can
+register them through `BladeEngine::extend`.
+
 ## Where logic should go
 
 A Rust Blade template can do what a Blade template does, short of PHP and I/O. Where logic belongs is a

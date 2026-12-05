@@ -81,6 +81,10 @@ crate root.
 
 - Spans are half-open UTF-8 byte ranges. Template parsing returns a partial tree plus ordered diagnostics, so `check` can report every error in a file.
 - Directive and component operations are typed; custom inline directives keep their original argument span for template directives.
+- A registered function block lexes as a custom opener carrying its expected closing name, and a
+  closing token. The parser lowers it to `NodeKind::Block` with `BlockKind::Custom` so compiler
+  passes and the checker still visit its nested nodes. Programs compiled with custom block syntax
+  stay out of shared loader caches that may be keyed only by source.
 - `Value<'a>` borrows JSON nodes, uses `Cow<str>` for plain strings and trusted HTML, keeps lists in vectors and maps in insertion-ordered maps, and holds render-local objects behind `Rc`.
 - The Laravel adapter represents numbered pagination entries as render objects. The checker
   tracks the URL range's integer keys and string values without treating it as an ordinary map.

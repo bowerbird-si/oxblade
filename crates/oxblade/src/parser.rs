@@ -321,6 +321,23 @@ impl Parser<'_> {
         }
 
         match name {
+            D::CustomBlock(name, end) => {
+                let args = self.operands(span, raw, (0, usize::MAX));
+                let stops = vec![D::EndCustomBlock(end).into()];
+                let body = self.nodes(stops.clone());
+                if let Some(Token {
+                    kind: TokenKind::Directive(_, Some(args)),
+                    ..
+                }) = self.end(&stops, span)
+                {
+                    self.error(args, "block closing directive does not accept arguments");
+                }
+                Some(NodeKind::Block {
+                    kind: BlockKind::Custom(name),
+                    args,
+                    body,
+                })
+            }
             D::Switch => self.switch(span, raw),
             D::Foreach | D::Forelse | D::For => self.iteration(span, raw, name),
             D::While => {
@@ -860,6 +877,7 @@ fn opens_block(token: &TokenKind) -> bool {
                         | D::While
                         | D::Section
                         | D::PushIf
+                        | D::CustomBlock(..)
                 )
         }
         _ => false,

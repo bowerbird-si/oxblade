@@ -587,6 +587,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 return Ok(flow);
             }
             NodeKind::Block { kind, args, body } => match kind {
+                BlockKind::Custom(name) => {
+                    let values = eval.arguments(args)?;
+                    let (captured, flow) = self.capture(body, eval, state)?;
+                    self.block_directive(name, &values, captured.text, eval, out)?;
+                    return Ok(flow);
+                }
                 BlockKind::Once => {
                     if self.once_key(args.first(), node.span, eval)? {
                         return self.scoped_nodes(body, eval, state, out);

@@ -162,3 +162,5 @@ reason.
   with explicit scope and trusted loader keys.
 - **2026-12-05, WP40.** Compile registered tag namespaces as WP35 components with strict source
   tag pairing, and expose explicit request facts to components. See [WP40](decisions/wp40.md).
+- **2026-12-05, WP41.** Register paired Rust callbacks over evaluated arguments and a rendered
+  body. Keep captured bytes charged and allow one unchanged forward. See [WP41](decisions/wp41.md).

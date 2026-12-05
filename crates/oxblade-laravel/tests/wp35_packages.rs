@@ -38,6 +38,10 @@ impl ServiceProvider for Widgets {
                     Ok(PrefixComponentRender::Direct)
                 })
                 .directive_fn("widget_label", move |_, out, _| out.escaped(label))
+                .block_directive_fn("widget_wrap", "endwidget_wrap", move |_, body, out, _| {
+                    out.escaped(label)?;
+                    out.raw(body.as_str())
+                })
                 .helper("asset", Arc::new(move |_| Ok(Value::string(name.clone()))))
         });
     }
@@ -154,4 +158,26 @@ async fn check_uses_the_app_prefix_instead_of_a_shadowed_view_contract() {
     )
     .unwrap();
     app.command("blade:check").await.assert_successful();
+}
+
+#[tokio::test]
+async fn package_and_app_block_directives_follow_provider_order() {
+    let root = tempfile::tempdir().unwrap();
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = app(&root, &builds, || {
+        BladeEngine::new().extend(|builder| {
+            builder.block_directive_fn("app_wrap", "endapp_wrap", |_, body, out, _| {
+                out.raw("[")?;
+                out.raw(body.as_str())?;
+                out.raw("]")
+            })
+        })
+    });
+    fs::write(
+        root.path().join("resources/views/page.blade.html"),
+        "@app_wrap()@widget_wrap()<b/>@endwidget_wrap\n@endapp_wrap",
+    )
+    .unwrap();
+    assert_eq!(render(&app).await, "[last<b/>]");
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
 }

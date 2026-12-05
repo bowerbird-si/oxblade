@@ -609,6 +609,8 @@ pub enum BlockKind {
     Slot,
     /// The @lang block.
     Lang,
+    /// An application-registered function that receives the rendered block.
+    Custom(String),
 }
 
 /// Single Blade directive operations.
@@ -1029,6 +1031,10 @@ pub enum DirectiveName {
     Dd,
     /// An application-registered single directive.
     Custom(String),
+    /// An application-registered block opener and its matching closing name.
+    CustomBlock(String, String),
+    /// A closing name used by one or more application-registered blocks.
+    EndCustomBlock(String),
     /// An application-registered conditional opener.
     Condition(String),
     /// An application-registered conditional's negated opener.
@@ -1297,7 +1303,10 @@ impl DirectiveName {
             Self::Fonts => "fonts".into(),
             Self::Dump => "dump".into(),
             Self::Dd => "dd".into(),
-            Self::Custom(name) | Self::Condition(name) => name.clone(),
+            Self::Custom(name)
+            | Self::CustomBlock(name, _)
+            | Self::EndCustomBlock(name)
+            | Self::Condition(name) => name.clone(),
             Self::UnlessCondition(name) => format!("unless{name}"),
             Self::ElseCondition(name) => format!("else{name}"),
             Self::EndCondition(name) => format!("end{name}"),

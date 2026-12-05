@@ -11,11 +11,11 @@ use std::sync::Arc;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::{
-    engine::RequestContext,
+    engine::{RenderBudget, RequestContext},
     error::Result,
     eval::Helper,
     library::{boolean, fault, integer, string},
-    shape::TypeDesc,
+    shape::{Html, TypeDesc},
     value::Value,
 };
 
@@ -31,6 +31,7 @@ type SourceHook = Arc<dyn Fn(&str) -> String + Send + Sync>;
 pub(crate) struct Extensions {
     pub(crate) templates: IndexMap<String, String>,
     pub(crate) function_directives: IndexMap<String, FunctionDirective>,
+    pub(crate) block_directives: IndexMap<String, BlockDirective>,
     pub(crate) helper_signatures: IndexMap<String, crate::check::Signature>,
     pub(crate) directive_signatures: IndexMap<String, crate::check::Signature>,
     pub(crate) conditions: IndexMap<String, (Helper, Vec<TypeDesc>)>,
@@ -46,6 +47,17 @@ pub(crate) struct Extensions {
 pub(crate) type FunctionDirective = Arc<
     dyn for<'r, 'a> Fn(
             DirectiveArgs<'r, 'a>,
+            &mut DirectiveOutput<'_>,
+            &DirectiveContext<'r, 'a>,
+        ) -> Result<()>
+        + Send
+        + Sync,
+>;
+
+type BlockDirective = Arc<
+    dyn for<'r, 'a> Fn(
+            DirectiveArgs<'r, 'a>,
+            &Html,
             &mut DirectiveOutput<'_>,
             &DirectiveContext<'r, 'a>,
         ) -> Result<()>
@@ -88,8 +100,18 @@ impl<'r, 'a> DirectiveArgs<'r, 'a> {
 /// Writes a directive's output against the enclosing render's output budget.
 pub struct DirectiveOutput<'a> {
     pub(crate) text: &'a mut String,
-    pub(crate) budget: &'a crate::engine::RenderBudget,
+    pub(crate) budget: &'a dyn DirectiveBudget,
     pub(crate) double_encode: bool,
+}
+
+pub(crate) trait DirectiveBudget {
+    fn charge(&self, html: &str) -> Result<()>;
+}
+
+impl DirectiveBudget for RenderBudget {
+    fn charge(&self, html: &str) -> Result<()> {
+        self.charge_output(html.len())
+    }
 }
 
 impl DirectiveOutput<'_> {
@@ -103,7 +125,7 @@ impl DirectiveOutput<'_> {
 
     /// Writes explicitly trusted markup supplied by the registered application function.
     pub fn raw(&mut self, html: &str) -> Result<()> {
-        self.budget.charge_output(html.len())?;
+        self.budget.charge(html)?;
         self.text.push_str(html);
         Ok(())
     }
@@ -298,10 +320,77 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         self
     }
 
+    /// Registers matching case-sensitive block directives, without their leading `@`.
+    ///
+    /// The callback receives the evaluated arguments, rendered body, output writer and context.
+    /// Use a closing name that does not collide with another directive. Openers and closers
+    /// consume the following newline like inline function directives.
+    ///
+    /// The body is trusted HTML. Forward it as-is with `out.raw(body.as_str())`. Its first
+    /// unchanged write to this output is already charged, while any further writes cost bytes.
+    /// A body that is discarded still costs the bytes it took to render.
+    pub fn block_directive_fn<F>(self, name: &str, end: &str, callback: F) -> Self
+    where
+        F: for<'r, 'a> Fn(
+                DirectiveArgs<'r, 'a>,
+                &Html,
+                &mut DirectiveOutput<'_>,
+                &DirectiveContext<'r, 'a>,
+            ) -> Result<()>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.block_directive_fn_with_signature(
+            name,
+            end,
+            callback,
+            crate::check::Signature {
+                parameters: Vec::new(),
+                variadic: Some(TypeDesc::Any),
+                returns: TypeDesc::Null,
+            },
+        )
+    }
+
+    /// Registers a block function directive with an explicit argument signature for the checker.
+    ///
+    /// The function writes its output directly, so the signature's return type is not used.
+    pub fn block_directive_fn_with_signature<F>(
+        mut self,
+        name: &str,
+        end: &str,
+        callback: F,
+        signature: crate::check::Signature,
+    ) -> Self
+    where
+        F: for<'r, 'a> Fn(
+                DirectiveArgs<'r, 'a>,
+                &Html,
+                &mut DirectiveOutput<'_>,
+                &DirectiveContext<'r, 'a>,
+            ) -> Result<()>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.clear_inline(name);
+        self.0.directives.register_block_directive(name, end);
+        let extensions = Arc::make_mut(&mut self.0.extensions);
+        extensions
+            .block_directives
+            .insert(name.to_owned(), Arc::new(callback));
+        extensions
+            .directive_signatures
+            .insert(name.to_owned(), signature);
+        self
+    }
+
     pub(crate) fn clear_inline(&mut self, name: &str) {
         let extensions = Arc::make_mut(&mut self.0.extensions);
         extensions.templates.shift_remove(name);
         extensions.function_directives.shift_remove(name);
+        extensions.block_directives.shift_remove(name);
         extensions.directive_signatures.shift_remove(name);
         self.0.aliases.shift_remove(name);
     }

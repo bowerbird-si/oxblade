@@ -13,6 +13,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Register custom tag namespaces for component families and give Rust components read access to the
   render's request context, including defaults. Shared loaders can cache compiled views by the opaque
   `CompileConfig`.
+- Register Rust block directives that receive evaluated arguments and a trusted rendered body.
 
 ### Changed
 

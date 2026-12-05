@@ -10,6 +10,22 @@ use crate::{
 
 use super::{Buffer, Flow, Layout, Loader, Renderer, Source, Span, ViewState};
 
+// Only the first write of the entire original body can reuse its capture charge.
+struct CapturedBodyBudget<'a> {
+    budget: &'a crate::engine::RenderBudget,
+    body: &'a str,
+    forwarded: std::cell::Cell<bool>,
+}
+
+impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
+    fn charge(&self, html: &str) -> Result<()> {
+        if std::ptr::eq(html, self.body) && !self.forwarded.replace(true) {
+            return Ok(());
+        }
+        self.budget.charge_output(html.len())
+    }
+}
+
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn condition(
         &self,
@@ -157,6 +173,44 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             _ => return self.emit_inline(kind, args, eval, out),
         }
         Ok(Flow::Normal)
+    }
+
+    pub(super) fn block_directive(
+        &self,
+        name: &str,
+        values: &[Value<'a>],
+        body: String,
+        eval: &Evaluator<'a>,
+        out: &mut Buffer,
+    ) -> Result<()> {
+        let callback = self
+            .env
+            .extensions
+            .block_directives
+            .get(name)
+            .ok_or_else(|| fault(format!("missing block directive `{name}`")))?;
+        let body = crate::Html::new(body);
+        let budget = CapturedBodyBudget {
+            budget: &self.budget,
+            body: body.as_str(),
+            forwarded: std::cell::Cell::new(false),
+        };
+        let mut output = crate::extend::DirectiveOutput {
+            text: &mut out.text,
+            budget: &budget,
+            double_encode: self.env.options.double_encode,
+        };
+        let context = crate::extend::DirectiveContext {
+            request: self.request,
+            evaluator: eval,
+            stacks: self.stack_context(self.frames.len()),
+        };
+        callback(
+            crate::extend::DirectiveArgs(values),
+            &body,
+            &mut output,
+            &context,
+        )
     }
 
     fn include_alias(
