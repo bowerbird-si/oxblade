@@ -311,54 +311,66 @@ pub(super) fn css<'a>(
 }
 
 fn query<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value<'a>> {
-    fn encode(value: &str) -> String {
+    fn encode(value: &str, output: &mut String, limits: CallLimits<'_>) -> Result<()> {
         use std::fmt::Write;
-        let mut output = String::new();
         for byte in value.bytes() {
             if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                limits.charge_work(2)?;
                 output.push(char::from(byte));
             } else {
+                limits.charge_work(4)?;
                 let _ = write!(output, "%{byte:02X}");
             }
         }
-        output
+        Ok(())
     }
 
     fn collect(
         value: &Value<'_>,
         path: &str,
-        out: &mut Vec<String>,
+        output: &mut String,
         limits: CallLimits<'_>,
     ) -> Result<()> {
         if is_collection(value) {
             for (k, v) in rows(value, limits)? {
+                limits.charge_text(&k)?;
                 let k = key(&k)?;
                 let next = if path.is_empty() {
                     k
                 } else {
+                    limits.charge_work(path.len().saturating_add(k.len()).saturating_add(2))?;
                     format!("{path}[{k}]")
                 };
-                collect(&v, &next, out, limits)?;
+                collect(&v, &next, output, limits)?;
             }
         } else if !is_null(value) {
-            let text = match normalized(value) {
-                Value::Bool(b) => {
-                    if b {
-                        "1".into()
-                    } else {
-                        "0".into()
-                    }
+            let display;
+            let text = match value {
+                Value::Str(text) | Value::Html(text) => text,
+                Value::Json(serde_json::Value::String(text)) => text.as_str(),
+                _ => {
+                    display = match normalized(value) {
+                        Value::Bool(true) => "1".into(),
+                        Value::Bool(false) => "0".into(),
+                        _ => value.display()?,
+                    };
+                    &display
                 }
-                _ => value.display()?,
             };
-            out.push(format!("{}={}", encode(path), encode(&text)));
+            limits.charge_work(1 + usize::from(!output.is_empty()))?;
+            if !output.is_empty() {
+                output.push('&');
+            }
+            encode(path, output, limits)?;
+            output.push('=');
+            encode(text, output, limits)?;
         }
         Ok(())
     }
 
-    let mut parts = Vec::new();
-    collect(value, "", &mut parts, limits)?;
-    Ok(Value::string(parts.join("&")))
+    let mut output = String::new();
+    collect(value, "", &mut output, limits)?;
+    Ok(Value::string(output))
 }
 
 fn append<'a>(output: &mut crate::value::ValueMap<'a>, key: String, value: Value<'a>) {

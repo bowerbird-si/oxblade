@@ -64,12 +64,6 @@ pub(super) fn bounded(
             _ => 0,
         };
         limits.check_bytes(output.len().checked_add(width.max(text_bytes)))?;
-        let known_bytes = width.max(text_bytes).max(if specifier == b's' {
-            0
-        } else {
-            precision.unwrap_or(0).max(0) as usize
-        });
-        limits.charge_work(known_bytes)?;
         let spec = std::str::from_utf8(&conversion).map_err(|_| invalid_format())?;
         // Every initialized parameter is referenced exactly once by the
         // normalized conversion.
@@ -80,7 +74,7 @@ pub(super) fn bounded(
         let bytes = php::sprintf_bytes(spec, &sequential[..count + 1])
             .map_err(|error| render_error(error.to_string()))?;
         limits.check_bytes(output.len().checked_add(bytes.len()))?;
-        limits.charge_work(bytes.len().saturating_sub(known_bytes))?;
+        limits.charge_work(bytes.len())?;
         output.extend_from_slice(&bytes);
     }
     limits.check_bytes(output.len().checked_add(parser.rest.len()))?;

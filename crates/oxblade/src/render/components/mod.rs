@@ -898,7 +898,12 @@ impl<'a> Object<'a> for SlotValue {
         if let Err(error) = limits.charge_work(self.content.len()) {
             return Some(Err(error));
         }
-        crate::library::method_with_limits(name, &Value::string(self.content.clone()), args, limits)
+        crate::library::method_with_limits(
+            name,
+            &Value::string(self.content.clone()),
+            args,
+            limits.work_only(),
+        )
     }
 
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {

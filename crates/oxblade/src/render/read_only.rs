@@ -41,9 +41,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 value.charge_copy(&budget)?;
                             }
                         }
-                        Some(Cow::Borrowed(errors.get_or_init(|| {
-                            errors::error_bag(request.errors.clone(), "default")
-                        })))
+                        let bags = errors.get_or_init(|| Rc::new(request.errors.clone()));
+                        Some(Cow::Owned(errors::error_bag(Rc::clone(bags), "default")))
                     }
                     _ => None,
                 })

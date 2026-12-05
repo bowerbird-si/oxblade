@@ -4,7 +4,7 @@ use oxblade::{
     engine::{Environment, Limits, Options, RenderBudget, RequestContext},
     error::ErrorKind,
     loader::MemoryLoader,
-    value::ValueMap,
+    value::{Value, ValueMap},
 };
 use serde::Serialize;
 use serde_json::json;
@@ -165,4 +165,336 @@ fn staged_string_helpers_preserve_output_and_empty_behavior() {
         env.render("page", ValueMap::new()).unwrap(),
         "coffee coffee coffee|ab ♥|||false|true",
     );
+}
+
+/// Diff the WP63-PROBE lines from this test on the release tag and the current tree.
+#[test]
+fn differential_helper_table() {
+    println!();
+    type Rendered = oxblade::error::Result<String>;
+
+    fn record(name: &str, result: Rendered, expect_error: bool) {
+        assert_eq!(result.is_err(), expect_error, "{name}: {result:?}");
+        let expected = match name {
+            "tight output typed display" => Some("0123456789abcdef20"),
+            "tight output slot" => Some("0123456789abcdef30"),
+            "callbacks with raw regex intermediates" => Some("é"),
+            "errors" => Some(
+                "2|true|true|false|&lt;first&gt;||&lt;first&gt;,other|&lt;first&gt;,other,last|&lt;first&gt;",
+            ),
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            assert_eq!(result.as_deref().unwrap(), expected, "{name}");
+        }
+        let result = match result {
+            Ok(output) => json!({"output": output}),
+            Err(error) => json!({
+                "kind": format!("{:?}", error.kind),
+                "message": error.message,
+                "span": format!("{:?}", error.span),
+                "chain": format!("{:?}", error.chain),
+                "help": error.help,
+            }),
+        };
+        println!("WP63-PROBE {}", json!([name, result]));
+    }
+
+    fn bounded(output: usize) -> Options {
+        Options {
+            limits: Limits {
+                output,
+                ..Limits::default()
+            },
+            ..Options::default()
+        }
+    }
+
+    let text = json!({
+        "large": "x".repeat(65_536),
+        "rows": (0..16_384).collect::<Vec<_>>(),
+        "subject": "é",
+        "colon": [r"/(?=\xA9)/", "/:/"],
+        "bad_capture": [r"/\xC3/", r"/\xA9/"],
+        "bad_output": [r"/^(?=.)/", r"/(?=\xA9)/"],
+    });
+    let cases = [
+        ("raw PHP substr", r"php::substr(large, 0, 1)"),
+        ("Laravel substr", r"str::substr(large, 0, 1)"),
+        (
+            "explicit byte encoding",
+            r"str::substr(large, -1, 1, '8bit')",
+        ),
+        (
+            "fluent substr and case mapping",
+            r"large.substr(0, 1).upper().lower()",
+        ),
+        ("multibyte substr", r"php::mb_substr(large, 0, 1)"),
+        ("multibyte width trim", r"php::mb_strimwidth(large, 0, 1)"),
+        ("display-width limit", r"str::limit(large, 1, '')"),
+        ("limit preserving words", r"large.limit(1, '', true)"),
+        ("character indexing", r"large.char_at(-1)"),
+        ("first characters", r"large.take(1)"),
+        ("last characters", r"large.take(-1)"),
+        ("sprintf integer precision", r"php::sprintf('%.65536d', 7)"),
+        ("sprintf string precision", r"php::sprintf('%.65536s', 'x')"),
+        ("borrowed collection metadata", r"rows.len()"),
+    ];
+    for (name, expression) in cases {
+        let template = format!("@for(i in 0..1024){{{{ {expression} }}}}@endfor");
+        let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+        record(name, env.render_json("page", &text), false);
+    }
+
+    // These are also checked in the focused tests where a single expected value
+    // usefully describes the compatibility boundary.
+    let options = bounded(32);
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("show", "0123456789abcdef{{ month.pad_right(20).len() }}")
+            .view("page", "0123456789abcdef<x-probe>Tea</x-probe>")
+            .view("components.probe", "{{ slot.pad_right(30).len() }}"),
+    )
+    .stringable("month", |_| "December".into())
+    .options(options)
+    .build();
+    record(
+        "tight output typed display",
+        env.render_model(&Calendar { month: "12".into() }),
+        false,
+    );
+    record(
+        "tight output slot",
+        env.render("page", ValueMap::new()),
+        false,
+    );
+
+    let bags = json!({
+        "first": ["<first>", "other"],
+        "empty": [],
+        "last": ["last"],
+    });
+    let malformed = json!({"ok": ["exists"], "wrong": 42});
+    let request = RequestContext {
+        errors: ValueMap::from([
+            ("default".into(), Value::Json(&bags)),
+            ("bad".into(), Value::Json(&malformed)),
+        ]),
+        ..RequestContext::default()
+    };
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "errors",
+                concat!(
+                    "{{ [errors, errors].unique().len() }}|{{ errors.any() }}|",
+                    "{{ errors.has('first') }}|{{ errors.has('missing') }}|",
+                    "{{ errors.first('first') }}|{{ errors.first('empty') }}|",
+                    "{{ errors.get('first').join(',') }}|{{ errors.all().join(',') }}|",
+                    "@error('first'){{ message }}@enderror"
+                ),
+            )
+            .view("bad-errors", "{{ errors.bag('bad').any() }}")
+            .view("no-count", "{{ errors.count() }}"),
+    )
+    .build();
+    for (name, error) in [("errors", false), ("bad-errors", true), ("no-count", true)] {
+        record(
+            name,
+            env.render_layers(name, [ValueMap::new()], &request, None),
+            error,
+        );
+    }
+
+    for (name, template, error) in [
+        (
+            "callbacks with raw regex intermediates",
+            "{{ subject.replace_matches(colon, |hit| if hit[0] == '' { ':' } else { '' }) }}",
+            false,
+        ),
+        (
+            "callbacks validate individual captures",
+            "{{ subject.replace_matches(bad_capture, |_hit| '') }}",
+            true,
+        ),
+        (
+            "raw regex validates final result",
+            "{{ subject.replace_matches(bad_output, |_hit| ':') }}",
+            true,
+        ),
+        (
+            "optional captures and lookarounds",
+            "{{ 'ab ab'.replace_matches(['/(?=(a))/', '/(a)(b)?/'], |hit| if hit.len() == 1 { '' } else { '[' + hit[1] + ']' }) }}",
+            false,
+        ),
+        (
+            "literal regex pattern limit",
+            "{{ 'aab'.replace_matches(['/a/', '/b/'], ['b', 'c'], 1) }}",
+            false,
+        ),
+        (
+            "query path encoding",
+            "{{ {'a b': { 'é': [true, false, None, '<&'] }, '0': ''}.query() }}",
+            false,
+        ),
+        (
+            "set comparisons and strict selection",
+            "{{ json([[[1], [1], [2]].unique(), [1,2,3].diff([2]), [1,2,3].intersect([2,4]), [{x: 1}, {x: '1'}].where('x', 1), [{x: 1}].where_in('x', [1])]) }}",
+            false,
+        ),
+        (
+            "ordering and grouping",
+            "{{ json([[3,1,2].sort(), [{n: 2}, {n: 1}].sort_by('n'), [{n: 'a'}, {n: 'a'}].group_by('n'), [{n: 'a'}].key_by('n'), [1,2,3].chunk(2)]) }}",
+            false,
+        ),
+        (
+            "array paths and recursive copies",
+            "{{ json([arr::get({a: {b: 2}}, 'a.b'), arr::has({a: {b: 2}}, 'a.b'), {a: {b: 2}}.dot(), [[1], [2]].flatten(), [1].merge([2,3]), {a: 1}.replace({a: 2}), {a: {b: 2}}.get('a.b')]) }}",
+            false,
+        ),
+        (
+            "mutation and ranges",
+            "@code let mut rows = [1]; rows.push(2); @endcode{{ json([rows, collection::range(1, 3), collection::times(3), php::array_fill(1, 2, 'x')]) }}",
+            false,
+        ),
+        (
+            "aggregation and callbacks",
+            "{{ json([[1,2,3].sum(), [1,2,3].avg(), [1,2,3].min(), [1,2,3].max(), [1,2,3].map(|n| n * 2).filter(|n| n > 2), [1,2].join(',')]) }}",
+            false,
+        ),
+        (
+            "encoding, comparison and fallback",
+            "{{ json([{x: 'é<&'}, [1, 2] == [1, 2], Some('x').unwrap_or('y'), blank(' '), filled('Hi'), empty(None)]) }}|{{ js({'x': '<&'}) }}|@json(['<&'])|@js(['<&'])",
+            false,
+        ),
+        (
+            "translation replacements",
+            "{{ __(':name :NAME :Name', {name: 'tea'}) }}|{{ trans_choice('One :count|Many :count', 2, {}) }}",
+            false,
+        ),
+        (
+            "character-chain namespace parity",
+            "{{ str::of('abc').substr(0, 1) }}",
+            true,
+        ),
+        (
+            "PHP byte slice splits a scalar",
+            "{{ php::substr(subject, 0, 1) }}",
+            true,
+        ),
+    ] {
+        let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+        record(name, env.render_json("page", &text), error);
+    }
+
+    fn collection_argument(value: &serde_json::Value, path: String) -> String {
+        if let Some(callback) = value["$callback"].as_str() {
+            return match callback {
+                "add" | "plus_index" => "|a, b| a + b",
+                "around" => "|value| [value, -value]",
+                "case_insensitive" => "|a, b| a.to_string().to_ascii_lowercase().cmp(b.to_string().to_ascii_lowercase())",
+                "descending" => "|a, b| b.to_string().cmp(a.to_string())",
+                "even" => "|value| value % 2 == 0",
+                "fallback" => "| | 'fallback'",
+                "fold" => "|acc, value, key| format('{}{}{}', acc, key, value)",
+                "identity" => "|value| value",
+                "key_b" => "|_, key| key == 'b'",
+                "pairs" => "|value, key| {[key.to_string()]: value * 2}",
+                "parity_groups" => "|value| if value % 2 == 0 { {even: value} } else { {odd: value} }",
+                "positive" => "|value| value > 0",
+                "same_bucket" => "|value, _, group| value == group.last()",
+                "size" => "|value| value.len()",
+                "spread_fold" => "|a, b, value| [a + value, b + 1]",
+                "twice" => "|value| value * 2",
+                _ => panic!("missing recipe for collection fixture callback {callback}"),
+            }
+            .into();
+        }
+        if let Some(items) = value.as_array()
+            && items.iter().any(|item| item.get("$callback").is_some())
+        {
+            let items = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| collection_argument(item, format!("{path}[{index}]")))
+                .collect::<Vec<_>>();
+            return format!("[{}]", items.join(", "));
+        }
+        path
+    }
+
+    // Exercise the collection fixtures through the metered template dispatcher.
+    // Represent the fixture callback recipes as template closures.
+    for (index, line) in include_str!("../../../conformance/collections/laravel13.jsonl")
+        .lines()
+        .enumerate()
+    {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let args = row["args"].as_array().unwrap();
+        let name = row["method"].as_str().unwrap();
+        let surface = row["surface"].as_str().unwrap();
+        let mut args = args
+            .iter()
+            .enumerate()
+            .map(|(i, value)| collection_argument(value, format!("probe_args[{i}]")))
+            .collect::<Vec<_>>();
+        let target = match surface {
+            "method" => format!("probe_input.{name}"),
+            "arr" => {
+                args.insert(0, "probe_input".into());
+                format!("arr::{name}")
+            }
+            "collection" => format!("collection::{name}"),
+            _ => panic!("unknown collection fixture surface: {surface}"),
+        };
+        let template = format!("{{{{ json({target}({})) }}}}", args.join(", "));
+        let data = json!({"probe_input": row["input"], "probe_args": row["args"]});
+        let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+        let result = env.render_json("page", &data);
+        // Some direct-bridge fixtures assume dispatch or argument forms that
+        // are not available in a template. Compare those diagnostics as well.
+        let error = result.is_err();
+        record(
+            &format!("collection fixture {index} {surface}::{name}"),
+            result,
+            error,
+        );
+    }
+
+    macro_rules! fixture {
+        ($folder:literal) => {{
+            let mut data = serde_json::from_str::<serde_json::Value>(include_str!(concat!(
+                "../../../conformance/cases/",
+                $folder,
+                "/data.json"
+            )))
+            .unwrap();
+            if $folder == "formatting/php-values-and-numbers" {
+                // The conformance runner normally decodes this tagged integer.
+                data["huge"] = json!(i64::MAX);
+            }
+            let template = include_str!(concat!(
+                "../../../conformance/cases/",
+                $folder,
+                "/template.blade.html"
+            ));
+            let env = Environment::builder(MemoryLoader::new().view("page", template))
+                .clock(std::sync::Arc::new(|| {
+                    "2026-12-04T12:00:00+00:00[UTC]".parse().unwrap()
+                }))
+                .build();
+            record($folder, env.render_json("page", &data), false);
+        }};
+    }
+    fixture!("formatting/str-transform");
+    fixture!("formatting/str-search");
+    fixture!("formatting/str-regex-and-markdown");
+    fixture!("formatting/str-identifiers");
+    fixture!("formatting/php-values-and-numbers");
+    fixture!("formatting/php-strings");
+    fixture!("formatting/php-escaping-and-codecs");
+    fixture!("issue-31/php-functions");
+    fixture!("issue-31/decoded-object-iteration");
+    fixture!("wp53/common-collection-methods");
+    fixture!("wp54/collection-key-paths");
 }

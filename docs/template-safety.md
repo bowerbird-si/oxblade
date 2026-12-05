@@ -53,8 +53,9 @@ roots. Both return handles to the original counters. They do not reset, increase
 reserve work. Nested synchronous renders and recipe replays inherit work from the active render
 scope, even if a callback supplies its own budget. Ordinary implicit callbacks still see no
 request budget and their nested renders start fresh output, iteration, expansion, and depth
-allowances. An explicit request budget shares those counters too. Earlier work is not refunded
-when a render fails.
+allowances. An explicit request budget shares those counters too. A charge against multiple shared
+pools undoes any partial debit if a later pool rejects it. Another thread may briefly see the
+lower balance and reject a charge. Earlier successful charges are not refunded when a render fails.
 
 This is defense in depth, not a sandbox, a memory quota, or a wall-clock deadline. It
 does not bound application callback execution, compilation, or request and recipe preparation.

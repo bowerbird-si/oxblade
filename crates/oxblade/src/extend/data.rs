@@ -311,6 +311,6 @@ impl<'a> Object<'a> for DisplayValue<'a> {
         args: Vec<Arg<'a, '_>>,
         limits: crate::library::CallLimits<'_>,
     ) -> Option<Result<Value<'a>>> {
-        crate::library::method_with_limits(name, &self.value, args, limits)
+        crate::library::method_with_limits(name, &self.value, args, limits.work_only())
     }
 }

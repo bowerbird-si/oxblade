@@ -247,6 +247,17 @@ fn metered_replace<'a>(
         }
         Arg::Closure(callback) => RegexReplacement::Callback(callback),
     };
+    if patterns.len() > 1 && matches!(replacement, RegexReplacement::Callback(_)) {
+        return formatted(replace_bytes(
+            patterns,
+            &mut replacement,
+            0,
+            subject.as_bytes(),
+            limit,
+            laravel::RegexLimits::default().max_matches,
+            limits,
+        )?);
+    }
     let mut remaining = laravel::RegexLimits::default().max_matches;
     for (index, pattern) in patterns.iter().enumerate() {
         limits.charge_work(
@@ -306,13 +317,10 @@ fn metered_replace<'a>(
                 if error.message.contains("not valid UTF-8")
                     && replacement.text(index).is_some() =>
             {
-                let suffix = &patterns[index..];
-                let texts = (index..patterns.len())
-                    .map(|index| replacement.text(index).unwrap_or_default())
-                    .collect::<Vec<_>>();
                 return formatted(replace_bytes(
-                    suffix,
-                    &texts,
+                    &patterns[index..],
+                    &mut replacement,
+                    index,
                     current.as_bytes(),
                     limit,
                     before,
@@ -392,9 +400,10 @@ fn template_parts<'s>(
 
 // The upstream split iterator exposes the same PCRE matches on raw byte subjects.
 // Without delimiter captures, successive field offsets identify each full match.
-fn replace_bytes(
+fn replace_bytes<'a>(
     patterns: &[&str],
-    texts: &[&str],
+    replacement: &mut RegexReplacement<'_, 'a, '_>,
+    start: usize,
     subject: &[u8],
     limit: i64,
     mut remaining: usize,
@@ -405,7 +414,7 @@ fn replace_bytes(
 
     let output_cap = RegexLimits::default().output.max_output_bytes;
     let mut current = Cow::Borrowed(subject);
-    for (pattern, replacement) in patterns.iter().zip(texts) {
+    for (index, pattern) in patterns.iter().enumerate() {
         limits.charge_work(
             1usize
                 .saturating_add(pattern.len())
@@ -420,15 +429,23 @@ fn replace_bytes(
         policy.output.max_output_bytes = usize::MAX;
         policy.output.max_collection_items = usize::MAX;
         let compiled = upstream(Pattern::with_limits(pattern, policy))?;
+        let (text, mut callback) = match replacement {
+            RegexReplacement::Text(text) => (Some(*text), None),
+            RegexReplacement::Each(values) => (values.get(start + index).copied(), None),
+            RegexReplacement::Callback(callback) => (None, Some(&mut **callback)),
+        };
         let mut template = Vec::new();
-        limits.charge_work(replacement.len())?;
-        template_parts(replacement, |part| {
-            template.push(part);
-            Ok(())
-        })?;
-        let numbered = template
-            .iter()
-            .any(|part| matches!(part, TemplatePart::Capture(index) if *index != 0));
+        if let Some(text) = text {
+            limits.charge_work(text.len())?;
+            template_parts(text, |part| {
+                template.push(part);
+                Ok(())
+            })?;
+        }
+        let numbered = callback.is_some()
+            || template
+                .iter()
+                .any(|part| matches!(part, TemplatePart::Capture(index) if *index != 0));
         let split_limit = if limit < 0 {
             -1
         } else {
@@ -517,6 +534,24 @@ fn replace_bytes(
                 Ok(())
             };
             append(prefix)?;
+            if let Some(callback) = callback.as_deref_mut() {
+                let mut values = Vec::new();
+                let groups = captures.get(captured_to + 1..boundary).unwrap_or_default();
+                let groups = groups.iter().map_while(|part| match part {
+                    laravel::SplitPart::Offset(bytes, offset) if *offset >= 0 => Some(*bytes),
+                    _ => None,
+                });
+                for bytes in std::iter::once(whole).chain(groups) {
+                    let capture = std::str::from_utf8(bytes)
+                        .map_err(|_| render_error("PCRE capture is not valid UTF-8"))?;
+                    limits.charge_work(1 + capture.len())?;
+                    values.push(Value::string(capture.to_owned()));
+                }
+                let value = callback.call(&[Value::List(values)])?;
+                let text = string(&value)
+                    .ok_or_else(|| render_error("replace_matches closure must return a string"))?;
+                append(text.as_bytes())?;
+            }
             for part in &template {
                 limits.charge_work(1)?;
                 match part {

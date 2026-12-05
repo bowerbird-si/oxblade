@@ -1,4 +1,4 @@
-use super::arguments::{Args, formatted, text_bytes, text_list};
+use super::arguments::{Args, formatted, slice_bytes, text_bytes, text_list};
 use super::php_values::{PhpView, from_php};
 use super::{dispatch, string_search, upstream};
 use crate::error::Result;
@@ -25,18 +25,22 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             trim(name, args.scan(0)?, args.opt_str(1)?);
         "str_repeat" => 2..=2, { let text = args.str(0)?; let count = args.int(1)?; charge_repeat(text, count, args.limits)?; formatted(upstream(php::str_repeat(text, count))?) };
         "strrev" => 1..=1, text_bytes(php::strrev(args.scan(0)?));
-        "substr" => 2..=3, text_bytes(php::substr(args.scan(0)?, args.int(1)?, args.opt_int(2)?));
+        "substr" => 2..=3, slice_bytes(php::substr(args.str(0)?, args.int(1)?, args.opt_int(2)?), args.limits);
         "strlen" => 1..=1, Ok(Value::Int(upstream(php::strlen(&view(0)?))? as i64));
-        "mb_substr" => 2..=3, formatted(upstream(php::mb_substr(args.scan(0)?, args.int(1)?, args.opt_int(2)?))?.to_owned());
+        "mb_substr" => 2..=3, slice_bytes(upstream(php::mb_substr(args.str(0)?, args.int(1)?, args.opt_int(2)?))?, args.limits);
         "mb_strlen" => 1..=2, string_search::length(args.scan(0)?, args.opt_str(1)?);
         "mb_strpos" => 2..=4, string_search::position(args.scan(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_str(3)?);
         "substr_count" => 2..=4, string_search::count(args.scan(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_int(3)?);
         "mb_strtoupper" => 1..=1, formatted(laravel_rust_format_core::str::upper(args.scan(0)?));
         "mb_strtolower" => 1..=1, formatted(laravel_rust_format_core::str::lower(args.scan(0)?));
         "mb_strwidth" => 1..=1, Ok(Value::Int(php::mb_strwidth(args.scan(0)?) as i64));
-        "mb_strimwidth" => 3..=4, formatted(upstream(php::mb_strimwidth(
-            args.scan(0)?, args.int(1)?, args.int(2)?, args.str_or(3, "")?
-        ))?);
+        "mb_strimwidth" => 3..=4, {
+            let output = upstream(php::mb_strimwidth(
+                args.str(0)?, args.int(1)?, args.int(2)?, args.str_or(3, "")?
+            ))?;
+            args.limits.charge_work(output.len().saturating_add(1))?;
+            formatted(output)
+        };
         "mb_str_split" => 1..=2, Ok(text_list(upstream(php::mb_str_split(args.scan(0)?, args.int_or(1, 1)?))?));
         "str_word_count" => 1..=3, {
             let characters = if args.len() < 3 && (args.is_null(1) || super::arguments::string(args.value(1)?).is_some()) {

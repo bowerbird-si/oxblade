@@ -1,4 +1,4 @@
-use super::arguments::{Args, formatted, string, text_bytes, text_list};
+use super::arguments::{Args, formatted, slice_bytes, string, text_list};
 use super::php_values::{PhpView, from_php};
 use super::{dispatch, upstream};
 use crate::error::Result;
@@ -30,7 +30,7 @@ pub(super) fn subject_first<'a>(
         "start" => 1..=1, formatted(laravel::start(scan()?, args.str(0)?));
         "finish" => 1..=1, formatted(laravel::finish(scan()?, args.str(0)?));
         "wrap" => 1..=2, formatted(laravel::wrap_with(scan()?, args.str(0)?, args.opt_str(1)?.unwrap_or(args.str(0)?)));
-        "unwrap" => 1..=2, formatted(laravel::unwrap_with(scan()?, args.str(0)?, args.opt_str(1)?.unwrap_or(args.str(0)?)).to_owned());
+        "unwrap" => 1..=2, slice_bytes(laravel::unwrap_with(subject.clone()?, args.str(0)?, args.opt_str(1)?.unwrap_or(args.str(0)?)), args.limits);
         "counted" => 1..=1, formatted(laravel::counted(scan()?, args.number(0)?));
         "is_ascii" => 0..=0, Ok(Value::Bool(laravel::is_ascii(scan()?)));
         "is_json" => 0..=0, Ok(Value::Bool(laravel::is_json(scan()?)));
@@ -55,16 +55,22 @@ pub(super) fn subject_first<'a>(
         "length" => 0..=1, length(scan()?, args.opt_str(0)?);
         "position" => 1..=3, position(scan()?, args.str(0)?, args.int_or(1, 0)?, args.opt_str(2)?);
         "substr" => 1..=3, {
-            let subject = scan()?;
+            let subject = subject.clone()?;
             let start = args.int(0)?;
             let count = args.opt_int(1)?;
             match args.opt_str(2)? {
-                Some(encoding) => text_bytes(upstream(laravel::substr_encoded(subject, start, count, encoding))?),
-                None => formatted(laravel::substr_with(subject, start, count).to_owned()),
+                Some(encoding) => slice_bytes(upstream(laravel::substr_encoded(subject, start, count, encoding))?, args.limits),
+                None => slice_bytes(laravel::substr_with(subject, start, count), args.limits),
             }
         };
-        "char_at" => 1..=1, Ok(laravel::char_at(scan()?, args.int(0)?).map_or(Value::Bool(false), |character| Value::string(character.to_owned())));
-        "take" => 1..=1, formatted(laravel::take(scan()?, args.int(0)?).to_owned());
+        "char_at" => 1..=1, {
+            let character = laravel::char_at(subject.clone()?, args.int(0)?);
+            character.map_or_else(|| {
+                args.limits.charge_work(1)?;
+                Ok(Value::Bool(false))
+            }, |text| slice_bytes(text, args.limits))
+        };
+        "take" => 1..=1, slice_bytes(laravel::take(subject.clone()?, args.int(0)?), args.limits);
         "substr_count" => 1..=3, count(scan()?, args.str(0)?, args.int_or(1, 0)?, args.opt_int(2)?);
         "explode" => 1..=2, Ok(text_list(upstream(laravel_rust_format_core::php::explode(
             args.str(0)?, scan()?, args.int_or(1, i64::MAX)?

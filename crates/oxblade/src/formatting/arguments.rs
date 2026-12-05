@@ -315,6 +315,15 @@ pub(super) fn from_number<'a>(value: PhpNumber) -> Value<'a> {
     }
 }
 
+pub(super) fn slice_bytes<'a>(
+    bytes: impl AsRef<[u8]>,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<Value<'a>> {
+    let bytes = bytes.as_ref();
+    limits.charge_work(bytes.len().saturating_add(1))?;
+    text_bytes(bytes)
+}
+
 pub(super) fn text_bytes<'a>(bytes: impl AsRef<[u8]>) -> Result<Value<'a>> {
     let text =
         std::str::from_utf8(bytes.as_ref()).map_err(|error| render_error(error.to_string()))?;

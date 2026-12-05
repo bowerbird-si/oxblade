@@ -31,6 +31,13 @@ impl Default for CallLimits<'_> {
 }
 
 impl CallLimits<'_> {
+    pub(crate) fn work_only(self) -> Self {
+        Self {
+            work: self.work,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn charge_work(self, amount: usize) -> Result<()> {
         self.work
             .map_or(Ok(()), |budget| budget.charge_work(amount))

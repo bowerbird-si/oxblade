@@ -63,6 +63,10 @@ fn subject_first<'a>(
             "repeat"
                 | "append"
                 | "prepend"
+                | "limit"
+                | "limit_with"
+                | "words"
+                | "words_with"
                 | "pad_both"
                 | "pad_both_with"
                 | "pad_left"
@@ -109,11 +113,15 @@ fn subject_first<'a>(
             if args.bool_or(2, false)? {
                 limit = limit.preserve_words();
             }
-            formatted(limit.apply(subject()?))
+            let output = limit.apply(subject()?);
+            args.limits.charge_work(output.len().saturating_add(1))?;
+            formatted(output)
         };
-        "words" | "words_with" => 0..=2, formatted(laravel::words_with(
-            subject()?, count(args, 0, 100)?, args.str_or(1, "...")?
-        ));
+        "words" | "words_with" => 0..=2, {
+            let output = laravel::words_with(subject()?, count(args, 0, 100)?, args.str_or(1, "...")?);
+            args.limits.charge_work(output.len().saturating_add(1))?;
+            formatted(output)
+        };
         "plural" => 0..=1, formatted(laravel::plural(subject()?, args.number_or(0, 2)?));
         "plural_with_count" => 1..=1, formatted(laravel::plural_with_count(subject()?, args.number(0)?));
         "pluralize" => 0..=0, formatted(laravel::pluralize(subject()?));

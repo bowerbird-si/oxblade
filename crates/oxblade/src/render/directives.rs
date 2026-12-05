@@ -165,10 +165,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 } else {
                     "default".to_owned()
                 };
-                if let Some(message) = super::errors::messages(&self.request.errors, &bag, &field)?
-                    .into_iter()
-                    .next()
-                {
+                if let Some(message) = super::errors::first_message(
+                    &self.request.errors,
+                    &bag,
+                    &field,
+                    eval.call_limits(),
+                )? {
                     eval.bind("message".into(), message, false);
                     true
                 } else {

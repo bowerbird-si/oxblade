@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     rc::{Rc, Weak},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
 };
@@ -57,6 +57,17 @@ impl Default for Limits {
 /// Default evaluation allowance, in units of engine work per render chain.
 pub const DEFAULT_WORK_LIMIT: usize = 64 * 1024 * 1024;
 
+// Derive shared floors from a committed balance, not a tentative deduction
+// that a multi-pool charge might roll back. Ordinary single-pool debits are
+// still atomic and never take this lock.
+static SHARED_WORK_TRANSACTION: Mutex<()> = Mutex::new(());
+
+fn shared_work_transaction() -> MutexGuard<'static, ()> {
+    SHARED_WORK_TRANSACTION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 type RequestExtensions = HashMap<TypeId, Rc<dyn Any>>;
 
 /// An opt-in resource allowance that can be shared across threads and async tasks.
@@ -97,6 +108,7 @@ impl SharedBudget {
     /// The absolute ceiling is inherited by clones and local roots. It does not reserve
     /// work or increase the allowance, even if the pool is already exhausted.
     pub fn with_work_limit(&self, work: usize) -> Self {
+        let _transaction = shared_work_transaction();
         Self(
             Arc::clone(&self.0),
             self.1.max(self.0.work.load(Relaxed).saturating_sub(work)),
@@ -175,7 +187,13 @@ impl Drop for WorkScope {
 
 impl WorkMeter {
     fn narrow(&self, allowance: usize) -> Self {
-        if allowance >= self.remaining() {
+        // A shared balance can recover after a rejected charge. Only a
+        // permanent local bound can make this narrowing unnecessary.
+        if self
+            .0
+            .iter()
+            .any(|counter| allowance >= counter.local.get().saturating_sub(counter.floor))
+        {
             return self.clone();
         }
         let mut counters = self.0.to_vec();
@@ -249,12 +267,22 @@ impl WorkMeter {
                 None,
             )
         };
-        if amount > self.remaining() {
+        if self
+            .0
+            .iter()
+            .any(|counter| amount > counter.local.get().saturating_sub(counter.floor))
+        {
             return Err(error());
         }
-        // Independent, explicitly shared pools may race. A successful atomic debit
-        // is not refunded if a later pool independently runs out.
-        for counter in self.0.iter() {
+        // Only commit the local debits once every shared debit succeeds. Other
+        // threads can conservatively reject while a partial debit is visible.
+        let _transaction = self
+            .0
+            .iter()
+            .filter(|counter| counter.shared.is_some())
+            .nth(1)
+            .map(|_| shared_work_transaction());
+        for (index, counter) in self.0.iter().enumerate() {
             if let Some(shared) = &counter.shared
                 && shared
                     .0
@@ -265,6 +293,11 @@ impl WorkMeter {
                     })
                     .is_err()
             {
+                for earlier in &self.0[..index] {
+                    if let Some(shared) = &earlier.shared {
+                        shared.0.work.fetch_add(amount, Relaxed);
+                    }
+                }
                 return Err(error());
             }
         }
@@ -962,10 +995,7 @@ impl<L: Loader> Environment<L> {
         let services = Services {
             helpers: Arc::clone(&self.helpers),
             methods: Arc::clone(&self.methods),
-            errors: Some(crate::render::errors::error_bag(
-                request.errors.clone(),
-                "default",
-            )),
+            errors: Some(Rc::new(request.errors.clone())),
             user: request.user.clone(),
             session: request.session.clone(),
             old_input: request.old_input.clone(),
@@ -1288,5 +1318,50 @@ impl EnvironmentBuilder<crate::loader::FilesystemLoader> {
             self.0.loader.namespace(namespace, path)
         };
         self
+    }
+}
+
+#[cfg(test)]
+mod work_meter_tests {
+    use super::*;
+
+    #[test]
+    fn local_narrowing_cannot_rely_on_a_tentative_shared_balance() {
+        let shared = SharedBudget::new(Limits::default()).with_work_limit(10);
+        let root = RenderBudget::from_shared(&shared);
+        shared.0.work.fetch_sub(9, Relaxed);
+        let narrowed = root.with_work_limit(2);
+        shared.0.work.fetch_add(9, Relaxed);
+        assert_eq!(narrowed.remaining_work(), 2);
+        assert_eq!(root.remaining_work(), 10);
+    }
+
+    #[test]
+    fn rejected_second_pool_preserves_earlier_debits_and_locals() {
+        let first = SharedBudget::new(Limits::default()).with_work_limit(10);
+        let second = SharedBudget::new(Limits::default()).with_work_limit(2);
+        let first_root = RenderBudget::from_shared(&first);
+        let second_root = RenderBudget::from_shared(&second);
+        let combined = second_root.work.combine(&first_root.work);
+        assert!(combined.charge(2).is_ok());
+        let first_atomic = first.0.work.load(Relaxed);
+        let second_atomic = second.0.work.load(Relaxed);
+        let locals: Vec<_> = combined
+            .0
+            .iter()
+            .map(|counter| counter.local.get())
+            .collect();
+        assert_eq!(second_root.remaining_work(), 0);
+        assert!(combined.charge(1).is_err());
+        assert_eq!(first.0.work.load(Relaxed), first_atomic);
+        assert_eq!(second.0.work.load(Relaxed), second_atomic);
+        assert!(
+            combined
+                .0
+                .iter()
+                .zip(locals)
+                .all(|(counter, before)| counter.local.get() == before)
+        );
+        assert_eq!(first_root.remaining_work(), 8);
     }
 }

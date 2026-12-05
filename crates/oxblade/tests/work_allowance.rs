@@ -33,6 +33,7 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
         "translation": ":x ".repeat(512),
         "replacements": { "x": "x".repeat(2048) },
         "replacements_list": vec!["x".repeat(256); 16],
+        "query": { "long key ": { "nested": "<>".repeat(512) } },
     });
     let cases = [
         ("recursive dedup", "{{ rows.unique().len() }}".into(), 800),
@@ -113,6 +114,11 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
             "case-insensitive growth",
             "{{ str::replace('A', growth, text, false) }}".into(),
             10000,
+        ),
+        (
+            "query path and encoded bytes",
+            "{{ query.query().len() }}".into(),
+            300,
         ),
         ("region dispatch", "@part() @endpart ".repeat(20), 8),
         ("owned binding read", "{{ ignore(owned) }}".repeat(20), 800),
@@ -406,4 +412,21 @@ fn delegating_values_keep_work_limits() {
         "component slot",
         env.render("slot", ValueMap::new()).unwrap_err(),
     );
+}
+
+#[test]
+fn error_bag_checks_do_not_collect_messages() {
+    let source = json!({"email": vec!["invalid"; 50_000], "empty": []});
+    let request = RequestContext {
+        errors: ValueMap::from([("default".into(), Value::Json(&source))]),
+        ..Default::default()
+    };
+    let env = Environment::builder(MemoryLoader::new()
+        .view("check", "{{ errors.any() }}:{{ errors.has('email') }}:{{ errors.has('empty') }}:{{ errors.first('email') }}")
+        .view("all", "{{ errors.all().len() }}"))
+        .work_limit(128)
+        .build();
+    let render = |name| env.render_layers(name, [ValueMap::new()], &request, None);
+    assert_eq!(render("check").unwrap(), "true:true:false:invalid");
+    work_error("collecting all messages", render("all").unwrap_err());
 }
