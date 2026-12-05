@@ -582,10 +582,9 @@ impl Migration<'_> {
             } else if slot && key == "name" && identifier(value) {
                 output.push_str(&name(value));
             } else {
-                // Keep client code literal even if it quotes a renamed directive or tag.
-                let rename_extensions =
-                    rename_extensions && !key.starts_with("wire:") && !key.starts_with("x-");
-                output.push_str(&self.fragment(value, offset + start, rename_extensions));
+                // Attribute values keep their existing Blade echo handling.
+                // Do not apply extension renames to quoted markup or client code.
+                output.push_str(&self.fragment(value, offset + start, false));
             }
             if end < raw.len() {
                 output.push(quote);
