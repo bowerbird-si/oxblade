@@ -1,5 +1,7 @@
 //! Byte spans and source locations.
 
+use std::sync::Arc;
+
 /// Stable index of a source registered in a source map.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FileId(pub u32);
@@ -51,8 +53,8 @@ pub struct Location<'a> {
     pub column: usize,
 }
 
-#[derive(Debug)]
-struct File {
+#[derive(Clone, Debug)]
+pub(crate) struct File {
     name: String,
     text: String,
     lines: Vec<usize>,
@@ -62,7 +64,7 @@ struct File {
 /// Sources with indexed line starts. CRLF counts as one newline.
 #[derive(Debug, Default)]
 pub struct SourceMap {
-    files: Vec<File>,
+    files: Vec<Arc<File>>,
 }
 
 impl SourceMap {
@@ -90,19 +92,27 @@ impl SourceMap {
                 lines.push(index + 1);
             }
         }
-        self.files.push(File {
+        self.files.push(Arc::new(File {
             name: name.into(),
             text,
             lines,
             generated: Vec::new(),
-        });
+        }));
         Some(id)
     }
 
     pub(crate) fn map_generated(&mut self, id: FileId, mapping: Vec<(std::ops::Range<u32>, u32)>) {
         if let Some(file) = self.files.get_mut(id.0 as usize) {
-            file.generated = mapping;
+            Arc::make_mut(file).generated = mapping;
         }
+    }
+
+    pub(crate) fn file(&self, id: FileId) -> Option<&Arc<File>> {
+        self.files.get(id.0 as usize)
+    }
+
+    pub(crate) fn push_file(&mut self, file: Arc<File>) {
+        self.files.push(file);
     }
 
     /// Returns the source text associated with the identifier.

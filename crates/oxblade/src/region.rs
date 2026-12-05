@@ -25,7 +25,7 @@ pub struct Registration {
 }
 
 impl Registration {
-    /// Identifies a region extension and the version of its compilation rules.
+    /// Identifies a compiler extension and the version of its compilation rules.
     pub const fn new(id: &'static str, version: &'static str) -> Self {
         Self {
             id,

@@ -90,11 +90,14 @@ crate root.
   closing token. The parser lowers it to `NodeKind::Block` with `BlockKind::Custom` so compiler
   passes and the checker still visit its nested nodes. The opaque `CompileConfig` carries the
   inline names and newline policy, condition names (which determine their derived names), block
-  opener/closer pairs and lazy registrations, tag namespaces and the component tag setting.
-  Shared loaders partition the program cache by all of these rules. Render-local cache keys use
-  the exact source name and text
-  so different views with the same diagnostic name have distinct spans and returning views keep
-  their original spans.
+  opener/closer pairs and lazy registrations, tag namespaces, the component tag setting, template
+  directive text, and ordered stable identities for identified source hooks. Shared loaders
+  partition their program cache by the full configuration, prepared source and file ID.
+  Template expansions go through the same loader hook, passing the prepared text and a compiler
+  callback over the generated token stream. Render-local cache keys use the exact source name
+  and text so different views with the same diagnostic name retain distinct spans. The environment
+  cache also retains the prepared diagnostic file for transformed programs. Unidentified closure
+  hooks still run on each render.
 - Custom function directives reuse the call parser's `ExprKind::NamedArgument`. The evaluator
   pairs the original expression slice with ordered values for the callback, so labels and spans
   are available without adding metadata to `Value` or changing evaluator dispatch.

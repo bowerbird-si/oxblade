@@ -27,7 +27,7 @@ pub(crate) fn compile(
     if !extensions.precompilers.is_empty() {
         text = Cow::Owned(precompile(&text, table, extensions)?);
     }
-    if extensions.templates.is_empty() {
+    if table.compile_config.templates().is_empty() {
         return compile_plain(loader, source, sources, &text, table);
     }
     let file = sources.next_file_id().ok_or_else(source_limit)?;
@@ -40,13 +40,12 @@ pub(crate) fn compile(
     };
     if !tokens.iter().any(|token| {
         matches!(&token.kind, TokenKind::Directive(DirectiveName::Custom(name), _)
-            if extensions.templates.contains_key(name))
+            if table.compile_config.templates().contains_key(name))
     }) {
         return compile_plain(loader, source, sources, &text, table);
     }
     let mut expansion = Expansion {
         table,
-        extensions,
         text: text.into_owned(),
         mapping: Vec::new(),
     };
@@ -60,16 +59,12 @@ pub(crate) fn compile(
             return Err(error);
         }
     };
-    if !table.has_regions() {
-        // Preserve the legacy path for generated token streams.
-        let file = add_source(sources, source, expansion.text)?;
-        let text = sources.source(file).ok_or_else(source_limit)?;
-        return Program::compile_tokens(file, text, table, &tokens).map(Arc::new);
-    }
     let prepared = Source::new(&source.name, expansion.text);
-    let input = region_input(source, &prepared.text, Some((&tokens, &expansion.mapping)));
+    let input = compile_input(source, &prepared.text, Some((&tokens, &expansion.mapping)));
     let file = add_source(sources, source, prepared.text.as_ref())?;
-    sources.map_generated(file, expansion.mapping);
+    if table.has_regions() {
+        sources.map_generated(file, expansion.mapping);
+    }
     compile_prepared(loader, &prepared, file, table, Some(input), || {
         Program::compile_tokens(file, &prepared.text, table, &tokens)
     })
@@ -84,7 +79,7 @@ fn compile_plain(
 ) -> Result<Arc<Program>> {
     let input = table
         .has_regions()
-        .then(|| region_input(source, text, None));
+        .then(|| compile_input(source, text, None));
     let file = add_source(sources, source, text)?;
     let transformed;
     let prepared = if text == source.text.as_ref() {
@@ -106,7 +101,7 @@ pub(crate) fn compile_program(
 ) -> Result<Arc<Program>> {
     let input = table
         .has_regions()
-        .then(|| region_input(source, &source.text, None));
+        .then(|| compile_input(source, &source.text, None));
     compile_prepared(loader, source, file, table, input, || {
         Program::compile(file, &source.text, table)
     })
@@ -115,17 +110,17 @@ pub(crate) fn compile_program(
 type DiagnosticMapping<'a> = (&'a [Token], &'a [(Range<u32>, u32)]);
 
 #[derive(Clone, Copy)]
-struct RegionInput {
+struct CompileInput {
     raw: [u8; 32],
     revision: [u8; 32],
     transformed: bool,
 }
 
-fn region_input(
+fn compile_input(
     original: &Source,
     text: &str,
     mapping: Option<DiagnosticMapping<'_>>,
-) -> RegionInput {
+) -> CompileInput {
     let raw = source_revision(original);
     let mut digest = blake3::Hasher::new();
     hash_field(&mut digest, &raw);
@@ -148,7 +143,7 @@ fn region_input(
     } else {
         digest.update(&[0]);
     }
-    RegionInput {
+    CompileInput {
         raw,
         revision: *digest.finalize().as_bytes(),
         transformed: mapping.is_some() || text != original.text.as_ref(),
@@ -160,7 +155,7 @@ fn compile_prepared(
     prepared: &Source,
     file: FileId,
     table: &DirectiveTable,
-    input: Option<RegionInput>,
+    input: Option<CompileInput>,
     mut compile: impl FnMut() -> Result<Program>,
 ) -> Result<Arc<Program>> {
     let config = &table.compile_config;
@@ -169,14 +164,16 @@ fn compile_prepared(
     };
     let transformed;
     let config = if input.transformed {
-        transformed = config.with_region_input_revision(input.revision);
+        transformed = config.with_input_revision(input.revision);
         &transformed
     } else {
         config
     };
     loader.compile_with_config(prepared, file, config, &mut || {
         let mut program = compile()?;
-        program.revision = Some((input.raw, input.revision));
+        if table.has_regions() {
+            program.revision = Some((input.raw, input.revision));
+        }
         Ok(program)
     })
 }
@@ -258,7 +255,6 @@ fn invalid_marker() -> Error {
 
 struct Expansion<'a> {
     table: &'a DirectiveTable,
-    extensions: &'a Extensions,
     text: String,
     mapping: Vec<(Range<u32>, u32)>,
 }
@@ -271,7 +267,7 @@ impl Expansion<'_> {
                 output.push(token);
                 continue;
             };
-            let Some(template) = self.extensions.templates.get(name) else {
+            let Some(template) = self.table.compile_config.templates().get(name) else {
                 output.push(token);
                 continue;
             };
@@ -300,10 +296,8 @@ impl Expansion<'_> {
             }
             self.text.push('\n');
             self.text.push_str(&expanded);
-            if self.table.has_regions() {
-                let end = u32::try_from(self.text.len()).map_err(|_| source_limit())?;
-                self.mapping.push((offset..end, token.span.start));
-            }
+            let end = u32::try_from(self.text.len()).map_err(|_| source_limit())?;
+            self.mapping.push((offset..end, token.span.start));
             let tokens =
                 checked_lex(token.span.file, &expanded, self.table).map_err(|mut error| {
                     error.span = Some(token.span);

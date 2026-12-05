@@ -38,7 +38,6 @@ pub(crate) struct Extensions {
     pub(crate) regions: IndexMap<String, crate::region::RegionCallback>,
     pub(crate) region_views: IndexSet<Arc<str>>,
     pub(crate) region_scopes: IndexMap<String, crate::check::Scope>,
-    pub(crate) templates: IndexMap<String, String>,
     pub(crate) function_directives: IndexMap<String, FunctionDirective>,
     pub(crate) block_directives: IndexMap<String, BlockCallback>,
     pub(crate) helper_signatures: IndexMap<String, crate::check::Signature>,
@@ -47,6 +46,7 @@ pub(crate) struct Extensions {
     pub(crate) legacy_conditions: IndexSet<String>,
     pub(crate) prepare: Vec<SourceHook>,
     pub(crate) precompilers: Vec<SourceHook>,
+    pub(crate) has_unkeyed_source_hook: bool,
     pub(crate) creators: Vec<ViewEvent>,
     pub(crate) composers: Vec<ViewEvent>,
     pub(crate) display: IndexMap<String, DisplayHandler>,
@@ -657,9 +657,10 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     pub fn directive(mut self, name: &str, template: impl Into<String>) -> Result<Self> {
         self.clear_inline(name)?;
         self.0.directives.register_exact_directive(name, true);
-        Arc::make_mut(&mut self.0.extensions)
-            .templates
-            .insert(name.to_owned(), template.into());
+        self.0
+            .directives
+            .compile_config
+            .set_template(name, Arc::from(template.into()));
         Ok(self)
     }
 
@@ -877,7 +878,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             ));
         }
         let extensions = Arc::make_mut(&mut self.0.extensions);
-        extensions.templates.shift_remove(name);
+        self.0.directives.compile_config.remove_template(name);
         extensions.function_directives.shift_remove(name);
         extensions.block_directives.shift_remove(name);
         extensions.directive_signatures.shift_remove(name);
@@ -958,24 +959,67 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     }
 
     /// Registers a source transform that runs before Blade protects raw regions.
-    pub fn prepare_source(
-        mut self,
+    ///
+    /// Without a stable identity, the transform runs again on each render. Use
+    /// [`Self::prepare_source_with_registration`] for a deterministic transform.
+    pub fn prepare_source(self, callback: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+        self.source_hook(None, false, Arc::new(callback))
+    }
+
+    /// Registers a source preparation transform whose result can be cached across renders.
+    ///
+    /// The callback must be deterministic for its input and registration. Give it a
+    /// package-qualified ID and change the version whenever its behavior (including
+    /// captured configuration) changes. Hooks run in registration order within each stage.
+    pub fn prepare_source_with_registration(
+        self,
+        registration: crate::region::Registration,
         callback: impl Fn(&str) -> String + Send + Sync + 'static,
     ) -> Self {
-        Arc::make_mut(&mut self.0.extensions)
-            .prepare
-            .push(Arc::new(callback));
-        self
+        self.source_hook(Some(registration), false, Arc::new(callback))
     }
 
     /// Registers a source transform that sees opaque markers for raw regions and comments.
-    pub fn precompiler(
-        mut self,
+    ///
+    /// Without a stable identity, the transform runs again on each render. Use
+    /// [`Self::precompiler_with_registration`] for a deterministic transform.
+    pub fn precompiler(self, callback: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+        self.source_hook(None, true, Arc::new(callback))
+    }
+
+    /// Registers a precompiler whose result can be cached across renders.
+    ///
+    /// The callback sees opaque markers for protected source. The identity and
+    /// determinism rules are the same as for [`Self::prepare_source_with_registration`].
+    pub fn precompiler_with_registration(
+        self,
+        registration: crate::region::Registration,
         callback: impl Fn(&str) -> String + Send + Sync + 'static,
     ) -> Self {
-        Arc::make_mut(&mut self.0.extensions)
-            .precompilers
-            .push(Arc::new(callback));
+        self.source_hook(Some(registration), true, Arc::new(callback))
+    }
+
+    fn source_hook(
+        mut self,
+        registration: Option<crate::region::Registration>,
+        precompiler: bool,
+        callback: SourceHook,
+    ) -> Self {
+        let extensions = Arc::make_mut(&mut self.0.extensions);
+        if let Some(registration) = registration {
+            self.0
+                .directives
+                .compile_config
+                .register_source_hook(registration, precompiler);
+        } else {
+            extensions.has_unkeyed_source_hook = true;
+        }
+        let hooks = if precompiler {
+            &mut extensions.precompilers
+        } else {
+            &mut extensions.prepare
+        };
+        hooks.push(callback);
         self
     }
 

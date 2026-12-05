@@ -21,8 +21,13 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   Middleware can take its inputs once and replay with an explicit request context, preserving
   trusted markup, shared data, and fragment selection.
 
+- Cache deterministic source transforms registered with `prepare_source_with_registration` or
+  `precompiler_with_registration`. The ID and version separate their compiled programs in shared caches.
+
 ### Fixed
 
+- Route template-directive expansions through `Loader::compile_with_config` and keep the
+  program cache enabled for environments that register template directives.
 - Preserve `@parent` on every unchanged forward of a function block body. Report a render error
   when a captured marker cannot be forwarded, including in a separately selected fragment.
 - `oxblade_laravel::render_view_with_request` renders a Laravel view with an explicit

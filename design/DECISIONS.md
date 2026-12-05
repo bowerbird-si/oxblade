@@ -207,3 +207,5 @@ reason.
   path and preserve the rendered view's trust. See [nested Laravel views](decisions/laravel-nested-views.md).
 - **2026-12-05, WP60.** Record only an explicitly wrapped Laravel response view, preserving
   the trust and separation of its original data layers. See [WP60](decisions/wp60.md).
+- **2026-12-05, WP61.** Route directive expansions through the loader cache contract and
+  cache deterministic source transforms. See [WP61](decisions/wp61.md).

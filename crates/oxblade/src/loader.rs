@@ -43,7 +43,10 @@ struct CompileSettings {
     conditions: BTreeSet<String>,
     component_tags_disabled: bool,
     regions: BTreeMap<String, (String, Registration)>,
-    region_input_revision: Option<[u8; 32]>,
+    template_directives: BTreeMap<String, Arc<str>>,
+    prepare_hooks: Vec<(&'static str, &'static str)>,
+    precompiler_hooks: Vec<(&'static str, &'static str)>,
+    input_revision: Option<[u8; 32]>,
 }
 
 impl CompileConfig {
@@ -126,21 +129,47 @@ impl CompileConfig {
         regions.insert(open.into(), (close.into(), registration));
     }
 
+    pub(crate) fn templates(&self) -> &BTreeMap<String, Arc<str>> {
+        &self.0.template_directives
+    }
+
+    pub(crate) fn set_template(&mut self, name: &str, template: Arc<str>) {
+        Arc::make_mut(&mut self.0)
+            .template_directives
+            .insert(name.into(), template);
+    }
+
+    pub(crate) fn remove_template(&mut self, name: &str) {
+        if self.0.template_directives.contains_key(name) {
+            Arc::make_mut(&mut self.0).template_directives.remove(name);
+        }
+    }
+
+    pub(crate) fn register_source_hook(&mut self, registration: Registration, precompiler: bool) {
+        let config = Arc::make_mut(&mut self.0);
+        let hooks = if precompiler {
+            &mut config.precompiler_hooks
+        } else {
+            &mut config.prepare_hooks
+        };
+        hooks.push((registration.id(), registration.version()));
+    }
+
     /// Returns the stable cache slot for this configuration, without a source revision.
     ///
     /// A cache can replace superseded source revisions in the same slot. Compare the
     /// full configuration on lookup before reusing a compiled program.
     pub fn cache_slot(&self) -> Self {
         let mut slot = self.clone();
-        if self.0.region_input_revision.is_some() {
-            Arc::make_mut(&mut slot.0).region_input_revision = None;
+        if self.0.input_revision.is_some() {
+            Arc::make_mut(&mut slot.0).input_revision = None;
         }
         slot
     }
 
-    pub(crate) fn with_region_input_revision(&self, revision: [u8; 32]) -> Self {
+    pub(crate) fn with_input_revision(&self, revision: [u8; 32]) -> Self {
         let mut config = self.clone();
-        Arc::make_mut(&mut config.0).region_input_revision = Some(revision);
+        Arc::make_mut(&mut config.0).input_revision = Some(revision);
         config
     }
 
@@ -178,7 +207,11 @@ pub trait Loader {
     ///
     /// The default implementation delegates to [`Self::compile`] for the default
     /// configuration and calls the compiler directly for any other configuration.
-    /// A shared cache must include the complete configuration in its key.
+    /// This also receives template-directive expansions. For such input, the prepared
+    /// text holds the original prepared bytes followed by generated text used by the
+    /// compiler's token stream. Call the supplied compiler rather than re-lexing it.
+    ///
+    /// A shared cache must key on the complete configuration, prepared source and file ID.
     fn compile_with_config(
         &self,
         source: &Source,

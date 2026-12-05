@@ -380,7 +380,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             return Ok(Arc::clone(program));
         }
         let program = if self.env.has_source_transforms() {
-            self.env.compile_source(source, &mut self.sources)?
+            self.env
+                .cached_transformed_program(source, &mut self.sources)?
         } else {
             let id = u32::try_from(self.plain_sources.len()).map_err(|_| {
                 Error::new(ErrorKind::Limit, "view source exceeds span limits", None)
