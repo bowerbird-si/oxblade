@@ -158,3 +158,5 @@ reason.
   See [WP46](decisions/wp46.md).
 - **2026-12-05, WP47.** Keep collection identity through collection methods in migration, and migrate
   every conformance case in a round-trip test against Laravel's bytes. See [WP47](decisions/wp47.md).
+- **2026-12-05, WP48.** Fetch a pinned views-only upstream corpus and ratchet per-project migration,
+  compile and byte-parity counts. Run third-party Blade PHP in an isolated oracle. See [WP48](decisions/wp48.md).

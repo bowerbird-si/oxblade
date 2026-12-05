@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""Fetch pinned Blade views and run the opt-in migration and parity corpus."""
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / "target"
+CHECKOUTS = TARGET / "corpus"
+MANIFEST = ROOT / "corpus/projects.toml"
+BASELINE = ROOT / "corpus/baseline.json"
+OUTPUT_LIMIT = 8 * 1024 * 1024
+MEMORY_LIMIT = 768 * 1024 * 1024
+WALL_SECONDS = 10
+ORACLE_MARKER = b"OXBLADE CORPUS\n"
+COUNTS = (
+    "files", "clean", "pending", "pending_markers", "compile_failures", "migration_errors",
+    "panics", "timeouts", "output_limits", "oracle_skipped", "oracle_timeouts",
+    "oracle_output_limits", "oracle_memory_limits", "render_failures", "compared", "matched", "mismatches",
+)
+LOWER_IS_BETTER = set(COUNTS) - {"files", "clean", "compared", "matched"}
+
+
+def projects():
+    entries = tomllib.loads(MANIFEST.read_text())["project"]
+    names = set()
+    for entry in entries:
+        name, url, commit = (entry[key] for key in ("name", "repository", "commit"))
+        if (
+            not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) or name in names
+            or not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+", url, re.ASCII)
+            or not re.fullmatch(r"[0-9a-f]{40}", commit)
+            or entry["kind"] not in ("app", "components", "first-party", "starter")
+            or not entry["license"] or entry["view_count"] < 1
+        ):
+            raise ValueError(f"invalid project record: {name}")
+        names.add(name)
+        for glob in entry["views"]:
+            if not re.fullmatch(r"(?:[\w.+* -]+/)*\*\.blade\.php", glob, re.ASCII) or ".." in Path(glob).parts:
+                raise ValueError(f"{name}: invalid sparse view glob {glob!r}")
+    return entries
+
+
+def git(path, *args, **kwargs):
+    return subprocess.run(
+        ["git", "-C", path, "-c", "core.hooksPath=/dev/null", *args],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, **kwargs,
+    ).stdout
+
+
+def inventory(project, path):
+    if git(path, "rev-parse", "HEAD").decode().strip() != project["commit"]:
+        raise ValueError(f"{project['name']}: unexpected checkout commit")
+    git(path, "diff", "--quiet", "HEAD", "--")
+    active = git(path, "ls-files", "-t", "-z").split(b"\0")
+    selected = []
+    for record in active:
+        if not record.startswith(b"H "):
+            continue
+        file = Path(os.fsdecode(record[2:]))
+        if not file.name.endswith(".blade.php") or (path / file).is_symlink() or not (path / file).is_file():
+            raise ValueError(f"{project['name']}: expected a regular Blade file: {file}")
+        selected.append(file)
+    if len(selected) != project["view_count"]:
+        raise ValueError(f"{project['name']}: found {len(selected)} views, expected {project['view_count']}")
+    return sorted(selected)
+
+
+def fetch(project):
+    path = CHECKOUTS / project["name"]
+    # A cached checkout must match both the pinned tree and the sparse selection.
+    patterns = "".join("/" + view + "\n" for view in project["views"])
+    if path.exists():
+        try:
+            if git(path, "sparse-checkout", "list").decode() == patterns:
+                selected = inventory(project, path)
+                print(f"{project['name']}: {len(selected)} cached", flush=True)
+                return
+        except (ValueError, subprocess.SubprocessError):
+            pass
+    with tempfile.TemporaryDirectory(prefix=f".{project['name']}-", dir=CHECKOUTS) as tmp:
+        stage = Path(tmp) / "repo"
+        stage.mkdir()
+        git(stage, "init", "--quiet")
+        git(stage, "remote", "add", "origin", project["repository"])
+        git(stage, "config", "remote.origin.promisor", "true")
+        git(stage, "config", "remote.origin.partialclonefilter", "blob:none")
+        git(stage, "fetch", "--quiet", "--depth=1", "--no-tags", "--filter=blob:none", "origin", project["commit"])
+        git(stage, "sparse-checkout", "set", "--no-cone", "--stdin", input=patterns.encode())
+        git(stage, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+        selected = inventory(project, stage)
+        if path.exists():
+            shutil.rmtree(path)
+        stage.rename(path)
+    print(f"{project['name']}: {len(selected)} fetched", flush=True)
+
+
+@dataclass
+class Process:
+    status: str
+    code: int
+    out: bytes
+    err: str
+
+
+def bounded(args, cwd):
+    # Regular files make RLIMIT_FSIZE apply to stdout/stderr and generated files alike.
+    with tempfile.TemporaryFile(dir=cwd) as out, tempfile.TemporaryFile(dir=cwd) as err:
+        with subprocess.Popen(
+            ["prlimit", f"--as={MEMORY_LIMIT}", f"--fsize={OUTPUT_LIMIT}", "--core=0", "--", *args],
+            cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True,
+            env={"PATH": os.defpath, "LC_ALL": "C", "TZ": "UTC", "RUST_BACKTRACE": "0"},
+        ) as process:
+            try:
+                code = process.wait(timeout=WALL_SECONDS)
+                status = "ok" if code == 0 else "error"
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                code = process.wait()
+                status = "timeout"
+        too_large = any(os.fstat(stream.fileno()).st_size >= OUTPUT_LIMIT for stream in (out, err))
+        out.seek(0)
+        err.seek(0)
+        message = err.read(4096).decode("utf-8", errors="replace")
+        if status != "timeout":
+            if code == -signal.SIGXFSZ or too_large or "File too large (os error 27)" in message:
+                status = "output_limit"
+            elif " panicked at " in message or "has overflowed its stack" in message:
+                status = "panic"
+        return Process(status, code, out.read() if status == "ok" else b"", message)
+
+
+def oracle_command():
+    php = shutil.which(os.environ.get("CORPUS_PHP", "php8.4"))
+    bwrap = shutil.which(os.environ.get("CORPUS_BWRAP", "bwrap"))
+    vendor = ROOT / "conformance/php/vendor"
+    if not php or not bwrap or not (vendor / "autoload.php").is_file():
+        raise ValueError("the corpus requires PHP 8.4, bubblewrap and conformance/php/vendor")
+    php = Path(php).resolve()
+    version = subprocess.check_output([php, "-n", "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"])
+    if version != b"8.4" or not php.is_relative_to("/usr"):
+        raise ValueError("the isolated oracle requires a PHP 8.4 executable under /usr")
+    modules = subprocess.check_output([php, "-n", "-m"]).decode().splitlines()
+    extensions = [
+        f"-dextension={name}" for name in ("ctype", "dom", "fileinfo", "iconv", "intl", "mbstring", "tokenizer")
+        if name not in modules
+    ]
+    system = [
+        arg for path in ("/usr", "/lib", "/lib64", "/lib32")
+        if Path(path).exists() for arg in ("--ro-bind", path, path)
+    ]
+    # No host workspace, home, /etc, socket, or network is visible to template PHP.
+    # A private /tmp holds Laravel's compiled views; only the trusted oracle and Blade files are mounted.
+    return [
+        bwrap, "--unshare-all", "--die-with-parent", "--clearenv", *system,
+        "--dev", "/dev", "--size", str(32 * 1024 * 1024), "--tmpfs", "/tmp", "--chdir", "/tmp",
+        "--setenv", "LC_ALL", "C", "--setenv", "TZ", "UTC",
+        "--ro-bind", ROOT / "conformance/php/render.php", "/oracle/render.php",
+        "--ro-bind", ROOT / "conformance/php/fixtures.php", "/oracle/fixtures.php",
+        "--ro-bind", ROOT / "conformance/php/composer.json", "/oracle/composer.json",
+        "--ro-bind", vendor.resolve(), "/oracle/vendor",
+    ], [
+        php, "-n", *extensions, "-dmemory_limit=128M",
+        "-ddisable_functions=exec,system,shell_exec,passthru,proc_open,popen,pcntl_fork,pcntl_exec,dl",
+        "/oracle/render.php", "--corpus",
+    ]
+
+
+def oracle_render(oracle, stage, root, file, tag, scratch):
+    sandbox, php = oracle
+    result = bounded([
+        *sandbox, "--ro-bind", stage, "/upstream", "--remount-ro", "/", "--", *php,
+        Path("/upstream") / root, Path("/upstream") / file, tag,
+    ], scratch)
+    if result.status == "ok" and result.out.startswith(ORACLE_MARKER):
+        return "ok", result.out[len(ORACLE_MARKER):], ""
+    if result.status == "timeout":
+        return "oracle_timeouts", b"", result.err
+    if result.status == "output_limit":
+        return "oracle_output_limits", b"", result.err
+    if "Allowed memory size of " in result.err:
+        return "oracle_memory_limits", b"", result.err
+    # Laravel render errors are exit 1. Treat sandbox/setup errors as infrastructure failures.
+    if result.code == 2 or result.err.startswith(("bwrap:", "prlimit:", "Warning: PHP Startup:")):
+        raise RuntimeError(f"oracle infrastructure failure: {result.err.strip()}")
+    return "oracle_skipped", b"", result.err
+
+
+def view_context(file, originals):
+    """Select the local view root and, when this file resolves by tag, an anonymous tag."""
+    parts = file.parts
+    roots = [i for i, part in enumerate(parts[:-1]) if part.lower() == "views"]
+    stub = next((i for i, part in enumerate(parts[:-1]) if part.lower() == "stubs"), -1)
+    if roots:
+        root = Path(*parts[:roots[-1] + 1])
+    elif stub >= 0:
+        root = Path(*parts[:stub + 1])
+    else:
+        root = file.parent
+    rel = file.relative_to(root)
+    if rel.parts[0] != "components" or len(rel.parts) < 2:
+        return root, ""
+    leaf = rel.name.removesuffix(".blade.php")
+    tag_parts = (*rel.parts[1:-1], leaf)
+    if len(tag_parts) >= 2 and leaf in ("index", tag_parts[-2]):
+        tag_parts = tag_parts[:-1]
+    if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", part) for part in tag_parts):
+        return root, ""
+    component = root / "components" / Path(*tag_parts)
+    for candidate in (
+        component.with_name(component.name + ".blade.php"),
+        component / "index.blade.php",
+        component / (component.name + ".blade.php"),
+    ):
+        if (originals / candidate).is_file():
+            return root, ".".join(tag_parts) if candidate == file else ""
+    return root, ""
+
+
+def migrate(cli, source, target, scratch):
+    # The report indexes adjacent app PHP by convention. This is a views-only experiment.
+    local = scratch / source.name
+    shutil.copyfile(source, local)
+    report = scratch / "report.json"
+    output = scratch / "generated"
+    result = bounded([cli, "migrate", local, "--out", output, "--report", report], scratch)
+    size = sum(path.stat().st_size for path in [report, *output.glob("*")] if path.is_file())
+    if size >= OUTPUT_LIMIT:
+        result.status = "output_limit"
+    if result.status != "ok":
+        return result, None
+    record = json.loads(report.read_bytes())["files"][0]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    (output / target.name).rename(target)
+    return result, record
+
+
+def oxblade_render(worker, file, root, tag, scratch):
+    # The synthetic caller needs a distinct source name from the component it invokes.
+    entry = scratch / "anonymous-entry.blade.html" if tag else file
+    return bounded([worker, "render", entry, root, tag], scratch)
+
+
+def compare(project, cli, worker, oracle, runs):
+    name = project["name"]
+    checkout = CHECKOUTS / name
+    files = inventory(project, checkout)
+    counts, reasons = Counter(dict.fromkeys(COUNTS, 0)), Counter()
+    details = []
+    records = {}
+
+    def add(file, stage, reason, **data):
+        details.append(dict(path=file.as_posix(), stage=stage, reason=reason, **data))
+
+    def error(file, stage, result, default):
+        key = {"timeout": "timeouts", "panic": "panics", "output_limit": "output_limits"}.get(result.status, default)
+        counts[key] += 1
+        add(file, stage, key, diagnostic=result.err.strip(), exit_code=result.code)
+
+    with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=runs) as tmp:
+        tmp = Path(tmp)
+        originals = tmp / "originals"
+        migrated = tmp / "migrated"
+        originals.mkdir()
+        migrated.mkdir()
+        for file in files:
+            source = originals / file
+            source.parent.mkdir(parents=True, exist_ok=True)
+            os.link(checkout / file, source)
+            target = (migrated / file).with_suffix(".html")
+            with tempfile.TemporaryDirectory(dir=tmp) as per_file:
+                scratch = Path(per_file)
+                result, record = migrate(cli, source, target, scratch)
+                counts["files"] += 1
+                if record is None:
+                    error(file, "migrate", result, "migration_errors")
+                    continue
+                records[file] = record["pending"]
+                if record["pending"]:
+                    counts["pending"] += 1
+                    counts["pending_markers"] += record["pending"]
+                    reasons.update(record["by_kind"])
+                else:
+                    result = bounded([worker, "compile", target], scratch)
+                    if result.status == "ok":
+                        counts["clean"] += 1
+                    else:
+                        error(file, "compile", result, "compile_failures")
+
+        for file in files:
+            with tempfile.TemporaryDirectory(dir=tmp) as per_file:
+                scratch = Path(per_file)
+                root, tag = view_context(file, originals)
+                status, php, diagnostic = oracle_render(oracle, originals, root, file, tag, scratch)
+                if status != "ok":
+                    counts["oracle_skipped"] += 1
+                    if status != "oracle_skipped":
+                        counts[status] += 1
+                    add(file, "oracle", status, diagnostic=diagnostic.strip())
+                    continue
+                if file not in records:
+                    continue
+                result = oxblade_render(worker, (migrated / file).with_suffix(".html"), migrated / root, tag, scratch)
+                if result.status != "ok":
+                    error(file, "render", result, "render_failures")
+                    continue
+                counts["compared"] += 1
+                if php == result.out:
+                    counts["matched"] += 1
+                else:
+                    counts["mismatches"] += 1
+                    offset = next((i for i, (a, b) in enumerate(zip(php, result.out)) if a != b), min(len(php), len(result.out)))
+                    add(file, "compare", "byte_mismatch", offset=offset, pending=records[file],
+                        php=repr(php[max(0, offset - 30):offset + 70]),
+                        rust=repr(result.out[max(0, offset - 30):offset + 70]))
+    with (runs / f"{name}.jsonl").open("w") as stream:
+        for item in details:
+            stream.write(json.dumps(item) + "\n")
+    print(f"{name}: {counts['files']} views, {counts['clean']} clean, {counts['pending']} pending, "
+          f"{counts['matched']}/{counts['compared']} matched", flush=True)
+    return {"commit": project["commit"], **counts, "pending_reasons": dict(reasons.most_common())}
+
+
+def regressions(previous, current):
+    problems = []
+    for name in sorted(previous.keys() ^ current.keys()):
+        problems.append(f"{name}: project set changed")
+    for name in sorted(previous.keys() & current.keys()):
+        before, after = previous[name], current[name]
+        if before["commit"] != after["commit"]:
+            problems.append(f"{name}: source pin changed")
+        for key in COUNTS:
+            old, new = before[key], after[key]
+            if (key == "files" and old != new) or (key in LOWER_IS_BETTER and new > old) or (
+                key not in LOWER_IS_BETTER and key != "files" and new < old
+            ):
+                problems.append(f"{name}: {key} {old} -> {new}")
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("fetch", "test"))
+    parser.add_argument("--jobs", type=int, default=4, choices=range(1, 9), metavar="N")
+    parser.add_argument("--update-baseline", action="store_true")
+    args = parser.parse_args()
+    entries = projects()
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        if args.action == "fetch":
+            if args.update_baseline:
+                parser.error("--update-baseline requires test")
+            CHECKOUTS.mkdir(parents=True, exist_ok=True)
+            list(pool.map(fetch, entries))
+            return 0
+        cli = TARGET / "debug/oxblade"
+        worker = TARGET / "debug/examples/corpus"
+        if not os.access(cli, os.X_OK) or not os.access(worker, os.X_OK):
+            parser.error("build the oxblade binary and corpus example first (see corpus/README.md)")
+        runs = TARGET / "corpus-results"
+        runs.mkdir(parents=True, exist_ok=True)
+        oracle = oracle_command()
+        with tempfile.TemporaryDirectory(dir=runs) as smoke:
+            path = Path(smoke)
+            originals, migrated, scratch = (path / name for name in ("originals", "migrated", "scratch"))
+            scratch.mkdir()
+            (originals / "components").mkdir(parents=True)
+            isolation = originals / "isolation.blade.php"
+            isolation.write_text(
+                "@if(is_file('/etc/passwd') || getenv('HOME') !== false) unexpected @else isolated @endif"
+            )
+            result = oracle_render(oracle, originals, Path(), isolation.relative_to(originals), "", scratch)
+            if result[:2] != ("ok", b"isolated "):
+                raise RuntimeError(f"oracle isolation smoke test failed: {result}")
+            probe = Path("components/probe.blade.php")
+            (originals / probe).write_text("@props(['word' => 'ok']){{ $word }}")
+            result = oracle_render(oracle, originals, Path(), probe, "probe", scratch)
+            if result[:2] != ("ok", b"ok"):
+                raise RuntimeError(f"oracle component smoke test failed: {result}")
+            target = (migrated / probe).with_suffix(".html")
+            result, record = migrate(cli, originals / probe, target, scratch)
+            if record is None or record["pending"]:
+                raise RuntimeError(f"migration smoke test failed: {result}")
+            rendered = oxblade_render(worker, target, migrated, "probe", scratch)
+            if rendered.status != "ok" or rendered.out != b"ok":
+                raise RuntimeError(f"Rust component smoke test failed: {rendered}")
+        # Schedule the big repositories first so a single long tail does not idle the pool.
+        order = sorted(entries, key=lambda entry: -entry["view_count"])
+        finished = dict(zip(
+            (entry["name"] for entry in order),
+            pool.map(lambda entry: compare(entry, cli, worker, oracle, runs), order),
+            strict=True,
+        ))
+    measurements = {entry["name"]: finished[entry["name"]] for entry in entries}
+    totals = {key: sum(record[key] for record in measurements.values()) for key in COUNTS}
+    observed = {"schema": 1, "totals": totals, "projects": measurements}
+    encoded = json.dumps(observed, indent=2) + "\n"
+    (runs / "observed.json").write_text(encoded)
+    print(json.dumps(totals, indent=2))
+    if args.update_baseline:
+        BASELINE.write_text(encoded)
+    else:
+        before = json.loads(BASELINE.read_text())
+        if before["schema"] != observed["schema"]:
+            raise ValueError("unsupported corpus baseline schema")
+        problems = regressions(before["projects"], measurements)
+        if problems:
+            print("Corpus regressions:\n" + "\n".join(f"  {problem}" for problem in problems), file=sys.stderr)
+            return 1
+        print("Corpus ratchet passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        print(f"corpus: {error}: {error.stderr.decode(errors='replace').strip()}", file=sys.stderr)
+        sys.exit(2)
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f"corpus: {error}", file=sys.stderr)
+        sys.exit(2)
