@@ -42,7 +42,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &RegionState,
     ) -> Result<String> {
         let key = selection.view.0.as_ref();
-        if !selection.belongs_to(self.env.region_identity)
+        let bound = match self.env.region_identity {
+            Some(identity) => selection.belongs_to(identity),
+            None => selection.identity.is_none(),
+        };
+        if !bound
             || selection.is_plain_text() != self.env.is_plain_text()
             || !self.env.extensions.region_views.contains(key)
             || self.env.directives.compile_config != selection.config

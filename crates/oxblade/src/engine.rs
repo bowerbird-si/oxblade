@@ -789,7 +789,7 @@ impl Default for RequestContext<'_> {
 
 /// An environment with its own view loader, registry and rendering options.
 pub struct Environment<L> {
-    pub(crate) region_identity: crate::region::RegionIdentity,
+    pub(crate) region_identity: Option<crate::region::RegionIdentity>,
     pub(crate) loader: L,
     programs: programs::Programs,
     pub(crate) options: Options,
@@ -1080,10 +1080,20 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self
     }
 
+    /// Binds saved region selections to this environment.
+    ///
+    /// By default an equivalent environment can reopen a saved selection.
+    /// Binding makes selections process-local and requires a remount after the
+    /// environment is rebuilt. A bound selection is also rejected by an
+    /// environment that has not opted in.
+    pub fn bind_region_selections(self) -> Self {
+        self.region_identity(crate::region::RegionIdentity::new())
+    }
+
     /// Reuses the identity of an adapter's logical engine when building its request environment.
     #[doc(hidden)]
     pub fn region_identity(mut self, identity: crate::region::RegionIdentity) -> Self {
-        self.0.region_identity = identity;
+        self.0.region_identity = Some(identity);
         self
     }
 

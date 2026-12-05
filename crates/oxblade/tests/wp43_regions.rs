@@ -233,7 +233,7 @@ struct PackageRequest(&'static str);
 struct HookData {}
 
 #[test]
-fn standalone_entry_uses_only_the_body_scope_and_rejects_rebuilt_environments() {
+fn cold_entry_uses_only_the_body_scope_and_host_request() {
     const PAGE: &str = concat!(
         "@use(package::greet as welcome)\n",
         "@let(caller_only = 'private')\n",
@@ -324,14 +324,8 @@ fn standalone_entry_uses_only_the_body_scope_and_rejects_rebuilt_environments() 
     let mounted = RegionState::new("mounted".to_owned());
     let (cold, _) = build(PAGE);
     assert_eq!(
-        warm.render_region(&selected, &mounted, &request).unwrap(),
+        cold.render_region(&selected, &mounted, &request).unwrap(),
         "missing|shared|hello overlay|42|effective",
-    );
-    assert_eq!(
-        cold.render_region(&selected, &mounted, &request)
-            .unwrap_err()
-            .kind,
-        ErrorKind::Load,
     );
     let (edited, _) = build("@part(){{ 'different' }}@endpart");
     assert_eq!(
@@ -2566,4 +2560,59 @@ fn rejects_both_region_mode_mismatches() {
             ErrorKind::Load
         );
     }
+}
+
+#[test]
+fn bound_selections_reject_equivalent_rebuilds_and_unbound_environments() {
+    let saved = Arc::new(Mutex::new(None));
+    let build = |bind| {
+        let saved = Arc::clone(&saved);
+        let builder = Environment::builder(MemoryLoader::new().view("page", "@part()@endpart"))
+            .region_view("page")
+            .region_fn("part", "endpart", REG, move |region| {
+                if region.mode() == RegionMode::Inline {
+                    *saved.lock().unwrap() = region.selection().cloned();
+                }
+                region.out().raw("same")
+            })
+            .unwrap();
+        if bind {
+            builder.bind_region_selections()
+        } else {
+            builder
+        }
+        .build()
+    };
+    let original = build(true);
+    assert_eq!(original.render("page", ValueMap::new()).unwrap(), "same");
+    let selection = saved.lock().unwrap().take().unwrap();
+    let state = RegionState::default();
+    let request = RequestContext::default();
+    assert_eq!(
+        original
+            .render_region(&selection, &state, &request)
+            .unwrap(),
+        "same"
+    );
+    for rebuilt in [build(true), build(false)] {
+        assert_eq!(
+            rebuilt
+                .render_region(&selection, &state, &request)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Load
+        );
+    }
+    assert_eq!(
+        build(false).render("page", ValueMap::new()).unwrap(),
+        "same"
+    );
+    let unbound = saved.lock().unwrap().take().unwrap();
+    assert_eq!(
+        original
+            .render_region(&unbound, &state, &request)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Load
+    );
 }

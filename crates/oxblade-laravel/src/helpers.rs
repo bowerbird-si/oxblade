@@ -66,11 +66,18 @@ fn context(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) struct AbilitySnapshot(pub(crate) Json);
+pub(crate) struct ViewFacts {
+    pub(crate) abilities: Json,
+    pub(crate) features: Option<Json>,
+    pub(crate) route_alias: Option<Json>,
+    pub(crate) current_input: Option<Map<String, Json>>,
+    pub(crate) saved_input: Option<Arc<Map<String, Json>>>,
+}
 
 pub(crate) struct SelectedFacts {
     pub(crate) layers: Map<String, Json>,
     pub(crate) old_input: Map<String, Json>,
+    pub(crate) saved_input: Option<Arc<Map<String, Json>>>,
 }
 
 impl SelectedFacts {
@@ -79,40 +86,50 @@ impl SelectedFacts {
         if let Some(user) = &request.user {
             layers.insert(auth_key.into(), request_json(user)?);
         }
-        let mut abilities = match request.extension::<crate::Abilities>() {
+        let forwarded = request.extension::<ViewFacts>();
+        let abilities = match request.extension::<crate::Abilities>() {
             Some(abilities) => {
                 serde_json::to_value(abilities).map_err(|error| fault(error.to_string()))?
             }
-            None => request
-                .extension::<AbilitySnapshot>()
-                .map_or_else(|| Json::Object(Map::new()), |snapshot| snapshot.0.clone()),
+            None => forwarded.map_or(Json::Null, |facts| facts.abilities.clone()),
         };
-        // A flat core decision is only a global check. It cannot grant an ability
-        // for an arbitrary model. Subject decisions use Laravel's original map.
-        if let Some(entries) = abilities.as_object_mut() {
-            for (name, allowed) in &request.abilities {
-                let checks = entries
-                    .entry(name.clone())
-                    .or_insert_with(|| Json::Object(Map::new()));
-                if let Some(checks) = checks.as_object_mut() {
-                    checks.insert(String::new(), Json::Bool(*allowed));
-                }
-            }
-        }
         layers.insert("abilities".into(), abilities);
         let form_errors = facts_map(&request.errors)?;
         if let Some(default) = form_errors.get("default") {
             layers.insert("errors".into(), default.clone());
         }
         layers.insert("form_errors".into(), Json::Object(form_errors));
-        for key in ["features", ROUTE_ALIAS_KEY] {
-            if let Some(value) = request.context.get(key) {
-                layers.insert(key.into(), request_json(value)?);
+        for (key, value) in [
+            (
+                "features",
+                forwarded.and_then(|facts| facts.features.as_ref()),
+            ),
+            (
+                ROUTE_ALIAS_KEY,
+                forwarded.and_then(|facts| facts.route_alias.as_ref()),
+            ),
+        ] {
+            // Inline helpers read view layers, not application context keys.
+            let value = if forwarded.is_some() {
+                value.cloned()
+            } else {
+                request.context.get(key).map(request_json).transpose()?
+            };
+            if let Some(value) = value {
+                layers.insert(key.into(), value);
             }
         }
+        let old_input = if request.old_input.is_empty() {
+            forwarded
+                .and_then(|facts| facts.current_input.clone())
+                .unwrap_or_default()
+        } else {
+            facts_map(&request.old_input)?
+        };
         Ok(Self {
             layers,
-            old_input: facts_map(&request.old_input)?,
+            old_input,
+            saved_input: forwarded.and_then(|facts| facts.saved_input.clone()),
         })
     }
 }
@@ -131,8 +148,9 @@ fn request_json(value: &Value<'_>) -> Result<Json> {
 pub(crate) struct HelperInputs<'a> {
     pub(crate) layers: Layers<'a>,
     pub(crate) config: &'a Config,
-    pub(crate) saved_input: Option<Map<String, Json>>,
+    pub(crate) saved_input: Option<Arc<Map<String, Json>>>,
     pub(crate) current_input: Option<&'a Map<String, Json>>,
+    pub(crate) global_abilities: BTreeMap<String, bool>,
     pub(crate) token: Option<String>,
 }
 
@@ -147,6 +165,7 @@ pub(crate) fn register<'a>(
         config,
         saved_input,
         current_input,
+        global_abilities,
         token,
     } = inputs;
     let auth_user = data_field(layers, &engine.auth_user).cloned().map(Arc::new);
@@ -203,6 +222,11 @@ pub(crate) fn register<'a>(
                 }
                 value.display()?
             } else {
+                // Global facts never enter the subject map, even for an
+                // application whose model uses an empty route key.
+                if let Some(allowed) = global_abilities.get(name) {
+                    return Ok(Value::Bool(*allowed));
+                }
                 String::new()
             };
             framework(crate::ability(&snapshot, name, &key)).map(Value::Bool)

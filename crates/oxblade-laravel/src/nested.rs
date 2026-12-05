@@ -133,14 +133,25 @@ pub fn render_region_with_request(
 ) -> laravel::Result<RenderedView> {
     require_application()?;
     let config = laravel::config();
-    let (engine, finder) = config
+    let origin = config
         .get::<RegionOrigins>()
-        .and_then(|origins| origins.current(selection))
-        .ok_or_else(|| {
-            TemplateError::new("missing or stale region selection", "<Blade region>").caused_by(
-                Error::new(ErrorKind::Load, "missing or stale region selection", None),
-            )
-        })?;
+        .and_then(|origins| origins.current(selection));
+    let Some((engine, finder)) = origin else {
+        // There is no matching environment to enter. Spend the same entry
+        // unit as core before reporting an invalid selection.
+        if let Some(budget) = &request.budget {
+            budget.charge_expansion(1)?;
+        }
+        return Err(
+            TemplateError::new("missing or stale region selection", "<Blade region>")
+                .caused_by(Error::new(
+                    ErrorKind::Load,
+                    "missing or stale region selection",
+                    None,
+                ))
+                .into(),
+        );
+    };
     engine
         .prepare_region(&finder, &config, selection, request)?
         .render(selection, state, request)
@@ -182,7 +193,7 @@ impl RegionOrigins {
         };
         let mut current = origins.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(origin) = current.as_mut()
-            && origin.engine.registration_identity == engine
+            && origin.engine.registration_identity.matches(engine)
             && origin
                 .finder
                 .as_ref()

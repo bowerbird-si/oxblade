@@ -19,7 +19,6 @@ use laravel::{
 use oxblade::{
     engine::{Limits, Options, RenderBudget, RenderState, RequestContext, SharedBudget},
     error::{Error, ErrorKind},
-    extend::PrefixComponentRender,
     region::{Region, RegionMode, RegionSelection, RegionState, Registration},
     value::{Value, ValueMap},
 };
@@ -230,7 +229,7 @@ async fn resolves_a_region_inside_an_aliased_component() {
 }
 
 #[tokio::test]
-async fn stale_missing_and_foreign_application_selections_are_core_load_errors() {
+async fn stale_missing_and_foreign_application_selections_charge_before_rejection() {
     let root = tempfile::tempdir().unwrap();
     let path = write(
         root.path(),
@@ -270,8 +269,23 @@ async fn stale_missing_and_foreign_application_selections_are_core_load_errors()
     })
     .scope(async || {
         assert_eq!(view("page", ()).render().unwrap().as_str(), "other engine");
-        let error = selected().unwrap_err();
+        let budget = RenderBudget::new(Limits {
+            expansion: 1,
+            ..Limits::default()
+        });
+        let request = RequestContext {
+            budget: Some(budget.clone()),
+            ..Default::default()
+        };
+        let update = || render_region_with_request(&selection, &RegionState::default(), &request);
+        let error = update().unwrap_err();
         assert_eq!(blade_error(&error).kind, ErrorKind::Load);
+        assert_eq!(budget.remaining_expansion(), 0);
+        let exhausted = update().unwrap_err();
+        assert_eq!(
+            exhausted.downcast_ref::<Error>().unwrap().kind,
+            ErrorKind::Limit
+        );
     })
     .await;
     original
@@ -415,56 +429,65 @@ async fn forwards_the_implicit_local_budget_and_applies_both_ceilings() {
 }
 
 #[tokio::test]
-async fn selected_regions_preserve_mail_mount_trust_in_both_directions() {
+async fn mail_selections_are_rejected_but_ordinary_html_still_updates() {
     use laravel::mail::{self, Message};
 
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "page.blade.html", "@piece()@endpiece");
-    let saved = Saved::default();
+    let saved = Arc::new(Mutex::new(Vec::new()));
     let app = Application::configure()
         .for_testing(root.path())
         .with_providers(|providers| {
             let saved = saved.clone();
             providers.add(BladeServiceProvider::new(move |_| {
-                entry(BladeEngine::new(), saved.clone(), "page", "1", |region| {
-                    region.out().raw("<literal>")
-                })
+                let saved = saved.clone();
+                BladeEngine::new()
+                    .extend(|builder| builder.region_view("page"))
+                    .region_fn(
+                        "piece",
+                        "endpiece",
+                        Registration::new("test.piece", "1"),
+                        move |region| {
+                            if region.mode() == RegionMode::Inline {
+                                saved
+                                    .lock()
+                                    .unwrap()
+                                    .push(region.selection().unwrap().clone());
+                            }
+                            region.out().raw("<literal>")
+                        },
+                    )
             }));
         })
         .create();
     app.scope(async || {
-        let _ = mail::render(Message::new().text(view("page", ()))).unwrap();
-        let plain = saved.lock().unwrap().clone().unwrap();
-        assert!(plain.is_plain_text());
         let _ = view("page", ()).render().unwrap();
-        let markup = saved.lock().unwrap().clone().unwrap();
-        assert!(!markup.is_plain_text());
+        let markup = saved.lock().unwrap().pop().unwrap();
+        let _ = mail::render(Message::new().text(view("page", ()))).unwrap();
+        #[cfg(feature = "mail")]
+        let _ = mail::render(oxblade_laravel::markdown_mail(
+            Message::new(),
+            view("page", ()),
+        ))
+        .unwrap();
 
-        for _ in 0..2 {
-            let update = |selection| {
-                render_region_with_request(
-                    selection,
-                    &RegionState::default(),
-                    &RequestContext::default(),
-                )
-                .unwrap()
-            };
-            assert_eq!(update(&markup), html("<literal>"));
-            let text = update(&plain);
-            assert_eq!(text, RenderedView::PlainText("<literal>".into()));
-            let env = oxblade::engine::Environment::builder(
-                oxblade::loader::MemoryLoader::new().view("page", "<x-widget-selected/>"),
+        let update = |selection| {
+            render_region_with_request(
+                selection,
+                &RegionState::default(),
+                &RequestContext::default(),
             )
-            .component_prefix("widget", move |_, _, _, output| {
-                text.write_to(output)?;
-                Ok(PrefixComponentRender::Direct)
-            })
-            .build();
+        };
+        let selections = std::mem::take(&mut *saved.lock().unwrap());
+        assert_eq!(selections.len(), if cfg!(feature = "mail") { 3 } else { 1 });
+        assert!(selections[0].is_plain_text());
+        for selection in &selections {
             assert_eq!(
-                env.render("page", ValueMap::new()).unwrap(),
-                "&lt;literal&gt;"
+                blade_error(&update(selection).unwrap_err()).kind,
+                ErrorKind::Load
             );
         }
+        assert_eq!(update(&markup).unwrap(), html("<literal>"));
     })
     .await;
 }
@@ -648,4 +671,149 @@ async fn selected_region_does_not_bypass_a_custom_engine_wrapper() {
         assert_eq!(blade_error(&error).kind, ErrorKind::Load);
     })
     .await;
+}
+
+#[tokio::test]
+async fn global_allow_does_not_override_empty_subject_denial() {
+    use oxblade_laravel::Abilities;
+
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "page.blade.html",
+        concat!(
+            "@piece()@can('edit'){{ 'global allowed' }}@endcan|",
+            "@can('edit', post){{ 'subject allowed' }}@else{{ 'subject denied' }}@endcan",
+            "{{ '' }}@endpiece",
+        ),
+    );
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(
+                    BladeEngine::new().ability_key("edit", "slug"),
+                    saved.clone(),
+                    "page",
+                    "1",
+                    |region| {
+                        if region.mode() == RegionMode::Inline {
+                            return Ok(());
+                        }
+                        let body = region.render_body_plain(ValueMap::from([(
+                            "post".into(),
+                            Value::Map(ValueMap::from([("slug".into(), Value::string(""))])),
+                        )]))?;
+                        region.out().write_body(body)
+                    },
+                )
+            }));
+        })
+        .create();
+    let snapshot = Abilities::for_user(&Reviewer(1))
+        .check("edit", PostPolicy::edit, &[Post("", 2)])
+        .await
+        .unwrap()
+        .finish();
+    app.scope(async || {
+        let _ = view("page", ()).render().unwrap();
+        let selection = saved.lock().unwrap().clone().unwrap();
+        let request = RequestContext {
+            abilities: [("edit".into(), true)].into_iter().collect(),
+            budget: Some(RenderBudget::new(Limits::default()).with_extension(snapshot)),
+            ..Default::default()
+        };
+        assert_eq!(
+            render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
+            html("global allowed|subject denied"),
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_facts() {
+    use laravel::{http::Request, testing::MakesHttpRequests};
+    use oxblade_laravel::{RouteAliases, share_route_alias};
+
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "page.blade.html",
+        concat!(
+            "@piece()@feature('invoice'){{ 'invoice' }}@endfeature|",
+            "{{ route('invoice.show', [], false) }}|{{ route_is('invoice.*') }}|",
+            "{{ old('profile.city') }}|{{ old('profile.postal') }}@endpiece",
+            "<hr>@update()",
+        ),
+    );
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(move |_| {
+                let mut routes = RouteAliases::new();
+                routes.insert(
+                    "invoice.show",
+                    |_| Ok("http://localhost/invoice/123".into()),
+                );
+                let updates = saved.clone();
+                entry(
+                    BladeEngine::new().routes(routes).extend(move |builder| {
+                        let updates = updates.clone();
+                        builder
+                            .directive_fn("update", move |_, out, cx| {
+                                let selection = updates.lock().unwrap().clone().unwrap();
+                                let rendered = render_region_with_request(
+                                    &selection,
+                                    &RegionState::default(),
+                                    cx.request(),
+                                )
+                                .map_err(|error| {
+                                    Error::new(ErrorKind::Render, error.to_string(), None)
+                                })?;
+                                match rendered {
+                                    RenderedView::Html(html) => out.raw(html.as_str()),
+                                    RenderedView::PlainText(text) => out.escaped(&text),
+                                }
+                            })
+                            .unwrap()
+                    }),
+                    saved.clone(),
+                    "page",
+                    "1",
+                    render_body,
+                )
+            }));
+        })
+        .with_routing(|routing, _| {
+            routing.web(|routes| {
+                routes.post("/preview", |request: Request| async move {
+                    laravel::view::share("features", json!({"invoice": true}));
+                    laravel::context::add("features", json!({"invoice": false}));
+                    share_route_alias("invoice.preview");
+                    request
+                        .session()?
+                        .flash("_old_input", json!({"profile": {"postal": "9000"}}));
+                    let RenderedView::Html(html) = render_view_with_request(
+                        &view("page", ()).with_input(&request),
+                        &RequestContext::default(),
+                    )?
+                    else {
+                        unreachable!()
+                    };
+                    Ok::<_, laravel::Error>(html)
+                });
+            });
+        })
+        .create();
+    app.post("/preview")
+        .form(json!({"profile.city": "Ghent"}))
+        .await
+        .assert_ok()
+        .assert_see_html(
+            "invoice|/invoice/123|true|Ghent|9000<hr>invoice|/invoice/123|true|Ghent|9000",
+        );
 }

@@ -38,6 +38,8 @@ use crate::{
 };
 
 #[cfg(feature = "mail")]
+const MARKDOWN_MAIL: &str = "__oxblade_markdown_mail";
+#[cfg(feature = "mail")]
 const TEXT_MAIL: &str = "__oxblade_mail_text";
 #[cfg(feature = "mail")]
 const MAIL_THEME: &str = "__oxblade_mail_theme";
@@ -379,8 +381,13 @@ impl BladeEngine {
                         markup: &[],
                     },
                     config,
-                    saved_input: None,
+                    saved_input: data.saved_input,
                     current_input: Some(&data.old_input),
+                    global_abilities: request
+                        .abilities
+                        .iter()
+                        .map(|(name, allowed)| (name.clone(), *allowed))
+                        .collect(),
                     token: request
                         .session
                         .get("_token")
@@ -415,7 +422,6 @@ impl BladeEngine {
         let identity = loader.region_identity();
         let builder = helpers::register(
             Environment::builder(loader)
-                .region_identity(identity)
                 .options(self.options)
                 .debug_directives(config.app.debug)
                 .shared_layers(3)
@@ -427,6 +433,7 @@ impl BladeEngine {
             mail,
         );
         self.configure(self.translations.configure(builder, config)?)
+            .map(|builder| builder.region_identity(identity))
     }
 
     fn render_framework_template(
@@ -585,17 +592,22 @@ impl BladeEngine {
             || session_handle.map(|session| session.token()),
             |data| data.token.clone(),
         );
-        let saved_input = replay.map_or_else(
-            || session_handle.and_then(|session| session.get::<Map<String, Json>>("_old_input")),
-            |data| data.saved_input.clone(),
-        );
+        let saved_input = replay
+            .map_or_else(
+                || {
+                    session_handle
+                        .and_then(|session| session.get::<Map<String, Json>>("_old_input"))
+                },
+                |data| data.saved_input.clone(),
+            )
+            .map(Arc::new);
         let capture = capture.filter(|_| {
             mail == MailFormat::Html
                 && saved_input
                     .as_ref()
                     .is_none_or(|saved| input::validate_map(saved).is_ok())
         });
-        let saved_snapshot = capture.and_then(|_| saved_input.clone());
+        let saved_snapshot = capture.and_then(|_| saved_input.as_deref().cloned());
         let token_snapshot = capture.and_then(|_| token.clone());
         let builder = self
             .environment_builder(
@@ -603,14 +615,30 @@ impl BladeEngine {
                 HelperInputs {
                     layers: source_layers,
                     config,
-                    saved_input,
+                    saved_input: saved_input.clone(),
                     current_input: old_input,
+                    global_abilities: BTreeMap::new(),
                     token,
                 },
                 plain_text,
                 mail,
             )
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
+        // A mail mount may still call the inline callback, but its selection
+        // is never eligible for an independent update.
+        let is_mail = plain_text
+            || cfg!(feature = "mail")
+                && source_layers.markup.iter().any(|(key, _)| {
+                    matches!(
+                        key.as_str(),
+                        "__oxblade_mail_text" | "__oxblade_markdown_mail"
+                    )
+                });
+        let builder = if is_mail {
+            builder.region_identity(RegionIdentity::unavailable())
+        } else {
+            builder
+        };
         // Never upgrade a plain-text producer to HTML, even if an extension changes mode.
         let env = if plain_text && mail == MailFormat::Html {
             builder.plain_text(true)
@@ -685,6 +713,8 @@ impl BladeEngine {
             context: &context,
             environment: config.app.env.as_str(),
             auth_user: &self.auth_user,
+            old_input,
+            saved_input: saved_input.as_ref(),
             budget: &budget,
             limits: self.options.limits,
             recorded_locale: replay.map(|data| data.locale.as_deref()),
@@ -832,6 +862,8 @@ struct RenderContext<'a, 'loader> {
     context: &'a Map<String, Json>,
     environment: &'a str,
     auth_user: &'a str,
+    old_input: Option<&'a Map<String, Json>>,
+    saved_input: Option<&'a Arc<Map<String, Json>>>,
     budget: &'a RenderBudget,
     limits: Limits,
     recorded_locale: Option<Option<&'a str>>,
@@ -850,13 +882,21 @@ impl<'a> RenderContext<'a, '_> {
                     locale.map(str::to_owned)
                 }),
         );
-        let abilities = data_field(self.layers, "abilities")
-            .cloned()
-            .unwrap_or_default();
+        let saved_input = self.saved_input.cloned();
         request.budget = Some(
-            self.budget
-                .clone()
-                .with_extension(helpers::AbilitySnapshot(abilities)),
+            self.budget.clone().with_extension(helpers::ViewFacts {
+                abilities: data_field(self.layers, "abilities")
+                    .cloned()
+                    .unwrap_or_default(),
+                features: data_field(self.layers, "features").cloned(),
+                route_alias: self
+                    .layers
+                    .request
+                    .get(crate::routing::ROUTE_ALIAS_KEY)
+                    .cloned(),
+                current_input: self.old_input.cloned(),
+                saved_input,
+            }),
         );
         request
     }
@@ -940,7 +980,11 @@ fn reserved(name: &str) -> bool {
         || name == COMPILE_ONLY
         || name == "errors"
         || name == VIEW_OPERATION
-        || cfg!(feature = "mail") && matches!(name, "__oxblade_mail_text" | "__oxblade_mail_theme")
+        || cfg!(feature = "mail")
+            && matches!(
+                name,
+                "__oxblade_mail_text" | "__oxblade_mail_theme" | "__oxblade_markdown_mail"
+            )
 }
 
 fn borrowed_map(fields: &Map<String, Json>) -> ValueMap<'_> {
@@ -961,7 +1005,9 @@ pub fn markdown_mail(
     view: laravel::view::View,
 ) -> laravel::mail::Message {
     let text = view.clone().with_html(TEXT_MAIL, Html::raw(""));
-    message.html(view).text(text)
+    message
+        .html(view.with_html(MARKDOWN_MAIL, Html::raw("")))
+        .text(text)
 }
 
 #[cfg(test)]

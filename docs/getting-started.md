@@ -255,9 +255,10 @@ fn update(
 
 Register `BladeEngine` directly with `BladeServiceProvider` and call this function
 inside the Laravel application that mounted the region. A custom engine wrapper
-cannot dispatch a selected update. Remount if the engine is
-replaced. The selected callback receives the supplied request facts and host
-state instead of the original view's locals. Put the update's guard snapshot
+cannot dispatch a selected update. Do not mount regions in mail views.
+Selections from `markdown_mail` or `Message::text` return a load error on
+update. Remount if the engine is replaced. The selected callback receives
+the supplied request facts and host state instead of the original view's locals. Put the update's guard snapshot
 in `RequestContext::user` and attach an `Abilities` snapshot to its budget
 for subject-specific policy checks. The flat `RequestContext::abilities` map
 only answers global checks. Laravel-specific helpers such as `route()` still

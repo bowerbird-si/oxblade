@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -73,16 +73,30 @@ pub struct TrustedViewKey(pub(crate) Arc<str>);
 /// A process-local identity for adapters that rebuild environments per request.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RegionIdentity(u64);
+pub struct RegionIdentity(Option<usize>);
 
 impl RegionIdentity {
     /// Allocates a distinct identity. Never share it across independent engines.
     pub fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self::allocate(&NEXT)
+    }
+
+    fn allocate(next: &AtomicUsize) -> Self {
         Self(
-            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                .unwrap_or_else(|_| panic!("region environment identities exhausted")),
+            next.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .ok(),
         )
+    }
+
+    /// An identity that cannot authorize a selected render.
+    pub fn unavailable() -> Self {
+        Self(None)
+    }
+
+    /// Compares live identities. Unavailable identities never match.
+    pub fn matches(self, other: Self) -> bool {
+        self.0.is_some() && self == other
     }
 }
 
@@ -102,7 +116,7 @@ impl Default for RegionIdentity {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RegionSelection {
-    pub(crate) identity: RegionIdentity,
+    pub(crate) identity: Option<RegionIdentity>,
     pub(crate) plain_text: bool,
     pub(crate) view: TrustedViewKey,
     pub(crate) source_revision: [u8; 32],
@@ -123,7 +137,7 @@ impl RegionSelection {
     /// Checks the origin without opening or compiling a source.
     #[doc(hidden)]
     pub fn belongs_to(&self, identity: RegionIdentity) -> bool {
-        self.identity == identity
+        self.identity.is_some_and(|origin| origin.matches(identity))
     }
 
     /// Returns the opaque key for the defining loader source.
@@ -433,4 +447,21 @@ pub(crate) fn source_revision(source: &Source) -> [u8; 32] {
     hash_field(&mut digest, source.name.as_bytes());
     hash_field(&mut digest, source.text.as_bytes());
     *digest.finalize().as_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_identity_exhaustion_never_matches() {
+        let next = AtomicUsize::new(usize::MAX - 1);
+        let last = RegionIdentity::allocate(&next);
+        assert!(last.matches(last));
+        let saturated = RegionIdentity::allocate(&next);
+        assert!(!last.matches(saturated));
+        assert!(!saturated.matches(saturated));
+        assert!(!saturated.matches(RegionIdentity::allocate(&next)));
+        assert_eq!(next.load(Ordering::Relaxed), usize::MAX);
+    }
 }
