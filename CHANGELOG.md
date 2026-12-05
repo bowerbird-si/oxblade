@@ -17,6 +17,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Changed
 
+- **Breaking:** Inline directive registration, including include aliases, returns a result so a name
+  already reserved as a block closer can be rejected immediately. Use `?` in fallible setup code.
 - **Breaking:** Laravel's numeric CSS keys are now positional in `@class`, `@style`, and attribute bag
   `class()` and `style()`. For example, `@class({ '00': true })` now emits `class="1"`
   instead of `class="00"`.

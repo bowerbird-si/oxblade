@@ -12,7 +12,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     engine::{RenderBudget, RequestContext},
-    error::Result,
+    error::{Error, ErrorKind, Result},
     eval::Helper,
     library::{boolean, fault, integer, string},
     shape::{Html, TypeDesc},
@@ -291,17 +291,21 @@ condition!(A: a, B: b, C: c, D: d, E: e, G: g);
 
 impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// Registers a template expansion with positional placeholders and an optional `{args}`.
-    pub fn directive(mut self, name: &str, template: impl Into<String>) -> Self {
-        self.clear_inline(name);
+    ///
+    /// Returns an error if the name is reserved as a block directive's closer.
+    pub fn directive(mut self, name: &str, template: impl Into<String>) -> Result<Self> {
+        self.clear_inline(name)?;
         self.0.directives.register_exact_directive(name, true);
         Arc::make_mut(&mut self.0.extensions)
             .templates
             .insert(name.to_owned(), template.into());
-        self
+        Ok(self)
     }
 
     /// Registers a function directive that writes output with access to the request and helpers.
-    pub fn directive_fn<F>(mut self, name: &str, callback: F) -> Self
+    ///
+    /// Returns an error if the name is reserved as a block directive's closer.
+    pub fn directive_fn<F>(mut self, name: &str, callback: F) -> Result<Self>
     where
         F: for<'r, 'a> Fn(
                 DirectiveArgs<'r, 'a>,
@@ -312,24 +316,26 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             + Sync
             + 'static,
     {
-        self.clear_inline(name);
+        self.clear_inline(name)?;
         self.0.directives.register_exact_directive(name, true);
         Arc::make_mut(&mut self.0.extensions)
             .function_directives
             .insert(name.to_owned(), Arc::new(callback));
-        self
+        Ok(self)
     }
 
     /// Registers matching case-sensitive block directives, without their leading `@`.
     ///
     /// The callback receives the evaluated arguments, rendered body, output writer and context.
-    /// Use a closing name that does not collide with another directive. Openers and closers
-    /// consume the following newline like inline function directives.
+    /// Openers and closers consume the following newline like inline function directives.
+    ///
+    /// Returns an error if the closer is already an opener or another kind of directive,
+    /// or if the opener is already a closer. Closing names may be shared by multiple blocks.
     ///
     /// The body is trusted HTML. Forward it as-is with `out.raw(body.as_str())`. Its first
     /// unchanged write to this output is already charged, while any further writes cost bytes.
     /// A body that is discarded still costs the bytes it took to render.
-    pub fn block_directive_fn<F>(self, name: &str, end: &str, callback: F) -> Self
+    pub fn block_directive_fn<F>(self, name: &str, end: &str, callback: F) -> Result<Self>
     where
         F: for<'r, 'a> Fn(
                 DirectiveArgs<'r, 'a>,
@@ -356,13 +362,14 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// Registers a block function directive with an explicit argument signature for the checker.
     ///
     /// The function writes its output directly, so the signature's return type is not used.
+    /// Returns the same registration errors as [`Self::block_directive_fn`].
     pub fn block_directive_fn_with_signature<F>(
         mut self,
         name: &str,
         end: &str,
         callback: F,
         signature: crate::check::Signature,
-    ) -> Self
+    ) -> Result<Self>
     where
         F: for<'r, 'a> Fn(
                 DirectiveArgs<'r, 'a>,
@@ -374,7 +381,26 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             + Sync
             + 'static,
     {
-        self.clear_inline(name);
+        use crate::ast::DirectiveName::EndCustomBlock;
+
+        if name == end {
+            return Err(Error::new(
+                ErrorKind::Compile,
+                format!("block directive `@{name}` cannot close with its own name"),
+                None,
+            ));
+        }
+        if matches!(self.0.directives.resolve(end), Some(directive) if !matches!(directive, EndCustomBlock(_)))
+        {
+            return Err(Error::new(
+                ErrorKind::Compile,
+                format!(
+                    "cannot register block directive `@{name}`: closing name `@{end}` is already a directive"
+                ),
+                None,
+            ));
+        }
+        self.clear_inline(name)?;
         self.0.directives.register_block_directive(name, end);
         let extensions = Arc::make_mut(&mut self.0.extensions);
         extensions
@@ -383,16 +409,24 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         extensions
             .directive_signatures
             .insert(name.to_owned(), signature);
-        self
+        Ok(self)
     }
 
-    pub(crate) fn clear_inline(&mut self, name: &str) {
+    pub(crate) fn clear_inline(&mut self, name: &str) -> Result<()> {
+        if self.0.directives.is_block_closer(name) {
+            return Err(Error::new(
+                ErrorKind::Compile,
+                format!("cannot register directive `@{name}`: this name closes a block directive"),
+                None,
+            ));
+        }
         let extensions = Arc::make_mut(&mut self.0.extensions);
         extensions.templates.shift_remove(name);
         extensions.function_directives.shift_remove(name);
         extensions.block_directives.shift_remove(name);
         extensions.directive_signatures.shift_remove(name);
         self.0.aliases.shift_remove(name);
+        Ok(())
     }
 
     /// Registers a typed Blade condition and its unless, else, and end directives.

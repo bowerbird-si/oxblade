@@ -20,7 +20,7 @@ pub(super) fn configure<L: Loader>(
     builder: EnvironmentBuilder<L>,
     setup: &Map<String, Json>,
     use_dictionary: bool,
-) -> EnvironmentBuilder<L> {
+) -> Result<EnvironmentBuilder<L>> {
     let request_url = request_url(setup);
     let origin = request_url
         .split_once("://")
@@ -39,7 +39,7 @@ pub(super) fn configure<L: Loader>(
     };
     let hot = setup.get("vite").and_then(Json::as_str) == Some("hot");
     let builder = if setup.get("register").and_then(Json::as_str) == Some("extensions") {
-        register_extensions(builder)
+        register_extensions(builder)?
     } else {
         builder
     };
@@ -58,9 +58,9 @@ pub(super) fn configure<L: Loader>(
     } else {
         builder
     };
-    builder
-        .alias_include("row", "fixtureRow")
-        .directive("money", "{{ number_format({0}, 2) }} €")
+    Ok(builder
+        .alias_include("row", "fixtureRow")?
+        .directive("money", "{{ number_format({0}, 2) }} €")?
         .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))
         .service(
             "crate::money::ExchangeRates",
@@ -87,7 +87,7 @@ pub(super) fn configure<L: Loader>(
         .helper(
             "vite_react_refresh",
             Arc::new(move |_| Ok(Value::html(if hot { refresh() } else { String::new() }))),
-        )
+        ))
 }
 
 fn register_url_parity<L: Loader>(
@@ -162,14 +162,14 @@ struct Composed {
     amount: i64,
 }
 
-fn register_extensions<L: Loader>(builder: EnvironmentBuilder<L>) -> EnvironmentBuilder<L> {
-    builder
-        .directive("pair", "{{ {0} }}:{{ {1} }}")
+fn register_extensions<L: Loader>(builder: EnvironmentBuilder<L>) -> Result<EnvironmentBuilder<L>> {
+    Ok(builder
+        .directive("pair", "{{ {0} }}:{{ {1} }}")?
         .directive_fn("badge", |args, out, _| {
             out.raw("<b>")?;
             out.escaped(args.string(0)?)?;
             out.raw("</b>")
-        })
+        })?
         .prepare_source(|source| source.replace("WP14_ORIGINAL", "WP14_PREPARED"))
         .precompiler(|source| source.replace("WP14_PREPARED", "WP14_COMPILED"))
         .stringable("amount", |value| {
@@ -184,7 +184,7 @@ fn register_extensions<L: Loader>(builder: EnvironmentBuilder<L>) -> Environment
                     .unwrap_or_default()
             ),
             amount: 100,
-        })
+        }))
 }
 
 fn error(message: impl Into<String>) -> Error {

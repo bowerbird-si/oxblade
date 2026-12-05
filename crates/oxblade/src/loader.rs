@@ -37,6 +37,7 @@ pub struct CompileConfig(Arc<CompileSettings>);
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct CompileSettings {
     tag_namespaces: BTreeMap<String, String>,
+    block_directives: BTreeMap<String, String>,
     component_tags_disabled: bool,
 }
 
@@ -54,6 +55,24 @@ impl CompileConfig {
         Arc::make_mut(&mut self.0)
             .tag_namespaces
             .insert(namespace, prefix);
+    }
+
+    pub(crate) fn block_directives(&self) -> &BTreeMap<String, String> {
+        &self.0.block_directives
+    }
+
+    pub(crate) fn set_block_directive(&mut self, name: &str, end: &str) {
+        Arc::make_mut(&mut self.0)
+            .block_directives
+            .insert(name.to_owned(), end.to_owned());
+    }
+
+    pub(crate) fn remove_block_directive(&mut self, name: &str) -> bool {
+        self.0.block_directives.contains_key(name)
+            && Arc::make_mut(&mut self.0)
+                .block_directives
+                .remove(name)
+                .is_some()
     }
 
     pub(crate) fn component_tags_enabled(&self) -> bool {

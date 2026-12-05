@@ -116,6 +116,7 @@ impl ServiceProvider for BadgeProvider {
                     Ok(PrefixComponentRender::Direct)
                 })
                 .directive("badge_label", "Badges")
+                .expect("badge_label is not reserved as a block closer")
         });
     }
 }

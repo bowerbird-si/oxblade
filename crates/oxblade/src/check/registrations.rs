@@ -28,12 +28,13 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Registers a function directive and the argument types used by the static checker.
     ///
     /// The callback writes its output directly. The checker uses only the signature's parameters.
+    /// Returns an error if the name is reserved as a block directive's closer.
     pub fn directive_fn_with_signature<F>(
         self,
         name: &str,
         callback: F,
         signature: Signature,
-    ) -> Self
+    ) -> crate::error::Result<Self>
     where
         F: for<'r, 'a> Fn(
                 DirectiveArgs<'r, 'a>,
@@ -44,11 +45,11 @@ impl<L: Loader> EnvironmentBuilder<L> {
             + Sync
             + 'static,
     {
-        let mut builder = self.directive_fn(name, callback);
+        let mut builder = self.directive_fn(name, callback)?;
         std::sync::Arc::make_mut(&mut builder.0.extensions)
             .directive_signatures
             .insert(name.to_owned(), signature);
-        builder
+        Ok(builder)
     }
 }
 

@@ -38,10 +38,12 @@ impl ServiceProvider for Widgets {
                     Ok(PrefixComponentRender::Direct)
                 })
                 .directive_fn("widget_label", move |_, out, _| out.escaped(label))
+                .unwrap()
                 .block_directive_fn("widget_wrap", "endwidget_wrap", move |_, body, out, _| {
                     out.escaped(label)?;
                     out.raw(body.as_str())
                 })
+                .unwrap()
                 .helper("asset", Arc::new(move |_| Ok(Value::string(name.clone()))))
         });
     }
@@ -110,7 +112,7 @@ async fn application_registrations_override_packages() {
                 Ok(PrefixComponentRender::Direct)
             })
             .helper("asset", Arc::new(|_| Ok(Value::string("app helper"))))
-            .extend(|builder| builder.directive("widget_label", "app directive"))
+            .extend(|builder| builder.directive("widget_label", "app directive").unwrap())
     });
     assert_eq!(render(&app).await, "panel|app directive|app helper");
     assert_eq!(builds.load(Ordering::SeqCst), 2);
@@ -166,11 +168,13 @@ async fn package_and_app_block_directives_follow_provider_order() {
     let builds = Arc::new(AtomicUsize::new(0));
     let app = app(&root, &builds, || {
         BladeEngine::new().extend(|builder| {
-            builder.block_directive_fn("app_wrap", "endapp_wrap", |_, body, out, _| {
-                out.raw("[")?;
-                out.raw(body.as_str())?;
-                out.raw("]")
-            })
+            builder
+                .block_directive_fn("app_wrap", "endapp_wrap", |_, body, out, _| {
+                    out.raw("[")?;
+                    out.raw(body.as_str())?;
+                    out.raw("]")
+                })
+                .unwrap()
         })
     });
     fs::write(

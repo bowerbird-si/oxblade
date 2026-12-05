@@ -19,20 +19,24 @@ fn render(output: usize, expansion: usize, template: &str) -> oxblade::error::Re
         .directive_fn("capture", |args, _, cx| {
             cx.stacks().prepend(args.string(0)?, |_| Ok(()))
         })
+        .unwrap()
         .directive_fn("mark", |args, _, cx| {
             cx.stacks().once(args.string(0)?, || Ok(()))
         })
+        .unwrap()
         .directive_fn("poisoned_capture", |_, _, cx| {
             cx.stacks().push("abcd", |_| {
                 Err(Error::new(ErrorKind::Render, "capture must not run", None))
             })
         })
+        .unwrap()
         .directive_fn("capture_many", |_, _, cx| {
             for name in ["a", "b", "c", "d"] {
                 cx.stacks().push(name, |_| Ok(()))?;
             }
             Ok(())
         })
+        .unwrap()
         .build()
         .render_str(template, Default::default())
 }

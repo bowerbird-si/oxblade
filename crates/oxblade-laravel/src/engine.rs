@@ -175,8 +175,8 @@ impl BladeEngine {
 
     /// Configures core extensions, such as class components, composers or directives.
     ///
-    /// The callback runs after package extensions when configuring a render. Tag namespace
-    /// registrations are part of the compilation cache key. Other compilation settings must
+    /// The callback runs after package extensions when configuring a render. Tag namespaces
+    /// and block directive pairs are part of the compilation cache key. Other compilation settings must
     /// be stable for the lifetime of the engine so that cached programs can be reused.
     pub fn extend(
         mut self,

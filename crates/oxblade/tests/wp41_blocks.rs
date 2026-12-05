@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     rc::Rc,
     sync::{
         Arc,
@@ -14,7 +15,7 @@ use oxblade::{
     compile::Program,
     engine::{Environment, Limits, Options, RenderBudget, RequestContext},
     error::{ErrorKind, Result},
-    loader::{Loader, MemoryLoader, Source},
+    loader::{CompileConfig, Loader, MemoryLoader, Source},
     shape::TypeDesc,
     span::{FileId, SourceMap},
     value::Value,
@@ -40,12 +41,14 @@ fn renders_nested_blocks_with_evaluated_args_and_trusted_bodies() {
             out.raw(body.as_str())?;
             out.raw("</div>")
         })
+        .unwrap()
         .block_directive_fn("script", "endscript", |args, body, out, _| {
             assert!(args.values().is_empty());
             out.raw("<script>")?;
             out.raw(body.as_str())?;
             out.raw("</script>")
         })
+        .unwrap()
         .build();
     let source = concat!(
         "@if(enabled)\n@foreach(name in names)\n",
@@ -87,15 +90,19 @@ fn charges_captured_bytes_once_and_charges_new_or_repeated_output() {
                 out.raw(body.as_str())?;
                 out.raw("]")
             })
+            .unwrap()
             .block_directive_fn("discard", "enddiscard", |_, _, _, _| Ok(()))
+            .unwrap()
             .block_directive_fn("twice", "endtwice", |_, body, out, _| {
                 out.raw(body.as_str())?;
                 out.raw(body.as_str())
             })
+            .unwrap()
             .block_directive_fn("copy", "endcopy", |_, body, out, _| {
                 let copy = oxblade::Html::new(body.as_str());
                 out.raw(copy.as_str())
             })
+            .unwrap()
             .build();
         env.render_layers("page", [Default::default()], &request, None)
     };
@@ -127,6 +134,7 @@ fn forwards_partial_capture_before_continuing_the_enclosing_loop() {
         .block_directive_fn("forward", "endforward", |_, body, out, _| {
             out.raw(body.as_str())
         })
+        .unwrap()
         .build();
     assert_eq!(
         env.render_str(source, Default::default()).unwrap(),
@@ -138,10 +146,17 @@ fn forwards_partial_capture_before_continuing_the_enclosing_loop() {
 fn reports_missing_mismatched_and_argument_bearing_closers() {
     let env = Environment::builder(MemoryLoader::new())
         .block_directive_fn("persist", "endpersist", |_, _, _, _| Ok(()))
+        .unwrap()
         .block_directive_fn("script", "endscript", |_, _, _, _| Ok(()))
+        .unwrap()
         .build();
     for (source, message, at) in [
         ("@persist<body/>", "expected @endpersist", ""),
+        (
+            "@endpersist",
+            "unexpected directive @endpersist",
+            "@endpersist",
+        ),
         (
             "@persist<body/>@endscript",
             "unexpected directive @endscript",
@@ -175,15 +190,20 @@ fn block_replacement_updates_signatures_and_releases_old_closing_names() {
     let signature = Signature::new(vec![TypeDesc::String], TypeDesc::Null);
     let builder = Environment::builder(MemoryLoader::new())
         .directive("persist", "<old/>")
+        .unwrap()
         .block_directive_fn("persist", "old_end", |_, _, _, _| Ok(()))
+        .unwrap()
         .block_directive_fn_with_signature(
             "persist",
             "endpersist",
             |_, body, out, _| out.raw(body.as_str()),
             signature.clone(),
         )
+        .unwrap()
         .block_directive_fn("other", "old_end", |_, _, _, _| Ok(()))
-        .directive_fn("other", |_, _, _| Ok(()));
+        .unwrap()
+        .directive_fn("other", |_, _, _| Ok(()))
+        .unwrap();
     let env = builder.build();
     assert_eq!(
         env.function_directive_signature("persist")
@@ -206,47 +226,128 @@ fn block_replacement_updates_signatures_and_releases_old_closing_names() {
     assert_eq!(parsed.template.nodes.len(), 1);
 }
 
+#[test]
+fn rejects_inline_and_closer_collisions_in_both_registration_orders() {
+    let builder = || Environment::builder(MemoryLoader::new());
+    let signature = || Signature::new(vec![], TypeDesc::Null);
+    let inline_first = builder().directive("endcapture", "inline").unwrap();
+    let error = inline_first
+        .block_directive_fn("capture", "endcapture", |_, _, _, _| Ok(()))
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, ErrorKind::Compile);
+    assert!(
+        error
+            .message
+            .contains("closing name `@endcapture` is already a directive")
+    );
+
+    let block_first = || {
+        builder()
+            .block_directive_fn_with_signature(
+                "capture",
+                "endcapture",
+                |_, _, _, _| Ok(()),
+                signature(),
+            )
+            .unwrap()
+    };
+    for result in [
+        block_first().directive("endcapture", "inline"),
+        block_first().directive_fn("endcapture", |_, _, _| Ok(())),
+        block_first().directive_fn_with_signature("endcapture", |_, _, _| Ok(()), signature()),
+        block_first().directive_helper("endcapture", false),
+        block_first().alias_include("partial", "endcapture"),
+    ] {
+        let error = result.err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Compile);
+        assert!(
+            error
+                .message
+                .contains("`@endcapture`: this name closes a block directive")
+        );
+    }
+}
+
 #[derive(Clone, Default)]
-struct SourceCache(Rc<RefCell<Option<Arc<Program>>>>);
+struct SourceCache(Rc<RefCell<HashMap<CompileConfig, Arc<Program>>>>);
 
 impl Loader for SourceCache {
     fn load(&self, name: &str) -> Result<Source> {
-        Ok(Source::new(name, "@persist<p/>@endpersist"))
+        Ok(Source::new(name, "@persist<p/>@endpersist @end_other"))
     }
 
-    fn compile(
+    fn compile_with_config(
         &self,
-        _: &Source,
-        _: FileId,
+        source: &Source,
+        file: FileId,
+        config: &CompileConfig,
         compile: &mut dyn FnMut() -> Result<Program>,
     ) -> Result<Arc<Program>> {
-        if let Some(program) = self.0.borrow().as_ref() {
-            return Ok(Arc::clone(program));
-        }
-        let program = Arc::new(compile()?);
-        self.0.replace(Some(Arc::clone(&program)));
-        Ok(program)
+        // This loader supplies exactly one source and span ID, so only config varies.
+        assert_eq!(source.name, "page");
+        assert_eq!(file, FileId::default());
+        let mut programs = self.0.borrow_mut();
+        let entry = match programs.entry(config.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Arc::new(compile()?)),
+        };
+        Ok(Arc::clone(entry))
     }
 }
 
 #[test]
-fn isolates_block_syntax_from_a_shared_loader_program_cache() {
+fn shared_loader_caches_by_block_names_and_closers_across_environments() {
     let loader = SourceCache::default();
     let plain = Environment::builder(loader.clone()).build();
-    let blocks = Environment::builder(loader.clone())
-        .block_directive_fn("persist", "endpersist", |_, body, out, _| {
-            out.raw(body.as_str())
-        })
-        .build();
     assert_eq!(
         plain.render("page", Default::default()).unwrap(),
-        "@persist<p/>@endpersist"
+        "@persist<p/>@endpersist @end_other"
     );
-    assert_eq!(blocks.render("page", Default::default()).unwrap(), "<p/>");
-    assert!(blocks.compile_views(["page"]).is_empty());
-    let different = Environment::builder(loader)
-        .block_directive_fn("persist", "end_other", |_, _, _, _| Ok(()))
+    assert!(loader.0.borrow().contains_key(&CompileConfig::default()));
+
+    let blocks = |name, end| {
+        Environment::builder(loader.clone())
+            .block_directive_fn(name, end, |_, body, out, _| out.raw(body.as_str()))
+            .unwrap()
+            .build()
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            blocks("persist", "endpersist")
+                .render("page", Default::default())
+                .unwrap(),
+            "<p/> @end_other"
+        );
+        assert_eq!(loader.0.borrow().len(), 2);
+    }
+    assert_eq!(
+        blocks("persist", "end_other")
+            .render("page", Default::default())
+            .unwrap(),
+        "<p/>@endpersist "
+    );
+    assert_eq!(loader.0.borrow().len(), 3);
+    assert!(
+        blocks("other", "endpersist")
+            .render("page", Default::default())
+            .is_err()
+    );
+    assert_eq!(loader.0.borrow().len(), 3);
+}
+
+#[test]
+fn replacing_a_block_with_an_inline_opener_restores_the_default_cache_config() {
+    let loader = SourceCache::default();
+    let env = Environment::builder(loader.clone())
+        .block_directive_fn("persist", "endpersist", |_, _, _, _| Ok(()))
+        .unwrap()
+        .directive_fn("persist", |_, out, _| out.raw("<inline>"))
+        .unwrap()
         .build();
-    assert!(different.render("page", Default::default()).is_err());
-    assert_eq!(different.compile_views(["page"]).len(), 1);
+    assert_eq!(
+        env.render("page", Default::default()).unwrap(),
+        "<inline><p/>@endpersist @end_other"
+    );
+    assert!(loader.0.borrow().contains_key(&CompileConfig::default()));
 }

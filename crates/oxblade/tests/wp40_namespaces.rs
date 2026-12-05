@@ -170,6 +170,7 @@ fn generated_tags_keep_their_attributes_and_closing_names() {
             "counter",
             r#"<oxwire:counter :count="{0}">body</oxwire:counter>"#,
         )
+        .unwrap()
         .component_prefix("wire", |_, _, cx, out| {
             out.escaped(&cx.data()["count"].display()?)?;
             out.raw(&cx.slots().text("slot"))?;
@@ -215,6 +216,7 @@ fn extensions_read_supplied_request_facts_and_defaults() {
     .directive_fn("probe", |_, out, context| {
         out.escaped(&context.request().environment)
     })
+    .unwrap()
     .build();
     assert_eq!(
         env.render("page", Default::default()).unwrap(),

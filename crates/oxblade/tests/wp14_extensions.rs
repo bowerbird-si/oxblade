@@ -24,8 +24,11 @@ impl Loader for Views {
 fn expands_template_directives_with_rust_operands_and_preserves_w2() {
     let env = Environment::builder(Views(&[]))
         .directive("two", "{{ {1} }}:{{ {0} }}")
+        .unwrap()
         .directive("nested", "@two({args})")
+        .unwrap()
         .directive("remove", "")
+        .unwrap()
         .build();
     assert_eq!(
         env.render_str(
@@ -41,6 +44,7 @@ fn expands_template_directives_with_rust_operands_and_preserves_w2() {
 
     let recursive = Environment::builder(Views(&[]))
         .directive("again", "@again")
+        .unwrap()
         .build();
     assert_eq!(
         recursive
@@ -94,6 +98,7 @@ fn function_directives_receive_typed_values_request_and_output_budget() {
                 out.escaped(&cx.request().environment)?;
                 out.raw("<i></i>")
             })
+            .unwrap()
     };
     let request = RequestContext {
         environment: "<dev>".into(),
@@ -229,7 +234,9 @@ fn view_helpers_share_the_environment_and_compile_all_reports_each_error() {
         ("broken", "@if (true)"),
     ]))
     .alias_include("child", "fixture")
+    .unwrap()
     .directive("word", "<em>{{ {0} }}</em>")
+    .unwrap()
     .build();
     let child = || ValueMap::from([("label".into(), Value::string("hello"))]);
     assert!(!env.exists("missing").unwrap());
@@ -299,6 +306,7 @@ fn checks_generated_directive_body_conditions_and_composer_shapes() {
 
     let env = Environment::builder(Views(&[]))
         .directive("increment", "{{ {0} + 1 }}")
+        .unwrap()
         .condition("valid", |count: i64| count > 0)
         .composer(["view"], |_| Label {
             label: "abc".into(),

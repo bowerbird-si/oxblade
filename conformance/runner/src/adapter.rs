@@ -253,7 +253,8 @@ fn with_fixture<T>(
         .and_then(|settings| settings.get("locale"))
         .and_then(Json::as_str);
     let use_dictionary = translation.is_some() || case.data.values().any(has_fixture_paginator);
-    let mut builder = helpers::configure(builder, setup, use_dictionary);
+    let mut builder =
+        helpers::configure(builder, setup, use_dictionary).map_err(|error| error.to_string())?;
     if use_dictionary {
         let fallback = translation
             .and_then(|settings| settings.get("fallback"))

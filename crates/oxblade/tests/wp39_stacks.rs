@@ -67,6 +67,7 @@ fn class_components_and_function_directives_can_prepend_and_share_once_keys() {
                 stacks.prepend("items", |capture| capture.escaped(args.string(1)?))
             })
         })
+        .unwrap()
         .build();
     let source = concat!(
         "@once('seen')@endonce\n",
@@ -97,6 +98,7 @@ fn rust_stack_output_is_charged_at_capture_and_each_yield() {
             .directive_fn("capture", |_, _, cx| {
                 cx.stacks().push("items", |capture| capture.escaped("<"))
             })
+            .unwrap()
             .build()
             .render_str(template, Default::default())
     };

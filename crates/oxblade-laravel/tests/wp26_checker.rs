@@ -82,6 +82,7 @@ impl ServiceProvider for Widgets {
                     },
                     Signature::new(vec![TypeDesc::String], TypeDesc::Null),
                 )
+                .unwrap()
                 .block_directive_fn_with_signature(
                     "widget_wrap",
                     "endwidget_wrap",
@@ -91,6 +92,7 @@ impl ServiceProvider for Widgets {
                     },
                     Signature::new(vec![TypeDesc::String], TypeDesc::Null),
                 )
+                .unwrap()
                 .helper_with_signature(
                     "widget_add",
                     Arc::new(|args| {
@@ -114,6 +116,7 @@ impl ServiceProvider for Widgets {
                     Signature::new(vec![TypeDesc::Int], TypeDesc::Int),
                 )
                 .alias_include("partial", "show_partial")
+                .unwrap()
                 .creator(["partial"], |_| Created {
                     value: "temporary".into(),
                 })
@@ -159,6 +162,7 @@ fn app(root: &Path, debug: bool, calls: Arc<AtomicUsize>) -> Application {
                     .extend(|builder| {
                         builder
                             .directive_helper("orphan_directive", true)
+                            .unwrap()
                             .helper_with_signature(
                                 "widget_add",
                                 Arc::new(|args| increment(args, 2)),

@@ -78,6 +78,7 @@ fn registered_names_are_case_sensitive_and_builtin_names_are_not() {
     let engine = Environment::builder(Views(&views))
         .helper("Money", Arc::new(|_| Ok(Value::string("price"))))
         .directive_helper("Money", false)
+        .unwrap()
         .helper("Weekend", Arc::new(|_| Ok(Value::Bool(true))))
         .condition_helper("Weekend")
         .build();

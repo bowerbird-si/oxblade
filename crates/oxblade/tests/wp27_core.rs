@@ -336,6 +336,7 @@ fn response_budget_shares_iterations_expansion_and_active_view_depth() {
         let inner = Environment::builder(Views(&[("page", "child")])).build();
         out.raw(&inner.render_layers("page", [], context.request(), None)?)
     })
+    .unwrap()
     .build();
     let input = json!([1, 2]);
     let data = || ValueMap::from([("values".into(), Value::Json(&input))]);

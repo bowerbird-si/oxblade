@@ -83,13 +83,17 @@ fn main() {
         .collect();
     let env = Environment::builder(FilesystemLoader::new(root))
         .alias_include("row", "fixtureRow")
+        .unwrap()
         .directive("money", "{{ number_format({0}, 2) }} €")
+        .unwrap()
         .directive("pair", "{{ {0} }}:{{ {1} }}")
+        .unwrap()
         .directive_fn("badge", |args, out, _| {
             out.raw("<b>")?;
             out.escaped(args.string(0)?)?;
             out.raw("</b>")
         })
+        .unwrap()
         .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))
         .prepare_source(|source| source.replace("WP14_ORIGINAL", "WP14_PREPARED"))
         .precompiler(|source| source.replace("WP14_PREPARED", "WP14_COMPILED"))

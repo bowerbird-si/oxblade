@@ -636,18 +636,22 @@ impl<L: Loader> EnvironmentBuilder<L> {
     }
 
     /// Registers an include directive with the specified alias.
-    pub fn alias_include(mut self, view: impl Into<String>, alias: &str) -> Self {
-        self.clear_inline(alias);
+    ///
+    /// Returns an error if the alias is reserved as a block directive's closer.
+    pub fn alias_include(mut self, view: impl Into<String>, alias: &str) -> Result<Self> {
+        self.clear_inline(alias)?;
         self.0.directives.register_exact_directive(alias, true);
         self.0.aliases.insert(alias.to_owned(), view.into());
-        self
+        Ok(self)
     }
 
     /// Registers a custom directive backed by a helper of the same name.
-    pub fn directive_helper(mut self, name: &str, consumes_newline: bool) -> Self {
-        self.clear_inline(name);
+    ///
+    /// Returns an error if the name is reserved as a block directive's closer.
+    pub fn directive_helper(mut self, name: &str, consumes_newline: bool) -> Result<Self> {
+        self.clear_inline(name)?;
         self.0.directives.register_directive(name, consumes_newline);
-        self
+        Ok(self)
     }
 
     /// Registers a custom block condition backed by a boolean helper.

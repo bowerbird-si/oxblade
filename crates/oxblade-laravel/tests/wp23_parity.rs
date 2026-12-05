@@ -208,6 +208,7 @@ async fn registered_creators_composers_and_directives_are_reused_by_the_checker(
                     let count = Arc::clone(&count);
                     builder
                         .directive("article", "{{ heading }}:{{ summary }}")
+                        .unwrap()
                         .creator(["article"], |data| Created {
                             created: format!(
                                 "{} created",

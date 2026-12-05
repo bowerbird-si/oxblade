@@ -19,7 +19,6 @@ use ends::{Ends, Scan};
 #[derive(Clone, Debug, Default)]
 pub struct DirectiveTable {
     directives: HashMap<String, bool>,
-    blocks: HashMap<String, String>,
     block_ends: HashSet<String>,
     conditions: HashSet<String>,
     pub(crate) compile_config: CompileConfig,
@@ -37,7 +36,7 @@ impl DirectiveTable {
 
     /// Registers a case-sensitive inline directive. The newline flag models W2 for its expansion.
     pub fn register_directive(&mut self, name: &str, consumes_newline: bool) {
-        if self.blocks.remove(name).is_some() {
+        if self.compile_config.remove_block_directive(name) {
             self.update_block_ends();
         }
         self.directives.insert(name.to_owned(), consumes_newline);
@@ -54,16 +53,21 @@ impl DirectiveTable {
 
     pub(crate) fn register_block_directive(&mut self, name: &str, end: &str) {
         self.directives.remove(name);
-        self.blocks.insert(name.to_owned(), end.to_owned());
+        self.compile_config.set_block_directive(name, end);
         self.update_block_ends();
     }
 
     fn update_block_ends(&mut self) {
-        self.block_ends = self.blocks.values().cloned().collect();
+        self.block_ends = self
+            .compile_config
+            .block_directives()
+            .values()
+            .cloned()
+            .collect();
     }
 
-    pub(crate) fn has_block_directives(&self) -> bool {
-        !self.blocks.is_empty()
+    pub(crate) fn is_block_closer(&self, name: &str) -> bool {
+        self.block_ends.contains(name)
     }
 
     pub(crate) fn register_exact_condition(&mut self, name: &str) {
@@ -76,7 +80,7 @@ impl DirectiveTable {
         if self.directives.contains_key(name) {
             return Some(Custom(name.to_owned()));
         }
-        if let Some(end) = self.blocks.get(name) {
+        if let Some(end) = self.compile_config.block_directives().get(name) {
             return Some(CustomBlock(name.to_owned(), end.clone()));
         }
         if self.conditions.contains(name) {
