@@ -1840,7 +1840,7 @@ views today.
 
 | Blade | Rust Blade | Status | Note |
 | --- | --- | --- | --- |
-| `@class`, `@style` (112), also on a component tag | same | Adjusted | Numeric keys emit positional values with PHP string formatting. Named keys require Boolean conditions. On a component tag the result merges into its attribute bag. |
+| `@class`, `@style` (112), also on a component tag | same | Adjusted | Numeric keys emit positional values with PHP string formatting; a positional `None` is skipped (Laravel emits an empty entry), because a false `'name' => condition` entry evaluates to `None`. Named keys require Boolean conditions. On a component tag the result merges into its attribute bag. |
 | `@checked`, `@selected`, `@disabled`, `@readonly`, `@required` (29 / 102) | same | Same | |
 | `@bool` | same | Same | |
 | `@csrf`, `@method` (135 / 61) | same | Differs | Oxblade HTML-encodes the value attribute for methods and CSRF tokens, including the core `csrf_field()` helper. Laravel interpolates the value raw. The bytes are identical for ordinary method names and framework-issued tokens. |

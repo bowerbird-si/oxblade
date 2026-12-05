@@ -647,6 +647,8 @@ pub(super) fn css_value<'a>(
                 continue;
             }
             Cow::Borrowed(field)
+        } else if value.is_null() {
+            continue;
         } else {
             positional_css_text(value, class)?
         };
