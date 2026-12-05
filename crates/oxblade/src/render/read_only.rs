@@ -21,13 +21,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let request = self.request;
         let mut out = Buffer::default();
         let result = (|| {
-            // A non-read-only parent layout may contain regions and uses shared depth.
-            let _depth = self
-                .env
-                .directives
-                .has_regions()
-                .then(|| self.budget.enter_view(None))
-                .transpose()?;
+            // A parent layout can invoke callbacks that start a new renderer with this budget.
+            let _depth = self.budget.enter_view(None)?;
             let lookup = |name: &str| {
                 rest.iter()
                     .rev()

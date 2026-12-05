@@ -985,6 +985,59 @@ fn checker_defers_region_opener_scope_but_checks_the_declared_body() {
 }
 
 #[test]
+fn optimized_layout_counts_entry_depth_with_or_without_unused_region() {
+    for (depth, expected) in [
+        (1, Err(ErrorKind::Limit)),
+        (2, Ok("fallback")),
+        (3, Ok("leaf")),
+    ] {
+        let render = |register_region| {
+            let leaf = Environment::builder(MemoryLoader::new().view("leaf", "leaf")).build();
+            let builder = Environment::builder(
+                MemoryLoader::new()
+                    .view("page", "@extends('layout')")
+                    .view("layout", "@widget()"),
+            )
+            .options(oxblade::engine::Options {
+                limits: Limits {
+                    depth,
+                    ..Limits::default()
+                },
+                ..Default::default()
+            })
+            .directive_fn("widget", move |_, out, cx| {
+                match leaf.render_layers("leaf", [], cx.request(), None) {
+                    Ok(html) => out.raw(&html),
+                    Err(error) if error.kind == ErrorKind::Limit => out.raw("fallback"),
+                    Err(error) => Err(error),
+                }
+            })
+            .unwrap();
+            let builder = if register_region {
+                builder
+                    .region_fn("unused", "endunused", REG, |_| {
+                        panic!("unused region invoked")
+                    })
+                    .unwrap()
+            } else {
+                builder
+            };
+            builder
+                .build()
+                .render("page", ValueMap::new())
+                .map_err(|error| error.kind)
+        };
+        let without_region = render(false);
+        assert_eq!(render(true), without_region, "depth {depth}");
+        assert_eq!(
+            without_region.as_deref().map_err(Clone::clone),
+            expected,
+            "depth {depth}"
+        );
+    }
+}
+
+#[test]
 fn default_callback_requests_share_limits_with_nested_standalone_entry() {
     let saved = Arc::new(Mutex::new(None));
     let record = Arc::clone(&saved);

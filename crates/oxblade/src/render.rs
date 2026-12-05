@@ -243,9 +243,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             span: call,
         });
         let result = (|| {
-            // The legacy read-only path uses frame depth. Region-enabled renders also
-            // count their optimized root in the shared budget, and standalone source
-            // frames are diagnostic-only, so only the budget measures active depth.
+            // The legacy read-only path also checks frame depth. With regions,
+            // standalone source frames are diagnostic-only, so use the shared budget.
             if !self.env.directives.has_regions()
                 && self.frames.len() > self.budget.limits().depth.min(128)
             {
