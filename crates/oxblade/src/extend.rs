@@ -103,6 +103,9 @@ fn default_block_signature() -> crate::check::Signature {
 ///
 /// The handle borrows the active render and cannot escape its callback. The owned
 /// [`Html`] returned by [`Self::render`] can be stored, for example in a cache.
+/// Check [`Self::interrupted`] after rendering. Forward the partial HTML as usual,
+/// but don't store it when interrupted. Replaying a cached capture would skip the
+/// loop control the renderer applies after the callback returns successfully.
 ///
 /// ```compile_fail
 /// use oxblade::extend::Body;
@@ -112,13 +115,17 @@ fn default_block_signature() -> crate::check::Signature {
 /// }
 /// ```
 pub struct Body<'r> {
-    render: Cell<Option<&'r mut dyn FnMut() -> Result<Html>>>,
+    render: Cell<Option<&'r mut RenderBody<'r>>>,
+    interrupted: Cell<bool>,
 }
 
+type RenderBody<'r> = dyn FnMut() -> Result<(Html, bool)> + 'r;
+
 impl<'r> Body<'r> {
-    pub(crate) fn new(render: &'r mut dyn FnMut() -> Result<Html>) -> Self {
+    pub(crate) fn new(render: &'r mut RenderBody<'r>) -> Self {
         Self {
             render: Cell::new(Some(render)),
+            interrupted: Cell::new(false),
         }
     }
 
@@ -134,9 +141,21 @@ impl<'r> Body<'r> {
     /// must render its body before requesting region completion. Trying to render
     /// afterward returns an error without clearing the completion request.
     pub fn render(&self) -> Result<Html> {
-        self.render
+        let render = self
+            .render
             .take()
-            .ok_or_else(|| fault("a block directive body can only be rendered once"))?()
+            .ok_or_else(|| fault("a block directive body can only be rendered once"))?;
+        let (html, interrupted) = render()?;
+        self.interrupted.set(interrupted);
+        Ok(html)
+    }
+
+    /// Returns whether [`Self::render`] stopped at a `@break` or `@continue` that left the body.
+    ///
+    /// Returns false before rendering, when the body completes normally, or when
+    /// its first render returns an error.
+    pub fn interrupted(&self) -> bool {
+        self.interrupted.get()
     }
 }
 
@@ -248,13 +267,14 @@ pub struct DirectiveOutput<'a> {
 }
 
 pub(crate) trait DirectiveBudget {
-    fn charge(&self, html: &str) -> Result<()>;
+    fn charge(&self, html: &str) -> Result<Vec<usize>>;
     fn response_budget(&self) -> &RenderBudget;
 }
 
 impl DirectiveBudget for RenderBudget {
-    fn charge(&self, html: &str) -> Result<()> {
-        self.charge_output(html.len())
+    fn charge(&self, html: &str) -> Result<Vec<usize>> {
+        self.charge_output(html.len())?;
+        Ok(Vec::new())
     }
 
     fn response_budget(&self) -> &RenderBudget {
@@ -288,9 +308,15 @@ impl DirectiveOutput<'_> {
     }
 
     /// Writes explicitly trusted markup supplied by the registered application function.
+    ///
+    /// The first unchanged write of the original block body preserves its deferred
+    /// `@parent` markers for section inheritance.
     pub fn raw(&mut self, html: &str) -> Result<()> {
-        self.budget.charge(html)?;
+        let parents = self.budget.charge(html)?;
+        let offset = self.text.len();
         self.text.push_str(html);
+        self.parents
+            .extend(parents.into_iter().map(|pos| pos + offset));
         Ok(())
     }
 }
@@ -355,6 +381,7 @@ pub struct DirectiveContext<'r, 'a> {
     pub(crate) span: Span,
     pub(crate) helper_call: &'r DirectiveHelperCall<'r, 'a>,
     pub(crate) stacks: StackContext<'r>,
+    pub(crate) plain_text: bool,
 }
 
 type DirectiveHelperCall<'r, 'a> = dyn Fn(&str, Vec<Value<'a>>) -> Result<Value<'a>> + 'r;
@@ -382,6 +409,11 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// Returns the request facts for this render.
     pub fn request(&self) -> &'r RequestContext<'a> {
         self.request
+    }
+
+    /// Returns whether the current render disables HTML escaping for ordinary echoes.
+    pub fn plain_text(&self) -> bool {
+        self.plain_text
     }
 
     /// Returns host state while executing a region body.

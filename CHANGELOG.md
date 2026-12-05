@@ -11,6 +11,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Identify component tag openers across renders and workers with `ComponentContext::site()`.
   Components invoked directly from Rust have no opener.
 - Let directives finish opted-in region bodies early with `DirectiveContext::complete_region`.
+- Register fallible package extensions with `try_register_blade_extensions` to report errors at boot
+  without changing provider order.
+- Check `Body::interrupted()` to avoid storing a lazy block capture cut short by `@break` or `@continue`.
+- Check `DirectiveContext::plain_text()` and `ComponentContext::plain_text()` for the current render mode.
+
+### Fixed
+
+- Preserve `@parent` on the first unchanged forward of a function block body. Report a render error
+  when a captured marker cannot be forwarded, including in a separately selected fragment.
 
 ## [0.3.1] - 2026-12-05
 

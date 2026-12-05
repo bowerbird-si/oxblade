@@ -201,3 +201,5 @@ reason.
   without sharing compiled or rendered output. See [WP57](decisions/wp57-shared-render-state.md).
 - **2026-12-05, WP58.** Preserve callback limit compatibility and fix nesting trust, deferred
   marker accounting and capture lifetime. See [WP58](decisions/wp58.md).
+- **2026-12-05, WP59.** Expose package boot errors, lazy body interruption and render mode.
+  Preserve deferred parent markers on unchanged block forwards. See [WP59](decisions/wp59.md).

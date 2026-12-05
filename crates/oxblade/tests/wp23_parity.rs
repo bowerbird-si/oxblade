@@ -75,6 +75,49 @@ fn selecting_repeated_fragments_checks_the_combined_output_limit() {
 }
 
 #[test]
+fn fragment_parent_is_substituted_in_the_page_but_cannot_be_selected() {
+    let env = Environment::builder(Views(&[
+        ("layout", "@section('content')<b>base</b>@show"),
+        (
+            "page",
+            concat!(
+                "@extends('layout')\n",
+                "@section('content')<p>@fragment('item')@parent()@endfragment</p>@endsection",
+            ),
+        ),
+    ]))
+    .build();
+    assert_eq!(
+        env.render("page", ValueMap::new()).unwrap(),
+        "<p><b>base</b></p>",
+    );
+    for error in [
+        env.render_fragment_layers(
+            "page",
+            [ValueMap::new()],
+            &RequestContext::default(),
+            Some(&["item"]),
+        )
+        .unwrap_err(),
+        env.render_layers(
+            "page",
+            [ValueMap::new()],
+            &RequestContext::default(),
+            Some("item"),
+        )
+        .unwrap_err(),
+    ] {
+        assert_eq!(error.kind, ErrorKind::Render);
+        assert!(
+            error
+                .message
+                .contains("a selected fragment cannot resolve `@parent`")
+        );
+        assert!(error.message.contains("page.blade.html:2:23"), "{error}");
+    }
+}
+
+#[test]
 fn debug_output_is_escaped_without_using_template_html_trust_and_dd_stops_nested_views() {
     let views = || {
         Views(&[

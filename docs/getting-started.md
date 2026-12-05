@@ -175,8 +175,17 @@ body at that point, in the current view's nested block scope. A second call retu
 an error, even if the first call failed. The handle is borrowed for the callback,
 but the returned `Html` is owned and can be stored. Skipping the call skips the
 body's output, stack writes, `@once` keys, component renders and budget charges.
-In plain-text mode, eager blocks return an error, and lazy blocks can skip the
-body but cannot render it as trusted HTML.
+After rendering, check `body.interrupted()` before storing the capture. If
+`@break` or `@continue` left the body early, write the partial HTML once without
+storing it. The renderer applies that loop control after the callback returns.
+
+Use `cx.plain_text()` to check whether the current render disables HTML escaping
+for ordinary echoes. Inline and lazy callbacks can check either mode. A lazy cache
+directive can reject plain text before looking up a cached HTML value, so hits
+and misses behave the same way. Eager blocks already reject plain text before
+calling the callback. Lazy blocks can skip the body in plain text, but cannot
+capture it as trusted HTML. Class and prefix components have the same
+`ComponentContext::plain_text()` accessor.
 
 If a callback catches a body error, the captured output is discarded. Effects
 already completed, such as a push to a stack or marking an `@once` key, still
@@ -186,6 +195,13 @@ The first write of the exact captured HTML with `out.raw(html.as_str())` reuses
 the capture's output charge. A copy, a repeated or transformed write, or a write
 to another sink incurs a new charge. Discarding a rendered capture does not
 refund its cost.
+
+That first unchanged write also preserves any `@parent` markers for section
+inheritance. A callback that renders a body containing `@parent` but never
+forwards it unchanged gets a render error. The markers belong to the active
+render, not the returned `Html`, so don't cache bodies that use `@parent`.
+A fragment containing `@parent` preserves it when included in the full page,
+but selecting that fragment by itself returns a render error.
 
 The checker still checks the body. The `_with_signature` variants of both block
 registrations let you declare the argument types for static checks. Both forms
@@ -268,19 +284,22 @@ body entirely in a plain-text render.
 
 ## Extend Blade from a package
 
-Call `register_blade_extensions` from the package's service provider configuration hook.
-The callback receives the application's final configuration at boot.
+Call `try_register_blade_extensions` from the package's service provider configuration
+hook if a registration can fail. The callback receives the application's final
+configuration at boot and can use `?` to report a registration error at boot.
+Use `register_blade_extensions` for infallible callbacks. The two hooks can be mixed
+without changing provider order.
 
 ```rust
 use laravel::{config::{Config, Env}, foundation::ServiceProvider};
 use oxblade::extend::PrefixComponentRender;
-use oxblade_laravel::register_blade_extensions;
+use oxblade_laravel::try_register_blade_extensions;
 
 pub struct BadgeProvider;
 
 impl ServiceProvider for BadgeProvider {
     fn config(&self, config: &mut Config, _: &Env) {
-        register_blade_extensions(config, |blade, _| {
+        try_register_blade_extensions(config, |blade, _| {
             blade
                 .component_prefix("badge", |_, suffix, _, out| {
                     out.raw("<strong>")?;
@@ -289,7 +308,6 @@ impl ServiceProvider for BadgeProvider {
                     Ok(PrefixComponentRender::Direct)
                 })
                 .directive("badge_label", "Badges")
-                .expect("badge_label is not reserved as a block closer")
         });
     }
 }

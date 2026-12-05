@@ -351,12 +351,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 return Ok((Buffer::default(), flow));
             }
 
-            let default = slot_value(
-                captured,
-                AttributeBag::default(),
-                eval,
-                !self.env.plain_text,
-            );
+            let plain_text = self.env.plain_text;
+            let default = slot_value(captured, AttributeBag::default(), eval, !plain_text);
             data.insert("slot".into(), default.clone());
             if class.is_some() || matches!(target, Target::Prefix(..)) {
                 slots.entry("slot".into()).or_insert(default);
@@ -392,7 +388,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &self.env.component_services,
                         self.stack_context(1),
                         request,
-                        opener,
+                        ComponentOrigin { opener, plain_text },
                     );
                     for (field, value) in instance.view_data(&context)? {
                         if data.contains_key(&field) {
@@ -416,7 +412,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 services,
                                 stacks,
                                 request,
-                                opener,
+                                ComponentOrigin { opener, plain_text },
                             );
                             instance.render(&context, output)
                         },
@@ -437,7 +433,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 services,
                                 stacks,
                                 request,
-                                opener,
+                                ComponentOrigin { opener, plain_text },
                             );
                             render(&name, &name[suffix_start..], &context, output)
                                 .map(ComponentRender::from)

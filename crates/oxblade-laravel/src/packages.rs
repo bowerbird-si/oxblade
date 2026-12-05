@@ -3,6 +3,7 @@ use std::sync::Arc;
 use laravel::config::Config;
 use oxblade::{
     engine::{Environment, EnvironmentBuilder},
+    error::Result,
     loader::MemoryLoader,
 };
 
@@ -12,7 +13,7 @@ use oxblade::{
 /// through [`crate::BladeEngine`], and providers supply view paths through Laravel.
 pub type BladeExtensions = EnvironmentBuilder<MemoryLoader>;
 
-type Configure = Arc<dyn Fn(BladeExtensions, &Config) -> BladeExtensions + Send + Sync>;
+type Configure = Arc<dyn Fn(BladeExtensions, &Config) -> Result<BladeExtensions> + Send + Sync>;
 
 #[derive(Clone)]
 struct PackageExtensions(Vec<Configure>);
@@ -30,6 +31,19 @@ pub fn register_blade_extensions(
     config: &mut Config,
     configure: impl Fn(BladeExtensions, &Config) -> BladeExtensions + Send + Sync + 'static,
 ) {
+    try_register_blade_extensions(config, move |builder, config| {
+        Ok(configure(builder, config))
+    });
+}
+
+/// Adds fallible Blade registrations from a package's service provider configuration hook.
+///
+/// Callbacks run at boot in the same provider order as [`register_blade_extensions`].
+/// A registration error stops boot and is reported to the application.
+pub fn try_register_blade_extensions(
+    config: &mut Config,
+    configure: impl Fn(BladeExtensions, &Config) -> Result<BladeExtensions> + Send + Sync + 'static,
+) {
     let configure = Arc::new(configure);
     if let Some(extensions) = config.get_mut::<PackageExtensions>() {
         extensions.0.push(configure);
@@ -38,13 +52,13 @@ pub fn register_blade_extensions(
     }
 }
 
-pub(crate) fn build(config: &Config) -> oxblade::error::Result<Option<BladeExtensions>> {
+pub(crate) fn build(config: &Config) -> Result<Option<BladeExtensions>> {
     let Some(extensions) = config.get::<PackageExtensions>() else {
         return Ok(None);
     };
     let mut builder = Environment::builder(MemoryLoader::new()).condition_helper("feature")?;
     for configure in &extensions.0 {
-        builder = configure(builder, config);
+        builder = configure(builder, config)?;
     }
     Ok(Some(builder))
 }

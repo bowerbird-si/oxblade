@@ -103,6 +103,13 @@ pub struct ComponentContext<'cx, 'a> {
     stacks: StackContext<'cx>,
     request: &'cx crate::engine::RequestContext<'a>,
     opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
+    plain_text: bool,
+}
+
+/// Where a component was invoked from and how its render escapes echoes.
+pub(crate) struct ComponentOrigin<'cx> {
+    pub(crate) opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
+    pub(crate) plain_text: bool,
 }
 
 impl<'cx, 'a> ComponentContext<'cx, 'a> {
@@ -113,7 +120,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
         services: &'cx ComponentServices,
         stacks: StackContext<'cx>,
         request: &'cx crate::engine::RequestContext<'a>,
-        opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
+        origin: ComponentOrigin<'cx>,
     ) -> Self {
         Self {
             attributes,
@@ -122,7 +129,8 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
             services,
             stacks,
             request,
-            opener,
+            opener: origin.opener,
+            plain_text: origin.plain_text,
         }
     }
 
@@ -159,6 +167,11 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     /// directly without a tag.
     pub fn site(&self) -> Option<Site> {
         self.opener.map(|(source, offset)| source.site(offset))
+    }
+
+    /// Returns whether the current render disables HTML escaping for ordinary echoes.
+    pub fn plain_text(&self) -> bool {
+        self.plain_text
     }
 
     /// Reads the rendered default and named slots.

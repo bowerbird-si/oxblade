@@ -16,36 +16,45 @@ use laravel::{
     view::view,
 };
 use oxblade::{extend::PrefixComponentRender, value::Value};
-use oxblade_laravel::{BladeEngine, BladeServiceProvider, register_blade_extensions};
+use oxblade_laravel::{
+    BladeEngine, BladeExtensions, BladeServiceProvider, register_blade_extensions,
+    try_register_blade_extensions,
+};
 
 struct Widgets {
     label: &'static str,
     builds: Arc<AtomicUsize>,
+    fallible: bool,
 }
 
 impl ServiceProvider for Widgets {
     fn config(&self, config: &mut Config, _: &Env) {
         let label = self.label;
         let builds = Arc::clone(&self.builds);
-        register_blade_extensions(config, move |builder, config| {
+        let configure = move |builder: BladeExtensions, config: &Config| {
             builds.fetch_add(1, Ordering::SeqCst);
             let name = config.app.name.clone();
-            builder
+            Ok(builder
                 .component_prefix("widget", move |_, suffix, _, out| {
                     out.escaped(label)?;
                     out.raw(":")?;
                     out.escaped(suffix)?;
                     Ok(PrefixComponentRender::Direct)
                 })
-                .directive_fn("widget_label", move |_, out, _| out.escaped(label))
-                .unwrap()
+                .directive_fn("widget_label", move |_, out, _| out.escaped(label))?
                 .block_directive_fn("widget_wrap", "endwidget_wrap", move |_, body, out, _| {
                     out.escaped(label)?;
                     out.raw(body.as_str())
-                })
-                .unwrap()
-                .helper("asset", Arc::new(move |_| Ok(Value::string(name.clone()))))
-        });
+                })?
+                .helper("asset", Arc::new(move |_| Ok(Value::string(name.clone())))))
+        };
+        if self.fallible {
+            try_register_blade_extensions(config, configure);
+        } else {
+            register_blade_extensions(config, move |builder, config| {
+                configure(builder, config).unwrap()
+            });
+        }
     }
 }
 
@@ -71,11 +80,13 @@ fn app(
                 providers.add(Widgets {
                     label: "first",
                     builds: Arc::clone(&builds),
+                    fallible: true,
                 });
                 providers.add(BladeServiceProvider::new(move |_| engine()));
                 providers.add(Widgets {
                     label: "last",
                     builds,
+                    fallible: false,
                 });
             }
         })
@@ -99,6 +110,40 @@ async fn package_extensions_build_once_in_provider_order_with_no_app_extension()
         assert_eq!(render(&app).await, "last:panel|last|Widgets app");
     }
     assert_eq!(builds.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn conflicting_fallible_registration_reports_the_error_at_boot() {
+    struct ConflictingBlock;
+
+    impl ServiceProvider for ConflictingBlock {
+        fn config(&self, config: &mut Config, _: &Env) {
+            try_register_blade_extensions(config, |builder, _| {
+                builder.block_directive_fn_lazy("cache", "widget_label", |_, _, _, _| Ok(()))
+            });
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(Widgets {
+                label: "first",
+                builds: Arc::new(AtomicUsize::new(0)),
+                fallible: false,
+            });
+            providers.add(ConflictingBlock);
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .create();
+    let error = app.boot().await.unwrap_err();
+    assert!(
+        error.to_string().ends_with(
+            "cannot register block directive `@cache`: closing name `@widget_label` is already a directive"
+        ),
+        "{error}"
+    );
 }
 
 #[tokio::test]

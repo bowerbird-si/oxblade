@@ -15,9 +15,14 @@ use crate::{
 
 use super::{Buffer, Flow, Layout, Loader, Renderer, Source, Span, ViewState};
 
-enum CaptureCredit<'a> {
+enum CapturedText<'a> {
     Eager(&'a str),
     Lazy(Arc<String>),
+}
+
+struct CaptureCredit<'a> {
+    text: CapturedText<'a>,
+    parents: Vec<usize>,
 }
 
 // Only the first write of the entire original body can reuse its capture charge.
@@ -26,24 +31,48 @@ struct CapturedBodyBudget<'a> {
     credit: Cell<Option<CaptureCredit<'a>>>,
 }
 
+impl CapturedBodyBudget<'_> {
+    fn finish(&self) -> Result<()> {
+        if self
+            .credit
+            .take()
+            .is_some_and(|credit| !credit.parents.is_empty())
+        {
+            return Err(fault(
+                "`@parent` inside a block directive body requires forwarding the body unchanged",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
     fn response_budget(&self) -> &crate::engine::RenderBudget {
         self.budget
     }
 
-    fn charge(&self, html: &str) -> Result<()> {
+    fn charge(&self, html: &str) -> Result<Vec<usize>> {
         if let Some(credit) = self.credit.take() {
-            let original = match &credit {
-                CaptureCredit::Eager(body) => body,
-                CaptureCredit::Lazy(body) => body.as_str(),
+            let original = match &credit.text {
+                CapturedText::Eager(body) => body,
+                CapturedText::Lazy(body) => body.as_str(),
             };
             if std::ptr::eq(html, original) {
-                return Ok(());
+                return Ok(credit.parents);
             }
             self.credit.set(Some(credit));
         }
-        self.budget.charge_output(html.len())
+        self.budget.charge_output(html.len())?;
+        Ok(Vec::new())
     }
+}
+
+fn distinct_capture(mut captured: Buffer) -> Buffer {
+    // An empty string with a marker must not match an unrelated empty write.
+    if captured.text.is_empty() && !captured.parents.is_empty() {
+        captured.text.reserve_exact(1);
+    }
+    captured
 }
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
@@ -193,6 +222,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     span,
                     helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(0),
+                    plain_text: self.env.plain_text,
                 };
                 directive(args.as_args(), &mut output, &context)?;
             }
@@ -232,10 +262,14 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 if flow == Flow::CompleteRegion {
                     return Ok(flow);
                 }
+                let captured = distinct_capture(captured);
                 let body = crate::Html::new(captured.text);
                 let budget = CapturedBodyBudget {
                     budget: &self.budget,
-                    credit: Cell::new(Some(CaptureCredit::Eager(body.as_str()))),
+                    credit: Cell::new(Some(CaptureCredit {
+                        text: CapturedText::Eager(body.as_str()),
+                        parents: captured.parents,
+                    })),
                 };
                 let mut output = DirectiveOutput {
                     text: &mut out.text,
@@ -252,8 +286,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     span,
                     helper_call: &|name, values| eval.function(name, values),
                     stacks: self.stack_context(0),
+                    plain_text: self.env.plain_text,
                 };
                 callback(args.as_args(), &body, &mut output, &context)?;
+                budget.finish()?;
                 Ok(flow)
             }
             BlockCallback::Lazy(callback) => {
@@ -296,6 +332,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         self.stack_depth(0),
                         double_encode,
                     ),
+                    plain_text: self.env.plain_text,
                 };
                 let mut flow = Flow::Normal;
                 let mut render = || {
@@ -316,11 +353,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     let (captured, body_flow) =
                         self.recoverable_capture(nodes, &mut eval, state)?;
                     flow = body_flow;
+                    let captured = distinct_capture(captured);
                     let text = Arc::new(captured.text);
-                    budget
-                        .credit
-                        .set(Some(CaptureCredit::Lazy(Arc::clone(&text))));
-                    Ok(crate::Html::captured(text))
+                    budget.credit.set(Some(CaptureCredit {
+                        text: CapturedText::Lazy(Arc::clone(&text)),
+                        parents: captured.parents,
+                    }));
+                    Ok((
+                        crate::Html::captured(text),
+                        matches!(body_flow, Flow::Break(_) | Flow::Continue(_)),
+                    ))
                 };
                 callback(
                     args.as_args(),
@@ -328,6 +370,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     &mut output,
                     &context,
                 )?;
+                budget.finish()?;
                 Ok(flow)
             }
         }

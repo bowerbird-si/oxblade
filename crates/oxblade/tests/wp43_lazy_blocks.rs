@@ -1,7 +1,7 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -74,6 +74,7 @@ fn second_render_errors_even_if_the_first_failed() {
         .unwrap()
         .block_directive_fn_lazy("recover", "endrecover", |_, body, out, _| {
             let first = body.render().unwrap_err();
+            assert!(!body.interrupted());
             assert!(first.message.contains("zero"), "{first}");
             let second = body.render().unwrap_err();
             assert!(second.message.contains("only be rendered once"), "{second}");
@@ -167,11 +168,22 @@ fn function_blocks_capture_escaped_html_but_not_plain_text() {
                     Ok(args[0].clone())
                 }),
             )
-            .block_directive_fn("eager", "endeager", |_, html, out, _| {
+            .directive_fn("mode", move |_, _, cx| {
+                assert_eq!(cx.plain_text(), plain_text);
+                Ok(())
+            })
+            .unwrap()
+            .component_prefix("mode", move |_, _, cx, _| {
+                assert_eq!(cx.plain_text(), plain_text);
+                Ok(PrefixComponentRender::Direct)
+            })
+            .block_directive_fn("eager", "endeager", |_, html, out, cx| {
+                assert!(!cx.plain_text());
                 out.raw(html.as_str())
             })
             .unwrap()
-            .block_directive_fn_lazy("lazy", "endlazy", |_, body, out, _| {
+            .block_directive_fn_lazy("lazy", "endlazy", move |_, body, out, cx| {
+                assert_eq!(cx.plain_text(), plain_text);
                 out.raw(body.render()?.as_str())
             })
             .unwrap()
@@ -185,7 +197,8 @@ fn function_blocks_capture_escaped_html_but_not_plain_text() {
         };
         let expected = "&lt;a&gt;&amp;";
         assert_eq!(
-            env.render_str("{{ value }}", data()).unwrap(),
+            env.render_str("@mode()<x-mode-probe />{{ value }}", data())
+                .unwrap(),
             if plain_text { "<a>&" } else { expected }
         );
         for template in [
@@ -246,21 +259,113 @@ fn renders_in_the_current_scope_at_the_call_and_shares_stack_state() {
 #[test]
 fn forwards_partial_capture_then_propagates_loop_control() {
     let env = Environment::builder(MemoryLoader::new())
-        .block_directive_fn_lazy("lazy", "endlazy", |_, body, out, _| {
+        .block_directive_fn_lazy("lazy", "endlazy", |args, body, out, _| {
+            assert!(!body.interrupted());
             out.raw(body.render()?.as_str())?;
+            assert_eq!(body.interrupted(), args.integer(0)? == 1);
             out.raw("!")
         })
         .unwrap()
         .build();
     let source = concat!(
         "@foreach(n in [1, 2])",
-        "@lazy()<b>{{ n }}</b>@continue\n@endlazy\n",
-        "unreachable @endforeach!"
+        "@lazy(n)<b>{{ n }}</b>@if(n == 1)@continue @endif\n",
+        "@endlazy\n",
+        "<reached/>@endforeach!"
     );
     assert_eq!(
         env.render_str(source, Default::default()).unwrap(),
-        "<b>1</b>!<b>2</b>!!"
+        "<b>1</b>!<b>2</b>!<reached/>!"
     );
+}
+
+#[test]
+fn cache_skips_an_interrupted_body_but_writes_it_once() {
+    let stored = Arc::new(Mutex::new(None::<oxblade::Html>));
+    let cache = Arc::clone(&stored);
+    let env = Environment::builder(MemoryLoader::new())
+        .block_directive_fn_lazy("cache", "endcache", move |_, body, out, _| {
+            let mut cached = cache.lock().unwrap();
+            if let Some(hit) = &*cached {
+                return out.raw(hit.as_str());
+            }
+            let html = body.render()?;
+            out.raw(html.as_str())?;
+            if !body.interrupted() {
+                *cached = Some(html);
+            }
+            Ok(())
+        })
+        .unwrap()
+        .build();
+    let source = concat!(
+        "@foreach(i in [1, 2])\n",
+        "@cache('g', 60)x{{ i }}@if(i == 1)@break @endif\n",
+        "@endcache\n",
+        "@endforeach",
+    );
+    for _ in 0..2 {
+        assert_eq!(env.render_str(source, Default::default()).unwrap(), "x1");
+        assert!(stored.lock().unwrap().is_none());
+    }
+}
+
+#[test]
+fn forwarding_a_block_unchanged_preserves_parent_substitution() {
+    let views = MemoryLoader::new()
+        .view("layout", "@section('content')<u>BASE</u>@show")
+        .view(
+            "page",
+            concat!(
+                "@extends('layout')\n",
+                "@section('content')\n",
+                "A @wrap <b>x</b> @parent <i>y</i> @endwrap Z\n",
+                "@endsection\n",
+            ),
+        );
+    for lazy in [false, true] {
+        let builder = Environment::builder(views.clone());
+        let env = if lazy {
+            builder.block_directive_fn_lazy("wrap", "endwrap", |_, body, out, _| {
+                out.raw(body.render()?.as_str())
+            })
+        } else {
+            builder.block_directive_fn("wrap", "endwrap", |_, body, out, _| out.raw(body.as_str()))
+        }
+        .unwrap()
+        .build();
+        assert_eq!(
+            env.render("page", Default::default()).unwrap(),
+            "A  <b>x</b> <u>BASE</u> <i>y</i>  Z\n",
+        );
+    }
+}
+
+#[test]
+fn transformed_blocks_with_parent_error_at_the_opener() {
+    let env = Environment::builder(MemoryLoader::new())
+        .block_directive_fn("eager", "endeager", |_, body, out, _| {
+            out.raw(&body.as_str().to_uppercase())
+        })
+        .unwrap()
+        .block_directive_fn_lazy("lazy", "endlazy", |_, body, out, _| {
+            out.raw(&body.render()?.as_str().to_uppercase())
+        })
+        .unwrap()
+        .build();
+    for (open, close) in [("eager", "endeager"), ("lazy", "endlazy")] {
+        for body in ["<b>x</b>@parent()", "@parent"] {
+            let template = format!("head\n@{open}(){body}\n@{close}");
+            let error = env.render_str(&template, Default::default()).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Render);
+            assert!(
+                error
+                    .message
+                    .contains("requires forwarding the body unchanged")
+            );
+            assert_eq!(error.span.unwrap().start, 5);
+        }
+    }
 }
 
 #[test]

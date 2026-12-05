@@ -7,7 +7,9 @@ use crate::{
     value::{Value, ValueMap},
 };
 
-use super::{Buffer, Error, Evaluator, Flow, IndexMap, Renderer, ViewState, at, fault};
+use super::{
+    Buffer, Error, Evaluator, Flow, FragmentCapture, IndexMap, Renderer, ViewState, at, fault,
+};
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(crate) fn render_source(
@@ -20,9 +22,14 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let result = self
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
-        Ok(fragment
-            .and_then(|name| self.fragments.shift_remove(name))
-            .unwrap_or(result.text))
+        if let Some(fragment) = fragment.and_then(|name| self.fragments.shift_remove(name)) {
+            fragment
+                .selected()
+                .map_err(|error| self.diagnostic(error))?;
+            Ok(fragment.text)
+        } else {
+            Ok(result.text)
+        }
     }
 
     pub(crate) fn render_inline_source(
@@ -58,29 +65,32 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let full = self
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
-        let mut output = String::new();
-        let mut append = |text: &str| {
-            self.budget.charge_output(text.len())?;
-            output.push_str(text);
-            Ok(())
-        };
-        match fragments {
-            Some(names) => {
-                for name in names {
-                    append(
-                        self.fragments
-                            .get(*name)
-                            .map_or(full.text.as_str(), String::as_str),
-                    )?;
+        let result = (|| {
+            let mut output = String::new();
+            let mut append = |text: &str| {
+                self.budget.charge_output(text.len())?;
+                output.push_str(text);
+                Ok(())
+            };
+            match fragments {
+                Some(names) => {
+                    for name in names {
+                        append(
+                            self.fragments
+                                .get(*name)
+                                .map_or(Ok(full.text.as_str()), FragmentCapture::selected)?,
+                        )?;
+                    }
+                }
+                None => {
+                    for fragment in self.fragments.values() {
+                        append(fragment.selected()?)?;
+                    }
                 }
             }
-            None => {
-                for text in self.fragments.values() {
-                    append(text)?;
-                }
-            }
-        }
-        Ok(output)
+            Ok(output)
+        })();
+        result.map_err(|error| self.diagnostic(error))
     }
 
     pub(crate) fn render_sections(

@@ -61,6 +61,23 @@ struct Buffer {
     region_output: bool,
 }
 
+struct FragmentCapture {
+    text: String,
+    unresolved_parent: Option<Span>,
+}
+
+impl FragmentCapture {
+    fn selected(&self) -> Result<&str> {
+        if let Some(span) = self.unresolved_parent {
+            return Err(at(
+                fault("a selected fragment cannot resolve `@parent` from its enclosing section"),
+                span,
+            ));
+        }
+        Ok(&self.text)
+    }
+}
+
 impl Buffer {
     fn trim_view(&mut self) {
         let start = self.text.len() - self.text.trim_start_matches(php_space).len();
@@ -126,7 +143,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     sections: IndexMap<String, Buffer>,
     stacks: StackStore,
     stack_sources: HashMap<FileId, [u8; 32]>,
-    fragments: IndexMap<String, String>,
+    fragments: IndexMap<String, FragmentCapture>,
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
     translation_replacements: Option<Value<'a>>,
@@ -728,7 +745,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     if flow == Flow::CompleteRegion {
                         return Ok(flow);
                     }
-                    self.fragments.insert(name, captured.text.clone());
+                    self.fragments.insert(
+                        name,
+                        FragmentCapture {
+                            text: captured.text.clone(),
+                            unresolved_parent: (!captured.parents.is_empty()).then_some(node.span),
+                        },
+                    );
                     self.append(out, captured)?;
                     return Ok(flow);
                 }
