@@ -21,6 +21,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Share Blade stacks and once keys across separate renders by attaching a
   `RenderState` to the request's budget. Renders remain isolated by default.
 
+### Security
+
+- Fix [GHSA-mpcc-qhww-gm9r](https://github.com/bowerbird-si/oxblade/security/advisories/GHSA-mpcc-qhww-gm9r):
+  output of a plain-text render could be treated as trusted HTML (0.1.0 to 0.3.0). 0.3.0 is yanked.
+
 ### Fixed
 
 - Prevent `block_directive_fn` and `block_directive_fn_lazy` from capturing unescaped

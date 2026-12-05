@@ -10,8 +10,13 @@ the organisation's [SECURITY.md](https://github.com/bowerbird-si/package-kit/blo
 
 | Version | Supported until |
 | --- | --- |
-| 0.3.x | Current supported line |
+| 0.3.x | Current supported line (0.3.1 or later; 0.3.0 is yanked) |
 | 0.2.x | Unsupported from 2026-12-05; upgrade to 0.3 |
 | 0.1.x | Unsupported from 2026-12-05; upgrade to 0.3 |
+
+## Published advisories
+
+- [GHSA-mpcc-qhww-gm9r](https://github.com/bowerbird-si/oxblade/security/advisories/GHSA-mpcc-qhww-gm9r):
+  output of a plain-text render could be treated as trusted HTML. Affects 0.1.0 to 0.3.0; fixed in 0.3.1.
 
 See the [threat model](design/threat-model.md) for trust boundaries, rendering guarantees and limits.
