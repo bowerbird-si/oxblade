@@ -211,3 +211,5 @@ reason.
   cache deterministic source transforms. See [WP61](decisions/wp61.md).
 - **2026-12-05, WP64.** Preserve patch-release rendering behavior, bind Laravel nested
   results to the exact live view, and replace superseded cache entries. See [WP64](decisions/wp64.md).
+- **2026-12-05, WP62.** Share cumulative resource limits across synchronous discovery renders,
+  with local nesting and a separate response budget. See [WP62](decisions/wp62-shared-budget.md).
