@@ -1,1 +1,1 @@
-{"expected_render_error": "expected integer or numeric string range bound, got non-numeric string"}
+{"expected_render_error": "expected integer or numeric string range bound, got non-numeric string at wp55/non-numeric-prop/views/components/skeleton/list.blade.html:2:14"}

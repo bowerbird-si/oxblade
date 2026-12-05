@@ -19,17 +19,20 @@ const KEY_PATHS_HTML: &str =
     include_str!("../../../../conformance/cases/wp54/collection-key-paths/expected.html");
 
 #[test]
-fn collection_key_paths_keep_literal_only_get_and_has_but_defer_dotted_except() {
-    let (source, supported) = KEY_PATHS_PHP.split_once('\n').unwrap();
-    let (literal_and_nested, supported) = supported.split_once('\n').unwrap();
-    for input in [source, literal_and_nested] {
+fn collection_key_paths_keep_literal_get_and_has_but_defer_dotted_filters() {
+    let mut sources = KEY_PATHS_PHP.split_inclusive('\n');
+    for input in sources.by_ref().take(4) {
         let (output, report, _) = migration::migrate(input, "except.blade.php", &Config::default());
         assert_eq!(report.pending, 1, "{output}");
         assert_eq!(report.todos[0].kind, "collection-method");
     }
-    let expected = KEY_PATHS_HTML.splitn(3, '\n').nth(2).unwrap();
+    let expected = KEY_PATHS_HTML.split_inclusive('\n').nth(4).unwrap();
     assert_eq!(
-        render_migrated(supported, &Config::default(), Default::default()),
+        render_migrated(
+            sources.next().unwrap(),
+            &Config::default(),
+            Default::default()
+        ),
         expected
     );
 }

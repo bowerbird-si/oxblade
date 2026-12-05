@@ -54,6 +54,9 @@ pub(crate) enum Ty {
     GroupedCollection(usize),
     #[serde(skip)]
     OptionalGroupedCollection(usize),
+    /// At least one alternative is grouped, but there is no shared group depth.
+    #[serde(skip)]
+    UnprovenGroupedCollection,
     #[serde(skip)]
     PhpValue,
 }
@@ -79,6 +82,7 @@ impl Ty {
             Self::GroupedCollection(depth) | Self::OptionalGroupedCollection(depth) => {
                 Self::OptionalGroupedCollection(depth)
             }
+            Self::UnprovenGroupedCollection => self,
             _ => Self::Unknown,
         }
     }
@@ -99,6 +103,14 @@ impl Ty {
                 | Self::GroupedCollection(_)
                 | Self::OptionalGroupedCollection(_)
         )
+    }
+
+    pub(crate) fn may_be_php_collection(self) -> bool {
+        self.is_php_collection()
+            || matches!(
+                self,
+                Self::Unknown | Self::PhpValue | Self::UnprovenGroupedCollection
+            )
     }
 
     pub(crate) fn group_depth(self) -> usize {
@@ -187,6 +199,14 @@ pub(crate) const UNSUPPORTED: Issue = Issue(
 pub(crate) const IO: Issue = Issue(
     "io",
     "move the query, side effect or output into application code and pass its result to the view. Templates cannot execute it safely",
+);
+pub(crate) const UNPROVEN_GROUP: Issue = Issue(
+    "collection-method",
+    "select or iterate the groups in the view model. The converter cannot prove that each item is a PHP collection",
+);
+pub(crate) const COLLECTION_OBJECT: Issue = Issue(
+    "collection-method",
+    "test the PHP collection type or object identity in the view model. Oxblade represents collections as lists or maps",
 );
 /// Remediation for callbacks whose bindings cannot be preserved.
 pub(crate) const CLOSURE: Issue = Issue(
@@ -295,6 +315,10 @@ impl Value {
 
     pub(crate) fn echoes_collection(&self) -> bool {
         self.ty.is_php_collection() || self.collection_echo.is_some()
+    }
+
+    pub(crate) fn may_be_collection_object(&self) -> bool {
+        self.echoes_collection() || self.ty == Ty::UnprovenGroupedCollection
     }
 
     pub(crate) fn echo(self) -> String {
@@ -826,6 +850,9 @@ impl<'a> Translator<'a> {
         } else {
             self.optional_expr(a.array)?
         };
+        if receiver.ty == Ty::UnprovenGroupedCollection {
+            return Err(UNPROVEN_GROUP);
+        }
         let index = self.expr(a.index)?;
         if !predicate
             && let Some(text) = literal_string(ungroup(a.array))
@@ -1134,6 +1161,9 @@ impl<'a> Translator<'a> {
             }
 
             Identical(_) | NotIdentical(_) => {
+                if left.may_be_collection_object() || right.may_be_collection_object() {
+                    return Err(COLLECTION_OBJECT);
+                }
                 let negate = matches!(b.operator, NotIdentical(_));
                 let comparison = match (&left.arithmetic, &right.arithmetic) {
                     (None, Some(arithmetic)) => Some((arithmetic, &left.code, true)),
@@ -1620,12 +1650,23 @@ fn strict_comparison(left: &str, right: &str, negate: bool) -> String {
 }
 
 fn common(a: Ty, b: Ty) -> Ty {
-    if a == b { a } else { Ty::Unknown }
+    if a == b {
+        a
+    } else if a.group_depth() > 0
+        || b.group_depth() > 0
+        || matches!(a, Ty::UnprovenGroupedCollection)
+        || matches!(b, Ty::UnprovenGroupedCollection)
+    {
+        Ty::UnprovenGroupedCollection
+    } else {
+        Ty::Unknown
+    }
 }
 
 /// The shared type for two alternatives. A collection can retain its type across
 /// a null branch; heterogeneous values can carry their own echo expression.
 pub(crate) fn branch(a: Ty, b: Ty) -> Ty {
+    let common = common(a, b);
     let php_echo = |ty: Ty| {
         matches!(
             ty,
@@ -1640,10 +1681,10 @@ pub(crate) fn branch(a: Ty, b: Ty) -> Ty {
         a.nullable()
     } else if b.is_php_collection() && a == Ty::None {
         b.nullable()
-    } else if php_echo(a) || php_echo(b) {
+    } else if common != Ty::UnprovenGroupedCollection && (php_echo(a) || php_echo(b)) {
         Ty::PhpValue
     } else {
-        Ty::Unknown
+        common
     }
 }
 

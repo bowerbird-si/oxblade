@@ -178,17 +178,33 @@ fn wp53_render_regressions_match_laravel_and_check_clean() {
 }
 
 #[test]
-fn wp55_migrated_bounds_and_helpers_match_laravel() {
+fn wp55_migrated_bounds_and_array_search_match_laravel() {
     check_migrated_fixtures([
         "wp55/untyped-prop",
         "wp55/include-forwarded-prop",
         "wp55/fractional-prop",
-        "wp55/non-numeric-prop",
         "wp55/typed-prop",
         "wp55/range-comparisons",
         "wp55/numeric-while",
         "wp55/php-helpers",
     ]);
+}
+
+#[test]
+fn wp55_non_numeric_prop_reports_the_same_located_error_after_migration() {
+    let mut case = load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .find(|case| case.id == "wp55/non-numeric-prop")
+        .unwrap();
+    assert_eq!(
+        EnvironmentRenderer.render(&case).as_ref(),
+        Ok(&case.expected)
+    );
+
+    assert_eq!(migrate_case(&mut case), 0);
+    assert_eq!(fixture_check_errors(&case), Ok(Vec::new()));
+    assert_eq!(EnvironmentRenderer.render(&case), Ok(case.expected));
 }
 
 fn check_migrated_fixtures<const N: usize>(ids: [&str; N]) {

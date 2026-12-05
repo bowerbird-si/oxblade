@@ -941,6 +941,7 @@ mod wp50;
 mod wp53;
 
 mod wp54;
+mod wp56;
 
 #[test]
 fn issue_31_only_untyped_numeric_comparison_bounds_need_conversion() {
@@ -981,16 +982,25 @@ fn issue_31_only_untyped_numeric_comparison_bounds_need_conversion() {
 }
 
 #[test]
-fn issue_31_non_string_array_unique_modes_stay_pending() {
-    for flags in [
-        "SORT_REGULAR",
-        "SORT_NUMERIC",
-        "SORT_LOCALE_STRING",
-        "$flags",
+fn issue_31_deferred_php_helpers_are_pending() {
+    for call in [
+        "pow(10, 23)",
+        "pow(-2, 9007199254740993)",
+        "array_merge(['name' => 'A'], ['B'])",
+        "array_unique(['a', 'a', 'b'])",
+        "array_unique($items, SORT_STRING)",
+        "array_unique($items, SORT_REGULAR)",
+        "array_unique($items, SORT_NUMERIC)",
+        "array_unique($items, SORT_LOCALE_STRING)",
+        "array_unique($items, $flags)",
     ] {
-        let input = format!("{{{{ json_encode(array_unique($items, {flags})) }}}}");
+        let input = format!("{{{{ json_encode({call}) }}}}");
         let (output, report, _) = migration::migrate(&input, "list.blade.php", &Config::default());
+        let helper = call.split_once('(').unwrap().0;
         assert_eq!(report.by_kind.get("php-function"), Some(&1), "{output}");
-        assert!(!output.contains("php::array_unique("), "{output}");
+        assert!(!output.contains(&format!("php::{helper}(")), "{output}");
+        assert!(!oxblade::library::has_php_function(&format!(
+            "php::{helper}"
+        )));
     }
 }

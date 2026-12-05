@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use mago_syntax::cst::*;
 
 use crate::php::{
-    IO, Issue, Result, Translator, Ty, UNSUPPORTED, Value, branch, bytes, direct, literal_items,
-    name, ungroup,
+    IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value, branch, bytes, direct,
+    literal_items, name, ungroup,
 };
 
 pub(crate) enum LoopBody<'a> {
@@ -26,6 +26,9 @@ impl LoopBody<'_> {
 impl Translator<'_> {
     pub(crate) fn foreach(&mut self, node: &Foreach<'_>, body: LoopBody<'_>) -> Result<String> {
         let collection = self.expr(node.expression)?;
+        if collection.ty == Ty::UnprovenGroupedCollection {
+            return Err(UNPROVEN_GROUP);
+        }
         let value = self.pattern(node.target.value())?;
         let group = collection.ty.group_item();
         if group.is_some() && direct(node.target.value()).is_none() {

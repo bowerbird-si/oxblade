@@ -8,8 +8,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
-- Add bounded PHP compatibility helpers for numeric `pow`, `array_merge`, scalar
-  `array_unique` with `SORT_STRING`, and loose or strict `array_search`.
+- Add a bounded PHP compatibility helper for loose or strict `array_search`.
 - Register checker signatures alongside application and package helpers and function directives.
 - Give Rust components and function directives access to Blade stacks and explicit `@once` keys.
 - Register custom tag namespaces for component families and give Rust components read access to the
@@ -39,8 +38,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Make the oracle device filesystem read-only so its 32 MiB scratch mount is the only writable storage.
 - Run corpus CI on relevant pull requests and manual dispatch, without a package schedule.
-- Report dotted or dynamic collection `except` keys as pending instead of silently retaining nested fields.
-- Preserve JSON echo and original keys when selecting or iterating migrated collection chunks.
+- Report dotted or dynamic `except` and `only` keys as pending even when the receiver may only
+  be a collection on one branch. Collection key mutations remain pending.
+- Preserve JSON echo and original keys when selecting or iterating proven collection chunks.
+  Leave ambiguous chunk items, PHP collection type tests and strict identity checks pending.
+- Keep the source location in the expected non-numeric loop-bound diagnostic.
 - Partition shared compilation caches by all parser-affecting registrations.
 - Match render-local programs by source name and text so distinct same-name views render with stable spans.
 

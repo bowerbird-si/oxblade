@@ -11,12 +11,9 @@ use laravel_rust_format_core::{
 };
 use serde_json::Value as Json;
 
-mod arrays_math;
+mod array_search;
 mod decode;
 pub(super) use decode::{contains_decoded_object, encode_decoded};
-
-/// Upper arity bound for PHP functions that take any number of arguments.
-const UNBOUNDED: usize = usize::MAX;
 
 pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
     dispatch!(name, args, {
@@ -26,10 +23,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "numeric_bound" => 1..=1, numeric_bound(args);
         "descending_range" => 2..=2, descending_range(args);
         "numeric_cmp" => 2..=2, numeric_cmp(args);
-        "pow" => 2..=2, arrays_math::pow(args);
-        "array_merge" => 0..=UNBOUNDED, arrays_math::array_merge(args);
-        "array_unique" => 1..=2, arrays_math::array_unique(args);
-        "array_search" => 2..=3, arrays_math::array_search(args);
+        "array_search" => 2..=3, array_search::array_search(args);
         "is_numeric" => 1..=1, Ok(Value::Bool(is_numeric(args.value(0)?)));
         "array_key_exists" => 2..=2, array_key_exists(args);
         "array_slice" => 2..=4, array_slice(args);

@@ -45,7 +45,7 @@ fn numeric_string_ranges_still_respect_render_limits() {
     assert_eq!(error.kind, ErrorKind::Render);
     assert_eq!(
         error.message,
-        "expected integer or numeric string range bound, got non-numeric string"
+        "expected integer or numeric string range bound, got non-numeric string at test:1:11"
     );
 }
 
@@ -66,14 +66,13 @@ fn large_bounds_keep_integer_precision_and_use_php_float_comparison() {
 }
 
 #[test]
-fn php_array_helpers_bound_nested_and_combined_entries() {
-    for template in [
-        "{{ php::json_encode(php::array_merge(a, b)) }}",
-        "{{ php::json_encode(php::array_unique(a)) }}",
-        "{{ php::array_search(0, a) }}",
+fn php_array_search_bounds_nested_and_combined_entries() {
+    for data in [
+        serde_json::json!({"needle": 0, "haystack": [[0, 1, 2, 3]]}),
+        serde_json::json!({"needle": [1, 2], "haystack": [3, 4, 5]}),
     ] {
         let mut views = MemoryLoader::new();
-        views.insert("test", template);
+        views.insert("test", "{{ php::array_search(needle, haystack) }}");
         let env = Environment::builder(views)
             .options(Options {
                 limits: Limits {
@@ -83,24 +82,7 @@ fn php_array_helpers_bound_nested_and_combined_entries() {
                 ..Options::default()
             })
             .build();
-        let data = serde_json::json!({"a": [[0, 1, 2, 3]], "b": [0]});
         let err = env.render_json("test", &data).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Limit, "{err}");
     }
-    let mut views = MemoryLoader::new();
-    views.insert("test", "{{ php::json_encode(php::array_merge(a, b)) }}");
-    let env = Environment::builder(views)
-        .options(Options {
-            limits: Limits {
-                expansion: 3,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
-        .build();
-    let data = serde_json::json!({"a": [1, 2], "b": [3, 4]});
-    assert_eq!(
-        env.render_json("test", &data).unwrap_err().kind,
-        ErrorKind::Limit
-    );
 }

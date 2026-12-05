@@ -3,8 +3,9 @@
 use mago_syntax::cst::*;
 
 use crate::php::{
-    IO, Issue, Result, Translator, Ty, UNSUPPORTED, Value, closure_arity, direct, identifier,
-    literal_items, literal_string, member_name, name, string, ungroup,
+    COLLECTION_OBJECT, IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value,
+    closure_arity, direct, identifier, literal_items, literal_string, member_name, name, string,
+    ungroup,
 };
 
 impl Translator<'_> {
@@ -200,7 +201,7 @@ impl Translator<'_> {
                     return Err(COLLECTION_MUTATION);
                 }
                 if prefix == "arr" && method == "except" && !flat_keys(&s.argument_list, 1) {
-                    return Err(NESTED_EXCEPT);
+                    return Err(UNPROVEN_COLLECTION_KEY);
                 }
                 let ty = match prefix {
                     "str"
@@ -246,6 +247,17 @@ impl Translator<'_> {
         }
         let receiver = self.expr(object)?;
         let normal = name(original);
+        if receiver.ty == Ty::UnprovenGroupedCollection {
+            return Err(UNPROVEN_GROUP);
+        }
+        if receiver.ty.may_be_php_collection() {
+            if matches!(normal.as_str(), "pull" | "forget") {
+                return Err(COLLECTION_MUTATION);
+            }
+            if matches!(normal.as_str(), "only" | "except") && !flat_keys(list, 0) {
+                return Err(UNPROVEN_COLLECTION_KEY);
+            }
+        }
         let mut args =
             if receiver.ty == Ty::Attributes && matches!(normal.as_str(), "class" | "style") {
                 match list.arguments.as_slice() {
@@ -320,9 +332,6 @@ impl Translator<'_> {
             )
         {
             return self.collection_method(object, &receiver, &normal, list, &args, arrow);
-        }
-        if receiver.ty == Ty::Unknown && matches!(normal.as_str(), "pull" | "forget") {
-            return Err(COLLECTION_MUTATION);
         }
         if receiver.ty == Ty::Unknown && key_sensitive_method(&normal) {
             return Err(Issue(
@@ -679,7 +688,6 @@ impl Translator<'_> {
                     Ty::GroupedCollection(receiver.ty.group_depth() + 1),
                 )
             }
-            ("except", _) if !flat_keys(list, 0) => return Err(NESTED_EXCEPT),
             ("only" | "except", _) if keys() => from_keyed(method, args),
             ("reverse", []) => from_keyed("rev", args),
             ("sort" | "sort_desc", []) if item_ty == Ty::Int => from_keyed(method, args),
@@ -908,6 +916,12 @@ impl Translator<'_> {
         }
         let function = raw.trim_start_matches('\\').to_ascii_lowercase();
         match function.as_str() {
+            "pow" | "array_merge" | "array_unique" => {
+                return Err(Issue(
+                    "php-function",
+                    "map an equivalent in [helpers] or compute the PHP call in the view model",
+                ));
+            }
             "request" => {
                 return Err(Issue(
                     "request",
@@ -990,30 +1004,10 @@ impl Translator<'_> {
                 "perform this match in the view model and pass in its result and captures. The PHP matches argument is passed by reference",
             ));
         }
-        let arity = list.arguments.len();
-        if (function == "pow" && arity != 2)
-            || (function == "array_search" && !(2..=3).contains(&arity))
-            || (function == "array_unique" && !(1..=2).contains(&arity))
-        {
+        if function == "array_search" && !(2..=3).contains(&list.arguments.len()) {
             return Err(Issue(
                 "php-function",
                 "use the documented PHP argument count",
-            ));
-        }
-        if function == "array_unique" && arity == 2 {
-            if let [Argument::Positional(array), Argument::Positional(flags)] =
-                list.arguments.as_slice()
-                && matches!(
-                    self.raw(ungroup(flags.value)).trim(),
-                    "SORT_STRING" | r"\SORT_STRING" | "2"
-                )
-            {
-                let array = self.expr(array.value)?;
-                return Ok(call_value("php::array_unique", &[array], Ty::Unknown));
-            }
-            return Err(Issue(
-                "php-function",
-                "use the default SORT_STRING comparison or compute array_unique in the view model. Other modes are not supported",
             ));
         }
         let mut args = self.arguments(list)?;
@@ -1023,6 +1017,14 @@ impl Translator<'_> {
                 "php-function",
                 "select the matching keys in the view model. The PHP helper supports only the one-argument form",
             ));
+        }
+        if let [argument] = &args[..] {
+            if function == "is_array" && argument.may_be_collection_object() {
+                return Err(COLLECTION_OBJECT);
+            }
+            if function == "collect" && argument.ty == Ty::UnprovenGroupedCollection {
+                return Err(UNPROVEN_GROUP);
+            }
         }
         let a = args.first();
         let method = match function.as_str() {
@@ -1238,13 +1240,13 @@ const COLLECTION_MUTATION: Issue = Issue(
     "move this mutation into the view model. The PHP call changes the collection in place and may affect other references",
 );
 
-const NESTED_EXCEPT: Issue = Issue(
+const UNPROVEN_COLLECTION_KEY: Issue = Issue(
     "collection-method",
-    "compute except in the view model or use literal top-level keys. A dotted key can remove a nested item when no literal key matches",
+    "compute the key operation in the view model or use literal top-level keys. Collection except may traverse a dotted path",
 );
 
-// Collection::only, get and has match literal keys. Collection::except is
-// different: PHP checks for an exact match and otherwise traverses a dotted path.
+// Accept only explicit top-level keys for collection key filtering. In particular,
+// PHP's except can traverse a dotted path when there is no literal match.
 fn flat_keys(list: &ArgumentList<'_>, index: usize) -> bool {
     fn flat_key(e: &Expression<'_>) -> bool {
         let e = ungroup(e);
@@ -1457,16 +1459,11 @@ const PHP_FUNCTIONS: &[(Ty, &[&str])] = &[
             "nl2br",
         ],
     ),
-    (
-        Ty::PhpValue,
-        &["preg_match", "json_decode", "pow", "array_search"],
-    ),
+    (Ty::PhpValue, &["preg_match", "json_decode", "array_search"]),
     (
         Ty::Unknown,
         &[
             "array_filter",
-            "array_merge",
-            "array_unique",
             "array_slice",
             "array_column",
             "array_fill",

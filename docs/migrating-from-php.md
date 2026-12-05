@@ -125,10 +125,10 @@ still generates `0..rows`. Non-numeric strings cause a render error instead of f
 back to PHP's string ordering. The loop's initial counter must be an integer. If
 its type is unknown, declare it in `[types]` or supply an integer from the view model.
 
-The converter supports `pow` on numbers and numeric strings, `array_merge` with PHP's
-key rules, `array_unique` with the default `SORT_STRING` comparison of scalar values,
-and `array_search` with loose or strict comparison. Use the view model for other
-`array_unique` modes or search keys based on PHP object identity.
+The converter supports `array_search` with loose or strict comparison of PHP-shaped values.
+Use the view model for searches based on PHP object identity. Calls to `pow`, `array_merge`,
+and `array_unique` stay pending. Compute their results in the view model or map an equivalent
+in `[helpers]`.
 
 CSS at-rules such as `@media` stay literal, as do calls to directives the converter doesn't know.
 If the PHP application registers a directive, condition or include alias, list its exact name
@@ -193,10 +193,17 @@ dynamic one reports a render error. Select or decode the byte in the view model.
 
 An item selected by `first()`, `last()`, `get()` or an index normally uses PHP value
 formatting. A selected chunk is itself a collection, so its escaped echo uses JSON, as does a
-chunk bound by `@foreach`. Unsupported grouping operations such as `split`, `groupBy`, and
-`partition` remain pending. A dotted or dynamic key passed to collection `except` is also
-pending because Laravel may remove a nested field. Collection `only`, `get`, and `has`
-look for a literal key instead.
+chunk bound by `@foreach`. Iteration or selection stays pending if the converter cannot
+prove that the grouped items are collections, such as when a conditional also returns an
+ordinary collection. Testing a PHP collection with `is_array` or strict identity comparison
+stays pending because oxblade represents collections as lists or maps. Unsupported grouping
+operations such as `split`, `groupBy`, and `partition` remain pending.
+
+For a possible collection receiver, pass literal top-level keys to `except` and `only`.
+Dotted and dynamic keys stay pending. In particular, Laravel's `except` may remove a nested
+field. Collection `get` and `has` look for literal keys, and collection mutations such as
+`forget` and `pull` stay pending.
+
 Escaped echoes of untyped values use `php::echo`, so a selected `false` prints nothing and a
 float keeps PHP's precision. Declare known scalar or collection types in `[types]` when you can.
 Register an equivalent Rust display adapter for values with application-defined PHP display

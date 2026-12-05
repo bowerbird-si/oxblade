@@ -186,3 +186,6 @@ reason.
   See [WP54](decisions/wp54.md).
 - **2026-12-05, WP55.** Numeric string range endpoints are a deliberate exception to Rust-first typing.
   Preserve PHP's comparison in migrated integer-counter loops. See [WP55](decisions/wp55.md).
+- **2026-12-05, WP56.** Fix the last 0.3.0 check: unproven collection receivers and chunk elements
+  report pending, `php::array_unique`, `php::array_merge` and `php::pow` move to a later release,
+  and expected range errors include their location. See [WP56](decisions/wp56.md).
