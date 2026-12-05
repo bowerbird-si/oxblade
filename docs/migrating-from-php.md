@@ -24,7 +24,7 @@ functions provide it; the migration command inserts them where it can't prove th
 ## 1. Install the command
 
 ```sh
-cargo install --locked oxblade-cli --version 0.1.0
+cargo install --locked oxblade-cli --version 0.2.0
 ```
 
 ## 2. Migrate the views

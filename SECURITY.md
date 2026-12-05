@@ -10,6 +10,7 @@ the organisation's [SECURITY.md](https://github.com/bowerbird-si/package-kit/blo
 
 | Version | Supported until |
 | --- | --- |
-| 0.1.x | Current supported line |
+| 0.2.x | Current supported line |
+| 0.1.x | Unsupported from 2026-12-05; upgrade to 0.2 |
 
 See the [threat model](design/threat-model.md) for trust boundaries, rendering guarantees and limits.

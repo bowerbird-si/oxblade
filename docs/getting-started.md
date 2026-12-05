@@ -4,7 +4,7 @@ Add the oxblade engine and Serde JSON to render Blade templates with JSON data i
 
 ```toml
 [dependencies]
-oxblade = "0.1"
+oxblade = "0.2"
 serde_json = "1"
 ```
 
@@ -33,8 +33,8 @@ Add the adapter next to the engine:
 
 ```toml
 [dependencies]
-oxblade = "0.1"
-oxblade-laravel = "0.1"
+oxblade = "0.2"
+oxblade-laravel = "0.2"
 ```
 
 Register the service provider after the framework's default view engine, so that views with a
@@ -108,7 +108,7 @@ The `oxblade` command converts `.blade.php` views to `.blade.html`, rewriting PH
 and marking anything that needs a person with a `TODO` comment:
 
 ```sh
-cargo install --locked oxblade-cli --version 0.1.0
+cargo install --locked oxblade-cli --version 0.2.0
 oxblade migrate resources/views --out resources/views
 oxblade lang lang --out lang
 ```
