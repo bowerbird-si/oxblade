@@ -191,14 +191,7 @@ mod tests {
     #[test]
     fn sibling_regions_share_a_linear_import_arena() {
         let mut table = DirectiveTable::new();
-        table.register_region(
-            "part",
-            "endpart",
-            Registration {
-                id: "test",
-                version: "1",
-            },
-        );
+        table.register_region("part", "endpart", Registration::new("test", "1"));
         let mut source = String::new();
         for index in 0..64 {
             source.push_str(&format!("@use(module::item{index})\n"));

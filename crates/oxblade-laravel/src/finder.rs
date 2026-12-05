@@ -373,15 +373,9 @@ mod tests {
         let programs = Arc::clone(&loader.programs);
         let env = Environment::builder(loader)
             .prepare_source(|_| "@piece()<b>prepared</b>@endpiece".into())
-            .region_fn(
-                "piece",
-                "endpiece",
-                Registration {
-                    id: "test",
-                    version: "1",
-                },
-                |_| Ok(()),
-            )
+            .region_fn("piece", "endpiece", Registration::new("test", "1"), |_| {
+                Ok(())
+            })
             .unwrap()
             .build();
 

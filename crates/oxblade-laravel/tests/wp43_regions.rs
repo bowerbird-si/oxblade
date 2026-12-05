@@ -36,10 +36,7 @@ impl ServiceProvider for Package {
                 .region_fn(
                     "pkg",
                     "endpkg",
-                    Registration {
-                        id: "fixture.pkg",
-                        version: "1",
-                    },
+                    Registration::new("fixture.pkg", "1"),
                     package_region,
                 )
                 .unwrap()
@@ -69,10 +66,7 @@ async fn package_snapshot_and_laravel_registrations_survive_precompile() {
                 BladeEngine::new().region_fn(
                     "app",
                     "endapp",
-                    Registration {
-                        id: "fixture.app",
-                        version: "1",
-                    },
+                    Registration::new("fixture.app", "1"),
                     |region| {
                         let capture = region.render_body_plain(ValueMap::new())?;
                         region.out().write_body(capture)

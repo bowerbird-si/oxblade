@@ -142,10 +142,7 @@ fn a_standalone_region_can_join_the_store_without_sharing_fragment_output() {
     .region_fn(
         "part",
         "endpart",
-        Registration {
-            id: "test.part",
-            version: "1",
-        },
+        Registration::new("test.part", "1"),
         move |region| {
             if region.mode() == RegionMode::Inline {
                 *saved.lock().unwrap() = region.selection().cloned();
@@ -403,10 +400,7 @@ fn plain_text_region_bodies_cannot_be_forwarded_into_a_shared_html_stack() {
                 .region_fn(
                     "part",
                     "endpart",
-                    Registration {
-                        id: "test.part",
-                        version: "1",
-                    },
+                    Registration::new("test.part", "1"),
                     move |region| {
                         let scope = [("text".into(), Value::string("<a>&"))]
                             .into_iter()
