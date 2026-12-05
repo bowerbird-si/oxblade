@@ -228,6 +228,27 @@ fn wp49_complete_branches_share_php_variables() {
 #[test]
 fn wp49_strict_arithmetic_preserves_runtime_numeric_types() {
     check_wp49("strict-arithmetic");
+
+    let input = include_str!(
+        "../../../../conformance/cases/wp49/strict-arithmetic/views/components/arithmetic.blade.php"
+    );
+    let (output, _, _) = migration::migrate(input, "arithmetic.blade.php", &Config::default());
+    assert_eq!(
+        output,
+        include_str!(
+            "../../../../conformance/cases/wp49/strict-arithmetic/views/components/arithmetic.blade.html"
+        )
+    );
+
+    let (output, report, _) = migration::migrate(
+        "{{ ($first + $second) !== $third }}",
+        "reverse.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.pending, 0, "{output}");
+    assert!(output.contains("{ ![php::intval(__blade_lhs) + php::intval(__blade_rhs)].contains_strict(__blade_other) }"), "{output}");
+    assert!(output.contains("{ ![php::floatval(__blade_lhs) + php::floatval(__blade_rhs)].contains_strict(__blade_other) }"), "{output}");
+    assert!(output.contains("})(first, second, third)"), "{output}");
 }
 
 #[test]

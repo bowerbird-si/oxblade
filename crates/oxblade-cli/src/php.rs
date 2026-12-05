@@ -142,6 +142,37 @@ pub(crate) const CLOSURE: Issue = Issue(
     "rewrite the callback as a single expression without references or port it to a helper. Oxblade closures cannot preserve these PHP bindings",
 );
 
+struct DynamicArithmetic {
+    lhs: String,
+    rhs: String,
+    operands: String,
+    test: String,
+    integer: String,
+    float: String,
+}
+
+impl DynamicArithmetic {
+    fn lower(&self, operand: impl Fn(&str) -> String, extra: Option<(&str, &str, bool)>) -> String {
+        let (parameters, arguments) = match extra {
+            Some((name, value, true)) => (
+                format!("{name}, {}, {}", self.lhs, self.rhs),
+                format!("{value}, {}", self.operands),
+            ),
+            Some((name, value, false)) => (
+                format!("{}, {}, {name}", self.lhs, self.rhs),
+                format!("{}, {value}", self.operands),
+            ),
+            None => (format!("{}, {}", self.lhs, self.rhs), self.operands.clone()),
+        };
+        format!(
+            "(|{parameters}| if {} {{ {} }} else {{ {} }})({arguments})",
+            self.test,
+            operand(&self.integer),
+            operand(&self.float),
+        )
+    }
+}
+
 pub(crate) struct Value {
     pub(crate) code: String,
     pub(crate) ty: Ty,
@@ -149,6 +180,7 @@ pub(crate) struct Value {
     collection_echo: Option<String>,
     collection_input: Option<String>,
     pub(crate) collection_items: Ty,
+    arithmetic: Option<Box<DynamicArithmetic>>,
 }
 
 impl Value {
@@ -160,6 +192,7 @@ impl Value {
             collection_echo: None,
             collection_input: None,
             collection_items: Ty::Unknown,
+            arithmetic: None,
         }
     }
 
@@ -967,6 +1000,24 @@ impl<'a> Translator<'a> {
 
             Identical(_) | NotIdentical(_) => {
                 let negate = matches!(b.operator, NotIdentical(_));
+                let comparison = match (&left.arithmetic, &right.arithmetic) {
+                    (None, Some(arithmetic)) => Some((arithmetic, &left.code, true)),
+                    (Some(arithmetic), None) => Some((arithmetic, &right.code, false)),
+                    _ => None,
+                };
+                if let Some((arithmetic, other, other_first)) = comparison {
+                    // Keeping the comparison in each branch gives both arms type Bool.
+                    let binding = self.fresh_binding("__blade_other");
+                    let compare = |value: &str| {
+                        if other_first {
+                            strict_comparison(&binding, value, negate)
+                        } else {
+                            strict_comparison(value, &binding, negate)
+                        }
+                    };
+                    let code = arithmetic.lower(compare, Some((&binding, other, other_first)));
+                    return Ok(Value::new(code, Ty::Bool).at(90));
+                }
                 if left.ty != right.ty
                     && matches!(ungroup(b.lhs), Expression::Literal(_))
                     && matches!(ungroup(b.rhs), Expression::Literal(_))
@@ -984,12 +1035,7 @@ impl<'a> Translator<'a> {
                     // Collection membership compares types before values, unlike the
                     // strict Rust operator, which errors on a mixed-type comparison.
                     return Ok(Value::new(
-                        format!(
-                            "{}[{}].contains_strict({})",
-                            if negate { "!" } else { "" },
-                            left.code,
-                            right.code
-                        ),
+                        strict_comparison(&left.code, &right.code, negate),
                         Ty::Bool,
                     )
                     .at(if negate { 80 } else { 90 }));
@@ -1131,14 +1177,17 @@ impl<'a> Translator<'a> {
             "Declare numeric operand types in [types] if known. Review numeric string coercion for {} {op} {}.",
             left.code, right.code,
         ));
-        Value::new(
-            format!(
-                "(|{lhs}, {rhs}| if {test} {{ php::intval({lhs}) {op} php::intval({rhs}) }} else {{ php::floatval({lhs}) {op} php::floatval({rhs}) }})({}, {})",
-                left.code, right.code
-            ),
-            Ty::PhpValue,
-        )
-        .at(90)
+        let arithmetic = DynamicArithmetic {
+            integer: format!("php::intval({lhs}) {op} php::intval({rhs})"),
+            float: format!("php::floatval({lhs}) {op} php::floatval({rhs})"),
+            lhs,
+            rhs,
+            operands: format!("{}, {}", left.code, right.code),
+            test,
+        };
+        let mut result = Value::new(arithmetic.lower(str::to_owned, None), Ty::PhpValue).at(90);
+        result.arithmetic = Some(Box::new(arithmetic));
+        result
     }
 
     fn concat(&mut self, root: &Binary<'_>) -> Result<Value> {
@@ -1404,6 +1453,13 @@ pub(crate) fn member_name<'a>(member: &ClassLikeMemberSelector<'a>) -> Result<&'
             "choose a fixed Rust field or method or compute the lookup in the view model. PHP dynamic dispatch has no direct equivalent",
         )),
     }
+}
+
+fn strict_comparison(left: &str, right: &str, negate: bool) -> String {
+    format!(
+        "{}[{left}].contains_strict({right})",
+        if negate { "!" } else { "" },
+    )
 }
 
 fn common(a: Ty, b: Ty) -> Ty {
