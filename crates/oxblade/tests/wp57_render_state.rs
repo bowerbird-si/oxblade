@@ -1,6 +1,7 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 use std::{
+    cell::RefCell,
     sync::{Arc, Barrier, Mutex},
     thread,
 };
@@ -8,8 +9,9 @@ use std::{
 use oxblade::{
     engine::{Environment, Limits, RenderBudget, RenderState, RequestContext},
     error::{ErrorKind, Result},
+    extend::PrefixComponentRender,
     loader::{Loader, MemoryLoader, Source},
-    region::{RegionMode, RegionState, Registration},
+    region::{RegionMode, RegionState, Registration, RenderedBody},
     value::{Value, ValueMap},
 };
 
@@ -321,4 +323,183 @@ fn plain_text_stack_output_cannot_be_yielded_as_html() {
     let html =
         Environment::builder(MemoryLoader::new().view("consumer", "@stack('s','empty')")).build();
     assert_eq!(render(&html, "consumer", &shared).unwrap(), "empty");
+}
+
+#[test]
+fn plain_text_slots_are_escaped_before_entering_a_shared_html_stack() {
+    let child = Environment::builder(
+        MemoryLoader::new()
+            .view("push", "@push('s'){{ slot }}|{{ label }}@endpush")
+            .view("convert", "@push('s'){{ slot.to_html() }}@endpush"),
+    )
+    .build();
+    let plain = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                "<x-forward-push><x-slot:label>{{ text }}</x-slot:label>{{ text }}</x-forward-push>",
+            )
+            .view("convert", "<x-forward-convert>{{ text }}</x-forward-convert>"),
+    )
+    .plain_text(true)
+    .component_prefix("forward", move |_, view, cx, _| {
+        let html = child.render_layers(view, [cx.data().clone()], cx.request(), None)?;
+        assert!(html.is_empty());
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+    let layout =
+        Environment::builder(MemoryLoader::new().view("layout", "@stack('s','empty')")).build();
+    let data = || {
+        [("text".into(), Value::string("<a>&"))]
+            .into_iter()
+            .collect()
+    };
+    let shared = request(&RenderState::new());
+    assert_eq!(
+        plain
+            .render_layers("page", [data()], &shared, None)
+            .unwrap(),
+        ""
+    );
+    assert_eq!(
+        render(&layout, "layout", &shared).unwrap(),
+        "&lt;a&gt;&amp;|&lt;a&gt;&amp;"
+    );
+
+    let fresh = request(&RenderState::new());
+    let error = plain
+        .render_layers("convert", [data()], &fresh, None)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Render);
+    assert!(
+        error
+            .message
+            .contains("plain-text slot is not trusted HTML"),
+        "{error}"
+    );
+    assert_eq!(render(&layout, "layout", &fresh).unwrap(), "empty");
+}
+
+#[test]
+fn plain_text_region_bodies_cannot_be_forwarded_into_a_shared_html_stack() {
+    for plain_text in [false, true] {
+        let child = Environment::builder(MemoryLoader::new().view("push", "@forward()"))
+            .directive_fn("forward", |_, _, cx| {
+                let body = cx
+                    .request()
+                    .extension::<RefCell<Option<RenderedBody>>>()
+                    .unwrap()
+                    .borrow_mut()
+                    .take()
+                    .unwrap();
+                cx.stacks().push("s", |out| out.write_body(body))
+            })
+            .unwrap()
+            .build();
+        let producer =
+            Environment::builder(MemoryLoader::new().view("page", "@part(){{ text }}@endpart"))
+                .plain_text(plain_text)
+                .region_fn(
+                    "part",
+                    "endpart",
+                    Registration {
+                        id: "test.part",
+                        version: "1",
+                    },
+                    move |region| {
+                        let scope = [("text".into(), Value::string("<a>&"))]
+                            .into_iter()
+                            .collect();
+                        let body = region.render_body_plain(scope)?;
+                        let forwarded = RequestContext {
+                            budget: Some(
+                                region
+                                    .budget()
+                                    .clone()
+                                    .with_extension(RefCell::new(Some(body))),
+                            ),
+                            ..region.request().clone()
+                        };
+                        assert_eq!(render(&child, "push", &forwarded)?, "");
+                        Ok(())
+                    },
+                )
+                .unwrap()
+                .build();
+        let layout =
+            Environment::builder(MemoryLoader::new().view("layout", "@stack('s','empty')")).build();
+        let shared = request(&RenderState::new());
+        let result = render(&producer, "page", &shared);
+        if plain_text {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Render);
+            assert!(
+                error
+                    .message
+                    .contains("cannot capture HTML in a plain-text render"),
+                "{error}"
+            );
+            assert_eq!(render(&layout, "layout", &shared).unwrap(), "empty");
+        } else {
+            assert_eq!(result.unwrap(), "");
+            assert_eq!(
+                render(&layout, "layout", &shared).unwrap(),
+                "&lt;a&gt;&amp;"
+            );
+        }
+    }
+}
+
+#[test]
+fn stack_yield_charges_parent_markers_before_publishing_a_capture() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("producer", "@push('a')@parent()@parent()@endpush")
+            .view("copy", "@push('b')@stack('a')@endpush")
+            .view(
+                "status",
+                "<a>@hasstack('a'){{ 'Y' }}@endif</a><b>@hasstack('b'){{ 'Y' }}@endif</b>",
+            ),
+    )
+    .build();
+    let state = RenderState::new();
+    let marker_bytes = 2 * size_of::<usize>();
+    let budget = RenderBudget::new(Limits {
+        // Name a, two original marker units, name b, and one byte short of
+        // copying both stored offsets. The stack contains no text.
+        output: 1 + 2 + 1 + marker_bytes - 1,
+        ..Limits::default()
+    })
+    .with_render_state(state.clone());
+    let shared = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    assert_eq!(render(&env, "producer", &shared).unwrap(), "");
+    assert_eq!(
+        render(&env, "copy", &shared).unwrap_err().kind,
+        ErrorKind::Limit
+    );
+    assert_eq!(budget.remaining_output(), marker_bytes - 1);
+    assert_eq!(
+        render(&env, "status", &request(&state)).unwrap(),
+        "<a>Y</a><b></b>"
+    );
+
+    let exact = RenderBudget::new(Limits {
+        output: 1 + marker_bytes,
+        ..Limits::default()
+    })
+    .with_render_state(state.clone());
+    let consumer = RequestContext {
+        budget: Some(exact.clone()),
+        ..Default::default()
+    };
+    assert_eq!(render(&env, "copy", &consumer).unwrap(), "");
+    assert_eq!(exact.remaining_output(), 0);
+    assert_eq!(
+        render(&env, "status", &request(&state)).unwrap(),
+        "<a>Y</a><b>Y</b>"
+    );
 }

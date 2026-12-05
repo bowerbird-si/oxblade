@@ -167,7 +167,12 @@ impl StackState {
         let Some(stack) = self.stacks.get(name) else {
             return Ok(false);
         };
-        budget.charge_output(stack.buffers().map(|buffer| buffer.text.len()).sum())?;
+        budget.charge_output(
+            stack
+                .buffers()
+                .map(|buffer| buffer.text.len() + std::mem::size_of_val(buffer.parents.as_slice()))
+                .sum(),
+        )?;
         for buffer in stack.buffers() {
             out.append(buffer.clone());
         }

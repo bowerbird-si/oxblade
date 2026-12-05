@@ -158,7 +158,10 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
 pub struct Slots<'cx, 'a>(&'cx ValueMap<'a>);
 
 impl Slots<'_, '_> {
-    /// Returns the rendered slot HTML, or an empty string if it was omitted.
+    /// Returns the rendered slot contents, or an empty string if it was omitted.
+    ///
+    /// Plain-text renders return unescaped text. Use an escaped writer when forwarding
+    /// it into HTML.
     pub fn text(&self, name: &str) -> String {
         self.0
             .get(snake_case(name).as_ref())

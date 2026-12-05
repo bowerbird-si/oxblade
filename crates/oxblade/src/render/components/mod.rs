@@ -348,7 +348,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let mut slots = self.slots.pop().unwrap_or_default();
             let flow = flow?;
 
-            let default = slot_value(captured, AttributeBag::default(), eval);
+            let default = slot_value(
+                captured,
+                AttributeBag::default(),
+                eval,
+                !self.env.plain_text,
+            );
             data.insert("slot".into(), default.clone());
             if class.is_some() || matches!(target, Target::Prefix(..)) {
                 slots.entry("slot".into()).or_insert(default);
@@ -579,7 +584,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     ) -> Result<Flow> {
         let mut captured = Buffer::default();
         let flow = self.nodes(body, eval, state, &mut captured)?;
-        self.store_slot(name, slot_value(captured, attributes, eval))?;
+        self.store_slot(
+            name,
+            slot_value(captured, attributes, eval, !self.env.plain_text),
+        )?;
         Ok(flow)
     }
 
@@ -811,7 +819,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 
 #[derive(Debug)]
 struct SlotValue {
-    html: String,
+    content: String,
+    trusted_html: bool,
     attributes: AttributeBag,
     attribute_limits: BagLimits,
 }
@@ -821,13 +830,13 @@ impl<'a> Object<'a> for SlotValue {
         "slot"
     }
     fn display(&self) -> Result<String> {
-        Ok(self.html.clone())
+        Ok(self.content.clone())
     }
     fn display_text(&self) -> Option<&str> {
-        Some(&self.html)
+        Some(&self.content)
     }
     fn is_trusted_html(&self) -> bool {
-        true
+        self.trusted_html
     }
 
     fn field(&self, name: &str) -> Option<Value<'a>> {
@@ -839,22 +848,25 @@ impl<'a> Object<'a> for SlotValue {
         if let ("has_actual_content", [Arg::Closure(callback)]) = (name, args.as_mut_slice()) {
             return Some(
                 callback
-                    .call(&[Value::string(self.html.clone())])
+                    .call(&[Value::string(self.content.clone())])
                     .map(|result| Value::Bool(result.as_str() != Some(""))),
             );
         }
         if args.is_empty() {
             match name {
-                "is_empty" => return Some(Ok(Value::Bool(self.html.is_empty()))),
-                "is_not_empty" => return Some(Ok(Value::Bool(!self.html.is_empty()))),
-                "to_html" => return Some(Ok(Value::html(self.html.clone()))),
+                "is_empty" => return Some(Ok(Value::Bool(self.content.is_empty()))),
+                "is_not_empty" => return Some(Ok(Value::Bool(!self.content.is_empty()))),
+                "to_html" if self.trusted_html => {
+                    return Some(Ok(Value::html(self.content.clone())));
+                }
+                "to_html" => return Some(Err(fault("a plain-text slot is not trusted HTML"))),
                 "has_actual_content" => {
-                    return Some(Ok(Value::Bool(has_actual_content(&self.html))));
+                    return Some(Ok(Value::Bool(has_actual_content(&self.content))));
                 }
                 _ => {}
             }
         }
-        crate::library::method(name, &Value::string(self.html.clone()), args)
+        crate::library::method(name, &Value::string(self.content.clone()), args)
     }
 
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {
@@ -886,7 +898,12 @@ fn field_default<'a>(field: &FieldDecl, eval: &mut Evaluator<'a>) -> Result<Valu
         .map_or(Ok(Value::Null), |expr| eval.eval(expr))
 }
 
-fn slot_value<'a>(mut buffer: Buffer, attributes: AttributeBag, eval: &Evaluator<'_>) -> Value<'a> {
+fn slot_value<'a>(
+    mut buffer: Buffer,
+    attributes: AttributeBag,
+    eval: &Evaluator<'_>,
+    trusted_html: bool,
+) -> Value<'a> {
     buffer
         .text
         .truncate(buffer.text.trim_end_matches(php_space).len());
@@ -895,7 +912,8 @@ fn slot_value<'a>(mut buffer: Buffer, attributes: AttributeBag, eval: &Evaluator
         buffer.text.drain(..start);
     }
     Value::object(SlotValue {
-        html: buffer.text,
+        content: buffer.text,
+        trusted_html,
         attributes,
         attribute_limits: BagLimits::new(eval),
     })

@@ -213,6 +213,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         scope: ValueMap<'a>,
         prologue: Option<&mut Prologue<'_, 'a>>,
     ) -> Result<RenderedBody> {
+        if self.env.plain_text {
+            return Err(fault("a region cannot capture HTML in a plain-text render"));
+        }
         self.budget.charge_expansion(1)?;
         // The package layer is region-local. A zero shared-layer boundary still
         // keeps request facts visible to isolated descendants.

@@ -182,6 +182,8 @@ impl<'r, 'a> Region<'r, 'a> {
     }
 
     /// Renders the body in a fresh scope after running an optional package prologue.
+    ///
+    /// Capturing a region body in a plain-text environment is a render error.
     pub fn render_body(
         &mut self,
         scope: ValueMap<'a>,
@@ -195,6 +197,8 @@ impl<'r, 'a> Region<'r, 'a> {
     }
 
     /// Renders the body without a package prologue.
+    ///
+    /// Like [`Self::render_body`], this cannot capture HTML in a plain-text environment.
     pub fn render_body_plain(&mut self, scope: ValueMap<'a>) -> Result<RenderedBody> {
         (self.render)(scope, None)
     }

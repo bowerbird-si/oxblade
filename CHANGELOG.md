@@ -26,6 +26,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Optimized `@extends` pages now count the entry view toward `Limits::depth`, as the general
   renderer already did. A nested render that previously fit exactly may now hit the depth limit
   and render its fallback if one is provided.
+- Escape plain-text slots forwarded to HTML views and reject trusted region body captures
+  in plain-text renders.
+- Charge the byte size of deferred `@parent` offsets when yielding stack captures.
 
 ## [0.3.0] - 2026-12-05
 

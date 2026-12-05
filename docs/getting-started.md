@@ -134,9 +134,14 @@ in the same source revision. Standalone region renders only share this state
 when given the handle. Fragment selection does not change when pushes happen.
 
 Use a new handle for each response. For parallel renders, each worker creates
-its own request context and budget, attaching a clone of the same handle. Run
-producers in order if stack order matters, and finish them before rendering
-the consumer. Plain-text captures never enter the HTML stack namespace.
+its own request context and budget, attaching a clone of the same handle. Each
+budget limits only its worker's work, not the combined captures or once keys
+retained on the handle. Run producers in order if stack order matters, and
+finish them before rendering the consumer.
+
+Plain-text pushes never enter the HTML stack namespace. Ordinary HTML echoes
+escape slots captured in plain-text renders, and those slots cannot be
+converted with `to_html()`. Region body captures require an HTML render.
 
 ## Register function block directives
 

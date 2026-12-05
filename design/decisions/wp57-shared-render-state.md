@@ -39,10 +39,23 @@ use separate namespaces on the handle so a plain-text capture cannot become raw
 HTML in another environment. A host-level render-each keeps its section and
 fragment reset per row, but does not clear a caller-owned stack or once store.
 
+### Capture trust follows the producer
+
+Separate stack namespaces guard direct plain-text pushes, not values passed
+to another renderer. Default and named slots keep the capture's trust mode.
+A plain-text slot is still usable in a child template, but an ordinary HTML
+echo escapes it, and `to_html()` rejects it. A plain-text region cannot
+produce a `RenderedBody`: that API promises trusted HTML and can forward it
+verbatim, so rejecting capture follows the WP43 phase 3a rule for function
+blocks. An HTML region can still forward its charged, safely rendered body.
+
 ## Limits and failure
 
 Use a fresh handle and one budget per response. Captures, new names, once claims
-and every stack yield keep their usual charges. A child inheriting a budget cannot
+and every stack yield remain charged. Before cloning any stack buffer, the yield
+charges for both the text and the in-memory byte size of its deferred `@parent`
+offsets. The original directive still spends one output unit to create a marker.
+A child inheriting a budget cannot
 reset the parent's counters or its view depth. The same state can be attached to
 different budgets when necessary, for example on separate workers. In that case
 each budget only bounds its own work, not the combined retained captures.
