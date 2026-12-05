@@ -216,3 +216,5 @@ reason.
 - **2026-12-05, issue 56.** Add template closures: a body sub-program that a package binds as a
   callable value, entered in a fresh renderer, with no sections or fragments in a body.
   See [Template closures](decisions/issue-56-template-closures.md).
+- **2026-12-05, WP66.** Plan opt-in structural markers, borrowed mount and loop facts, and runtime
+  attribute-bag methods for 0.3.4. See [WP66](decisions/wp66-structural-instrumentation.md).
