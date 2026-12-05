@@ -26,8 +26,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Optimized `@extends` pages now count the entry view toward `Limits::depth`, as the general
   renderer already did. A nested render that previously fit exactly may now hit the depth limit
   and render its fallback if one is provided.
-- Escape plain-text slots forwarded to HTML views and reject trusted region body captures
-  in plain-text renders.
+- A slot captured in a plain-text render is now escaped when echoed into an HTML view, and
+  `to_html()` on it returns an error. It used to be inserted as trusted HTML, so an app that
+  forwarded plain-text slots into HTML views now gets escaped text.
+- Capturing a region body in a plain-text render is now a render error, as for block
+  directives, because a captured region body is trusted HTML.
 - Charge the byte size of deferred `@parent` offsets when yielding stack captures.
 
 ## [0.3.0] - 2026-12-05
