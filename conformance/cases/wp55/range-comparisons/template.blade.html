@@ -1,0 +1,4 @@
+@for(i in (0..=php::numeric_bound(end)).step_by(2)){{ i }} @endfor
+@for(i in (php::descending_range(4, php::numeric_bound(lower))).step_by(2)){{ i }} @endfor
+@for(i in (php::numeric_bound(lower)..=3).rev()){{ i }} @endfor
+@for(i in 0..php::numeric_bound(tiny)){{ i }} @endfor

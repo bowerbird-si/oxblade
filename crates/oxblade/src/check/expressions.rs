@@ -221,7 +221,12 @@ impl Run<'_, '_> {
             ExprKind::Range { start, end, .. } => {
                 for bound in start.iter().chain(end) {
                     let ty = self.expr(bound, env);
-                    self.require(&ty, &Ty::Int, bound.span, "range-bound");
+                    self.require(
+                        &ty,
+                        &Ty::Union(vec![Ty::Int, Ty::String]),
+                        bound.span,
+                        "range-bound",
+                    );
                 }
                 if start.is_none() || end.is_none() {
                     self.unchecked(

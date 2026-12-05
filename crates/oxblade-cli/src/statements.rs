@@ -116,22 +116,34 @@ impl Translator<'_> {
         };
         let start = self.expr(init.rhs)?;
         let end = self.expr(condition.rhs)?;
-        if !matches!(start.ty, Ty::Int | Ty::Unknown) || !matches!(end.ty, Ty::Int | Ty::Unknown) {
-            return Err(invalid());
-        }
-        if start.ty == Ty::Unknown || end.ty == Ty::Unknown {
-            self.warn(format!(
-                "Verify integer bounds and that {} does not change during the for-loop.",
-                end.code
+        if start.ty != Ty::Int {
+            return Err(Issue(
+                "php-raw",
+                "declare the initial counter as int in [types] or precompute it. PHP can keep a string or float counter; a Rust range yields integers",
             ));
         }
+        let end = match end.ty {
+            Ty::Int | Ty::String => end,
+            Ty::Unknown | Ty::PhpValue => {
+                self.warn(format!(
+                    "Verify that {} is numeric and does not change during the for-loop.",
+                    end.code
+                ));
+                Value::new(format!("php::numeric_bound({})", end.code), Ty::PhpValue).at(90)
+            }
+            _ => return Err(invalid()),
+        };
         let range = match (&condition.operator, step) {
             (BinaryOperator::LessThan(_), 1..) => format!("{}..{}", start.wrap(16), end.wrap(16)),
             (BinaryOperator::LessThanOrEqual(_), 1..) => {
                 format!("{}..={}", start.wrap(16), end.wrap(16))
             }
             (BinaryOperator::GreaterThan(_), ..=-1) => {
-                format!("(({}) + 1..={}).rev()", end.wrap(16), start.wrap(16))
+                if end.code.parse::<i64>().is_ok_and(|value| value < i64::MAX) {
+                    format!("(({}) + 1..={}).rev()", end.wrap(16), start.wrap(16))
+                } else {
+                    format!("php::descending_range({}, {})", start.code, end.code)
+                }
             }
             (BinaryOperator::GreaterThanOrEqual(_), ..=-1) => {
                 format!("({}..={}).rev()", end.wrap(16), start.wrap(16))
@@ -307,8 +319,7 @@ impl Translator<'_> {
                 format!("for {header} {body}")
             }
             Statement::While(node) => {
-                let value = self.expr(node.condition)?;
-                let condition = self.truth(value);
+                let condition = self.loop_condition(node.condition)?;
                 let body = self.scoped_body(node.body.statements(), depth)?;
                 format!("while {condition} {body}")
             }

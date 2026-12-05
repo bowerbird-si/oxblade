@@ -547,7 +547,7 @@ impl<'a> Translator<'a> {
             Expression::Literal(l) => self.literal(l),
             Expression::CompositeString(s) => self.interpolate(s),
             Expression::Parenthesized(p) => self.expr(p.expression),
-            Expression::Binary(b) => self.binary(b),
+            Expression::Binary(b) => self.binary(b, false),
             Expression::UnaryPrefix(u) => self.unary(u),
             Expression::Conditional(c) => self.ternary(c),
             Expression::Array(a) => self.array(a.elements.iter(), false),
@@ -1035,7 +1035,15 @@ impl<'a> Translator<'a> {
         }
     }
 
-    fn binary(&mut self, b: &Binary<'_>) -> Result<Value> {
+    pub(crate) fn loop_condition(&mut self, expr: &Expression<'_>) -> Result<String> {
+        let value = match ungroup(expr) {
+            Expression::Binary(comparison) => self.binary(comparison, true)?,
+            _ => self.expr(expr)?,
+        };
+        Ok(self.truth(value))
+    }
+
+    fn binary(&mut self, b: &Binary<'_>, loop_comparison: bool) -> Result<Value> {
         use BinaryOperator::*;
         if matches!(b.operator, StringConcat(_)) {
             return self.concat(b);
@@ -1113,6 +1121,24 @@ impl<'a> Translator<'a> {
             | GreaterThan(_)
             | GreaterThanOrEqual(_)
             | Spaceship(_) => {
+                let numeric = |ty| matches!(ty, Ty::Int | Ty::Float);
+                let dynamic = |ty| matches!(ty, Ty::Unknown | Ty::PhpValue | Ty::String);
+                if loop_comparison
+                    && !matches!(b.operator, Spaceship(_))
+                    && ((numeric(left.ty) && dynamic(right.ty))
+                        || (dynamic(left.ty) && numeric(right.ty)))
+                {
+                    return Ok(Value::new(
+                        format!(
+                            "php::numeric_cmp({}, {}) {} 0",
+                            left.code,
+                            right.code,
+                            self.raw(&b.operator)
+                        ),
+                        Ty::Bool,
+                    )
+                    .at(40));
+                }
                 if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
                     self.warn(format!("Declare operand types for {} in [types]. Rust ordering needs compatible types.", self.raw(b)));
                 }

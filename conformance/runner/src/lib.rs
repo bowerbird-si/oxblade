@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub enum Expected {
     /// Exact HTML bytes, including whitespace and the final line ending.
     Html(Vec<u8>),
-    /// The PHP exception class used as a fixture-level failure category.
+    /// A PHP exception class or an exact oxblade diagnostic for a documented divergence.
     Error(String),
 }
 
@@ -142,14 +142,20 @@ fn load_case(path: &Path, id: String) -> Result<Case, String> {
     };
 
     let html = read(&path.join("expected.html"))?;
-    let expected = match setup.get("expected_error") {
-        None => Expected::Html(html),
-        Some(Value::String(class)) if !class.is_empty() && html.is_empty() => {
+    let expected = match (
+        setup.get("expected_error"),
+        setup.get("expected_render_error"),
+    ) {
+        (None, None) => Expected::Html(html),
+        (Some(Value::String(class)), None) if !class.is_empty() && html.is_empty() => {
             Expected::Error(class.clone())
         }
-        Some(_) => {
+        (None, Some(Value::String(message))) if !message.is_empty() => {
+            Expected::Error(message.clone())
+        }
+        _ => {
             return Err(format!(
-                "{id}: expected_error requires a class and empty HTML"
+                "{id}: expected_error requires a class and empty HTML; expected_render_error requires an exact engine error and no expected_error"
             ));
         }
     };
@@ -196,7 +202,7 @@ pub fn load_cases(root: &Path) -> Result<Vec<Case>, String> {
 pub trait Renderer {
     /// Render the named template with this case's private view loader and fixture data.
     ///
-    /// For an intentional failure, map the engine's error to the corresponding fixture class.
+    /// For an intentional failure, return the corresponding fixture class or diagnostic.
     /// Return adapter/setup errors through the outer `Result`.
     fn render(&self, case: &Case) -> Result<Expected, String>;
 }

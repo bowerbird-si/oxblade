@@ -8,6 +8,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Add bounded PHP compatibility helpers for numeric `pow`, `array_merge`, scalar
+  `array_unique` with `SORT_STRING`, and loose or strict `array_search`.
 - Register checker signatures alongside application and package helpers and function directives.
 - Give Rust components and function directives access to Blade stacks and explicit `@once` keys.
 - Register custom tag namespaces for component families and give Rust components read access to the
@@ -32,6 +34,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Migrate untyped numeric loop bounds without truncating fractional strings. A native range
+  such as `0..'2.5'` now yields 0, 1 and 2, and rejects non-numeric strings with a render error.
 - Diagnose missing default class component views at the calling tag when their sources are enumerable.
 - Infer value types from both inputs of collection combinations and keep known list positions for
   `first()` and `last()`.

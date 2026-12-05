@@ -1,0 +1,5 @@
+@let(mut i = 0)
+@while(php::numeric_cmp(i, rows) < 0)
+{{ i }}
+@code(i += 1)
+@endwhile

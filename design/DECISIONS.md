@@ -182,3 +182,5 @@ reason.
   See [WP52](decisions/wp52.md).
 - **2026-12-05, WP53.** Migrate untyped offsets through `php::offset_get`, keep only behaviour-changing
   collection methods pending, and fix the corpus render regressions. See [WP53](decisions/wp53.md).
+- **2026-12-05, WP55.** Numeric string range endpoints are a deliberate exception to Rust-first typing.
+  Preserve PHP's comparison in migrated integer-counter loops. See [WP55](decisions/wp55.md).
