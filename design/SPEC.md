@@ -2039,8 +2039,8 @@ output, repeated writes and writes to other sinks cost bytes again.
 
 The default registration records a variadic, unchecked argument signature.
 `block_directive_fn_with_signature(name, end, callback, signature)` records explicit argument
-types. `blade:check` parses the block and checks its contents. Applying the registered argument
-contract at the opening tag is the checker follow-up recorded in [WP41](decisions/wp41.md).
+types. `blade:check` checks the opening arguments against that contract and checks the body in
+its nested scope.
 Laravel packages can use either method via `register_blade_extensions`. Applications can
 register them through `BladeEngine::extend`.
 

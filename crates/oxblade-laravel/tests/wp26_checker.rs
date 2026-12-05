@@ -82,6 +82,15 @@ impl ServiceProvider for Widgets {
                     },
                     Signature::new(vec![TypeDesc::String], TypeDesc::Null),
                 )
+                .block_directive_fn_with_signature(
+                    "widget_wrap",
+                    "endwidget_wrap",
+                    |args, body, out, _| {
+                        out.escaped(args.string(0)?)?;
+                        out.raw(body.as_str())
+                    },
+                    Signature::new(vec![TypeDesc::String], TypeDesc::Null),
+                )
                 .helper_with_signature(
                     "widget_add",
                     Arc::new(|args| {
@@ -202,6 +211,48 @@ async fn checks_effective_package_registrations_and_nested_callback_scopes() {
     })
     .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn package_block_signatures_match_the_render_path() {
+    for (source, diagnostic) in [
+        ("@widget_wrap(title)<b>{{ title }}</b>@endwidget_wrap", None),
+        (
+            "@widget_wrap(7)<b>{{ title }}</b>@endwidget_wrap",
+            Some("argument-type"),
+        ),
+        (
+            "@widget_wrap()<b>{{ title }}</b>@endwidget_wrap",
+            Some("argument-count"),
+        ),
+        (
+            "@widget_wrap(title){{ missing }}@endwidget_wrap",
+            Some("missing"),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "page", source);
+        let app = app(root.path(), false, Arc::default());
+        let command = app.command("blade:check").await;
+        if let Some(diagnostic) = diagnostic {
+            command.assert_failed();
+            command.assert_output_contains(diagnostic);
+        } else {
+            command.assert_successful();
+        }
+        app.scope(async || {
+            let rendered = view("page", json!({"title": "<label>"})).render();
+            if diagnostic.is_some() {
+                assert!(rendered.is_err(), "{source}");
+            } else {
+                assert_eq!(
+                    rendered.unwrap().as_str(),
+                    "&lt;label&gt;<b>&lt;label&gt;</b>"
+                );
+            }
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

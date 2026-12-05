@@ -243,9 +243,16 @@ impl Run<'_, '_> {
                 } => {
                     self.legacy_component(kind, args, body, span, env);
                 }
-                NodeKind::Block { args, body, .. } => {
-                    for arg in args {
-                        self.expr(arg, env);
+                NodeKind::Block { kind, args, body } => {
+                    if let BlockKind::Custom(name) = kind
+                        && let Some(signature) =
+                            self.config.resolver.function_directive_signature(name)
+                    {
+                        self.check_signature(name, signature, args, span, env);
+                    } else {
+                        for arg in args {
+                            self.expr(arg, env);
+                        }
                     }
                     let mut local = env.clone();
                     self.nodes(body, &mut local);
