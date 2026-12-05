@@ -29,7 +29,7 @@ use crate::{
     finder::{Cache, FinderLoader, MailFormat, RootView, message},
     helpers::{self, HelperInputs, fault, owned_json},
     input,
-    nested::{RenderedView, take_pending_render},
+    nested::{Invocation, Prepared, RegionRenderer, RenderedView, take_pending_render},
     pagination::{PaginationRuntime, template_value},
     recipe::{BodyFingerprint, Capture, CapturedRecipe, RecipeData},
     trust::{Layers, data_field},
@@ -334,15 +334,25 @@ impl BladeEngine {
 
 impl Engine for BladeEngine {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
-        let pending = take_pending_render(template.name());
-        let discovery = crate::recipe::claim_budget(template.name());
-        let budget = discovery
+        let pending = match take_pending_render(template.name()) {
+            Some(pending) if matches!(pending.invocation, Invocation::Region) => {
+                let region = self.prepare_region(template)?;
+                return Ok(pending.complete(Prepared::Region(Box::new(region))));
+            }
+            pending => pending,
+        };
+        let explicit = pending
             .as_ref()
-            .or_else(|| pending.as_ref().and_then(|pending| pending.budget.as_ref()));
+            .and_then(|pending| match &pending.invocation {
+                Invocation::View(budget) => budget.as_ref(),
+                Invocation::Region => None,
+            });
+        let discovery = crate::recipe::claim_budget(template.name());
+        let budget = discovery.as_ref().or(explicit);
         let rendered = self.render_framework_template(template, budget)?;
         if let Some(pending) = pending {
             // Attest that the registered engine forwarded this invocation's Blade result.
-            return Ok(pending.complete(rendered));
+            return Ok(pending.complete(Prepared::View(rendered)));
         }
         Ok(match rendered {
             RenderedView::Html(html) => html,
@@ -353,6 +363,65 @@ impl Engine for BladeEngine {
 }
 
 impl BladeEngine {
+    fn prepare_region(&self, template: &Template<'_>) -> laravel::Result<RegionRenderer> {
+        let layers: Layers<'_> = template.data_layers().into();
+        for fields in [layers.shared, layers.request] {
+            input::validate_map(fields)?;
+        }
+        let loader = FinderLoader::for_region(
+            template.finder(),
+            template.debug(),
+            &self.cache,
+            self.locations.len(),
+        );
+        let mail = loader.mail;
+        let status = loader.status.clone();
+        let builder = self
+            .environment_builder(
+                loader,
+                HelperInputs {
+                    layers,
+                    config: template.config(),
+                    saved_input: None,
+                    current_input: None,
+                    token: None,
+                    explicit_facts: true,
+                },
+                false,
+                mail,
+            )
+            .map_err(|error| {
+                TemplateError::new(message(&error), template.path()).caused_by(error)
+            })?;
+        Ok(RegionRenderer {
+            environment: builder.limit_ceiling(self.options.limits).build(),
+            status,
+        })
+    }
+
+    fn environment_builder<'a>(
+        &self,
+        loader: FinderLoader<'a>,
+        inputs: HelperInputs<'_>,
+        plain_text: bool,
+        mail: MailFormat,
+    ) -> oxblade::error::Result<EnvironmentBuilder<FinderLoader<'a>>> {
+        let config = inputs.config;
+        let builder = helpers::register(
+            Environment::builder(loader)
+                .options(self.options)
+                .debug_directives(config.app.debug)
+                .shared_layers(3)
+                .plain_text(plain_text && mail == MailFormat::Html)
+                .condition_helper("feature")?,
+            self,
+            inputs,
+            #[cfg(feature = "mail")]
+            mail,
+        );
+        self.configure(self.translations.configure(builder, config)?)
+    }
+
     fn render_framework_template(
         &self,
         template: &Template<'_>,
@@ -514,31 +583,20 @@ impl BladeEngine {
         });
         let saved_snapshot = capture.and_then(|_| saved_input.clone());
         let token_snapshot = capture.and_then(|_| token.clone());
-        let mut builder = helpers::register(
-            Environment::builder(loader)
-                .options(self.options)
-                .debug_directives(config.app.debug)
-                .shared_layers(3)
-                .plain_text(plain_text && mail == MailFormat::Html)
-                .condition_helper("feature")
-                .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?,
-            self,
-            HelperInputs {
-                layers: source_layers,
-                config,
-                saved_input,
-                current_input: old_input,
-                token,
-            },
-            #[cfg(feature = "mail")]
-            mail,
-        );
-        builder = self
-            .translations
-            .configure(builder, config)
-            .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
         let builder = self
-            .configure(builder)
+            .environment_builder(
+                loader,
+                HelperInputs {
+                    layers: source_layers,
+                    config,
+                    saved_input,
+                    current_input: old_input,
+                    token,
+                    explicit_facts: false,
+                },
+                plain_text,
+                mail,
+            )
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
         // Never upgrade a plain-text producer to HTML, even if an extension changes mode.
         let env = if replay.is_some() && plain_text {

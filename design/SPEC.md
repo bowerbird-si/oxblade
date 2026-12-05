@@ -2384,7 +2384,9 @@ region pair may reuse names from an earlier region registration.
   key. For generated templates, register a logical key with a loader that serves the source
   on cold workers. Catalogue keys must resolve to current source bytes. An opaque
   anonymous component lookup cannot issue a selector. An explicit component alias can
-  supply a known key.
+  supply a known key. In Laravel, `render_region_with_request` uses the application's
+  registered Blade engine and finder to enter that same core path. The function takes the
+  update's request facts and does not render the caller or fall back to a full view.
 - `RegionState` is host-owned data, not a template variable. Nested invocations inherit it
   unless a prologue overrides it. View and directive callbacks can read request extensions
   attached with `RenderBudget::with_extension` on the request's budget handle.

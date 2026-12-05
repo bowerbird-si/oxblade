@@ -1078,6 +1078,19 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self
     }
 
+    /// Caps the configured resource limits without changing other rendering options.
+    ///
+    /// An adapter can apply this after extensions have configured the builder so
+    /// the resulting environment respects both sets of limits.
+    pub fn limit_ceiling(mut self, ceiling: Limits) -> Self {
+        let limits = &mut self.0.options.limits;
+        limits.depth = limits.depth.min(ceiling.depth);
+        limits.output = limits.output.min(ceiling.output);
+        limits.iterations = limits.iterations.min(ceiling.iterations);
+        limits.expansion = limits.expansion.min(ceiling.expansion);
+        self
+    }
+
     /// Enables template diagnostics with `@dump` and `@dd`. Off by default.
     pub fn debug_directives(mut self, enabled: bool) -> Self {
         self.0.debug_directives = enabled;

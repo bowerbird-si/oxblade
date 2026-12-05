@@ -72,6 +72,7 @@ pub(crate) struct HelperInputs<'a> {
     pub(crate) saved_input: Option<Map<String, Json>>,
     pub(crate) current_input: Option<&'a Map<String, Json>>,
     pub(crate) token: Option<String>,
+    pub(crate) explicit_facts: bool,
 }
 
 pub(crate) fn register<'a>(
@@ -86,6 +87,7 @@ pub(crate) fn register<'a>(
         saved_input,
         current_input,
         token,
+        explicit_facts,
     } = inputs;
     let auth_user = data_field(layers, &engine.auth_user).cloned().map(Arc::new);
     let guard_snapshot = auth_user.clone();
@@ -111,10 +113,6 @@ pub(crate) fn register<'a>(
     let form_errors = data_field(layers, "form_errors").cloned();
 
     builder = builder
-        .authentication(Arc::new(move |args| {
-            let user = guard_user(auth_user.as_deref(), args)?;
-            Ok(Value::Bool(user.is_some()))
-        }))
         .helper(
             "auth",
             Arc::new(move |args| {
@@ -122,29 +120,6 @@ pub(crate) fn register<'a>(
                 Ok(Value::object(Auth(user.cloned())))
             }),
         )
-        .authorization(Arc::new(move |args| {
-            let (name, subject) = match args {
-                [name] => (string(name)?, None),
-                [name, subject] => (string(name)?, Some(subject)),
-                _ => return Err(fault("an ability expects a name and optional subject")),
-            };
-            let key = if let Some(subject) = subject {
-                let key = ability_keys.get(name).map_or("id", String::as_str);
-                let value = match subject.type_name() {
-                    "map" => subject
-                        .field(key)
-                        .ok_or_else(|| fault("ability subject is missing its route key"))?,
-                    _ => subject.clone(),
-                };
-                if value.is_null() {
-                    return Err(fault("ability subject has a null route key"));
-                }
-                value.display()?
-            } else {
-                String::new()
-            };
-            framework(crate::ability(&snapshot, name, &key)).map(Value::Bool)
-        }))
         .helper(
             "feature",
             unary("feature", move |name| {
@@ -164,26 +139,6 @@ pub(crate) fn register<'a>(
                     .cloned()
                     .ok_or_else(|| fault("config key is not allowed"))?
                     .map(owned_json)
-            }),
-        )
-        .helper(
-            "old",
-            Arc::new(move |args| {
-                let (path, default) = match args {
-                    [path] => (string(path)?, Value::Null),
-                    [path, default] => (string(path)?, default.clone()),
-                    _ => return Err(fault("old expects a field and optional default")),
-                };
-                let value = current_input
-                    .as_ref()
-                    .and_then(|input| input_at(input, path))
-                    .or_else(|| saved_input.as_ref().and_then(|input| input_at(input, path)));
-                if let Some(value) = value {
-                    crate::input::validate(value)?;
-                    Ok(owned_json(value.clone()))
-                } else {
-                    Ok(default)
-                }
             }),
         )
         .helper(
@@ -208,15 +163,6 @@ pub(crate) fn register<'a>(
                     .and_then(|messages| messages.first())
                     .cloned()
                     .map_or(Value::Null, owned_json))
-            }),
-        )
-        .helper(
-            "csrf_token",
-            zero("csrf_token", move || {
-                token
-                    .clone()
-                    .map(Value::string)
-                    .ok_or_else(|| fault("CSRF requires a session token"))
             }),
         )
         .helper(
@@ -310,6 +256,68 @@ pub(crate) fn register<'a>(
                 Ok(laravel::view::csp_nonce().map_or(Value::Null, Value::string))
             }),
         );
+
+    // For selected regions these facts come from the supplied core request, not
+    // the dispatch view's Laravel snapshots. App and package overrides still apply.
+    if !explicit_facts {
+        builder = builder
+            .authentication(Arc::new(move |args| {
+                let user = guard_user(auth_user.as_deref(), args)?;
+                Ok(Value::Bool(user.is_some()))
+            }))
+            .authorization(Arc::new(move |args| {
+                let (name, subject) = match args {
+                    [name] => (string(name)?, None),
+                    [name, subject] => (string(name)?, Some(subject)),
+                    _ => return Err(fault("an ability expects a name and optional subject")),
+                };
+                let key = if let Some(subject) = subject {
+                    let key = ability_keys.get(name).map_or("id", String::as_str);
+                    let value = match subject.type_name() {
+                        "map" => subject
+                            .field(key)
+                            .ok_or_else(|| fault("ability subject is missing its route key"))?,
+                        _ => subject.clone(),
+                    };
+                    if value.is_null() {
+                        return Err(fault("ability subject has a null route key"));
+                    }
+                    value.display()?
+                } else {
+                    String::new()
+                };
+                framework(crate::ability(&snapshot, name, &key)).map(Value::Bool)
+            }))
+            .helper(
+                "old",
+                Arc::new(move |args| {
+                    let (path, default) = match args {
+                        [path] => (string(path)?, Value::Null),
+                        [path, default] => (string(path)?, default.clone()),
+                        _ => return Err(fault("old expects a field and optional default")),
+                    };
+                    let value = current_input
+                        .as_ref()
+                        .and_then(|input| input_at(input, path))
+                        .or_else(|| saved_input.as_ref().and_then(|input| input_at(input, path)));
+                    if let Some(value) = value {
+                        crate::input::validate(value)?;
+                        Ok(owned_json(value.clone()))
+                    } else {
+                        Ok(default)
+                    }
+                }),
+            )
+            .helper(
+                "csrf_token",
+                zero("csrf_token", move || {
+                    token
+                        .clone()
+                        .map(Value::string)
+                        .ok_or_else(|| fault("CSRF requires a session token"))
+                }),
+            );
+    }
 
     // The engine is invoked inside a Laravel context by View::render and the mail renderer.
     if Context::current().is_some() {

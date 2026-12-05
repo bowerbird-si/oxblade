@@ -232,6 +232,38 @@ The result is `RenderedView::Html` for trusted markup or
 component, `write_to` forwards markup unchanged and escapes plain text.
 Ordinary `View::render()` calls still start an independent render.
 
+### Render a saved region in Laravel
+
+When you mount a region, save `region.selection().cloned()` in trusted host
+state. On an update, pass it to the registered Blade engine without rendering
+its surrounding view. The defining source can be an include or a component
+with an explicit alias, as long as its loader key was registered with
+`region_view`.
+
+```rust
+use oxblade::{engine::RequestContext, region::{RegionSelection, RegionState}};
+use oxblade_laravel::{RenderedView, render_region_with_request};
+
+fn update(
+    selection: &RegionSelection,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+) -> laravel::Result<RenderedView> {
+    render_region_with_request(selection, state, request)
+}
+```
+
+Register the engine with `BladeServiceProvider` and call this function inside
+the Laravel application. The selected callback receives the supplied request
+facts and host state instead of the original view's locals. Laravel-specific
+helpers such as `route()` still use the current application context. Forward a
+callback's request to keep its active budget, or use
+`RenderBudget::from_shared(&shared)` to draw from an existing shared allowance.
+Attaching a `RenderState` shares stacks and once keys. Missing, stale, and
+incompatible selections return a load error without falling back to a full
+render. Use `RenderedView::write_to` when inserting the result in HTML so any
+plain text is escaped.
+
 ## Register function block directives
 
 Register matching names with `block_directive_fn("wrap", "endwrap", callback)` to

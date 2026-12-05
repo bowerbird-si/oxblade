@@ -82,10 +82,10 @@ struct Compiled {
 
 /// Resolves sources for one render using Laravel's registered view finder.
 pub struct FinderLoader<'a> {
-    finder: Option<&'a ViewFinder>,
+    finder: Option<Arc<ViewFinder>>,
     locations: usize,
     debug: bool,
-    root_name: &'a str,
+    root_name: Option<&'a str>,
     root: Option<Source>,
     programs: Arc<Programs>,
     pub(crate) status: Rc<RenderStatus>,
@@ -136,10 +136,10 @@ impl<'a> FinderLoader<'a> {
                 })
         })?;
         Ok(Self {
-            finder: Some(finder),
+            finder: Some(Arc::clone(finder)),
             locations,
             debug,
-            root_name: name,
+            root_name: Some(name),
             root,
             programs,
             status: Rc::default(),
@@ -156,10 +156,10 @@ impl<'a> FinderLoader<'a> {
         locations: usize,
     ) -> Self {
         Self {
-            finder: Some(finder),
+            finder: Some(Arc::clone(finder)),
             locations,
             debug,
-            root_name: name,
+            root_name: Some(name),
             root: Some(root),
             programs: cache.for_finder(finder),
             status: Rc::default(),
@@ -171,12 +171,32 @@ impl<'a> FinderLoader<'a> {
         self.root.clone()
     }
 
+    // A selection must be checked against the current source, not a root snapshot
+    // or the production byte cache. Exact compiled programs can still be reused.
+    pub(crate) fn for_region(
+        finder: &Arc<ViewFinder>,
+        debug: bool,
+        cache: &Cache,
+        locations: usize,
+    ) -> FinderLoader<'static> {
+        FinderLoader {
+            finder: Some(Arc::clone(finder)),
+            locations,
+            debug,
+            root_name: None,
+            root: None,
+            programs: cache.for_finder(finder),
+            status: Rc::default(),
+            mail: MailFormat::Html,
+        }
+    }
+
     pub(crate) fn for_check() -> Self {
         Self {
             finder: None,
             locations: 0,
             debug: true,
-            root_name: "",
+            root_name: None,
             root: None,
             programs: Arc::default(),
             status: Rc::default(),
@@ -185,7 +205,7 @@ impl<'a> FinderLoader<'a> {
     }
 
     fn find_file(&self, name: &str) -> Result<Option<ViewFile>> {
-        let Some(finder) = self.finder else {
+        let Some(finder) = &self.finder else {
             return Ok(None);
         };
         match finder.find_with(name, EXTENSIONS) {
@@ -302,7 +322,7 @@ impl Loader for FinderLoader<'_> {
     }
 
     fn find(&self, name: &str) -> Result<Option<Source>> {
-        if name == self.root_name {
+        if Some(name) == self.root_name {
             return Ok(self.root.clone());
         }
         let text_mail = match self.mail {
@@ -317,7 +337,9 @@ impl Loader for FinderLoader<'_> {
         };
         let source = self
             .programs
-            .source(&key, self.debug, || self.resolve(name))?;
+            .source(&key, self.debug || self.root_name.is_none(), || {
+                self.resolve(name)
+            })?;
         if source.is_some() && name == "mail::layout" {
             self.status.used_mail_layout.set(true);
         }

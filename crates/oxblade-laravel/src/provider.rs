@@ -102,6 +102,11 @@ where
             let _ = self.blade.set(Arc::clone(&blade));
             app.instance(crate::commands::CommandEngine(blade));
         }
+        // Laravel only exposes the active engine and finder during view dispatch.
+        app.views().namespace(
+            crate::nested::REGION_NAMESPACE,
+            laravel::embed!("resources/region"),
+        );
         app.views().engine("blade.html", engine);
     }
 

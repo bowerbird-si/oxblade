@@ -4,13 +4,18 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use laravel::view::{Html, View};
+use laravel::view::{Html, TemplateError, View, view};
 use oxblade::{
-    engine::{RenderBudget, RequestContext},
+    engine::{Environment, RenderBudget, RequestContext},
     extend::Output,
+    region::{RegionSelection, RegionState},
 };
 
-/// The result of rendering a Blade view with an explicit request.
+use crate::finder::{FinderLoader, RenderStatus, message};
+
+pub(crate) const REGION_NAMESPACE: &str = "oxblade-region";
+
+/// The result of rendering a Blade view or region with an explicit request.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RenderedView {
     /// Already rendered, trusted HTML.
@@ -73,22 +78,116 @@ pub fn render_view_with_request(
     view: &View,
     request: &RequestContext<'_>,
 ) -> laravel::Result<RenderedView> {
-    laravel::context::Context::current()
-        .ok_or_else(|| crate::fail("rendering a view requires a Laravel application context"))?;
+    require_application()?;
     for (_, value) in view.data().iter() {
         crate::input::validate(value)?;
     }
     // A caller can reenter the original View. Only this invocation can render its
     // private copy, whose live name allocation Laravel borrows for Template::name.
-    let view = view.clone();
+    match dispatch(&view.clone(), Invocation::View(request.budget.clone()))? {
+        Prepared::View(rendered) => Ok(rendered),
+        Prepared::Region(_) => Err(crate::fail("expected an explicit Blade view render")),
+    }
+}
+
+/// Renders only the selected region through the application's registered Blade engine.
+///
+/// Keep the selection from the mount-time callback in trusted host state. The
+/// defining source can be an include or component. Its surrounding template is
+/// not executed and supplies no view locals. The region callback receives the
+/// supplied state, request facts and effective budget, including any shared
+/// allowance or attached render state. Both engine and environment limits apply.
+///
+/// Requires registration through [`crate::BladeServiceProvider`]. The result
+/// distinguishes trusted HTML from unescaped plain text.
+///
+/// # Example
+///
+/// ```
+/// use oxblade::{engine::RequestContext, region::{RegionSelection, RegionState}};
+/// use oxblade_laravel::{RenderedView, render_region_with_request};
+///
+/// fn update(selection: &RegionSelection, request: &RequestContext<'_>)
+///     -> laravel::Result<RenderedView>
+/// {
+///     render_region_with_request(selection, &RegionState::default(), request)
+/// }
+/// ```
+///
+/// # Errors
+/// Returns the core load error for a missing, stale or incompatible selection,
+/// or a render error. Also fails outside a Laravel application or when the
+/// registered engine does not forward the private Blade dispatch result.
+pub fn render_region_with_request(
+    selection: &RegionSelection,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+) -> laravel::Result<RenderedView> {
+    require_application()?;
+    let dispatch_view = view(format!("{REGION_NAMESPACE}::dispatch.blade.html"), ());
+    let Prepared::Region(renderer) = dispatch(&dispatch_view, Invocation::Region)? else {
+        return Err(crate::fail("expected an explicit Blade region render"));
+    };
+    renderer.render(selection, state, request)
+}
+
+fn require_application() -> laravel::Result<()> {
+    laravel::context::Context::current()
+        .ok_or_else(|| crate::fail("rendering a view requires a Laravel application context"))?;
+    Ok(())
+}
+
+pub(crate) struct RegionRenderer {
+    pub(crate) environment: Environment<FinderLoader<'static>>,
+    pub(crate) status: Rc<RenderStatus>,
+}
+
+impl RegionRenderer {
+    fn render(
+        self,
+        selection: &RegionSelection,
+        state: &RegionState,
+        request: &RequestContext<'_>,
+    ) -> laravel::Result<RenderedView> {
+        let rendered = self
+            .environment
+            .render_region(selection, state, request)
+            .map_err(|error| {
+                self.status.diagnosis.take().unwrap_or_else(|| {
+                    let path = error
+                        .chain
+                        .first()
+                        .map_or("<Blade region>", |frame| &frame.name);
+                    TemplateError::new(message(&error), path).caused_by(error)
+                })
+            })?;
+        Ok(if self.environment.is_plain_text() {
+            RenderedView::PlainText(rendered)
+        } else {
+            RenderedView::Html(Html::raw(rendered))
+        })
+    }
+}
+
+pub(crate) enum Invocation {
+    View(Option<RenderBudget>),
+    Region,
+}
+
+pub(crate) enum Prepared {
+    View(RenderedView),
+    Region(Box<RegionRenderer>),
+}
+
+fn dispatch(view: &View, invocation: Invocation) -> laravel::Result<Prepared> {
     let result = Rc::new(Cell::new(None));
-    let invocation = NEXT_INVOCATION
+    let id = NEXT_INVOCATION
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .map_err(|_| crate::fail("explicit Blade invocation identities exhausted"))?;
-    let carrier = format!("<!--oxblade:explicit-render:{invocation}-->");
+    let carrier = format!("<!--oxblade:explicit-render:{id}-->");
     let pending = PendingRender {
-        target: LiveViewIdentity::of(&view),
-        budget: request.budget.clone(),
+        target: LiveViewIdentity::of(view),
+        invocation,
         result: Rc::clone(&result),
         carrier: carrier.clone(),
     };
@@ -107,23 +206,23 @@ pub fn render_view_with_request(
 
 static NEXT_INVOCATION: AtomicU64 = AtomicU64::new(0);
 
-// View::render owns Template creation and has no engine-argument hook. Transfer only the
-// owned budget handle, not the request's borrowed values. Take it at engine entry so
-// further Laravel renders from callbacks only inherit when they explicitly ask to.
-// RestorePending makes the slot a stack of invocations, exposing only the innermost.
+// View::render owns Template creation and has no engine-argument hook. Transfer only
+// an owned operation. A view transfers its budget. A region retrieves the configured
+// environment, then calls core with the borrowed request after the carrier is verified.
+// Take the operation at engine entry. Only the innermost invocation is visible.
 thread_local! {
     static PENDING: RefCell<Option<PendingRender>> = const { RefCell::new(None) };
 }
 
 pub(crate) struct PendingRender {
     target: LiveViewIdentity,
-    pub(crate) budget: Option<RenderBudget>,
-    result: Rc<Cell<Option<RenderedView>>>,
+    pub(crate) invocation: Invocation,
+    result: Rc<Cell<Option<Prepared>>>,
     carrier: String,
 }
 
 impl PendingRender {
-    pub(crate) fn complete(self, rendered: RenderedView) -> Html {
+    pub(crate) fn complete(self, rendered: Prepared) -> Html {
         self.result.set(Some(rendered));
         Html::raw(self.carrier)
     }

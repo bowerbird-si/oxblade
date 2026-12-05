@@ -13,6 +13,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Share an output, iteration, and expansion allowance across synchronous renders and
   async suspension points with `engine::SharedBudget`. A Laravel `RecordedView` charges
   its initial render to that allowance when it is installed as a request extension.
+- Render a saved Blade region through the registered Laravel engine with
+  `oxblade_laravel::render_region_with_request`, without running its surrounding view.
 
 - Add an opt-in cumulative evaluation work allowance for engine dispatch, collection
   operations and text construction. In 0.3.x work is metered but unlimited unless the host
