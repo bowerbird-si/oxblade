@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -13,13 +13,11 @@ use laravel::{
     view::{Html, TemplateError, View, ViewFinder},
 };
 use oxblade::{
-    engine::{Environment, RenderBudget, RequestContext},
+    engine::{RenderBudget, RequestContext},
     error::{Error, ErrorKind},
     extend::Output,
-    region::{RegionIdentity, RegionSelection, RegionState},
+    region::{RegionEntry, RegionIdentity, RegionSelection, RegionState},
 };
-
-use crate::finder::{FinderLoader, RenderStatus, message};
 
 /// The result of rendering a Blade view or region with an explicit request.
 #[derive(Debug, PartialEq, Eq)]
@@ -133,15 +131,19 @@ pub fn render_region_with_request(
 ) -> laravel::Result<RenderedView> {
     require_application()?;
     let config = laravel::config();
-    let origin = config
-        .get::<RegionOrigins>()
-        .and_then(|origins| origins.current(selection));
+    let origin = RegionOrigins::current(&config, selection);
+    let budget = origin.as_ref().map_or_else(
+        || {
+            request
+                .budget
+                .clone()
+                .unwrap_or_else(|| RenderBudget::new(Default::default()))
+        },
+        |(engine, _)| engine.region_budget(request),
+    );
+    let entry = RegionEntry::charge(budget)
+        .map_err(|error| TemplateError::new(&error.message, "<Blade region>").caused_by(error))?;
     let Some((engine, finder)) = origin else {
-        // There is no matching environment to enter. Spend the same entry
-        // unit as core before reporting an invalid selection.
-        if let Some(budget) = &request.budget {
-            budget.charge_expansion(1)?;
-        }
         return Err(
             TemplateError::new("missing or stale region selection", "<Blade region>")
                 .caused_by(Error::new(
@@ -152,67 +154,54 @@ pub fn render_region_with_request(
                 .into(),
         );
     };
-    engine
-        .prepare_region(&finder, &config, selection, request)?
-        .render(selection, state, request)
+    engine.render_selected(&finder, &config, selection, state, request, entry)
 }
 
-// Registration is private and is limited to a directly registered BladeEngine.
-// A custom engine wrapper might enforce its own policy in Engine::render. A
-// selected update must not bypass that wrapper by calling the BladeEngine inside it.
-#[derive(Default)]
-pub(crate) struct RegionOrigins(Mutex<Option<RegionOrigin>>);
+// Only a directly registered BladeEngine can record a mount. This registry is
+// weak and keyed by the live application, not by cloned Config sections.
+pub(crate) struct RegionOrigins;
+static ORIGINS: Mutex<Vec<RegionOrigin>> = Mutex::new(Vec::new());
 
 struct RegionOrigin {
-    engine: Arc<crate::BladeEngine>,
-    finder: Option<(Arc<ViewFinder>, RegionIdentity)>,
+    app: Weak<Config>,
+    engine: Weak<crate::BladeEngine>,
+    finder: Weak<ViewFinder>,
+    identity: RegionIdentity,
 }
 
 impl RegionOrigins {
-    pub(crate) fn install(config: &Config, engine: Option<&Arc<crate::BladeEngine>>) {
-        if let Some(origins) = config.get::<Self>() {
-            let replaced = std::mem::replace(
-                &mut *origins.0.lock().unwrap_or_else(PoisonError::into_inner),
-                engine.map(|engine| RegionOrigin {
-                    engine: Arc::clone(engine),
-                    finder: None,
-                }),
-            );
-            drop(replaced);
-        }
-    }
-
     pub(crate) fn record(
-        config: &Config,
+        app: &Arc<Config>,
         finder: &Arc<ViewFinder>,
         identity: RegionIdentity,
-        engine: RegionIdentity,
+        engine: &Weak<crate::BladeEngine>,
     ) {
-        let Some(origins) = config.get::<Self>() else {
-            return;
-        };
-        let mut current = origins.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(origin) = current.as_mut()
-            && origin.engine.registration_identity.matches(engine)
-            && origin
-                .finder
-                .as_ref()
-                .is_none_or(|(_, previous)| *previous != identity)
+        let app = Arc::downgrade(app);
+        let mut origins = ORIGINS.lock().unwrap_or_else(PoisonError::into_inner);
+        origins.retain(|origin| origin.app.strong_count() > 0 && origin.engine.strong_count() > 0);
+        if !origins
+            .iter()
+            .any(|origin| origin.app.ptr_eq(&app) && origin.identity.matches(identity))
         {
-            origin.finder = Some((Arc::clone(finder), identity));
+            origins.push(RegionOrigin {
+                app,
+                engine: engine.clone(),
+                finder: Arc::downgrade(finder),
+                identity,
+            });
         }
     }
 
     fn current(
-        &self,
+        app: &Arc<Config>,
         selection: &RegionSelection,
     ) -> Option<(Arc<crate::BladeEngine>, Arc<ViewFinder>)> {
-        let current = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let origin = current.as_ref()?;
-        let (finder, identity) = origin.finder.as_ref()?;
-        selection
-            .belongs_to(*identity)
-            .then(|| (Arc::clone(&origin.engine), Arc::clone(finder)))
+        let app = Arc::downgrade(app);
+        let origins = ORIGINS.lock().unwrap_or_else(PoisonError::into_inner);
+        let origin = origins
+            .iter()
+            .find(|origin| origin.app.ptr_eq(&app) && selection.belongs_to(origin.identity))?;
+        Some((origin.engine.upgrade()?, origin.finder.upgrade()?))
     }
 }
 
@@ -220,38 +209,6 @@ fn require_application() -> laravel::Result<()> {
     Context::current()
         .ok_or_else(|| crate::fail("rendering a view requires a Laravel application context"))?;
     Ok(())
-}
-
-pub(crate) struct RegionRenderer {
-    pub(crate) environment: Environment<FinderLoader<'static>>,
-    pub(crate) status: Rc<RenderStatus>,
-}
-
-impl RegionRenderer {
-    fn render(
-        self,
-        selection: &RegionSelection,
-        state: &RegionState,
-        request: &RequestContext<'_>,
-    ) -> laravel::Result<RenderedView> {
-        let rendered = self
-            .environment
-            .render_region(selection, state, request)
-            .map_err(|error| {
-                self.status.diagnosis.take().unwrap_or_else(|| {
-                    let path = error
-                        .chain
-                        .first()
-                        .map_or("<Blade region>", |frame| &frame.name);
-                    TemplateError::new(message(&error), path).caused_by(error)
-                })
-            })?;
-        Ok(if self.environment.is_plain_text() {
-            RenderedView::PlainText(rendered)
-        } else {
-            RenderedView::Html(Html::raw(rendered))
-        })
-    }
 }
 
 fn dispatch(view: &View, budget: Option<RenderBudget>) -> laravel::Result<RenderedView> {

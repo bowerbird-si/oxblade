@@ -198,6 +198,18 @@ pub trait Loader {
     /// those keys must return current source bytes so the engine can reject stale selections.
     fn load(&self, name: &str) -> Result<Source>;
 
+    /// Records whether a bound selection used the loader's separate root lookup.
+    #[doc(hidden)]
+    fn region_root_lookup(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Reopens a bound selection using the same lookup that minted it.
+    #[doc(hidden)]
+    fn load_region_source(&self, name: &str, _root_lookup: bool) -> Result<Source> {
+        self.load(name)
+    }
+
     /// Compiles a prepared source or reuses a program for its exact source and span file ID.
     ///
     /// The default [`Self::compile_with_config`] uses this hook only for the

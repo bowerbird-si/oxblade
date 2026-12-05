@@ -392,7 +392,9 @@ impl RenderRecipe {
 
     /// Calls back with the original request facts and no shared budget or stack state.
     ///
-    /// Set the context's budget inside the callback to share counters and stack state.
+    /// If adapter facts need a typed attachment, the context has a fresh local
+    /// budget carrying them. Forward it to preserve the original Blade helpers.
+    /// This does not share the recorded render's counters or stack state.
     ///
     /// # Errors
     ///
@@ -403,14 +405,30 @@ impl RenderRecipe {
     ) -> laravel::Result<T> {
         let recipe = self.current()?;
         let data = &recipe.data;
-        Ok(consume(request_context(
+        let mut request = request_context(
             data.layers(),
             &recipe.engine.auth_user,
             data.config.app.env.as_str(),
             &data.session,
             &data.context,
             data.locale.clone(),
-        )))
+        );
+        let facts = crate::helpers::HelperFacts::from_view(
+            data.layers(),
+            &recipe.engine.auth_user,
+            data.old_input.as_ref(),
+            data.saved_input.clone().map(Arc::new),
+            data.token.clone(),
+        );
+        if data.selected_updates && facts.needs_attachment() {
+            request.budget = Some(
+                recipe
+                    .engine
+                    .region_budget(&request)
+                    .with_extension(Arc::new(facts)),
+            );
+        }
+        Ok(consume(request))
     }
 
     /// Renders the recorded view and fragment again, with an explicit request context.
@@ -442,6 +460,8 @@ pub(crate) struct RecipeData {
     pub(crate) config: Arc<Config>,
     pub(crate) block: Option<String>,
     pub(crate) plain_text: bool,
+    pub(crate) is_mail: bool,
+    pub(crate) selected_updates: bool,
     pub(crate) shared: Map<String, Value>,
     pub(crate) request: Map<String, Value>,
     pub(crate) view: Map<String, Value>,

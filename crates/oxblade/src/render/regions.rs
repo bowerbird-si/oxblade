@@ -28,9 +28,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         mut self,
         selection: &RegionSelection,
         state: &RegionState,
+        precharged: bool,
     ) -> Result<String> {
         // Charge even an invalid selection, before any loader or compilation work.
-        self.budget.charge_expansion(1)?;
+        if !precharged {
+            self.budget.charge_expansion(1)?;
+        }
         let _depth = self.budget.enter_view(None)?;
         let result = self.selected_region(selection, state);
         result.map_err(|error| self.diagnostic(error))
@@ -42,18 +45,24 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &RegionState,
     ) -> Result<String> {
         let key = selection.view.0.as_ref();
-        let bound = match self.env.region_identity {
-            Some(identity) => selection.belongs_to(identity),
-            None => selection.identity.is_none(),
+        let origin_matches = match (self.env.region_identity, &selection.bound) {
+            (Some(identity), Some(bound)) => {
+                bound.identity.matches(identity) && bound.plain_text == self.env.is_plain_text()
+            }
+            (None, None) => true,
+            _ => false,
         };
-        if !bound
-            || selection.is_plain_text() != self.env.is_plain_text()
+        if !origin_matches
             || !self.env.extensions.region_views.contains(key)
             || self.env.directives.compile_config != selection.config
         {
             return Err(invalid_selection());
         }
-        let source = self.env.loader.load(key)?;
+        let source = if let Some(bound) = &selection.bound {
+            self.env.loader.load_region_source(key, bound.root_lookup)?
+        } else {
+            self.env.loader.load(key)?
+        };
         self.frames.push(Frame {
             name: source.name.clone(),
             span: None,
@@ -124,8 +133,14 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let (source_revision, revision) = owner.revision?;
             let key = self.env.extensions.region_views.get(key)?;
             Some(RegionSelection {
-                identity: self.env.region_identity,
-                plain_text: self.env.is_plain_text(),
+                bound: self
+                    .env
+                    .region_identity
+                    .map(|identity| crate::region::BoundRegion {
+                        identity,
+                        plain_text: self.env.is_plain_text(),
+                        root_lookup: self.env.loader.region_root_lookup(key),
+                    }),
                 view: TrustedViewKey(Arc::clone(key)),
                 source_revision,
                 revision,
@@ -368,8 +383,7 @@ mod tests {
         let opener = syntax.opener;
         for (entry, kind) in [(1, "part"), (0, "other")] {
             let selection = RegionSelection {
-                identity: env.region_identity,
-                plain_text: env.is_plain_text(),
+                bound: None,
                 view: TrustedViewKey(Arc::from("page")),
                 source_revision,
                 revision,

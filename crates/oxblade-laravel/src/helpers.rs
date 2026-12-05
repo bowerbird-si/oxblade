@@ -66,71 +66,97 @@ fn context(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) struct ViewFacts {
-    pub(crate) abilities: Json,
-    pub(crate) features: Option<Json>,
-    pub(crate) route_alias: Option<Json>,
-    pub(crate) current_input: Option<Map<String, Json>>,
-    pub(crate) saved_input: Option<Arc<Map<String, Json>>>,
+#[derive(Clone, Default)]
+pub(crate) struct HelperFacts {
+    user: Option<Json>,
+    abilities: Option<Json>,
+    global_abilities: BTreeMap<String, bool>,
+    features: Option<Json>,
+    route_alias: Option<String>,
+    errors: Option<Json>,
+    form_errors: Option<Json>,
+    current_input: Option<Arc<Map<String, Json>>>,
+    saved_input: Option<Arc<Map<String, Json>>>,
+    token: Option<String>,
 }
 
-pub(crate) struct SelectedFacts {
-    pub(crate) layers: Map<String, Json>,
-    pub(crate) old_input: Map<String, Json>,
-    pub(crate) saved_input: Option<Arc<Map<String, Json>>>,
-}
+impl HelperFacts {
+    pub(crate) fn from_view(
+        layers: Layers<'_>,
+        auth_key: &str,
+        old_input: Option<&Map<String, Json>>,
+        saved_input: Option<Arc<Map<String, Json>>>,
+        token: Option<String>,
+    ) -> Self {
+        Self {
+            user: data_field(layers, auth_key).cloned(),
+            abilities: data_field(layers, "abilities").cloned(),
+            features: data_field(layers, "features").cloned(),
+            route_alias: layers
+                .request
+                .get(ROUTE_ALIAS_KEY)
+                .and_then(Json::as_str)
+                .map(str::to_owned),
+            errors: data_field(layers, "errors").cloned(),
+            form_errors: data_field(layers, "form_errors").cloned(),
+            current_input: old_input.cloned().map(Arc::new),
+            saved_input,
+            token,
+            ..Self::default()
+        }
+    }
 
-impl SelectedFacts {
-    pub(crate) fn new(request: &RequestContext<'_>, auth_key: &str) -> Result<Self> {
-        let mut layers = Map::new();
-        if let Some(user) = &request.user {
-            layers.insert(auth_key.into(), request_json(user)?);
-        }
-        let forwarded = request.extension::<ViewFacts>();
-        let abilities = match request.extension::<crate::Abilities>() {
-            Some(abilities) => {
-                serde_json::to_value(abilities).map_err(|error| fault(error.to_string()))?
-            }
-            None => forwarded.map_or(Json::Null, |facts| facts.abilities.clone()),
-        };
-        layers.insert("abilities".into(), abilities);
-        let form_errors = facts_map(&request.errors)?;
-        if let Some(default) = form_errors.get("default") {
-            layers.insert("errors".into(), default.clone());
-        }
-        layers.insert("form_errors".into(), Json::Object(form_errors));
-        for (key, value) in [
-            (
-                "features",
-                forwarded.and_then(|facts| facts.features.as_ref()),
-            ),
-            (
-                ROUTE_ALIAS_KEY,
-                forwarded.and_then(|facts| facts.route_alias.as_ref()),
-            ),
-        ] {
-            // Inline helpers read view layers, not application context keys.
-            let value = if forwarded.is_some() {
-                value.cloned()
-            } else {
-                request.context.get(key).map(request_json).transpose()?
-            };
-            if let Some(value) = value {
-                layers.insert(key.into(), value);
-            }
-        }
-        let old_input = if request.old_input.is_empty() {
-            forwarded
-                .and_then(|facts| facts.current_input.clone())
-                .unwrap_or_default()
+    pub(crate) fn from_request(request: &RequestContext<'_>) -> Result<Self> {
+        let mut facts = if let Some(view) = request.extension::<Arc<Self>>() {
+            // Inline resolution already chose the view's policy, features,
+            // default errors and named bags over any inherited attachment.
+            (**view).clone()
         } else {
-            facts_map(&request.old_input)?
+            let form_errors = facts_map(&request.errors)?;
+            Self {
+                user: request.user.as_ref().map(request_json).transpose()?,
+                abilities: request
+                    .extension::<crate::Abilities>()
+                    .map(serde_json::to_value)
+                    .transpose()
+                    .map_err(|error| fault(error.to_string()))?,
+                features: request
+                    .context
+                    .get("features")
+                    .map(request_json)
+                    .transpose()?,
+                route_alias: request
+                    .context
+                    .get(ROUTE_ALIAS_KEY)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                errors: form_errors.get("default").cloned(),
+                form_errors: (!form_errors.is_empty()).then_some(Json::Object(form_errors)),
+                token: request
+                    .session
+                    .get("_token")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                ..Self::default()
+            }
         };
-        Ok(Self {
-            layers,
-            old_input,
-            saved_input: forwarded.and_then(|facts| facts.saved_input.clone()),
-        })
+        if !request.old_input.is_empty() {
+            facts.current_input = Some(Arc::new(facts_map(&request.old_input)?));
+        }
+        for (name, allowed) in &request.abilities {
+            facts.global_abilities.insert(name.clone(), *allowed);
+        }
+        Ok(facts)
+    }
+
+    pub(crate) fn needs_attachment(&self) -> bool {
+        self.abilities.is_some()
+            || self.features.is_some()
+            || self.route_alias.is_some()
+            || self.errors.is_some()
+            || self.form_errors.is_some()
+            || self.current_input.is_some()
+            || self.saved_input.is_some()
     }
 }
 
@@ -145,33 +171,22 @@ fn request_json(value: &Value<'_>) -> Result<Json> {
     encode_json(value).and_then(crate::input::check_owned)
 }
 
-pub(crate) struct HelperInputs<'a> {
-    pub(crate) layers: Layers<'a>,
-    pub(crate) config: &'a Config,
-    pub(crate) saved_input: Option<Arc<Map<String, Json>>>,
-    pub(crate) current_input: Option<&'a Map<String, Json>>,
-    pub(crate) global_abilities: BTreeMap<String, bool>,
-    pub(crate) token: Option<String>,
-}
-
 pub(crate) fn register<'a>(
     mut builder: EnvironmentBuilder<FinderLoader<'a>>,
     engine: &BladeEngine,
-    inputs: HelperInputs<'_>,
+    config: &Config,
+    facts: &HelperFacts,
     #[cfg(feature = "mail")] mail: crate::finder::MailFormat,
 ) -> EnvironmentBuilder<FinderLoader<'a>> {
-    let HelperInputs {
-        layers,
-        config,
-        saved_input,
-        current_input,
-        global_abilities,
-        token,
-    } = inputs;
-    let auth_user = data_field(layers, &engine.auth_user).cloned().map(Arc::new);
+    let auth_user = facts.user.clone().map(Arc::new);
     let guard_snapshot = auth_user.clone();
-    let features = data_field(layers, "features").cloned().unwrap_or_default();
-    let snapshot = data_field(layers, "abilities").cloned().unwrap_or_default();
+    let features = facts.features.clone().unwrap_or_default();
+    let snapshot = facts.abilities.clone().unwrap_or_default();
+    let global_abilities = facts.global_abilities.clone();
+    let alias = facts.route_alias.clone();
+    let current_input = facts.current_input.clone();
+    let saved_input = facts.saved_input.clone();
+    let token = facts.token.clone();
     let ability_keys = Arc::clone(&engine.ability_keys);
     let config: Arc<BTreeMap<String, Result<Json>>> = Arc::new(
         engine
@@ -180,16 +195,10 @@ pub(crate) fn register<'a>(
             .map(|(name, read)| (name.clone(), crate::input::check_owned(read(config))))
             .collect(),
     );
-    let current_input = current_input.cloned();
-    let alias = layers
-        .request
-        .get(ROUTE_ALIAS_KEY)
-        .and_then(Json::as_str)
-        .map(str::to_owned);
     let routes = Arc::clone(&engine.routes);
     let assets = engine.assets.clone();
-    let errors = data_field(layers, "errors").cloned();
-    let form_errors = data_field(layers, "form_errors").cloned();
+    let errors = facts.errors.clone();
+    let form_errors = facts.form_errors.clone();
 
     builder = builder
         .authentication(Arc::new(move |args| {
@@ -227,9 +236,10 @@ pub(crate) fn register<'a>(
                 if let Some(allowed) = global_abilities.get(name) {
                     return Ok(Value::Bool(*allowed));
                 }
-                String::new()
+                return framework(crate::abilities::global_ability(&snapshot, name))
+                    .map(Value::Bool);
             };
-            framework(crate::ability(&snapshot, name, &key)).map(Value::Bool)
+            framework(crate::abilities::subject_ability(&snapshot, name, &key)).map(Value::Bool)
         }))
         .helper(
             "feature",

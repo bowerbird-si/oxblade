@@ -65,6 +65,7 @@ impl Cache {
 pub(crate) struct Programs {
     identity: RegionIdentity,
     sources: RwLock<HashMap<String, Source>>,
+    root_sources: RwLock<HashMap<String, Source>>,
     compiled: RwLock<HashMap<CompiledKey, Compiled>>,
 }
 
@@ -89,6 +90,7 @@ pub struct FinderLoader<'a> {
     debug: bool,
     root_name: Option<&'a str>,
     root: Option<Source>,
+    selected_root: RefCell<Option<(String, Source)>>,
     programs: Arc<Programs>,
     pub(crate) status: Rc<RenderStatus>,
     pub(crate) mail: MailFormat,
@@ -134,7 +136,7 @@ impl<'a> FinderLoader<'a> {
             source,
         } = input;
         let programs = cache.for_finder(finder);
-        let root = programs.source(name, debug, || {
+        let root = programs.source(name, debug, true, || {
             source()
                 .map(|text| Some(Source::new(path.to_string_lossy(), text.as_ref())))
                 .map_err(|error| {
@@ -147,6 +149,7 @@ impl<'a> FinderLoader<'a> {
             debug,
             root_name: Some(name),
             root,
+            selected_root: RefCell::default(),
             programs,
             status: Rc::default(),
             mail,
@@ -167,6 +170,7 @@ impl<'a> FinderLoader<'a> {
             debug,
             root_name: Some(name),
             root: Some(root),
+            selected_root: RefCell::default(),
             programs: cache.for_finder(finder),
             status: Rc::default(),
             mail: MailFormat::Html,
@@ -191,6 +195,7 @@ impl<'a> FinderLoader<'a> {
             debug,
             root_name: None,
             root: None,
+            selected_root: RefCell::default(),
             programs: cache.for_finder(finder),
             status: Rc::default(),
             mail: MailFormat::Html,
@@ -204,6 +209,7 @@ impl<'a> FinderLoader<'a> {
             debug: true,
             root_name: None,
             root: None,
+            selected_root: RefCell::default(),
             programs: Arc::default(),
             status: Rc::default(),
             mail: MailFormat::Html,
@@ -299,11 +305,16 @@ impl Programs {
         &self,
         name: &str,
         debug: bool,
+        root: bool,
         resolve: impl FnOnce() -> std::result::Result<Option<Source>, E>,
     ) -> std::result::Result<Option<Source>, E> {
+        let cache = if root {
+            &self.root_sources
+        } else {
+            &self.sources
+        };
         if !debug
-            && let Some(source) = self
-                .sources
+            && let Some(source) = cache
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(name)
@@ -312,7 +323,7 @@ impl Programs {
         }
         let source = resolve()?;
         if !debug && let Some(source) = &source {
-            self.sources
+            cache
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
                 .entry(name.to_owned())
@@ -327,9 +338,41 @@ impl Loader for FinderLoader<'_> {
         self.find(name)?.ok_or_else(|| missing_view(name))
     }
 
+    fn region_root_lookup(&self, name: &str) -> bool {
+        self.root_name == Some(name)
+            || self
+                .selected_root
+                .borrow()
+                .as_ref()
+                .is_some_and(|(key, _)| key == name)
+    }
+
+    fn load_region_source(&self, name: &str, root_lookup: bool) -> Result<Source> {
+        if !root_lookup {
+            return self.load(name);
+        }
+        let file = self.find_file(name)?.ok_or_else(|| missing_view(name))?;
+        let contents = file.contents().map_err(|error| {
+            Error::new(
+                ErrorKind::Load,
+                format!("{}: {error}", file.path.display()),
+                None,
+            )
+        })?;
+        let source = Source::new(file.path.to_string_lossy(), contents.as_ref());
+        self.selected_root
+            .replace(Some((name.to_owned(), source.clone())));
+        Ok(source)
+    }
+
     fn find(&self, name: &str) -> Result<Option<Source>> {
         if Some(name) == self.root_name {
             return Ok(self.root.clone());
+        }
+        if let Some((key, source)) = self.selected_root.borrow().as_ref()
+            && key == name
+        {
+            return Ok(Some(source.clone()));
         }
         let text_mail = match self.mail {
             MailFormat::Html => false,
@@ -341,11 +384,11 @@ impl Loader for FinderLoader<'_> {
         } else {
             name.to_owned()
         };
-        let source = self
-            .programs
-            .source(&key, self.debug || self.root_name.is_none(), || {
-                self.resolve(name)
-            })?;
+        let source =
+            self.programs
+                .source(&key, self.debug || self.root_name.is_none(), false, || {
+                    self.resolve(name)
+                })?;
         if source.is_some() && name == "mail::layout" {
             self.status.used_mail_layout.set(true);
         }

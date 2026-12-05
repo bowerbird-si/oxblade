@@ -81,7 +81,7 @@ async fn snapshots_keep_denials_and_report_unchecked_models() {
     assert_eq!(
         json_data,
         json!({
-            "create": {"": true},
+            "create": {"global": true, "subjects": {}},
             "delete": {"first": true, "second": false},
             "edit": {"first": true, "second": false},
         })

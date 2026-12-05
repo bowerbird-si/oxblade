@@ -2616,3 +2616,50 @@ fn bound_selections_reject_equivalent_rebuilds_and_unbound_environments() {
         ErrorKind::Load
     );
 }
+
+#[test]
+fn unbound_selections_reopen_cross_mode_and_compare_like_v032() {
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let build = |text| {
+        let saved = Arc::clone(&saved);
+        Environment::builder(MemoryLoader::new().view("page", "@part()@endpart"))
+            .plain_text(text)
+            .region_view("page")
+            .region_fn("part", "endpart", REG, move |region| {
+                if region.mode() == RegionMode::Inline {
+                    saved
+                        .lock()
+                        .unwrap()
+                        .push(region.selection().unwrap().clone());
+                }
+                region.out().raw("same")
+            })
+            .unwrap()
+            .build()
+    };
+    let html = build(false);
+    let text = build(true);
+    html.render("page", ValueMap::new()).unwrap();
+    text.render("page", ValueMap::new()).unwrap();
+    let selections = saved.lock().unwrap();
+    assert_eq!(selections[0], selections[1]);
+    assert_eq!(
+        selections
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        1
+    );
+    let request = RequestContext::default();
+    let state = RegionState::default();
+    assert_eq!(
+        text.render_region(&selections[0], &state, &request)
+            .unwrap(),
+        "same"
+    );
+    assert_eq!(
+        html.render_region(&selections[1], &state, &request)
+            .unwrap(),
+        "same"
+    );
+}

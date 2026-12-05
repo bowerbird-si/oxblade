@@ -2,6 +2,7 @@
 
 use std::{
     any::Any,
+    hash::{Hash, Hasher},
     rc::Rc,
     sync::{
         Arc,
@@ -106,6 +107,29 @@ impl Default for RegionIdentity {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BoundRegion {
+    pub(crate) identity: RegionIdentity,
+    pub(crate) plain_text: bool,
+    pub(crate) root_lookup: bool,
+}
+
+/// An expansion unit already spent before an adapter prepared the renderer.
+#[doc(hidden)]
+pub struct RegionEntry(RenderBudget);
+
+impl RegionEntry {
+    /// Charges the entry against the budget that will run the region.
+    pub fn charge(budget: RenderBudget) -> Result<Self> {
+        budget.charge_expansion(1)?;
+        Ok(Self(budget))
+    }
+    /// Carries an adapter's request-local facts into region callbacks.
+    pub fn with_extension<T: 'static>(self, facts: T) -> Self {
+        Self(self.0.with_extension(facts))
+    }
+}
+
 /// A mount-time binding to one region in a specific source revision.
 ///
 /// Store this value in trusted host state, associated with the authenticated mount.
@@ -114,10 +138,9 @@ impl Default for RegionIdentity {
 /// ```compile_fail
 /// let _ = oxblade::region::RegionSelection::from("a-request-parameter");
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionSelection {
-    pub(crate) identity: Option<RegionIdentity>,
-    pub(crate) plain_text: bool,
+    pub(crate) bound: Option<BoundRegion>,
     pub(crate) view: TrustedViewKey,
     pub(crate) source_revision: [u8; 32],
     pub(crate) revision: [u8; 32],
@@ -128,16 +151,35 @@ pub struct RegionSelection {
     pub(crate) closer: (u32, u32),
 }
 
+impl Hash for RegionSelection {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Keep the 0.3.2 input to the hasher for an unbound selection.
+        self.view.hash(state);
+        self.source_revision.hash(state);
+        self.revision.hash(state);
+        self.kind.hash(state);
+        self.entry.hash(state);
+        self.config.hash(state);
+        self.opener.hash(state);
+        self.closer.hash(state);
+        if let Some(bound) = &self.bound {
+            bound.hash(state);
+        }
+    }
+}
+
 impl RegionSelection {
-    /// Whether this selection was minted by a plain-text environment.
+    /// Whether this bound selection was minted by a plain-text environment.
     pub fn is_plain_text(&self) -> bool {
-        self.plain_text
+        self.bound.as_ref().is_some_and(|origin| origin.plain_text)
     }
 
     /// Checks the origin without opening or compiling a source.
     #[doc(hidden)]
     pub fn belongs_to(&self, identity: RegionIdentity) -> bool {
-        self.identity.is_some_and(|origin| origin.matches(identity))
+        self.bound
+            .as_ref()
+            .is_some_and(|origin| origin.identity.matches(identity))
     }
 
     /// Returns the opaque key for the defining loader source.
@@ -433,7 +475,29 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
     ) -> Result<String> {
         let request = request.bound_owned_inputs();
-        Renderer::new(self, &request).render_region(selection, state)
+        Renderer::new(self, &request).render_region(selection, state, false)
+    }
+
+    /// Enters only the selected region after an adapter spent its entry unit.
+    #[doc(hidden)]
+    pub fn render_precharged_region<'a>(
+        &self,
+        selection: &RegionSelection,
+        state: &RegionState,
+        request: &RequestContext<'a>,
+        entry: RegionEntry,
+    ) -> Result<String> {
+        let mut limits = self.limits();
+        limits.expansion = limits.expansion.checked_sub(1).ok_or_else(|| {
+            Error::new(
+                ErrorKind::Limit,
+                "collection expansion limit exceeded",
+                None,
+            )
+        })?;
+        let mut request = request.bound_owned_inputs().into_owned();
+        request.budget = Some(entry.0.with_ceiling(limits));
+        Renderer::new(self, &request).render_region(selection, state, true)
     }
 }
 

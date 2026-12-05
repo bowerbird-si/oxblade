@@ -141,3 +141,8 @@ crate root.
   `ErrorKind::DebugAbort`, which carries bounded values and the original directive's source span.
 
 `design/STATUS.md` lists every work package, its Linear issue and its state.
+
+For bound regions, loaders with distinct root and include resolution may
+implement `region_root_lookup` and `load_region_source`. The selection retains
+that lookup kind and core uses it to reopen the defining source. Unbound
+selections still use `Loader::load` exactly as before.

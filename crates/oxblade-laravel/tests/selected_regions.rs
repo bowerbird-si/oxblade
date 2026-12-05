@@ -282,10 +282,7 @@ async fn stale_missing_and_foreign_application_selections_charge_before_rejectio
         assert_eq!(blade_error(&error).kind, ErrorKind::Load);
         assert_eq!(budget.remaining_expansion(), 0);
         let exhausted = update().unwrap_err();
-        assert_eq!(
-            exhausted.downcast_ref::<Error>().unwrap().kind,
-            ErrorKind::Limit
-        );
+        assert_eq!(blade_error(&exhausted).kind, ErrorKind::Limit);
     })
     .await;
     original
@@ -736,7 +733,7 @@ async fn global_allow_does_not_override_empty_subject_denial() {
 #[tokio::test]
 async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_facts() {
     use laravel::{http::Request, testing::MakesHttpRequests};
-    use oxblade_laravel::{RouteAliases, share_route_alias};
+    use oxblade_laravel::{Abilities, RouteAliases, share_route_alias};
 
     let root = tempfile::tempdir().unwrap();
     write(
@@ -745,7 +742,9 @@ async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_fact
         concat!(
             "@piece()@feature('invoice'){{ 'invoice' }}@endfeature|",
             "{{ route('invoice.show', [], false) }}|{{ route_is('invoice.*') }}|",
-            "{{ old('profile.city') }}|{{ old('profile.postal') }}@endpiece",
+            "{{ old('profile.city') }}|{{ old('profile.postal') }}|",
+            "@can('edit', 'fixture'){{ 'allowed' }}@else{{ 'denied' }}@endcan|",
+            "{{ error('name') }}|{{ error('name','default') }}@endpiece",
             "<hr>@update()",
         ),
     );
@@ -797,9 +796,26 @@ async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_fact
                     request
                         .session()?
                         .flash("_old_input", json!({"profile": {"postal": "9000"}}));
+                    let inherited = Abilities::for_user(&Reviewer(1))
+                        .check("edit", PostPolicy::edit, &[Post("fixture", 2)])
+                        .await?
+                        .finish();
+                    let budget = RenderBudget::new(Limits::default()).with_extension(inherited);
+                    let request_context = RequestContext {
+                        budget: Some(budget),
+                        ..Default::default()
+                    };
                     let RenderedView::Html(html) = render_view_with_request(
-                        &view("page", ()).with_input(&request),
-                        &RequestContext::default(),
+                        &view(
+                            "page",
+                            json!({
+                                "abilities": {"edit": {"fixture": true}},
+                                "errors": {"name": ["first"]},
+                                "form_errors": {"default": {"name": ["second"]}},
+                            }),
+                        )
+                        .with_input(&request),
+                        &request_context,
                     )?
                     else {
                         unreachable!()
@@ -814,6 +830,360 @@ async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_fact
         .await
         .assert_ok()
         .assert_see_html(
-            "invoice|/invoice/123|true|Ghent|9000<hr>invoice|/invoice/123|true|Ghent|9000",
+            "invoice|/invoice/123|true|Ghent|9000|allowed|first|second<hr>invoice|/invoice/123|true|Ghent|9000|allowed|first|second",
         );
+}
+
+#[tokio::test]
+async fn booting_a_clone_of_application_config_preserves_the_original_mount() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "@piece()<b>ok</b>@endpiece");
+    let saved = Saved::default();
+    let app_a = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", render_body)
+            }));
+        })
+        .create();
+    let selection = app_a
+        .scope(async || {
+            let _ = view("page", ()).render().unwrap();
+            saved.lock().unwrap().clone().unwrap()
+        })
+        .await;
+    let config = app_a.config().clone();
+    let app_b = Application::configure()
+        .for_testing(root.path())
+        .with_config(move |target, _| *target = config)
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", render_body)
+            }));
+        })
+        .create();
+    app_b
+        .scope(async || {
+            let _ = view("page", ()).render().unwrap();
+            let error = render_region_with_request(
+                &selection,
+                &RegionState::default(),
+                &RequestContext::default(),
+            )
+            .unwrap_err();
+            assert_eq!(blade_error(&error).kind, ErrorKind::Load);
+        })
+        .await;
+    app_a
+        .scope(async || {
+            assert_eq!(
+                render_region_with_request(
+                    &selection,
+                    &RegionState::default(),
+                    &RequestContext::default()
+                )
+                .unwrap(),
+                html("<b>ok</b>"),
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn selected_preparation_failure_still_spends_the_entry_unit() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "@piece()@endpiece");
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", render_body)
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let _ = view("page", ()).render().unwrap();
+        let selection = saved.lock().unwrap().clone().unwrap();
+        let budget = RenderBudget::new(Limits {
+            expansion: 1,
+            ..Limits::default()
+        });
+        let request = RequestContext {
+            budget: Some(budget.clone()),
+            old_input: ValueMap::from([("bad".into(), Value::Float(f64::NAN))]),
+            ..Default::default()
+        };
+        assert!(render_region_with_request(&selection, &RegionState::default(), &request).is_err());
+        assert_eq!(budget.remaining_expansion(), 0);
+    })
+    .await;
+}
+
+#[cfg(feature = "mail")]
+#[tokio::test]
+async fn selected_mail_namespace_root_uses_its_original_lookup() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "vendor/mail/receipt.blade.html",
+        "@piece()<root/>@endpiece",
+    );
+    write(
+        root.path(),
+        "vendor/mail/html/receipt.blade.html",
+        "@piece()<include/>@endpiece",
+    );
+    write(root.path(), "page.blade.html", "@include('mail::receipt')");
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(
+                    BladeEngine::new(),
+                    saved.clone(),
+                    "mail::receipt",
+                    "1",
+                    render_body,
+                )
+            }));
+        })
+        .create();
+    app.scope(async || {
+        for (page, expected) in [("mail::receipt", "<root/>"), ("page", "<include/>")] {
+            assert_eq!(view(page, ()).render().unwrap().as_str(), expected);
+            let selection = saved.lock().unwrap().clone().unwrap();
+            assert_eq!(
+                render_region_with_request(
+                    &selection,
+                    &RegionState::default(),
+                    &RequestContext::default()
+                )
+                .unwrap(),
+                html(expected),
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn plain_mail_without_regions_preserves_the_v032_builder_override() {
+    use laravel::mail::{self, Message};
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "{{ '<fixture>' }}");
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| builder.plain_text(false))
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let mail = mail::render(Message::new().text(view("page", ()))).unwrap();
+        assert_eq!(mail.text(), Some("&lt;fixture&gt;"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn missing_error_bags_do_not_authenticate_a_guest() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "page.blade.html",
+        "@piece()@guest{{ 'guest' }}@else{{ 'user' }}@endguest{{ '' }}@endpiece",
+    );
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(
+                    BladeEngine::new().auth_user("form_errors"),
+                    saved.clone(),
+                    "page",
+                    "1",
+                    render_body,
+                )
+            }));
+        })
+        .create();
+    app.scope(async || {
+        assert_eq!(
+            view("page", json!({"form_errors": null}))
+                .render()
+                .unwrap()
+                .as_str(),
+            "guest"
+        );
+        let selection = saved.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            render_region_with_request(
+                &selection,
+                &RegionState::default(),
+                &RequestContext::default()
+            )
+            .unwrap(),
+            html("guest"),
+        );
+    })
+    .await;
+}
+
+#[derive(Clone)]
+struct ReplayRegions(Saved);
+
+impl laravel::http::Middleware for ReplayRegions {
+    async fn handle(
+        &self,
+        mut request: laravel::http::Request,
+        next: laravel::http::Next,
+    ) -> laravel::Result<laravel::http::Response> {
+        use oxblade_laravel::CaptureRenderRecipe;
+        let plain = request.uri().path() == "/plain";
+        let inline = if plain {
+            RenderedView::PlainText("<plain>".into())
+        } else {
+            html("feature|yes|first|second")
+        };
+        let marker = CaptureRenderRecipe::install(&mut request)?;
+        let mut response = next.run(request).await;
+        let recipe = marker.take(&mut response).await?.unwrap();
+        let _mount = self.0.lock().unwrap().take().unwrap();
+        recipe.with_request_context(|facts| {
+            assert_eq!(recipe.render(&facts)?, inline);
+            // Take the selection minted by replay, not the one from the response.
+            let replayed = self.0.lock().unwrap().take().unwrap();
+            assert_eq!(replayed.is_plain_text(), plain);
+            assert_eq!(
+                render_region_with_request(&replayed, &RegionState::default(), &facts)?,
+                inline
+            );
+            Ok::<_, laravel::Error>(())
+        })??;
+        Ok(response)
+    }
+}
+
+#[tokio::test]
+async fn recipe_request_context_preserves_features_policies_and_distinct_error_bags() {
+    check_replayed_region(false).await;
+}
+
+#[tokio::test]
+async fn replayed_non_mail_plain_text_selection_is_updatable() {
+    check_replayed_region(true).await;
+}
+
+async fn check_replayed_region(plain: bool) {
+    use laravel::{http::Request, testing::MakesHttpRequests};
+    use oxblade_laravel::RecordedView;
+    let root = tempfile::tempdir().unwrap();
+    let source = if plain {
+        "@piece()@endpiece"
+    } else {
+        concat!(
+            "@piece()@feature('invoice'){{ 'feature' }}@endfeature|",
+            "@can('edit', 'fixture'){{ 'yes' }}@endcan|",
+            "{{ error('name') }}|{{ error('name', 'default') }}@endpiece",
+        )
+    };
+    write(root.path(), "page.blade.html", source);
+    let saved = Saved::default();
+    let middleware = ReplayRegions(saved.clone());
+    let route = if plain { "/plain" } else { "/html" };
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(
+                    BladeEngine::new().extend(move |builder| builder.plain_text(plain)),
+                    saved.clone(),
+                    "page",
+                    "1",
+                    move |region| {
+                        if plain {
+                            region.out().raw("<plain>")
+                        } else {
+                            render_body(region)
+                        }
+                    },
+                )
+            }));
+        })
+        .with_middleware(move |global, _| {
+            global.append(middleware.clone());
+        })
+        .with_routing(move |routing, _| {
+            routing.routes(|routes| {
+                routes.get(route, |request: Request| async move {
+                    RecordedView::new(
+                        view(
+                            "page",
+                            json!({
+                                "features": {"invoice": true},
+                                "abilities": {"edit": {"fixture": true}},
+                                "errors": {"name": ["first"]},
+                                "form_errors": {"default": {"name": ["second"]}},
+                            }),
+                        ),
+                        &request,
+                    )
+                });
+            });
+        })
+        .create();
+    app.get(route).await.assert_ok();
+}
+
+#[tokio::test]
+async fn global_policy_does_not_read_an_empty_model_key() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "page.blade.html",
+        "@piece()@can('edit'){{ 'bad' }}@endcan{{ '' }}@endpiece",
+    );
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", |region| {
+                    if region.mode() == RegionMode::Inline {
+                        Ok(())
+                    } else {
+                        render_body(region)
+                    }
+                })
+            }));
+        })
+        .create();
+    let model_only = oxblade_laravel::Abilities::for_user(&Reviewer(1))
+        .check("edit", PostPolicy::edit, &[Post("", 1)])
+        .await
+        .unwrap()
+        .finish();
+    app.scope(async || {
+        let _ = view("page", ()).render().unwrap();
+        let selection = saved.lock().unwrap().clone().unwrap();
+        let request = RequestContext {
+            budget: Some(RenderBudget::new(Limits::default()).with_extension(model_only)),
+            ..Default::default()
+        };
+        let error =
+            render_region_with_request(&selection, &RegionState::default(), &request).unwrap_err();
+        assert!(error.to_string().contains("ability was not checked"));
+    })
+    .await;
 }

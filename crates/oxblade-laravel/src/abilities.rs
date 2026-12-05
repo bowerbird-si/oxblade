@@ -10,7 +10,31 @@ use crate::fail;
 /// An already evaluated set of policy decisions, keyed by ability and model route key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, oxblade::Shape)]
 #[serde(transparent)]
-pub struct Abilities(BTreeMap<String, BTreeMap<String, bool>>);
+pub struct Abilities(BTreeMap<String, Checks>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, oxblade::Shape)]
+#[serde(untagged)]
+enum Checks {
+    WithGlobal {
+        global: bool,
+        subjects: BTreeMap<String, bool>,
+    },
+    Subjects(BTreeMap<String, bool>),
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Self::Subjects(BTreeMap::new())
+    }
+}
+
+impl Checks {
+    fn subjects(&mut self) -> &mut BTreeMap<String, bool> {
+        match self {
+            Self::Subjects(subjects) | Self::WithGlobal { subjects, .. } => subjects,
+        }
+    }
+}
 
 impl Abilities {
     /// Starts evaluating policies for the given user.
@@ -25,8 +49,13 @@ impl Abilities {
     pub fn allows(&self, name: &str, route_key: &str) -> laravel::Result<bool> {
         self.0
             .get(name)
-            .and_then(|checks| checks.get(route_key))
-            .copied()
+            .and_then(|checks| match checks {
+                Checks::Subjects(subjects) => subjects.get(route_key).copied(),
+                Checks::WithGlobal { global, subjects } => subjects
+                    .get(route_key)
+                    .copied()
+                    .or_else(|| route_key.is_empty().then_some(*global)),
+            })
             .ok_or_else(missing)
     }
 }
@@ -48,7 +77,12 @@ impl<U: Authorizable> AbilityChecks<'_, U> {
         policy: impl Ability<U, &'models Model, Kind>,
         models: &'models [Model],
     ) -> laravel::Result<Self> {
-        let decisions = self.snapshot.0.entry(name.to_owned()).or_default();
+        let decisions = self
+            .snapshot
+            .0
+            .entry(name.to_owned())
+            .or_default()
+            .subjects();
         for model in models {
             let key = model.to_route_param();
             decisions.insert(key, self.user.can(policy, model).await?);
@@ -56,18 +90,19 @@ impl<U: Authorizable> AbilityChecks<'_, U> {
         Ok(self)
     }
 
-    /// Runs a policy that takes no model, using the empty route key for the decision.
+    /// Runs a policy that takes no model and records a separate global decision.
     pub async fn check_global<Kind>(
         mut self,
         name: &str,
         policy: impl Ability<U, (), Kind>,
     ) -> laravel::Result<Self> {
         let allowed = self.user.can(policy, ()).await?;
-        self.snapshot
-            .0
-            .entry(name.to_owned())
-            .or_default()
-            .insert(String::new(), allowed);
+        let checks = self.snapshot.0.entry(name.to_owned()).or_default();
+        let subjects = std::mem::take(checks.subjects());
+        *checks = Checks::WithGlobal {
+            global: allowed,
+            subjects,
+        };
         Ok(self)
     }
 
@@ -79,9 +114,39 @@ impl<U: Authorizable> AbilityChecks<'_, U> {
 
 /// Looks up a previously evaluated ability in a JSON snapshot produced by [`Abilities`].
 pub fn ability(snapshot: &Value, name: &str, route_key: &str) -> laravel::Result<bool> {
-    snapshot
-        .get(name)
-        .and_then(|checks| checks.get(route_key))
+    subject_ability(snapshot, name, route_key).or_else(|error| {
+        if route_key.is_empty() {
+            global_ability(snapshot, name)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+pub(crate) fn subject_ability(
+    snapshot: &Value,
+    name: &str,
+    route_key: &str,
+) -> laravel::Result<bool> {
+    let checks = snapshot.get(name).ok_or_else(missing)?;
+    checks
+        .get("subjects")
+        .filter(|value| value.is_object())
+        .unwrap_or(checks)
+        .get(route_key)
+        .and_then(Value::as_bool)
+        .ok_or_else(missing)
+}
+
+pub(crate) fn global_ability(snapshot: &Value, name: &str) -> laravel::Result<bool> {
+    let checks = snapshot.get(name).ok_or_else(missing)?;
+    // A legacy subject map may have a route named "global" or "". Neither is
+    // proof that a policy without a subject ran.
+    if !checks.get("subjects").is_some_and(Value::is_object) {
+        return Err(missing());
+    }
+    checks
+        .get("global")
         .and_then(Value::as_bool)
         .ok_or_else(missing)
 }
