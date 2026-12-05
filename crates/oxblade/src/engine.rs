@@ -119,9 +119,7 @@ pub struct RenderBudget {
     counters: Rc<BudgetCounters>,
     extensions: Rc<RequestExtensions>,
     ceiling: Option<Rc<BudgetCeiling>>,
-    work_floor: usize,
-    work: Rc<Cell<usize>>,
-    work_only: bool,
+    work: WorkMeter,
 }
 
 #[derive(Debug)]
@@ -152,6 +150,131 @@ struct BudgetCounters {
     shared: Option<SharedBudget>,
 }
 
+#[derive(Clone, Debug)]
+struct WorkCounter {
+    local: Rc<Cell<usize>>,
+    floor: usize,
+    shared: Option<SharedBudget>,
+}
+
+#[derive(Clone, Debug)]
+struct WorkMeter(Rc<[WorkCounter]>);
+
+thread_local! {
+    static AMBIENT_WORK: std::cell::RefCell<Option<WorkMeter>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Restores the previous synchronous work scope on return, including error paths.
+pub(crate) struct WorkScope(Option<WorkMeter>);
+
+impl Drop for WorkScope {
+    fn drop(&mut self) {
+        AMBIENT_WORK.with(|work| work.replace(self.0.take()));
+    }
+}
+
+impl WorkMeter {
+    fn narrow(&self, allowance: usize) -> Self {
+        if allowance >= self.remaining() {
+            return self.clone();
+        }
+        let mut counters = self.0.to_vec();
+        for counter in &mut counters {
+            counter.floor = counter
+                .floor
+                .max(counter.local.get().saturating_sub(allowance));
+        }
+        Self(counters.into())
+    }
+
+    fn remaining(&self) -> usize {
+        self.0
+            .iter()
+            .map(|counter| {
+                let local = counter.local.get().saturating_sub(counter.floor);
+                counter.shared.as_ref().map_or(local, |shared| {
+                    local.min(shared.0.work.load(Relaxed).saturating_sub(shared.1))
+                })
+            })
+            .min()
+            .unwrap_or(0)
+    }
+
+    fn combine(&self, parent: &Self) -> Self {
+        if Rc::ptr_eq(&self.0, &parent.0) {
+            return self.clone();
+        }
+        let mut counters = parent.0.to_vec();
+        for supplied in self.0.iter() {
+            if let Some(inherited) = counters
+                .iter_mut()
+                .find(|counter| Rc::ptr_eq(&counter.local, &supplied.local))
+            {
+                inherited.floor = inherited.floor.max(supplied.floor);
+                if let Some(shared) = &supplied.shared {
+                    if let Some(inherited) = &mut inherited.shared {
+                        inherited.1 = inherited.1.max(shared.1);
+                    } else {
+                        inherited.shared = Some(shared.clone());
+                    }
+                }
+            } else {
+                counters.push(supplied.clone());
+            }
+        }
+        // Keep only one atomic debit per pool, with the strictest floor.
+        for index in 0..counters.len() {
+            let (before, tail) = counters.split_at_mut(index);
+            if let Some(shared) = &tail[0].shared
+                && let Some(previous) = before
+                    .iter_mut()
+                    .filter_map(|counter| counter.shared.as_mut())
+                    .find(|previous| Arc::ptr_eq(&previous.0, &shared.0))
+            {
+                previous.1 = previous.1.max(shared.1);
+                tail[0].shared = None;
+            }
+        }
+        Self(counters.into())
+    }
+
+    fn charge(&self, amount: usize) -> Result<()> {
+        if amount == 0 {
+            return Ok(());
+        }
+        let error = || {
+            crate::error::Error::new(
+                crate::error::ErrorKind::Limit,
+                "render work limit exceeded",
+                None,
+            )
+        };
+        if amount > self.remaining() {
+            return Err(error());
+        }
+        // Independent, explicitly shared pools may race. A successful atomic debit
+        // is not refunded if a later pool independently runs out.
+        for counter in self.0.iter() {
+            if let Some(shared) = &counter.shared
+                && shared
+                    .0
+                    .work
+                    .try_update(Relaxed, Relaxed, |left| {
+                        left.checked_sub(amount)
+                            .filter(|remaining| *remaining >= shared.1)
+                    })
+                    .is_err()
+            {
+                return Err(error());
+            }
+        }
+        for counter in self.0.iter() {
+            counter.local.set(counter.local.get() - amount);
+        }
+        Ok(())
+    }
+}
+
 impl RenderBudget {
     /// Start a response budget with the supplied limits.
     pub fn new(limits: Limits) -> Self {
@@ -174,50 +297,33 @@ impl RenderBudget {
                 iterations: Cell::new(limits.iterations),
                 expansion: Cell::new(limits.expansion),
                 depth: Cell::new(0),
-                shared,
+                shared: shared.clone(),
             }),
             extensions: Rc::default(),
             ceiling: None,
-            work_floor: 0,
-            work: Rc::new(Cell::new(DEFAULT_WORK_LIMIT)),
-            work_only: false,
+            work: WorkMeter(Rc::from([WorkCounter {
+                local: Rc::new(Cell::new(DEFAULT_WORK_LIMIT)),
+                floor: 0,
+                shared,
+            }])),
         }
     }
 
-    pub(crate) fn for_callback(&self, inherit_counters: bool) -> Self {
-        if inherit_counters {
-            self.clone()
-        } else {
-            Self {
-                work_only: true,
-                work: Rc::clone(&self.work),
-                work_floor: self.work_floor,
-                extensions: Rc::clone(&self.extensions),
-                ..Self::new(Limits::default())
+    pub(crate) fn enter_work_scope(&self) -> WorkScope {
+        WorkScope(AMBIENT_WORK.with(|current| current.replace(Some(self.work.clone()))))
+    }
+
+    fn inherit_work(mut self, explicit: bool) -> Self {
+        AMBIENT_WORK.with(|current| {
+            if let Some(parent) = current.borrow().as_ref() {
+                self.work = if explicit {
+                    self.work.combine(parent)
+                } else {
+                    parent.clone()
+                };
             }
-        }
-    }
-
-    pub(crate) fn work_only(&self) -> bool {
-        self.work_only
-    }
-
-    /// Starts a nested render with these inherited allowances and the supplied fallback limits.
-    ///
-    /// Implicit callback requests inherit only work. Explicit budgets also share the
-    /// existing response counters, narrowed by the supplied limits.
-    #[doc(hidden)]
-    pub fn for_nested_render(&self, limits: Limits) -> Self {
-        if self.work_only {
-            Self {
-                work: Rc::clone(&self.work),
-                work_floor: self.work_floor,
-                extensions: Rc::clone(&self.extensions),
-                ..Self::new(limits)
-            }
-        } else {
-            self.with_ceiling(limits)
-        }
+        });
+        self
     }
 
     /// Attaches host-only typed request data to this handle without changing its counters.
@@ -301,30 +407,18 @@ impl RenderBudget {
     /// resets the allowance nor reserves work against other handles.
     pub fn with_work_limit(&self, work: usize) -> Self {
         Self {
-            work_floor: self.work_floor.max(self.work.get().saturating_sub(work)),
+            work: self.work.narrow(work),
             ..self.clone()
         }
     }
 
     /// Returns work still available to this handle, as a snapshot rather than a reservation.
     pub fn remaining_work(&self) -> usize {
-        let local = self.work.get().saturating_sub(self.work_floor);
-        self.counters.shared.as_ref().map_or(local, |shared| {
-            local.min(shared.0.work.load(Relaxed).saturating_sub(shared.1))
-        })
+        self.work.remaining()
     }
 
     pub(crate) fn charge_work(&self, amount: usize) -> Result<()> {
-        consume(
-            &self.work,
-            self.counters
-                .shared
-                .as_ref()
-                .map(|shared| (&shared.0.work, shared.1)),
-            self.work_floor,
-            amount,
-            "render work limit exceeded",
-        )
+        self.work.charge(amount)
     }
 
     fn output_floor(&self) -> usize {
@@ -703,20 +797,44 @@ impl<L: Loader> Environment<L> {
         self.options.limits
     }
 
-    /// Applies this environment's resource ceilings to an existing render budget.
+    /// Starts an adapter render with the supplied limits and any inherited work allowance.
     ///
-    /// Adapters can retain this handle for nested renders and finalization.
-    pub fn constrain_budget(&self, budget: &RenderBudget) -> RenderBudget {
-        self.constrained_budget(budget)
-            .unwrap_or_else(|| budget.clone())
+    /// A shared response budget also keeps the environment ceiling after the renderer returns.
+    #[doc(hidden)]
+    pub fn render_budget(
+        &self,
+        inherited: Option<&RenderBudget>,
+        defaults: Limits,
+    ) -> RenderBudget {
+        let budget = inherited.map_or_else(
+            || RenderBudget::new(defaults),
+            |budget| budget.with_ceiling(defaults),
+        );
+        let budget = if budget.counters.shared.is_some() {
+            budget.with_ceiling(self.options.limits)
+        } else {
+            budget
+        };
+        budget
+            .inherit_work(inherited.is_some())
+            .with_work_limit(self.work_limit)
     }
 
-    pub(crate) fn constrained_budget(&self, budget: &RenderBudget) -> Option<RenderBudget> {
-        if let Some(narrower) = budget.constrained(self.options.limits) {
-            return Some(narrower.with_work_limit(self.work_limit));
-        }
-        let narrower = budget.with_work_limit(self.work_limit);
-        (narrower.work_floor != budget.work_floor).then_some(narrower)
+    pub(crate) fn prepare_budget(
+        &self,
+        inherited: Option<&RenderBudget>,
+        defaults: Limits,
+    ) -> (RenderBudget, bool) {
+        let base = inherited
+            .cloned()
+            .unwrap_or_else(|| RenderBudget::new(defaults));
+        let narrowed = base.constrained(self.options.limits);
+        let constrained = narrowed.is_some();
+        let budget = narrowed
+            .unwrap_or(base)
+            .inherit_work(inherited.is_some())
+            .with_work_limit(self.work_limit);
+        (budget, constrained)
     }
 
     /// Returns whether this environment renders values as plain text rather than HTML.
@@ -860,10 +978,7 @@ impl<L: Loader> Environment<L> {
             layers.into_iter().collect(),
             services,
             budget,
-            request
-                .budget
-                .as_ref()
-                .is_some_and(|budget| !budget.work_only()),
+            request.budget.is_some(),
         )
         .retain_shared_layers(self.shared_layers)
     }

@@ -35,6 +35,17 @@ pub trait Object<'a>: Debug {
         None
     }
 
+    /// Dispatches a method with the active limits available to delegating engine objects.
+    #[doc(hidden)]
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        _limits: crate::library::CallLimits<'_>,
+    ) -> Option<crate::error::Result<Value<'a>>> {
+        self.method(name, args)
+    }
+
     /// Calls a callable object, if applicable.
     fn call(&self, _args: &[Value<'a>]) -> Option<crate::error::Result<Value<'a>>> {
         None

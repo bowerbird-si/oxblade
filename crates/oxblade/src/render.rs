@@ -116,7 +116,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
     effective_request: OnceCell<Rc<RequestContext<'a>>>,
-    work_request: OnceCell<Rc<RequestContext<'a>>>,
+    _work_scope: crate::engine::WorkScope,
     implicit_budget: bool,
     constrained_budget: bool,
     sources: SourceMap,
@@ -143,28 +143,15 @@ pub(crate) struct Renderer<'e, 'a, L> {
 
 impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn new(env: &'e Environment<L>, request: &'e RequestContext<'a>) -> Self {
-        let implicit_budget = request
-            .budget
-            .as_ref()
-            .is_none_or(|budget| budget.work_only());
-        let base = request.budget.as_ref().map_or_else(
-            || crate::engine::RenderBudget::new(env.options.limits),
-            |budget| {
-                if implicit_budget {
-                    budget.for_nested_render(env.options.limits)
-                } else {
-                    budget.clone()
-                }
-            },
-        );
-        let constrained = env.constrained_budget(&base);
-        let constrained_budget = constrained.is_some();
-        let budget = constrained.unwrap_or(base);
+        let implicit_budget = request.budget.is_none();
+        let (budget, constrained_budget) =
+            env.prepare_budget(request.budget.as_ref(), env.options.limits);
+        let work_scope = budget.enter_work_scope();
         Self {
             env,
             request,
             effective_request: OnceCell::new(),
-            work_request: OnceCell::new(),
+            _work_scope: work_scope,
             implicit_budget,
             constrained_budget,
             sources: SourceMap::new(),
@@ -194,21 +181,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         &self,
         inherit_local: bool,
     ) -> Result<Option<&Rc<RequestContext<'a>>>> {
-        if !self.constrained_budget && !self.implicit_budget {
+        let attach_budget = if self.implicit_budget {
+            inherit_local
+        } else {
+            self.constrained_budget
+        };
+        if !attach_budget {
             return Ok(None);
         }
-        let inherit_counters = inherit_local || !self.implicit_budget;
-        let cache = if inherit_counters {
-            &self.effective_request
-        } else {
-            &self.work_request
-        };
-        if cache.get().is_none() {
+        if self.effective_request.get().is_none() {
             self.request.charge_copy(&self.budget)?;
         }
-        Ok(Some(cache.get_or_init(|| {
+        Ok(Some(self.effective_request.get_or_init(|| {
             let mut request = self.request.clone();
-            request.budget = Some(self.budget.for_callback(inherit_counters));
+            request.budget = Some(self.budget.clone());
             Rc::new(request)
         })))
     }

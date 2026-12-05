@@ -597,6 +597,7 @@ mod tests {
                         })
                         .work_limit(work_limit)
                         .directive_fn("replay", move |_, out, cx| {
+                            assert!(cx.request().budget.is_none());
                             let rendered = recipe.render(cx.request()).map_err(|error| {
                                 oxblade::error::Error::new(
                                     oxblade::error::ErrorKind::Render,

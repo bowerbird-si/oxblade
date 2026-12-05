@@ -50,10 +50,11 @@ specific environment. In Laravel, configure the builder with
 Use `RenderBudget::with_work_limit(units)` to narrow an explicit request budget, or
 `SharedBudget::with_work_limit(units)` to narrow a shared allowance across synchronous
 roots. Both return handles to the original counters. They do not reset, increase, or
-reserve work. Nested renders and recipe replays share work when the host passes the active request from a
-component or directive callback. Ordinary implicit callbacks still start fresh output, iteration,
-expansion, and depth allowances on nested renders. An explicit request budget shares those
-counters too. Earlier work is not refunded when a render fails.
+reserve work. Nested synchronous renders and recipe replays inherit work from the active render
+scope, even if a callback supplies its own budget. Ordinary implicit callbacks still see no
+request budget and their nested renders start fresh output, iteration, expansion, and depth
+allowances. An explicit request budget shares those counters too. Earlier work is not refunded
+when a render fails.
 
 This is defense in depth, not a sandbox, a memory quota, or a wall-clock deadline. It
 does not bound application callback execution, compilation, or request and recipe preparation.

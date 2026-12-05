@@ -306,32 +306,18 @@ fn metered_replace<'a>(
                 if error.message.contains("not valid UTF-8")
                     && replacement.text(index).is_some() =>
             {
-                // Raw byte replacements can regain valid UTF-8 in a later pass. The
-                // upstream string callback API cannot expose those intermediate subjects.
-                let policy = laravel::RegexLimits {
-                    max_matches: before,
-                    ..Default::default()
-                };
-                let fallback = &patterns[index..];
-                limits.charge_work(
-                    current.len().saturating_add(
-                        fallback
-                            .len()
-                            .saturating_sub(1)
-                            .saturating_mul(policy.output.max_output_bytes),
-                    ),
-                )?;
-                for pattern in fallback {
-                    limits.charge_work(1 + pattern.len())?;
-                }
+                let suffix = &patterns[index..];
                 let texts = (index..patterns.len())
                     .map(|index| replacement.text(index).unwrap_or_default())
                     .collect::<Vec<_>>();
-                let output = upstream(laravel::replace_matches_many_with_limits(
-                    fallback, &texts, &current, limit, policy,
-                ))?;
-                limits.charge_work(output.len())?;
-                return formatted(output);
+                return formatted(replace_bytes(
+                    suffix,
+                    &texts,
+                    current.as_bytes(),
+                    limit,
+                    before,
+                    limits,
+                )?);
             }
             Err(error) => return Err(error),
         };
@@ -360,33 +346,214 @@ impl RegexReplacement<'_, '_, '_> {
 // Parse PHP numeric references ($1, ${1}, \1) for the upstream callback API.
 // The callback API exposes UTF-8 capture strings, not raw PCRE byte ranges.
 fn expand_template(
-    mut rest: &str,
+    rest: &str,
     captures: &laravel::MatchCaptures<'_, '_>,
     limits: crate::library::CallLimits<'_>,
 ) -> Result<String> {
     limits.charge_work(rest.len())?;
     let mut output = String::new();
-    let mut push = |text: &str| {
+    template_parts(rest, |part| {
+        let text = match part {
+            TemplatePart::Text(text) => text,
+            TemplatePart::Capture(index) => upstream(captures.get(index))?.unwrap_or_default(),
+        };
         limits.charge_work(text.len())?;
         output.push_str(text);
-        Ok::<(), crate::error::Error>(())
-    };
+        Ok(())
+    })?;
+    Ok(output)
+}
+
+enum TemplatePart<'s> {
+    Text(&'s str),
+    Capture(usize),
+}
+
+fn template_parts<'s>(
+    mut rest: &'s str,
+    mut emit: impl FnMut(TemplatePart<'s>) -> Result<()>,
+) -> Result<()> {
     while let Some(index) = rest.find(['$', '\\']) {
         let marker = &rest[index..index + 1];
-        push(&rest[..index])?;
+        emit(TemplatePart::Text(&rest[..index]))?;
         rest = &rest[index + 1..];
         if marker == "\\" && rest.starts_with(['\\', '$']) {
-            push(&rest[..1])?;
+            emit(TemplatePart::Text(&rest[..1]))?;
             rest = &rest[1..];
         } else if let Some((index, suffix)) = numeric_reference(rest, marker) {
-            push(upstream(captures.get(index))?.unwrap_or_default())?;
+            emit(TemplatePart::Capture(index))?;
             rest = suffix;
         } else {
-            push(marker)?;
+            emit(TemplatePart::Text(marker))?;
         }
     }
-    push(rest)?;
-    Ok(output)
+    emit(TemplatePart::Text(rest))
+}
+
+// The upstream split iterator exposes the same PCRE matches on raw byte subjects.
+// Without delimiter captures, successive field offsets identify each full match.
+fn replace_bytes(
+    patterns: &[&str],
+    texts: &[&str],
+    subject: &[u8],
+    limit: i64,
+    mut remaining: usize,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<String> {
+    use laravel::{Pattern, RegexLimits, SplitOptions};
+    use std::borrow::Cow;
+
+    let output_cap = RegexLimits::default().output.max_output_bytes;
+    let mut current = Cow::Borrowed(subject);
+    for (pattern, replacement) in patterns.iter().zip(texts) {
+        limits.charge_work(
+            1usize
+                .saturating_add(pattern.len())
+                .saturating_add(current.len()),
+        )?;
+        let mut policy = RegexLimits {
+            max_matches: remaining,
+            ..Default::default()
+        };
+        // Split fields and captures borrow the subject. Only the replacement
+        // buffer is constrained by the formatter's output byte limit.
+        policy.output.max_output_bytes = usize::MAX;
+        policy.output.max_collection_items = usize::MAX;
+        let compiled = upstream(Pattern::with_limits(pattern, policy))?;
+        let mut template = Vec::new();
+        limits.charge_work(replacement.len())?;
+        template_parts(replacement, |part| {
+            template.push(part);
+            Ok(())
+        })?;
+        let numbered = template
+            .iter()
+            .any(|part| matches!(part, TemplatePart::Capture(index) if *index != 0));
+        let split_limit = if limit < 0 {
+            -1
+        } else {
+            limit.saturating_add(1)
+        };
+        let fields = upstream(compiled.split_bytes(&current, SplitOptions::new(split_limit, 4)))?;
+        remaining -= fields.len().saturating_sub(1);
+        let capture_pattern = if numbered {
+            limits.charge_work(pattern.len())?;
+            if let Some(budget) = limits.work {
+                policy.output.max_collection_items =
+                    budget.remaining_work() / std::mem::size_of::<laravel::SplitPart<&[u8]>>();
+            }
+            Some(upstream(Pattern::with_limits(pattern, policy))?)
+        } else {
+            None
+        };
+        let collect_captures = |split_limit| -> Result<_> {
+            let Some(compiled) = &capture_pattern else {
+                return Ok(Vec::new());
+            };
+            limits.charge_work(current.len())?;
+            let result = compiled.split_bytes(&current, SplitOptions::new(split_limit, 6));
+            let parts = match result {
+                Err(error)
+                    if error
+                        .to_string()
+                        .contains("PCRE split item count limit exceeded") =>
+                {
+                    return Err(crate::error::Error::new(
+                        crate::error::ErrorKind::Limit,
+                        "render work limit exceeded",
+                        None,
+                    ));
+                }
+                result => upstream(result)?,
+            };
+            limits.charge_work(
+                parts
+                    .len()
+                    .saturating_mul(std::mem::size_of::<laravel::SplitPart<&[u8]>>()),
+            )?;
+            Ok(parts)
+        };
+        let captures = collect_captures(split_limit)?;
+        // An offset and length identify a borrowed field without comparing its bytes.
+        // Lookaround captures can alias those fields, so track ambiguous positions.
+        let mut positions = std::collections::HashMap::new();
+        for (index, part) in captures.iter().enumerate() {
+            if let laravel::SplitPart::Offset(text, offset) = part {
+                positions
+                    .entry((*offset, text.len()))
+                    .and_modify(|position| *position = None)
+                    .or_insert(Some(index));
+            }
+        }
+        let mut output = Vec::new();
+        let mut captured_to = 0;
+        for (index, pair) in fields.windows(2).enumerate() {
+            let (prefix, offset) = split_offset(pair[0])?;
+            let (next_field, next) = split_offset(pair[1])?;
+            let whole = current
+                .get(offset + prefix.len()..next)
+                .ok_or_else(|| render_error("PCRE returned an invalid capture range"))?;
+            let boundary = if !numbered {
+                0
+            } else if index + 2 == fields.len() {
+                captures.len().saturating_sub(1)
+            } else if let Some(boundary) = positions
+                .get(&(next as i64, next_field.len()))
+                .copied()
+                .flatten()
+            {
+                boundary
+            } else {
+                // A bounded split through just this match disambiguates the field
+                // position. The unsplit tail occupies that slot without captures.
+                collect_captures(index as i64 + 2)?.len().saturating_sub(1)
+            };
+            let mut append = |text: &[u8]| {
+                if text.len() > output_cap.saturating_sub(output.len()) {
+                    return Err(render_error("formatting output byte limit exceeded"));
+                }
+                limits.charge_work(text.len())?;
+                output.extend_from_slice(text);
+                Ok(())
+            };
+            append(prefix)?;
+            for part in &template {
+                limits.charge_work(1)?;
+                match part {
+                    TemplatePart::Text(text) => append(text.as_bytes())?,
+                    TemplatePart::Capture(0) => append(whole)?,
+                    TemplatePart::Capture(group) => {
+                        if let Some(capture) = captures.get(captured_to + group)
+                            && captured_to + group < boundary
+                        {
+                            let (laravel::SplitPart::Text(bytes)
+                            | laravel::SplitPart::Offset(bytes, _)) = capture;
+                            append(bytes)?;
+                        }
+                    }
+                }
+            }
+            captured_to = boundary;
+        }
+        if let Some(&tail) = fields.last() {
+            let (text, _) = split_offset(tail)?;
+            if text.len() > output_cap.saturating_sub(output.len()) {
+                return Err(render_error("formatting output byte limit exceeded"));
+            }
+            limits.charge_work(text.len())?;
+            output.extend_from_slice(text);
+        }
+        current = Cow::Owned(output);
+    }
+    String::from_utf8(current.into_owned())
+        .map_err(|_| render_error("PCRE replacement is not valid UTF-8"))
+}
+
+fn split_offset(part: laravel::SplitPart<&[u8]>) -> Result<(&[u8], usize)> {
+    match part {
+        laravel::SplitPart::Offset(text, offset) if offset >= 0 => Ok((text, offset as usize)),
+        _ => Err(render_error("PCRE returned an invalid split range")),
+    }
 }
 
 fn numeric_reference<'s>(text: &'s str, marker: &str) -> Option<(usize, &'s str)> {

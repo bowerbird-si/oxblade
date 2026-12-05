@@ -26,6 +26,7 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
         "patterns": vec!["/z/"; 12],
         "pieces": vec!["x"; 40],
         "needles": vec!["no"; 12],
+        "swap_keys": (0..32).map(|k| (format!("{}z", "a".repeat(k)), "x")).collect::<std::collections::BTreeMap<_,_>>(),
         "affixes": vec!["a".repeat(511) + "z"; 12],
         "growth": "x".repeat(256),
         "small": "a".repeat(16),
@@ -102,6 +103,17 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
             3000,
         ),
         ("read-only error fallback", "{{ errors }}".into(), 250),
+        ("swap dictionary", "{{ text.swap(swap_keys) }}".into(), 3000),
+        (
+            "deduplicate scans",
+            "{{ text.deduplicate_with(needles) }}".into(),
+            3000,
+        ),
+        (
+            "case-insensitive growth",
+            "{{ str::replace('A', growth, text, false) }}".into(),
+            10000,
+        ),
         ("region dispatch", "@part() @endpart ".repeat(20), 8),
         ("owned binding read", "{{ ignore(owned) }}".repeat(20), 800),
         ("component dispatch", "<x-blank />".repeat(16), 10),
@@ -153,14 +165,13 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
     }
 }
 
-fn nested(request: &RequestContext<'_>, expected_remaining: usize) -> oxblade::error::Result<()> {
-    let effective = request.budget.as_ref().unwrap();
-    assert_eq!(effective.remaining_work(), expected_remaining);
-    let same_end = effective.with_work_limit(expected_remaining);
-    let attempted_widening = same_end.with_work_limit(usize::MAX);
-    assert_eq!(attempted_widening.remaining_work(), expected_remaining);
+fn nested(request: &RequestContext<'_>) -> oxblade::error::Result<()> {
     let request = RequestContext {
-        budget: Some(attempted_widening),
+        budget: request.budget.as_ref().map(|budget| {
+            budget
+                .with_work_limit(budget.remaining_work())
+                .with_work_limit(usize::MAX)
+        }),
         ..request.clone()
     };
     let env = Environment::builder(MemoryLoader::new().view("child", "{{ 1 }}{{ 2 }}")).build();
@@ -176,21 +187,21 @@ fn callbacks_inherit_implicit_and_explicit_work_ceilings() {
         ("lazy block", "@later()@endlater"),
         ("component", "<x-nested-child />"),
     ] {
-        for (limit, expected) in [(3, 2), (1, 0)] {
+        for limit in [3, 1] {
             let env = Environment::builder(MemoryLoader::new().view("page", template))
                 .work_limit(limit)
-                .directive_fn("child", move |_, _, cx| nested(cx.request(), expected))
+                .directive_fn("child", move |_, _, cx| nested(cx.request()))
                 .unwrap()
                 .block_directive_fn("descend", "enddescend", move |_, _, _, cx| {
-                    nested(cx.request(), expected)
+                    nested(cx.request())
                 })
                 .unwrap()
                 .block_directive_fn_lazy("later", "endlater", move |_, _, _, cx| {
-                    nested(cx.request(), expected)
+                    nested(cx.request())
                 })
                 .unwrap()
                 .component_prefix("nested", move |_, _, cx, _| {
-                    nested(cx.request(), expected)?;
+                    nested(cx.request())?;
                     Ok(PrefixComponentRender::Direct)
                 })
                 .build();
@@ -343,4 +354,56 @@ fn metered_regex_preserves_byte_oriented_static_sequences() {
     )
     .build();
     assert_eq!(env.render_json("page", &source).unwrap(), "!");
+}
+
+#[test]
+fn ambient_work_cannot_be_bypassed_by_installing_an_explicit_budget() {
+    let child = Environment::builder(MemoryLoader::new().view("child", "{{ 1 }}{{ 2 }}")).build();
+    let env = Environment::builder(MemoryLoader::new().view("parent", "@child()"))
+        .work_limit(3)
+        .directive_fn("child", move |_, _, cx| {
+            assert!(cx.request().budget.is_none());
+            let request = RequestContext {
+                budget: Some(RenderBudget::new(Limits::default()).with_work_limit(usize::MAX)),
+                ..cx.request().clone()
+            };
+            child
+                .render_layers("child", [ValueMap::new()], &request, None)
+                .map(|_| ())
+        })
+        .unwrap()
+        .build();
+    work_error(
+        "explicit budget inside an implicit callback",
+        env.render("parent", ValueMap::new()).unwrap_err(),
+    );
+}
+
+#[derive(serde::Serialize, oxblade::Shape, oxblade::View)]
+#[view("show")]
+struct DisplayProbe {
+    #[shape(display = "month")]
+    month: String,
+}
+
+#[test]
+fn delegating_values_keep_work_limits() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("show", "{{ month.repeat(2000).len() }}")
+            .view("slot", "<x-probe>Tea</x-probe>")
+            .view("components.probe", "{{ slot.repeat(2000).len() }}"),
+    )
+    .stringable("month", |_| "December".into())
+    .work_limit(300)
+    .build();
+    work_error(
+        "typed display",
+        env.render_model(&DisplayProbe { month: "12".into() })
+            .unwrap_err(),
+    );
+    work_error(
+        "component slot",
+        env.render("slot", ValueMap::new()).unwrap_err(),
+    );
 }

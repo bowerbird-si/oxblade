@@ -142,7 +142,7 @@ fn subject_first<'a>(
                     many = args.strings(0)?;
                     many.as_slice()
                 };
-                laravel::deduplicate_with(subject, characters).map_or(Value::Null, Value::string)
+                deduplicate_with(subject, characters, args.limits)?.map_or(Value::Null, Value::string)
             })
         };
         "to_base64" => 0..=0, formatted(laravel::to_base64(subject()?));
@@ -275,9 +275,7 @@ fn remove_or_swap<'a>(
         let subject = subject?;
         if name == "swap" {
             let map = args.string_map(0)?;
-            args.limits
-                .charge_work(subject.len().saturating_mul(map.len().max(1)))?;
-            return formatted(laravel::swap(&map, subject));
+            return formatted(swap(&map, subject, args.limits)?);
         }
         let sensitive = args.bool_or(optional, true)?;
         formatted(if let Some(search) = string(args.value(0)?) {
@@ -294,6 +292,72 @@ fn remove_or_swap<'a>(
     })())
 }
 
+fn deduplicate_with(
+    subject: &str,
+    patterns: &[&str],
+    limits: crate::library::CallLimits<'_>,
+) -> Result<Option<String>> {
+    if limits.work.is_none() {
+        return Ok(laravel::deduplicate_with(subject, patterns));
+    }
+    let mut current = Some(subject.to_owned());
+    for pattern in patterns {
+        let input = current.as_deref().unwrap_or_default();
+        limits.charge_work(input.len().saturating_add(pattern.len()))?;
+        current = laravel::deduplicate_with(input, &[*pattern]);
+        if let Some(text) = &current {
+            limits.charge_work(text.len())?;
+        }
+    }
+    Ok(current)
+}
+
+fn swap(
+    map: &[(&str, &str)],
+    subject: &str,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<String> {
+    use std::{cmp::Reverse, collections::HashMap};
+
+    if limits.work.is_none() {
+        return Ok(laravel::swap(map, subject));
+    }
+    let mut terms = HashMap::new();
+    for &(key, replacement) in map {
+        limits.charge_work(1 + key.len())?;
+        if !key.is_empty() {
+            terms.insert(key, replacement);
+        }
+    }
+    let mut lengths: Vec<_> = terms.keys().map(|key| key.len()).collect();
+    lengths.sort_unstable_by_key(|&length| Reverse(length));
+    lengths.dedup();
+
+    let mut output = String::new();
+    let mut tail = subject;
+    while let Some(first) = tail.chars().next() {
+        let mut matched = None;
+        for &length in &lengths {
+            limits.charge_work(1)?;
+            if let Some(prefix) = tail.get(..length) {
+                limits.charge_work(length)?;
+                if let Some(&replacement) = terms.get(prefix) {
+                    matched = Some((length, replacement));
+                    break;
+                }
+            }
+        }
+        let (length, text) = matched.unwrap_or_else(|| {
+            let length = first.len_utf8();
+            (length, &tail[..length])
+        });
+        limits.charge_work(text.len())?;
+        output.push_str(text);
+        tail = &tail[length..];
+    }
+    Ok(output)
+}
+
 fn replace_one(
     args: Args<'_, '_, '_>,
     search: &str,
@@ -303,12 +367,27 @@ fn replace_one(
 ) -> Result<String> {
     args.limits
         .charge_work(subject.len().saturating_add(search.len()))?;
-    if sensitive && !search.is_empty() && replacement.len() > search.len() {
-        let bytes = subject
-            .matches(search)
-            .count()
-            .saturating_mul(replacement.len() - search.len())
-            .saturating_add(subject.len());
+    if args.limits.work.is_some() && !search.is_empty() && !replacement.is_empty() {
+        let bytes = if sensitive {
+            let removed = subject.matches(search).count();
+            subject
+                .len()
+                .saturating_sub(removed.saturating_mul(search.len()))
+                .saturating_add(removed.saturating_mul(replacement.len()))
+        } else {
+            // The upstream fold can match differently sized Unicode scalars.
+            // Two bounded, short replacements measure the exact removed bytes
+            // and occurrence count without duplicating its matching rules.
+            args.limits
+                .charge_work(subject.len().saturating_add(search.len()).saturating_mul(2))?;
+            let stripped = laravel::replace_with(search, "", subject, false).len();
+            let marked = laravel::replace_with(search, "x", subject, false).len();
+            stripped.saturating_add(
+                marked
+                    .saturating_sub(stripped)
+                    .saturating_mul(replacement.len()),
+            )
+        };
         args.limits.charge_work(bytes)?;
     }
     Ok(laravel::replace_with(

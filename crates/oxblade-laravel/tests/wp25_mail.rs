@@ -236,6 +236,8 @@ async fn mail_finalization_respects_a_tighter_extension_ceiling_with_shared_budg
         request.budget = Some(probe.clone());
         let css = format!("p {{ font-family: {}; }}", "test".repeat(50));
         let expanded = view("message", ()).with_html("__oxblade_mail_theme", Html::raw(css));
+        // Ordinary mail keeps its adapter output ceiling as in v0.3.2.
+        assert!(expanded.render().unwrap().as_str().contains("font-family"));
         let Err(error) = render_view_with_request(&expanded, &request) else {
             panic!("mail finalization escaped the extension ceiling");
         };

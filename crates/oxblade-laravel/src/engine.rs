@@ -577,12 +577,9 @@ impl BladeEngine {
             .find(|(name, _)| name == VIEW_OPERATION)
             .map(|(_, markup)| serde_json::from_str::<Operation>(markup.as_str()))
             .transpose()?;
-        // Extensions can tighten the environment limits. Keep that ceiling on
-        // the adapter handle too, including for mail finalization after render.
-        let budget = env.constrain_budget(&match inherited_budget {
-            Some(budget) => budget.for_nested_render(self.options.limits),
-            None => RenderBudget::new(self.options.limits),
-        });
+        // Keep the effective work ceiling through pagination and replay. Only shared
+        // budgets carry the extra structural ceiling outside the renderer.
+        let budget = env.render_budget(inherited_budget, self.options.limits);
         let each = if matches!(operation, Some(Operation::Each)) {
             Some(take_each_input().ok_or_else(|| fault("missing repeated view data"))?)
         } else {

@@ -51,10 +51,7 @@ pub(super) fn bounded(
         let argument = parser.argument(position)?;
         parameters[count] = Some(argument);
 
-        for measure in [width, if specifier == b's' { None } else { precision }]
-            .into_iter()
-            .flatten()
-        {
+        for measure in [width, precision].into_iter().flatten() {
             if measure >= 0 {
                 limits.check_bytes(usize::try_from(measure).ok())?;
             }

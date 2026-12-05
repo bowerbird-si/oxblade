@@ -260,14 +260,11 @@ pub(super) fn run<'a>(
                 };
                 let fallback;
                 let text = match &value {
-                    Value::Html(text) => text.as_ref(),
+                    Value::Str(text) | Value::Html(text) => text.as_ref(),
+                    Value::Json(serde_json::Value::String(text)) => text.as_str(),
                     _ => {
-                        if let Some(text) = value.as_str() {
-                            text
-                        } else {
-                            fallback = value.display()?;
-                            &fallback
-                        }
+                        fallback = value.display()?;
+                        &fallback
                     }
                 };
                 limits.charge_work(separator.len().saturating_add(text.len()))?;

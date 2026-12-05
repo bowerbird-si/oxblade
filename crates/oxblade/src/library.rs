@@ -10,7 +10,9 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-pub(crate) struct CallLimits<'b> {
+/// Active resource limits for an engine method call.
+#[doc(hidden)]
+pub struct CallLimits<'b> {
     pub(crate) output: usize,
     pub(crate) expansion: usize,
     pub(crate) depth: usize,
@@ -341,7 +343,7 @@ pub(crate) fn method_with_limits<'a>(
             Ok(args) => args,
             Err(error) => return Some(Err(error)),
         };
-        if let Some(result) = object.method(name, borrowed) {
+        if let Some(result) = object.method_with_limits(name, borrowed, limits) {
             return Some(result);
         }
         return native_method(name, receiver, args, limits);

@@ -853,8 +853,20 @@ impl<'a> Object<'a> for SlotValue {
             .then(|| Value::object(Bag(self.attributes.clone(), self.attribute_limits.clone())))
     }
 
-    fn method(&self, name: &str, mut args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        self.method_with_limits(name, args, Default::default())
+    }
+
+    fn method_with_limits(
+        &self,
+        name: &str,
+        mut args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
         if let ("has_actual_content", [Arg::Closure(callback)]) = (name, args.as_mut_slice()) {
+            if let Err(error) = limits.charge_work(self.content.len()) {
+                return Some(Err(error));
+            }
             return Some(
                 callback
                     .call(&[Value::string(self.content.clone())])
@@ -866,16 +878,27 @@ impl<'a> Object<'a> for SlotValue {
                 "is_empty" => return Some(Ok(Value::Bool(self.content.is_empty()))),
                 "is_not_empty" => return Some(Ok(Value::Bool(!self.content.is_empty()))),
                 "to_html" if self.trusted_html => {
-                    return Some(Ok(Value::html(self.content.clone())));
+                    return Some(
+                        limits
+                            .charge_work(self.content.len())
+                            .map(|()| Value::html(self.content.clone())),
+                    );
                 }
                 "to_html" => return Some(Err(fault("a plain-text slot is not trusted HTML"))),
                 "has_actual_content" => {
-                    return Some(Ok(Value::Bool(has_actual_content(&self.content))));
+                    return Some(
+                        limits
+                            .charge_work(self.content.len())
+                            .map(|()| Value::Bool(has_actual_content(&self.content))),
+                    );
                 }
                 _ => {}
             }
         }
-        crate::library::method(name, &Value::string(self.content.clone()), args)
+        if let Err(error) = limits.charge_work(self.content.len()) {
+            return Some(Err(error));
+        }
+        crate::library::method_with_limits(name, &Value::string(self.content.clone()), args, limits)
     }
 
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {

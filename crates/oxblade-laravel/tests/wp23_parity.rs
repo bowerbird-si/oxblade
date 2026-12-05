@@ -467,3 +467,43 @@ async fn repeated_collections_and_trusted_fallback_respect_engine_limits() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn trusted_fallback_keeps_the_legacy_adapter_output_ceiling() {
+    use laravel::view::Html;
+    use oxblade::engine::{Limits, Options};
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/row.blade.html", "{{ item }}");
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| {
+                    builder.options(Options {
+                        limits: Limits {
+                            output: 3,
+                            ..Limits::default()
+                        },
+                        ..Options::default()
+                    })
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let output = render_each(
+            "row",
+            json!([]),
+            "item",
+            Some(EachFallback::Html(Html::raw("12345"))),
+        );
+        assert_eq!(output.unwrap().as_str(), "12345");
+
+        let error = render_each("row", json!(["12345"]), "item", None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("output limit exceeded"), "{error}");
+    })
+    .await;
+}

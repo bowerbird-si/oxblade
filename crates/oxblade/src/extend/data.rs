@@ -304,4 +304,13 @@ impl<'a> Object<'a> for DisplayValue<'a> {
     fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
         crate::library::method(name, &self.value, args)
     }
+
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
+        crate::library::method_with_limits(name, &self.value, args, limits)
+    }
 }

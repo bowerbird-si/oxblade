@@ -129,7 +129,11 @@ impl<'a> Evaluator<'a> {
                     crate::collections::method_with_limits(method, old, args, call_limits)
                 {
                     let updated = updated?;
-                    if crate::collections::size(&updated) > limit {
+                    if matches!(updated, Value::Object(_))
+                        && matches!(updated.type_name(), "list" | "map")
+                    {
+                        updated.entries(limit)?;
+                    } else if crate::collections::size(&updated) > limit {
                         return Err(expansion_error());
                     }
                     return Ok(updated);

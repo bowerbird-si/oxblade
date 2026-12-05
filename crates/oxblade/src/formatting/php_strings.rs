@@ -202,10 +202,10 @@ pub(super) fn charge_repeat(
     count: i64,
     limits: crate::library::CallLimits<'_>,
 ) -> Result<()> {
-    if limits.work.is_some()
-        && let Ok(count) = usize::try_from(count)
+    if let Ok(count) = usize::try_from(count)
+        && let Some(bytes) = text.len().checked_mul(count)
     {
-        limits.build_text(text.len().checked_mul(count))?;
+        limits.charge_work(bytes)?;
     }
     Ok(())
 }
