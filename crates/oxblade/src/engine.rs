@@ -789,6 +789,7 @@ impl Default for RequestContext<'_> {
 
 /// An environment with its own view loader, registry and rendering options.
 pub struct Environment<L> {
+    pub(crate) region_identity: crate::region::RegionIdentity,
     pub(crate) loader: L,
     programs: programs::Programs,
     pub(crate) options: Options,
@@ -815,6 +816,7 @@ impl<L: Loader> Environment<L> {
     pub fn builder(loader: L) -> EnvironmentBuilder<L> {
         EnvironmentBuilder(Self {
             loader,
+            region_identity: Default::default(),
             programs: Default::default(),
             options: Options::default(),
             work_limit: DEFAULT_WORK_LIMIT,
@@ -1075,6 +1077,13 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// cost of application callbacks.
     pub fn work_limit(mut self, work: usize) -> Self {
         self.0.work_limit = work;
+        self
+    }
+
+    /// Reuses the identity of an adapter's logical engine when building its request environment.
+    #[doc(hidden)]
+    pub fn region_identity(mut self, identity: crate::region::RegionIdentity) -> Self {
+        self.0.region_identity = identity;
         self
     }
 

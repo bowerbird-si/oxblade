@@ -42,7 +42,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &RegionState,
     ) -> Result<String> {
         let key = selection.view.0.as_ref();
-        if !self.env.extensions.region_views.contains(key)
+        if !selection.belongs_to(self.env.region_identity)
+            || selection.is_plain_text() != self.env.is_plain_text()
+            || !self.env.extensions.region_views.contains(key)
             || self.env.directives.compile_config != selection.config
         {
             return Err(invalid_selection());
@@ -118,6 +120,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let (source_revision, revision) = owner.revision?;
             let key = self.env.extensions.region_views.get(key)?;
             Some(RegionSelection {
+                identity: self.env.region_identity,
+                plain_text: self.env.is_plain_text(),
                 view: TrustedViewKey(Arc::clone(key)),
                 source_revision,
                 revision,
@@ -360,6 +364,8 @@ mod tests {
         let opener = syntax.opener;
         for (entry, kind) in [(1, "part"), (0, "other")] {
             let selection = RegionSelection {
+                identity: env.region_identity,
+                plain_text: env.is_plain_text(),
                 view: TrustedViewKey(Arc::from("page")),
                 source_revision,
                 revision,

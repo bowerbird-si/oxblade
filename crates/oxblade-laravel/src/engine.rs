@@ -18,6 +18,7 @@ use oxblade::{
     eval::Helper,
     extend::{ComponentContext, Output, PrefixComponentRender},
     lexer::TagNamespace,
+    region::{RegionIdentity, RegionSelection},
     value::{Value, ValueMap},
 };
 use serde::Serialize;
@@ -29,7 +30,7 @@ use crate::{
     finder::{Cache, FinderLoader, MailFormat, RootView, message},
     helpers::{self, HelperInputs, fault, owned_json},
     input,
-    nested::{Invocation, Prepared, RegionRenderer, RenderedView, take_pending_render},
+    nested::{RegionOrigins, RegionRenderer, RenderedView, take_pending_render},
     pagination::{PaginationRuntime, template_value},
     recipe::{BodyFingerprint, Capture, CapturedRecipe, RecipeData},
     trust::{Layers, data_field},
@@ -53,6 +54,7 @@ type ConfigReader = Arc<dyn Fn(&Config) -> Json + Send + Sync>;
 
 /// A Laravel engine for files with the `.blade.html` extension.
 pub struct BladeEngine {
+    pub(crate) registration_identity: RegionIdentity,
     cache: Arc<Cache>,
     options: Options,
     translations: Arc<crate::translation::TranslationRuntime>,
@@ -80,6 +82,7 @@ impl BladeEngine {
     /// Creates an engine with the default limits and public application configuration fields.
     pub fn new() -> Self {
         Self {
+            registration_identity: RegionIdentity::new(),
             cache: Arc::default(),
             options: Options::default(),
             translations: Default::default(),
@@ -334,25 +337,14 @@ impl BladeEngine {
 
 impl Engine for BladeEngine {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
-        let pending = match take_pending_render(template.name()) {
-            Some(pending) if matches!(pending.invocation, Invocation::Region) => {
-                let region = self.prepare_region(template)?;
-                return Ok(pending.complete(Prepared::Region(Box::new(region))));
-            }
-            pending => pending,
-        };
-        let explicit = pending
-            .as_ref()
-            .and_then(|pending| match &pending.invocation {
-                Invocation::View(budget) => budget.as_ref(),
-                Invocation::Region => None,
-            });
+        let pending = take_pending_render(template.name());
+        let explicit = pending.as_ref().and_then(|pending| pending.budget.as_ref());
         let discovery = crate::recipe::claim_budget(template.name());
         let budget = discovery.as_ref().or(explicit);
         let rendered = self.render_framework_template(template, budget)?;
         if let Some(pending) = pending {
             // Attest that the registered engine forwarded this invocation's Blade result.
-            return Ok(pending.complete(Prepared::View(rendered)));
+            return Ok(pending.complete(rendered));
         }
         Ok(match rendered {
             RenderedView::Html(html) => html,
@@ -363,36 +355,49 @@ impl Engine for BladeEngine {
 }
 
 impl BladeEngine {
-    fn prepare_region(&self, template: &Template<'_>) -> laravel::Result<RegionRenderer> {
-        let layers: Layers<'_> = template.data_layers().into();
-        for fields in [layers.shared, layers.request] {
-            input::validate_map(fields)?;
-        }
-        let loader = FinderLoader::for_region(
-            template.finder(),
-            template.debug(),
-            &self.cache,
-            self.locations.len(),
-        );
+    pub(crate) fn prepare_region(
+        &self,
+        finder: &Arc<ViewFinder>,
+        config: &Config,
+        selection: &RegionSelection,
+        request: &RequestContext<'_>,
+    ) -> laravel::Result<RegionRenderer> {
+        let loader =
+            FinderLoader::for_region(finder, config.app.debug, &self.cache, self.locations.len());
         let mail = loader.mail;
         let status = loader.status.clone();
+        let data = helpers::SelectedFacts::new(request, &self.auth_user)?;
+        let empty = Map::new();
         let builder = self
             .environment_builder(
                 loader,
                 HelperInputs {
-                    layers,
-                    config: template.config(),
+                    layers: Layers {
+                        shared: &empty,
+                        request: &data.layers,
+                        view: &empty,
+                        markup: &[],
+                    },
+                    config,
                     saved_input: None,
-                    current_input: None,
-                    token: None,
-                    explicit_facts: true,
+                    current_input: Some(&data.old_input),
+                    token: request
+                        .session
+                        .get("_token")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 },
-                false,
+                selection.is_plain_text(),
                 mail,
             )
             .map_err(|error| {
-                TemplateError::new(message(&error), template.path()).caused_by(error)
+                TemplateError::new(message(&error), "<Blade region>").caused_by(error)
             })?;
+        let builder = if selection.is_plain_text() {
+            builder.plain_text(true)
+        } else {
+            builder
+        };
         Ok(RegionRenderer {
             environment: builder.limit_ceiling(self.options.limits).build(),
             status,
@@ -407,8 +412,10 @@ impl BladeEngine {
         mail: MailFormat,
     ) -> oxblade::error::Result<EnvironmentBuilder<FinderLoader<'a>>> {
         let config = inputs.config;
+        let identity = loader.region_identity();
         let builder = helpers::register(
             Environment::builder(loader)
+                .region_identity(identity)
                 .options(self.options)
                 .debug_directives(config.app.debug)
                 .shared_layers(3)
@@ -455,6 +462,12 @@ impl BladeEngine {
             mail,
             self.locations.len(),
         )?;
+        RegionOrigins::record(
+            template.config(),
+            template.finder(),
+            loader.region_identity(),
+            self.registration_identity,
+        );
         let capture = crate::recipe::claim(template.name());
         self.render_template(RenderInput {
             loader,
@@ -491,6 +504,7 @@ struct RenderInput<'a> {
 impl BladeEngine {
     fn for_replay(&self) -> Self {
         Self {
+            registration_identity: self.registration_identity,
             cache: Arc::clone(&self.cache),
             options: self.options,
             translations: Arc::clone(&self.translations),
@@ -592,14 +606,13 @@ impl BladeEngine {
                     saved_input,
                     current_input: old_input,
                     token,
-                    explicit_facts: false,
                 },
                 plain_text,
                 mail,
             )
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
         // Never upgrade a plain-text producer to HTML, even if an extension changes mode.
-        let env = if replay.is_some() && plain_text {
+        let env = if plain_text && mail == MailFormat::Html {
             builder.plain_text(true)
         } else {
             builder
@@ -837,7 +850,14 @@ impl<'a> RenderContext<'a, '_> {
                     locale.map(str::to_owned)
                 }),
         );
-        request.budget = Some(self.budget.clone());
+        let abilities = data_field(self.layers, "abilities")
+            .cloned()
+            .unwrap_or_default();
+        request.budget = Some(
+            self.budget
+                .clone()
+                .with_extension(helpers::AbilitySnapshot(abilities)),
+        );
         request
     }
 }

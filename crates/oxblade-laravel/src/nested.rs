@@ -1,19 +1,25 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-use laravel::view::{Html, TemplateError, View, view};
+use laravel::{
+    config::Config,
+    context::Context,
+    view::{Html, TemplateError, View, ViewFinder},
+};
 use oxblade::{
     engine::{Environment, RenderBudget, RequestContext},
+    error::{Error, ErrorKind},
     extend::Output,
-    region::{RegionSelection, RegionState},
+    region::{RegionIdentity, RegionSelection, RegionState},
 };
 
 use crate::finder::{FinderLoader, RenderStatus, message};
-
-pub(crate) const REGION_NAMESPACE: &str = "oxblade-region";
 
 /// The result of rendering a Blade view or region with an explicit request.
 #[derive(Debug, PartialEq, Eq)]
@@ -84,10 +90,7 @@ pub fn render_view_with_request(
     }
     // A caller can reenter the original View. Only this invocation can render its
     // private copy, whose live name allocation Laravel borrows for Template::name.
-    match dispatch(&view.clone(), Invocation::View(request.budget.clone()))? {
-        Prepared::View(rendered) => Ok(rendered),
-        Prepared::Region(_) => Err(crate::fail("expected an explicit Blade view render")),
-    }
+    dispatch(&view.clone(), request.budget.clone())
 }
 
 /// Renders only the selected region through the application's registered Blade engine.
@@ -97,8 +100,14 @@ pub fn render_view_with_request(
 /// not executed and supplies no view locals. The region callback receives the
 /// supplied state, request facts and effective budget, including any shared
 /// allowance or attached render state. Both engine and environment limits apply.
+/// Use the same application and engine that minted the selection. Remount after
+/// replacing the engine. A plain-text mount stays plain text on update.
+/// Attach an [`crate::Abilities`] snapshot to the budget for subject-specific
+/// policy checks. A flat request ability can only answer a global check.
 ///
-/// Requires registration through [`crate::BladeServiceProvider`]. The result
+///
+/// Register [`crate::BladeEngine`] directly through [`crate::BladeServiceProvider`].
+/// A custom engine wrapper cannot dispatch selected renders. The result
 /// distinguishes trusted HTML from unescaped plain text.
 ///
 /// # Example
@@ -116,23 +125,88 @@ pub fn render_view_with_request(
 ///
 /// # Errors
 /// Returns the core load error for a missing, stale or incompatible selection,
-/// or a render error. Also fails outside a Laravel application or when the
-/// registered engine does not forward the private Blade dispatch result.
+/// or a render error. Also fails outside a Laravel application.
 pub fn render_region_with_request(
     selection: &RegionSelection,
     state: &RegionState,
     request: &RequestContext<'_>,
 ) -> laravel::Result<RenderedView> {
     require_application()?;
-    let dispatch_view = view(format!("{REGION_NAMESPACE}::dispatch.blade.html"), ());
-    let Prepared::Region(renderer) = dispatch(&dispatch_view, Invocation::Region)? else {
-        return Err(crate::fail("expected an explicit Blade region render"));
-    };
-    renderer.render(selection, state, request)
+    let config = laravel::config();
+    let (engine, finder) = config
+        .get::<RegionOrigins>()
+        .and_then(|origins| origins.current(selection))
+        .ok_or_else(|| {
+            TemplateError::new("missing or stale region selection", "<Blade region>").caused_by(
+                Error::new(ErrorKind::Load, "missing or stale region selection", None),
+            )
+        })?;
+    engine
+        .prepare_region(&finder, &config, selection, request)?
+        .render(selection, state, request)
+}
+
+// Registration is private and is limited to a directly registered BladeEngine.
+// A custom engine wrapper might enforce its own policy in Engine::render. A
+// selected update must not bypass that wrapper by calling the BladeEngine inside it.
+#[derive(Default)]
+pub(crate) struct RegionOrigins(Mutex<Option<RegionOrigin>>);
+
+struct RegionOrigin {
+    engine: Arc<crate::BladeEngine>,
+    finder: Option<(Arc<ViewFinder>, RegionIdentity)>,
+}
+
+impl RegionOrigins {
+    pub(crate) fn install(config: &Config, engine: Option<&Arc<crate::BladeEngine>>) {
+        if let Some(origins) = config.get::<Self>() {
+            let replaced = std::mem::replace(
+                &mut *origins.0.lock().unwrap_or_else(PoisonError::into_inner),
+                engine.map(|engine| RegionOrigin {
+                    engine: Arc::clone(engine),
+                    finder: None,
+                }),
+            );
+            drop(replaced);
+        }
+    }
+
+    pub(crate) fn record(
+        config: &Config,
+        finder: &Arc<ViewFinder>,
+        identity: RegionIdentity,
+        engine: RegionIdentity,
+    ) {
+        let Some(origins) = config.get::<Self>() else {
+            return;
+        };
+        let mut current = origins.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(origin) = current.as_mut()
+            && origin.engine.registration_identity == engine
+            && origin
+                .finder
+                .as_ref()
+                .is_none_or(|(_, previous)| *previous != identity)
+        {
+            origin.finder = Some((Arc::clone(finder), identity));
+        }
+    }
+
+    fn current(
+        &self,
+        selection: &RegionSelection,
+    ) -> Option<(Arc<crate::BladeEngine>, Arc<ViewFinder>)> {
+        let current = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let origin = current.as_ref()?;
+        let (finder, identity) = origin.finder.as_ref()?;
+        selection
+            .belongs_to(*identity)
+            .then(|| (Arc::clone(&origin.engine), Arc::clone(finder)))
+    }
 }
 
 fn require_application() -> laravel::Result<()> {
-    laravel::context::Context::current()
+    Context::current()
         .ok_or_else(|| crate::fail("rendering a view requires a Laravel application context"))?;
     Ok(())
 }
@@ -169,17 +243,7 @@ impl RegionRenderer {
     }
 }
 
-pub(crate) enum Invocation {
-    View(Option<RenderBudget>),
-    Region,
-}
-
-pub(crate) enum Prepared {
-    View(RenderedView),
-    Region(Box<RegionRenderer>),
-}
-
-fn dispatch(view: &View, invocation: Invocation) -> laravel::Result<Prepared> {
+fn dispatch(view: &View, budget: Option<RenderBudget>) -> laravel::Result<RenderedView> {
     let result = Rc::new(Cell::new(None));
     let id = NEXT_INVOCATION
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -187,7 +251,7 @@ fn dispatch(view: &View, invocation: Invocation) -> laravel::Result<Prepared> {
     let carrier = format!("<!--oxblade:explicit-render:{id}-->");
     let pending = PendingRender {
         target: LiveViewIdentity::of(view),
-        invocation,
+        budget,
         result: Rc::clone(&result),
         carrier: carrier.clone(),
     };
@@ -207,22 +271,20 @@ fn dispatch(view: &View, invocation: Invocation) -> laravel::Result<Prepared> {
 static NEXT_INVOCATION: AtomicU64 = AtomicU64::new(0);
 
 // View::render owns Template creation and has no engine-argument hook. Transfer only
-// an owned operation. A view transfers its budget. A region retrieves the configured
-// environment, then calls core with the borrowed request after the carrier is verified.
-// Take the operation at engine entry. Only the innermost invocation is visible.
+// the owned budget at engine entry. Only the innermost invocation is visible.
 thread_local! {
     static PENDING: RefCell<Option<PendingRender>> = const { RefCell::new(None) };
 }
 
 pub(crate) struct PendingRender {
     target: LiveViewIdentity,
-    pub(crate) invocation: Invocation,
-    result: Rc<Cell<Option<Prepared>>>,
+    pub(crate) budget: Option<RenderBudget>,
+    result: Rc<Cell<Option<RenderedView>>>,
     carrier: String,
 }
 
 impl PendingRender {
-    pub(crate) fn complete(self, rendered: Prepared) -> Html {
+    pub(crate) fn complete(self, rendered: RenderedView) -> Html {
         self.result.set(Some(rendered));
         Html::raw(self.carrier)
     }

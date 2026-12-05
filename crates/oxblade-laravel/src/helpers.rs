@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use laravel::{config::Config, context::Context};
 use oxblade::{
-    engine::EnvironmentBuilder,
+    engine::{EnvironmentBuilder, RequestContext},
     error::{Error, ErrorKind, Result},
     value::{Arg, Object, Value},
 };
@@ -66,13 +66,74 @@ fn context(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct AbilitySnapshot(pub(crate) Json);
+
+pub(crate) struct SelectedFacts {
+    pub(crate) layers: Map<String, Json>,
+    pub(crate) old_input: Map<String, Json>,
+}
+
+impl SelectedFacts {
+    pub(crate) fn new(request: &RequestContext<'_>, auth_key: &str) -> Result<Self> {
+        let mut layers = Map::new();
+        if let Some(user) = &request.user {
+            layers.insert(auth_key.into(), request_json(user)?);
+        }
+        let mut abilities = match request.extension::<crate::Abilities>() {
+            Some(abilities) => {
+                serde_json::to_value(abilities).map_err(|error| fault(error.to_string()))?
+            }
+            None => request
+                .extension::<AbilitySnapshot>()
+                .map_or_else(|| Json::Object(Map::new()), |snapshot| snapshot.0.clone()),
+        };
+        // A flat core decision is only a global check. It cannot grant an ability
+        // for an arbitrary model. Subject decisions use Laravel's original map.
+        if let Some(entries) = abilities.as_object_mut() {
+            for (name, allowed) in &request.abilities {
+                let checks = entries
+                    .entry(name.clone())
+                    .or_insert_with(|| Json::Object(Map::new()));
+                if let Some(checks) = checks.as_object_mut() {
+                    checks.insert(String::new(), Json::Bool(*allowed));
+                }
+            }
+        }
+        layers.insert("abilities".into(), abilities);
+        let form_errors = facts_map(&request.errors)?;
+        if let Some(default) = form_errors.get("default") {
+            layers.insert("errors".into(), default.clone());
+        }
+        layers.insert("form_errors".into(), Json::Object(form_errors));
+        for key in ["features", ROUTE_ALIAS_KEY] {
+            if let Some(value) = request.context.get(key) {
+                layers.insert(key.into(), request_json(value)?);
+            }
+        }
+        Ok(Self {
+            layers,
+            old_input: facts_map(&request.old_input)?,
+        })
+    }
+}
+
+fn facts_map(fields: &oxblade::value::ValueMap<'_>) -> Result<Map<String, Json>> {
+    fields
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), request_json(value)?)))
+        .collect()
+}
+
+fn request_json(value: &Value<'_>) -> Result<Json> {
+    encode_json(value).and_then(crate::input::check_owned)
+}
+
 pub(crate) struct HelperInputs<'a> {
     pub(crate) layers: Layers<'a>,
     pub(crate) config: &'a Config,
     pub(crate) saved_input: Option<Map<String, Json>>,
     pub(crate) current_input: Option<&'a Map<String, Json>>,
     pub(crate) token: Option<String>,
-    pub(crate) explicit_facts: bool,
 }
 
 pub(crate) fn register<'a>(
@@ -87,7 +148,6 @@ pub(crate) fn register<'a>(
         saved_input,
         current_input,
         token,
-        explicit_facts,
     } = inputs;
     let auth_user = data_field(layers, &engine.auth_user).cloned().map(Arc::new);
     let guard_snapshot = auth_user.clone();
@@ -113,6 +173,10 @@ pub(crate) fn register<'a>(
     let form_errors = data_field(layers, "form_errors").cloned();
 
     builder = builder
+        .authentication(Arc::new(move |args| {
+            let user = guard_user(auth_user.as_deref(), args)?;
+            Ok(Value::Bool(user.is_some()))
+        }))
         .helper(
             "auth",
             Arc::new(move |args| {
@@ -120,6 +184,29 @@ pub(crate) fn register<'a>(
                 Ok(Value::object(Auth(user.cloned())))
             }),
         )
+        .authorization(Arc::new(move |args| {
+            let (name, subject) = match args {
+                [name] => (string(name)?, None),
+                [name, subject] => (string(name)?, Some(subject)),
+                _ => return Err(fault("an ability expects a name and optional subject")),
+            };
+            let key = if let Some(subject) = subject {
+                let key = ability_keys.get(name).map_or("id", String::as_str);
+                let value = match subject.type_name() {
+                    "map" => subject
+                        .field(key)
+                        .ok_or_else(|| fault("ability subject is missing its route key"))?,
+                    _ => subject.clone(),
+                };
+                if value.is_null() {
+                    return Err(fault("ability subject has a null route key"));
+                }
+                value.display()?
+            } else {
+                String::new()
+            };
+            framework(crate::ability(&snapshot, name, &key)).map(Value::Bool)
+        }))
         .helper(
             "feature",
             unary("feature", move |name| {
@@ -139,6 +226,26 @@ pub(crate) fn register<'a>(
                     .cloned()
                     .ok_or_else(|| fault("config key is not allowed"))?
                     .map(owned_json)
+            }),
+        )
+        .helper(
+            "old",
+            Arc::new(move |args| {
+                let (path, default) = match args {
+                    [path] => (string(path)?, Value::Null),
+                    [path, default] => (string(path)?, default.clone()),
+                    _ => return Err(fault("old expects a field and optional default")),
+                };
+                let value = current_input
+                    .as_ref()
+                    .and_then(|input| input_at(input, path))
+                    .or_else(|| saved_input.as_ref().and_then(|input| input_at(input, path)));
+                if let Some(value) = value {
+                    crate::input::validate(value)?;
+                    Ok(owned_json(value.clone()))
+                } else {
+                    Ok(default)
+                }
             }),
         )
         .helper(
@@ -163,6 +270,15 @@ pub(crate) fn register<'a>(
                     .and_then(|messages| messages.first())
                     .cloned()
                     .map_or(Value::Null, owned_json))
+            }),
+        )
+        .helper(
+            "csrf_token",
+            zero("csrf_token", move || {
+                token
+                    .clone()
+                    .map(Value::string)
+                    .ok_or_else(|| fault("CSRF requires a session token"))
             }),
         )
         .helper(
@@ -256,68 +372,6 @@ pub(crate) fn register<'a>(
                 Ok(laravel::view::csp_nonce().map_or(Value::Null, Value::string))
             }),
         );
-
-    // For selected regions these facts come from the supplied core request, not
-    // the dispatch view's Laravel snapshots. App and package overrides still apply.
-    if !explicit_facts {
-        builder = builder
-            .authentication(Arc::new(move |args| {
-                let user = guard_user(auth_user.as_deref(), args)?;
-                Ok(Value::Bool(user.is_some()))
-            }))
-            .authorization(Arc::new(move |args| {
-                let (name, subject) = match args {
-                    [name] => (string(name)?, None),
-                    [name, subject] => (string(name)?, Some(subject)),
-                    _ => return Err(fault("an ability expects a name and optional subject")),
-                };
-                let key = if let Some(subject) = subject {
-                    let key = ability_keys.get(name).map_or("id", String::as_str);
-                    let value = match subject.type_name() {
-                        "map" => subject
-                            .field(key)
-                            .ok_or_else(|| fault("ability subject is missing its route key"))?,
-                        _ => subject.clone(),
-                    };
-                    if value.is_null() {
-                        return Err(fault("ability subject has a null route key"));
-                    }
-                    value.display()?
-                } else {
-                    String::new()
-                };
-                framework(crate::ability(&snapshot, name, &key)).map(Value::Bool)
-            }))
-            .helper(
-                "old",
-                Arc::new(move |args| {
-                    let (path, default) = match args {
-                        [path] => (string(path)?, Value::Null),
-                        [path, default] => (string(path)?, default.clone()),
-                        _ => return Err(fault("old expects a field and optional default")),
-                    };
-                    let value = current_input
-                        .as_ref()
-                        .and_then(|input| input_at(input, path))
-                        .or_else(|| saved_input.as_ref().and_then(|input| input_at(input, path)));
-                    if let Some(value) = value {
-                        crate::input::validate(value)?;
-                        Ok(owned_json(value.clone()))
-                    } else {
-                        Ok(default)
-                    }
-                }),
-            )
-            .helper(
-                "csrf_token",
-                zero("csrf_token", move || {
-                    token
-                        .clone()
-                        .map(Value::string)
-                        .ok_or_else(|| fault("CSRF requires a session token"))
-                }),
-            );
-    }
 
     // The engine is invoked inside a Laravel context by View::render and the mail renderer.
     if Context::current().is_some() {

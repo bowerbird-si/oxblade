@@ -233,7 +233,7 @@ struct PackageRequest(&'static str);
 struct HookData {}
 
 #[test]
-fn cold_entry_uses_only_the_body_scope_and_host_request() {
+fn standalone_entry_uses_only_the_body_scope_and_rejects_rebuilt_environments() {
     const PAGE: &str = concat!(
         "@use(package::greet as welcome)\n",
         "@let(caller_only = 'private')\n",
@@ -324,8 +324,14 @@ fn cold_entry_uses_only_the_body_scope_and_host_request() {
     let mounted = RegionState::new("mounted".to_owned());
     let (cold, _) = build(PAGE);
     assert_eq!(
-        cold.render_region(&selected, &mounted, &request).unwrap(),
+        warm.render_region(&selected, &mounted, &request).unwrap(),
         "missing|shared|hello overlay|42|effective",
+    );
+    assert_eq!(
+        cold.render_region(&selected, &mounted, &request)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Load,
     );
     let (edited, _) = build("@part(){{ 'different' }}@endpart");
     assert_eq!(
@@ -757,9 +763,11 @@ fn transformed_programs_have_distinct_revisions_for_identical_text_with_differen
         .borrow_mut()
         .insert("test".into(), "@first|@second");
     let selections = Arc::new(Mutex::new(Vec::new()));
+    let identity = oxblade::region::RegionIdentity::new();
     let build = |first, second| {
         let saved = Arc::clone(&selections);
         Environment::builder(loader.clone())
+            .region_identity(identity)
             .directive("first", first)
             .unwrap()
             .directive("second", second)
@@ -880,7 +888,12 @@ fn saved_selection_rejects_changed_closer_and_compile_config() {
     const TEXT: &str = "@part()<b>first</b>@endpart\n<b>second</b>@finish";
     let saved = Arc::new(Mutex::new(None));
     let record = Arc::clone(&saved);
-    let build = || Environment::builder(MemoryLoader::new().view("page", TEXT)).region_view("page");
+    let identity = oxblade::region::RegionIdentity::new();
+    let build = || {
+        Environment::builder(MemoryLoader::new().view("page", TEXT))
+            .region_identity(identity)
+            .region_view("page")
+    };
     let warm = build()
         .region_fn("part", "endpart", REG, move |region| {
             *record.lock().unwrap() = region.selection().cloned();
@@ -2504,4 +2517,53 @@ fn helper_error_recovery(
             out.raw("F")
         })
         .unwrap()
+}
+
+#[test]
+fn rejects_both_region_mode_mismatches() {
+    let identity = oxblade::region::RegionIdentity::new();
+    let saved = Arc::new(Mutex::new(None));
+    let build = |text| {
+        let saved = Arc::clone(&saved);
+        Environment::builder(MemoryLoader::new().view("page", "@part()@endpart"))
+            .region_identity(identity)
+            .plain_text(text)
+            .region_view("page")
+            .region_fn("part", "endpart", REG, move |region| {
+                if region.mode() == RegionMode::Inline {
+                    *saved.lock().unwrap() = region.selection().cloned();
+                }
+                region.out().raw("<literal>")
+            })
+            .unwrap()
+            .build()
+    };
+    let html = build(false);
+    let plain = build(true);
+    for (mount, other) in [(&html, &plain), (&plain, &html)] {
+        assert_eq!(mount.render("page", ValueMap::new()).unwrap(), "<literal>");
+        let selection = saved.lock().unwrap().take().unwrap();
+        assert_eq!(selection.is_plain_text(), mount.is_plain_text());
+        assert_eq!(
+            mount
+                .render_region(
+                    &selection,
+                    &RegionState::default(),
+                    &RequestContext::default()
+                )
+                .unwrap(),
+            "<literal>"
+        );
+        assert_eq!(
+            other
+                .render_region(
+                    &selection,
+                    &RegionState::default(),
+                    &RequestContext::default()
+                )
+                .unwrap_err()
+                .kind,
+            ErrorKind::Load
+        );
+    }
 }

@@ -4,9 +4,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
-use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::view::Engine;
+use laravel::{
+    config::{Config, Env},
+    container::{Container, Registrar},
+};
 
 use crate::fail;
 
@@ -82,10 +85,18 @@ where
     F: Fn(InjectedServices) -> E + Send + Sync + 'static,
     E: Engine,
 {
+    fn config(&self, config: &mut Config, _: &Env) {
+        if config.get::<crate::nested::RegionOrigins>().is_none() {
+            config.set(crate::nested::RegionOrigins::default());
+        }
+    }
+
     fn register(&self, app: &mut Registrar) {
         let engine = Arc::new((self.build_engine)(self.injected.clone()));
         let settings: Arc<dyn Any + Send + Sync> = engine.clone();
-        if let Ok(blade) = settings.downcast::<crate::BladeEngine>() {
+        let blade = settings.downcast::<crate::BladeEngine>().ok();
+        crate::nested::RegionOrigins::install(app.config(), blade.as_ref());
+        if let Some(blade) = blade {
             app.views()
                 .namespace("pagination", "resources/views/vendor/pagination");
             #[cfg(feature = "mail")]
@@ -102,11 +113,6 @@ where
             let _ = self.blade.set(Arc::clone(&blade));
             app.instance(crate::commands::CommandEngine(blade));
         }
-        // Laravel only exposes the active engine and finder during view dispatch.
-        app.views().namespace(
-            crate::nested::REGION_NAMESPACE,
-            laravel::embed!("resources/region"),
-        );
         app.views().engine("blade.html", engine);
     }
 

@@ -13,6 +13,7 @@ use oxblade::{
     compile::Program,
     error::{Error, ErrorKind, Result},
     loader::{CompileConfig, Loader, Source, missing_view},
+    region::RegionIdentity,
     span::{FileId, SourceMap},
 };
 
@@ -62,6 +63,7 @@ impl Cache {
 
 #[derive(Default)]
 pub(crate) struct Programs {
+    identity: RegionIdentity,
     sources: RwLock<HashMap<String, Source>>,
     compiled: RwLock<HashMap<CompiledKey, Compiled>>,
 }
@@ -114,6 +116,10 @@ pub(crate) struct RootView<'a> {
 }
 
 impl<'a> FinderLoader<'a> {
+    pub(crate) fn region_identity(&self) -> RegionIdentity {
+        self.programs.identity
+    }
+
     pub(crate) fn root(
         input: RootView<'a>,
         cache: &Cache,

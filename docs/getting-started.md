@@ -253,10 +253,15 @@ fn update(
 }
 ```
 
-Register the engine with `BladeServiceProvider` and call this function inside
-the Laravel application. The selected callback receives the supplied request
-facts and host state instead of the original view's locals. Laravel-specific
-helpers such as `route()` still use the current application context. Forward a
+Register `BladeEngine` directly with `BladeServiceProvider` and call this function
+inside the Laravel application that mounted the region. A custom engine wrapper
+cannot dispatch a selected update. Remount if the engine is
+replaced. The selected callback receives the supplied request facts and host
+state instead of the original view's locals. Put the update's guard snapshot
+in `RequestContext::user` and attach an `Abilities` snapshot to its budget
+for subject-specific policy checks. The flat `RequestContext::abilities` map
+only answers global checks. Laravel-specific helpers such as `route()` still
+use the current application context. Forward a
 callback's request to keep its active budget, or use
 `RenderBudget::from_shared(&shared)` to draw from an existing shared allowance.
 Attaching a `RenderState` shares stacks and once keys. Missing, stale, and

@@ -2378,11 +2378,11 @@ region pair may reuse names from an earlier region registration.
   Use `user ?? "guest"` or guard the read with `isset(user)`.
 - `Region::selection` yields a storable selector only for a trusted catalogue key registered
   at boot with `region_view`. Keep that value in trusted mount state, distinct from
-  application tokens received over the wire. `Environment::render_region` reopens the key
-  and checks the revisions, kind and entry. Missing or stale selectors are load errors.
-  The diagnostic filename, including `<inline>` on raw strings, is never used as a loader
-  key. For generated templates, register a logical key with a loader that serves the source
-  on cold workers. Catalogue keys must resolve to current source bytes. An opaque
+  application tokens received over the wire. `Environment::render_region` checks the
+  originating environment and mode, then reopens the key and checks its revision, kind
+  and entry. Missing, stale or foreign selectors are load errors. Remount after replacing
+  the environment. The diagnostic filename, including `<inline>` on raw strings, is never
+  used as a loader key. Catalogue keys must resolve to current source bytes. An opaque
   anonymous component lookup cannot issue a selector. An explicit component alias can
   supply a known key. In Laravel, `render_region_with_request` uses the application's
   registered Blade engine and finder to enter that same core path. The function takes the

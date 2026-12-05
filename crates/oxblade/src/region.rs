@@ -1,6 +1,13 @@
 //! Package extension points for independently renderable template bodies.
 
-use std::{any::Any, rc::Rc, sync::Arc};
+use std::{
+    any::Any,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use crate::{
     Html,
@@ -63,6 +70,28 @@ impl Registration {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TrustedViewKey(pub(crate) Arc<str>);
 
+/// A process-local identity for adapters that rebuild environments per request.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RegionIdentity(u64);
+
+impl RegionIdentity {
+    /// Allocates a distinct identity. Never share it across independent engines.
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .unwrap_or_else(|_| panic!("region environment identities exhausted")),
+        )
+    }
+}
+
+impl Default for RegionIdentity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A mount-time binding to one region in a specific source revision.
 ///
 /// Store this value in trusted host state, associated with the authenticated mount.
@@ -73,6 +102,8 @@ pub struct TrustedViewKey(pub(crate) Arc<str>);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RegionSelection {
+    pub(crate) identity: RegionIdentity,
+    pub(crate) plain_text: bool,
     pub(crate) view: TrustedViewKey,
     pub(crate) source_revision: [u8; 32],
     pub(crate) revision: [u8; 32],
@@ -84,6 +115,17 @@ pub struct RegionSelection {
 }
 
 impl RegionSelection {
+    /// Whether this selection was minted by a plain-text environment.
+    pub fn is_plain_text(&self) -> bool {
+        self.plain_text
+    }
+
+    /// Checks the origin without opening or compiling a source.
+    #[doc(hidden)]
+    pub fn belongs_to(&self, identity: RegionIdentity) -> bool {
+        self.identity == identity
+    }
+
     /// Returns the opaque key for the defining loader source.
     pub fn view(&self) -> &TrustedViewKey {
         &self.view
