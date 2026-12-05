@@ -74,6 +74,7 @@ impl StructuralFrame {
 #[non_exhaustive]
 pub enum ObservedAttribute<'r> {
     Bare,
+    /// Exact rendered bytes of a proven, delimited ordinary attribute value.
     Text(&'r str),
     Bag(&'r AttributeValue),
 }
@@ -171,15 +172,14 @@ bodies. The smallest extension is private context metadata in the lexer/compiler
   raw/RCDATA (script, style, textarea and title), protected and unknown contexts. Raw
   element names/end boundaries follow HTML ASCII case and name-boundary rules. Protected
   tokens and Blade expressions are opaque to HTML parsing. No phase re-lexes their internals.
-- The compiler uses these transitions along the existing control structure. Join only
-  agreeing reachable contexts, including the untaken path, switch fallthrough and taken
-  transfers. A loop back edge must agree with the loop-entry context. A capture body
-  has its own output context at the renderer's capture boundary. Suppress instrumentation
-  at ambiguous/malformed boundaries until a statically established context is available.
-  An unproven literal `>` is not a resynchronization point. Do not reinterpret
-  malformed markup as a new template error. An opener and its matching
-  closer must both be in proven HTML data context to lower a pair. An exit needs that
-  context at its own span. Source-spanning constructs are not pairs.
+- Use these transitions in the existing control structure. Join only agreeing
+  reachable contexts, including the untaken path, switch fallthrough and taken
+  transfers. A loop back edge must agree with the loop-entry context. Do not
+  reinterpret ambiguous/malformed markup as a new template error. The planner
+  emits a pair only when, given proven data at the opener, every normal path to
+  the matching closer proves data there too. At execution the opener and closer
+  still require the appropriate proof. A taken exit needs proven data at its own
+  span. Source-spanning constructs are not pairs.
 - The same ordinary-tag metadata identifies statically authored occurrences of the chosen
   name (ASCII case-insensitive for ordinary HTML, exact lookup in component bags). Keep
   name/value boundaries and existing literal/echo pieces, with the original scopes.
@@ -190,16 +190,70 @@ bodies. The smallest extension is private context metadata in the lexer/compiler
   delimiters and raw/RCDATA/protected contents. This is classification of template
   source, not a claim about the DOM after arbitrary trusted HTML output.
 
-Lower boundary operations against the normal output stream after existing whitespace
-decisions. Use the same literal and echo operations for a selected ordinary attribute.
-Split literal chunks at the recorded boundaries as needed, and borrow the finished value
-slice from that stream's buffer by recorded offsets. No duplicate expression evaluation,
-extra escaping or entity decoding, no scanning rendered bytes. Publish once at the end of
-the executed value, before the next executable operation, or after the name for a bare
-attribute. Empty text and bare are distinct. A partially evaluated value publishes nothing.
-Keep ordinary duplicate occurrences in execution order. Component bags use their existing
-merge order and publish at most one effective entry per invocation. Use the bag's stored
-value, not a second conversion or a serialization.
+**Outgoing proof.** Every output operation has a context transfer. No output is
+identity. Classified authored text uses the recognizer's transition. Ordinary
+escaped string output preserves data or a proven quoted value. Opaque output,
+including an emitted verbatim payload and unknown trusted HTML, has unknown
+outgoing context unless its emitted form has an existing compile-time proof.
+This includes output from directives, components, layouts, deferred insertions
+and capture forwards. Do not tokenize their output or infer harmlessness from
+its length. A separate capture can establish its own context but publishing the
+capture into the caller requires a proof for its final bytes, not just for its
+body before substitution.
+
+Each compiled callee may certify a context-neutral data-to-data path. For v1
+certify this only if every reachable output path, including any layout, emitted
+capture, replacement or early return, is proven to end in data. An unresolved
+nested output operation prevents certification. A synchronous include in proven
+data preserves data when the actual callee's compiled program carries that
+certificate and executes in the certified mode. Otherwise an executed include
+makes the caller unknown. Apply the same rule to other compiled callees and
+treat host-produced output as unknown. Use only a summary from the existing
+load/execute path, with no speculative load or second evaluation. A structure
+containing an unproven output operation on a normal path to its closer does
+not get a pair. A subsequent structure can have a conditional entry proof,
+so a balanced include followed by an otherwise eligible conditional can keep
+its pair. An include that leaves a raw-text element open cannot do so.
+
+Unknown is absorbing on the same output stream in v1. Neither a literal
+`>`, a closing tag, a return from an include, nor the end of a capture restores
+it. At a control-flow join proof resumes only if all reachable predecessors
+agree on a known context, for example when the unknown path transferred away
+without reaching the join. Otherwise the next proven point is entry to an
+independent HTML output domain proven to start in data, such as a new root
+render or standalone HTML region. A fresh capture can classify its own bytes
+from its own entry but cannot override an enclosing exclusion gate or make the
+caller known. Unknown suppresses marker writes and attribute events at that
+destination. Loop execution and mount metadata do not depend on this proof.
+
+**Attribute values.** `ObservedAttribute::Text` promises the exact rendered bytes
+of one proven, delimited attribute value. Lower boundaries against normal output
+after existing whitespace decisions:
+
+- A static quoted or static unquoted value can be observed if the recognizer
+  proves its boundaries. A dynamic unquoted value is never observed, even if a
+  particular evaluation happens to contain no whitespace.
+- For a quoted value, carry one validity bit for the active authored occurrence.
+  Use the existing echo/writer path's format and trust decisions as each piece
+  is written. Ordinary string output through the escaping path is eligible.
+  Raw or trusted echo output that can emit the active quote invalidates the
+  occurrence. In v1 treat those write paths as unproven unless their existing
+  emission metadata already proves the delimiter cannot occur. Do not search
+  the piece, format it again or call an object hook again to decide.
+- Values containing a deferred insertion, including `@parent`, are excluded
+  even if a particular substitution turns out to be safe. Never publish a
+  pre-substitution value and do not replay events at substitution. This is
+  per occurrence, not a ban on otherwise proven adjacent attributes.
+- Once an eligible value completes, borrow its slice from the normal output
+  buffer using recorded offsets and publish before the next executable
+  operation. Publish a proven bare attribute after its name. No duplicate
+  expression evaluation, extra escape, entity decoding or rendered-byte scan.
+  Empty text and bare are distinct. A partially evaluated or unproven value
+  publishes nothing and does not raise an instrumentation error.
+
+Keep ordinary duplicates in execution order. Component bags use their existing
+merge order and publish at most one effective entry per invocation. Use the bag's
+stored value, not a second conversion or serialization.
 
 Compile one zero-based ordinal sequence per program, including sites with explicit keys.
 Visit inline function directives in execution/lowering order, branches and switch arms in
@@ -270,13 +324,19 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
   After `Flow::Normal` only, clear the child attribute and nested-loop ordinal,
   retain its index and publish normal-tail. Same-loop continue skips normal-tail and
   retains the frame. Break, continue to an outer loop, ordinary exhaustion and successful
-  early region completion pop each exited loop once. A forelse has one leave for the
-  body/empty transition on ordinary exhaustion, **before** running its empty arm if
-  selected. A taken break instead leaves with `Break`. Leave reports the restored
-  parent snapshot. Include each exit's actual post-transition state, never infer
-  iteration index from collection keys. Switch is a transfer boundary, not a loop frame.
+  early region completion pop each exited loop once, innermost first. For a forelse
+  with a bare `@empty`, ordinary exhaustion emits `ForelseTransition` at that token
+  before running the empty arm if selected. Without that token emit `Exhausted` at
+  `@endforelse`, even with zero entries. Other normal exhaustions use their matching
+  closer. Enter, iteration-start and normal-tail use the loop opener span. On break,
+  outward continue or early completion, each exited loop's leave uses **that loop's
+  own opener span**, not the transfer directive span or the target loop's span. The
+  taken-exit marker still uses the original break/continue span. Leave reports the
+  restored parent snapshot. Use the actual post-transition state, never infer an
+  index from collection keys. Switch is a transfer boundary, not a loop frame.
 - **Attributes and mounts.** An executed attribute replaces the current frame's attribute
-  fact without introducing element scope. A missing entry leaves the frame alone; a
+  fact without introducing element scope. Unknown context at the observation destination
+  suppresses the event. A missing entry leaves the frame alone. A
   present null publishes a null bag value so the host can choose its fallback. For class
   and prefix components use the effective caller bag after prop extraction, forwarding
   and class `with_attributes`, at installation before slot capture. For anonymous/legacy
@@ -295,8 +355,8 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
   context eligibility across call sites, so a callee in a tag, attribute, raw, or
   unknown context cannot inject HTML markers or observe ordinary HTML attributes there.
   The gate concerns HTML operations, not mount ordinals or actual loop execution.
-  Fresh HTML buffers start their own
-  classification domain but cannot bypass an enclosing exclusion gate. Eager/lazy
+  Apply the outgoing-proof rules at each append or substitution. Fresh HTML buffers
+  start their own classification domain but cannot bypass an enclosing exclusion gate. Eager/lazy
   blocks, sections, fragments, pushes and slots execute instrumentation when their
   bodies run, not when captured bytes are forwarded, duplicated, yielded or discarded.
   Use the existing buffer credit, capture lifetime and deferred parent-marker paths
@@ -332,6 +392,7 @@ let an optimized component warmup or cached row bypass an event.
 | --- | --- |
 | Open, normal close, taken-exit close | One dispatch unit plus marker UTF-8 byte length for the copy, immediately before calling the existing metered writer at that span. The writer debits normal output bytes before append. No unmetered side channel, advance reservation or second structural dispatch when a capture is forwarded. |
 | Each loop event | One unit before changing frame state or delivering the corresponding event, even without a sink. Iteration charge stays before iteration-start. No host call during error cleanup. |
+| Effective bag lookup | Before probing, including a miss, debit one unit plus the selector's UTF-8 byte length. Precompute its hash only if compatible with the bag's existing hasher. Use the ordinary lookup, not a bag scan or a new allocation. A miss does not debit event or retained-copy work. |
 | Evaluated attribute | One unit at the completed ordinary value or effective bag lookup hit, before replacing the current frame and delivering the event. Borrow the original for delivery. Meter any retained copy before allocation by bytes plus visited entries/nodes using WP63's bounded owned-copy path, including nested attribute values. Existing output charging remains on each value piece. No copy of the rest of the tag/bag. |
 | Mount identity and callback snapshot | Borrow the ordinal/name with no scan or new dispatch. If a callback needs a shallow snapshot, debit the frame count before copying entries, share immutable payloads, and keep it only for that callback. Snapshot access and event delivery borrow the already available data. |
 | Registered bag method | One dispatch unit once a registered method is selected on a native bag, after eager arguments are evaluated and before argument validation/callback entry. Do not double debit expression dispatch. For `render_entry`, debit validation/serialization work by visited entries and bytes before construction/copy, bounded by the current remaining output. Writing the result to a template uses the normal output meter. |
@@ -359,12 +420,13 @@ name inventory with native methods and checker dispatch. Consult the extension o
 the engine's native bag, never on a map, a matching string type name or a non-bag object.
 Preserve existing native dispatch including its error for bad built-in arguments.
 
-Carry the immutable registration table on native bags and their derivatives
-(`filter`, `except`, `merge`, and the other bag-producing paths). A forwarded bag installed
-in a new component uses that render's effective registrations. Never run a handler
-carried in from a different environment if that registration is not active in this
-evaluator. Use the active evaluator's allowance at the extension dispatch boundary, not a stale receiver budget or an arbitrary
-`Object::method` call outside evaluation. Do not re-evaluate arguments, pass executable
+Native bags carry **no** method table. At method evaluation, downcast through the
+existing native-bag path and consult only the active environment's registry and
+effective evaluator allowance. The same applies to filtered, merged and forwarded
+bags. If A and B register the same name and a bag from A reaches B, B invokes its
+handler, never A's. If B has no registration, report the ordinary unknown-method
+error. There is no fallback to a former environment, to a receiver budget or to an
+extension dispatched through `Object::method` outside evaluation. Do not re-evaluate arguments, pass executable
 closures to the host, or mutate the borrowed bag. Validate runtime argument count and reject
 closures, labels and type arguments under the existing value-argument convention. Concrete
 argument decoding remains the callback's responsibility, just as for typed helpers.
@@ -381,6 +443,28 @@ contract. The helper does not expose a native template bag constructor. For inpu
 bag forwarding, including its type and name validation. A custom result object is not
 a native spreadable bag. A public native constructor is deferred.
 
+## Exact trace fixtures
+
+Use host marker strings `O = "<!--open-->"` and `C = "<!--close-->"`. The sequences
+below concatenate the literal marker bytes without the spaces used for notation.
+Use one row in each populated loop, a matching switch case, and no literal
+whitespace between directives. `F` and `G` label the outer and inner loop opener
+spans, `EndF` the outer closer, and `AtBreak` the transfer directive. The trace
+lists the order of writes and events, followed by the exact output.
+
+| Template shape | Ordered writes and loop events | Output |
+| --- | --- | --- |
+| `@forelse` with no `@empty`, zero rows | O, Enter(F), Leave(Exhausted, EndF), C at EndF | `<!--open--><!--close-->` |
+| Same, one row and body `<i></i>` | O, Enter(F), IterationStart(F), write `<i></i>`, NormalTail(F), Leave(Exhausted, EndF), C at EndF | `<!--open--><i></i><!--close-->` |
+| Nested foreach, inner body `@break(2)` | O at F, Enter(F), IterationStart(F), O at G, Enter(G), IterationStart(G), C at AtBreak, Leave(Break, G), Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
+| Foreach contains switch, matching case runs `@break(2)` | O at F, Enter(F), IterationStart(F), O at switch, C at AtBreak, Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
+
+The inner foreach or switch has no normal close on the propagated break. The
+outer foreach consumes it and closes normally. No exited iteration has a normal
+tail. Assert snapshots as well as positions. In the nested foreach fixture the
+first leave sees the outer iteration (index zero, nested-loop ordinal zero).
+The second leave sees the root (no index, nested-loop ordinal zero).
+
 ## Verification and delivery
 
 1. **Markers and shared walk.** Compare exact bytes for each opted-in structure, zero
@@ -388,7 +472,10 @@ a native spreadable bag. A public native constructor is deferred.
    switch break/fallthrough, skipped closers and CRLF/whitespace. Check single/double/unquoted
    tags and quoted `>`, conditional attributes, comments, escaped directives, protected
    spans, raw/RCDATA, malformed/ambiguous joins, includes called in excluded contexts and
-   plain text. Exercise captures, unchanged forwarding, region completion and metered
+   plain text. After `@verbatim<script>@endverbatim`, a following conditional gets no
+   marker. After an include that leaves `<textarea>` open, a following conditional gets
+   no marker. Run the same caller with a certified balanced include and assert its
+   following conditional emits the exact marker pair. Exercise captures, unchanged forwarding, region completion and metered
    writer/work exhaustion on all three kinds of marker. Verify baseline conformance bytes
    with no registration and with flags off. This PR adds the planner and marker part of
    the public registration without a placeholder smart-key API that does nothing.
@@ -397,9 +484,15 @@ a native spreadable bag. A public native constructor is deferred.
    explicit-key ordinals, expansions, included-source identity, independent flags and
    empty/unvisited branches. Probe event and mount order for all loops, zero entries,
    forelse transition, skipped normal tails, multi-level exits, switch transfer and error
-   recovery. Verify ordinary literal/interpolated attributes preserve exact evaluated bytes
-   (including entities), duplicates, dynamic-name exclusions and one evaluation with a
-   counting helper. Cover typed/null effective bags, prop filtering, forwarding,
+   recovery, including the exact traces above. Assert that quoted ordinary-string
+   input `a&b` emits `Text("a&amp;b")`; a static unquoted value publishes; unquoted
+   `data-k={{ v }}` with `a b` does not; a raw echo and a trusted echo able to emit
+   the active quote each suppress the event. In a section put a deferred `@parent`
+   interpolation in a selected attribute immediately after a proven occurrence of the
+   same name. Only the proven neighbor publishes, before substitution, and no event
+   appears on substitution. Check duplicates, dynamic-name exclusions and one
+   evaluation with a counting helper. Assert shared and local budget exhaustion before
+   an effective bag miss probes and no event/copy charge on a successful miss. Cover typed/null effective bags, prop filtering, forwarding,
    anonymous/class timing, slots twice echoed, lazy failure, independent region entry,
    nested render and discovery/replay. Assert budget failure before observer delivery and
    compare optimized paths to the instrumented evaluator. Keep any consuming protocol's
@@ -409,7 +502,10 @@ a native spreadable bag. A public native constructor is deferred.
    wrong receiver, absent signature, return method typing, chain preservation through
    filtering/merging and actual component forwarding. Verify escaped string vs explicit
    encoded entry, flag/null/empty and unsafe quotes/names, bounded serialization, method
-   errors with spans and suppressed callbacks on exhausted work. Verify cache reuse
+   errors with spans and suppressed callbacks on exhausted work. Pass a native bag
+   from A into B when both register the same name and verify only B's callback runs
+   under B's allowance. Repeat with no registration in B and assert unknown-method.
+   Verify cache reuse
    across different runtime method tables and no stock behavior change.
 
 This note and its index are the only changes in the design PR. No implementation or
