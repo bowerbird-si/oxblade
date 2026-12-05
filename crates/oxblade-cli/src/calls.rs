@@ -579,8 +579,11 @@ impl Translator<'_> {
             return Ok(method_value(receiver, method, &args[1..], ty));
         }
         match (function.as_str(), &args[..]) {
+            ("collect", [v]) if v.ty.is_collection() => {
+                return Ok(Value::new(v.wrap(90), Ty::Collection));
+            }
             ("collect", [v]) => return Ok(Value::new(v.wrap(90), v.ty)),
-            ("collect", []) => return Ok(Value::new("[]", Ty::List)),
+            ("collect", []) => return Ok(Value::new("[]", Ty::Collection)),
             ("range", [start, end]) if ascending_literals(start, end) => {
                 return Ok(Value::new(format!("{}..={}", start.code, end.code), Ty::List).at(15));
             }

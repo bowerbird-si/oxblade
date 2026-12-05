@@ -1043,12 +1043,18 @@ where a migrated template relies on that, the CLI hoists the `let` to the enclos
 | App type | its `#[oxblade::methods]` ([by example](#methods-on-your-own-types)) |
 | Loop | fields, not methods: see [loops](#loops) |
 
-**Collection keys in 0.1.** Integer selector results from `group_by` and `key_by` become
-decimal string keys. Laravel keeps those keys as integers. Oxblade's `sort_keys()` orders
-them as text, so `'10'` sorts before `'2'`. On a list, `group_by(selector, true)` does not
-preserve the original indexes: each group's items are indexed from zero. Laravel keeps each
-item's original key. Use `group_by` on a map, or carry the original position in the item, when a
-template needs it.
+**Collection keys in 0.1 and 0.2.** Maps store integer keys as canonical decimal strings.
+This applies to integer selector results from `group_by` and `key_by` and integer entries in
+mixed PHP arrays emitted by the migration CLI. Map iteration and ordinary helper calls still
+see those keys as strings. Oxblade's `sort_keys()` orders them as text, so `'10'` sorts before
+`'2'`. The CSS helpers behind `@class`, `@style` and attribute bag `class()` and `style()`
+treat canonical decimal keys as positional entries. Attribute bag `merge()` and its callable
+form reindex canonical integer keys in merge order. A noncanonical key such as `'01'` stays
+named in an attribute bag.
+
+On a list, `group_by(selector, true)` indexes each group's items from zero. Laravel keeps
+each item's original key. Use `group_by` on a map, or carry the original position in the item,
+when a template needs it.
 
 On a map, `chunk(n)` and `chunk(n, true)` preserve map keys. `chunk(n, false)` yields
 lists indexed from zero. When the flag is dynamic, a chunk can be either shape. Iterate
@@ -1547,6 +1553,10 @@ Both render:
   `A`, an included view pushes `B`, and the page then pushes `C`, the stack prints `ACB`, not `ABC`. The
   engine models this, and the conformance suite has the case.
 - `@once` and `*Once` keys are per render.
+- Function directives and Rust components expose `stacks()` with `push`, `prepend` and
+  `once`. Rust captures share the template stacks and explicit once keys. Directive captures
+  use the current view depth, and component captures use the equivalent component view depth.
+  Captures and each emission count against the same output budget as template captures.
 - Oxblade escapes ordinary `@stack` fallback values like regular echoes. Explicitly trusted HTML can
   be used as a fallback.
 
@@ -2317,7 +2327,7 @@ don't push for a merge.
 
 ## Type checking
 
-`check` proves, before deploy, that every template reads only what its view model provides.
+`check` validates Blade templates against available view-model shapes and registered signatures before deployment.
 
 ### What it checks
 
@@ -2327,10 +2337,12 @@ don't push for a merge.
 - `{!! !!}` only on trusted HTML.
 - Loops over lists, maps and ranges only; `loop` only inside one.
 - Component calls: required props passed, prop types, unknown named slots, kebab-case to snake_case.
-- Includes: each partial in the scope of each caller.
-- Helper calls: argument count and types, from signatures registered in `Checker::helpers`.
-- `route('name', …)`: the name exists (alias or handler path) and the parameters fit the route's
-  placeholders.
+- Includes: each partial in its caller's scope, with typed creators and composers applied after
+  explicit include data.
+- Helper calls: argument count and types from builtin signatures and the effective package and
+  app registrations. The same registrations supply class components, aliases and tag prefixes.
+- `route('name', …)` and `action('handler', …)`: literal names resolve through the available
+  route metadata, and the parameters fit each route's placeholders.
 - Arithmetic and `+` between the right types; casts from types that convert; closures typed from the list
   they run over (`cities.filter(|c| c.score >= 80)` knows `c` is a `CityCard`), and collection methods typed
   generically (`group_by` gives an ordered map of lists).
@@ -2345,7 +2357,8 @@ don't push for a merge.
 - `@can` calls each view model's abilities snapshot must cover; composers' typed output added to the views
   they match.
 - `RUST-BLADE-TODO` markers left by the migration (errors); `@switch` without `@break`, an echoed bool,
-  `@dd`/`@dump` and unused view-model fields (warnings).
+  and unused view-model fields (warnings). `@dd` and `@dump` warn in debug mode and fail the
+  check when the render policy disables them, without checking their operands in that case.
 - `==` between different types (an error; PHP's loose `==` is flagged by the migration CLI).
 - `@let` names read outside their block; computed class-component fields that shadow a prop or slot.
 
@@ -2409,13 +2422,14 @@ pub struct CityShow {
   list literal fits a tuple type (`[['Libraries', url], [name, None]]` for `Vec<(String, Option<String>)>`),
   since PHP has no tuples. There is no inference across templates. Helpers and methods declare optional
   trailing parameters as `Option<T>` and variadic ones as a final slice, so `number_format(n)` and
-  `number_format(n, 2, ',', '.')` both check. A function directive's arguments are unchecked (listed as
-  such); a condition's argument types come from its closure's signature.
+  `number_format(n, 2, ',', '.')` both check. Function directives may register argument signatures.
+  The checker visits argument expressions for callbacks without signatures and reports the call as
+  unchecked. A condition's argument types come from its registered signature.
 - **Which templates.** `inventory` only sees types linked into the test binary, so `check` also walks
-  `resources/views/**/*.blade.html` on disk: a template that no handler, component or include reaches is
-  reported, and a page (a template rendered by a handler, not used as a component or partial) without a
-  registered view model is an error. Package views are checked in their own package's CI; the finder can't
-  list embedded files.
+  `resources/views/**/*.blade.html` on disk and the registered view catalogue. It first visits linked
+  model roots and their dependencies, then checks the other discovered sources with caller data marked
+  as unknown. Package directories and embedded views that the finder cannot enumerate can be
+  supplied through the checker source catalogue.
 - **Partials included from many places** are checked once per distinct caller scope, memoized, and one typo
   is reported once with the list of callers. Because method calls are resolved from static types, the
   compiler likewise **specializes** a partial or component per distinct input type and caches one program per
@@ -2450,8 +2464,8 @@ error: route `places.show` has placeholders {country} and {city}; this call pass
 3 errors in 490 templates (1.8 s)
 ```
 
-A view rendered with an ad hoc `data! { .. }` map has no registered type; `check` reports it, and the app's
-policy is a view model for every page.
+A view rendered with an ad hoc `data! { .. }` map has no registered model. The checker reports reads
+from that data as unchecked. Prefix handlers also leave their prop and slot contracts to runtime.
 
 ## Migration CLI
 
@@ -2486,6 +2500,7 @@ scalar prop type the same way. Use `[helpers]` to map a pure item method, with a
 | `fn ($x) => …`, `function ($x) use ($y) { return …; }` | `\|x\| …`, `\|x, key\| …` | Automatic for one-expression bodies. Captures are by value, as in `fn`; `use (&$y)` is a TODO. Laravel passes `($value, $key)`, and a closure may take one or both. Longer bodies are a TODO |
 | `count($x)`, `->count()`, `->isEmpty()`, `->isNotEmpty()` | `x.len()`, `x.is_empty()`, `!x.is_empty()` | Automatic |
 | Collection pipelines, `collect(..)`, `Arr::*` | the same methods in snake_case | Automatic. Laravel's loose `where` becomes strict where the types allow, else `where_by(\|x\| php::loose_eq(..))`; a result whose kept keys are printed or `@json`-encoded gets `php::array_filter(..)` |
+| An escaped echo whose `??`, `?:` or ternary selects a known collection | `php::json_encode(..)` on the collection branch | Automatic. Null branches echo empty output and other branches keep their own PHP echo formatting. |
 | `empty($x)`, `isset($x)` | `blank(x)`, `isset(x)` | Automatic |
 | `$loop->first`, `$loop->iteration` | `loop.first`, `loop.iteration` | Automatic |
 | `@foreach ($a as $k => [$x, $y])`, `@for ($i = 0; $i < $n; $i++)` | `@foreach ((k, [x, y]) in a)`, `@for (i in 0..n)` | Automatic for canonical `for` loops |

@@ -139,3 +139,10 @@ reason.
 - **2026-12-05, WP37.** Fix the release review's six findings in prefix resolution, PHP helper limits,
   migration output, decoded object iteration and the adapter checker. The migration default changes in
   0.2.0. See [WP37](decisions/wp37.md).
+- **2026-12-05, WP26.** `blade:check` checks the registrations the renderer uses: the package
+  snapshot from boot, app components, tag prefixes, function directives and helpers with declared
+  signatures. Parity tests compare runtime dispatch with checker signatures in both directions.
+  See [WP26](decisions/wp26.md).
+- **2026-12-05, WP39.** Migrated ternaries and `??` keep the collection echo, CSS helpers treat
+  canonical decimal keys as positional, and Rust component and extension code can push, prepend
+  and run once on named stacks. See [WP39](decisions/wp39.md).

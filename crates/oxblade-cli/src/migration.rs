@@ -154,7 +154,7 @@ impl Migration<'_> {
                 self.translator.line = self.line(offset + body.start);
                 let expression = expression(&mut self.translator, arg, |t, e| t.expr(e));
                 expression.and_then(|value| {
-                    if *raw_echo && value.ty == Ty::Collection {
+                    if *raw_echo && value.echoes_collection() {
                         return Err(Issue(
                             "collection-echo",
                             "choose explicit JSON encoding and its HTML trust in the view model. Raw PHP collection output can bypass escaping",
@@ -168,7 +168,7 @@ impl Migration<'_> {
                         }
                         value.code
                     } else {
-                        if value.ty == Ty::Unknown {
+                        if value.ty == Ty::Unknown && !value.echoes_collection() {
                             self.translator.warn(format!(
                                 "Declare the type of {} in [types] if it can be bool or float. PHP echo formats these differently from oxblade.",
                                 value.code

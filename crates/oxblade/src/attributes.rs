@@ -684,10 +684,7 @@ fn insert_merged(
     value: AttributeValue,
     next_index: &mut usize,
 ) {
-    let key = if key
-        .parse::<i64>()
-        .is_ok_and(|index| index.to_string() == key)
-    {
+    let key = if integer_key(key).is_some() {
         let key = next_index.to_string();
         *next_index += 1;
         key
@@ -697,7 +694,7 @@ fn insert_merged(
     attributes.insert(key, value);
 }
 
-fn integer_key(key: &str) -> Option<i64> {
+pub(crate) fn integer_key(key: &str) -> Option<i64> {
     let index = key.parse::<i64>().ok()?;
     (index.to_string() == key).then_some(index)
 }

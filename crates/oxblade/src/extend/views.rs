@@ -246,35 +246,6 @@ impl<L: Loader> Environment<L> {
         self.render(T::NAME, self.shape_data(model)?)
     }
 
-    /// Adds the environment's custom condition signatures to a checker.
-    pub fn configure_checker(&self, checker: &mut crate::check::Checker<'_>) {
-        use crate::{check::Signature, shape::TypeDesc};
-
-        checker
-            .conditions
-            .extend(
-                self.extensions
-                    .conditions
-                    .iter()
-                    .map(|(name, (_, parameters))| {
-                        (
-                            name.clone(),
-                            Signature::new(parameters.clone(), TypeDesc::Bool),
-                        )
-                    }),
-            );
-        if !self.extensions.conditions.is_empty() || !self.extensions.legacy_conditions.is_empty() {
-            checker.helpers.insert(
-                "Blade::check".into(),
-                Signature {
-                    parameters: vec![TypeDesc::String],
-                    variadic: Some(TypeDesc::Any),
-                    returns: TypeDesc::Bool,
-                },
-            );
-        }
-    }
-
     /// Returns shapes added by view callbacks in the order they are applied.
     pub fn view_shapes(
         &self,

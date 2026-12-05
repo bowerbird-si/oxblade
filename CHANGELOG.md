@@ -6,6 +6,20 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Register checker signatures alongside application and package helpers and function directives.
+- Give Rust components and function directives access to Blade stacks and explicit `@once` keys.
+
+### Fixed
+
+- Check effective package components, component aliases, prefix handlers and custom directives using the render engine's registrations.
+- Apply typed view callbacks after include data and enforce the debug directive policy in typed and untyped views.
+- Align URL, auth, Vite, attribute bag and builtin call signatures with runtime dispatch.
+- Check positional CSS map entries as text and named entries as Boolean conditions.
+- Preserve Laravel collection echo output when a migrated ternary, `??` or `?:` selects a collection.
+- Preserve positional integer entries in migrated mixed arrays used by Blade CSS attribute helpers.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

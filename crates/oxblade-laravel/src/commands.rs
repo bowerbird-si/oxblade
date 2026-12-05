@@ -14,10 +14,11 @@ use laravel::{
 use oxblade::{
     ast::Template,
     check::{
-        Checker, ComponentDefinition, Diagnostic, DiagnosticKind, Report, Resolver, Signature,
+        Checker, ComponentDefinition, Diagnostic, DiagnosticKind, Report, Resolver, Scope,
+        Signature,
     },
     engine::Environment,
-    loader::{Source, component_views},
+    loader::Source,
     shape::{TypeDesc, TypeRegistry, shared_models, view_models},
     span::{SourceMap, Span},
 };
@@ -55,6 +56,8 @@ impl<'a> BladeCheck<'a> {
     }
 
     /// Uses the render engine's extension registrations, routes and source catalogue.
+    ///
+    /// Boot the application before running the check to include package registrations.
     pub fn engine(mut self, engine: &'a BladeEngine) -> Self {
         self.engine = Some(engine);
         self
@@ -74,6 +77,9 @@ impl<'a> BladeCheck<'a> {
         let base = &config.app.base_path;
         let root = config.app.resource_path("views");
         let engine = self.engine;
+        let aliases = self
+            .aliases
+            .or_else(|| engine.map(|engine| engine.routes.as_ref()));
         let locations = engine
             .map(|engine| resolve_locations(base, engine))
             .unwrap_or_default();
@@ -106,6 +112,9 @@ impl<'a> BladeCheck<'a> {
         .build();
         let mut parsed = Templates {
             views: BTreeMap::new(),
+            callback_scopes: BTreeMap::new(),
+            classes: BTreeMap::new(),
+            aliases,
             env: &env,
         };
         for (name, source) in inputs {
@@ -149,21 +158,32 @@ impl<'a> BladeCheck<'a> {
             .keys()
             .map(|name| (name.clone(), env.view_shapes(name, &mut registry)))
             .collect();
+        parsed.classes = env
+            .registered_components()
+            .map(|(name, class)| (name.to_owned(), (class.fields)(&mut registry)))
+            .collect();
+        let scopes = Checker::new(&registry, &sources, &());
+        parsed.callback_scopes = callback_shapes
+            .into_iter()
+            .map(|(name, shapes)| {
+                let scopes = shapes
+                    .into_iter()
+                    .map(|shape| scopes.scope(shape))
+                    .collect();
+                (name, scopes)
+            })
+            .collect();
         let mut checker = Checker::new(&registry, &sources, &parsed);
         for shape in shared {
             let scope = checker.scope(shape);
-            checker.shared.bindings.extend(scope.bindings);
-            checker.shared.absent.extend(scope.absent);
+            checker.shared.overlay(&scope);
         }
         checker.conditions.insert(
             "feature".to_owned(),
             Signature::new(vec![TypeDesc::String], TypeDesc::Bool),
         );
         env.configure_checker(&mut checker);
-        if let Some(aliases) = self
-            .aliases
-            .or_else(|| engine.map(|engine| engine.routes.as_ref()))
-        {
+        if let Some(aliases) = aliases {
             for (&alias, &(handler, keys)) in &aliases.metadata {
                 if let Some(route) = self
                     .app
@@ -207,18 +227,8 @@ impl<'a> BladeCheck<'a> {
             .filter_map(|(name, shape)| {
                 if let Some(template) = parsed.include(name) {
                     let mut scope = checker.scope(shape);
-                    for shape in callback_shapes
-                        .get(&logical_name(name))
-                        .into_iter()
-                        .flatten()
-                    {
-                        let added = checker.scope(shape.clone());
-                        for (name, ty) in added.bindings {
-                            scope.insert(name.clone(), ty);
-                            if added.absent.contains(&name) {
-                                scope.absent.insert(name);
-                            }
-                        }
+                    for added in parsed.view_scopes(name) {
+                        scope.overlay(added);
                     }
                     Some((template, scope))
                 } else {
@@ -229,16 +239,14 @@ impl<'a> BladeCheck<'a> {
                 }
             })
             .collect();
-        let mut report =
-            checker.check_views(roots.iter().map(|(template, scope)| (*template, scope)));
+        let mut report = checker.check_all_views(
+            roots.iter().map(|(template, scope)| (*template, scope)),
+            parsed
+                .views
+                .iter()
+                .map(|(name, template)| (name.as_str(), template)),
+        );
         report.diagnostics.splice(..0, parse_failures);
-        if !config.app.debug {
-            for diagnostic in &mut report.diagnostics {
-                if diagnostic.code == "debug-directive" {
-                    diagnostic.kind = DiagnosticKind::Error;
-                }
-            }
-        }
         Ok(CheckResult {
             report,
             sources,
@@ -298,6 +306,9 @@ impl fmt::Display for CheckResult {
 
 struct Templates<'a> {
     views: BTreeMap<String, Template>,
+    callback_scopes: BTreeMap<String, Vec<Scope>>,
+    classes: BTreeMap<String, TypeDesc>,
+    aliases: Option<&'a RouteAliases>,
     env: &'a Environment<FinderLoader<'a>>,
 }
 
@@ -311,12 +322,72 @@ impl Resolver for Templates<'_> {
     }
 
     fn component(&self, name: &str) -> Option<ComponentDefinition<'_>> {
-        component_views(name).iter().find_map(|name| {
-            self.include(name).map(|template| ComponentDefinition {
-                template: Some(template),
+        let alias = self.env.registered_component_alias(name);
+        let target = alias.unwrap_or(name);
+        if let Some(props) = self.classes.get(target) {
+            return Some(ComponentDefinition {
+                props: Some(props.clone()),
                 ..Default::default()
-            })
+            });
+        }
+        let template = if alias.is_some() {
+            self.include(target)
+        } else {
+            self.env
+                .anonymous_component_candidates(target)
+                .iter()
+                .find_map(|name| self.include(name))
+        }?;
+        Some(ComponentDefinition {
+            template: Some(template),
+            ..Default::default()
         })
+    }
+
+    fn view_scopes(&self, name: &str) -> &[Scope] {
+        self.callback_scopes
+            .get(&logical_name(name))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn debug_directives(&self) -> bool {
+        self.env.debug_directives_enabled()
+    }
+
+    fn has_helper(&self, name: &str) -> bool {
+        self.env.has_registered_helper(name)
+    }
+
+    fn framework_helper_available(&self, name: &str) -> bool {
+        cfg!(feature = "mail") || !name.starts_with("mail::")
+    }
+
+    fn has_complete_directive_registrations(&self) -> bool {
+        true
+    }
+
+    fn function_directive_signature(&self, name: &str) -> Option<&Signature> {
+        self.env.function_directive_signature(name)
+    }
+
+    fn has_function_directive(&self, name: &str) -> bool {
+        self.env.has_function_directive(name)
+    }
+
+    fn action_alias(&self, name: &str) -> Option<Result<&str, String>> {
+        self.aliases.map(|aliases| {
+            aliases
+                .action_alias(name)
+                .map_err(|error| format!("{error} `{name}`"))
+        })
+    }
+
+    fn vite_directive_helper(&self) -> &str {
+        "@vite"
+    }
+
+    fn include_alias(&self, name: &str) -> Option<&str> {
+        self.env.registered_include_alias(name)
     }
 }
 

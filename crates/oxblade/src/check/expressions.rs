@@ -360,6 +360,14 @@ impl Run<'_, '_> {
         {
             return Ty::Slot.optional();
         }
+        if env.untyped && name != "loop" && !env.absent.contains(&name) {
+            self.unchecked(
+                "untyped-view-data",
+                span,
+                format!("binding `{name}` is supplied by the caller at runtime"),
+            );
+            return Ty::Any;
+        }
         if guard && name != "loop" && !env.absent.contains(&name) {
             return Ty::Null;
         }

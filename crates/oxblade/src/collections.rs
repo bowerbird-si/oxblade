@@ -42,41 +42,9 @@ use support::{Args, is_collection};
 
 /// Dispatches a collection method for a list, map, or borrowed JSON collection.
 ///
-/// Returns `None` for names outside the collection library or scalar receivers. The evaluator
-/// attaches source information to errors and writes replacement collections to mutable bindings.
-pub fn method<'a>(
-    name: &str,
-    receiver: &Value<'a>,
-    args: Vec<Arg<'a, '_>>,
-) -> Option<Result<Value<'a>>> {
-    method_with_limits(name, receiver, args, CallLimits::default())
-}
-
-pub(crate) fn method_with_limits<'a>(
-    name: &str,
-    receiver: &Value<'a>,
-    args: Vec<Arg<'a, '_>>,
-    limits: CallLimits,
-) -> Option<Result<Value<'a>>> {
-    if !is_collection(receiver) {
-        return None;
-    }
-
-    let mut args = Args(args, limits);
-    macro_rules! dispatch {
-        ($($group:ident { $($method:literal : $min:literal $(, $max:expr)?;)* })*) => {
-            match name {
-                $($($method => {
-                    let max = [$min $(, $max)?].into_iter().last().unwrap_or($min);
-                    args.count(name, $min, max)
-                        .and_then(|()| $group::run(name, receiver, &mut args))
-                },)*)*
-                _ => return None,
-            }
-        };
-    }
-
-    Some(dispatch! {
+macro_rules! collection_methods {
+    ($dispatch:ident) => {
+        $dispatch! {
         select {
             "len": 0;
             "is_empty": 0;
@@ -261,7 +229,58 @@ pub(crate) fn method_with_limits<'a>(
             "only": 1;
             "except": 1;
         }
-    })
+        }
+    };
+}
+
+/// Returns `None` for names outside the collection library or scalar receivers. The evaluator
+/// attaches source information to errors and writes replacement collections to mutable bindings.
+pub fn method<'a>(
+    name: &str,
+    receiver: &Value<'a>,
+    args: Vec<Arg<'a, '_>>,
+) -> Option<Result<Value<'a>>> {
+    method_with_limits(name, receiver, args, CallLimits::default())
+}
+
+pub(crate) fn method_with_limits<'a>(
+    name: &str,
+    receiver: &Value<'a>,
+    args: Vec<Arg<'a, '_>>,
+    limits: CallLimits,
+) -> Option<Result<Value<'a>>> {
+    if !is_collection(receiver) {
+        return None;
+    }
+
+    let mut args = Args(args, limits);
+    macro_rules! dispatch {
+        ($($group:ident { $($method:literal : $min:literal $(, $max:expr)?;)* })*) => {
+            match name {
+                $($($method => {
+                    let max = [$min $(, $max)?].into_iter().last().unwrap_or($min);
+                    args.count(name, $min, max)
+                        .and_then(|()| $group::run(name, receiver, &mut args))
+                },)*)*
+                _ => return None,
+            }
+        };
+    }
+
+    Some(collection_methods!(dispatch))
+}
+
+pub(crate) fn method_arity(name: &str) -> Option<(usize, usize)> {
+    macro_rules! describe {
+        ($($group:ident { $($method:literal : $min:literal $(, $max:expr)?;)* })*) => {
+            match name {
+                $($($method => Some(($min, [$min $(, $max)?].into_iter().last().unwrap_or($min))),)*)*
+                _ => None,
+            }
+        };
+    }
+
+    collection_methods!(describe)
 }
 
 /// Dispatches static constructors and `Arr` helpers with their array argument first.
@@ -270,6 +289,10 @@ pub(crate) fn method_with_limits<'a>(
 /// differs from a collection method use the corresponding Laravel array signature.
 pub fn function<'a>(name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
     function_with_limits(name, args, CallLimits::default())
+}
+
+pub(crate) fn array_arity(name: &str) -> Option<(usize, usize)> {
+    arrays::array_arity(name)
 }
 
 pub(crate) fn function_with_limits<'a>(

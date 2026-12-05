@@ -2,6 +2,7 @@
 
 mod diagnostics;
 mod expressions;
+mod registrations;
 mod signatures;
 mod templates;
 mod types;
@@ -34,6 +35,24 @@ impl Scope {
     pub fn insert(&mut self, name: String, ty: TypeDesc) -> Option<TypeDesc> {
         self.absent.remove(&name);
         self.bindings.insert(name, ty)
+    }
+
+    /// Layers view data over this scope. An omitted callback field leaves existing data intact.
+    pub fn overlay(&mut self, added: &Self) {
+        for (name, ty) in added {
+            if added.absent.contains(name) {
+                if let Some(previous) = self.bindings.get_mut(name) {
+                    if *previous != *ty {
+                        *previous = TypeDesc::Union(vec![previous.clone(), ty.clone()]);
+                    }
+                } else {
+                    self.bindings.insert(name.clone(), ty.clone());
+                    self.absent.insert(name.clone());
+                }
+            } else {
+                self.insert(name.clone(), ty.clone());
+            }
+        }
     }
 
     fn binding_type(&self, name: &str, ty: &TypeDesc, direction: crate::shape::Direction) -> Ty {
@@ -118,6 +137,60 @@ pub trait Resolver {
     /// Reports whether a tag is handled at runtime with no static prop or slot contract.
     fn has_runtime_component(&self, _name: &str) -> bool {
         false
+    }
+
+    /// Returns per-view bindings from creators and composers in runtime order.
+    fn view_scopes(&self, _name: &str) -> &[Scope] {
+        &[]
+    }
+
+    /// Whether debug directives execute in the checked environment.
+    fn debug_directives(&self) -> bool {
+        true
+    }
+
+    /// Whether a render helper is registered, even if it has no signature.
+    fn has_helper(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Whether a framework-provided signature is enabled in the checked application.
+    fn framework_helper_available(&self, _name: &str) -> bool {
+        true
+    }
+
+    /// Whether this resolver can tell when a parsed directive lacks a render handler.
+    fn has_complete_directive_registrations(&self) -> bool {
+        false
+    }
+
+    /// Returns a function directive's declared signature, if it has one.
+    fn function_directive_signature(&self, _name: &str) -> Option<&Signature> {
+        None
+    }
+
+    /// Whether the directive has a runtime function callback.
+    fn has_function_directive(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Returns the view targeted by an include alias.
+    fn include_alias(&self, _name: &str) -> Option<&str> {
+        None
+    }
+
+    /// Resolves an `action()` handler to its route alias when route metadata is available.
+    fn action_alias(&self, _name: &str) -> Option<Result<&str, String>> {
+        None
+    }
+
+    /// Helper selected by the runtime for the Vite directive.
+    fn vite_directive_helper(&self) -> &str {
+        if self.has_helper("vite") && !self.has_helper("@vite") {
+            "vite"
+        } else {
+            "@vite"
+        }
     }
 
     /// Returns an application-expanded directive, when available for this invocation.
@@ -212,6 +285,17 @@ impl<'a> Checker<'a> {
         &self,
         roots: impl IntoIterator<Item = (&'b Template, &'b Scope)>,
     ) -> Report {
+        self.check_all_views(roots, [])
+    }
+
+    /// Checks modelled roots first, then any other source not reached through those roots.
+    ///
+    /// Missing bindings in an untyped root are reported as runtime-supplied data.
+    pub fn check_all_views<'b>(
+        &self,
+        roots: impl IntoIterator<Item = (&'b Template, &'b Scope)>,
+        untyped: impl IntoIterator<Item = (&'b str, &'b Template)>,
+    ) -> Report {
         let mut run = Run::new(self);
         for (template, scope) in roots {
             let mut env = run.root();
@@ -238,8 +322,25 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        for (name, template) in untyped {
+            if run.visited.contains(&template.span.file.0) {
+                continue;
+            }
+            let mut env = run.root();
+            env.untyped = true;
+            run.view_scopes(name, &mut env);
+            run.frames.push(Frame::default());
+            run.template(template, &mut env);
+            run.frames.pop();
+        }
         run.report.templates = run.visited.len();
         run.report
+    }
+
+    /// Helper names covered by the Laravel adapter's builtin checker signatures.
+    #[doc(hidden)]
+    pub fn adapter_helper_names() -> &'static [&'static str] {
+        signatures::ADAPTER_HELPERS
     }
 
     /// Extracts the fields of a serialized shape for use as a root scope.
@@ -296,6 +397,28 @@ impl<'a, 'config> Run<'a, 'config> {
             }
         }
         env
+    }
+
+    fn view_scopes(&self, name: &str, env: &mut Environment) {
+        for scope in self.config.resolver.view_scopes(name) {
+            for (name, ty) in scope {
+                use crate::shape::Direction;
+                let supplied = if scope.absent.contains(name)
+                    && let Some(previous) = env.bindings.get(name)
+                {
+                    let supplied = Ty::shape(ty.clone(), Direction::Serialize);
+                    match &previous.ty {
+                        Ty::Absent(previous) => {
+                            Ty::Absent(Box::new(types::union(*previous.clone(), supplied)))
+                        }
+                        previous => types::union(previous.clone(), supplied),
+                    }
+                } else {
+                    scope.binding_type(name, ty, Direction::Serialize)
+                };
+                env.bind(name.clone(), supplied, false);
+            }
+        }
     }
 
     fn issue(

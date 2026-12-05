@@ -21,6 +21,7 @@ use crate::{
 
 use crate::render::components::PrefixComponent;
 pub use crate::render::components::{ComponentContext, Output, PrefixComponentRender, Slots};
+pub use crate::render::stacks::StackContext;
 pub use data::ViewData;
 pub(crate) use data::{DisplayHandler, ViewEvent, display_data, matching, normalize};
 
@@ -30,6 +31,8 @@ type SourceHook = Arc<dyn Fn(&str) -> String + Send + Sync>;
 pub(crate) struct Extensions {
     pub(crate) templates: IndexMap<String, String>,
     pub(crate) function_directives: IndexMap<String, FunctionDirective>,
+    pub(crate) helper_signatures: IndexMap<String, crate::check::Signature>,
+    pub(crate) directive_signatures: IndexMap<String, crate::check::Signature>,
     pub(crate) conditions: IndexMap<String, (Helper, Vec<TypeDesc>)>,
     pub(crate) legacy_conditions: IndexSet<String>,
     pub(crate) prepare: Vec<SourceHook>,
@@ -110,12 +113,18 @@ impl DirectiveOutput<'_> {
 pub struct DirectiveContext<'r, 'a> {
     pub(crate) request: &'r RequestContext<'a>,
     pub(crate) evaluator: &'r crate::eval::Evaluator<'a>,
+    pub(crate) stacks: StackContext<'r>,
 }
 
 impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// Returns the request facts for this render.
     pub fn request(&self) -> &'r RequestContext<'a> {
         self.request
+    }
+
+    /// Accesses the current render's stacks and explicit `@once` keys.
+    pub fn stacks(&self) -> &StackContext<'_> {
+        &self.stacks
     }
 
     /// Calls an application helper or built-in function with evaluated values.
@@ -293,6 +302,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         let extensions = Arc::make_mut(&mut self.0.extensions);
         extensions.templates.shift_remove(name);
         extensions.function_directives.shift_remove(name);
+        extensions.directive_signatures.shift_remove(name);
         self.0.aliases.shift_remove(name);
     }
 

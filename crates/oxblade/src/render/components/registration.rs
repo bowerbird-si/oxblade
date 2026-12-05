@@ -17,6 +17,7 @@ use crate::{
 };
 
 use super::{decode, snake_case};
+use crate::extend::StackContext;
 
 type Constructor =
     for<'a> fn(ValueMap<'a>, &ComponentServices) -> Result<Option<Box<dyn ComponentInstance>>>;
@@ -99,6 +100,7 @@ pub struct ComponentContext<'cx, 'a> {
     data: &'cx ValueMap<'a>,
     slots: &'cx ValueMap<'a>,
     services: &'cx ComponentServices,
+    stacks: StackContext<'cx>,
 }
 
 impl<'cx, 'a> ComponentContext<'cx, 'a> {
@@ -107,12 +109,14 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
         data: &'cx ValueMap<'a>,
         slots: &'cx ValueMap<'a>,
         services: &'cx ComponentServices,
+        stacks: StackContext<'cx>,
     ) -> Self {
         Self {
             attributes,
             data,
             slots,
             services,
+            stacks,
         }
     }
 
@@ -129,6 +133,11 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     /// Clones an already-built service registered under its type.
     pub fn service<T: Clone + Send + Sync + 'static>(&self) -> Result<T> {
         self.services.get()
+    }
+
+    /// Accesses the current render's stacks and explicit `@once` keys.
+    pub fn stacks(&self) -> &StackContext<'_> {
+        &self.stacks
     }
 
     /// Reads the rendered default and named slots.

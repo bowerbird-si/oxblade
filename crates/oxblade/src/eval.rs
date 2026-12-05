@@ -7,6 +7,8 @@ mod range;
 pub(crate) use loop_state::LoopState;
 mod statements;
 
+pub(crate) use statements::is_mutator;
+
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use crate::{

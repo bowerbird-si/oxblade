@@ -130,6 +130,11 @@ The layout now reads `<html lang="{{ locale }}">`, and the component declares `@
 with a plain `'card--featured' => featured`. Your app shares `locale` with every view, for example from a
 middleware with `laravel::view::share`.
 
+Declare an echoed Laravel collection as `"collection"` in `[types]`. With that type,
+`migrate` JSON-encodes the selected collection in an escaped echo, including when a ternary,
+`??` or `?:` selects between it and another value. When a branch selects `null`, the echo is
+empty as in Blade.
+
 ## 4. Write the view model
 
 Next to each view the command writes a `.blade.rs` skeleton listing the data the template reads:

@@ -141,30 +141,7 @@ fn array_function<'a>(
     args: Vec<Arg<'a, '_>>,
     limits: CallLimits,
 ) -> Option<Result<Value<'a>>> {
-    let (min, max) = match name {
-        "accessible" | "arrayable" | "wrap" | "from" | "to_css_classes" | "to_css_styles"
-        | "query" => (1, 1),
-        "add" | "set" => (3, 3),
-        "get" | "array" | "boolean" | "float" | "integer" | "string" | "first" | "last"
-        | "pull" | "join" | "pluck" | "prepend" => (2, 3),
-        "dot" => (1, 3),
-        "has" | "has_all" | "has_any" | "exists" | "take" | "prepend_keys_with" | "only"
-        | "forget" | "except" | "select" | "key_by" | "map" | "map_with_keys" | "map_spread"
-        | "where" | "reject" | "partition" | "some" | "every" => (2, 2),
-        "except_values" | "only_values" => (2, 3),
-        "cross_join" => (0, usize::MAX),
-        "push" => (2, usize::MAX),
-        "collapse" | "divide" | "undot" | "is_assoc" | "is_list" | "where_not_null" => (1, 1),
-        "flatten" | "sole" | "sort" | "sort_desc" | "sort_recursive_desc" => (1, 2),
-        "sort_recursive" => (1, 3),
-        _ => return None,
-    };
-    // Default callbacks and a pluck key are optional in Laravel's static API.
-    let min = if matches!(name, "first" | "last") {
-        1
-    } else {
-        min
-    };
+    let (min, max) = array_arity(name)?;
     if name == "cross_join" && args.is_empty() {
         return Some(Ok(Value::List(vec![Value::List(vec![])])));
     }
@@ -177,6 +154,27 @@ fn array_function<'a>(
     Some(match receiver {
         Arg::Value(receiver) => run_array(name, receiver, Args(args, limits)),
         Arg::Closure(_) => Err(error("expected a value as the first array argument")),
+    })
+}
+
+pub(super) fn array_arity(name: &str) -> Option<(usize, usize)> {
+    Some(match name {
+        "accessible" | "arrayable" | "wrap" | "from" | "to_css_classes" | "to_css_styles"
+        | "query" => (1, 1),
+        "add" | "set" => (3, 3),
+        "get" | "array" | "boolean" | "float" | "integer" | "string" | "pull" | "join"
+        | "pluck" | "prepend" => (2, 3),
+        "dot" | "first" | "last" => (1, 3),
+        "has" | "has_all" | "has_any" | "exists" | "take" | "prepend_keys_with" | "only"
+        | "forget" | "except" | "select" | "key_by" | "map" | "map_with_keys" | "map_spread"
+        | "where" | "reject" | "partition" | "some" | "every" => (2, 2),
+        "except_values" | "only_values" => (2, 3),
+        "cross_join" => (0, usize::MAX),
+        "push" => (2, usize::MAX),
+        "collapse" | "divide" | "undot" | "is_assoc" | "is_list" | "where_not_null" => (1, 1),
+        "flatten" | "sole" | "sort" | "sort_desc" | "sort_recursive_desc" => (1, 2),
+        "sort_recursive" => (1, 3),
+        _ => return None,
     })
 }
 

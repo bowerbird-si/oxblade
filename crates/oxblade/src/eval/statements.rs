@@ -337,7 +337,7 @@ fn replace<'a>(
     }
 }
 
-pub(super) fn is_mutator(name: &str) -> bool {
+pub(crate) fn is_mutator(name: &str) -> bool {
     matches!(
         name,
         "push"

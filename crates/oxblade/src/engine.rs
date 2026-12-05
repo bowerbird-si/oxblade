@@ -482,7 +482,13 @@ impl<L: Loader> EnvironmentBuilder<L> {
 
     /// Registers a custom function.
     pub fn helper(mut self, name: impl Into<String>, helper: Helper) -> Self {
-        Arc::make_mut(&mut self.0.helpers).insert(name.into(), helper);
+        let name = name.into();
+        if self.0.extensions.helper_signatures.contains_key(&name) {
+            Arc::make_mut(&mut self.0.extensions)
+                .helper_signatures
+                .shift_remove(&name);
+        }
+        Arc::make_mut(&mut self.0.helpers).insert(name, helper);
         self
     }
 

@@ -293,6 +293,7 @@ pub(super) struct Environment {
     pub helpers: BTreeMap<String, Signature>,
     pub contract: BTreeSet<String>,
     pub optional_slots: bool,
+    pub untyped: bool,
     next_id: usize,
     unsets: BTreeSet<usize>,
     writes: BTreeMap<usize, (usize, Option<Ty>)>,
@@ -415,6 +416,7 @@ impl Environment {
         env.absent = self.absent.clone();
         env.loop_depth = self.loop_depth;
         env.optional_slots = self.optional_slots;
+        env.untyped = self.untyped;
         env.helpers = self.helpers.clone();
         env.contract = self.contract.clone();
         env

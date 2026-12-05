@@ -96,6 +96,11 @@ impl RouteAliases {
         absolute: bool,
     ) -> laravel::Result<String> {
         require_context("action()")?;
+        let name = self.action_alias(handler).map_err(fail)?;
+        self.route(name, params, absolute)
+    }
+
+    pub(crate) fn action_alias(&self, handler: &str) -> Result<&'static str, &'static str> {
         let mut matches = self.metadata.iter().filter(|(_, (path, _))| {
             *path == handler
                 || path
@@ -103,12 +108,12 @@ impl RouteAliases {
                     .is_some_and(|prefix| prefix.ends_with("::"))
         });
         let Some((&name, &(path, _))) = matches.next() else {
-            return Err(fail("unknown route handler"));
+            return Err("unknown route handler");
         };
         if matches.any(|(_, (other, _))| *other != path) {
-            return Err(fail("ambiguous route handler"));
+            return Err("ambiguous route handler");
         }
-        self.route(name, params, absolute)
+        Ok(name)
     }
 
     fn build_named(&self, _name: &str, _params: RouteArguments<'_>) -> laravel::Result<String> {

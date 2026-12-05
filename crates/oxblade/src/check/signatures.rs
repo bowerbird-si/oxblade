@@ -52,7 +52,7 @@ fn helper(name: &str) -> Option<Builtin> {
     if let Some(method) = name.strip_prefix("str::") {
         let text_or_list = || Union(vec![String, Ty::list(String)]);
         return Some(match method {
-            "replace" => a(
+            "replace" | "replace_with" | "replace_many" => a(
                 3,
                 vec![text_or_list(), text_or_list(), String, Bool],
                 String,
@@ -61,7 +61,7 @@ fn helper(name: &str) -> Option<Builtin> {
                 a(3, vec![String, String, String], String)
             }
             "replace_array" => a(3, vec![String, Ty::list(String.optional()), String], String),
-            "remove" => a(2, vec![keys(), String, Bool], String),
+            "remove" | "remove_with" => a(2, vec![keys(), String, Bool], String),
             "swap" => a(2, vec![Ty::map(String, String), String], String),
             "substr_replace" | "substr_replace_values" => a(2, vec![Any, Any, Any, Any], Any),
             "replace_matches" => a(3, vec![keys(), Any, String, Int], String),
@@ -78,6 +78,8 @@ fn helper(name: &str) -> Option<Builtin> {
             "password" => a(0, vec![Int, Bool, Bool, Bool, Bool], String),
             "uuid" | "ordered_uuid" => a(0, vec![], String),
             "uuid7" | "ulid" => a(0, vec![Date.optional()], String),
+            "flush_cache" => a(0, vec![], Null),
+            _ if native_string_only(method) || method == "to_string" => return None,
             _ => {
                 let mut signature = string_method(method)?;
                 signature.required += 1;
@@ -106,22 +108,33 @@ fn helper(name: &str) -> Option<Builtin> {
             }
         });
     }
+    if let Some(name) = name.strip_prefix("arr::") {
+        let (min, max) = crate::collections::array_arity(name)?;
+        return Some(if max == usize::MAX {
+            a(min, Vec::new(), Any).with_rest(Any)
+        } else {
+            a(min, vec![Any; max], Any)
+        });
+    }
     Some(match name {
-        "filled" | "blank" | "empty" => a(1, vec![Any], Bool),
-        "route" => a(1, vec![String, Any, Bool], String),
-        "url" | "asset" => a(1, vec![String], String),
-        "vendor_asset" => a(2, vec![String, String], String),
-        "vite" => a(1, vec![keys()], Html).with_rest(String),
-        "csrf_field" | "head" | "vite_react_refresh" => a(0, vec![], Html),
-        "csrf_token" | "csp_nonce" => a(0, vec![], String),
-        "route_is" | "feature" => a(1, vec![String], Bool),
-        "old" => a(1, vec![String, Any], Any),
-        "session" | "config" => a(1, vec![String], Any),
-        "error" => a(1, vec![String, String], String.optional()),
+        "Some" => a(1, vec![Any], Any.optional()),
+        "isset" | "filled" | "blank" | "empty" => a(1, vec![Any], Bool),
+        "csrf_field" => a(0, vec![], Html),
+        "csrf_token" => a(0, vec![], String),
+        "old" | "session" | "context" => a(1, vec![String, Any], Any),
+        "format" => a(1, vec![String], String).with_rest(Any),
+        "collect" | "collection::make" => a(0, vec![Any], list_or_map()),
+        "collection::wrap" => a(1, vec![Any], list_or_map()),
+        "collection::unwrap" => a(1, vec![Any], Any),
+        "collection::empty" => a(0, vec![], Ty::list(Infer)),
+        "collection::range" => a(2, vec![Int, Int, Int], Ty::list(Int)),
+        "collection::times" => a(1, vec![Int, Any], Ty::list(Any)),
+        "collection::from_json" => a(1, vec![String], list_or_map()),
         "date" => a(1, vec![Union(vec![String, Date])], Date),
         "now" => a(0, vec![], Date),
         "json" | "js" => a(1, vec![Any, Any, Int], Html),
-        "e" | "nl2br" => a(1, vec![String], Html),
+        "e" => a(1, vec![Any], Html),
+        "nl2br" => a(1, vec![String], Html),
         "number_format" | "php::number_format" | "php::number_format_with" => a(
             1,
             vec![number(), Int, String.optional(), String.optional()],
@@ -165,13 +178,18 @@ fn helper(name: &str) -> Option<Builtin> {
         | "php::bin2hex" | "php::urlencode" | "php::urldecode" | "php::rawurlencode"
         | "php::rawurldecode" | "php::base64_encode" | "php::mb_strtoupper"
         | "php::mb_strtolower" => a(1, vec![String], String),
-        "php::base64_decode" => a(1, vec![String, Bool], Union(vec![String, Bool])),
-        "php::nl2br" => a(1, vec![String, Bool], String),
-        "php::e" => a(1, vec![Any, Bool], String),
-        "php::str_pad" | "php::mb_str_pad" => a(2, vec![String, Int, String, Int], String),
-        "php::wordwrap" => a(1, vec![String, Int, String, Bool], String),
+        "php::base64_decode" | "php::base64_decode_with" => {
+            a(1, vec![String, Bool], Union(vec![String, Bool]))
+        }
+        "php::nl2br" | "php::nl2br_with" => a(1, vec![String, Bool], String),
+        "php::e" | "php::e_with" => a(1, vec![Any, Bool], String),
+        "php::str_pad" | "php::str_pad_with" | "php::mb_str_pad" | "php::mb_str_pad_with" => {
+            a(2, vec![String, Int, String, Int], String)
+        }
+        "php::wordwrap" | "php::wordwrap_with" => a(1, vec![String, Int, String, Bool], String),
         "php::str_repeat" => a(2, vec![String, Int], String),
-        "php::trim" | "php::ltrim" | "php::rtrim" => a(1, vec![String, String.optional()], String),
+        "php::trim" | "php::trim_with" | "php::ltrim" | "php::ltrim_with" | "php::rtrim"
+        | "php::rtrim_with" => a(1, vec![String, String.optional()], String),
         "php::strlen" => a(1, vec![Any], Int),
         "php::mb_strlen" => a(1, vec![String, String.optional()], Int),
         "php::mb_strwidth" | "php::crc32" => a(1, vec![String], Int),
@@ -195,20 +213,100 @@ fn helper(name: &str) -> Option<Builtin> {
         "php::mb_str_split" => a(1, vec![String, Int], Ty::list(String)),
         "php::explode" => a(2, vec![String, String, Int], Ty::list(String)),
         "php::implode" => a(1, vec![Any, Any], String),
-        "php::http_build_query" => a(1, vec![Any, String, String.optional(), Int], String),
+        "php::http_build_query" | "php::http_build_query_with" => {
+            a(1, vec![Any, String, String.optional(), Int], String)
+        }
         "php::strtr" => a(2, vec![String, Any], String),
         "php::str_replace" | "php::str_ireplace" => a(3, vec![Any, Any, Any], Any),
         "php::strip_tags" => a(1, vec![String, keys().optional()], String),
-        "php::htmlspecialchars" | "php::htmlentities" => a(
+        "php::htmlspecialchars"
+        | "php::htmlspecialchars_with"
+        | "php::htmlentities"
+        | "php::htmlentities_with" => a(
             1,
             vec![String, Int, Union(vec![String, Bool]).optional(), Bool],
             String,
         ),
-        "php::htmlspecialchars_decode" => a(1, vec![String, Int], String),
-        "php::html_entity_decode" => a(1, vec![String, Int, String.optional()], String),
+        "php::htmlspecialchars_decode" | "php::htmlspecialchars_decode_with" => {
+            a(1, vec![String, Int], String)
+        }
+        "php::html_entity_decode" | "php::html_entity_decode_with" => {
+            a(1, vec![String, Int, String.optional()], String)
+        }
 
-        _ => return None,
+        _ => return adapter_helper(name),
     })
+}
+
+macro_rules! adapter_helpers {
+    ($($($name:literal)|+ => $signature:expr,)+) => {
+        pub(super) const ADAPTER_HELPERS: &[&str] = &[$($($name,)+)+];
+
+        fn adapter_helper(name: &str) -> Option<Builtin> {
+            Some(match name {
+                $($($name)|+ => $signature,)+
+                _ => return None,
+            })
+        }
+    };
+}
+
+use Ty::{Any, Attributes, Bool, Html, Slot, String as TextString, Union};
+
+adapter_helpers! {
+    "route" | "action" => Builtin::new(1, vec![TextString, Any, Bool], TextString),
+    "secure_url" => Builtin::new(1, vec![TextString, url_segments()], TextString),
+    "auth" => Builtin::new(0, vec![TextString], Ty::Service("authentication snapshot".into())),
+    "@auth" => Builtin::new(0, vec![TextString], Bool),
+    "@can" => Builtin::new(1, vec![TextString, Any], Bool),
+    "url" | "asset" => Builtin::new(1, vec![TextString], TextString),
+    "vendor_asset" => Builtin::new(2, vec![TextString, TextString], TextString),
+    "vite" => Builtin::new(0, vec![keys()], Html).with_rest(TextString),
+    "@vite" => Builtin::new(1, vec![keys(), TextString.optional()], Html),
+    "head" | "vite_react_refresh" => Builtin::new(0, vec![], Html),
+    "csp_nonce" => Builtin::new(0, vec![], TextString.optional()),
+    "route_is" | "feature" => Builtin::new(1, vec![TextString], Bool),
+    "config" => Builtin::new(1, vec![TextString], Any),
+    "error" => Builtin::new(1, vec![TextString, TextString], TextString.optional()),
+    "mail::parse_markdown" => Builtin::new(1, vec![Union(vec![Html, Slot, Attributes])], Html),
+    "mail::strip_tags" => Builtin::new(1, vec![Any], Union(vec![TextString, Html])),
+    "old" => Builtin::new(1, vec![TextString, Any], Any),
+    "csrf_token" => Builtin::new(0, vec![], TextString),
+}
+
+fn url_segments() -> Ty {
+    let scalar = Ty::Union(vec![Ty::Text, Ty::Bool]);
+    Ty::Union(vec![
+        scalar.clone(),
+        Ty::list(scalar.clone()),
+        Ty::map(Ty::String, scalar),
+    ])
+}
+
+fn registered_precedes_builtin(name: &str) -> bool {
+    ADAPTER_HELPERS.contains(&name)
+        || matches!(
+            name,
+            "csrf_field" | "session" | "context" | "__" | "trans" | "trans_choice"
+        )
+}
+
+fn native_string_only(name: &str) -> bool {
+    matches!(
+        name,
+        "len"
+            | "is_empty"
+            | "is_not_empty"
+            | "to_ascii_uppercase"
+            | "to_ascii_lowercase"
+            | "to_lowercase"
+            | "to_uppercase"
+            | "trim_start"
+            | "trim_end"
+            | "split"
+            | "split_once"
+            | "cmp"
+    )
 }
 
 fn string_method(name: &str) -> Option<Builtin> {
@@ -216,8 +314,9 @@ fn string_method(name: &str) -> Option<Builtin> {
     let a = Builtin::new;
     Some(match name {
         "len" => a(0, vec![], Int),
+        "trim_start" | "trim_end" => a(0, vec![], String),
         "length" => a(0, vec![String.optional()], Int),
-        "word_count" => a(0, vec![String], Int),
+        "word_count" | "word_count_with" => a(0, vec![String], Int),
         "is_empty" | "is_not_empty" | "is_ascii" => a(0, vec![], Bool),
         "starts_with" | "ends_with" | "doesnt_start_with" | "doesnt_end_with" => {
             a(1, vec![keys()], Bool)
@@ -228,32 +327,46 @@ fn string_method(name: &str) -> Option<Builtin> {
         "is_url" => a(0, vec![Ty::list(String).optional()], Bool),
         "is_uuid" => a(0, vec![Union(vec![String, Int]).optional()], Bool),
         "to_ascii_uppercase" | "to_ascii_lowercase" | "to_lowercase" | "to_uppercase" | "upper"
-        | "lower" | "title" | "headline" | "ucfirst" | "lcfirst" | "camel" | "kebab" | "studly"
-        | "pascal" | "apa" | "squish" | "numbers" | "reverse" | "singular" | "pluralize"
+        | "lower" | "title" | "headline" | "ucfirst" | "lcfirst" | "camel" | "kebab"
+        | "to_base64" | "apa" | "squish" | "numbers" | "reverse" | "singular" | "pluralize"
         | "to_string" => a(0, vec![], String),
-        "trim" | "ltrim" | "rtrim" | "ucwords" | "snake" | "ascii" | "deduplicate"
-        | "transliterate" => a(0, vec![String], String),
+        "trim" | "trim_with" | "ltrim" | "ltrim_with" | "rtrim" | "rtrim_with" | "snake"
+        | "snake_with" | "ascii" | "ascii_with" | "transliterate" | "transliterate_with" => {
+            a(0, vec![String.optional()], String)
+        }
+        "ucwords" | "ucwords_with" => a(0, vec![String.optional()], String.optional()),
+        "deduplicate" | "deduplicate_with" => a(0, vec![keys()], String.optional()),
+        "studly" | "studly_with" | "pascal" | "pascal_with" | "initials" | "initials_with" => {
+            a(0, vec![Bool], String)
+        }
+        "convert_case" | "convert_case_with" => a(0, vec![Int], String),
+        "from_base64" | "from_base64_with" => a(0, vec![Bool], Union(vec![Bool, String])),
         "after" | "after_last" | "before" | "before_last" | "start" | "finish" => {
             a(1, vec![String], String)
         }
         "chop_start" | "chop_end" => a(1, vec![keys()], String),
-        "replace" => a(2, vec![keys(), keys(), Bool], String),
+        "replace" | "replace_with" | "replace_many" => a(2, vec![keys(), keys(), Bool], String),
         "replace_first" | "replace_last" | "replace_start" | "replace_end" | "between"
         | "between_first" => a(2, vec![String, String], String),
         "wrap" | "unwrap" => a(1, vec![String, String.optional()], String),
-        "replace_array" => a(2, vec![String, Ty::list(String)], String),
+        "replace_array" => a(2, vec![String, Ty::list(String.optional())], String),
         "swap" => a(1, vec![Ty::map(String, String)], String),
-        "remove" => a(1, vec![keys(), Bool], String),
+        "remove" | "remove_with" => a(1, vec![keys(), Bool], String),
         "append" | "prepend" => a(0, vec![], String).with_rest(Union(vec![String, Int, Float])),
-        "limit" => a(0, vec![Int, String, Bool], String),
-        "words" => a(0, vec![Int, String], String),
+        "limit" | "limit_with" => a(0, vec![Int, String, Bool], String),
+        "words" | "words_with" => a(0, vec![Int, String], String),
         "plural" | "plural_studly" | "plural_pascal" => a(0, vec![number()], String),
         "plural_with_count" => a(1, vec![number()], String),
-        "slug" => a(0, vec![String, String, Ty::map(String, String)], String),
-        "mask" => a(2, vec![String, Int, Int], String),
-        "pad_left" | "pad_right" | "pad_both" => a(1, vec![Int, String], String),
+        "slug" | "slug_with" => a(
+            0,
+            vec![String, String.optional(), Ty::map(String, String)],
+            String,
+        ),
+        "mask" | "mask_with" => a(2, vec![String, Int, Int.optional()], String),
+        "pad_left" | "pad_left_with" | "pad_right" | "pad_right_with" | "pad_both"
+        | "pad_both_with" => a(1, vec![Int, String], String),
         "substr" => a(1, vec![Int, Int.optional(), String.optional()], String),
-        "substr_replace" => a(1, vec![keys(), Int, Int.optional()], String),
+        "substr_replace" | "substr_replace_values" => a(2, vec![keys(), Int, Int.optional()], Any),
         "substr_count" => a(1, vec![String, Int, Int.optional()], Int),
         "char_at" => a(1, vec![Int], Union(vec![String, Bool])),
         "take" => a(1, vec![Int], String),
@@ -269,13 +382,14 @@ fn string_method(name: &str) -> Option<Builtin> {
         "match_all" => a(1, vec![String], Ty::list(String)),
         "replace_matches" => a(2, vec![keys(), Any, Int], String),
         "repeat" => a(1, vec![Int], String),
-        "word_wrap" => a(0, vec![Int, String, Bool], String),
+        "word_wrap" | "word_wrap_with" => a(0, vec![Int, String, Bool], String),
         "split" => a(1, vec![String], Ty::list(String)),
         "explode" => a(1, vec![String, Int], Ty::list(String)),
         "ucsplit" => a(0, vec![], Ty::list(String)),
         "split_once" => a(1, vec![String], Tuple(vec![String, String]).optional()),
         "markdown" | "inline_markdown" => a(0, vec![Any], String),
         "cmp" => a(1, vec![String], Int),
+        "transliterate_strict" => a(1, vec![Any, Any], String),
         _ => return None,
     })
 }
@@ -307,13 +421,14 @@ fn number_method(name: &str) -> Option<Builtin> {
 fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
-    if name == "to_string" && printable(receiver) {
+    let native_fallback = !matches!(receiver, Attributes | Errors | Paginator(_));
+    if name == "to_string" && native_fallback && printable(receiver) {
         return Some(a(0, vec![], String));
     }
-    if matches!(name, "is_some" | "is_none") {
+    if native_fallback && matches!(name, "is_some" | "is_none") {
         return Some(a(0, vec![], Bool));
     }
-    if name == "unwrap_or" {
+    if native_fallback && name == "unwrap_or" {
         return match receiver {
             Option(inner) => Some(a(1, vec![*inner.clone()], *inner.clone())),
             Null => Some(a(1, vec![Any], Any)),
@@ -321,11 +436,17 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
         };
     }
     Some(match receiver {
-        String | Html => return string_method(name),
+        String => return string_method(name),
+        Html if !native_string_only(name) => return string_method(name),
         Int | Float => match name {
             "abs" | "floor" | "ceil" => a(0, vec![], receiver.clone()),
-            "round" => a(0, vec![Int], receiver.clone()),
-            "min" | "max" | "pow" => a(1, vec![receiver.clone()], receiver.clone()),
+            "round" => a(0, vec![], receiver.clone()),
+            "min" | "max" => a(1, vec![receiver.clone()], receiver.clone()),
+            "pow" => a(
+                1,
+                vec![if receiver == &Float { number() } else { Int }],
+                receiver.clone(),
+            ),
             "clamp" => a(
                 2,
                 vec![receiver.clone(), receiver.clone()],
@@ -334,65 +455,17 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             "cmp" => a(1, vec![receiver.clone()], Int),
             _ => return number_method(name),
         },
+        Service(id) if id == "authentication snapshot" => match name {
+            "user" | "id" => a(0, vec![], Any),
+            "check" | "guest" => a(0, vec![], Bool),
+            _ => return None,
+        },
         Range => match name {
             "rev" => a(0, vec![], Range),
             "step_by" => a(1, vec![Int], Range),
             _ => return None,
         },
-        Date => match name {
-            "format" => a(1, vec![String], String),
-            "translated_format" | "iso_format" => a(1, vec![String, String.optional()], String),
-            "calendar" | "diff_for_humans" => {
-                a(0, vec![Date.optional(), String.optional()], String)
-            }
-            "locale" => a(0, vec![String], Date),
-            "to_date_string"
-            | "to_time_string"
-            | "to_date_time_string"
-            | "to_datetime_string"
-            | "to_iso_string"
-            | "to_iso8601_string" => a(0, vec![], String),
-            "is_past" | "is_future" | "is_today" => a(0, vec![], Bool),
-            "year" | "month" | "day" | "hour" | "minute" | "second" => a(0, vec![], Int),
-            "add_day"
-            | "add_days"
-            | "sub_day"
-            | "sub_days"
-            | "add_month"
-            | "add_months"
-            | "sub_month"
-            | "sub_months"
-            | "add_year"
-            | "add_years"
-            | "sub_year"
-            | "sub_years"
-            | "add_hour"
-            | "add_hours"
-            | "sub_hour"
-            | "sub_hours"
-            | "add_week"
-            | "add_weeks"
-            | "sub_week"
-            | "sub_weeks"
-            | "add_month_no_overflow"
-            | "add_months_no_overflow"
-            | "sub_month_no_overflow"
-            | "sub_months_no_overflow" => a(0, vec![number()], Date),
-            "start_of_month" | "end_of_month" | "start_of_day" | "end_of_day"
-            | "start_of_quarter" | "end_of_quarter" | "start_of_year" | "end_of_year" | "copy" => {
-                a(0, vec![], Date)
-            }
-            "start_of_week" | "end_of_week" => a(0, vec![Int.optional()], Date),
-            "add_span" | "sub_span" | "set_timezone" => a(1, vec![String], Date),
-            "between" => a(2, vec![Date, Date, Bool], Bool),
-            "between_included" | "between_excluded" => a(2, vec![Date, Date], Bool),
-            "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => a(1, vec![Date], Bool),
-            "diff_in_days" | "diff_in_hours" | "diff_in_minutes" | "diff_in_seconds"
-            | "diff_in_weeks" | "diff_in_months" | "diff_in_years" => {
-                a(0, vec![Date.optional(), Bool, Bool], Float)
-            }
-            _ => return None,
-        },
+        Date => return date_method(name),
         Slot => match name {
             "is_empty" | "is_not_empty" => a(0, vec![], Bool),
             "to_html" => a(0, vec![], Html),
@@ -423,16 +496,16 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             "first" => a(0, vec![Any], Any),
             "has" | "has_any" | "missing" => a(1, vec![attribute_keys()], Bool),
             "is_empty" | "is_not_empty" => a(0, vec![], Bool),
-            "prepends" => a(1, vec![Any], Any),
+            "prepends" => a(1, vec![Any], Service("prepended attribute".into())),
             "to_html" => a(0, vec![], Html),
             _ => return None,
         },
         Errors => match name {
-            "has" => a(1, vec![keys()], Bool),
-            "first" => a(0, vec![String, String], String),
-            "get" => a(1, vec![String, String], Ty::list(String)),
-            "all" => a(0, vec![String], Ty::list(String)),
-            "any" | "is_empty" => a(0, vec![], Bool),
+            "has" => a(1, vec![String], Bool),
+            "first" => a(1, vec![String], String),
+            "get" => a(1, vec![String], Ty::list(String)),
+            "all" => a(0, vec![], Ty::list(String)),
+            "any" => a(0, vec![], Bool),
             "bag" => a(1, vec![String], Errors),
             _ => return None,
         },
@@ -480,6 +553,86 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             }
         }
         _ => return None,
+    })
+}
+
+fn date_method(name: &str) -> Option<Builtin> {
+    use Ty::*;
+    let a = Builtin::new;
+    Some(match name {
+        "format" => a(1, vec![String], String),
+        "translated_format" | "translated_format_in" | "iso_format" | "iso_format_in" => {
+            a(1, vec![String, String.optional()], String)
+        }
+        "calendar" | "calendar_in" | "diff_for_humans" | "diff_for_humans_in" => {
+            a(0, vec![Date.optional(), String.optional()], String)
+        }
+        "locale" => a(0, vec![String], Date),
+        "to_iso_string" => a(0, vec![], String.optional()),
+        "to_date_string"
+        | "to_time_string"
+        | "to_date_time_string"
+        | "to_datetime_string"
+        | "to_iso8601_string"
+        | "to_formatted_date_string"
+        | "to_day_date_time_string"
+        | "to_atom_string"
+        | "to_cookie_string"
+        | "to_rfc2822_string"
+        | "to_rss_string"
+        | "to_w3c_string"
+        | "tz_abbreviation" => a(0, vec![], String),
+        "is_past" | "is_future" | "is_now_or_past" | "is_now_or_future" | "is_today"
+        | "is_tomorrow" | "is_yesterday" | "is_weekday" | "is_weekend" | "is_monday"
+        | "is_tuesday" | "is_wednesday" | "is_thursday" | "is_friday" | "is_saturday"
+        | "is_sunday" | "is_leap_year" | "is_long_year" | "is_long_iso_year"
+        | "is_last_of_month" => a(0, vec![], Bool),
+        "is_start_of_day"
+        | "is_end_of_day"
+        | "is_start_of_day_with_precision"
+        | "is_end_of_day_with_precision" => a(0, vec![Bool], Bool),
+        "is_start_of_day_with_interval" | "is_end_of_day_with_interval" => a(1, vec![String], Bool),
+        "is_birthday" => a(0, vec![Date.optional()], Bool),
+        "is_same_month_with_year" | "is_same_quarter_with_year" => a(1, vec![Date, Bool], Bool),
+        "min" | "max" | "average" => a(0, vec![Date.optional()], Date),
+        "closest" | "farthest" => a(2, vec![Date, Date], Date),
+        "next" | "previous" => a(1, vec![Int], Date),
+        "first_of_month" | "first_of_quarter" | "first_of_year" | "last_of_month"
+        | "last_of_quarter" | "last_of_year" | "start_of_week" | "start_of_week_on"
+        | "end_of_week" | "end_of_week_on" => a(0, vec![Int.optional()], Date),
+        "nth_of_month" | "nth_of_quarter" | "nth_of_year" => {
+            a(2, vec![Int, Int], Union(vec![Bool, Date]))
+        }
+        "set_date" => a(3, vec![Int, Int, Int], Date),
+        "set_time" => a(2, vec![Int, Int, Int, Int], Date),
+        "set_iso_date" => a(2, vec![Int, Int, Int], Date),
+        "copy" => a(0, vec![], Date),
+        "add_span" | "sub_span" | "set_timezone" => a(1, vec![String], Date),
+        "between" => a(2, vec![Date, Date, Bool], Bool),
+        "between_included" | "between_excluded" => a(2, vec![Date, Date], Bool),
+        "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => a(1, vec![Date], Bool),
+        "timestamp_ms" => a(0, vec![], Int),
+        "timestamp_float" => a(0, vec![], Float),
+        _ => {
+            let (operation, explicit, overflow) = crate::formatting::date_unit_signature(name)?;
+            let (required, mut parameters, returns) = match operation {
+                "add_" | "sub_" => {
+                    let mut parameters = vec![number()];
+                    if explicit && overflow {
+                        parameters.push(Bool);
+                    }
+                    (0, parameters, Date)
+                }
+                "start_of_" | "end_of_" => (0, vec![], Date),
+                "diff_in_" => (0, vec![Date.optional(), Bool, Bool], Float),
+                "is_same_" => (1, vec![Date], Bool),
+                _ => (0, vec![], Bool),
+            };
+            if explicit {
+                parameters.insert(0, String);
+            }
+            a(required + usize::from(explicit), parameters, returns)
+        }
     })
 }
 
@@ -661,24 +814,28 @@ impl Run<'_, '_> {
             }
             _ => {}
         }
-        let registration = env
-            .helpers
-            .get(&name)
-            .or_else(|| self.config.helpers.get(&name))
-            .cloned();
-        if let Some(signature) = &registration
-            && name != "route"
-        {
-            return self.check_signature(&name, signature, values, span, env);
+        let builtin = helper(&name);
+        if builtin.is_none() || registered_precedes_builtin(&name) {
+            let registration = env
+                .helpers
+                .get(&name)
+                .or_else(|| self.config.helpers.get(&name));
+            if let Some(signature) = registration {
+                let signature = signature.clone();
+                return self.check_signature(&name, &signature, values, span, env);
+            }
+            if self.config.resolver.has_helper(&name) {
+                return self.untyped_call("helper", &name, values, span, env);
+            }
         }
         let actual = self.arguments(values, env);
-        if name == "route" {
-            self.route(values, &actual, span);
+        if matches!(name.as_str(), "route" | "action") {
+            self.route(&name, values, &actual, span);
         }
         if name == "old"
             && let Some(default) = actual.get(1)
         {
-            if let Some(sig) = helper("old") {
+            if let Some(sig) = builtin {
                 self.apply(&name, sig, values, &actual, span);
             }
             self.unchecked(
@@ -688,7 +845,26 @@ impl Run<'_, '_> {
             );
             return default.clone();
         }
-        if let Some(sig) = helper(&name) {
+        if name.starts_with("arr::") && builtin.is_some() {
+            self.unchecked(
+                "array-signature",
+                span,
+                "static array argument and result types are checked at runtime",
+            );
+        }
+        if let Some(sig) = if name == "vite"
+            && actual.first().is_some_and(|ty| {
+                matches!(
+                    self.resolve(ty),
+                    Ty::List(..) | Ty::ListLiteral(_) | Ty::Tuple(_)
+                )
+            }) {
+            helper("@vite")
+        } else {
+            builtin
+        } && (!ADAPTER_HELPERS.contains(&name.as_str())
+            || self.config.resolver.framework_helper_available(&name))
+        {
             return self.apply(&name, sig, values, &actual, span);
         }
         self.error(
@@ -697,6 +873,51 @@ impl Run<'_, '_> {
             format!("unknown helper `{name}`"),
         );
         Ty::Error
+    }
+
+    pub(super) fn untyped_call(
+        &mut self,
+        kind: &str,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        env: &mut Environment,
+    ) -> Ty {
+        self.arguments(args, env);
+        self.unchecked(
+            "untyped-registration",
+            span,
+            format!("{kind} `{name}` has no registered signature"),
+        );
+        Ty::Any
+    }
+
+    pub(super) fn directive_helper(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        env: &mut Environment,
+    ) {
+        if let Some(signature) = self.config.helpers.get(name) {
+            self.check_signature(name, signature, args, span, env);
+        } else if self.config.resolver.has_helper(name) {
+            self.untyped_call("directive helper", name, args, span, env);
+        } else if matches!(name, "@vite" | "vite_react_refresh" | "__" | "trans_choice")
+            && let Some(signature) = helper(name)
+        {
+            let actual = self.arguments(args, env);
+            self.apply(name, signature, args, &actual, span);
+        } else if !self.config.resolver.has_complete_directive_registrations() {
+            self.untyped_call("directive", name, args, span, env);
+        } else {
+            self.arguments(args, env);
+            self.error(
+                "unknown-directive-helper",
+                span,
+                format!("directive requires helper `{name}`"),
+            );
+        }
     }
 
     fn call_value(&mut self, bound: Ty, args: &[Expr], span: Span, env: &mut Environment) -> Ty {
@@ -825,21 +1046,56 @@ impl Run<'_, '_> {
                 };
                 self.require(&actual, &Ty::Bool, condition.span, "argument-type");
             }
-            let mut returns = vec![Ty::Attributes];
-            for callback in values.iter().skip(1).take(2) {
-                let returned = self.attribute_callback(callback, &[Ty::Attributes, Ty::Bool], env);
-                if !matches!(returned, Ty::Null | Ty::Attributes) && !returns.contains(&returned) {
-                    returns.push(returned);
+            let selected = match values.first().map(|test| &test.kind) {
+                Some(ExprKind::Literal(Literal::Bool(test))) => {
+                    Some(if *test == (name == "when") { 0 } else { 1 })
+                }
+                _ => None,
+            };
+            let mut returns = Ty::Infer;
+            for index in 0..2 {
+                let returned = values.get(index + 1).map_or(Ty::Attributes, |callback| {
+                    let result =
+                        self.attribute_callback(callback, &[Ty::Attributes, Ty::Bool], env);
+                    match self.resolve(&result) {
+                        Ty::Null => Ty::Attributes,
+                        Ty::Option(inner) => union(*inner, Ty::Attributes),
+                        _ => result,
+                    }
+                });
+                if selected.is_none_or(|selected| selected == index) {
+                    returns = union(returns, returned);
                 }
             }
             for extra in values.iter().skip(3) {
                 self.expr(extra, env);
             }
-            return if returns.len() == 1 {
-                Ty::Attributes
-            } else {
-                Ty::Union(returns)
-            };
+            return returns;
+        }
+        if resolved == Ty::Attributes && matches!(name, "get" | "first") {
+            let field = usize::from(name == "get");
+            self.arity(name, values.len(), field, Some(field + 1), span);
+            if field == 1
+                && let Some(key) = values.first()
+            {
+                let key_type = self.expr(key, env);
+                self.require(&key_type, &Ty::String, key.span, "argument-type");
+            }
+            if let Some(default) = values.get(field) {
+                if matches!(default.kind, ExprKind::Closure { .. }) {
+                    self.closure(default, &[], env);
+                } else {
+                    let actual = self.expr(default, env);
+                    if let Ty::Closure(params, _) = actual {
+                        self.arity(name, params.len(), 0, Some(0), default.span);
+                    }
+                }
+            }
+            for extra in values.iter().skip(field + 1) {
+                self.expr(extra, env);
+            }
+            // The attribute can contain any scalar or array, even when a fallback is typed.
+            return Ty::Any;
         }
         if resolved == Ty::Attributes && name == "filter" {
             self.arity(name, values.len(), 1, Some(1), span);
@@ -892,6 +1148,29 @@ impl Run<'_, '_> {
             }
             if let Some(result) = self.collection(&collection, name, values, span, env) {
                 return result;
+            }
+            if let Some((min, max)) = crate::collections::method_arity(name) {
+                if crate::eval::is_mutator(name)
+                    && let Some(root) = self.mutable_target(receiver, env)
+                {
+                    env.write(&root, None);
+                }
+                self.arity(
+                    name,
+                    values.len(),
+                    min,
+                    (max < usize::MAX).then_some(max),
+                    span,
+                );
+                self.arguments(values, env);
+                self.unchecked(
+                    "collection-signature",
+                    span,
+                    format!(
+                        "argument and result types for `{name}` depend on the collection at runtime"
+                    ),
+                );
+                return Ty::Any;
             }
         }
         self.arguments(values, env);
@@ -1266,7 +1545,7 @@ impl Run<'_, '_> {
         }
     }
 
-    fn route(&mut self, args: &[Expr], actual: &[Ty], span: Span) {
+    fn route(&mut self, helper: &str, args: &[Expr], actual: &[Ty], span: Span) {
         let Some(first) = args.first() else {
             return;
         };
@@ -1277,6 +1556,25 @@ impl Run<'_, '_> {
                 "route name is computed at runtime",
             );
             return;
+        };
+        let name = if helper == "action" {
+            match self.config.resolver.action_alias(name) {
+                Some(Ok(alias)) => alias,
+                Some(Err(message)) => {
+                    self.error("unknown-route-handler", first.span, message);
+                    return;
+                }
+                None => {
+                    self.unchecked(
+                        "dynamic-route",
+                        first.span,
+                        "route handlers are resolved at runtime",
+                    );
+                    return;
+                }
+            }
+        } else {
+            name
         };
         let Some(placeholders) = self.config.routes.get(name).or_else(|| {
             let suffix = format!("::{name}");
@@ -1580,3 +1878,6 @@ pub(super) fn flag_names() -> BTreeSet<&'static str> {
     .into_iter()
     .collect()
 }
+
+#[cfg(test)]
+mod parity;

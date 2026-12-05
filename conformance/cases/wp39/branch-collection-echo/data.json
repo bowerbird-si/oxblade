@@ -1,0 +1,1 @@
+{"flag": true, "nullable": null, "items": {"$collection": [1, "<label>"]}, "empty": {"$collection": []}}

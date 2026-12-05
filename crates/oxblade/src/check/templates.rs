@@ -112,17 +112,28 @@ impl Run<'_, '_> {
                 NodeKind::Inline {
                     kind: InlineKind::Custom(name),
                     raw_args,
-                    ..
+                    args,
                 } => {
                     let resolver = self.config.resolver;
                     if let Some(expansion) = resolver.directive(name, *raw_args) {
                         self.dependent(expansion, env.for_include(), span);
+                    } else if let Some(signature) = resolver.function_directive_signature(name) {
+                        self.check_signature(name, signature, args, span, env);
+                    } else if resolver.has_function_directive(name) {
+                        self.untyped_call("directive", name, args, span, env);
+                    } else if let Some(view) = resolver.include_alias(name) {
+                        self.arity(name, args.len(), 0, Some(1), span);
+                        let mut caller = env.for_include();
+                        self.include_data(args.first(), env, &mut caller);
+                        if !self.check_include(view, caller, span) {
+                            self.error(
+                                "missing-include",
+                                span,
+                                format!("cannot resolve template `{view}`"),
+                            );
+                        }
                     } else {
-                        self.unchecked(
-                            "custom-directive",
-                            span,
-                            format!("custom directive `{name}` has no static expansion"),
-                        );
+                        self.directive_helper(name, args, span, env);
                     }
                 }
                 NodeKind::Inline { kind, args, .. } => self.inline(kind, args, span, env),
@@ -352,6 +363,20 @@ impl Run<'_, '_> {
                     self.guarded(arg, env);
                 }
             }
+            ConditionKind::Auth | ConditionKind::Guest => {
+                if let Some(signature) = self.config.helpers.get("@auth") {
+                    let result = self.check_signature("@auth", signature, args, span, env);
+                    self.require(&result, &Ty::Bool, span, "condition-type");
+                } else if self.config.resolver.has_helper("@auth") {
+                    self.untyped_call("authentication helper", "@auth", args, span, env);
+                } else {
+                    self.arity("authentication directive", args.len(), 0, Some(1), span);
+                    for arg in args {
+                        let actual = self.expr(arg, env);
+                        self.require(&actual, &Ty::String, arg.span, "argument-type");
+                    }
+                }
+            }
             ConditionKind::Can | ConditionKind::Cannot | ConditionKind::CanAny => {
                 let name = match test.kind {
                     ConditionKind::Can => "@can",
@@ -456,15 +481,36 @@ impl Run<'_, '_> {
                 }
             }
             InlineKind::Dump | InlineKind::Dd => {
-                for arg in args {
-                    self.expr(arg, env);
+                let message = "debug directive remains in the template";
+                if self.config.resolver.debug_directives() {
+                    for arg in args {
+                        self.expr(arg, env);
+                    }
+                    self.warn("debug-directive", span, message);
+                } else {
+                    self.error("debug-directive", span, message);
                 }
-                self.warn(
-                    "debug-directive",
-                    span,
-                    "debug directive remains in the template",
-                );
             }
+            InlineKind::Vite => self.directive_helper(
+                self.config.resolver.vite_directive_helper(),
+                args,
+                span,
+                env,
+            ),
+            InlineKind::ViteReactRefresh => {
+                self.directive_helper("vite_react_refresh", args, span, env)
+            }
+            InlineKind::Fonts => self.directive_helper("fonts", args, span, env),
+            InlineKind::Lang | InlineKind::Choice => self.directive_helper(
+                if *kind == InlineKind::Lang {
+                    "__"
+                } else {
+                    "trans_choice"
+                },
+                args,
+                span,
+                env,
+            ),
             InlineKind::Json | InlineKind::Js => {
                 let flags = flag_names();
                 for (index, arg) in args.iter().enumerate() {
@@ -492,11 +538,29 @@ impl Run<'_, '_> {
 
     fn class_or_style(&mut self, arg: &Expr, env: &mut Environment) {
         if let ExprKind::Map(entries) = &arg.kind {
-            for (key, condition) in entries {
-                if let MapKey::Computed(key) = key {
-                    self.expr(key, env);
+            for (key, value) in entries {
+                let positional = match key {
+                    MapKey::Static(key) => crate::attributes::integer_key(key).is_some(),
+                    MapKey::Computed(key) => {
+                        let ty = self.expr(key, env);
+                        self.require(
+                            &ty,
+                            &Ty::Union(vec![Ty::String, Ty::Int]),
+                            key.span,
+                            "css-map-key",
+                        );
+                        self.resolve(&ty) == Ty::Int
+                            || string(key)
+                                .and_then(crate::attributes::integer_key)
+                                .is_some()
+                    }
+                };
+                if positional {
+                    let actual = self.expr(value, env);
+                    self.require(&actual, &Ty::String.optional(), value.span, "css-text");
+                } else {
+                    self.condition(value, env);
                 }
-                self.condition(condition, env);
             }
         } else {
             self.expr(arg, env);
@@ -522,19 +586,10 @@ impl Run<'_, '_> {
             self.each(view, args, span, env);
             return;
         }
-        let data = args.get(1 + usize::from(conditional));
-        let data = data.map(|arg| {
-            let ty = self.expr(arg, env);
-            self.data_fields(&ty, arg.span)
-        });
         if kind == &IncludeIsolated {
-            caller = Environment::default();
+            caller = self.root();
         }
-        if let Some(fields) = data {
-            for (name, ty) in fields {
-                caller.bind(name, ty, false);
-            }
-        }
+        self.include_data(args.get(1 + usize::from(conditional)), env, &mut caller);
         let first = matches!(kind, IncludeFirst | ExtendsFirst);
         let mut names = Vec::new();
         if first && let ExprKind::List(list) = &view.kind {
@@ -560,17 +615,41 @@ impl Run<'_, '_> {
             );
             return;
         }
-        let resolver = self.config.resolver;
-        if let Some(template) = names.iter().find_map(|name| resolver.include(name)) {
-            let caller = self.partial_scope(&template.nodes, caller, span);
-            self.dependent(template, caller, span);
-        } else if kind != &IncludeIf {
+        if !names
+            .iter()
+            .any(|name| self.check_include(name, caller.clone(), span))
+            && kind != &IncludeIf
+        {
             self.error(
                 "missing-include",
                 view.span,
                 format!("cannot resolve template {}", names.join(", ")),
             );
         }
+    }
+
+    fn include_data(
+        &mut self,
+        data: Option<&Expr>,
+        env: &mut Environment,
+        caller: &mut Environment,
+    ) {
+        if let Some(arg) = data {
+            let ty = self.expr(arg, env);
+            for (name, ty) in self.data_fields(&ty, arg.span) {
+                caller.bind(name, ty, false);
+            }
+        }
+    }
+
+    fn check_include(&mut self, name: &str, mut caller: Environment, span: Span) -> bool {
+        let Some(template) = self.config.resolver.include(name) else {
+            return false;
+        };
+        self.view_scopes(name, &mut caller);
+        let caller = self.partial_scope(&template.nodes, caller, span);
+        self.dependent(template, caller, span);
+        true
     }
 
     fn each(&mut self, view: &Expr, args: &[Expr], span: Span, env: &mut Environment) {
@@ -581,15 +660,11 @@ impl Run<'_, '_> {
         let ty = self.expr(iterable, env);
         let (key, value) = self.iterable(&ty, iterable.span);
         let item = args.get(2).and_then(string);
-        let resolver = self.config.resolver;
         if let (Some(name), Some(item)) = (string(view), item) {
-            if let Some(template) = resolver.include(name) {
-                let mut scope = self.root();
-                scope.bind(item.into(), value, false);
-                scope.bind("key".into(), key, false);
-                let scope = self.partial_scope(&template.nodes, scope, span);
-                self.dependent(template, scope, span);
-            } else {
+            let mut scope = self.root();
+            scope.bind(item.into(), value, false);
+            scope.bind("key".into(), key, false);
+            if !self.check_include(name, scope, span) {
                 self.error(
                     "missing-include",
                     view.span,
@@ -608,10 +683,7 @@ impl Run<'_, '_> {
         }
         if let Some(empty) = args.get(3) {
             if let Some(name) = string(empty) {
-                if let Some(template) = resolver.include(name) {
-                    let scope = self.partial_scope(&template.nodes, self.root(), span);
-                    self.dependent(template, scope, span);
-                } else if !name.starts_with("raw|") {
+                if !name.starts_with("raw|") && !self.check_include(name, self.root(), span) {
                     self.error(
                         "missing-include",
                         empty.span,
@@ -635,6 +707,7 @@ impl Run<'_, '_> {
             return caller;
         }
         let mut scope = Environment::default();
+        scope.untyped = caller.untyped;
         for decl in props {
             let prop = self.declaration(decl, &mut scope);
             if let Some(binding) = caller.bindings.get(&decl.name) {
@@ -648,7 +721,7 @@ impl Run<'_, '_> {
                     binding.ty.clone()
                 };
                 self.require(&offered, &prop.ty, span, "include-prop-type");
-            } else if prop.required {
+            } else if prop.required && !caller.untyped {
                 self.error(
                     "include-missing-prop",
                     span,
@@ -731,20 +804,28 @@ impl Run<'_, '_> {
         env.join(&local);
         let resolver = self.config.resolver;
         let name = if component.name == "dynamic-component" {
-            let name = inputs
-                .remove("component")
-                .and_then(|input| input.literal)
-                .or_else(|| {
-                    component
-                        .attributes
-                        .iter()
-                        .find_map(|attr| match &attr.kind {
-                            ComponentAttrKind::Bound { name, value } if name == "component" => {
-                                string(value).map(str::to_owned)
-                            }
-                            _ => None,
-                        })
-                });
+            let input = inputs.remove("component");
+            if let Some(input) = &input {
+                self.require(&input.ty, &Ty::String, input.span, "component-name-type");
+            } else if !spread {
+                self.error(
+                    "missing-component-name",
+                    span,
+                    "dynamic component requires a component name",
+                );
+                return;
+            }
+            let name = input.and_then(|input| input.literal).or_else(|| {
+                component
+                    .attributes
+                    .iter()
+                    .find_map(|attr| match &attr.kind {
+                        ComponentAttrKind::Bound { name, value } if name == "component" => {
+                            string(value).map(str::to_owned)
+                        }
+                        _ => None,
+                    })
+            });
             let Some(name) = name else {
                 self.unchecked(
                     "dynamic-component",
@@ -758,6 +839,11 @@ impl Run<'_, '_> {
             component.name.clone()
         };
         if resolver.has_runtime_component(&name) {
+            self.unchecked(
+                "runtime-component",
+                span,
+                format!("props and slots for `<x-{name}>` are checked by its runtime handler"),
+            );
             return;
         }
         if let Some(definition) = resolver.component(&name) {
@@ -926,8 +1012,18 @@ impl Run<'_, '_> {
             }
             scope.bind(prop_name.clone(), prop.ty.clone(), false);
         }
+        let runtime_class = definition.props.is_some() && definition.template.is_none();
+        if runtime_class {
+            self.unchecked(
+                "runtime-class-component",
+                span,
+                format!(
+                    "slots and output for `<x-{name}>` depend on the class component at runtime"
+                ),
+            );
+        }
         for (slot, &(at, _)) in &supplied_slots.named {
-            if !slots.contains_key(slot) {
+            if !runtime_class && !slots.contains_key(slot) {
                 self.error(
                     "unknown-component-slot",
                     at,

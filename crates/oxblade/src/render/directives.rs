@@ -88,7 +88,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         });
                 exists == (condition.kind == HasSection)
             }
-            HasStack => self.stacks.contains_key(&self.name_arg(first, eval)?),
+            HasStack => self.stacks.borrow().contains(&self.name_arg(first, eval)?),
             Error => {
                 let field = self.name_arg(first, eval)?;
                 let bag = if let Some(expr) = condition.args.get(1) {
@@ -147,6 +147,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let context = crate::extend::DirectiveContext {
                     request: self.request,
                     evaluator: eval,
+                    stacks: self.stack_context(self.frames.len()),
                 };
                 directive(crate::extend::DirectiveArgs(&values), &mut output, &context)?;
             }
@@ -202,18 +203,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             Stack => {
                 let name = self.name_arg(args.first(), eval)?;
-                if let Some(stack) = self.stacks.get(&name) {
-                    let bytes = stack
-                        .buffers()
-                        .map(|buffer| buffer.text.len())
-                        .sum::<usize>();
-                    self.charge(bytes)?;
-                    if let Some(stack) = self.stacks.get(&name) {
-                        for buffer in stack.buffers() {
-                            out.append(buffer.clone());
-                        }
-                    }
-                } else if let Some(default) = args.get(1) {
+                let found = self.stacks.get_mut().write(&name, out, &self.budget)?;
+                if !found && let Some(default) = args.get(1) {
                     self.echo(out, EchoKind::Escaped, &eval.eval(default)?)?;
                 }
             }
@@ -529,9 +520,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             for (key, value) in entries {
                 if span.is_none() {
                     self.sections.clear();
-                    self.stacks.clear();
+                    self.stacks.get_mut().clear();
                     self.fragments.clear();
-                    self.once.clear();
                 }
                 eval.charge_iteration()?;
                 let data = [("key".to_owned(), key), (item.to_owned(), value)]
@@ -637,7 +627,9 @@ pub(super) fn css_value<'a>(
     let mut css = String::new();
     let mut first = true;
     for (field, value) in &entries {
-        let text = if let Some(field) = field.as_str() {
+        let text = if let Some(field) = field.as_str()
+            && crate::attributes::integer_key(field).is_none()
+        {
             if !boolean(value)? {
                 continue;
             }

@@ -281,11 +281,9 @@ fn optional_weekday(args: Args<'_, '_, '_>) -> Result<Option<Weekday>> {
     }
 }
 
-fn unit_method<'a>(
+pub(super) fn describe_unit_method(
     name: &str,
-    receiver: &DateValue,
-    args: Args<'_, 'a, '_>,
-) -> Option<Result<Value<'a>>> {
+) -> Option<(&str, Option<CalendarUnit>, Option<bool>)> {
     let (operation, suffix) = [
         "add_",
         "sub_",
@@ -309,12 +307,21 @@ fn unit_method<'a>(
         })
         .unwrap_or((suffix, None));
     let suffix = suffix.strip_suffix("_with").unwrap_or(suffix);
-    let explicit = suffix == "unit";
-    let unit = if explicit {
+    let unit = if suffix == "unit" {
         None
     } else {
         Some(calendar_unit(suffix)?)
     };
+    Some((operation, unit, overflow))
+}
+
+fn unit_method<'a>(
+    name: &str,
+    receiver: &DateValue,
+    args: Args<'_, 'a, '_>,
+) -> Option<Result<Value<'a>>> {
+    let (operation, unit, overflow) = describe_unit_method(name)?;
+    let explicit = unit.is_none();
     let slot = usize::from(explicit);
     let resolve_unit = || match unit {
         Some(unit) => Ok(unit),

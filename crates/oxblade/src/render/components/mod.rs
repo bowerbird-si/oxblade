@@ -22,7 +22,7 @@ use crate::{
     value::{Arg, Object, Value, ValueMap},
 };
 
-use super::{Buffer, Flow, Renderer, ViewState, directives::css_attribute};
+use super::{Buffer, Flow, Renderer, StackContext, ViewState, directives::css_attribute};
 use attributes::{Bag, BagLimits, attribute_name, value_from_attribute};
 
 #[derive(Default)]
@@ -365,6 +365,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &data,
                         &slots,
                         &self.env.component_services,
+                        self.stack_context(self.frames.len() + 1),
                     );
                     for (field, value) in instance.view_data(&context)? {
                         if data.contains_key(&field) {
@@ -380,20 +381,27 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         eval,
                         data,
                         span,
-                        |data, output| {
+                        |data, output, stacks| {
                             let context =
-                                ComponentContext::new(&markup.bag, data, &slots, services);
+                                ComponentContext::new(&markup.bag, data, &slots, services, stacks);
                             instance.render(&context, output)
                         },
                     )?
                 }
                 (Target::Prefix(render, name, suffix_start), None) => {
                     let services = &self.env.component_services;
-                    self.render_registered_component(&name, eval, data, span, |data, output| {
-                        let context = ComponentContext::new(&markup.bag, data, &slots, services);
-                        render(&name, &name[suffix_start..], &context, output)
-                            .map(ComponentRender::from)
-                    })?
+                    self.render_registered_component(
+                        &name,
+                        eval,
+                        data,
+                        span,
+                        |data, output, stacks| {
+                            let context =
+                                ComponentContext::new(&markup.bag, data, &slots, services, stacks);
+                            render(&name, &name[suffix_start..], &context, output)
+                                .map(ComponentRender::from)
+                        },
+                    )?
                 }
                 _ => return Err(fault("component target and instance disagree")),
             };
@@ -409,10 +417,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
         data: ValueMap<'a>,
         span: Span,
-        render: impl FnOnce(&ValueMap<'a>, &mut Output) -> Result<ComponentRender>,
+        render: impl FnOnce(&ValueMap<'a>, &mut Output, StackContext<'_>) -> Result<ComponentRender>,
     ) -> Result<Buffer> {
         let mut output = Output::new(self.budget.remaining_output());
-        let source = match render(&data, &mut output)? {
+        let stacks = self.stack_context(self.frames.len() + 1);
+        let source = match render(&data, &mut output, stacks)? {
             ComponentRender::View(view) => self.env.loader.load(&view)?,
             ComponentRender::Template(template) => {
                 Source::new(format!("<component {name}>"), template)

@@ -89,6 +89,11 @@ pub(crate) fn method_with_limits<'a>(
     strings::method(name, subject, Args::new(name, &args).with_limits(limits))
 }
 
+pub(crate) fn date_unit_signature(name: &str) -> Option<(&str, bool, bool)> {
+    let (operation, unit, overflow) = dates::describe_unit_method(name)?;
+    Some((operation, unit.is_none(), overflow.is_some()))
+}
+
 /// Reads a property of a date. An unrecognized receiver or property returns `None`.
 pub fn property<'a>(name: &str, receiver: &Value<'a>) -> Option<Result<Value<'a>>> {
     dates::property(name, dates::as_date(receiver)?)

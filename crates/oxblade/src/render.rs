@@ -6,13 +6,9 @@ mod directives;
 pub(crate) mod errors;
 mod extension_views;
 mod read_only;
+pub(crate) mod stacks;
 
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Write as _,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, collections::HashMap, fmt::Write as _, rc::Rc, sync::Arc};
 
 use indexmap::IndexMap;
 
@@ -73,22 +69,6 @@ impl Buffer {
 }
 
 #[derive(Default)]
-struct Stack {
-    push: IndexMap<usize, Vec<Buffer>>,
-    prepend: IndexMap<usize, Vec<Buffer>>,
-}
-
-impl Stack {
-    fn buffers(&self) -> impl Iterator<Item = &Buffer> {
-        self.prepend
-            .values()
-            .rev()
-            .flat_map(|group| group.iter().rev())
-            .chain(self.push.values().flatten())
-    }
-}
-
-#[derive(Default)]
 struct ViewState<'a, 'p> {
     layouts: Vec<Layout<'p>>,
     program: Option<&'p Program>,
@@ -102,11 +82,7 @@ struct Layout<'p> {
     span: Span,
 }
 
-#[derive(PartialEq, Eq, Hash)]
-enum OnceKey {
-    Explicit(String),
-    Source(Span),
-}
+use stacks::{OnceKey, StackContext, StackState};
 
 pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
@@ -118,9 +94,8 @@ pub(crate) struct Renderer<'e, 'a, L> {
     component_targets: HashMap<String, components::Target>,
     frames: Vec<Frame>,
     sections: IndexMap<String, Buffer>,
-    stacks: HashMap<String, Stack>,
+    stacks: RefCell<StackState>,
     fragments: IndexMap<String, String>,
-    once: HashSet<OnceKey>,
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
     translation_replacements: Option<Value<'a>>,
@@ -142,9 +117,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             component_targets: HashMap::new(),
             frames: Vec::new(),
             sections: IndexMap::new(),
-            stacks: HashMap::new(),
+            stacks: RefCell::default(),
             fragments: IndexMap::new(),
-            once: HashSet::new(),
             slots: Vec::new(),
             component_data: Vec::new(),
             translation_replacements: None,
@@ -748,13 +722,18 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn push(&mut self, name: String, buffer: Buffer, prepend: bool) {
-        let stack = self.stacks.entry(name).or_default();
-        let groups = if prepend {
-            &mut stack.prepend
-        } else {
-            &mut stack.push
-        };
-        groups.entry(self.frames.len()).or_default().push(buffer);
+        self.stacks
+            .get_mut()
+            .add(self.frames.len(), name, buffer, prepend);
+    }
+
+    fn stack_context(&self, depth: usize) -> StackContext<'_> {
+        StackContext::new(
+            &self.stacks,
+            &self.budget,
+            depth,
+            self.env.options.double_encode,
+        )
     }
 
     fn once_key(
@@ -768,7 +747,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         } else {
             OnceKey::Source(span)
         };
-        Ok(self.once.insert(key))
+        Ok(self.stacks.get_mut().mark_once(key))
     }
 
     fn write_section(&mut self, out: &mut Buffer, name: &str) -> Result<bool> {

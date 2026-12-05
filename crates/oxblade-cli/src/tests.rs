@@ -675,3 +675,87 @@ fn untyped_prop_branches_preserve_php_echo() {
         include_str!("../../../conformance/cases/issue-31/prop-echo-branches/expected.html")
     );
 }
+
+#[test]
+fn migrated_collection_branches_match_laravel() {
+    use oxblade::value::Value;
+
+    let source =
+        include_str!("../../../conformance/cases/wp39/branch-collection-echo/template.blade.php");
+    let config = toml::from_str::<Config>(
+        r#"
+[types]
+flag = "bool"
+items = "collection"
+missing = "collection"
+empty = "collection"
+"#,
+    )
+    .unwrap();
+    let data = [
+        ("flag".into(), Value::Bool(true)),
+        ("nullable".into(), Value::Null),
+        (
+            "items".into(),
+            Value::List(vec![Value::Int(1), Value::string("<label>")]),
+        ),
+        ("empty".into(), Value::List(vec![])),
+    ]
+    .into();
+    assert_eq!(
+        render_migrated(source, &config, data),
+        include_str!("../../../conformance/cases/wp39/branch-collection-echo/expected.html")
+    );
+    let (generated, report, _) = migration::migrate(source, "page.blade.php", &config);
+    assert_eq!(report.pending, 0, "{generated}");
+    assert_eq!(
+        generated,
+        include_str!("../../../conformance/cases/wp39/branch-collection-echo/template.blade.html")
+    );
+}
+
+#[test]
+fn migrated_mixed_attribute_arrays_match_laravel() {
+    use oxblade::{engine::Environment, loader::MemoryLoader, value::Value};
+
+    let source =
+        include_str!("../../../conformance/cases/wp39/mixed-attribute-keys/template.blade.php");
+    let component = include_str!(
+        "../../../conformance/cases/wp39/mixed-attribute-keys/views/components/mixed.blade.php"
+    );
+    let config = Config::default();
+    let (page, page_report, _) = migration::migrate(source, "page.blade.php", &config);
+    let (component, component_report, _) =
+        migration::migrate(component, "mixed.blade.php", &config);
+    assert_eq!(page_report.pending + component_report.pending, 0);
+    assert_eq!(
+        page,
+        include_str!("../../../conformance/cases/wp39/mixed-attribute-keys/template.blade.html")
+    );
+    assert_eq!(
+        component,
+        include_str!(
+            "../../../conformance/cases/wp39/mixed-attribute-keys/views/components/mixed.blade.html"
+        )
+    );
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../conformance/cases/wp39/mixed-attribute-keys/data.json"
+    ))
+    .unwrap();
+    let data = data
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::Json(value)))
+        .collect();
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", page)
+            .view("components.mixed", component),
+    )
+    .build();
+    assert_eq!(
+        env.render("page", data).unwrap(),
+        include_str!("../../../conformance/cases/wp39/mixed-attribute-keys/expected.html")
+    );
+}

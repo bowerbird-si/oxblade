@@ -69,6 +69,28 @@ Exact aliases and class components take priority, followed by the longest matchi
 and then anonymous component views. An app can use the same callback with
 `BladeEngine::component_prefix`.
 
+## Push to a stack from Rust
+
+Class components, prefix handlers and function directives can use `cx.stacks()` to capture
+output for `@stack` and share explicit once keys with templates. An icon handler can
+use the icon name to register each SVG symbol once.
+
+```rust
+let stacks = cx.stacks();
+stacks.once(&format!("icon:{name}"), || {
+    stacks.push("sprites", |capture| {
+        capture.raw("<symbol id=\"")?;
+        capture.escaped(name)?;
+        capture.raw("\"><path d=\"M1 1h8v8H1z\" /></symbol>")
+    })
+})?;
+```
+
+Render the sprites later in the layout with `<svg hidden>@stack('sprites')</svg>`.
+Use `prepend` to put a capture before pushes. Function directives write at the current view
+depth. Components write at the depth of their equivalent component view. Capturing and
+printing the stack each count against the render's output budget.
+
 ## Extend Blade from a package
 
 Call `register_blade_extensions` from the package's service provider configuration hook.
@@ -102,6 +124,36 @@ In an app that uses `BladeServiceProvider`, add `providers.add(BadgeProvider)` t
 in provider order. Later packages can replace named directives, components and helpers.
 The application's own `BladeEngine` registrations and `.extend(..)` callbacks apply last.
 
+## Check templates before deploying
+
+Run `cargo run -- blade:check` to check discovered Blade sources. A linked
+`#[derive(oxblade::View)]` model gives the checker the names and types a view receives. The
+checker follows static includes and applies typed creators and composers after include data.
+It checks names, expressions, helper arguments, component props, and declared slots.
+A view without a model can still be checked for invalid calls and known types. Unknown
+data bindings on those views are reported as unchecked.
+
+The console command uses the same package and application registrations as the renderer.
+Template directives are expanded before checking. Register a callback with
+`helper_with_signature` or `directive_fn_with_signature` to check its arguments.
+For example, a directive whose first argument must be a string can declare
+`Signature::new(vec![TypeDesc::String], TypeDesc::Null)`. The directive writes its own output,
+so the checker uses only its parameter types. For a synchronous check in an integration test,
+boot the application and pass its engine to `oxblade_laravel::check(&app).engine(&engine)`.
+For embedded Blade views that the finder cannot enumerate, add their sources to
+`BladeEngine::catalogue_view`.
+
+Static component names, including literals on `<x-dynamic-component>`, use the renderer's
+lookup order. Aliases and exact classes win, then the longest prefix with a hyphen and a
+nonempty suffix, then anonymous views. A prefix callback decides which props and slots it
+accepts and which view it renders. Class constructors expose their prop shapes, and their
+slot usage and output depend on the class at runtime.
+
+The report lists paths that rely on runtime data, including computed names, untyped helper
+or directive signatures, and operations whose result depends on values supplied at render
+time. Use `app.debug = false` in the checked app configuration to fail on `@dump` and `@dd`
+without evaluating their operands. In debug environments the checker warns and checks the operands.
+
 ## Move PHP Blade views across
 
 The `oxblade` command converts `.blade.php` views to `.blade.html`, rewriting PHP expressions as Rust ones
@@ -125,14 +177,14 @@ component forwards the title in its attribute bag. Both engines match on that pa
 component declares the title as a prop and echoes it into the body, Laravel emits
 `Tom &amp;amp; Jerry` and oxblade emits `Tom &amp; Jerry`.
 
-Collections in 0.1 differ from Laravel's in two places:
+Collections in the 0.1 and 0.2 lines differ from Laravel's in these cases:
 
-- `group_by` and `key_by` turn integer keys into strings, so `sort_keys()` puts `'10'` before
-  `'2'`.
+- Maps store integer keys as decimal strings. This affects `group_by`, `key_by` and mixed
+  arrays migrated from PHP, so `sort_keys()` puts `'10'` before `'2'`. The CSS attribute helpers
+  treat canonical decimal keys as positional entries. Attribute bag merges reindex those keys
+  the way PHP's `array_merge` does.
 - On a list, `group_by(selector, true)` indexes each group's items from zero instead of keeping
   their original positions.
-
-Both are listed in the spec's collection notes and will change in a later release.
 
 To report a difference, [open an issue](https://github.com/bowerbird-si/oxblade/issues) with the
 `.blade.php` file, its data and both outputs. See [template safety](template-safety.md) for

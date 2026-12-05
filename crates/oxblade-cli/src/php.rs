@@ -40,6 +40,8 @@ pub(crate) enum Ty {
     #[serde(skip)]
     OptionalFloat,
     #[serde(skip)]
+    OptionalCollection,
+    #[serde(skip)]
     PhpValue,
 }
 
@@ -143,6 +145,7 @@ pub(crate) struct Value {
     pub(crate) code: String,
     pub(crate) ty: Ty,
     precedence: u8,
+    collection_echo: Option<String>,
 }
 
 impl Value {
@@ -151,6 +154,7 @@ impl Value {
             code: code.into(),
             ty,
             precedence: 100,
+            collection_echo: None,
         }
     }
 
@@ -167,13 +171,63 @@ impl Value {
         }
     }
 
+    pub(crate) fn echoes_collection(&self) -> bool {
+        matches!(self.ty, Ty::Collection | Ty::OptionalCollection) || self.collection_echo.is_some()
+    }
+
     pub(crate) fn echo(self) -> String {
+        if let Some(echo) = self.collection_echo {
+            return echo;
+        }
         match self.ty {
             Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat | Ty::PhpValue => {
                 format!("php::echo({})", self.code)
             }
             Ty::Collection => format!("php::json_encode({})", self.code),
+            Ty::OptionalCollection => self.branch_echo(true),
             _ => self.code,
+        }
+    }
+
+    fn branch_echo(&self, coalescing: bool) -> String {
+        if let Some(echo) = &self.collection_echo {
+            return if coalescing {
+                format!("({echo})")
+            } else {
+                echo.clone()
+            };
+        }
+        let formatter = match self.ty {
+            Ty::Collection | Ty::OptionalCollection => "php::json_encode",
+            Ty::Bool
+            | Ty::Float
+            | Ty::OptionalBool
+            | Ty::OptionalFloat
+            | Ty::PhpValue
+            | Ty::List
+            | Ty::Map
+            | Ty::Unknown => "php::echo",
+            _ => return self.wrap(if coalescing { 21 } else { 0 }),
+        };
+        let nullable = matches!(
+            self.ty,
+            Ty::Unknown
+                | Ty::PhpValue
+                | Ty::OptionalBool
+                | Ty::OptionalFloat
+                | Ty::OptionalCollection
+        );
+        if coalescing || nullable {
+            let code = if coalescing {
+                format!("{} ?? None", self.wrap(21))
+            } else {
+                self.code.clone()
+            };
+            format!(
+                "(|_oxblade_value| if isset(_oxblade_value) {{ {formatter}(_oxblade_value) }})({code})"
+            )
+        } else {
+            format!("{formatter}({})", self.code)
         }
     }
 }
@@ -370,6 +424,7 @@ impl<'a> Translator<'a> {
             Ty::Float => format!("{} != 0.0", value.wrap(41)),
             Ty::List | Ty::Map => format!("filled({})", value.code),
             Ty::Collection => format!("(|_| true)({})", value.code),
+            Ty::OptionalCollection => format!("isset({})", value.code),
             Ty::None if value.code == "None" => "false".into(),
             ty => {
                 if ty == Ty::Unknown {
@@ -466,7 +521,7 @@ impl<'a> Translator<'a> {
             }
             Expression::Construct(Construct::Empty(e)) => {
                 let value = self.expr(e.value)?;
-                let condition = if value.ty == Ty::Collection {
+                let condition = if matches!(value.ty, Ty::Collection | Ty::OptionalCollection) {
                     format!("!({})", self.truth(value))
                 } else if matches!(value.ty, Ty::List | Ty::Map) {
                     format!("blank({} ?? None)", value.code)
@@ -664,43 +719,67 @@ impl<'a> Translator<'a> {
         if let Some(e) = c.then {
             let then = self.expr(e)?;
             let truth = self.truth(condition);
-            if otherwise.ty == Ty::None {
-                return Ok(Value::new(
-                    format!("if {truth} {{ {} }}", then.code),
-                    branch(then.ty, Ty::None),
+            let echo = (then.echoes_collection() || otherwise.echoes_collection()).then(|| {
+                format!(
+                    "if {truth} {{ {} }} else {{ {} }}",
+                    then.branch_echo(false),
+                    otherwise.branch_echo(false)
                 )
-                .at(10));
-            }
-            let otherwise_code = if otherwise.code.starts_with("if ") {
-                otherwise.code.clone()
+            });
+            let then_code = &then.code;
+            let code = if otherwise.ty == Ty::None {
+                format!("if {truth} {{ {then_code} }}")
             } else {
-                format!("{{ {} }}", otherwise.code)
+                let otherwise_code = if otherwise.code.starts_with("if ") {
+                    otherwise.code.clone()
+                } else {
+                    format!("{{ {} }}", otherwise.code)
+                };
+                format!("if {truth} {{ {then_code} }} else {otherwise_code}")
             };
-            return Ok(Value::new(
-                format!("if {truth} {{ {} }} else {otherwise_code}", then.code),
-                branch(then.ty, otherwise.ty),
-            )
-            .at(10));
+            let mut value = Value::new(code, branch(then.ty, otherwise.ty)).at(10);
+            value.collection_echo = echo;
+            return Ok(value);
         }
+
         let ty = branch(condition.ty, otherwise.ty);
-        if is_read(c.condition) {
-            let then = condition.code.clone();
+        let echoes_collection = condition.echoes_collection() || otherwise.echoes_collection();
+        let other_code = &otherwise.code;
+        let value = if is_read(c.condition) {
+            let then_code = condition.code.clone();
+            let then_echo = echoes_collection.then(|| condition.branch_echo(false));
             let truth = self.truth(condition);
-            return Ok(Value::new(
-                format!("if {truth} {{ {then} }} else {{ {} }}", otherwise.code),
+            let mut value = Value::new(
+                format!("if {truth} {{ {then_code} }} else {{ {other_code} }}"),
                 ty,
             )
-            .at(10));
-        }
-        let binding = "_oxblade_candidate";
-        let truth = self.truth(Value::new(binding, condition.ty));
-        Ok(Value::new(
-            format!(
-                "(|{binding}| if {truth} {{ {binding} }} else {{ {} }})({})",
-                otherwise.code, condition.code
-            ),
-            ty,
-        ))
+            .at(10);
+            value.collection_echo = then_echo.map(|then_echo| {
+                format!(
+                    "if {truth} {{ {then_echo} }} else {{ {} }}",
+                    otherwise.branch_echo(false)
+                )
+            });
+            value
+        } else {
+            let binding = "_oxblade_candidate";
+            let truth = self.truth(Value::new(binding, condition.ty));
+            let code = |then: &str, fallback: &str| {
+                format!(
+                    "(|{binding}| if {truth} {{ {then} }} else {{ {fallback} }})({})",
+                    condition.code
+                )
+            };
+            let mut value = Value::new(code(binding, other_code), ty);
+            if echoes_collection {
+                value.collection_echo = Some(code(
+                    &Value::new(binding, condition.ty).branch_echo(false),
+                    &otherwise.branch_echo(false),
+                ));
+            }
+            value
+        };
+        Ok(value)
     }
 
     fn unary(&mut self, u: &UnaryPrefix<'_>) -> Result<Value> {
@@ -794,15 +873,24 @@ impl<'a> Translator<'a> {
         let mut left = self.expr(b.lhs)?;
         let mut right = self.expr(b.rhs)?;
         let (op, ty, precedence) = match b.operator {
-            NullCoalesce(_) => (
-                "??",
-                if left.ty == Ty::None {
+            NullCoalesce(_) => {
+                let ty = if left.ty == Ty::None {
                     right.ty
                 } else {
                     branch(left.ty, right.ty)
-                },
-                20,
-            ),
+                };
+                let mut value =
+                    Value::new(format!("{} ?? {}", left.wrap(21), right.wrap(20)), ty).at(20);
+                if left.echoes_collection() || right.echoes_collection() {
+                    value.collection_echo = Some(format!(
+                        "{} ?? {}",
+                        left.branch_echo(true),
+                        right.branch_echo(false)
+                    ));
+                }
+                return Ok(value);
+            }
+
             Identical(_) | NotIdentical(_) => {
                 let negate = matches!(b.operator, NotIdentical(_));
                 if left.ty != right.ty
@@ -919,8 +1007,6 @@ impl<'a> Translator<'a> {
         };
         let (lhs_min, rhs_min) = if precedence == 40 {
             (41, 41)
-        } else if op == "??" {
-            (21, 20)
         } else {
             (precedence, precedence + 1)
         };
@@ -982,15 +1068,16 @@ impl<'a> Translator<'a> {
         entries: impl Iterator<Item = &'b ArrayElement<'b>> + std::clone::Clone,
         conditions: bool,
     ) -> Result<Value> {
-        let keyed = entries
-            .clone()
-            .any(|e| matches!(e, ArrayElement::KeyValue(_)));
+        let keyed = entries.clone().any(|entry| match entry {
+            ArrayElement::KeyValue(pair) => !conditions || is_integer_literal(pair.key),
+            _ => false,
+        });
         let mut automatic_key = Some(0_i64);
         let entries = entries
             .map(|e| match e {
                 ArrayElement::Value(v) => {
                     let value = self.expr(v.value)?.code;
-                    if keyed && !conditions {
+                    if keyed {
                         let key = automatic_key.ok_or(Issue(
                             "php-raw",
                             "write out the array keys or construct it in the view model. The next implicit index depends on the computed key at runtime",
@@ -1003,7 +1090,7 @@ impl<'a> Translator<'a> {
                 }
                 ArrayElement::KeyValue(kv) => {
                     let key = self.expr(kv.key)?;
-                    if conditions {
+                    if conditions && !keyed {
                         let value = self.expr(kv.value)?;
                         return Ok(format!("{} => {}", key.code, self.truth(value)));
                     }
@@ -1028,10 +1115,15 @@ impl<'a> Translator<'a> {
                         format!("[{}]", key.code)
                     };
                     let value = self.expr(kv.value)?;
-                    if label == value.code && identifier(&label) {
+                    if label == value.code && identifier(&label) && !conditions {
                         Ok(label)
                     } else {
-                        Ok(format!("{label}: {}", value.code))
+                        let value = if conditions && !is_integer_literal(kv.key) && key.ty != Ty::Int {
+                            self.truth(value)
+                        } else {
+                            value.code
+                        };
+                        Ok(format!("{label}: {value}"))
                     }
                 }
                 _ => Err(Issue(
@@ -1041,7 +1133,7 @@ impl<'a> Translator<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
         let body = entries.join(", ");
-        Ok(if keyed && !conditions {
+        Ok(if keyed {
             Value::new(format!("{{ {body} }}"), Ty::Map)
         } else {
             Value::new(format!("[{body}]"), Ty::List)
@@ -1155,8 +1247,8 @@ fn common(a: Ty, b: Ty) -> Ty {
     if a == b { a } else { Ty::Unknown }
 }
 
-/// The type of an expression that yields one of two branches (`??`, `?:` or a ternary). When either branch would print
-/// with PHP's echo rules (booleans, floats or an untyped PHP value), the result does too, so the echo keeps PHP's output.
+/// The shared type for two alternatives. A collection can retain its type across
+/// a null branch; heterogeneous values can carry their own echo expression.
 fn branch(a: Ty, b: Ty) -> Ty {
     let php_echo = |ty: Ty| {
         matches!(
@@ -1166,10 +1258,34 @@ fn branch(a: Ty, b: Ty) -> Ty {
     };
     if a == b {
         a
+    } else if matches!(
+        (a, b),
+        (Ty::Collection, Ty::None | Ty::OptionalCollection)
+            | (Ty::OptionalCollection, Ty::None | Ty::Collection)
+            | (Ty::None, Ty::Collection | Ty::OptionalCollection)
+    ) {
+        Ty::OptionalCollection
     } else if php_echo(a) || php_echo(b) {
         Ty::PhpValue
     } else {
         Ty::Unknown
+    }
+}
+
+fn is_integer_literal(expr: &Expression<'_>) -> bool {
+    match expr {
+        Expression::Literal(Literal::Integer(_)) => true,
+        Expression::UnaryPrefix(expr)
+            if matches!(
+                expr.operator,
+                UnaryPrefixOperator::Negation(_) | UnaryPrefixOperator::Plus(_)
+            ) =>
+        {
+            matches!(expr.operand, Expression::Literal(Literal::Integer(_)))
+        }
+        Expression::Parenthesized(expr) => is_integer_literal(expr.expression),
+        _ => literal_string(expr)
+            .is_some_and(|text| text.parse::<i64>().is_ok_and(|n| n.to_string() == text)),
     }
 }
 
