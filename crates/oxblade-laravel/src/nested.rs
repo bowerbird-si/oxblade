@@ -129,8 +129,15 @@ impl PendingRender {
     }
 }
 
-// Laravel borrows the exact live View's name buffer for Template::name.
-// Compare allocation identity, never the name's text or a dereferenced pointer.
+/// Identifies a live view by the allocation address of its name buffer.
+///
+/// Laravel borrows that buffer for `Template::name`. The match compares addresses,
+/// never name text or dereferenced pointers. Store this identity only in a guarded
+/// handoff whose matching scope ends before the view is dropped, so a later
+/// allocation cannot reuse the address and match. The existing holders are
+/// `PendingRender` under `RestorePending`, discovery under `DiscoveryScope`,
+/// and recipe capture's `Pending` under `Attempt`. New holders must follow the
+/// same RAII pattern. The type itself does not enforce the lifetime.
 pub(crate) struct LiveViewIdentity(*const u8);
 
 impl LiveViewIdentity {
