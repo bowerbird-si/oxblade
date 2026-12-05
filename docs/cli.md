@@ -30,6 +30,12 @@ A prop default supplies its value when omitted. For example, `@props(['size' => 
 `@props(size = 40)`, so `size="2rem"` remains valid. The report notes untyped defaults. To declare a
 scalar type when all callers agree, set the prop's name under `[types]` in `oxblade-migrate.toml`.
 
+Explicit `collect(...)` keeps its collection result when its input is null, scalar or untyped.
+Array literals follow PHP 8.4 when assigning implicit indices after negative integer keys.
+CSS array literals also preserve positional numeric string keys such as `'00'` and `'1e3'`.
+A computed CSS key whose role cannot be inferred, or an implicit index that depends on a
+computed array key, is reported as pending.
+
 A generated `php::` call must exist in the engine's built-in function table. Missing functions
 produce a `php-function` TODO and count as pending. The built-in `php::preg_match(pattern, subject)`
 returns PHP's match status. Calls that use PHP's by-reference captures argument also produce a

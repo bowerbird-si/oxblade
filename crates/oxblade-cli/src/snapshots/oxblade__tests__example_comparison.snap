@@ -105,7 +105,7 @@ EXPECTED
 <p>{{ prices.map(|p, item| format('{item}: {p}')).join(' / ') }}</p>
 GENERATED (0 TODOs)
 <p>{{ codes.map(|c| php::strtoupper(c)).join(', ') }}</p>
-<p>{{ prices.map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).join(' / ') }}</p>
+<p>{{ collect(prices).map(|p, item| format('{}: {}', php::strval(item), php::strval(p))).join(' / ') }}</p>
 
 24.0 PHP functions you meet in views
 EXPECTED

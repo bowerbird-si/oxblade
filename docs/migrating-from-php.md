@@ -137,10 +137,24 @@ The layout now reads `<html lang="{{ locale }}">`, and the component declares `@
 with a plain `'card--featured' => featured`. Your app shares `locale` with every view, for example from a
 middleware with `laravel::view::share`.
 
-Declare an echoed Laravel collection as `"collection"` in `[types]`. With that type,
-`migrate` JSON-encodes the selected collection in an escaped echo, including when a ternary,
-`??` or `?:` selects between it and another value. When a branch selects `null`, the echo is
-empty as in Blade.
+An explicit `collect(...)` tells `migrate` the result is a collection even when its argument has
+no declared type. Null becomes an empty collection, a scalar becomes one item, and lists and
+keyed arrays retain their shape. For a collection supplied by the view model, declare it as
+`"collection"` in `[types]`. The converter JSON-encodes the selected collection in an escaped
+echo, including in ternaries, `??` and `?:`. If a branch selects null instead of a collection,
+the echo is empty.
+
+The converter follows PHP 8.4 when it assigns implicit integer keys. In
+`@class([-3 => 'head', 'auto', -2 => 'replaced'])`, the implicit key is `-2` and the later entry
+replaces it, yielding `class="head replaced"`. Write out the keys or build the array in the view
+model if a computed key would determine the next implicit index.
+
+In `@class`, `@style` and the attribute bag's `class()` and `style()`, numeric **string** keys
+are positional too. Re-run the converter for a PHP template such as
+`@class(['00' => 'first', '1e3' => 'second'])`. An older migration can render `class="00 1e3"`.
+The new migration preserves those keys in a map and renders `class="first second"`. If the
+converter can't decide whether a computed CSS key is numeric, use a literal or prepare the CSS
+text in the view model.
 
 ## 4. Write the view model
 

@@ -759,3 +759,70 @@ fn migrated_mixed_attribute_arrays_match_laravel() {
         include_str!("../../../conformance/cases/wp39/mixed-attribute-keys/expected.html")
     );
 }
+
+#[test]
+fn migrated_explicit_collect_matches_laravel() {
+    use oxblade::value::Value;
+
+    let source =
+        include_str!("../../../conformance/cases/wp45/explicit-collect/template.blade.php");
+    let rows = serde_json::json!(["entry"]);
+    let data = [
+        ("scalar".into(), Value::string("<label>")),
+        ("missing_value".into(), Value::Null),
+        ("rows".into(), Value::Json(&rows)),
+    ]
+    .into();
+    assert_eq!(
+        render_migrated(source, &Config::default(), data),
+        include_str!("../../../conformance/cases/wp45/explicit-collect/expected.html")
+    );
+}
+
+#[test]
+fn migrated_negative_array_keys_match_laravel() {
+    let source =
+        include_str!("../../../conformance/cases/wp45/negative-array-keys/template.blade.php");
+    assert_eq!(
+        render_migrated(source, &Config::default(), Default::default()),
+        include_str!("../../../conformance/cases/wp45/negative-array-keys/expected.html")
+    );
+}
+
+#[test]
+fn migrated_numeric_css_keys_match_laravel() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let source =
+        include_str!("../../../conformance/cases/wp45/numeric-css-keys/template.blade.php");
+    let component = include_str!(
+        "../../../conformance/cases/wp45/numeric-css-keys/views/components/numeric-css.blade.php"
+    );
+    let config = Config::default();
+    let (page, page_report, _) = migration::migrate(source, "page.blade.php", &config);
+    let (component, component_report, _) =
+        migration::migrate(component, "numeric-css.blade.php", &config);
+    assert_eq!(page_report.pending + component_report.pending, 0);
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", page)
+            .view("components.numeric-css", component),
+    )
+    .build();
+    assert_eq!(
+        env.render("page", Default::default()).unwrap(),
+        include_str!("../../../conformance/cases/wp45/numeric-css-keys/expected.html")
+    );
+}
+
+#[test]
+fn computed_css_key_with_unknown_role_is_pending() {
+    let source = "<div @class([$key => 'example'])></div>";
+    let (_, report, _) = migration::migrate(source, "page.blade.php", &Config::default());
+    assert_eq!(report.pending, 1);
+    assert!(
+        report.todos[0]
+            .message
+            .contains("PHP treats numeric keys as positional")
+    );
+}

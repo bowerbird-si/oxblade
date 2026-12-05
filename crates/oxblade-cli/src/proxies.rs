@@ -156,7 +156,7 @@ impl Translator<'_> {
             }
             Message::Method(selector, list) => {
                 let method = member_name(selector)?;
-                let path = format!("{}[]->{method}", receiver.code);
+                let path = format!("{}[]->{method}", receiver.collection_path());
                 let helper = Self::mapped(&self.config.helpers, &path).ok_or(METHOD)?;
                 if !list.arguments.iter().all(|arg| {
                     matches!(arg, Argument::Positional(p)

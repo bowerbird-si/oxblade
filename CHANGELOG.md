@@ -16,6 +16,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - **Breaking:** Laravel's numeric CSS keys are now positional in `@class`, `@style`, and attribute bag
   `class()` and `style()`. For example, `@class({ '00': true })` now emits `class="1"`
   instead of `class="00"`.
+- **Breaking:** Migrated CSS arrays preserve PHP numeric string keys as positional entries.
+  Re-migrating `@class(['00' => 'first', '1e3' => 'second'])` renders `class="first second"`
+  instead of `class="00 1e3"`.
 
 ### Fixed
 
@@ -31,6 +34,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Check positional CSS map entries as values and named entries as Boolean conditions.
 - Preserve Laravel collection echo output when a migrated ternary, `??` or `?:` selects a collection.
 - Preserve positional integer entries in migrated mixed arrays used by Blade CSS attribute helpers.
+- Preserve explicit `collect(...)` for scalar, null and untyped inputs so escaped branch echoes use Laravel's collection JSON format.
+- Append after the largest integer key, including negative keys, in migrated PHP 8.4 array literals.
 
 ### Migration from 0.2.0
 

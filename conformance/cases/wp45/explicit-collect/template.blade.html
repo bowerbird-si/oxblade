@@ -1,0 +1,2 @@
+{{ if true { php::json_encode(collect('blue')) } else { 'fallback' } }}|{{ (|_oxblade_value| if isset(_oxblade_value) { php::json_encode(_oxblade_value) })(collect(None) ?? None) ?? 'fallback' }}|{{ (|_oxblade_candidate| if (|_| true)(_oxblade_candidate) { php::json_encode(_oxblade_candidate) } else { 'fallback' })(collect(false)) }}
+{{ php::json_encode(collect(scalar)) }}|{{ php::json_encode(collect(missing_value)) }}|{{ php::json_encode(collect(rows)) }}|{{ php::json_encode({ [5]: 'keyed' }) }}

@@ -146,6 +146,7 @@ pub(crate) struct Value {
     pub(crate) ty: Ty,
     precedence: u8,
     collection_echo: Option<String>,
+    collection_input: Option<String>,
 }
 
 impl Value {
@@ -155,7 +156,25 @@ impl Value {
             ty,
             precedence: 100,
             collection_echo: None,
+            collection_input: None,
         }
+    }
+
+    /// Construct a Laravel collection without dropping item type and helper mappings.
+    pub(crate) fn collect(input: &Self) -> Self {
+        let code = if input.ty.is_collection() {
+            input.wrap(90)
+        } else {
+            format!("collect({})", input.code)
+        };
+        let mut collection = Self::new(code, Ty::Collection);
+        collection.collection_input = Some(input.collection_path().to_owned());
+        collection
+    }
+
+    /// The original input path used for collection item mappings in the migration config.
+    pub(crate) fn collection_path(&self) -> &str {
+        self.collection_input.as_deref().unwrap_or(&self.code)
     }
 
     pub(crate) fn at(mut self, precedence: u8) -> Self {
@@ -574,7 +593,7 @@ impl<'a> Translator<'a> {
     pub(crate) fn item_type(&self, collection: &Value, field: &str) -> Ty {
         let field = field.split('.').map(name).collect::<Vec<_>>().join(".");
         self.variables
-            .get(&format!("{}[].{field}", collection.code))
+            .get(&format!("{}[].{field}", collection.collection_path()))
             .copied()
             .unwrap_or(Ty::Unknown)
     }
@@ -1069,36 +1088,40 @@ impl<'a> Translator<'a> {
         conditions: bool,
     ) -> Result<Value> {
         let keyed = entries.clone().any(|entry| match entry {
-            ArrayElement::KeyValue(pair) => !conditions || is_integer_literal(pair.key),
+            ArrayElement::KeyValue(pair) => !conditions || css_positional_key(pair.key),
             _ => false,
         });
-        let mut automatic_key = Some(0_i64);
+        let mut automatic_key = NextArrayIndex::First;
         let entries = entries
             .map(|e| match e {
                 ArrayElement::Value(v) => {
                     let value = self.expr(v.value)?.code;
                     if keyed {
-                        let key = automatic_key.ok_or(Issue(
-                            "php-raw",
-                            "write out the array keys or construct it in the view model. The next implicit index depends on the computed key at runtime",
-                        ))?;
-                        automatic_key = key.checked_add(1);
+                        let key = automatic_key.append()?;
                         Ok(format!("[{key}]: {value}"))
                     } else {
                         Ok(value)
                     }
                 }
                 ArrayElement::KeyValue(kv) => {
+                    let source_key = ungroup(kv.key);
                     let key = self.expr(kv.key)?;
+                    let literal = literal_string(source_key);
+                    let positional = conditions
+                        && (css_positional_key(source_key) || (keyed && key.ty == Ty::Int));
+                    if conditions && !positional && !known_named_css_key(source_key) {
+                        return Err(Issue(
+                            "php-raw",
+                            "use a literal CSS key or prepare the CSS text in the view model. PHP treats numeric keys as positional values",
+                        ));
+                    }
                     if conditions && !keyed {
                         let value = self.expr(kv.value)?;
                         return Ok(format!("{} => {}", key.code, self.truth(value)));
                     }
-                    let label = if let Some(literal) = literal_string(kv.key) {
-                        if let Ok(n) = literal.parse::<i64>()
-                            && n.to_string() == literal
-                        {
-                            automatic_key = next_key(automatic_key, n);
+                    let label = if let Some(literal) = literal {
+                        if let Some(n) = canonical_integer_key(literal) {
+                            automatic_key.observe(Some(n));
                             format!("[{n}]")
                         } else if identifier(literal) {
                             literal.to_owned()
@@ -1106,19 +1129,18 @@ impl<'a> Translator<'a> {
                             key.code
                         }
                     } else {
-                        automatic_key = if let (Ty::Int, Ok(n)) = (key.ty, key.code.parse::<i64>())
-                        {
-                            next_key(automatic_key, n)
-                        } else {
-                            None
-                        };
+                        if !conditions || positional {
+                            automatic_key.observe(
+                                (key.ty == Ty::Int).then(|| key.code.parse::<i64>().ok()).flatten(),
+                            );
+                        }
                         format!("[{}]", key.code)
                     };
                     let value = self.expr(kv.value)?;
                     if label == value.code && identifier(&label) && !conditions {
                         Ok(label)
                     } else {
-                        let value = if conditions && !is_integer_literal(kv.key) && key.ty != Ty::Int {
+                        let value = if conditions && !positional {
                             self.truth(value)
                         } else {
                             value.code
@@ -1221,8 +1243,38 @@ impl<'a> Translator<'a> {
     }
 }
 
-fn next_key(prior: Option<i64>, key: i64) -> Option<i64> {
-    prior.and_then(|n| Some(n.max(key.checked_add(1)?)))
+/// PHP 8.4 appends at zero only before the first integer key. Afterwards, even
+/// a negative largest integer key determines the next index.
+enum NextArrayIndex {
+    First,
+    After(i64),
+    Unknown,
+}
+
+impl NextArrayIndex {
+    fn append(&mut self) -> Result<i64> {
+        let index = match *self {
+            Self::First => 0,
+            Self::After(key) => key.checked_add(1).ok_or(Issue(
+                "php-raw",
+                "remove the implicit entry or write out its key. PHP cannot append after the maximum integer key",
+            ))?,
+            Self::Unknown => return Err(Issue(
+                "php-raw",
+                "write out the array keys or construct it in the view model. The next implicit index depends on the computed key at runtime",
+            )),
+        };
+        *self = Self::After(index);
+        Ok(index)
+    }
+
+    fn observe(&mut self, key: Option<i64>) {
+        *self = match (&*self, key) {
+            (Self::First, Some(key)) => Self::After(key),
+            (Self::After(previous), Some(key)) => Self::After((*previous).max(key)),
+            (_, None) | (Self::Unknown, _) => Self::Unknown,
+        };
+    }
 }
 
 pub(crate) fn identifier(raw: &str) -> bool {
@@ -1272,8 +1324,19 @@ fn branch(a: Ty, b: Ty) -> Ty {
     }
 }
 
-fn is_integer_literal(expr: &Expression<'_>) -> bool {
-    match expr {
+fn ungroup<'a, 'php>(mut expr: &'a Expression<'php>) -> &'a Expression<'php> {
+    while let Expression::Parenthesized(group) = expr {
+        expr = group.expression;
+    }
+    expr
+}
+
+fn canonical_integer_key(text: &str) -> Option<i64> {
+    text.parse::<i64>().ok().filter(|n| n.to_string() == text)
+}
+
+fn css_positional_key(expr: &Expression<'_>) -> bool {
+    match ungroup(expr) {
         Expression::Literal(Literal::Integer(_)) => true,
         Expression::UnaryPrefix(expr)
             if matches!(
@@ -1281,12 +1344,37 @@ fn is_integer_literal(expr: &Expression<'_>) -> bool {
                 UnaryPrefixOperator::Negation(_) | UnaryPrefixOperator::Plus(_)
             ) =>
         {
-            matches!(expr.operand, Expression::Literal(Literal::Integer(_)))
+            matches!(
+                ungroup(expr.operand),
+                Expression::Literal(Literal::Integer(_))
+            )
         }
-        Expression::Parenthesized(expr) => is_integer_literal(expr.expression),
-        _ => literal_string(expr)
-            .is_some_and(|text| text.parse::<i64>().is_ok_and(|n| n.to_string() == text)),
+        expr => literal_string(expr).is_some_and(oxblade::attributes::is_numeric_css_key),
     }
+}
+
+fn known_named_css_key(expr: &Expression<'_>) -> bool {
+    let expr = ungroup(expr);
+    if literal_string(expr).is_some_and(|text| !oxblade::attributes::is_numeric_css_key(text)) {
+        return true;
+    }
+    // A fixed nonnumeric fragment (such as 'card-') makes the concatenated key
+    // named regardless of the runtime value of its other operands.
+    fn has_nonnumeric_fragment(expr: &Expression<'_>) -> bool {
+        let expr = ungroup(expr);
+        match expr {
+            Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::StringConcat(_)) => {
+                has_nonnumeric_fragment(binary.lhs) || has_nonnumeric_fragment(binary.rhs)
+            }
+            _ => literal_string(expr).is_some_and(|text| {
+                text.bytes().any(|byte| {
+                    !matches!(byte, b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E' | b' ' | b'\t'..=b'\r')
+                })
+            }),
+        }
+    }
+    matches!(expr, Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::StringConcat(_)))
+        && has_nonnumeric_fragment(expr)
 }
 
 fn is_read(e: &Expression<'_>) -> bool {
