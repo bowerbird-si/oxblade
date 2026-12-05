@@ -656,3 +656,22 @@ fn untyped_prop_defaults_preserve_php_echo() {
         include_str!("../../../conformance/cases/issue-31/prop-echo/expected.html")
     );
 }
+
+#[test]
+fn untyped_prop_branches_preserve_php_echo() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let source =
+        include_str!("../../../conformance/cases/issue-31/prop-echo-branches/template.blade.php");
+    let (output, file, _) = migration::migrate(source, "branches.blade.php", &Config::default());
+    assert_eq!(file.pending, 0, "{output}");
+    assert_eq!(
+        output,
+        include_str!("../../../conformance/cases/issue-31/prop-echo-branches/template.blade.html")
+    );
+    let env = Environment::builder(MemoryLoader::new().view("main", output)).build();
+    assert_eq!(
+        env.render("main", Default::default()).unwrap(),
+        include_str!("../../../conformance/cases/issue-31/prop-echo-branches/expected.html")
+    );
+}

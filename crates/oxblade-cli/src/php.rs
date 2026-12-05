@@ -676,11 +676,11 @@ impl<'a> Translator<'a> {
             };
             return Ok(Value::new(
                 format!("if {truth} {{ {} }} else {otherwise_code}", then.code),
-                common(then.ty, otherwise.ty),
+                branch(then.ty, otherwise.ty),
             )
             .at(10));
         }
-        let ty = common(condition.ty, otherwise.ty);
+        let ty = branch(condition.ty, otherwise.ty);
         if is_read(c.condition) {
             let then = condition.code.clone();
             let truth = self.truth(condition);
@@ -797,7 +797,7 @@ impl<'a> Translator<'a> {
                 if left.ty == Ty::None {
                     right.ty
                 } else {
-                    common(left.ty, right.ty)
+                    branch(left.ty, right.ty)
                 },
                 20,
             ),
@@ -1151,6 +1151,24 @@ pub(crate) fn member_name<'a>(member: &ClassLikeMemberSelector<'a>) -> Result<&'
 
 fn common(a: Ty, b: Ty) -> Ty {
     if a == b { a } else { Ty::Unknown }
+}
+
+/// The type of an expression that yields one of two branches (`??`, `?:` or a ternary). When either branch would print
+/// with PHP's echo rules (booleans, floats or an untyped PHP value), the result does too, so the echo keeps PHP's output.
+fn branch(a: Ty, b: Ty) -> Ty {
+    let php_echo = |ty: Ty| {
+        matches!(
+            ty,
+            Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat | Ty::PhpValue
+        )
+    };
+    if a == b {
+        a
+    } else if php_echo(a) || php_echo(b) {
+        Ty::PhpValue
+    } else {
+        Ty::Unknown
+    }
 }
 
 fn is_read(e: &Expression<'_>) -> bool {
