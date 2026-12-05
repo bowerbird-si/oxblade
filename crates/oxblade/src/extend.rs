@@ -303,8 +303,8 @@ impl Site {
     ///
     /// The key is stable across independent renders and processes using the same
     /// loader name, source revision, and opener byte offset. Sources without a
-    /// loader name use their diagnostic name. Editing the view can change its keys, even if an
-    /// opener does not move. Repeated execution of one opener uses the same key.
+    /// loader name use their diagnostic name. Editing the view can change its keys,
+    /// even if an opener does not move. Repeated execution uses the same key.
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -366,7 +366,7 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// let first = blade.render_str("@site_key", Default::default())?;
     /// let second = blade.render_str("@site_key", Default::default())?;
     /// assert_eq!(first, second);
-    /// # Ok::<(), oxblade::Error>(())
+    /// # Ok::<(), oxblade::error::Error>(())
     /// ```
     pub fn site(&self) -> Site {
         self.opener.0.site(self.opener.1)
