@@ -271,10 +271,12 @@ impl DirectiveOutput<'_> {
 
     /// Forwards an already charged capture, consuming it so it cannot be forwarded again.
     ///
-    /// A capture sent to a different budget is charged there, too.
+    /// A capture sent to a different response budget charges both the HTML bytes
+    /// and any deferred parent markers there.
     pub fn write_body(&mut self, body: crate::region::RenderedBody) -> Result<()> {
-        if !self.budget.response_budget().same_response(&body.budget) {
-            self.budget.charge(body.html.as_str())?;
+        let budget = self.budget.response_budget();
+        if !body.budget.matches(budget) {
+            budget.charge_buffer_copy(body.html.as_str(), &body.parents)?;
         }
         let offset = self.text.len();
         self.text.push_str(body.html.as_str());

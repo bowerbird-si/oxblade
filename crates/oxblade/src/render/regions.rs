@@ -167,7 +167,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .get(&syntax.kind)
                 .cloned()
                 .ok_or_else(invalid_selection)?;
-            let effective = self.callback_request_owner().cloned();
+            let effective = self.callback_request_owner(true).cloned();
             let request = effective.as_deref().unwrap_or(self.request);
             let double_encode = self.env.options.double_encode;
             let mut render = |scope, prologue: Option<&mut Prologue<'_, 'a>>| {
@@ -223,7 +223,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .env
             .evaluator(
                 [check_owned_layer(scope)?],
-                self.callback_request(),
+                self.callback_request(true),
                 self.budget.clone(),
             )
             .retain_shared_layers(Some(0));
@@ -254,7 +254,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .map(|buffer| RenderedBody {
                     html: Html::new(buffer.text),
                     parents: buffer.parents,
-                    budget: self.budget.clone(),
+                    budget: self.budget.identity(),
                 })
         })();
         self.translation_replacements = translation_replacements;

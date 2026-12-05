@@ -6,7 +6,7 @@ use std::{
     any::{Any, TypeId},
     cell::Cell,
     collections::HashMap,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -55,7 +55,29 @@ type RequestExtensions = HashMap<TypeId, Rc<dyn Any>>;
 
 /// Resource counters shared by the renders that make up a response.
 #[derive(Clone, Debug)]
-pub struct RenderBudget(Rc<BudgetCounters>, Rc<RequestExtensions>);
+pub struct RenderBudget {
+    counters: Rc<BudgetCounters>,
+    extensions: Rc<RequestExtensions>,
+    ceiling: Option<Rc<BudgetCeiling>>,
+}
+
+#[derive(Debug)]
+struct BudgetCeiling {
+    limits: Limits,
+    // These portions of the response allowance are unavailable to this
+    // renderer and its descendants. Sibling renders can still spend them.
+    output_floor: usize,
+    iteration_floor: usize,
+    expansion_floor: usize,
+}
+
+pub(crate) struct BudgetIdentity(Weak<BudgetCounters>);
+
+impl BudgetIdentity {
+    pub(crate) fn matches(&self, budget: &RenderBudget) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Rc::as_ptr(&budget.counters))
+    }
+}
 
 #[derive(Debug)]
 struct BudgetCounters {
@@ -69,23 +91,24 @@ struct BudgetCounters {
 impl RenderBudget {
     /// Start a response budget with the supplied limits.
     pub fn new(limits: Limits) -> Self {
-        Self(
-            Rc::new(BudgetCounters {
+        Self {
+            counters: Rc::new(BudgetCounters {
                 limits,
                 output: Cell::new(limits.output),
                 iterations: Cell::new(limits.iterations),
                 expansion: Cell::new(limits.expansion),
                 depth: Cell::new(0),
             }),
-            Rc::default(),
-        )
+            extensions: Rc::default(),
+            ceiling: None,
+        }
     }
 
     /// Attaches host-only typed request data to this handle without changing its counters.
     ///
     /// Put this handle in `RequestContext::budget` to expose the value to render callbacks.
     pub fn with_extension<T: 'static>(mut self, value: T) -> Self {
-        Rc::make_mut(&mut self.1).insert(TypeId::of::<T>(), Rc::new(value));
+        Rc::make_mut(&mut self.extensions).insert(TypeId::of::<T>(), Rc::new(value));
         self
     }
 
@@ -98,47 +121,138 @@ impl RenderBudget {
     }
 
     pub(crate) fn view_depth(&self) -> usize {
-        self.0.depth.get()
+        self.counters.depth.get()
     }
 
-    pub(crate) fn same_response(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+    pub(crate) fn identity(&self) -> BudgetIdentity {
+        BudgetIdentity(Rc::downgrade(&self.counters))
+    }
+
+    pub(crate) fn constrained(&self, limits: Limits) -> Option<Self> {
+        let inherited = self.limits();
+        if limits.depth >= inherited.depth
+            && limits.output >= inherited.output
+            && limits.iterations >= inherited.iterations
+            && limits.expansion >= inherited.expansion
+        {
+            return None;
+        }
+        let ceiling = BudgetCeiling {
+            limits: Limits {
+                depth: inherited.depth.min(limits.depth),
+                output: inherited.output.min(limits.output),
+                iterations: inherited.iterations.min(limits.iterations),
+                expansion: inherited.expansion.min(limits.expansion),
+            },
+            output_floor: self
+                .output_floor()
+                .max(self.counters.output.get().saturating_sub(limits.output)),
+            iteration_floor: self.iteration_floor().max(
+                self.counters
+                    .iterations
+                    .get()
+                    .saturating_sub(limits.iterations),
+            ),
+            expansion_floor: self.expansion_floor().max(
+                self.counters
+                    .expansion
+                    .get()
+                    .saturating_sub(limits.expansion),
+            ),
+        };
+        Some(Self {
+            counters: Rc::clone(&self.counters),
+            extensions: Rc::clone(&self.extensions),
+            ceiling: Some(Rc::new(ceiling)),
+        })
+    }
+
+    fn output_floor(&self) -> usize {
+        self.ceiling
+            .as_ref()
+            .map_or(0, |ceiling| ceiling.output_floor)
+    }
+
+    fn iteration_floor(&self) -> usize {
+        self.ceiling
+            .as_ref()
+            .map_or(0, |ceiling| ceiling.iteration_floor)
+    }
+
+    fn expansion_floor(&self) -> usize {
+        self.ceiling
+            .as_ref()
+            .map_or(0, |ceiling| ceiling.expansion_floor)
     }
 
     /// Return the output bytes still available to the response.
     pub fn remaining_output(&self) -> usize {
-        self.0.output.get()
+        self.counters
+            .output
+            .get()
+            .saturating_sub(self.output_floor())
     }
 
     /// Charge bytes produced or buffered outside the core renderer.
     pub fn charge_output(&self, bytes: usize) -> Result<()> {
-        consume(&self.0.output, bytes, "render output limit exceeded")
+        consume(
+            &self.counters.output,
+            self.output_floor(),
+            bytes,
+            "render output limit exceeded",
+        )
+    }
+
+    pub(crate) fn charge_buffer_copy(&self, text: &str, parents: &[usize]) -> Result<()> {
+        let bytes = parents
+            .len()
+            .checked_mul(size_of::<usize>())
+            .and_then(|markers| text.len().checked_add(markers))
+            .ok_or_else(|| {
+                crate::error::Error::new(
+                    crate::error::ErrorKind::Limit,
+                    "render output limit exceeded",
+                    None,
+                )
+            })?;
+        self.charge_output(bytes)
     }
 
     /// Return the collection entries still available to the response.
     pub fn remaining_expansion(&self) -> usize {
-        self.0.expansion.get()
+        self.counters
+            .expansion
+            .get()
+            .saturating_sub(self.expansion_floor())
     }
 
     /// Charge collection entries materialized outside the core renderer.
     pub fn charge_expansion(&self, entries: usize) -> Result<()> {
         consume(
-            &self.0.expansion,
+            &self.counters.expansion,
+            self.expansion_floor(),
             entries,
             "collection expansion limit exceeded",
         )
     }
 
     pub(crate) fn limits(&self) -> Limits {
-        self.0.limits
+        self.ceiling
+            .as_ref()
+            .map_or(self.counters.limits, |ceiling| ceiling.limits)
     }
 
     pub(crate) fn charge_iteration(&self) -> Result<()> {
-        consume(&self.0.iterations, 1, "loop iteration limit exceeded")
+        consume(
+            &self.counters.iterations,
+            self.iteration_floor(),
+            1,
+            "loop iteration limit exceeded",
+        )
     }
 
     pub(crate) fn enter_view(&self, span: Option<crate::span::Span>) -> Result<ViewDepth> {
-        let depth = self.0.depth.get();
+        let depth = self.counters.depth.get();
         if depth >= self.limits().depth.min(128) {
             return Err(crate::error::Error::new(
                 crate::error::ErrorKind::Limit,
@@ -146,21 +260,30 @@ impl RenderBudget {
                 span,
             ));
         }
-        self.0.depth.set(depth + 1);
+        self.counters.depth.set(depth + 1);
         Ok(ViewDepth(self.clone()))
     }
 
     fn leave_view(&self) {
-        self.0.depth.set(self.0.depth.get() - 1);
+        self.counters.depth.set(self.counters.depth.get() - 1);
     }
 }
 
-fn consume(counter: &Cell<usize>, amount: usize, message: &'static str) -> Result<()> {
-    let remaining = counter
-        .get()
-        .checked_sub(amount)
-        .ok_or_else(|| crate::error::Error::new(crate::error::ErrorKind::Limit, message, None))?;
-    counter.set(remaining);
+fn consume(
+    counter: &Cell<usize>,
+    floor: usize,
+    amount: usize,
+    message: &'static str,
+) -> Result<()> {
+    let remaining = counter.get();
+    if amount > remaining.saturating_sub(floor) {
+        return Err(crate::error::Error::new(
+            crate::error::ErrorKind::Limit,
+            message,
+            None,
+        ));
+    }
+    counter.set(remaining - amount);
     Ok(())
 }
 
@@ -194,6 +317,8 @@ impl Default for Options {
 #[derive(Clone, Debug)]
 pub struct RequestContext<'a> {
     /// An optional response budget shared by render calls and their finalizers.
+    ///
+    /// A render also enforces tighter limits configured on its environment.
     pub budget: Option<RenderBudget>,
     /// Current application environment.
     pub environment: String,
@@ -225,7 +350,7 @@ impl<'a> RequestContext<'a> {
     pub fn extension<T: 'static>(&self) -> Option<&T> {
         self.budget
             .as_ref()?
-            .1
+            .extensions
             .get(&TypeId::of::<T>())?
             .downcast_ref()
     }

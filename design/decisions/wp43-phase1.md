@@ -32,9 +32,11 @@
   same diagnostic name keep their own programs and spans, so revisiting the first text
   preserves implicit `@once` without dropping the second text.
 - Request callbacks can access host-only typed values on the response budget handle. This
-  leaves the public `RequestContext` struct layout intact. Callback requests carry the
-  actual budget even when the caller supplied no handle. Each body execution, including
-  an empty repeat, consumes one expansion unit before running its prologue.
+  leaves the public `RequestContext` struct layout intact. View hooks, region callbacks
+  and callbacks within region bodies carry the active budget even when the caller
+  supplied no handle. Ordinary inline and eager directive callbacks preserve a request
+  without a budget, as in 0.3.0. See [WP58](wp58.md). Each body execution, including an
+  empty repeat, consumes one expansion unit before running its prologue.
 - Both opener evaluation sites share the labeled and spanned argument path from phase 2.
   The checker validates the declared body scope and defers the opener's scope to the
   package. It reports an unguarded read of the possibly absent request user unless the

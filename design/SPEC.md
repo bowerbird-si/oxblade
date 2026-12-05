@@ -2389,10 +2389,12 @@ region pair may reuse names from an earlier region registration.
   unless a prologue overrides it. View and directive callbacks can read request extensions
   attached with `RenderBudget::with_extension` on the request's budget handle.
 - An inline body shares the caller's stacks, sections and once keys. A standalone render
-  starts each of those fresh unless the request supplies a [shared stack and once store](decisions/wp57-shared-render-state.md).
+  always starts with fresh sections and uses fresh stacks and once keys unless the request
+  supplies a [shared stack and once store](decisions/wp57-shared-render-state.md).
   Both finalize as views, including leading byte trimming and layouts. Loop transfers cannot
-  cross the boundary. Callbacks receive the effective budget, so any nested render using
-  the callback request shares those limits.
+  cross the boundary. Region callbacks and callbacks in region bodies receive the active
+  budget. A nested render using that request shares the counters and still obeys tighter
+  limits on its own environment.
 - A standalone entry is charged to the expansion budget before the source is reopened.
   Every invocation uses shared render depth, even if its callback skips the body. Every
   body execution charges one expansion unit before the prologue, including empty repeats.

@@ -16,7 +16,9 @@ state and the render budget, and forwards ordinary loop control after the callba
 it does no body work, which is what a cache hit needs. The returned HTML is owned and can be
 stored independently of the handle. Plain-text renders cannot create this HTML capture.
 A caught error discards the captured output, not completed stack pushes, once keys or
-budget charges.
+budget charges. A lazy callback receives the active budget in its request even if
+the caller supplied no budget, so a separate render using that request shares the
+response counters and still obeys tighter limits on its environment.
 
 As with [WP41](wp41.md), rendering charges for the capture even if it is discarded. The callback
 can forward the exact HTML once without a second charge. The writer holds the original allocation

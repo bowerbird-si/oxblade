@@ -122,7 +122,10 @@ impl<L: Loader> Environment<L> {
         Err(missing_view(""))
     }
 
-    /// Renders a child view and binds its HTML under the supplied key.
+    /// Renders a child view and binds it under the supplied key.
+    ///
+    /// An HTML render binds trusted HTML. A plain-text render binds a string that
+    /// an HTML parent escapes normally.
     pub fn nest<'a>(
         &self,
         data: &mut ValueMap<'a>,
@@ -130,9 +133,13 @@ impl<L: Loader> Environment<L> {
         child: &str,
         child_data: ValueMap<'a>,
     ) -> Result<()> {
-        if let Some(mut previous) =
-            data.insert(key.into(), Value::html(self.render(child, child_data)?))
-        {
+        let rendered = self.render(child, child_data)?;
+        let value = if self.plain_text {
+            Value::string(rendered)
+        } else {
+            Value::html(rendered)
+        };
+        if let Some(mut previous) = data.insert(key.into(), value) {
             previous.reject_if_too_deep();
         }
         Ok(())

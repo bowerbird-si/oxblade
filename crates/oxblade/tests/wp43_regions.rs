@@ -1097,7 +1097,7 @@ fn optimized_layout_counts_entry_depth_with_or_without_unused_region() {
             let builder = Environment::builder(
                 MemoryLoader::new()
                     .view("page", page)
-                    .view("layout", "@widget()"),
+                    .view("layout", "@widget()@endwidget"),
             )
             .options(oxblade::engine::Options {
                 limits: Limits {
@@ -1106,7 +1106,8 @@ fn optimized_layout_counts_entry_depth_with_or_without_unused_region() {
                 },
                 ..Default::default()
             })
-            .directive_fn("widget", move |_, out, cx| {
+            // A lazy callback inherits the budget even on the optimized entry path.
+            .block_directive_fn_lazy("widget", "endwidget", move |_, _, out, cx| {
                 match leaf.render_layers("leaf", [], cx.request(), None) {
                     Ok(html) => out.raw(&html),
                     Err(error) if error.kind == ErrorKind::Limit => out.raw("fallback"),

@@ -55,10 +55,12 @@ Use a fresh handle and one budget per response. Captures, new names, once claims
 and every stack yield remain charged. Before cloning any stack buffer, the yield
 charges for both the text and the in-memory byte size of its deferred `@parent`
 offsets. The original directive still spends one output unit to create a marker.
-A child inheriting a budget cannot
-reset the parent's counters or its view depth. The same state can be attached to
-different budgets when necessary, for example on separate workers. In that case
-each budget only bounds its own work, not the combined retained captures.
+A child inheriting a budget cannot reset the response counters or its view depth.
+Its own tighter environment limits still apply. An ordinary callback forwarding
+a request without a budget does not inherit the parent's counters. See
+[WP58](wp58.md). The same state can be attached to different budgets when necessary,
+for example on separate workers. In that case each budget only bounds its own work,
+not the combined retained captures.
 
 Like [WP43 phase 3a](wp43-phase3a.md), work is not transactional. A callback that
 catches a body or child error discards the failed output, but completed pushes,

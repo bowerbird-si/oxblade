@@ -362,7 +362,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 data.extend(std::mem::take(&mut slots));
             }
             let effective = (class.is_some() || matches!(target, Target::Prefix(..)))
-                .then(|| self.callback_request_owner().cloned())
+                .then(|| {
+                    self.callback_request_owner(self.region_state.is_some())
+                        .cloned()
+                })
                 .flatten();
             let request = effective.as_deref().unwrap_or(self.request);
             let buffer = match (target, class) {

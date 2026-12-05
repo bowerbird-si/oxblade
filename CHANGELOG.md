@@ -31,7 +31,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   forwarded plain-text slots into HTML views now gets escaped text.
 - Capturing a region body in a plain-text render is now a render error, as for block
   directives, because a captured region body is trusted HTML.
-- Charge the byte size of deferred `@parent` offsets when yielding stack captures.
+- Charge the byte size of deferred `@parent` offsets when yielding stack captures,
+  substituting sections, or forwarding a region capture to another budget.
+- `Environment::nest` preserves the producer's trust mode. An HTML echo escapes a
+  nested plain-text view but does not escape an already rendered HTML view again.
+- Inline and eager directive callbacks forwarding a default request keep the child
+  environment's independent limits. Explicitly shared budgets also honor tighter
+  limits on the child environment.
+- Pending region captures no longer keep the response's request extensions alive.
+- Clarify that standalone region sections start fresh even with shared stacks and once keys.
 
 ## [0.3.0] - 2026-12-05
 

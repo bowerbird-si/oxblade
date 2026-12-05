@@ -105,6 +105,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
     effective_request: OnceCell<Rc<RequestContext<'a>>>,
+    constrained_budget: bool,
     sources: SourceMap,
     plain_sources: Vec<Source>,
     programs: HashMap<Source, Arc<Program>>,
@@ -127,10 +128,19 @@ pub(crate) struct Renderer<'e, 'a, L> {
 
 impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn new(env: &'e Environment<L>, request: &'e RequestContext<'a>) -> Self {
+        let constrained = request
+            .budget
+            .as_ref()
+            .and_then(|budget| budget.constrained(env.options.limits));
+        let constrained_budget = constrained.is_some();
+        let budget = constrained
+            .or_else(|| request.budget.clone())
+            .unwrap_or_else(|| crate::engine::RenderBudget::new(env.options.limits));
         Self {
             env,
             request,
             effective_request: OnceCell::new(),
+            constrained_budget,
             sources: SourceMap::new(),
             plain_sources: Vec::new(),
             programs: HashMap::new(),
@@ -146,27 +156,29 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             translation_replacements: None,
             region_state: None,
             projected_values: Vec::new(),
-            budget: request
-                .budget
-                .clone()
-                .unwrap_or_else(|| crate::engine::RenderBudget::new(env.options.limits)),
+            budget,
             buffers: Vec::new(),
             nesting: 0,
         }
     }
 
-    fn callback_request_owner(&self) -> Option<&Rc<RequestContext<'a>>> {
-        self.request.budget.is_none().then(|| {
-            self.effective_request.get_or_init(|| {
-                let mut request = self.request.clone();
-                request.budget = Some(self.budget.clone());
-                Rc::new(request)
-            })
-        })
+    fn callback_request_owner(
+        &self,
+        inherit_local_budget: bool,
+    ) -> Option<&Rc<RequestContext<'a>>> {
+        (self.constrained_budget || (inherit_local_budget && self.request.budget.is_none())).then(
+            || {
+                self.effective_request.get_or_init(|| {
+                    let mut request = self.request.clone();
+                    request.budget = Some(self.budget.clone());
+                    Rc::new(request)
+                })
+            },
+        )
     }
 
-    fn callback_request(&self) -> &RequestContext<'a> {
-        self.callback_request_owner()
+    fn callback_request(&self, inherit_local_budget: bool) -> &RequestContext<'a> {
+        self.callback_request_owner(inherit_local_budget)
             .map_or(self.request, Rc::as_ref)
     }
 
@@ -909,7 +921,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     let prefix = &existing.text[start..position];
                     self.budget.charge_output(prefix.len())?;
                     merged.text.push_str(prefix);
-                    self.budget.charge_output(capture.text.len())?;
+                    self.budget
+                        .charge_buffer_copy(&capture.text, &capture.parents)?;
                     merged.append_reusing(capture.clone(), &mut self.buffers);
                     start = position;
                 }

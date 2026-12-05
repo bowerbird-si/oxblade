@@ -5,7 +5,7 @@ use std::{any::Any, rc::Rc, sync::Arc};
 use crate::{
     Html,
     ast::Expr,
-    engine::{Environment, EnvironmentBuilder, RenderBudget, RequestContext},
+    engine::{BudgetIdentity, Environment, EnvironmentBuilder, RenderBudget, RequestContext},
     error::{Error, ErrorKind, Result},
     eval::Evaluator,
     extend::{DirectiveArgs, DirectiveOutput, EvaluatedDirectiveArgs},
@@ -115,7 +115,7 @@ pub enum RegionMode {
 pub struct RenderedBody {
     pub(crate) html: Html,
     pub(crate) parents: Vec<usize>,
-    pub(crate) budget: RenderBudget,
+    pub(crate) budget: BudgetIdentity,
 }
 
 impl RenderedBody {
@@ -350,7 +350,9 @@ impl<L: Loader> Environment<L> {
     /// Reopens the trusted source and renders only the selected entry.
     ///
     /// Missing, stale, and invalid selections are load errors. This never falls back to
-    /// rendering the full view. Each call starts new stacks, sections and once keys.
+    /// rendering the full view. Sections always start fresh. The request's shared
+    /// render state supplies the stacks and once keys when attached, otherwise those
+    /// start fresh as well.
     pub fn render_region<'a>(
         &self,
         selection: &RegionSelection,

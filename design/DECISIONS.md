@@ -198,3 +198,5 @@ reason.
   See [Migration rename tables and presets](decisions/migration-renames.md).
 - **2026-12-05, WP57.** Let separate renders share an explicit request-scoped stack and once store,
   without sharing compiled or rendered output. See [WP57](decisions/wp57-shared-render-state.md).
+- **2026-12-05, WP58.** Preserve callback limit compatibility and fix nesting trust, deferred
+  marker accounting and capture lifetime. See [WP58](decisions/wp58.md).
