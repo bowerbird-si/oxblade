@@ -69,8 +69,10 @@ async fn report(request: Request) -> RecordedView {
 ```
 
 In middleware, call `CaptureRenderRecipe::install(&mut request)?` before
-`next.run(request).await`. Call `marker.take(&response)` afterward. The recipe is available
-once, only for that response in the originating request. Use
+`next.run(request).await`. Then call `marker.take(&mut response).await?` before any
+middleware rewrites the body, such as compression or HTML injection. It buffers and restores
+the candidate body, and yields a recipe once only if the original nonempty rendered bytes
+survive. A status change alone does not affect the match. Use
 `recipe.with_request_context(|mut context| { ... })` to access the recorded facts, set the
 budget to share counters or stacks, and call `recipe.render(&context)`. The result is a
 `RenderedView` tagged as trusted HTML or plain text. Use `write_to` in a component callback

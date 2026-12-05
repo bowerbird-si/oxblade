@@ -3159,6 +3159,9 @@ dependencies = [
 name = "oxblade-laravel"
 version = "0.3.1"
 dependencies = [
+ "axum",
+ "blake3",
+ "http-body-util",
  "laravel-rust",
  "laravel-rust-core",
  "laravel-rust-database",

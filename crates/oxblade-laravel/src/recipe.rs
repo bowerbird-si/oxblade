@@ -4,6 +4,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError, Weak},
 };
 
+use axum::body::{Body, HttpBody};
+use http_body_util::{BodyExt as _, Full, Limited};
 use laravel::{
     config::Config,
     context::Context,
@@ -69,20 +71,73 @@ impl CaptureRenderRecipe {
         self.0.ptr_eq(&Arc::downgrade(&recipes)).then_some(recipes)
     }
 
-    /// Takes the recipe for this exact response in its originating request.
+    /// Takes the recipe if this response still carries its original rendered body.
     ///
-    /// Subsequent calls, error responses, and responses with copied extensions return `None`.
-    pub fn take(&self, response: &Response) -> Option<RenderRecipe> {
-        let recipes = self.current_slot()?;
-        let response_key = response.extensions().get::<ResponseKey>()?.0.as_ref()?;
+    /// Call before middleware that rewrites the body, such as compression or HTML injection.
+    /// The adapter reads and restores the candidate body, checking its bytes without using its
+    /// status. It skips empty bodies and streams without the original exact size hint.
+    /// Responses with copied extensions and requests other than the original cannot take it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if buffering the candidate body fails. In that case the body has been
+    /// consumed and the caller should return the error instead of sending the response.
+    pub async fn take(&self, response: &mut Response) -> laravel::Result<Option<RenderRecipe>> {
+        let Some((key, fingerprint)) = self.candidate(response) else {
+            return Ok(None);
+        };
+        let collected = Limited::new(std::mem::take(response.body_mut()), fingerprint.len)
+            .collect()
+            .await
+            .map_err(|error| {
+                fail(format!(
+                    "could not buffer the rendered response body: {error}"
+                ))
+            })?;
+        let trailers = collected.trailers().cloned();
+        let body = collected.to_bytes();
+        let matches = body.len() == fingerprint.len && blake3::hash(&body) == fingerprint.hash;
+        *response.body_mut() = if let Some(trailers) = trailers {
+            Body::new(Full::new(body).with_trailers(std::future::ready(Some(Ok(trailers)))))
+        } else {
+            Body::from(body)
+        };
+        if !matches {
+            return Ok(None);
+        }
+        let Some(recipes) = self.current_slot() else {
+            return Ok(None);
+        };
         let mut slot = recipes.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(&*slot, Slot::Recorded(key, _) if Arc::ptr_eq(key, response_key))
+        if matches!(&*slot, Slot::Recorded(recorded, _) if Arc::ptr_eq(recorded, &key))
             && let Slot::Recorded(_, recipe) = std::mem::take(&mut *slot)
         {
             *slot = Slot::Taken(Arc::from(recipe));
-            return Some(RenderRecipe(self.clone()));
+            return Ok(Some(RenderRecipe(self.clone())));
         }
-        None
+        Ok(None)
+    }
+
+    fn candidate(&self, response: &Response) -> Option<(Arc<()>, BodyFingerprint)> {
+        let recipes = self.current_slot()?;
+        let key = response.extensions().get::<ResponseKey>()?.0.as_ref()?;
+        let fingerprint = {
+            let slot = recipes.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let Slot::Recorded(recorded, recipe) = &*slot else {
+                return None;
+            };
+            if !Arc::ptr_eq(recorded, key) {
+                return None;
+            }
+            recipe.body
+        };
+        // Do not probe a streaming replacement or buffer beyond the original render's length.
+        if fingerprint.len == 0
+            || response.body().size_hint().exact() != Some(fingerprint.len as u64)
+        {
+            return None;
+        }
+        Some((Arc::clone(key), fingerprint))
     }
 }
 
@@ -234,7 +289,23 @@ impl Capture {
 /// The request retains one additional copy of the view data, shared layers, and markup.
 pub struct RenderRecipe(CaptureRenderRecipe);
 
+#[derive(Clone, Copy)]
+pub(crate) struct BodyFingerprint {
+    len: usize,
+    hash: blake3::Hash,
+}
+
+impl BodyFingerprint {
+    pub(crate) fn new(body: &[u8]) -> Self {
+        Self {
+            len: body.len(),
+            hash: blake3::hash(body),
+        }
+    }
+}
+
 pub(crate) struct CapturedRecipe {
+    pub(crate) body: BodyFingerprint,
     pub(crate) engine: BladeEngine,
     pub(crate) data: RecipeData,
 }
@@ -401,17 +472,20 @@ mod tests {
                 None
             };
             let before = SNAPSHOTS.get();
-            let response = next.run(request).await;
+            let mut response = next.run(request).await;
             if path == "/marked" {
                 let marker = marker.as_ref().unwrap();
                 let mut unrelated = Response::new("fallback response");
                 *unrelated.extensions_mut() = response.extensions().clone();
                 assert!(
-                    marker.take(&unrelated).is_none(),
+                    marker.take(&mut unrelated).await?.is_none(),
                     "copied extensions authorized fallback"
                 );
-                let recipe = marker.take(&response).expect("recorded response");
-                assert!(marker.take(&response).is_none());
+                let recipe = marker
+                    .take(&mut response)
+                    .await?
+                    .expect("recorded response");
+                assert!(marker.take(&mut response).await?.is_none());
                 assert_eq!(SNAPSHOTS.get(), before + 1);
 
                 // Replay must not use a later framework shared-data snapshot.
@@ -469,7 +543,9 @@ mod tests {
                     sentinel: weak,
                 });
             } else {
-                assert!(marker.and_then(|marker| marker.take(&response)).is_none());
+                if let Some(marker) = marker {
+                    assert!(marker.take(&mut response).await?.is_none());
+                }
                 assert_eq!(SNAPSHOTS.get(), before, "unexpected recipe for {path}");
             }
             Ok(response)
@@ -619,8 +695,11 @@ mod tests {
     impl Middleware for PlainTextMiddleware {
         async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
             let marker = CaptureRenderRecipe::install(&mut request)?;
-            let response = next.run(request).await;
-            let recipe = marker.take(&response).expect("recorded plain-text view");
+            let mut response = next.run(request).await;
+            let recipe = marker
+                .take(&mut response)
+                .await?
+                .expect("recorded plain-text view");
 
             // Even a later extension configuration that enables HTML cannot upgrade the recipe.
             self.0.store(false, Ordering::SeqCst);
@@ -697,22 +776,23 @@ mod tests {
             let path = request.path().to_owned();
             let marker = CaptureRenderRecipe::install(&mut request)?;
             laravel::context::add("probe", path.as_str());
-            let response = next.run(request).await;
-            let mut retained = self.0.lock().unwrap();
+            let mut response = next.run(request).await;
             match path.as_str() {
                 "/taken" => {
-                    let recipe = marker.take(&response).unwrap();
+                    let recipe = marker.take(&mut response).await?.unwrap();
                     recipe.with_request_context(|facts| {
                         assert_eq!(facts.context.get("probe").unwrap().as_str(), Some("/taken"));
                     })?;
-                    retained.taken = Some((Context::current().unwrap(), recipe));
+                    self.0.lock().unwrap().taken = Some((Context::current().unwrap(), recipe));
                 }
                 "/untaken" => {
                     assert!(response.extensions().get::<ResponseKey>().is_some());
-                    retained.untaken = Some((Context::current().unwrap(), marker, response));
+                    self.0.lock().unwrap().untaken =
+                        Some((Context::current().unwrap(), marker, response));
                     return Ok(Response::new("held for test"));
                 }
                 "/later" => {
+                    let retained = std::mem::take(&mut *self.0.lock().unwrap());
                     let (_, recipe) = retained.taken.as_ref().unwrap();
                     assert!(
                         recipe
@@ -720,9 +800,8 @@ mod tests {
                             .is_err()
                     );
                     assert!(recipe.render(&RequestContext::default()).is_err());
-                    let (_, marker, response) = retained.untaken.as_ref().unwrap();
-                    assert!(marker.take(response).is_none());
-                    *retained = Retained::default();
+                    let (_context, marker, mut response) = retained.untaken.unwrap();
+                    assert!(marker.take(&mut response).await?.is_none());
                 }
                 _ => unreachable!(),
             }
@@ -778,22 +857,24 @@ mod tests {
 
     async fn header_probe(mut request: Request) -> laravel::Result<Response> {
         let marker = CaptureRenderRecipe::install(&mut request)?;
-        let failed = RecordedView::new(
+        let mut failed = RecordedView::new(
             view("probe", ()).with_header("invalid header name", "bad"),
             &request,
         )
         .into_response();
         assert_eq!(failed.status().as_u16(), 500);
         assert!(failed.extensions().get::<PendingError>().is_some());
-        assert!(marker.take(&failed).is_none());
+        assert!(marker.take(&mut failed).await?.is_none());
         let recipes = marker.current_slot().unwrap();
         assert!(matches!(*recipes.0.lock().unwrap(), Slot::Empty));
 
-        let valid = RecordedView::new(view("probe", ()).with_status(500), &request).into_response();
+        let mut valid =
+            RecordedView::new(view("probe", ()).with_status(500), &request).into_response();
         assert_eq!(valid.status().as_u16(), 500);
         assert_eq!(
             marker
-                .take(&valid)
+                .take(&mut valid)
+                .await?
                 .unwrap()
                 .render(&RequestContext::default())?,
             RenderedView::Html(Html::raw("deliberate error page"))
@@ -822,5 +903,74 @@ mod tests {
         let response = app.get("/headers").await;
         response.assert_status(500);
         response.assert_see_html("deliberate error page");
+    }
+
+    #[derive(Clone, Copy)]
+    struct CheckBodyCapture;
+
+    impl Middleware for CheckBodyCapture {
+        async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+            let path = request.path().to_owned();
+            let marker = CaptureRenderRecipe::install(&mut request)?;
+            let mut response = next.run(request).await;
+            assert!(response.extensions().get::<ResponseKey>().is_some());
+            if response.status().as_u16() == 304 {
+                assert!(marker.take(&mut response).await?.is_none());
+            } else if path == "/rewritten" {
+                // Preserve both the live extension and the length to exercise the digest.
+                *response.body_mut() = Body::from("other");
+                assert!(marker.take(&mut response).await?.is_none());
+            } else {
+                if path == "/status" {
+                    response = response.with_status(201);
+                }
+                assert!(marker.take(&mut response).await?.is_some());
+                assert!(marker.take(&mut response).await?.is_none());
+            }
+            Ok(response)
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_unchanged_response_body_can_take_the_recipe() {
+        use laravel::http::middleware::CacheHeaders;
+        let root = tempfile::tempdir().unwrap();
+        let views = root.path().join("resources/views");
+        fs::create_dir_all(&views).unwrap();
+        fs::write(views.join("probe.blade.html"), "first").unwrap();
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_middleware(|global, _| {
+                global.append(CheckBodyCapture);
+            })
+            .with_views(|views, _| {
+                views.engine("blade.html", BladeEngine::new());
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    routes
+                        .get("/cached", probe)
+                        .middleware(CacheHeaders::new().etag());
+                    routes.get("/rewritten", probe);
+                    routes.get("/status", probe);
+                });
+            })
+            .create();
+
+        let initial = app.get("/cached").await;
+        initial.assert_ok();
+        assert_eq!(initial.text(), "first");
+        let conditional = app
+            .get("/cached")
+            .header("if-none-match", initial.header("etag").unwrap())
+            .await;
+        conditional.assert_status(304);
+        assert!(conditional.text().is_empty());
+        let rewritten = app.get("/rewritten").await;
+        rewritten.assert_ok();
+        assert_eq!(rewritten.text(), "other");
+        let changed_status = app.get("/status").await;
+        changed_status.assert_status(201);
+        assert_eq!(changed_status.text(), "first");
     }
 }

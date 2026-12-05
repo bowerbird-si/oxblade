@@ -28,7 +28,7 @@ use crate::{
     input,
     nested::{RenderedView, take_pending_render},
     pagination::{PaginationRuntime, template_value},
-    recipe::{Capture, CapturedRecipe, RecipeData},
+    recipe::{BodyFingerprint, Capture, CapturedRecipe, RecipeData},
     trust::{Layers, data_field},
     views::{EachInput, Operation, VIEW_OPERATION, operation_response, take_each_input},
 };
@@ -718,6 +718,7 @@ impl BladeEngine {
             && input::validate_map(&context).is_ok()
         {
             capture.record(CapturedRecipe {
+                body: BodyFingerprint::new(rendered.as_bytes()),
                 engine: self.for_replay(),
                 data: RecipeData {
                     name: name.into(),

@@ -18,6 +18,9 @@ mail = ["dep:oxblade-mail"]
 route-named = []
 
 [dependencies]
+axum = { version = "0.8", default-features = false }
+blake3 = "1"
+http-body-util = "0.1"
 laravel-rust = { version = "0.2", default-features = false }
 laravel_core = { package = "laravel-rust-core", version = "0.2", default-features = false }
 laravel-vite-rust = "0.1.1"
