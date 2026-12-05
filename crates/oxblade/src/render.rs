@@ -755,18 +755,27 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 BlockKind::Slot => return self.legacy_slot(args, body, eval, state),
                 BlockKind::Lang => {
-                    // Laravel's view factory shares one replacement list across nested blocks.
-                    self.translation_replacements = eval.arguments(args)?.into_iter().next();
-                    let (captured, flow) = self.capture(body, eval, state)?;
-                    if flow == Flow::CompleteRegion {
-                        return Ok(flow);
+                    // Successful translations share the replacement list, as Laravel does.
+                    // Failed captures must leave the preceding list intact.
+                    let replacements = eval.arguments(args)?.into_iter().next();
+                    let previous =
+                        std::mem::replace(&mut self.translation_replacements, replacements);
+                    let result = (|| {
+                        let (captured, flow) = self.capture(body, eval, state)?;
+                        if flow == Flow::CompleteRegion {
+                            return Ok(flow);
+                        }
+                        let mut values = vec![Value::string(
+                            captured.text.trim_matches(php_space).to_owned(),
+                        )];
+                        values.extend(self.translation_replacements.clone());
+                        self.write(out, &eval.function("__", values)?.display()?)?;
+                        Ok(flow)
+                    })();
+                    if result.is_err() || matches!(result, Ok(Flow::CompleteRegion)) {
+                        self.translation_replacements = previous;
                     }
-                    let mut values = vec![Value::string(
-                        captured.text.trim_matches(php_space).to_owned(),
-                    )];
-                    values.extend(self.translation_replacements.clone());
-                    self.write(out, &eval.function("__", values)?.display()?)?;
-                    return Ok(flow);
+                    return result;
                 }
             },
             NodeKind::PushIf(branches) => {
@@ -799,6 +808,28 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let mut captured = Buffer::default();
         let flow = self.scoped_nodes(nodes, eval, state, &mut captured)?;
         Ok((captured, flow))
+    }
+
+    // A lazy callback can catch the error and resume this same view. Keep durable
+    // writes to stacks, sections and fragments, but discard unfinished view setup.
+    fn recoverable_capture<'p>(
+        &mut self,
+        nodes: &'p [Node],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a, 'p>,
+    ) -> Result<(Buffer, Flow)> {
+        let pending_layouts = state.layouts.len();
+        let slots = self.slots.last().cloned();
+        let replacements = self.translation_replacements.clone();
+        let result = eval.with_capture_imports(|eval| self.capture(nodes, eval, state));
+        if result.is_err() {
+            state.layouts.truncate(pending_layouts);
+            if let Some((frame, previous)) = self.slots.last_mut().zip(slots) {
+                *frame = previous;
+            }
+            self.translation_replacements = replacements;
+        }
+        result
     }
 
     fn charge(&mut self, bytes: usize) -> Result<()> {

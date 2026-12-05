@@ -313,7 +313,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     let mut eval = eval.try_borrow_mut().map_err(|_| {
                         fault("cannot render a directive body during a directive helper call")
                     })?;
-                    let (captured, body_flow) = self.capture(nodes, &mut eval, state)?;
+                    let (captured, body_flow) =
+                        self.recoverable_capture(nodes, &mut eval, state)?;
                     flow = body_flow;
                     let text = Arc::new(captured.text);
                     budget

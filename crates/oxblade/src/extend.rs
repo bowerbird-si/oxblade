@@ -396,7 +396,8 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// still takes effect if an enclosing callback catches that error and recovers.
     ///
     /// The directive must write directly to the region body's output. Ordinary
-    /// control flow is allowed, but captures and separately rendered views are not.
+    /// control flow is allowed, but captures (including Rust stack writers) and
+    /// separately rendered views are not.
     /// A top-level lazy callback can render its body and then request completion.
     ///
     /// Returns a render error at the directive outside a region body, inside a
@@ -436,7 +437,7 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
         if self.region_state.is_none() {
             return Err(error("cannot complete a region outside a region body"));
         }
-        if !self.region_output {
+        if !self.region_output || self.stacks.is_capturing() {
             return Err(error("cannot complete a region inside a capture"));
         }
         let completion = self

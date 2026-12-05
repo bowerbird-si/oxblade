@@ -415,6 +415,18 @@ impl<'a> Evaluator<'a> {
         result
     }
 
+    pub(crate) fn with_capture_imports<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let imports = self.aliases.clone();
+        let result = run(self);
+        if result.is_err() {
+            self.aliases = imports;
+        }
+        result
+    }
+
     pub(crate) fn charge_iteration(&self) -> Result<()> {
         self.budget.charge_iteration()
     }

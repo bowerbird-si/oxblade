@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
@@ -207,12 +207,25 @@ impl StackState {
     }
 }
 
+// Keep outer captures active when a nested writer exits, even on unwind.
+struct CaptureGuard<'a> {
+    active: &'a Cell<bool>,
+    previous: bool,
+}
+
+impl Drop for CaptureGuard<'_> {
+    fn drop(&mut self) {
+        self.active.set(self.previous);
+    }
+}
+
 /// Access to the current render's stacks and explicit `@once` keys.
 pub struct StackContext<'r> {
     state: &'r StackStore,
     budget: &'r RenderBudget,
     depth: usize,
     double_encode: bool,
+    capturing: Cell<bool>,
 }
 
 impl<'r> StackContext<'r> {
@@ -227,7 +240,12 @@ impl<'r> StackContext<'r> {
             budget,
             depth,
             double_encode,
+            capturing: Cell::new(false),
         }
+    }
+
+    pub(crate) fn is_capturing(&self) -> bool {
+        self.capturing.get()
     }
 
     /// Captures output for a named `@stack`, with the same ordering as `@push`.
@@ -275,12 +293,18 @@ impl<'r> StackContext<'r> {
         self.state
             .read(|state| state.reserve_capture(stack, self.budget))?;
         let mut buffer = Buffer::default();
-        write(&mut DirectiveOutput {
-            parents: &mut buffer.parents,
-            text: &mut buffer.text,
-            budget: self.budget,
-            double_encode: self.double_encode,
-        })?;
+        {
+            let _capture = CaptureGuard {
+                active: &self.capturing,
+                previous: self.capturing.replace(true),
+            };
+            write(&mut DirectiveOutput {
+                parents: &mut buffer.parents,
+                text: &mut buffer.text,
+                budget: self.budget,
+                double_encode: self.double_encode,
+            })?;
+        }
         self.state
             .update(|state| state.add(self.depth, stack, buffer, prepend));
         Ok(())

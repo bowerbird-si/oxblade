@@ -22,7 +22,8 @@ Stacks, sections, fragments, component slots, separate view buffers and eager
 or lazy block bodies use captures instead. A request there errors at the
 directive's span without setting the completion flag. Interrupted captures
 cannot be safely published as stack entries, sections, slots or fragments, or
-handed to a callback that can replace their bytes.
+handed to a callback that can replace their bytes. This includes the Rust
+writers passed to `cx.stacks().push()` and `prepend()`.
 
 A top-level lazy callback can render its body and forward the captured HTML
 once without charging it again, then request completion. It can also skip the
@@ -30,6 +31,8 @@ capture entirely. Calling `Body::render()` after the request returns an error
 without evaluating the body or clearing the request. A caught capture error
 discards the failed output but does not refund work already charged. With a
 shared `RenderState`, completed pushes and once claims remain on the handle.
+Pending layout requests, import aliases, component slot contents and translation
+replacements are restored when a lazy capture fails and the caller recovers.
 Plain-text mode prohibits region body capture even for opted-in regions.
 
 The opt-in is part of the existing region registration in `CompileConfig` and

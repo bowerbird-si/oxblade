@@ -2212,3 +2212,172 @@ fn completion_composes_with_explicit_request_inheritance_and_nest() {
         format!("<main>{prefix}{child_bytes}</main>")
     );
 }
+
+#[test]
+fn rust_stack_writers_reject_completion_without_publishing_or_poisoning_the_context() {
+    use oxblade::engine::RenderState;
+
+    const PAGE: &str = "@part()<prefix/>@probe(false)<tail/>@endpart<caller/>";
+    const FINISH: &str = "@part()<prefix/>@probe(true)<tail/>@endpart<caller/>";
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", PAGE)
+            .view("finish", FINISH)
+            .view("consumer", "@stack('s')"),
+    )
+    .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+    .unwrap()
+    .directive_fn("probe", |args, out, cx| {
+        let rejected = |sink: &mut oxblade::extend::DirectiveOutput<'_>| {
+            sink.raw("<unpublished/>")?;
+            cx.complete_region()?;
+            sink.raw("<unreachable/>")
+        };
+        let finishing = matches!(args.get(0)?, Value::Bool(true));
+        let template = if finishing { FINISH } else { PAGE };
+        let stacks = cx.stacks();
+        for error in [
+            stacks.push("s", rejected).unwrap_err(),
+            stacks.prepend("s", rejected).unwrap_err(),
+        ] {
+            assert_eq!(error.kind, ErrorKind::Render);
+            assert!(error.message.contains("inside a capture"), "{error}");
+            assert!(
+                error
+                    .span
+                    .unwrap()
+                    .slice(template)
+                    .unwrap()
+                    .starts_with("@probe")
+            );
+        }
+        // Exiting an inner writer must restore the outer capture's restriction.
+        let error = stacks
+            .push("s", |_| {
+                assert!(stacks.prepend("s", rejected).is_err());
+                cx.complete_region()
+            })
+            .unwrap_err();
+        assert!(error.message.contains("inside a capture"), "{error}");
+
+        if finishing {
+            stacks.push("s", |sink| sink.raw("<published/>"))?;
+            cx.complete_region()?;
+        }
+        out.raw("<rejected/>")
+    })
+    .unwrap()
+    .build();
+
+    let shared = RenderState::new();
+    let request = || RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(shared.clone())),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("page", [], &request(), None).unwrap(),
+        "<prefix/><rejected/><tail/><caller/>"
+    );
+    assert_eq!(
+        env.render_layers("consumer", [], &request(), None).unwrap(),
+        ""
+    );
+    assert_eq!(
+        env.render_layers("finish", [], &request(), None).unwrap(),
+        "<prefix/><rejected/><caller/>"
+    );
+    assert_eq!(
+        env.render_layers("consumer", [], &request(), None).unwrap(),
+        "<published/>"
+    );
+}
+
+#[test]
+fn caught_inner_lang_error_preserves_outer_replacements() {
+    let source = concat!(
+        "@part()@lang({name: 'outer'})<O/>",
+        "@recover()@lang({name: 'inner'})<I/>@finishHere()@endlang\n",
+        "@endrecover\n@endlang\n@endpart<caller/>"
+    );
+    let env = rejected_completion_recovery(MemoryLoader::new())
+        .helper(
+            "__",
+            Arc::new(|args| {
+                let [text, Value::Map(replacements)] = args else {
+                    panic!("unexpected translation arguments");
+                };
+                let name = replacements["name"].as_str().unwrap();
+                Ok(Value::string(format!("{}:{name}", text.as_str().unwrap())))
+            }),
+        )
+        .build();
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "<O/>F:outer<caller/>"
+    );
+}
+
+#[test]
+fn caught_capture_error_discards_its_layout_requests() {
+    let env = rejected_completion_recovery(MemoryLoader::new().view("layout", "<layout/>")).build();
+    let source = concat!(
+        "@part()@extends('layout')<prefix/>",
+        "@recover()@extends('missing')@finishHere()@endrecover\n",
+        "<tail/>@endpart"
+    );
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "<prefix/>F<tail/>\n<layout/>"
+    );
+}
+
+#[test]
+fn caught_capture_error_discards_its_import_alias_changes() {
+    let env = rejected_completion_recovery(MemoryLoader::new())
+        .helper("package::outer", Arc::new(|_| Ok(Value::string("outer"))))
+        .helper("package::inner", Arc::new(|_| Ok(Value::string("inner"))))
+        .build();
+    let source = concat!(
+        "@part()@use(package::outer as msg)",
+        "@recover()@use(package::inner as msg)@finishHere()@endrecover\n",
+        "{{ msg() }}@endpart"
+    );
+    assert_eq!(env.render_str(source, ValueMap::new()).unwrap(), "Fouter");
+}
+
+#[test]
+fn caught_capture_error_restores_the_component_slot_frame() {
+    let env = rejected_completion_recovery(MemoryLoader::new().view(
+        "components.card",
+        "<card>{{ heading }}{{ extra ?? '' }}{{ slot }}</card>",
+    ))
+    .build();
+    let source = concat!(
+        "@part()<x-card><x-slot:heading><original/></x-slot:heading>",
+        "@recover()<x-slot:heading><replacement/></x-slot:heading>",
+        "<x-slot:extra><unpublished/></x-slot:extra>@finishHere()@endrecover\n",
+        "</x-card>@endpart"
+    );
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "<card><original/>F</card>"
+    );
+}
+
+fn rejected_completion_recovery(
+    loader: MemoryLoader,
+) -> oxblade::engine::EnvironmentBuilder<MemoryLoader> {
+    Environment::builder(loader)
+        .region_fn("part", "endpart", REG.allow_early_completion(), passthrough)
+        .unwrap()
+        .directive_fn("finishHere", |_, _, cx| cx.complete_region())
+        .unwrap()
+        .block_directive_fn_lazy("recover", "endrecover", |_, body, out, _| {
+            let error = body.render().unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Render);
+            assert!(error.message.contains("inside a capture"), "{error}");
+            assert!(error.span.is_some());
+            out.raw("F")
+        })
+        .unwrap()
+}
