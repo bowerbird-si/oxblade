@@ -6,9 +6,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-05
+
 ### Added
 
 - Register independent template regions with fresh body scope and revision-checked standalone rendering.
+  Identify a region extension with `region::Registration::new(id, version)`.
 - Register lazy Rust block directives with `block_directive_fn_lazy`. Their callbacks can
   render the body once or skip it entirely, including its side effects and render cost.
 - Configure tag namespace and directive renames in the migration CLI, with optional PHP argument
