@@ -9,7 +9,7 @@ use std::{
 use oxblade::{
     engine::{Environment, Limits, RenderBudget, RenderState, RequestContext},
     error::{ErrorKind, Result},
-    extend::PrefixComponentRender,
+    extend::{PrefixComponentRender, Site},
     loader::{Loader, MemoryLoader, Source},
     region::{RegionMode, RegionState, Registration, RenderedBody},
     value::{Value, ValueMap},
@@ -77,6 +77,119 @@ fn separate_child_contributes_to_layout_after_the_child_sections() {
     assert_eq!(
         render(&env, "page", &shared).unwrap(),
         "<head>YXACB</head><body><first>none</first><article/></body>"
+    );
+}
+
+#[test]
+fn nested_direct_prefix_components_share_stacks_and_once_like_includes() {
+    let views = MemoryLoader::new()
+        .view(
+            "include",
+            concat!(
+                "@extends('layout')@section('body')",
+                "@push('s')[before]@endpush\n",
+                "@include('child', { label: 'one', via_tag: false })",
+                "@push('s')[after]@endpush\n",
+                "@include('child', { label: 'two', via_tag: false })",
+                "@endsection",
+            ),
+        )
+        .view(
+            "prefix",
+            concat!(
+                "@extends('layout')@section('body')",
+                "@push('s')[before]@endpush\n",
+                r#"<oxwire:child label="one" :via_tag="true" />"#,
+                "@push('s')[after]@endpush\n",
+                r#"<oxwire:child label="two" :via_tag="true" />"#,
+                "@endsection",
+            ),
+        )
+        .view(
+            "child",
+            concat!(
+                "@prepend('s')[prepend-{{ label }}]@endprepend\n",
+                "@push('s')[child-{{ label }}]@endpush\n",
+                "@pushOnce('s', 'asset')[asset-{{ label }}]@endpushOnce\n",
+                "<article>{{ label }}@once<strong>once</strong>@endonce\n",
+                r#"@if(via_tag)<oxwire:grandchild :label="label" />"#,
+                "@else\n@include('grandchild', { label: label })@endif",
+                "</article>",
+            ),
+        )
+        .view(
+            "grandchild",
+            "@push('s')[grand-{{ label }}]@endpush<i>{{ label }}</i>",
+        )
+        .view(
+            "layout",
+            "<head>@stack('s')</head><main>@yield('body')</main>@push('s')[late]@endpush",
+        )
+        .view("stack", "@stack('s')");
+    let sites = Arc::new(Mutex::new(Vec::<Site>::new()));
+    let env = Arc::<Environment<MemoryLoader>>::new_cyclic(|env| {
+        let env = env.clone();
+        let sites = sites.clone();
+        Environment::builder(views)
+            .tag_namespace("oxwire", "wire")
+            .unwrap()
+            .component_prefix("wire", move |_, view, cx, out| {
+                sites.lock().unwrap().push(cx.site().unwrap());
+                let html = env.upgrade().unwrap().render_layers(
+                    view,
+                    [cx.data().clone()],
+                    cx.request(),
+                    None,
+                )?;
+                out.raw(&html)?;
+                Ok(PrefixComponentRender::Direct)
+            })
+            .build()
+    });
+
+    let include_request = request(&RenderState::new());
+    let prefix_request = request(&RenderState::new());
+    let include = render(env.as_ref(), "include", &include_request).unwrap();
+    let prefix = render(env.as_ref(), "prefix", &prefix_request).unwrap();
+    assert_eq!(include, prefix);
+    assert_eq!(
+        prefix,
+        concat!(
+            "<head>[prepend-two][prepend-one][before][after]",
+            "[child-one][asset-one][child-two][grand-one][grand-two]</head>",
+            "<main><article>one<strong>once</strong><i>one</i></article>",
+            "<article>two<i>two</i></article></main>",
+        )
+    );
+    let include_stack = render(env.as_ref(), "stack", &include_request).unwrap();
+    let prefix_stack = render(env.as_ref(), "stack", &prefix_request).unwrap();
+    assert_eq!(include_stack, prefix_stack);
+    assert!(prefix_stack.contains("[late]"));
+    {
+        let sites = sites.lock().unwrap();
+        assert_eq!(sites.len(), 4);
+        // Distinct child tags execute the same grandchild opener in the child view.
+        assert_ne!(sites[0], sites[2]);
+        assert_eq!(sites[1], sites[3]);
+    }
+
+    let no_handle = || RequestContext {
+        budget: Some(RenderBudget::new(Limits::default())),
+        ..Default::default()
+    };
+    // Includes still share one renderer. Separate component renders only share
+    // the budget, so their pushes stay local and each child executes its once body.
+    assert_eq!(
+        render(env.as_ref(), "include", &no_handle()).unwrap(),
+        include
+    );
+    assert_eq!(
+        render(env.as_ref(), "prefix", &no_handle()).unwrap(),
+        concat!(
+            "<head>[before][after]</head>",
+            "<main><article>one<strong>once</strong><i>one</i></article>",
+            "<article>two<strong>once</strong><i>two</i></article></main>",
+        )
     );
 }
 

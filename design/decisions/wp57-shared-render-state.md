@@ -34,6 +34,9 @@ finishes the child's nodes, including its section bodies, before it runs the
 layout. No inheritance change is needed. Stack grouping follows the existing
 Laravel depth order. Shared renders use the active response budget's view depth,
 so a nested callback render using that request has the depth of a nested view.
+Rendering a component view from a prefix-component handler with the same request
+and its attached state is the supported way to compose components with the same
+stack and once output as `@include`.
 Independent budgets have independent depth counters. HTML and plain-text renders
 use separate namespaces on the handle so a plain-text capture cannot become raw
 HTML in another environment. A host-level render-each keeps its section and
