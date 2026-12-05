@@ -43,6 +43,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap
+          # Ubuntu 24.04 runners restrict unprivileged user namespaces through AppArmor,
+          # which bubblewrap needs for its private network namespace.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           composer install --working-dir=conformance/php --no-interaction --no-progress --prefer-dist
       - uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
