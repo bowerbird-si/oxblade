@@ -104,7 +104,7 @@ rerun the template.
 use oxblade::{engine::Environment, extend::Body, loader::MemoryLoader};
 
 let blade = Environment::builder(MemoryLoader::new())
-    .block_directive_fn_lazy("show", "endshow", |args, body: Body, out, _| {
+    .block_directive_fn_lazy("show_when", "endshow_when", |args, body: Body, out, _| {
         if args.string(0)? == "yes" {
             let html = body.render()?;
             out.raw(html.as_str())?;
@@ -114,7 +114,7 @@ let blade = Environment::builder(MemoryLoader::new())
     .build();
 
 let html = blade.render_str(
-    "@show('no'){{ not_evaluated() }}@endshow",
+    "@show_when('no'){{ not_evaluated() }}@endshow_when",
     Default::default(),
 )?;
 assert!(html.is_empty());
@@ -125,6 +125,12 @@ body at that point, in the current view's nested block scope. A second call retu
 an error, even if the first call failed. The handle is borrowed for the callback,
 but the returned `Html` is owned and can be stored. Skipping the call skips the
 body's output, stack writes, `@once` keys, component renders and budget charges.
+In plain-text mode, eager blocks return an error, and lazy blocks can skip the
+body but cannot render it as trusted HTML.
+
+If a callback catches a body error, the captured output is discarded. Effects
+already completed, such as a push to a stack or marking an `@once` key, still
+apply. Work already charged to the render budget stays charged.
 
 The first write of the exact captured HTML with `out.raw(html.as_str())` reuses
 the capture's output charge. A copy, a repeated or transformed write, or a write

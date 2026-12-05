@@ -120,8 +120,13 @@ impl<'r> Body<'r> {
 
     /// Renders the body now, in a nested scope of the current view.
     ///
-    /// Not calling this method skips the body and its effects entirely. A second call
+    /// Not calling this method skips the body and its effects entirely. In a plain-text
+    /// render this method returns an error before executing the body. A second call
     /// returns a render error, even if the first call failed.
+    ///
+    /// Catching a body error discards its captured output but does not roll back
+    /// completed effects such as stack pushes or recorded `@once` keys. Work
+    /// already charged to the render budget stays charged.
     pub fn render(&self) -> Result<Html> {
         self.render
             .take()
@@ -497,6 +502,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// The body is trusted HTML. Forward it as-is with `out.raw(body.as_str())`. Its first
     /// unchanged write to this output is already charged, while any further writes cost bytes.
     /// A body that is discarded still costs the bytes it took to render.
+    /// Eager blocks return an error in plain-text renders instead of capturing unescaped text as HTML.
     pub fn block_directive_fn<F>(self, name: &str, end: &str, callback: F) -> Result<Self>
     where
         F: for<'r, 'a> Fn(
@@ -557,7 +563,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// use oxblade::{engine::Environment, extend::Body, loader::MemoryLoader};
     ///
     /// let blade = Environment::builder(MemoryLoader::new())
-    ///     .block_directive_fn_lazy("show", "endshow", |args, body: Body, out, _| {
+    ///     .block_directive_fn_lazy("show_when", "endshow_when", |args, body: Body, out, _| {
     ///         if args.string(0)? == "yes" {
     ///             out.raw(body.render()?.as_str())?;
     ///         }
@@ -565,7 +571,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     ///     })?
     ///     .build();
     /// assert_eq!(
-    ///     blade.render_str("@show('no'){{ not_evaluated() }}@endshow", Default::default())?,
+    ///     blade.render_str("@show_when('no'){{ not_evaluated() }}@endshow_when", Default::default())?,
     ///     ""
     /// );
     /// # Ok(())

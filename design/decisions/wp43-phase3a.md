@@ -14,7 +14,9 @@ before running it, so a second call errors even after a failed first call. The o
 the block's normal nested scope, at the time of the call. It shares stacks, once keys, component
 state and the render budget, and forwards ordinary loop control after the callback. Not calling
 it does no body work, which is what a cache hit needs. The returned HTML is owned and can be
-stored independently of the handle.
+stored independently of the handle. Plain-text renders cannot create this HTML capture.
+A caught error discards the captured output, not completed stack pushes, once keys or
+budget charges.
 
 As with [WP41](wp41.md), rendering charges for the capture even if it is discarded. The callback
 can forward the exact HTML once without a second charge. The writer holds the original allocation

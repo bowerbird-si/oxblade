@@ -94,6 +94,123 @@ fn second_render_errors_even_if_the_first_failed() {
 }
 
 #[test]
+fn caught_section_merge_errors_preserve_the_section_and_budget_charges() {
+    for (original, attempted, limit) in [
+        ("{{ 'A' }}", "@append", 4),
+        ("{{ 'A' }}@parent()", "@stop", 6),
+    ] {
+        let template = format!(
+            "@section('s'){original}@stop\n@recover()@section('s')<>{attempted}\n@endrecover\n@yield('s')"
+        );
+        let env = Environment::builder(MemoryLoader::new().view("page", template))
+            .block_directive_fn_lazy("recover", "endrecover", |_, body, _, cx| {
+                let error = body.render().unwrap_err();
+                assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+                // The failed charge changes nothing, but the original section, the
+                // new capture and any completed merge writes still cost bytes.
+                assert_eq!(cx.request().budget.as_ref().unwrap().remaining_output(), 1);
+                Ok(())
+            })
+            .unwrap()
+            .build();
+        let budget = RenderBudget::new(Limits {
+            output: limit,
+            ..Limits::default()
+        });
+        let request = RequestContext {
+            budget: Some(budget.clone()),
+            ..RequestContext::default()
+        };
+        assert_eq!(
+            env.render_layers("page", [Default::default()], &request, None)
+                .unwrap(),
+            "A"
+        );
+        assert_eq!(budget.remaining_output(), 0);
+    }
+}
+
+#[test]
+fn caught_body_error_keeps_completed_stack_push_and_once_key() {
+    let source = concat!(
+        "@recover()",
+        "@push('items')<item/>@endpush\n",
+        "@once('seen')<discarded/>@endonce\n",
+        "{{ 1 / 0 }}@endrecover\n",
+        "@stack('items')",
+        "@once('seen')<duplicate/>@endonce"
+    );
+    let env = Environment::builder(MemoryLoader::new())
+        .block_directive_fn_lazy("recover", "endrecover", |_, body, _, _| {
+            assert!(body.render().unwrap_err().message.contains("zero"));
+            Ok(())
+        })
+        .unwrap()
+        .build();
+    assert_eq!(
+        env.render_str(source, Default::default()).unwrap(),
+        "<item/>"
+    );
+}
+
+#[test]
+fn function_blocks_capture_escaped_html_but_not_plain_text() {
+    for plain_text in [false, true] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let env = Environment::builder(MemoryLoader::new())
+            .plain_text(plain_text)
+            .helper(
+                "probe",
+                Arc::new(move |args| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Ok(args[0].clone())
+                }),
+            )
+            .block_directive_fn("eager", "endeager", |_, html, out, _| {
+                out.raw(html.as_str())
+            })
+            .unwrap()
+            .block_directive_fn_lazy("lazy", "endlazy", |_, body, out, _| {
+                out.raw(body.render()?.as_str())
+            })
+            .unwrap()
+            .block_directive_fn_lazy("skipbody", "endskipbody", |_, _, out, _| out.raw("skip"))
+            .unwrap()
+            .build();
+        let data = || {
+            [("value".into(), Value::string("<a>&"))]
+                .into_iter()
+                .collect()
+        };
+        let expected = "&lt;a&gt;&amp;";
+        assert_eq!(
+            env.render_str("{{ value }}", data()).unwrap(),
+            if plain_text { "<a>&" } else { expected }
+        );
+        for template in [
+            "@eager(){{ probe(value) }}@endeager",
+            "@lazy(){{ probe(value) }}@endlazy",
+        ] {
+            let result = env.render_str(template, data());
+            if plain_text {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind, ErrorKind::Render);
+                assert!(error.message.contains("plain-text"), "{error}");
+            } else {
+                assert_eq!(result.unwrap(), expected);
+            }
+        }
+        assert_eq!(
+            env.render_str("@skipbody(){{ probe(value) }}@endskipbody", data())
+                .unwrap(),
+            "skip"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), if plain_text { 0 } else { 2 });
+    }
+}
+
+#[test]
 fn renders_in_the_current_scope_at_the_call_and_shares_stack_state() {
     let env = Environment::builder(MemoryLoader::new())
         .helper("identity", Arc::new(|args| Ok(args[0].clone())))

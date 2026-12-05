@@ -73,6 +73,19 @@ impl Buffer {
         self.parents
             .extend(other.parents.into_iter().map(|pos| pos + offset));
     }
+
+    fn append_reusing(&mut self, mut other: Self, buffers: &mut Vec<Self>) {
+        let offset = self.text.len();
+        self.text.push_str(&other.text);
+        self.parents
+            .extend(other.parents.drain(..).map(|pos| pos + offset));
+        other.text.clear();
+        // Keep only small reusable buffers. Large captures are charged but should not
+        // pin their peak capacity for the rest of the render.
+        if other.text.capacity() <= 4_096 {
+            buffers.push(other);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -735,18 +748,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(())
     }
 
-    fn append(&mut self, out: &mut Buffer, mut buffer: Buffer) -> Result<()> {
+    fn append(&mut self, out: &mut Buffer, buffer: Buffer) -> Result<()> {
         self.charge(buffer.text.len())?;
-        let offset = out.text.len();
-        out.text.push_str(&buffer.text);
-        out.parents
-            .extend(buffer.parents.drain(..).map(|pos| pos + offset));
-        buffer.text.clear();
-        // Keep only small reusable buffers. Large captures are charged but should not
-        // pin their peak capacity for the rest of the render.
-        if buffer.text.capacity() <= 4_096 {
-            self.buffers.push(buffer);
-        }
+        out.append_reusing(buffer, &mut self.buffers);
         Ok(())
     }
 
@@ -860,32 +864,36 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn section(&mut self, name: &str, capture: Buffer, end: &SectionEnd) -> Result<()> {
-        let Some(position) = self.sections.get_index_of(name) else {
+        let Some(existing) = self.sections.get_mut(name) else {
             self.sections.insert(name.to_owned(), capture);
             return Ok(());
         };
-        let existing = self.sections.shift_remove(name);
-        let capture = match (end, existing) {
-            (SectionEnd::Append, Some(mut existing)) => {
-                self.append(&mut existing, capture)?;
-                existing
+        match end {
+            SectionEnd::Append => {
+                self.budget.charge_output(capture.text.len())?;
+                existing.append_reusing(capture, &mut self.buffers);
             }
-            (SectionEnd::Overwrite, _) | (_, None) => capture,
-            (_, Some(existing)) if existing.parents.is_empty() => existing,
-            (_, Some(existing)) => {
-                let mut out = Buffer::default();
+            SectionEnd::Overwrite => *existing = capture,
+            _ if existing.parents.is_empty() => {}
+            _ => {
+                // Keep the original section until all charges and substitutions succeed.
+                // Charges for any completed writes still belong to this render.
+                let mut merged = Buffer::default();
                 let mut start = 0;
-                for position in existing.parents {
-                    self.write(&mut out, &existing.text[start..position])?;
-                    self.append(&mut out, capture.clone())?;
+                for &position in &existing.parents {
+                    let prefix = &existing.text[start..position];
+                    self.budget.charge_output(prefix.len())?;
+                    merged.text.push_str(prefix);
+                    self.budget.charge_output(capture.text.len())?;
+                    merged.append_reusing(capture.clone(), &mut self.buffers);
                     start = position;
                 }
-                self.write(&mut out, &existing.text[start..])?;
-                out
+                let suffix = &existing.text[start..];
+                self.budget.charge_output(suffix.len())?;
+                merged.text.push_str(suffix);
+                *existing = merged;
             }
-        };
-        self.sections
-            .shift_insert(position, name.to_owned(), capture);
+        }
         Ok(())
     }
 }

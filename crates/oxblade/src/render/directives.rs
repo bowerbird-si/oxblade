@@ -216,6 +216,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .ok_or_else(|| fault(format!("missing block directive `{name}`")))?;
         match callback {
             BlockCallback::Eager(callback) => {
+                if self.env.plain_text {
+                    return Err(fault(
+                        "a block directive cannot capture HTML in a plain-text render",
+                    ));
+                }
                 let (captured, flow) = self.capture(nodes, eval, state)?;
                 let body = crate::Html::new(captured.text);
                 let budget = CapturedBodyBudget {
@@ -275,6 +280,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 };
                 let mut flow = Flow::Normal;
                 let mut render = || {
+                    if self.env.plain_text {
+                        return Err(fault(
+                            "a block directive cannot capture HTML in a plain-text render",
+                        ));
+                    }
                     let mut eval = eval.try_borrow_mut().map_err(|_| {
                         fault("cannot render a directive body during a directive helper call")
                     })?;

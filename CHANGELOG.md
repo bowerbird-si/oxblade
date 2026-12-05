@@ -14,6 +14,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Prevent `block_directive_fn` and `block_directive_fn_lazy` from capturing unescaped
+  plain-text output as trusted HTML.
+- Preserve the original section if a section append or parent substitution fails.
 - Optimized `@extends` pages now count the entry view toward `Limits::depth`, as the general
   renderer already did. A nested render that previously fit exactly may now hit the depth limit
   and render its fallback if one is provided.
