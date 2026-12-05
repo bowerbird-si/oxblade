@@ -515,6 +515,13 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     }
 
     pub(crate) fn clear_inline(&mut self, name: &str) -> Result<()> {
+        if self.0.directives.is_region_directive(name) {
+            return Err(Error::new(
+                ErrorKind::Compile,
+                format!("cannot register directive `@{name}`: this name belongs to a region"),
+                None,
+            ));
+        }
         if self.0.directives.is_block_closer(name) {
             return Err(Error::new(
                 ErrorKind::Compile,
@@ -538,6 +545,15 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             format!("else{name}"),
             format!("end{name}"),
         ] {
+            if self.0.directives.is_region_directive(&candidate) {
+                return Err(Error::new(
+                    ErrorKind::Compile,
+                    format!(
+                        "cannot register condition `@{name}`: `@{candidate}` belongs to a region"
+                    ),
+                    None,
+                ));
+            }
             if self.0.directives.is_block_closer(&candidate) {
                 return Err(Error::new(
                     ErrorKind::Compile,

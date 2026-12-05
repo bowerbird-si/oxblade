@@ -50,7 +50,7 @@ pub(crate) fn compile(
         text: text.into_owned(),
         mapping: Vec::new(),
     };
-    let mut tokens = match expansion.tokens(tokens, 0) {
+    let tokens = match expansion.tokens(tokens, 0) {
         Ok(tokens) => tokens,
         Err(error) => {
             let file = add_source(sources, source, expansion.text)?;
@@ -68,17 +68,10 @@ pub(crate) fn compile(
     }
     let prepared = Source::new(&source.name, expansion.text);
     let input = region_input(source, &prepared.text, Some((&tokens, &expansion.mapping)));
-    let registered = sources
-        .add_revision(input.revision, &prepared.name, &prepared.text)
-        .ok_or_else(source_limit)?;
-    sources.map_generated(registered, expansion.mapping);
-    if file != registered {
-        for token in &mut tokens {
-            map_token_spans(token, |span| span.file = registered);
-        }
-    }
-    compile_prepared(loader, &prepared, registered, table, Some(input), || {
-        Program::compile_tokens(registered, &prepared.text, table, &tokens)
+    let file = add_source(sources, source, prepared.text.as_ref())?;
+    sources.map_generated(file, expansion.mapping);
+    compile_prepared(loader, &prepared, file, table, Some(input), || {
+        Program::compile_tokens(file, &prepared.text, table, &tokens)
     })
 }
 
@@ -92,13 +85,7 @@ fn compile_plain(
     let input = table
         .has_regions()
         .then(|| region_input(source, text, None));
-    let file = if let Some(input) = input {
-        sources
-            .add_revision(input.revision, &source.name, text)
-            .ok_or_else(source_limit)?
-    } else {
-        add_source(sources, source, text)?
-    };
+    let file = add_source(sources, source, text)?;
     let transformed;
     let prepared = if text == source.text.as_ref() {
         source
@@ -342,31 +329,28 @@ impl Expansion<'_> {
 }
 
 fn shifted(mut token: Token, offset: u32) -> Token {
-    map_token_spans(&mut token, |span| {
+    fn shift(span: &mut Span, offset: u32) {
         span.start += offset;
         span.end += offset;
-    });
-    token
-}
-
-fn map_token_spans(token: &mut Token, map: impl Fn(&mut Span)) {
-    map(&mut token.span);
+    }
+    shift(&mut token.span, offset);
     match &mut token.kind {
         TokenKind::Directive(_, Some(span))
         | TokenKind::Echo(_, span)
         | TokenKind::Verbatim(span)
         | TokenKind::Code(span)
         | TokenKind::Php(span)
-        | TokenKind::RawPhp(span) => map(span),
+        | TokenKind::RawPhp(span) => shift(span, offset),
         TokenKind::Escaped { head, arguments } => {
-            map(head);
+            shift(head, offset);
             if let Some(arguments) = arguments {
-                map(arguments);
+                shift(arguments, offset);
             }
         }
-        TokenKind::Tag(tag) => map(&mut tag.attributes),
+        TokenKind::Tag(tag) => shift(&mut tag.attributes, offset),
         _ => {}
     }
+    token
 }
 
 fn substitute(template: &str, raw_args: Option<Span>, call: Span, text: &str) -> Result<String> {

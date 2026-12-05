@@ -2336,6 +2336,7 @@ let env = Environment::builder(loader)
             let capture = region.render_body_plain(ValueMap::new())?;
             region.out().write_body(capture)
         })
+    .unwrap()
     .build();
 
 assert_eq!(env.render("page", ValueMap::new()).unwrap(), "<p>Body</p>");
@@ -2344,7 +2345,9 @@ assert_eq!(env.render("page", ValueMap::new()).unwrap(), "<p>Body</p>");
 Register the same pair on the Laravel `BladeEngine` or through its `extend` builder or
 package extension snapshot. The pair is case-sensitive and both directives consume a
 following newline. Unregistered region spellings remain literal text, like other unknown
-directives. Register distinct names for the opener and closer.
+directives. Register distinct names for the opener and closer. Neither name may
+overlap another directive or any of a custom condition's derived names. A replacement
+region pair may reuse names from an earlier region registration.
 
 - `Region::mode` identifies inline and standalone invocations. Inline callbacks can inspect
   the invocation before calling `eval_caller_args`. A standalone entry has no caller scope.
@@ -2355,8 +2358,9 @@ directives. Register distinct names for the opener and closer.
   argument API. Use `region_scope` to declare the body and overlay shape to the checker.
   The checker marks opener evaluation as runtime-dependent because callbacks choose its scope.
   Isolated includes and components inside a region keep request facts but inherit neither
-  its package bindings nor the application’s shared view layers. The checker treats
-  the request user as optional.
+  its package bindings nor the application’s shared view layers. Without a definite
+  binding of the same name, the checker treats the request user as possibly absent.
+  Use `user ?? "guest"` or guard the read with `isset(user)`.
 - `Region::selection` yields a storable selector only for a trusted catalogue key registered
   at boot with `region_view`. Keep that value in trusted mount state, distinct from
   application tokens received over the wire. `Environment::render_region` reopens the key
@@ -2380,9 +2384,9 @@ directives. Register distinct names for the opener and closer.
   the effective response budget.
   HTML writes and repeats are charged. Forwarding a charged capture with `write_body` consumes
   it without charging the same budget a second time.
-- Shared loader caches distinguish programs by the effective region directive pairs and
-  registration IDs and versions in `CompileConfig`, plus ordinary directive newline
-  rules and condition names. The cache also checks source, diagnostic mapping and span
+- Shared loader caches add the effective region directive pairs and their registration
+  IDs and versions to the ordinary parser settings in `CompileConfig`.
+  The cache also checks source, diagnostic mapping and span
   file ID. Renders and precompile use the same cache path. Bump the
   registration version when lowering rules change. Environments without region
   registrations keep the previous compilation keys and output bytes.

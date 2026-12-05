@@ -252,20 +252,51 @@ impl<'r, 'a> RegionPrologue<'r, 'a> {
 impl<L: Loader> EnvironmentBuilder<L> {
     /// Registers a case-sensitive region pair. A later overlapping region pair replaces it.
     ///
-    /// The two directive names must be distinct. Regions take precedence over other custom
-    /// directives of the same spelling. Openers and closers consume their following newline.
+    /// Openers and closers consume their following newline.
+    ///
+    /// # Errors
+    ///
+    /// Rejects identical names or names already used by a non-region directive.
     pub fn region_fn(
         mut self,
         open: &str,
         close: &str,
         registration: Registration,
         callback: impl for<'r, 'a> Fn(&mut Region<'r, 'a>) -> Result<()> + Send + Sync + 'static,
-    ) -> Self {
+    ) -> Result<Self> {
+        use crate::ast::DirectiveName::{RegionClose, RegionOpen};
+
+        if open == close {
+            return Err(Error::new(
+                ErrorKind::Compile,
+                format!("region directive `@{open}` cannot close with its own name"),
+                None,
+            ));
+        }
+        for name in [open, close] {
+            if matches!(self.0.directives.resolve(name), Some(directive)
+                if !matches!(directive, RegionOpen(..) | RegionClose(_)))
+            {
+                return Err(Error::new(
+                    ErrorKind::Compile,
+                    format!("cannot register region `@{open}`: `@{name}` is already a directive"),
+                    None,
+                ));
+            }
+        }
         self.0.directives.register_region(open, close, registration);
-        Arc::make_mut(&mut self.0.extensions)
+        let extensions = Arc::make_mut(&mut self.0.extensions);
+        extensions.regions.retain(|name, _| {
+            self.0
+                .directives
+                .compile_config
+                .regions()
+                .contains_key(name)
+        });
+        extensions
             .regions
             .insert(open.to_owned(), Arc::new(callback));
-        self
+        Ok(self)
     }
 
     /// Registers a logical loader key in the trusted source catalogue.

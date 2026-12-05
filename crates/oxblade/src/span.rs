@@ -63,7 +63,6 @@ struct File {
 #[derive(Debug, Default)]
 pub struct SourceMap {
     files: Vec<File>,
-    revisions: std::collections::HashMap<[u8; 32], FileId>,
 }
 
 impl SourceMap {
@@ -98,22 +97,6 @@ impl SourceMap {
             generated: Vec::new(),
         });
         Some(id)
-    }
-
-    // The compiler revision covers the name, authored and prepared text, and
-    // generated token and diagnostic mappings. Reuse an ID only for that input.
-    pub(crate) fn add_revision(
-        &mut self,
-        revision: [u8; 32],
-        name: &str,
-        text: &str,
-    ) -> Option<FileId> {
-        if let Some(&file) = self.revisions.get(&revision) {
-            return Some(file);
-        }
-        let file = self.add(name, text)?;
-        self.revisions.insert(revision, file);
-        Some(file)
     }
 
     pub(crate) fn map_generated(&mut self, id: FileId, mapping: Vec<(std::ops::Range<u32>, u32)>) {

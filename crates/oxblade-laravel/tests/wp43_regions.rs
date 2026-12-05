@@ -42,6 +42,7 @@ impl ServiceProvider for Package {
                     },
                     package_region,
                 )
+                .unwrap()
                 .region_scope(
                     "pkg",
                     Scope::from([("package_data".into(), TypeDesc::String)]),

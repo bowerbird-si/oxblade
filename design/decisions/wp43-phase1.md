@@ -18,9 +18,9 @@
   source, and request facts. The prologue can add bindings and change the region state.
   Stacks, sections and once keys are shared with the enclosing render. Slot capture and
   component-local state do not leak across the boundary. Each standalone entry starts anew.
-- Phase 4 uses the shared loader cache and [WP40's compile configuration][config]. The effective
-  directive pairs, registration IDs and versions, and ordinary lexer registrations are
-  part of `CompileConfig`.
+- Phase 4 uses the shared loader cache and [WP40's compile configuration][config].
+  Add effective region directive pairs, registration IDs and versions to WP54's ordinary
+  parser settings. Both region names participate in directive collision checks.
   Source transforms also key the original revision and generated token and diagnostic mappings.
   Both normal rendering and precompile reuse compatible programs across environments. The
   Finder replaces superseded transformed inputs in the same compile slot, comparing the
@@ -28,13 +28,18 @@
   region registration. Generated errors map
   to the template directive call site. Prepare and precompiler hooks diagnose against their
   resulting source text because those hooks do not return an origin map.
+- The renderer uses WP54's exact-source program index for all renders. Two texts with the
+  same diagnostic name keep their own programs and spans, so revisiting the first text
+  preserves implicit `@once` without dropping the second text.
 - Request callbacks can access host-only typed values on the response budget handle. This
   leaves the public `RequestContext` struct layout intact. Callback requests carry the
   actual budget even when the caller supplied no handle. Each body execution, including
   an empty repeat, consumes one expansion unit before running its prologue.
 - Both opener evaluation sites share the labeled and spanned argument path from phase 2.
   The checker validates the declared body scope and defers the opener's scope to the
-  package. Lazy blocks and early region completion remain separate phases.
+  package. It reports an unguarded read of the possibly absent request user unless the
+  package or child binds that name definitely. Lazy blocks and early region completion
+  remain separate phases.
 
 [design]: https://github.com/bowerbird-si/oxblade/pull/50
 [config]: https://github.com/bowerbird-si/oxblade/pull/48

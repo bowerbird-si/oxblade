@@ -346,6 +346,7 @@ mod tests {
                     panic!("unknown entries must not invoke a callback");
                 },
             )
+            .unwrap()
             .build();
         let source = env.loader.load("page").unwrap();
         let program = env.cached_program(&source, FileId(0)).unwrap();

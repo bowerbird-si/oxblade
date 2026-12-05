@@ -70,6 +70,10 @@ impl DirectiveTable {
         self.block_ends.contains(name)
     }
 
+    pub(crate) fn is_region_directive(&self, name: &str) -> bool {
+        self.compile_config.regions().contains_key(name) || self.region_closers.contains(name)
+    }
+
     pub(crate) fn register_region(
         &mut self,
         open: &str,

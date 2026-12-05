@@ -24,6 +24,85 @@ const REG: Registration = Registration {
     version: "1",
 };
 
+#[test]
+fn region_names_cannot_collide_with_other_directives_in_either_order() {
+    let builder = || Environment::builder(MemoryLoader::new());
+    let region = |name, on_open| {
+        if on_open {
+            (name, "endpart")
+        } else {
+            ("part", name)
+        }
+    };
+    for on_open in [false, true] {
+        for name in ["visible", "unlessvisible", "elsevisible", "endvisible"] {
+            let (open, close) = region(name, on_open);
+            assert_eq!(
+                builder()
+                    .condition("visible", || true)
+                    .unwrap()
+                    .region_fn(open, close, REG, passthrough)
+                    .err()
+                    .unwrap()
+                    .kind,
+                ErrorKind::Compile,
+            );
+            assert_eq!(
+                builder()
+                    .region_fn(open, close, REG, passthrough)
+                    .unwrap()
+                    .condition_helper("visible")
+                    .err()
+                    .unwrap()
+                    .kind,
+                ErrorKind::Compile,
+            );
+        }
+        for name in ["opener", "closer"] {
+            let (open, close) = region(name, on_open);
+            assert!(
+                builder()
+                    .block_directive_fn("opener", "closer", |_, _, _, _| Ok(()))
+                    .unwrap()
+                    .region_fn(open, close, REG, passthrough)
+                    .is_err()
+            );
+            assert!(
+                builder()
+                    .region_fn(open, close, REG, passthrough)
+                    .unwrap()
+                    .block_directive_fn("opener", "closer", |_, _, _, _| Ok(()))
+                    .is_err()
+            );
+        }
+        let (open, close) = region("badge", on_open);
+        assert!(
+            builder()
+                .directive_helper("badge", true)
+                .unwrap()
+                .region_fn(open, close, REG, passthrough)
+                .is_err()
+        );
+        assert!(
+            builder()
+                .region_fn(open, close, REG, passthrough)
+                .unwrap()
+                .directive_helper("badge", true)
+                .is_err()
+        );
+    }
+    assert!(
+        builder()
+            .region_fn("part", "part", REG, passthrough)
+            .is_err()
+    );
+    assert!(
+        builder()
+            .region_fn("part", "ENDIF", REG, passthrough)
+            .is_err()
+    );
+}
+
 fn passthrough(region: &mut Region<'_, '_>) -> Result<()> {
     let capture = region.render_body_plain(ValueMap::new())?;
     region.out().write_body(capture)
@@ -108,6 +187,7 @@ fn cold_entry_uses_only_the_body_scope_and_host_request() {
             })?;
             region.out().write_body(capture)
         })
+        .unwrap()
         .build();
         (env, selection)
     };
@@ -152,6 +232,7 @@ fn cold_entry_uses_only_the_body_scope_and_host_request() {
             },
             passthrough,
         )
+        .unwrap()
         .build();
     assert_eq!(
         updated
@@ -166,6 +247,7 @@ fn cold_entry_uses_only_the_body_scope_and_host_request() {
 fn lexes_only_registered_pairs_and_rejects_malformed_or_cross_region_flow() {
     let env = Environment::builder(MemoryLoader::new())
         .region_fn("part", "endpart", REG, passthrough)
+        .unwrap()
         .build();
     let source = "{{-- @part() --}}@verbatim @part() @endpart @endverbatim @@part() @part(){{ 'ok' }}@endpart";
     assert_eq!(
@@ -259,6 +341,7 @@ fn nested_entries_share_once_stacks_and_state_and_keep_the_slot_defining_view() 
         })?;
         region.out().write_body(capture)
     })
+    .unwrap()
     .build();
     assert_eq!(
         env.render("page", ValueMap::new()).unwrap(),
@@ -311,6 +394,7 @@ fn generated_and_anonymous_sources_need_real_catalogue_keys() {
         }
         passthrough(region)
     })
+    .unwrap()
     .build();
     assert_eq!(
         env.render_str("@part(){{ 'string' }}@endpart", ValueMap::new())
@@ -359,7 +443,9 @@ fn captures_unwind_errors_and_charge_skips_writes_and_rewrites() {
             _ => passthrough(region),
         }
     })
+    .unwrap()
     .region_fn("skipPart", "endSkipPart", REG, |_| Ok(()))
+    .unwrap()
     .build();
     let request = |output, depth| RequestContext {
         budget: Some(RenderBudget::new(Limits {
@@ -475,6 +561,7 @@ fn region_cache_is_shared_across_environments_and_the_precompile_path() {
     let source = loader.load("test").unwrap();
     let precompile = Environment::builder(loader.clone())
         .region_fn("part", "endpart", REG, passthrough)
+        .unwrap()
         .build();
     assert!(precompile.compile_views(["test"]).is_empty());
     let compiled = precompile
@@ -486,6 +573,7 @@ fn region_cache_is_shared_across_environments_and_the_precompile_path() {
             region.out().raw("new callback:")?;
             passthrough(region)
         })
+        .unwrap()
         .build();
     assert_eq!(
         render.render("test", ValueMap::new()).unwrap(),
@@ -535,6 +623,7 @@ fn shared_cache_key_includes_each_registration_field_and_only_effective_pairs() 
     ] {
         let env = Environment::builder(loader.clone())
             .region_fn(open, close, reg, passthrough)
+            .unwrap()
             .build();
         assert_eq!(
             env.render("test", ValueMap::new()).unwrap(),
@@ -544,8 +633,11 @@ fn shared_cache_key_includes_each_registration_field_and_only_effective_pairs() 
     assert_eq!(loader.compiled.borrow().len(), 5);
     let replaced = Environment::builder(loader.clone())
         .region_fn("part", "endother", REG, passthrough)
+        .unwrap()
         .region_fn("other", "endpart", REG, passthrough)
+        .unwrap()
         .region_fn("part", "endpart", REG, passthrough)
+        .unwrap()
         .build();
     assert_eq!(
         replaced.render("test", ValueMap::new()).unwrap(),
@@ -579,6 +671,7 @@ fn transformed_programs_have_distinct_revisions_for_identical_text_with_differen
                 }
                 passthrough(region)
             })
+            .unwrap()
             .build()
     };
     let left = build("\n@part(){{ 'X' }}@endpart", "");
@@ -630,6 +723,7 @@ fn standalone_precharges_before_open_and_finalizes_its_own_layout() {
             }
             passthrough(region)
         })
+        .unwrap()
         .build();
     assert_eq!(
         env.render("page", ValueMap::new()).unwrap(),
@@ -671,6 +765,7 @@ fn generated_region_errors_point_to_the_transform_call_and_keep_region_frames() 
         .directive("generate", "@part()\n{{ missing }}@endpart")
         .unwrap()
         .region_fn("part", "endpart", REG, passthrough)
+        .unwrap()
         .build();
     let err = env.render("page", ValueMap::new()).unwrap_err();
     assert!(err.message.contains("page:2:2"), "{err:?}");
@@ -688,11 +783,13 @@ fn saved_selection_rejects_changed_closer_and_compile_config() {
             *record.lock().unwrap() = region.selection().cloned();
             passthrough(region)
         })
+        .unwrap()
         .build();
     warm.render("page", ValueMap::new()).unwrap();
     let selection = saved.lock().unwrap().take().unwrap();
     let moved = build()
         .region_fn("part", "finish", REG, passthrough)
+        .unwrap()
         .build();
     assert_eq!(
         moved.render("page", ValueMap::new()).unwrap(),
@@ -700,7 +797,9 @@ fn saved_selection_rejects_changed_closer_and_compile_config() {
     );
     let unrelated = build()
         .region_fn("part", "endpart", REG, passthrough)
+        .unwrap()
         .condition("unused_condition", || true)
+        .unwrap()
         .build();
     for env in [moved, unrelated] {
         assert_eq!(
@@ -736,6 +835,7 @@ fn opaque_anonymous_lookup_cannot_relabel_an_equal_catalogued_source() {
                 region.out().raw(prefix)?;
                 passthrough(region)
             })
+            .unwrap()
     };
     assert_eq!(
         build().build().render("page", ValueMap::new()).unwrap(),
@@ -758,8 +858,11 @@ fn region_cache_distinguishes_ordinary_directives_newlines_and_conditions() {
         .views
         .borrow_mut()
         .insert("test".into(), "[@badge()\n@visible()<b>yes</b>@endvisible]");
-    let build =
-        || Environment::builder(loader.clone()).region_fn("part", "endpart", REG, passthrough);
+    let build = || {
+        Environment::builder(loader.clone())
+            .region_fn("part", "endpart", REG, passthrough)
+            .unwrap()
+    };
     assert_eq!(
         build().build().render("test", ValueMap::new()).unwrap(),
         "[@badge()\n@visible()<b>yes</b>@endvisible]"
@@ -786,6 +889,7 @@ fn region_cache_distinguishes_ordinary_directives_newlines_and_conditions() {
     assert_eq!(
         build()
             .condition("visible", || true)
+            .unwrap()
             .build()
             .render("test", ValueMap::new())
             .unwrap(),
@@ -808,6 +912,7 @@ fn empty_repeated_bodies_charge_before_running_the_prologue() {
             }
             Ok(())
         })
+        .unwrap()
         .build();
     let request = RequestContext {
         budget: Some(RenderBudget::new(Limits {
@@ -854,6 +959,7 @@ fn checker_defers_region_opener_scope_but_checks_the_declared_body() {
             })?;
             region.out().write_body(captured)
         })
+        .unwrap()
         .build();
     let text = "@part(title: title){{ title }}@endpart";
     let mut sources = SourceMap::new();
@@ -891,6 +997,7 @@ fn default_callback_requests_share_limits_with_nested_standalone_entry() {
                 }
                 passthrough(region)
             })
+            .unwrap()
             .build();
     inner.render("inner", ValueMap::new()).unwrap();
     let selection = saved.lock().unwrap().take().unwrap();
@@ -922,6 +1029,7 @@ fn default_callback_requests_share_limits_with_nested_standalone_entry() {
                 assert_eq!(error.kind, ErrorKind::Limit);
                 passthrough(region)
             })
+            .unwrap()
             .build();
     // The failed nested selection precharges one entry before failing on depth.
     assert_eq!(outer.render("page", ValueMap::new()).unwrap(), "");
@@ -956,6 +1064,7 @@ fn region_openers_expose_phase_two_labels_and_spans_at_both_eval_sites() {
             })?;
             region.out().write_body(body)
         })
+        .unwrap()
         .build();
     assert_eq!(
         env.render_str(TEXT, scope("title", "caller")).unwrap(),
@@ -982,6 +1091,7 @@ fn isolated_children_keep_request_facts_without_inheriting_package_data() {
         })?;
         region.out().write_body(body)
     })
+    .unwrap()
     .build();
 
     let request = RequestContext {
@@ -1015,6 +1125,7 @@ fn checker_does_not_inherit_the_application_shared_scope_inside_isolated_region_
 
     let env = Environment::builder(MemoryLoader::new())
         .region_fn("part", "endpart", REG, passthrough)
+        .unwrap()
         .build();
     let mut sources = SourceMap::new();
     let root = env
@@ -1069,6 +1180,7 @@ fn default_region_body_charges_loop_expansion_to_the_callback_budget() {
         assert_eq!(region.budget().remaining_expansion(), 0);
         region.out().write_body(body)
     })
+    .unwrap()
     .build();
 
     assert_eq!(env.render("page", ValueMap::new()).unwrap(), "123:0");
@@ -1089,6 +1201,7 @@ fn precompile_rejects_code_transfers_in_expression_blocks_without_a_loop() {
             ),
     )
     .region_fn("part", "endpart", REG, passthrough)
+    .unwrap()
     .build();
 
     assert!(env.compile_views(["valid"]).is_empty());
@@ -1109,7 +1222,7 @@ fn precompile_rejects_code_transfers_in_expression_blocks_without_a_loop() {
 }
 
 #[test]
-fn unused_region_preserves_implicit_once_across_evicted_source_variants() {
+fn same_named_sources_render_in_order_with_or_without_regions() {
     struct AliasedSources {
         generated: bool,
     }
@@ -1121,6 +1234,10 @@ fn unused_region_preserves_implicit_once_across_evicted_source_variants() {
                     "page",
                     "@include('a')@include('b')@include('a')",
                 )),
+                "region" => Ok(Source::new(
+                    "region",
+                    "@part()@include('a')@include('b')@include('a')@endpart",
+                )),
                 "a" => Ok(Source::new(
                     "aliased",
                     if self.generated {
@@ -1129,7 +1246,7 @@ fn unused_region_preserves_implicit_once_across_evicted_source_variants() {
                         "@once()<b>A</b>@endonce"
                     },
                 )),
-                "b" => Ok(Source::new("aliased", "{{-- nothing --}}")),
+                "b" => Ok(Source::new("aliased", "<b>B</b>")),
                 _ => Err(missing_view(name)),
             }
         }
@@ -1148,74 +1265,129 @@ fn unused_region_preserves_implicit_once_across_evicted_source_variants() {
         };
         let legacy = build().build().render("page", ValueMap::new()).unwrap();
         let registered = build()
-            .region_fn("unusedPart", "endUnusedPart", REG, |_| {
-                panic!("unused directive")
-            })
-            .build()
-            .render("page", ValueMap::new())
-            .unwrap();
-        assert_eq!(legacy, "<b>A</b>");
-        assert_eq!(registered, legacy, "generated: {generated}");
+            .region_fn("part", "endpart", REG, passthrough)
+            .unwrap()
+            .build();
+        assert_eq!(legacy, "<b>A</b><b>B</b>");
+        for page in ["page", "region"] {
+            assert_eq!(
+                registered.render(page, ValueMap::new()).unwrap(),
+                legacy,
+                "{page}, generated: {generated}"
+            );
+        }
     }
 }
 
 #[test]
-fn checker_models_the_optional_request_user_inside_an_isolated_region_child() {
+fn isolated_region_checker_distinguishes_absent_request_user_from_definite_bindings() {
     use oxblade::{
         ast::Template,
         check::{Checker, ComponentDefinition, DiagnosticKind, Resolver, Scope},
         shape::{TypeDesc, TypeRegistry},
     };
 
-    struct Child(Template);
+    struct Child {
+        template: Template,
+        package_scope: Scope,
+    }
+
     impl Resolver for Child {
         fn include(&self, name: &str) -> Option<&Template> {
-            (name == "child").then_some(&self.0)
+            (name == "child").then_some(&self.template)
         }
 
         fn component(&self, _: &str) -> Option<ComponentDefinition<'_>> {
             None
         }
+
+        fn region_scope(&self, _: &str) -> Option<&Scope> {
+            Some(&self.package_scope)
+        }
     }
 
-    let page = "@part()@includeIsolated('child')@endpart";
-    let child = "{{ user }}";
-    let env = Environment::builder(MemoryLoader::new().view("page", page).view("child", child))
-        .region_fn("part", "endpart", REG, passthrough)
-        .build();
-    let mut sources = SourceMap::new();
-    let page = env
-        .parse_source(&Source::new("page", page), &mut sources)
-        .unwrap();
-    let child = env
-        .parse_source(&Source::new("child", child), &mut sources)
-        .unwrap();
-    assert!(page.errors.is_empty() && child.errors.is_empty());
-    let resolver = Child(child.template);
     let types = TypeRegistry::default();
-    let mut checker = Checker::new(&types, &sources, &resolver);
-    // The host can describe the request-user type without making other app data visible.
-    checker.shared.insert("user".into(), TypeDesc::String);
-    let report = checker.check(&page.template, &Scope::new());
-    assert!(
-        !report
-            .diagnostics
-            .iter()
-            .any(|issue| issue.kind == DiagnosticKind::Error),
-        "{report:?}"
-    );
     let request = RequestContext {
         user: Some(Value::string("Ada")),
         ..Default::default()
     };
-    assert_eq!(
-        env.render_layers("page", [], &request, None).unwrap(),
-        "Ada"
-    );
-    assert_eq!(
-        env.render("page", ValueMap::new()).unwrap_err().kind,
-        ErrorKind::Render
-    );
+    for (body, child, package_user, expected) in [
+        (
+            "@includeIsolated('child')",
+            "{{ user ?? 'guest' }}",
+            None,
+            Some(("Ada", "guest")),
+        ),
+        ("@includeIsolated('child')", "{{ user }}", None, None),
+        (
+            "@includeIsolated('child', { user: 'explicit' })",
+            "{{ user }}",
+            None,
+            Some(("explicit", "explicit")),
+        ),
+        (
+            "{{ user }}",
+            "",
+            Some("package"),
+            Some(("package", "package")),
+        ),
+    ] {
+        let page = format!("@part(){body}@endpart");
+        let env = Environment::builder(
+            MemoryLoader::new()
+                .view("page", page.as_str())
+                .view("child", child),
+        )
+        .region_fn("part", "endpart", REG, move |region| {
+            let capture = region.render_body_plain(
+                package_user.map_or_else(ValueMap::new, |user| scope("user", user)),
+            )?;
+            region.out().write_body(capture)
+        })
+        .unwrap()
+        .build();
+        let mut sources = SourceMap::new();
+        let page = env
+            .parse_source(&Source::new("page", page), &mut sources)
+            .unwrap();
+        let child = env
+            .parse_source(&Source::new("child", child), &mut sources)
+            .unwrap();
+        assert!(page.errors.is_empty() && child.errors.is_empty());
+        let resolver = Child {
+            template: child.template,
+            package_scope: package_user.map_or_else(Scope::new, |_| {
+                Scope::from([("user".into(), TypeDesc::String)])
+            }),
+        };
+        let mut checker = Checker::new(&types, &sources, &resolver);
+        checker.shared.insert("user".into(), TypeDesc::String);
+        let report = checker.check(&page.template, &Scope::new());
+        let errors = report
+            .diagnostics
+            .iter()
+            .filter(|issue| issue.kind == DiagnosticKind::Error)
+            .map(|issue| issue.code)
+            .collect::<Vec<&str>>();
+        if let Some((authenticated, guest)) = expected {
+            assert!(errors.is_empty(), "{body}: {report:?}");
+            assert_eq!(
+                env.render_layers("page", [], &request, None).unwrap(),
+                authenticated
+            );
+            assert_eq!(env.render("page", ValueMap::new()).unwrap(), guest);
+        } else {
+            assert_eq!(errors, ["absent-access"], "{report:?}");
+            assert_eq!(
+                env.render_layers("page", [], &request, None).unwrap(),
+                "Ada"
+            );
+            assert_eq!(
+                env.render("page", ValueMap::new()).unwrap_err().kind,
+                ErrorKind::Render
+            );
+        }
+    }
 }
 
 #[test]
@@ -1250,6 +1422,7 @@ fn default_request_charges_both_region_opener_evaluation_sites() {
         assert_eq!(after_caller - region.budget().remaining_expansion(), 3);
         region.out().write_body(capture)
     })
+    .unwrap()
     .build();
     assert_eq!(env.render("page", ValueMap::new()).unwrap(), "");
 }

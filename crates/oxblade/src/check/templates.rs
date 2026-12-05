@@ -677,7 +677,7 @@ impl Run<'_, '_> {
             .bindings
             .get("user")
             .map_or(Ty::Any, |ty| Ty::shape(ty.clone(), Direction::Serialize));
-        scope.bind("user".into(), user.optional(), false);
+        scope.bind("user".into(), Ty::Absent(Box::new(user)), false);
         scope
     }
 

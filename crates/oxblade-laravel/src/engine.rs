@@ -37,7 +37,9 @@ const MAIL_THEME: &str = "__oxblade_mail_theme";
 
 type AssetResolver = Arc<dyn Fn(&str) -> String + Send + Sync>;
 type Extension = Box<
-    dyn for<'a> Fn(EnvironmentBuilder<FinderLoader<'a>>) -> EnvironmentBuilder<FinderLoader<'a>>
+    dyn for<'a> Fn(
+            EnvironmentBuilder<FinderLoader<'a>>,
+        ) -> oxblade::error::Result<EnvironmentBuilder<FinderLoader<'a>>>
         + Send
         + Sync,
 >;
@@ -175,9 +177,8 @@ impl BladeEngine {
 
     /// Configures core extensions, such as class components, composers or directives.
     ///
-    /// The callback runs after package extensions when configuring a render. Tag namespaces
-    /// and block directive pairs are part of the compilation cache key. Other compilation settings must
-    /// be stable for the lifetime of the engine so that cached programs can be reused.
+    /// The callback runs after package extensions when configuring a render. Parser-affecting
+    /// registrations are part of the compilation cache key.
     pub fn extend(
         mut self,
         configure: impl for<'a> Fn(
@@ -187,16 +188,18 @@ impl BladeEngine {
         + Sync
         + 'static,
     ) -> Self {
-        self.extensions.push(Box::new(configure));
+        self.extensions
+            .push(Box::new(move |builder| Ok(configure(builder))));
         self
     }
 
     /// Registers an independently renderable region directive pair.
     ///
     /// Register trusted loader keys with `extend(|builder| builder.region_view(...))`.
-    /// Packages can make both registrations in their extension snapshot.
+    /// Packages can make both registrations in their extension snapshot. Collisions with
+    /// another directive are reported when the engine configures rendering or checking.
     pub fn region_fn(
-        self,
+        mut self,
         open: &str,
         close: &str,
         registration: oxblade::region::Registration,
@@ -210,10 +213,11 @@ impl BladeEngine {
         let open = open.to_owned();
         let close = close.to_owned();
         let callback = Arc::new(callback);
-        self.extend(move |builder| {
+        self.extensions.push(Box::new(move |builder| {
             let callback = Arc::clone(&callback);
             builder.region_fn(&open, &close, registration, move |region| callback(region))
-        })
+        }));
+        self
     }
 
     /// Registers an application handler for a component tag prefix.
@@ -268,7 +272,7 @@ impl BladeEngine {
     pub(crate) fn configure<'a>(
         &self,
         mut builder: EnvironmentBuilder<FinderLoader<'a>>,
-    ) -> EnvironmentBuilder<FinderLoader<'a>> {
+    ) -> oxblade::error::Result<EnvironmentBuilder<FinderLoader<'a>>> {
         if let Some(extensions) = self.package_extensions.get() {
             builder = builder.with_registrations_from(extensions);
         }
@@ -282,9 +286,9 @@ impl BladeEngine {
             builder = builder.service(name, Arc::clone(factory));
         }
         for extension in &self.extensions {
-            builder = extension(builder);
+            builder = extension(builder)?;
         }
-        builder
+        Ok(builder)
     }
 
     /// Exposes a boot-resolved service as serializable view data for `@inject`.
@@ -364,7 +368,10 @@ impl Engine for BladeEngine {
             .map_err(|error| {
                 TemplateError::new(message(&error), template.path()).caused_by(error)
             })?;
-        let env = self.configure(builder).build();
+        let env = self
+            .configure(builder)
+            .map_err(|error| TemplateError::new(message(&error), template.path()).caused_by(error))?
+            .build();
         if source_layers
             .markup
             .iter()

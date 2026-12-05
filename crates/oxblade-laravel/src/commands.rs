@@ -107,7 +107,9 @@ impl<'a> BladeCheck<'a> {
             .map_err(|error| fail(crate::finder::message(&error)))?
             .debug_directives(config.app.debug);
         let env = match engine {
-            Some(engine) => engine.configure(builder),
+            Some(engine) => engine
+                .configure(builder)
+                .map_err(|error| fail(crate::finder::message(&error)))?,
             None => builder,
         }
         .build();

@@ -382,6 +382,7 @@ mod tests {
                 },
                 |_| Ok(()),
             )
+            .unwrap()
             .build();
 
         // All originals prepare to identical text but their selection revisions differ.
