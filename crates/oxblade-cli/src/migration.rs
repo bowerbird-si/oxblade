@@ -928,7 +928,7 @@ fn directive_args(
                 ));
             }
             let v = t.optional_expr(arg(0)?)?;
-            if v.ty == Ty::Collection {
+            if v.ty.is_php_collection() && v.ty.required_collection() == v.ty {
                 return Ok(format!("(|_| 'set')({})", v.code));
             }
             if matches!(v.ty, Ty::List | Ty::Map) {
@@ -1090,7 +1090,7 @@ fn encoded(t: &mut Translator<'_>, e: &Expression<'_>) -> Result<String> {
         let method = t.raw(&m.method).to_ascii_lowercase();
         if method == "filter" || method == "reject" {
             let receiver = t.expr(m.object)?;
-            if matches!(receiver.ty, Ty::Collection | Ty::OptionalCollection) {
+            if receiver.ty.is_php_collection() {
                 return Ok(t.expr(e)?.code);
             }
             let args = t.arguments(&m.argument_list)?;

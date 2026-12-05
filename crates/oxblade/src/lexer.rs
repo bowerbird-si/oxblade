@@ -9,7 +9,7 @@ use crate::{
     loader::CompileConfig,
     span::{FileId, Span},
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 mod ends;
 mod tag_shape;
@@ -18,9 +18,7 @@ use ends::{Ends, Scan};
 /// Registered names that extend the built-in directive inventory.
 #[derive(Clone, Debug, Default)]
 pub struct DirectiveTable {
-    directives: HashMap<String, bool>,
     block_ends: HashSet<String>,
-    conditions: HashSet<String>,
     pub(crate) compile_config: CompileConfig,
 }
 
@@ -39,12 +37,13 @@ impl DirectiveTable {
         if self.compile_config.remove_block_directive(name) {
             self.update_block_ends();
         }
-        self.directives.insert(name.to_owned(), consumes_newline);
+        self.compile_config
+            .set_inline_directive(name, consumes_newline);
     }
 
     /// Registers a case-sensitive condition and recognizes its unless, else and end forms.
     pub fn register_condition(&mut self, name: &str) {
-        self.conditions.insert(name.to_owned());
+        self.compile_config.register_condition(name);
     }
 
     pub(crate) fn register_exact_directive(&mut self, name: &str, consumes_newline: bool) {
@@ -52,7 +51,7 @@ impl DirectiveTable {
     }
 
     pub(crate) fn register_block_directive(&mut self, name: &str, end: &str) {
-        self.directives.remove(name);
+        self.compile_config.remove_inline_directive(name);
         self.compile_config.set_block_directive(name, end);
         self.update_block_ends();
     }
@@ -70,20 +69,16 @@ impl DirectiveTable {
         self.block_ends.contains(name)
     }
 
-    pub(crate) fn register_exact_condition(&mut self, name: &str) {
-        self.register_condition(name);
-    }
-
     /// Looks up a directive without its leading @, respecting the registration's case rules.
     pub fn resolve(&self, name: &str) -> Option<DirectiveName> {
         use DirectiveName::*;
-        if self.directives.contains_key(name) {
+        if self.compile_config.inline_directives().contains_key(name) {
             return Some(Custom(name.to_owned()));
         }
         if let Some(end) = self.compile_config.block_directives().get(name) {
             return Some(CustomBlock(name.to_owned(), end.clone()));
         }
-        if self.conditions.contains(name) {
+        if self.compile_config.conditions().contains(name) {
             return Some(Condition(name.to_owned()));
         }
         for (prefix, variant) in [
@@ -93,7 +88,7 @@ impl DirectiveTable {
         ] {
             if let Some(base) = name
                 .strip_prefix(prefix)
-                .filter(|base| self.conditions.contains(*base))
+                .filter(|base| self.compile_config.conditions().contains(*base))
             {
                 return Some(variant(base.to_owned()));
             }
@@ -108,7 +103,12 @@ impl DirectiveTable {
     pub(crate) fn whole_tag(&self, name: &DirectiveName, arguments: bool) -> bool {
         use DirectiveName::*;
         match name {
-            Custom(name) => self.directives.get(name).copied().unwrap_or(false),
+            Custom(name) => self
+                .compile_config
+                .inline_directives()
+                .get(name)
+                .copied()
+                .unwrap_or(false),
             Class | Style | Extends | ExtendsFirst | Switch | Verbatim | Endverbatim | Endphp
             | Endcode => false,
             Php => arguments,

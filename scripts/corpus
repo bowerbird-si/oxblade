@@ -165,10 +165,11 @@ def oracle_command():
         if Path(path).exists() for arg in ("--ro-bind", path, path)
     ]
     # No host workspace, home, /etc, socket, or network is visible to template PHP.
-    # A private /tmp holds Laravel's compiled views; only the trusted oracle and Blade files are mounted.
+    # Only /tmp is writable storage. The individual device mounts remain usable.
     return [
         bwrap, "--unshare-all", "--die-with-parent", "--clearenv", *system,
-        "--dev", "/dev", "--size", str(32 * 1024 * 1024), "--tmpfs", "/tmp", "--chdir", "/tmp",
+        "--dev", "/dev", "--remount-ro", "/dev",
+        "--size", str(32 * 1024 * 1024), "--tmpfs", "/tmp", "--chdir", "/tmp",
         "--setenv", "LC_ALL", "C", "--setenv", "TZ", "UTC",
         "--ro-bind", ROOT / "conformance/php/render.php", "/oracle/render.php",
         "--ro-bind", ROOT / "conformance/php/fixtures.php", "/oracle/fixtures.php",
@@ -199,6 +200,20 @@ def oracle_render(oracle, stage, root, file, tag, scratch):
     if result.code == 2 or result.err.startswith(("bwrap:", "prlimit:", "Warning: PHP Startup:")):
         raise RuntimeError(f"oracle infrastructure failure: {result.err.strip()}")
     return "oracle_skipped", b"", result.err
+
+
+def check_oracle_storage(oracle, originals, scratch):
+    """Check mount permissions and the scratch quota through the actual PHP oracle."""
+    probe = Path("storage.blade.php")
+    (originals / probe).write_text(
+        "@if(disk_total_space('/tmp') === 33554432.0 && is_writable('/tmp') "
+        "&& !is_writable('/') && !is_writable('/upstream') "
+        "&& !is_writable('/dev') && !is_writable('/dev/shm') "
+        "&& is_writable('/dev/null')) capped @else unexpected @endif"
+    )
+    result = oracle_render(oracle, originals, Path(), probe, "", scratch)
+    if result[:2] != ("ok", b"capped "):
+        raise RuntimeError(f"oracle storage smoke test failed: {result}")
 
 
 def view_context(file, originals):
@@ -386,6 +401,7 @@ def main():
             result = oracle_render(oracle, originals, Path(), isolation.relative_to(originals), "", scratch)
             if result[:2] != ("ok", b"isolated "):
                 raise RuntimeError(f"oracle isolation smoke test failed: {result}")
+            check_oracle_storage(oracle, originals, scratch)
             probe = Path("components/probe.blade.php")
             (originals / probe).write_text("@props(['word' => 'ok']){{ $word }}")
             result = oracle_render(oracle, originals, Path(), probe, "probe", scratch)

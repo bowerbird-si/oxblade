@@ -655,12 +655,14 @@ impl<L: Loader> EnvironmentBuilder<L> {
     }
 
     /// Registers a custom block condition backed by a boolean helper.
-    pub fn condition_helper(mut self, name: &str) -> Self {
+    ///
+    /// Returns an error if its name or a derived name already closes a block directive.
+    pub fn condition_helper(mut self, name: &str) -> Result<Self> {
+        self.register_condition_name(name)?;
         let extensions = Arc::make_mut(&mut self.0.extensions);
         extensions.conditions.shift_remove(name);
         extensions.legacy_conditions.insert(name.to_owned());
-        self.0.directives.register_condition(name);
-        self
+        Ok(self)
     }
 
     /// Shares a translator across renders. A request can select its own locale.

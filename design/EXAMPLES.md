@@ -1948,7 +1948,7 @@ Both render:
 <p>Closed</p>
 ```
 
-Registered in PHP with `Blade::directive('money', fn ($e) => "<?php echo number_format($e, 2).' €'; ?>")` and `Blade::if('weekend', fn ($day) => in_array($day, ['Sat', 'Sun'], true))`; in Rust with `.directive("money", "{{ number_format({0}, 2) }} €")` and `.condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))`.
+Registered in PHP with `Blade::directive('money', fn ($e) => "<?php echo number_format($e, 2).' €'; ?>")` and `Blade::if('weekend', fn ($day) => in_array($day, ['Sat', 'Sun'], true))`; in Rust with `.directive("money", "{{ number_format({0}, 2) }} €")` and `.condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))?`.
 
 ## Fragments, pagination and debugging
 

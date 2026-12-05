@@ -135,6 +135,12 @@ impl Translator<'_> {
             return Err(NULL_SAFE);
         }
         let operation = operation?;
+        if receiver.ty.group_item().is_some() {
+            return Err(Issue(
+                "collection-proxy",
+                "perform this higher-order operation in the view model to preserve the nested collections",
+            ));
+        }
         if !built_in_collection && !explicit_collection {
             return Err(RECEIVER);
         }

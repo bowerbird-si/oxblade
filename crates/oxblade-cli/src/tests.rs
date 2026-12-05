@@ -939,3 +939,5 @@ fn interpolated_named_css_keys_match_laravel() {
 mod wp50;
 
 mod wp53;
+
+mod wp54;

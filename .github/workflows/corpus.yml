@@ -13,8 +13,7 @@ on:
       - 'Cargo.lock'
       - 'Cargo.toml'
       - 'rust-toolchain.toml'
-  schedule:
-    - cron: '41 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read

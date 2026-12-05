@@ -89,7 +89,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     request: &'e RequestContext<'a>,
     sources: SourceMap,
     plain_sources: Vec<Source>,
-    programs: HashMap<String, Arc<Program>>,
+    programs: HashMap<Source, Arc<Program>>,
     included: HashMap<String, Rc<Source>>,
     component_targets: HashMap<String, components::Target>,
     frames: Vec<Frame>,
@@ -171,7 +171,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             if program.read_only || program.read_only_layout.is_some() {
                 return self.render_read_only(source, program, layers);
             }
-            self.programs.insert(source.name.clone(), program);
+            self.programs.insert(source.clone(), program);
             self.plain_sources.push(source.clone());
         }
         let evaluator = self
@@ -255,7 +255,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn program(&mut self, source: &Source) -> Result<Arc<Program>> {
-        if let Some(program) = self.programs.get(&source.name) {
+        if let Some(program) = self.programs.get(source) {
             return Ok(Arc::clone(program));
         }
         let program = if self.env.has_source_transforms() {
@@ -268,8 +268,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.plain_sources.push(source.clone());
             result?
         };
-        self.programs
-            .insert(source.name.clone(), Arc::clone(&program));
+        self.programs.insert(source.clone(), Arc::clone(&program));
         Ok(program)
     }
 

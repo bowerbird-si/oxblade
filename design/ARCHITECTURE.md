@@ -84,7 +84,11 @@ crate root.
 - A registered function block lexes as a custom opener carrying its expected closing name, and a
   closing token. The parser lowers it to `NodeKind::Block` with `BlockKind::Custom` so compiler
   passes and the checker still visit its nested nodes. The opaque `CompileConfig` carries the
-  opener/closer pairs so shared loaders partition the program cache by block syntax.
+  inline names and newline policy, condition names (which determine their derived names), block
+  opener/closer pairs, tag namespaces and the component tag setting. Shared loaders partition the
+  program cache by all of these rules. Render-local cache keys use the exact source name and text
+  so different views with the same diagnostic name have distinct spans and returning views keep
+  their original spans.
 - Custom function directives reuse the call parser's `ExprKind::NamedArgument`. The evaluator
   pairs the original expression slice with ordered values for the callback, so labels and spans
   are available without adding metadata to `Value` or changing evaluator dispatch.

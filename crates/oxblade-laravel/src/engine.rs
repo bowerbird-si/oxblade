@@ -230,7 +230,9 @@ impl BladeEngine {
     }
 
     pub(crate) fn boot_packages(&self, config: &Config) -> laravel::Result<()> {
-        if let Some(extensions) = crate::packages::build(config) {
+        if let Some(extensions) =
+            crate::packages::build(config).map_err(|error| crate::fail(message(&error)))?
+        {
             self.package_extensions
                 .set(extensions)
                 .map_err(|_| crate::fail("Blade package extensions already booted"))?;
@@ -322,7 +324,10 @@ impl Engine for BladeEngine {
                 .debug_directives(template.debug())
                 .shared_layers(3)
                 .plain_text(template.is_plain_text() && mail == MailFormat::Html)
-                .condition_helper("feature"),
+                .condition_helper("feature")
+                .map_err(|error| {
+                    TemplateError::new(message(&error), template.path()).caused_by(error)
+                })?,
             self,
             template,
             #[cfg(feature = "mail")]

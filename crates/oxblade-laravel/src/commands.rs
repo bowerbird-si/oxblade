@@ -104,6 +104,7 @@ impl<'a> BladeCheck<'a> {
         let mut parse_failures = Vec::new();
         let builder = Environment::builder(FinderLoader::for_check())
             .condition_helper("feature")
+            .map_err(|error| fail(crate::finder::message(&error)))?
             .debug_directives(config.app.debug);
         let env = match engine {
             Some(engine) => engine.configure(builder),

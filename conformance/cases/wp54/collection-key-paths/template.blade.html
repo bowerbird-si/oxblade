@@ -1,0 +1,5 @@
+{{ php::json_encode(arr::except({ person: { name: 'Ada', internal: 'staff' } }, 'person.internal')) }}
+{{ php::json_encode(arr::except({ 'person.internal': 'literal', person: { name: 'Ada', internal: 'staff' } }, 'person.internal')) }}
+{{ php::json_encode([]) }}
+{{ php::json_encode({ 'person.internal': 'literal' }) }}
+{{ php::echo({ person: { internal: 'staff' } }.get('person.internal', 'missing')) }}|{{ if { person: { internal: 'staff' } }.has('person.internal') { 'present' } else { 'absent' } }}

@@ -38,11 +38,13 @@ pub fn register_blade_extensions(
     }
 }
 
-pub(crate) fn build(config: &Config) -> Option<BladeExtensions> {
-    let extensions = config.get::<PackageExtensions>()?;
-    let mut builder = Environment::builder(MemoryLoader::new()).condition_helper("feature");
+pub(crate) fn build(config: &Config) -> oxblade::error::Result<Option<BladeExtensions>> {
+    let Some(extensions) = config.get::<PackageExtensions>() else {
+        return Ok(None);
+    };
+    let mut builder = Environment::builder(MemoryLoader::new()).condition_helper("feature")?;
     for configure in &extensions.0 {
         builder = configure(builder, config);
     }
-    Some(builder)
+    Ok(Some(builder))
 }

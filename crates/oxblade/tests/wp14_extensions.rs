@@ -133,7 +133,9 @@ fn function_directives_receive_typed_values_request_and_output_budget() {
 fn typed_conditions_support_all_block_forms_and_explicit_checks() {
     let env = Environment::builder(Views(&[]))
         .condition("valid", |key: &str, count: i64| key == "x" && count > 0)
+        .unwrap()
         .condition("enabled", || true)
+        .unwrap()
         .build();
     assert_eq!(
         env.render_str(
@@ -308,6 +310,7 @@ fn checks_generated_directive_body_conditions_and_composer_shapes() {
         .directive("increment", "{{ {0} + 1 }}")
         .unwrap()
         .condition("valid", |count: i64| count > 0)
+        .unwrap()
         .composer(["view"], |_| Label {
             label: "abc".into(),
         })

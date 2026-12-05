@@ -1,0 +1,5 @@
+{{ php::json_encode(['a']) }}|{{ php::json_encode({ '1': 'b' }) }}|{{ php::json_encode({ '1': 'b' }) }}|{{ php::json_encode({ '1': 'b' }) }}
+@foreach(group in php::collection_chunk(php::array_slice(['a', 'b', 'c'], 1, None, true), 1)){{ php::json_encode(group) }}@endforeach
+@foreach((key, group) in php::array_slice(php::collection_chunk(php::array_slice(['a', 'b', 'c'], 1, None, true), 1), 1, None, true).values()){{ key }}:{{ php::json_encode(group) }}@endforeach
+@let(groups = php::collection_chunk(['a', 'b'], 1))
+{{ php::json_encode(groups.get(0)) }}||{{ php::json_encode({ '1': 'b' }) }}

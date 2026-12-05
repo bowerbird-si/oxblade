@@ -269,12 +269,21 @@ fn rejects_inline_and_closer_collisions_in_both_registration_orders() {
     }
 }
 
-#[derive(Clone, Default)]
-struct SourceCache(Rc<RefCell<HashMap<CompileConfig, Arc<Program>>>>);
+#[derive(Clone)]
+struct SourceCache(
+    Rc<RefCell<HashMap<CompileConfig, Arc<Program>>>>,
+    &'static str,
+);
+
+impl Default for SourceCache {
+    fn default() -> Self {
+        Self(Default::default(), "@persist<p/>@endpersist @end_other")
+    }
+}
 
 impl Loader for SourceCache {
     fn load(&self, name: &str) -> Result<Source> {
-        Ok(Source::new(name, "@persist<p/>@endpersist @end_other"))
+        Ok(Source::new(name, self.1))
     }
 
     fn compile_with_config(
@@ -337,7 +346,7 @@ fn shared_loader_caches_by_block_names_and_closers_across_environments() {
 }
 
 #[test]
-fn replacing_a_block_with_an_inline_opener_restores_the_default_cache_config() {
+fn replacing_a_block_with_an_inline_opener_leaves_only_the_inline_settings() {
     let loader = SourceCache::default();
     let env = Environment::builder(loader.clone())
         .block_directive_fn("persist", "endpersist", |_, _, _, _| Ok(()))
@@ -349,5 +358,118 @@ fn replacing_a_block_with_an_inline_opener_restores_the_default_cache_config() {
         env.render("page", Default::default()).unwrap(),
         "<inline><p/>@endpersist @end_other"
     );
-    assert!(loader.0.borrow().contains_key(&CompileConfig::default()));
+    assert!(!loader.0.borrow().contains_key(&CompileConfig::default()));
+    let inline_only = Environment::builder(loader.clone())
+        .directive_fn("persist", |_, out, _| out.raw("<inline>"))
+        .unwrap()
+        .build();
+    assert_eq!(
+        inline_only.render("page", Default::default()).unwrap(),
+        "<inline><p/>@endpersist @end_other"
+    );
+    assert_eq!(loader.0.borrow().len(), 1);
+}
+
+#[test]
+fn shared_loader_caches_inline_names_and_newline_policy() {
+    fn render(loader: SourceCache, registration: Option<bool>) -> String {
+        let builder = Environment::builder(loader);
+        let builder = match registration {
+            None => builder,
+            Some(true) => builder
+                .directive_fn("stamp", |_, out, _| out.raw("OK"))
+                .unwrap(),
+            Some(false) => builder
+                .helper(
+                    "stamp",
+                    std::sync::Arc::new(|_| Ok(oxblade::value::Value::string("OK"))),
+                )
+                .directive_helper("stamp", false)
+                .unwrap(),
+        };
+        builder.build().render("page", Default::default()).unwrap()
+    }
+
+    let fresh = || SourceCache(Default::default(), "@stamp\ntail");
+    let warm = fresh();
+    assert_eq!(render(warm.clone(), None), "@stamp\ntail");
+    assert!(warm.0.borrow().contains_key(&CompileConfig::default()));
+    for (registration, expected) in [(Some(true), "OKtail"), (Some(false), "OK\ntail")] {
+        assert_eq!(render(fresh(), registration), expected);
+        assert_eq!(render(warm.clone(), registration), expected);
+    }
+    assert_eq!(warm.0.borrow().len(), 3);
+}
+
+#[test]
+fn shared_loader_caches_conditions_and_their_derived_names() {
+    let source = "@unlessflag no @elseflag yes @endflag";
+    let warm = SourceCache(Default::default(), source);
+    let plain = Environment::builder(warm.clone()).build();
+    assert_eq!(plain.render("page", Default::default()).unwrap(), source);
+    let condition = |loader| {
+        Environment::builder(loader)
+            .condition("flag", || true)
+            .unwrap()
+            .build()
+    };
+    for loader in [SourceCache(Default::default(), source), warm.clone()] {
+        assert_eq!(
+            condition(loader)
+                .render("page", Default::default())
+                .unwrap(),
+            "yes "
+        );
+    }
+    assert_eq!(warm.0.borrow().len(), 2);
+}
+
+#[test]
+fn rejects_condition_and_closer_collisions_in_both_registration_orders() {
+    let builder = || Environment::builder(MemoryLoader::new());
+    for name in ["flag", "endflag", "elseflag", "unlessflag"] {
+        let block = || {
+            builder()
+                .block_directive_fn("wrap", name, |_, _, _, _| Ok(()))
+                .unwrap()
+        };
+        for result in [
+            block().condition("flag", || true),
+            block().condition_helper("flag"),
+        ] {
+            let error = result.err().unwrap();
+            assert_eq!(error.kind, ErrorKind::Compile);
+            assert_eq!(
+                error.message,
+                format!("cannot register condition `@flag`: `@{name}` closes a block directive")
+            );
+        }
+        for condition in [
+            builder().condition("flag", || true).unwrap(),
+            builder().condition_helper("flag").unwrap(),
+        ] {
+            let error = condition
+                .block_directive_fn("wrap", name, |_, _, _, _| Ok(()))
+                .err()
+                .unwrap();
+            assert_eq!(error.kind, ErrorKind::Compile);
+            assert!(
+                error
+                    .message
+                    .contains(&format!("closing name `@{name}` is already a directive"))
+            );
+        }
+    }
+
+    let env = builder()
+        .block_directive_fn("wrap", "endflag", |_, body, out, _| out.raw(body.as_str()))
+        .unwrap()
+        .condition("other", || true)
+        .unwrap()
+        .build();
+    assert_eq!(
+        env.render_str("@wrap ok @endflag", Default::default())
+            .unwrap(),
+        "ok "
+    );
 }

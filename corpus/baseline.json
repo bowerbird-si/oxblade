@@ -4,7 +4,7 @@
     "files": 7003,
     "clean": 4044,
     "pending": 2959,
-    "pending_markers": 15307,
+    "pending_markers": 15308,
     "compile_failures": 0,
     "migration_errors": 0,
     "panics": 0,
@@ -107,7 +107,7 @@
       "files": 208,
       "clean": 118,
       "pending": 90,
-      "pending_markers": 919,
+      "pending_markers": 920,
       "compile_failures": 0,
       "migration_errors": 0,
       "panics": 0,
@@ -129,6 +129,7 @@
         "collection-method": 5,
         "request": 3,
         "closure": 2,
+        "collection-mutation": 1,
         "io": 1,
         "composer": 1
       }

@@ -778,7 +778,7 @@ Blade::if('weekend', fn ($day) => in_array($day, ['Sat', 'Sun'], true));
 ```rust
 blade
     .directive("money", "{{ number_format({0}, 2) }} €")?
-    .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"));
+    .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))?;
 ```
 
 ```blade
@@ -2022,9 +2022,10 @@ mismatched or unpaired closer fails compilation with a source span.
 Both registration methods return `Result<Self>`. A closing name cannot already be an inline
 directive, and inline registration also returns an error if its name already closes a block.
 This applies to template and function directives, helper-backed directives and include aliases.
-Repeated registrations may share a closer and may replace an opener. Shared loader caches key
-on the registered opener/closer pairs, so an unchanged registration reuses compiled programs
-across environments.
+Condition registration also returns `Result<Self>`. A block closer cannot occupy the base or
+any derived name of a condition, regardless of registration order. Repeated blocks may share
+a closer and may replace an opener. Shared loader caches key on all parser registrations,
+including newline policy, so compatible syntax can reuse compiled programs across environments.
 
 For example, this toy `@persist` adds a key to the markup so a client could identify the same
 element across page updates. The directive itself does not store anything.

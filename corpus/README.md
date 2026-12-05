@@ -19,7 +19,9 @@ scripts/corpus test
 
 By default four projects run concurrently. Each migration, compile or render worker has a 10-second
 wall-clock limit and an 8 MiB output limit. The PHP oracle runs without project data, packages or
-application registrations. It uses a sandbox with no network or access to the user's files. Views
+application registrations. It uses a sandbox with no network or access to the user's files. Its
+only writable filesystem is a 32 MiB `/tmp`. The read-only `/dev` still exposes the usual device
+nodes but does not permit file creation, including in `/dev/shm`. Views
 that require missing data, classes, routes or registrations are counted as oracle skips. Where
 possible, anonymous components are invoked as empty tags so they receive their default props,
 attribute bag and slot. The reported byte comparison count includes only pairs that actually
@@ -33,3 +35,6 @@ view can be migrated or rendered today.
 
 Run the harness's small unit tests with `python3 -B -m unittest discover -s corpus`.
 `CORPUS_PHP` and `CORPUS_BWRAP` can select nondefault executable paths for local runs.
+
+The package workflow runs on relevant pull requests and can be dispatched manually. The package
+kit owns the central daily run, so this repository does not schedule another one.

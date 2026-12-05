@@ -177,7 +177,12 @@ These helpers reproduce the read result, not PHP warnings about missing keys or 
 An isolated non-ASCII byte is not a valid oxblade string. A known such read is pending, and a
 dynamic one reports a render error. Select or decode the byte in the view model.
 
-An item selected by `first()`, `last()`, `get()` or an index is a value, not a collection.
+An item selected by `first()`, `last()`, `get()` or an index normally uses PHP value
+formatting. A selected chunk is itself a collection, so its escaped echo uses JSON, as does a
+chunk bound by `@foreach`. Unsupported grouping operations such as `split`, `groupBy`, and
+`partition` remain pending. A dotted or dynamic key passed to collection `except` is also
+pending because Laravel may remove a nested field. Collection `only`, `get`, and `has`
+look for a literal key instead.
 Escaped echoes of untyped values use `php::echo`, so a selected `false` prints nothing and a
 float keeps PHP's precision. Declare known scalar or collection types in `[types]` when you can.
 Register an equivalent Rust display adapter for values with application-defined PHP display

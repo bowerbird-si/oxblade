@@ -61,7 +61,7 @@ pub(super) fn configure<L: Loader>(
     Ok(builder
         .alias_include("row", "fixtureRow")?
         .directive("money", "{{ number_format({0}, 2) }} €")?
-        .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))
+        .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))?
         .service(
             "crate::money::ExchangeRates",
             Arc::new(|_| Ok(Value::object(ExchangeRates))),

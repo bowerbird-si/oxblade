@@ -502,13 +502,36 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         Ok(())
     }
 
+    pub(crate) fn register_condition_name(&mut self, name: &str) -> Result<()> {
+        for candidate in [
+            name.to_owned(),
+            format!("unless{name}"),
+            format!("else{name}"),
+            format!("end{name}"),
+        ] {
+            if self.0.directives.is_block_closer(&candidate) {
+                return Err(Error::new(
+                    ErrorKind::Compile,
+                    format!(
+                        "cannot register condition `@{name}`: `@{candidate}` closes a block directive"
+                    ),
+                    None,
+                ));
+            }
+        }
+        self.0.directives.register_condition(name);
+        Ok(())
+    }
+
     /// Registers a typed Blade condition and its unless, else, and end directives.
-    pub fn condition<Args>(mut self, name: &str, callback: impl Condition<Args>) -> Self {
-        self.0.directives.register_exact_condition(name);
+    ///
+    /// Returns an error if any of these names already closes a block directive.
+    pub fn condition<Args>(mut self, name: &str, callback: impl Condition<Args>) -> Result<Self> {
+        self.register_condition_name(name)?;
         Arc::make_mut(&mut self.0.extensions)
             .conditions
             .insert(name.to_owned(), callback.into_condition());
-        self
+        Ok(self)
     }
 
     pub(crate) fn install_condition_check(&mut self) {

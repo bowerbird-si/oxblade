@@ -52,8 +52,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     .load(name)
                     .map_err(|error| at(error, node.span))?;
                 self.plain_sources.push(source.clone());
-                self.programs
-                    .insert(source.name.clone(), Arc::clone(&program));
+                self.programs.insert(source.clone(), Arc::clone(&program));
                 self.frames.push(Frame {
                     name: source.name.clone(),
                     span: None,
@@ -130,7 +129,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         }
         let program = self
             .programs
-            .get(&source.name)
+            .get(source)
             .filter(|program| program.read_only)?
             .clone();
         Some(self.read_child(

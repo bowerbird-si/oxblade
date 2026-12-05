@@ -102,7 +102,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let Target::Anonymous(source) = self.component_targets.get(&component.name)? else {
             return None;
         };
-        let program = self.programs.get(&source.name)?.clone();
+        let program = self.programs.get(source.as_ref())?.clone();
         let source = Rc::clone(source);
         let [
             Node {

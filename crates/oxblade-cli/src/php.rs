@@ -51,6 +51,10 @@ pub(crate) enum Ty {
     #[serde(skip)]
     OptionalCollection,
     #[serde(skip)]
+    GroupedCollection(usize),
+    #[serde(skip)]
+    OptionalGroupedCollection(usize),
+    #[serde(skip)]
     PhpValue,
 }
 
@@ -72,13 +76,52 @@ impl Ty {
             Self::Bool => Self::OptionalBool,
             Self::Float => Self::OptionalFloat,
             Self::Collection | Self::OptionalCollection => Self::OptionalCollection,
+            Self::GroupedCollection(depth) | Self::OptionalGroupedCollection(depth) => {
+                Self::OptionalGroupedCollection(depth)
+            }
             _ => Self::Unknown,
         }
     }
 
     /// Identify types that the renderer can use as collections.
     pub(crate) fn is_collection(self) -> bool {
-        matches!(self, Self::List | Self::Map | Self::Collection)
+        matches!(
+            self,
+            Self::List | Self::Map | Self::Collection | Self::GroupedCollection(_)
+        )
+    }
+
+    pub(crate) fn is_php_collection(self) -> bool {
+        matches!(
+            self,
+            Self::Collection
+                | Self::OptionalCollection
+                | Self::GroupedCollection(_)
+                | Self::OptionalGroupedCollection(_)
+        )
+    }
+
+    pub(crate) fn group_depth(self) -> usize {
+        match self {
+            Self::GroupedCollection(depth) | Self::OptionalGroupedCollection(depth) => depth,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn group_item(self) -> Option<Self> {
+        match self.group_depth() {
+            0 => None,
+            1 => Some(Self::Collection),
+            depth => Some(Self::GroupedCollection(depth - 1)),
+        }
+    }
+
+    pub(crate) fn required_collection(self) -> Self {
+        match self {
+            Self::OptionalCollection => Self::Collection,
+            Self::OptionalGroupedCollection(depth) => Self::GroupedCollection(depth),
+            _ => self,
+        }
     }
 
     /// Check whether equality is identical under Rust and PHP's loose comparison.
@@ -212,7 +255,12 @@ impl Value {
         } else {
             format!("collect({})", input.code)
         };
-        let mut collection = Self::new(code, Ty::Collection);
+        let ty = if input.ty.group_depth() == 0 {
+            Ty::Collection
+        } else {
+            Ty::GroupedCollection(input.ty.group_depth())
+        };
+        let mut collection = Self::new(code, ty);
         collection.collection_input = Some(input.collection_path().to_owned());
         collection
     }
@@ -246,7 +294,7 @@ impl Value {
     }
 
     pub(crate) fn echoes_collection(&self) -> bool {
-        matches!(self.ty, Ty::Collection | Ty::OptionalCollection) || self.collection_echo.is_some()
+        self.ty.is_php_collection() || self.collection_echo.is_some()
     }
 
     pub(crate) fn echo(self) -> String {
@@ -265,8 +313,8 @@ impl Value {
             | Ty::Unknown => {
                 format!("php::echo({})", self.code)
             }
-            Ty::Collection => format!("php::json_encode({})", self.code),
-            Ty::OptionalCollection => self.branch_echo(true),
+            Ty::Collection | Ty::GroupedCollection(_) => format!("php::json_encode({})", self.code),
+            Ty::OptionalCollection | Ty::OptionalGroupedCollection(_) => self.branch_echo(true),
             _ => self.code,
         }
     }
@@ -280,7 +328,7 @@ impl Value {
             };
         }
         let formatter = match self.ty {
-            Ty::Collection | Ty::OptionalCollection => "php::json_encode",
+            ty if ty.is_php_collection() => "php::json_encode",
             Ty::Bool
             | Ty::Float
             | Ty::OptionalBool
@@ -298,6 +346,7 @@ impl Value {
                 | Ty::OptionalBool
                 | Ty::OptionalFloat
                 | Ty::OptionalCollection
+                | Ty::OptionalGroupedCollection(_)
         );
         if coalescing || nullable {
             let code = if coalescing {
@@ -505,8 +554,10 @@ impl<'a> Translator<'a> {
             Ty::Int => format!("{} != 0", value.wrap(41)),
             Ty::Float => format!("{} != 0.0", value.wrap(41)),
             Ty::List | Ty::Map => format!("filled({})", value.code),
-            Ty::Collection => format!("(|_| true)({})", value.code),
-            Ty::OptionalCollection => format!("isset({})", value.code),
+            Ty::Collection | Ty::GroupedCollection(_) => format!("(|_| true)({})", value.code),
+            Ty::OptionalCollection | Ty::OptionalGroupedCollection(_) => {
+                format!("isset({})", value.code)
+            }
             Ty::None if value.code == "None" => "false".into(),
             ty => {
                 if ty == Ty::Unknown {
@@ -599,7 +650,7 @@ impl<'a> Translator<'a> {
                     return self.offset(a, "offset_empty");
                 }
                 let value = self.optional_expr(e.value)?;
-                let condition = if matches!(value.ty, Ty::Collection | Ty::OptionalCollection) {
+                let condition = if value.ty.is_php_collection() {
                     format!("!({})", self.truth(value))
                 } else if matches!(value.ty, Ty::List | Ty::Map) {
                     format!("blank({} ?? None)", value.code)
@@ -806,7 +857,11 @@ impl<'a> Translator<'a> {
         } else {
             format!("{} ?? None", receiver.wrap(21))
         };
-        let code = format!("php::{helper}({receiver_code}, {})", index.code);
+        let code = if helper == "offset_empty" && receiver.ty.group_item().is_some() {
+            format!("!php::offset_isset({receiver_code}, {})", index.code)
+        } else {
+            format!("php::{helper}({receiver_code}, {})", index.code)
+        };
         if predicate {
             return Ok(Value::new(code, Ty::Bool));
         }
@@ -815,7 +870,12 @@ impl<'a> Translator<'a> {
         let path = format!("{}[{}]", receiver.collection_path(), index.code);
         Ok(Value::new(
             code,
-            self.variables.get(&path).copied().unwrap_or(Ty::Unknown),
+            receiver
+                .ty
+                .group_item()
+                .map(Ty::nullable)
+                .or_else(|| self.variables.get(&path).copied())
+                .unwrap_or(Ty::Unknown),
         )
         .with_collection_path(&Value::new(path, Ty::Unknown)))
     }
@@ -1548,13 +1608,12 @@ pub(crate) fn branch(a: Ty, b: Ty) -> Ty {
     };
     if a == b {
         a
-    } else if matches!(
-        (a, b),
-        (Ty::Collection, Ty::None | Ty::OptionalCollection)
-            | (Ty::OptionalCollection, Ty::None | Ty::Collection)
-            | (Ty::None, Ty::Collection | Ty::OptionalCollection)
-    ) {
-        Ty::OptionalCollection
+    } else if a.is_php_collection()
+        && (b == Ty::None || a.required_collection() == b.required_collection())
+    {
+        a.nullable()
+    } else if b.is_php_collection() && a == Ty::None {
+        b.nullable()
     } else if php_echo(a) || php_echo(b) {
         Ty::PhpValue
     } else {

@@ -196,6 +196,12 @@ impl Translator<'_> {
                     ("str", "lower") => "lower".into(),
                     _ => name(method),
                 };
+                if prefix == "arr" && matches!(method.as_str(), "forget" | "pull") {
+                    return Err(COLLECTION_MUTATION);
+                }
+                if prefix == "arr" && method == "except" && !flat_keys(&s.argument_list, 1) {
+                    return Err(NESTED_EXCEPT);
+                }
                 let ty = match prefix {
                     "str"
                         if matches!(
@@ -253,10 +259,7 @@ impl Translator<'_> {
             } else {
                 self.arguments(list)?
             };
-        if matches!(
-            receiver.ty,
-            Ty::Collection | Ty::OptionalCollection | Ty::List | Ty::Map
-        ) {
+        if receiver.ty.is_php_collection() || receiver.ty.is_collection() {
             return self.collection_method(object, &receiver, &normal, list, &args, arrow);
         }
         if receiver.ty == Ty::Unknown
@@ -317,6 +320,9 @@ impl Translator<'_> {
             )
         {
             return self.collection_method(object, &receiver, &normal, list, &args, arrow);
+        }
+        if receiver.ty == Ty::Unknown && matches!(normal.as_str(), "pull" | "forget") {
+            return Err(COLLECTION_MUTATION);
         }
         if receiver.ty == Ty::Unknown && key_sensitive_method(&normal) {
             return Err(Issue(
@@ -447,10 +453,39 @@ impl Translator<'_> {
                 | "put"
                 | "forget"
         ) {
-            return Err(Issue(
-                "collection-mutation",
-                "move this mutation into the view model. The PHP call changes the collection in place and may affect other references",
-            ));
+            return Err(COLLECTION_MUTATION);
+        }
+
+        let group = receiver.ty.group_item();
+        let selection = group.map_or(Ty::Unknown, Ty::nullable);
+        let collection = receiver.ty.required_collection();
+        let preserving = matches!(
+            method,
+            "collect"
+                | "to_base"
+                | "values"
+                | "skip"
+                | "slice"
+                | "take"
+                | "reverse"
+                | "only"
+                | "except"
+        );
+        if group.is_some()
+            && !preserving
+            && !matches!(
+                (method, args),
+                (
+                    "count" | "is_empty" | "is_not_empty" | "first" | "last" | "keys" | "to_json",
+                    []
+                ) | (
+                    "get" | "offset_get" | "offset_exists" | "has" | "has_any",
+                    [_]
+                ) | ("get", [_, Value { ty: Ty::None, .. }])
+                    | ("chunk", _)
+            )
+        {
+            return Err(PENDING);
         }
 
         // Helpers need a branch for null-safe calls so their arguments are not
@@ -515,7 +550,7 @@ impl Translator<'_> {
             ("is_empty" | "is_not_empty", []) => direct(method, Ty::Bool),
             ("all", []) => direct(method, Ty::List),
             ("collect" | "to_base" | "values", []) => direct(method, Ty::Collection),
-            ("first" | "last", []) => direct(method, Ty::Unknown),
+            ("first" | "last", []) => direct(method, selection),
             ("first" | "last" | "contains" | "some" | "doesnt_contain", [predicate])
                 if original_arg(0)
                     .and_then(closure_arity)
@@ -540,9 +575,9 @@ impl Translator<'_> {
                     },
                 )
             }
-            ("get" | "offset_get", [index]) if key(index) => direct(method, Ty::Unknown),
+            ("get" | "offset_get", [index]) if key(index) => direct(method, selection),
             ("get", [index, fallback]) if key(index) && fallback.ty != Ty::Callable => {
-                direct(method, Ty::Unknown)
+                direct(method, selection)
             }
             ("offset_exists", [index]) if key(index) => direct(method, Ty::Bool),
             ("has" | "has_any", _) if keys() && args[0].ty != Ty::None => direct(method, Ty::Bool),
@@ -641,9 +676,10 @@ impl Translator<'_> {
             {
                 Value::new(
                     format!("php::collection_chunk({}, {})", input.code, join(args)),
-                    Ty::Collection,
+                    Ty::GroupedCollection(receiver.ty.group_depth() + 1),
                 )
             }
+            ("except", _) if !flat_keys(list, 0) => return Err(NESTED_EXCEPT),
             ("only" | "except", _) if keys() => from_keyed(method, args),
             ("reverse", []) => from_keyed("rev", args),
             ("sort" | "sort_desc", []) if item_ty == Ty::Int => from_keyed(method, args),
@@ -724,16 +760,21 @@ impl Translator<'_> {
             _ => return Err(PENDING),
         };
 
+        let ty = if preserving && group.is_some() {
+            collection
+        } else {
+            result.ty
+        };
         let result = if null_safe {
             self.typed(
                 format!(
                     "(|{binding}| if isset({binding}) {{ {} }} else {{ None }})({})",
                     result.code, receiver.code
                 ),
-                result.ty.nullable(),
+                ty.nullable(),
             )
         } else {
-            self.typed(result.code, result.ty)
+            self.typed(result.code, ty)
         };
         Ok(match method {
             "collect" | "to_base" | "values" | "filter" | "reject" | "where" | "where_null"
@@ -1166,6 +1207,44 @@ impl Translator<'_> {
     }
 }
 
+const COLLECTION_MUTATION: Issue = Issue(
+    "collection-mutation",
+    "move this mutation into the view model. The PHP call changes the collection in place and may affect other references",
+);
+
+const NESTED_EXCEPT: Issue = Issue(
+    "collection-method",
+    "compute except in the view model or use literal top-level keys. A dotted key can remove a nested item when no literal key matches",
+);
+
+// Collection::only, get and has match literal keys. Collection::except is
+// different: PHP checks for an exact match and otherwise traverses a dotted path.
+fn flat_keys(list: &ArgumentList<'_>, index: usize) -> bool {
+    fn flat_key(e: &Expression<'_>) -> bool {
+        let e = ungroup(e);
+        matches!(
+            e,
+            Expression::Literal(Literal::Integer(_) | Literal::Null(_))
+        ) || literal_string(e).is_some_and(|key| !key.contains('.'))
+            || matches!(e, Expression::UnaryPrefix(u)
+                if matches!(u.operator, UnaryPrefixOperator::Negation(_))
+                    && matches!(ungroup(u.operand), Expression::Literal(Literal::Integer(_))))
+    }
+    let Some(Argument::Positional(arg)) = list.arguments.get(index) else {
+        return false;
+    };
+    let e = ungroup(arg.value);
+    let elements = match e {
+        Expression::Array(array) => &array.elements,
+        Expression::LegacyArray(array) => &array.elements,
+        _ => return flat_key(e),
+    };
+    elements.iter().all(|element| match element {
+        ArrayElement::Value(value) => flat_key(value.value),
+        _ => false,
+    })
+}
+
 // These collection calls are not safe to guess on an untyped receiver. The
 // two-argument comparison rewrite above already handles its explicit selectors.
 fn key_sensitive_method(method: &str) -> bool {
@@ -1199,6 +1278,7 @@ fn key_sensitive_method(method: &str) -> bool {
             | "split"
             | "split_in"
             | "sliding"
+            | "zip"
             | "keys"
             | "reverse"
             | "sort"

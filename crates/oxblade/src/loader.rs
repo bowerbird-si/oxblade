@@ -2,14 +2,14 @@
 
 use crate::error::Result;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 /// An owned view source, suitable for file-backed and embedded templates.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Source {
     /// Filename or logical name used in diagnostics.
     pub name: String,
@@ -38,6 +38,8 @@ pub struct CompileConfig(Arc<CompileSettings>);
 struct CompileSettings {
     tag_namespaces: BTreeMap<String, String>,
     block_directives: BTreeMap<String, String>,
+    inline_directives: BTreeMap<String, bool>,
+    conditions: BTreeSet<String>,
     component_tags_disabled: bool,
 }
 
@@ -45,6 +47,32 @@ impl CompileConfig {
     /// Returns whether this configuration uses the default compilation settings.
     pub fn is_default(&self) -> bool {
         *self.0 == CompileSettings::default()
+    }
+
+    pub(crate) fn inline_directives(&self) -> &BTreeMap<String, bool> {
+        &self.0.inline_directives
+    }
+
+    pub(crate) fn set_inline_directive(&mut self, name: &str, consumes_newline: bool) {
+        Arc::make_mut(&mut self.0)
+            .inline_directives
+            .insert(name.to_owned(), consumes_newline);
+    }
+
+    pub(crate) fn remove_inline_directive(&mut self, name: &str) {
+        if self.0.inline_directives.contains_key(name) {
+            Arc::make_mut(&mut self.0).inline_directives.remove(name);
+        }
+    }
+
+    pub(crate) fn conditions(&self) -> &BTreeSet<String> {
+        &self.0.conditions
+    }
+
+    pub(crate) fn register_condition(&mut self, name: &str) {
+        Arc::make_mut(&mut self.0)
+            .conditions
+            .insert(name.to_owned());
     }
 
     pub(crate) fn tag_namespaces(&self) -> &BTreeMap<String, String> {
@@ -91,9 +119,8 @@ pub trait Loader {
 
     /// Compiles a prepared source or reuses a program for its exact source and span file ID.
     ///
-    /// The engine uses this hook only for the default [`CompileConfig`]. The callback
-    /// uses the environment's directives. Cache entries must be scoped to compatible
-    /// directive registrations.
+    /// The default [`Self::compile_with_config`] uses this hook only for the
+    /// default [`CompileConfig`].
     fn compile(
         &self,
         _source: &Source,

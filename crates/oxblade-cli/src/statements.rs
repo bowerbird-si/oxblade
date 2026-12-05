@@ -27,9 +27,16 @@ impl Translator<'_> {
     pub(crate) fn foreach(&mut self, node: &Foreach<'_>, body: LoopBody<'_>) -> Result<String> {
         let collection = self.expr(node.expression)?;
         let value = self.pattern(node.target.value())?;
+        let group = collection.ty.group_item();
+        if group.is_some() && direct(node.target.value()).is_none() {
+            return Err(Issue(
+                "collection-method",
+                "bind one whole collection per iteration before reading its items",
+            ));
+        }
         if direct(node.target.value()).is_some() {
             self.bind_path(&value, &format!("{}[]", collection.code));
-            let ty = literal_items(node.expression);
+            let ty = group.unwrap_or_else(|| literal_items(node.expression));
             if ty != Ty::Unknown {
                 self.variables.insert(value.clone(), ty);
             }
@@ -43,7 +50,7 @@ impl Translator<'_> {
                         self.variables.entry(key_pattern.clone()).or_insert(Ty::Int);
                     }
                 }
-                if collection.ty == Ty::Collection
+                if collection.ty.is_php_collection()
                     && direct(key).is_some_and(|key| body.observes_key(key))
                 {
                     return Ok(format!(

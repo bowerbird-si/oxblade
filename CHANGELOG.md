@@ -30,7 +30,17 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   Re-migrating `@class(['00' => 'first', '1e3' => 'second'])` renders `class="first second"`
   instead of `class="00 1e3"`.
 
+- **Breaking:** `condition` and `condition_helper` now return `Result<Self>` and reject
+  names that would steal a block closer, including derived condition names.
+
 ### Fixed
+
+- Make the oracle device filesystem read-only so its 32 MiB scratch mount is the only writable storage.
+- Run corpus CI on relevant pull requests and manual dispatch, without a package schedule.
+- Report dotted or dynamic collection `except` keys as pending instead of silently retaining nested fields.
+- Preserve JSON echo and original keys when selecting or iterating migrated collection chunks.
+- Partition shared compilation caches by all parser-affecting registrations.
+- Match render-local programs by source name and text so distinct same-name views render with stable spans.
 
 - Diagnose missing default class component views at the calling tag when their sources are enumerable.
 - Infer value types from both inputs of collection combinations and keep known list positions for
@@ -92,6 +102,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 To keep the literal class token `00`, change `@class({ '00': true })` to `@class(['00'])`.
 If the token is conditional, use the list form `@class(['00' => enabled])`: inside a list, `'00' => enabled`
 is a conditional entry, not a map key.
+
+Add `?` after `builder.condition("flag", || true)` or `builder.condition_helper("flag")`
+before chaining the next builder call. Rename the condition or choose another block closer
+if the registration reports a conflict.
 
 ## [0.2.0] - 2026-12-05
 

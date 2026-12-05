@@ -95,6 +95,7 @@ fn main() {
         })
         .unwrap()
         .condition("weekend", |day: &str| matches!(day, "Sat" | "Sun"))
+        .unwrap()
         .prepare_source(|source| source.replace("WP14_ORIGINAL", "WP14_PREPARED"))
         .precompiler(|source| source.replace("WP14_PREPARED", "WP14_COMPILED"))
         .build();
