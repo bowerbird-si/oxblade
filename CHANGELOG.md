@@ -104,8 +104,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Keep dynamic integer-or-float arithmetic valid in migrated echoes, helper calls and component
   attributes without casting integer results to floats.
 - Preserve CSS at-rules and unregistered directive arguments as literal source.
-- **Breaking:** key block directive programs and reject registration collisions
-- align component and directive request access
 
 ### Migration from 0.2.0
 
@@ -113,8 +111,8 @@ To keep the literal class token `00`, change `@class({ '00': true })` to `@class
 If the token is conditional, use the list form `@class(['00' => enabled])`: inside a list, `'00' => enabled`
 is a conditional entry, not a map key.
 
-Add `?` after `builder.condition("flag", || true)` or `builder.condition_helper("flag")`
-before chaining the next builder call. Rename the condition or choose another block closer
+Add `?` after `directive`, `directive_fn`, `block_directive_fn`, `condition` and
+`condition_helper` (and their `_with_signature` variants) before chaining the next builder call. Rename the condition or choose another block closer
 if the registration reports a conflict.
 
 ## [0.2.0] - 2026-12-05
