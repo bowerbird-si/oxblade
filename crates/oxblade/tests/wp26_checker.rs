@@ -242,7 +242,6 @@ fn css_maps_check_positional_text_and_named_conditions() {
             .iter()
             .filter(|d| d.kind == DiagnosticKind::Error)
             .count(),
-        3
+        1
     );
-    assert!(report.diagnostics.iter().any(|d| d.code == "css-text"));
 }

@@ -619,7 +619,20 @@ pub(super) fn css_value<'a>(
     max_bytes: usize,
     entries: impl FnOnce(&Value<'a>) -> Result<Vec<(Value<'a>, Value<'a>)>>,
 ) -> Result<String> {
-    let entries = if value.as_str().is_some() {
+    use serde_json::Value as Json;
+
+    if value.is_null() {
+        return Ok(String::new());
+    }
+    let entries = if value.as_str().is_some()
+        || matches!(
+            value,
+            Value::Html(_)
+                | Value::Bool(_)
+                | Value::Int(_)
+                | Value::Float(_)
+                | Value::Json(Json::Bool(_) | Json::Number(_))
+        ) {
         vec![(Value::Int(0), value.clone())]
     } else {
         entries(value)?
@@ -628,19 +641,17 @@ pub(super) fn css_value<'a>(
     let mut first = true;
     for (field, value) in &entries {
         let text = if let Some(field) = field.as_str()
-            && crate::attributes::integer_key(field).is_none()
+            && !crate::attributes::is_numeric_css_key(field)
         {
             if !boolean(value)? {
                 continue;
             }
-            field
-        } else if !value.is_null() {
-            string(value)?
+            Cow::Borrowed(field)
         } else {
-            continue;
+            positional_css_text(value, class)?
         };
         let text = if class {
-            text
+            text.as_ref()
         } else {
             text.trim_end_matches(';')
         };
@@ -666,4 +677,28 @@ pub(super) fn css_value<'a>(
         first = false;
     }
     Ok(css)
+}
+
+fn positional_css_text<'b>(value: &'b Value<'_>, class: bool) -> Result<Cow<'b, str>> {
+    use serde_json::Value as Json;
+    Ok(match value {
+        Value::Str(text) | Value::Html(text) => Cow::Borrowed(text),
+        Value::Json(Json::String(text)) => Cow::Borrowed(text),
+        Value::Bool(true) | Value::Json(Json::Bool(true)) => Cow::Borrowed("1"),
+        Value::Bool(false) | Value::Null | Value::Json(Json::Bool(false) | Json::Null) => {
+            Cow::Borrowed("")
+        }
+        Value::Float(number) => Cow::Owned(crate::attributes::php_float(*number)),
+        Value::Json(Json::Number(number)) if !number.is_i64() => Cow::Owned(
+            crate::attributes::php_float(number.as_f64().unwrap_or(f64::INFINITY)),
+        ),
+        Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_)) if class => {
+            Cow::Borrowed("Array")
+        }
+        Value::Object(object) if let Some(value) = object.underlying() => {
+            return positional_css_text(value, class);
+        }
+        Value::Object(object) if let Some(text) = object.display_text() => Cow::Borrowed(text),
+        _ => Cow::Owned(value.display()?),
+    })
 }

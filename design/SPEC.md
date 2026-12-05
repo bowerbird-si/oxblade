@@ -1043,14 +1043,16 @@ where a migrated template relies on that, the CLI hoists the `let` to the enclos
 | App type | its `#[oxblade::methods]` ([by example](#methods-on-your-own-types)) |
 | Loop | fields, not methods: see [loops](#loops) |
 
-**Collection keys in 0.1 and 0.2.** Maps store integer keys as canonical decimal strings.
+**Collection keys.** Maps store integer keys as canonical decimal strings.
 This applies to integer selector results from `group_by` and `key_by` and integer entries in
 mixed PHP arrays emitted by the migration CLI. Map iteration and ordinary helper calls still
 see those keys as strings. Oxblade's `sort_keys()` orders them as text, so `'10'` sorts before
 `'2'`. The CSS helpers behind `@class`, `@style` and attribute bag `class()` and `style()`
-treat canonical decimal keys as positional entries. Attribute bag `merge()` and its callable
-form reindex canonical integer keys in merge order. A noncanonical key such as `'01'` stays
-named in an attribute bag.
+treat keys matching PHP `is_numeric` as positional entries from 0.3.0. Examples include `'00'`, `'-1'`,
+`'1e3'`, and integers beyond the signed 64-bit range. Positional values use PHP text
+formatting, such as `true` becoming `1`. Nonnumeric keys, including `'١'`, still require
+Boolean conditions in Rust templates. Attribute bag `merge()` and its callable form separately
+reindex only canonical integer keys in merge order. The key `'01'` stays named in such a merge.
 
 On a list, `group_by(selector, true)` indexes each group's items from zero. Laravel keeps
 each item's original key. Use `group_by` on a map, or carry the original position in the item,
@@ -1556,7 +1558,9 @@ Both render:
 - Function directives and Rust components expose `stacks()` with `push`, `prepend` and
   `once`. Rust captures share the template stacks and explicit once keys. Directive captures
   use the current view depth, and component captures use the equivalent component view depth.
-  Captures and each emission count against the same output budget as template captures.
+  Captures and each emission count against the same output budget as template captures. The
+  shared budget also charges the bytes of new stack names and explicit once keys, and an
+  expansion entry for each capture (even empty) and each newly marked once key.
 - Oxblade escapes ordinary `@stack` fallback values like regular echoes. Explicitly trusted HTML can
   be used as a fallback.
 
@@ -1836,7 +1840,7 @@ views today.
 
 | Blade | Rust Blade | Status | Note |
 | --- | --- | --- | --- |
-| `@class`, `@style` (112), also on a component tag | same | Same | On a component tag they merge into its attribute bag, as Blade's do |
+| `@class`, `@style` (112), also on a component tag | same | Adjusted | Numeric keys emit positional values with PHP string formatting. Named keys require Boolean conditions. On a component tag the result merges into its attribute bag. |
 | `@checked`, `@selected`, `@disabled`, `@readonly`, `@required` (29 / 102) | same | Same | |
 | `@bool` | same | Same | |
 | `@csrf`, `@method` (135 / 61) | same | Differs | Oxblade HTML-encodes the value attribute for methods and CSRF tokens, including the core `csrf_field()` helper. Laravel interpolates the value raw. The bytes are identical for ordinary method names and framework-issued tokens. |
@@ -2429,7 +2433,10 @@ pub struct CityShow {
   `resources/views/**/*.blade.html` on disk and the registered view catalogue. It first visits linked
   model roots and their dependencies, then checks the other discovered sources with caller data marked
   as unknown. Package directories and embedded views that the finder cannot enumerate can be
-  supplied through the checker source catalogue.
+  supplied through the checker source catalogue. When a registered class component's default
+  view or its ordinary includes contain a bare call without a known binding, the checker checks
+  its arguments and reports the call as unchecked. Class methods and custom view selection can depend on the
+  instance, which the checker does not construct.
 - **Partials included from many places** are checked once per distinct caller scope, memoized, and one typo
   is reported once with the list of callers. Because method calls are resolved from static types, the
   compiler likewise **specializes** a partial or component per distinct input type and caches one program per

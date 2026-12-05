@@ -31,7 +31,13 @@ impl Run<'_, '_> {
     pub(super) fn template(&mut self, template: &Template, env: &mut Environment) {
         self.active.push(template.span);
         self.visited.insert(template.span.file.0);
+        let inherited = env.runtime_component_callables;
+        env.runtime_component_callables |= self
+            .config
+            .resolver
+            .has_runtime_component_bindings(template.span);
         self.nodes(&template.nodes, env);
+        env.runtime_component_callables = inherited;
         self.active.pop();
     }
 
@@ -450,7 +456,7 @@ impl Run<'_, '_> {
             }
             InlineKind::Class | InlineKind::Style => {
                 for arg in args {
-                    self.class_or_style(arg, env);
+                    self.class_or_style(arg, *kind == InlineKind::Class, env);
                 }
             }
             InlineKind::Unset => {
@@ -536,34 +542,66 @@ impl Run<'_, '_> {
         }
     }
 
-    fn class_or_style(&mut self, arg: &Expr, env: &mut Environment) {
-        if let ExprKind::Map(entries) = &arg.kind {
-            for (key, value) in entries {
-                let positional = match key {
-                    MapKey::Static(key) => crate::attributes::integer_key(key).is_some(),
-                    MapKey::Computed(key) => {
-                        let ty = self.expr(key, env);
-                        self.require(
-                            &ty,
-                            &Ty::Union(vec![Ty::String, Ty::Int]),
-                            key.span,
-                            "css-map-key",
-                        );
-                        self.resolve(&ty) == Ty::Int
-                            || string(key)
-                                .and_then(crate::attributes::integer_key)
-                                .is_some()
+    pub(super) fn class_or_style(&mut self, arg: &Expr, class: bool, env: &mut Environment) {
+        use crate::attributes::is_numeric_css_key;
+        match &arg.kind {
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    let positional = match key {
+                        MapKey::Static(key) => Some(is_numeric_css_key(key)),
+                        MapKey::Computed(key) => {
+                            let ty = self.expr(key, env);
+                            self.require(
+                                &ty,
+                                &Ty::Union(vec![Ty::String, Ty::Int]),
+                                key.span,
+                                "css-map-key",
+                            );
+                            if self.resolve(&ty) == Ty::Int {
+                                Some(true)
+                            } else {
+                                string(key).map(is_numeric_css_key)
+                            }
+                        }
+                    };
+                    match positional {
+                        Some(true) => self.css_text(value, class, env),
+                        Some(false) => self.condition(value, env),
+                        None => {
+                            self.expr(value, env);
+                            self.unchecked(
+                                "css-map-key",
+                                value.span,
+                                "CSS entry is positional only if the computed key is numeric",
+                            );
+                        }
                     }
-                };
-                if positional {
-                    let actual = self.expr(value, env);
-                    self.require(&actual, &Ty::String.optional(), value.span, "css-text");
-                } else {
-                    self.condition(value, env);
                 }
             }
-        } else {
-            self.expr(arg, env);
+            ExprKind::List(values) => {
+                for value in values {
+                    self.css_text(value, class, env);
+                }
+            }
+            _ => {
+                self.expr(arg, env);
+            }
+        }
+    }
+
+    fn css_text(&mut self, value: &Expr, class: bool, env: &mut Environment) {
+        let actual = self.expr(value, env);
+        let ty = self.resolve(&actual);
+        let array = matches!(
+            ty,
+            Ty::List(..) | Ty::ListLiteral(_) | Ty::Tuple(_) | Ty::Map(..) | Ty::Record(_)
+        );
+        if !(super::signatures::printable(&ty) || class && array) {
+            self.error(
+                "css-text",
+                value.span,
+                format!("{} cannot be printed as a CSS value", ty.label()),
+            );
         }
     }
 
@@ -1198,7 +1236,11 @@ impl Run<'_, '_> {
                     continue;
                 }
                 ComponentAttrKind::Class(expr) | ComponentAttrKind::Style(expr) => {
-                    self.class_or_style(expr, env);
+                    self.class_or_style(
+                        expr,
+                        matches!(attr.kind, ComponentAttrKind::Class(_)),
+                        env,
+                    );
                     continue;
                 }
             };

@@ -139,6 +139,11 @@ pub trait Resolver {
         false
     }
 
+    /// Whether this source is a class-component view whose callable bindings are not known.
+    fn has_runtime_component_bindings(&self, _template: Span) -> bool {
+        false
+    }
+
     /// Returns per-view bindings from creators and composers in runtime order.
     fn view_scopes(&self, _name: &str) -> &[Scope] {
         &[]

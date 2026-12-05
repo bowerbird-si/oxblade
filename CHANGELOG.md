@@ -11,14 +11,31 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Register checker signatures alongside application and package helpers and function directives.
 - Give Rust components and function directives access to Blade stacks and explicit `@once` keys.
 
+### Changed
+
+- **Breaking:** Laravel's numeric CSS keys are now positional in `@class`, `@style`, and attribute bag
+  `class()` and `style()`. For example, `@class({ '00': true })` now emits `class="1"`
+  instead of `class="00"`.
+
 ### Fixed
 
+- Count retained stack names and once keys against the output budget, and each capture or once
+  record against expansion, even when no HTML is written.
+- Match the checker to the renderer for string method calls including `substr_replace`,
+  `deduplicate`, and `ascii`.
+- Defer bare calls in registered class component views when their callable bindings are only
+  available at runtime.
 - Check effective package components, component aliases, prefix handlers and custom directives using the render engine's registrations.
 - Apply typed view callbacks after include data and enforce the debug directive policy in typed and untyped views.
 - Align URL, auth, Vite, attribute bag and builtin call signatures with runtime dispatch.
-- Check positional CSS map entries as text and named entries as Boolean conditions.
+- Check positional CSS map entries as values and named entries as Boolean conditions.
 - Preserve Laravel collection echo output when a migrated ternary, `??` or `?:` selects a collection.
 - Preserve positional integer entries in migrated mixed arrays used by Blade CSS attribute helpers.
+
+### Migration from 0.2.0
+
+To keep the literal class token `00`, change `@class({ '00': true })` to `@class(['00'])`.
+If the token is conditional, use `@if(enabled) @class(['00']) @endif`.
 
 ## [0.2.0] - 2026-12-05
 

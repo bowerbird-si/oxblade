@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt, fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -20,7 +20,7 @@ use oxblade::{
     engine::Environment,
     loader::Source,
     shape::{TypeDesc, TypeRegistry, shared_models, view_models},
-    span::{SourceMap, Span},
+    span::{FileId, SourceMap, Span},
 };
 
 use crate::{
@@ -114,6 +114,7 @@ impl<'a> BladeCheck<'a> {
             views: BTreeMap::new(),
             callback_scopes: BTreeMap::new(),
             classes: BTreeMap::new(),
+            class_views: HashSet::new(),
             aliases,
             env: &env,
         };
@@ -161,6 +162,22 @@ impl<'a> BladeCheck<'a> {
         parsed.classes = env
             .registered_components()
             .map(|(name, class)| (name.to_owned(), (class.fields)(&mut registry)))
+            .collect();
+        parsed.class_views = env
+            .registered_components()
+            .filter_map(|(_, class)| {
+                let name = class.name;
+                // Match the #[component] macro's default view convention. Instance
+                // render hooks may select another view and have no static contract.
+                let default_view = if name.contains("::") {
+                    name.to_owned()
+                } else {
+                    format!("components.{name}")
+                };
+                parsed
+                    .include(&default_view)
+                    .map(|template| template.span.file)
+            })
             .collect();
         let scopes = Checker::new(&registry, &sources, &());
         parsed.callback_scopes = callback_shapes
@@ -239,12 +256,18 @@ impl<'a> BladeCheck<'a> {
                 }
             })
             .collect();
+        let untyped = parsed
+            .views
+            .iter()
+            .map(|(name, template)| (name.as_str(), template));
+        let in_class_view =
+            |template: &Template| parsed.has_runtime_component_bindings(template.span);
         let mut report = checker.check_all_views(
             roots.iter().map(|(template, scope)| (*template, scope)),
-            parsed
-                .views
-                .iter()
-                .map(|(name, template)| (name.as_str(), template)),
+            untyped
+                .clone()
+                .filter(|(_, template)| in_class_view(template))
+                .chain(untyped.filter(|(_, template)| !in_class_view(template))),
         );
         report.diagnostics.splice(..0, parse_failures);
         Ok(CheckResult {
@@ -308,6 +331,7 @@ struct Templates<'a> {
     views: BTreeMap<String, Template>,
     callback_scopes: BTreeMap<String, Vec<Scope>>,
     classes: BTreeMap<String, TypeDesc>,
+    class_views: HashSet<FileId>,
     aliases: Option<&'a RouteAliases>,
     env: &'a Environment<FinderLoader<'a>>,
 }
@@ -342,6 +366,10 @@ impl Resolver for Templates<'_> {
             template: Some(template),
             ..Default::default()
         })
+    }
+
+    fn has_runtime_component_bindings(&self, template: Span) -> bool {
+        self.class_views.contains(&template.file)
     }
 
     fn view_scopes(&self, name: &str) -> &[Scope] {

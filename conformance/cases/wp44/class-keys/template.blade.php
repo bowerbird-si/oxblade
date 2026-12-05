@@ -1,0 +1,1 @@
+<p @class(['0' => true, '00' => 'padded', '-1' => 'negative', '1e3' => 'scientific', '9999999999999999999999999' => 'huge', '١' => true, ' +.5E-2 ' => 'signed', '1.' => 'fraction', '1e+' => true])></p>

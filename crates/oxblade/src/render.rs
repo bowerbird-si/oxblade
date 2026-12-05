@@ -82,7 +82,7 @@ struct Layout<'p> {
     span: Span,
 }
 
-use stacks::{OnceKey, StackContext, StackState};
+use stacks::{StackContext, StackState};
 
 pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
@@ -605,14 +605,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 | BlockKind::PrependOnce => {
                     let once = matches!(kind, BlockKind::PushOnce | BlockKind::PrependOnce);
                     if !once || self.once_key(args.get(1), node.span, eval)? {
-                        let name = self.name_arg(args.first(), eval)?;
-                        let (captured, flow) = self.capture(body, eval, state)?;
-                        self.push(
-                            name,
-                            captured,
+                        return self.capture_stack(
+                            args.first(),
+                            body,
                             matches!(kind, BlockKind::Prepend | BlockKind::PrependOnce),
+                            eval,
+                            state,
                         );
-                        return Ok(flow);
                     }
                 }
                 BlockKind::Component | BlockKind::ComponentFirst => {
@@ -641,10 +640,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     {
                         continue;
                     }
-                    let name = self.name_arg(Some(&branch.stack), eval)?;
-                    let (captured, flow) = self.capture(&branch.body, eval, state)?;
-                    self.push(name, captured, false);
-                    return Ok(flow);
+                    return self.capture_stack(
+                        Some(&branch.stack),
+                        &branch.body,
+                        false,
+                        eval,
+                        state,
+                    );
                 }
             }
             _ => return Err(fault("invalid capture instruction")),
@@ -721,10 +723,29 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         self.charge(out.text.len() - start)
     }
 
-    fn push(&mut self, name: String, buffer: Buffer, prepend: bool) {
+    fn capture_stack<'p>(
+        &mut self,
+        name: Option<&crate::ast::Expr>,
+        nodes: &'p [Node],
+        prepend: bool,
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a, 'p>,
+    ) -> Result<Flow> {
+        let name = name.ok_or_else(|| fault("missing directive argument"))?;
+        let value;
+        let name =
+            if let crate::ast::ExprKind::Literal(crate::ast::Literal::String(text)) = &name.kind {
+                text.as_str()
+            } else {
+                value = eval.eval(name)?;
+                crate::library::string(&value)?
+            };
+        self.stacks.get_mut().reserve_capture(name, &self.budget)?;
+        let (buffer, flow) = self.capture(nodes, eval, state)?;
         self.stacks
             .get_mut()
             .add(self.frames.len(), name, buffer, prepend);
+        Ok(flow)
     }
 
     fn stack_context(&self, depth: usize) -> StackContext<'_> {
@@ -742,12 +763,23 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         span: Span,
         eval: &mut Evaluator<'a>,
     ) -> Result<bool> {
-        let key = if let Some(expr) = expr {
-            OnceKey::Explicit(eval.eval(expr)?.display()?)
-        } else {
-            OnceKey::Source(span)
+        let Some(expr) = expr else {
+            return self.stacks.get_mut().mark_source_once(span, &self.budget);
         };
-        Ok(self.stacks.get_mut().mark_once(key))
+        if let crate::ast::ExprKind::Literal(crate::ast::Literal::String(key)) = &expr.kind {
+            return self.stacks.get_mut().mark_explicit_once(key, &self.budget);
+        }
+        let value = eval.eval(expr)?;
+        // Use the unescaped display value without copying borrowed strings before the charge.
+        let mut first = false;
+        value.write_text(None, |key| {
+            first = self
+                .stacks
+                .get_mut()
+                .mark_explicit_once(key, &self.budget)?;
+            Ok(())
+        })?;
+        Ok(first)
     }
 
     fn write_section(&mut self, out: &mut Buffer, name: &str) -> Result<bool> {

@@ -21,6 +21,13 @@ braces:
 Conditions must be booleans and nothing converts implicitly. Where a page needs PHP's exact behaviour, the `php::`
 functions provide it; the migration command inserts them where it can't prove the Rust form is equivalent.
 
+CSS keys in `@class`, `@style`, and the attribute bag's `class()` and `style()` follow
+Laravel's numeric-string rule, separate from PHP array-key coercion. In
+`@class({ '00': 'leading', '١': true })`, `'00'` contributes its value `leading` and
+`'١'` contributes the named class. Positional scalars use PHP text formatting, so
+`@class({ '0': true })` emits `class="1"`. Named entries in Rust Blade require a Boolean
+condition. Use an explicit `php::boolval` when you need PHP truthiness.
+
 ## 1. Install the command
 
 ```sh

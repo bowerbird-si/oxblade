@@ -25,16 +25,11 @@ impl Stack {
     }
 }
 
-#[derive(PartialEq, Eq, Hash)]
-pub(super) enum OnceKey {
-    Explicit(String),
-    Source(Span),
-}
-
 #[derive(Default)]
 pub(super) struct StackState {
     stacks: HashMap<String, Stack>,
-    once: HashSet<OnceKey>,
+    explicit_once: HashSet<String>,
+    source_once: HashSet<Span>,
 }
 
 impl StackState {
@@ -42,8 +37,20 @@ impl StackState {
         self.stacks.contains_key(name)
     }
 
-    pub(super) fn add(&mut self, depth: usize, name: String, buffer: Buffer, prepend: bool) {
-        let stack = self.stacks.entry(name).or_default();
+    pub(super) fn reserve_capture(&self, name: &str, budget: &RenderBudget) -> Result<()> {
+        budget.charge_expansion(1)?;
+        if !self.contains(name) {
+            budget.charge_output(name.len())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn add(&mut self, depth: usize, name: &str, buffer: Buffer, prepend: bool) {
+        let stack = if let Some(stack) = self.stacks.get_mut(name) {
+            stack
+        } else {
+            self.stacks.entry(name.to_owned()).or_default()
+        };
         let groups = if prepend {
             &mut stack.prepend
         } else {
@@ -68,13 +75,27 @@ impl StackState {
         Ok(true)
     }
 
-    pub(super) fn mark_once(&mut self, key: OnceKey) -> bool {
-        self.once.insert(key)
+    pub(super) fn mark_explicit_once(&mut self, key: &str, budget: &RenderBudget) -> Result<bool> {
+        if self.explicit_once.contains(key) {
+            return Ok(false);
+        }
+        budget.charge_expansion(1)?;
+        budget.charge_output(key.len())?;
+        Ok(self.explicit_once.insert(key.to_owned()))
+    }
+
+    pub(super) fn mark_source_once(&mut self, key: Span, budget: &RenderBudget) -> Result<bool> {
+        if self.source_once.contains(&key) {
+            return Ok(false);
+        }
+        budget.charge_expansion(1)?;
+        Ok(self.source_once.insert(key))
     }
 
     pub(super) fn clear(&mut self) {
         self.stacks.clear();
-        self.once.clear();
+        self.explicit_once.clear();
+        self.source_once.clear();
     }
 }
 
@@ -130,7 +151,7 @@ impl<'r> StackContext<'r> {
         let first = self
             .state
             .borrow_mut()
-            .mark_once(OnceKey::Explicit(key.to_owned()));
+            .mark_explicit_once(key, self.budget)?;
         if first {
             run()?;
         }
@@ -143,6 +164,7 @@ impl<'r> StackContext<'r> {
         prepend: bool,
         write: impl FnOnce(&mut DirectiveOutput<'_>) -> Result<()>,
     ) -> Result<()> {
+        self.state.borrow().reserve_capture(stack, self.budget)?;
         let mut buffer = Buffer::default();
         write(&mut DirectiveOutput {
             text: &mut buffer.text,
@@ -151,7 +173,7 @@ impl<'r> StackContext<'r> {
         })?;
         self.state
             .borrow_mut()
-            .add(self.depth, stack.to_owned(), buffer, prepend);
+            .add(self.depth, stack, buffer, prepend);
         Ok(())
     }
 }

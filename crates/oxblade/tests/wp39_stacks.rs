@@ -100,16 +100,16 @@ fn rust_stack_output_is_charged_at_capture_and_each_yield() {
             .build()
             .render_str(template, Default::default())
     };
-    assert_eq!(render(4, "@capture()").unwrap(), "");
-    assert_eq!(render(8, "@capture()@stack('items')").unwrap(), "&lt;");
+    assert_eq!(render(9, "@capture()").unwrap(), "");
+    assert_eq!(render(13, "@capture()@stack('items')").unwrap(), "&lt;");
     assert_eq!(
-        render(12, "@capture()@stack('items')@stack('items')").unwrap(),
+        render(17, "@capture()@stack('items')@stack('items')").unwrap(),
         "&lt;&lt;"
     );
     for (limit, template) in [
-        (3, "@capture()"),
-        (7, "@capture()@stack('items')"),
-        (11, "@capture()@stack('items')@stack('items')"),
+        (8, "@capture()"),
+        (12, "@capture()@stack('items')"),
+        (16, "@capture()@stack('items')@stack('items')"),
     ] {
         assert_eq!(render(limit, template).unwrap_err().kind, ErrorKind::Limit);
     }

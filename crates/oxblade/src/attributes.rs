@@ -694,6 +694,17 @@ fn insert_merged(
     attributes.insert(key, value);
 }
 
+/// Whether Laravel treats this string key as positional in a CSS class or style list.
+///
+/// Uses the PHP `is_numeric` grammar: optional surrounding ASCII whitespace, an
+/// optional sign, a decimal mantissa with at least one ASCII digit, and an optional
+/// decimal exponent. This is not PHP array-key coercion. For example, `"00"` and
+/// `"1e3"` are positional CSS keys but remain strings when used as PHP array keys.
+/// No integer range or digit-count restriction applies.
+pub fn is_numeric_css_key(key: &str) -> bool {
+    laravel_rust_format_core::PhpNumber::from_numeric_str(key).is_some()
+}
+
 pub(crate) fn integer_key(key: &str) -> Option<i64> {
     let index = key.parse::<i64>().ok()?;
     (index.to_string() == key).then_some(index)
@@ -721,7 +732,7 @@ fn kebab(value: &str) -> String {
     result.to_lowercase()
 }
 
-fn php_float(number: f64) -> String {
+pub(crate) fn php_float(number: f64) -> String {
     if number.is_nan() {
         return "NAN".to_owned();
     }

@@ -89,7 +89,9 @@ stacks.once(&format!("icon:{name}"), || {
 Render the sprites later in the layout with `<svg hidden>@stack('sprites')</svg>`.
 Use `prepend` to put a capture before pushes. Function directives write at the current view
 depth. Components write at the depth of their equivalent component view. Capturing and
-printing the stack each count against the render's output budget.
+printing the stack each count against the render's output budget. New stack names and
+explicit once keys also charge that budget by byte length. Each capture, even an empty one,
+and each new once key spends one expansion entry. The same rules apply to template directives.
 
 ## Extend Blade from a package
 
@@ -147,7 +149,9 @@ Static component names, including literals on `<x-dynamic-component>`, use the r
 lookup order. Aliases and exact classes win, then the longest prefix with a hyphen and a
 nonempty suffix, then anonymous views. A prefix callback decides which props and slots it
 accepts and which view it renders. Class constructors expose their prop shapes, and their
-slot usage and output depend on the class at runtime.
+slot usage and output depend on the class at runtime. In a registered class component's
+default view, a bare call such as `label()` is reported as unchecked if it may refer to a
+method exposed by the class and no static binding is available.
 
 The report lists paths that rely on runtime data, including computed names, untyped helper
 or directive signatures, and operations whose result depends on values supplied at render

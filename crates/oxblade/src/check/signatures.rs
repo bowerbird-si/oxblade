@@ -309,6 +309,13 @@ fn native_string_only(name: &str) -> bool {
     )
 }
 
+fn string_result_without_arg(name: &str) -> bool {
+    matches!(
+        name,
+        "deduplicate" | "deduplicate_with" | "ucwords" | "ucwords_with"
+    )
+}
+
 fn string_method(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
@@ -330,10 +337,9 @@ fn string_method(name: &str) -> Option<Builtin> {
         | "lower" | "title" | "headline" | "ucfirst" | "lcfirst" | "camel" | "kebab"
         | "to_base64" | "apa" | "squish" | "numbers" | "reverse" | "singular" | "pluralize"
         | "to_string" => a(0, vec![], String),
-        "trim" | "trim_with" | "ltrim" | "ltrim_with" | "rtrim" | "rtrim_with" | "snake"
-        | "snake_with" | "ascii" | "ascii_with" | "transliterate" | "transliterate_with" => {
-            a(0, vec![String.optional()], String)
-        }
+        "trim" | "trim_with" | "ltrim" | "ltrim_with" | "rtrim" | "rtrim_with"
+        | "transliterate" | "transliterate_with" => a(0, vec![String.optional()], String),
+        "snake_with" | "snake" | "ascii" | "ascii_with" => a(0, vec![String], String),
         "ucwords" | "ucwords_with" => a(0, vec![String.optional()], String.optional()),
         "deduplicate" | "deduplicate_with" => a(0, vec![keys()], String.optional()),
         "studly" | "studly_with" | "pascal" | "pascal_with" | "initials" | "initials_with" => {
@@ -366,7 +372,11 @@ fn string_method(name: &str) -> Option<Builtin> {
         "pad_left" | "pad_left_with" | "pad_right" | "pad_right_with" | "pad_both"
         | "pad_both_with" => a(1, vec![Int, String], String),
         "substr" => a(1, vec![Int, Int.optional(), String.optional()], String),
-        "substr_replace" | "substr_replace_values" => a(2, vec![keys(), Int, Int.optional()], Any),
+        "substr_replace" | "substr_replace_values" => a(
+            1,
+            vec![keys().optional(), Int.optional(), Int.optional()],
+            String,
+        ),
         "substr_count" => a(1, vec![String, Int, Int.optional()], Int),
         "char_at" => a(1, vec![Int], Union(vec![String, Bool])),
         "take" => a(1, vec![Int], String),
@@ -398,9 +408,11 @@ fn number_method(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
     Some(match name {
-        "format" | "format_with" | "percentage" | "percentage_with" => {
-            a(0, vec![Int.optional(), Int.optional(), String, Int], String)
-        }
+        "format" | "format_with" | "percentage" | "percentage_with" => a(
+            0,
+            vec![Int.optional(), Int.optional(), String, Int.optional()],
+            String,
+        ),
         "file_size" | "file_size_with" | "abbreviate" | "abbreviate_with" => {
             a(0, vec![Int.optional(), Int.optional()], String)
         }
@@ -412,8 +424,12 @@ fn number_method(name: &str) -> Option<Builtin> {
             vec![String.optional(), Int.optional(), Int.optional(), String],
             Union(vec![String, Bool]),
         ),
-        "ordinal" | "spell_ordinal" => a(0, vec![String, Int], String),
-        "spell" | "spell_with" => a(0, vec![Int.optional(), Int.optional(), String, Int], String),
+        "ordinal" | "spell_ordinal" => a(0, vec![String, Int.optional()], String),
+        "spell" | "spell_with" => a(
+            0,
+            vec![Int.optional(), Int.optional(), String, Int.optional()],
+            String,
+        ),
         _ => return None,
     })
 }
@@ -472,7 +488,11 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             _ => return string_method(name),
         },
         Attributes => match name {
-            "class" | "style" => a(1, vec![Union(vec![String, list_or_map()])], Attributes),
+            "class" | "style" => a(
+                1,
+                vec![Union(vec![Text, Html, Bool, list_or_map()]).optional()],
+                Attributes,
+            ),
             "merge" => a(0, vec![list_or_map(), Bool], Attributes),
             "set_attributes" => a(1, vec![Union(vec![Attributes, list_or_map()])], Attributes),
             "offset_set" => a(2, vec![String, Any], Attributes),
@@ -764,6 +784,18 @@ impl Run<'_, '_> {
             let bound = self.expr(callee, env);
             return self.call_value(bound, &args.values, span, env);
         }
+        if path.len() == 1 && env.runtime_component_callables {
+            if let Some(signature) = env.helpers.get(&name).cloned() {
+                return self.check_signature(&name, &signature, &args.values, span, env);
+            }
+            self.arguments(&args.values, env);
+            self.unchecked(
+                "runtime-component-call",
+                callee.span,
+                format!("call to `{name}` may use a class component's exposed methods"),
+            );
+            return Ty::Any;
+        }
         if name.starts_with("php::") && !self.report.php_calls.iter().any(|(at, _)| *at == span) {
             self.report.php_calls.push((span, name.clone()));
         }
@@ -814,7 +846,16 @@ impl Run<'_, '_> {
             }
             _ => {}
         }
-        let builtin = helper(&name);
+        let builtin = helper(&name).map(|mut signature| {
+            if values.len() == 1
+                && name
+                    .strip_prefix("str::")
+                    .is_some_and(string_result_without_arg)
+            {
+                signature.returns = Ty::String;
+            }
+            signature
+        });
         if builtin.is_none() || registered_precedes_builtin(&name) {
             let registration = env
                 .helpers
@@ -1108,8 +1149,27 @@ impl Run<'_, '_> {
             }
             return Ty::Attributes;
         }
+        if resolved == Ty::Attributes
+            && matches!(name, "class" | "style")
+            && let [value] = values.as_slice()
+            && matches!(value.kind, ExprKind::Map(_) | ExprKind::List(_))
+        {
+            self.class_or_style(value, name == "class", env);
+            return Ty::Attributes;
+        }
         if let Some(mut sig) = fixed_method(&resolved, name) {
             let actual = self.arguments(values, env);
+            // These one-argument calls on plain strings dispatch to the native methods.
+            if resolved == Ty::String
+                && values.len() == 1
+                && matches!(name, "starts_with" | "ends_with" | "contains")
+                && let Some(parameter) = sig.parameters.first_mut()
+            {
+                *parameter = Ty::String;
+            }
+            if values.is_empty() && string_result_without_arg(name) {
+                sig.returns = Ty::String;
+            }
             if resolved == Ty::Date && name == "locale" && values.is_empty() {
                 sig.returns = Ty::String;
             }
