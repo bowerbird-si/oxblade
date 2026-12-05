@@ -56,3 +56,11 @@ jobs:
       - run: cargo build --locked -j 4 -p oxblade-conformance --features render --example corpus
       - run: python3 -B -m unittest discover -s corpus
       - run: scripts/corpus test
+      - name: Keep the observed counts for baseline review
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: corpus-observed
+          path: target/corpus-results/observed.json
+          if-no-files-found: ignore
+          retention-days: 14
