@@ -14,7 +14,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Add a cumulative evaluation work allowance for engine dispatch, collection operations and
   text construction. Environments and request budgets can narrow it without changing `Limits`.
-  Component and directive callbacks inherit the active allowance, even on implicit-budget renders.
+  Callbacks and recipe replays inherit the active work allowance. On implicit-budget renders,
+  ordinary directives, eager blocks, and component handlers still give nested renders fresh
+  output, iteration, expansion, and depth allowances. Explicit budgets and region and lazy
+  callbacks retain their existing sharing behavior.
 
 ## [0.3.2] - 2026-12-05
 

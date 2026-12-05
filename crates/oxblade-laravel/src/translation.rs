@@ -169,6 +169,33 @@ impl Translator for ApplicationTranslator {
         self.0.get_for_template(key, replace, locale, max_bytes)
     }
 
+    fn get_metered(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        work: Option<&oxblade::engine::RenderBudget>,
+    ) -> Result<TranslationLine> {
+        if self.pagination_default(key, locale).is_some() {
+            return self.get_for_template(key, replace, locale, max_bytes);
+        }
+        self.0.get_metered(key, replace, locale, max_bytes, work)
+    }
+
+    fn choice_metered(
+        &self,
+        key: &str,
+        number: Number,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        work: Option<&oxblade::engine::RenderBudget>,
+    ) -> Result<String> {
+        self.0
+            .choice_metered(key, number, replace, locale, max_bytes, work)
+    }
+
     fn choice_for_template(
         &self,
         key: &str,

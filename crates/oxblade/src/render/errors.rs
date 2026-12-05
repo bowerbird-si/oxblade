@@ -6,13 +6,13 @@ use crate::{
 
 #[derive(Debug)]
 struct Errors<'a> {
-    bags: ValueMap<'a>,
+    bags: std::rc::Rc<ValueMap<'a>>,
     current: String,
 }
 
 pub(crate) fn error_bag<'a>(bags: ValueMap<'a>, name: &str) -> Value<'a> {
     Value::object(Errors {
-        bags,
+        bags: std::rc::Rc::new(bags),
         current: name.to_owned(),
     })
 }
@@ -36,7 +36,10 @@ impl<'a> Object<'a> for Errors<'a> {
     fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
         Some((|| {
             Ok(match (name, args.as_slice()) {
-                ("bag", [Arg::Value(bag)]) => error_bag(self.bags.clone(), string(bag)?),
+                ("bag", [Arg::Value(bag)]) => Value::object(Errors {
+                    bags: self.bags.clone(),
+                    current: string(bag)?.to_owned(),
+                }),
                 ("has" | "first" | "get", [Arg::Value(field)]) => {
                     let messages = messages(&self.bags, &self.current, string(field)?)?;
                     match name {

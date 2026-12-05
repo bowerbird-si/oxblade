@@ -174,6 +174,8 @@ pub enum EncodeError {
     OutputLimit,
     /// Encoding would expand too many collection entries.
     ExpansionLimit,
+    /// Encoding would exceed the available evaluation work.
+    WorkLimit,
 }
 
 impl fmt::Display for EncodeError {
@@ -184,6 +186,7 @@ impl fmt::Display for EncodeError {
             Self::NonFiniteFloat => "Inf and NaN cannot be JSON encoded",
             Self::Recursion => "Recursion detected",
             Self::OutputLimit => "render output limit exceeded during JSON encoding",
+            Self::WorkLimit => "render work limit exceeded",
             Self::ExpansionLimit => "collection expansion limit exceeded during JSON encoding",
         })
     }
@@ -216,15 +219,17 @@ pub fn js(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct EncodingLimits {
+pub(crate) struct EncodingLimits<'b> {
     pub(crate) output: usize,
     pub(crate) expansion: usize,
+    pub(crate) work: Option<&'b crate::engine::RenderBudget>,
 }
 
-impl EncodingLimits {
+impl EncodingLimits<'_> {
     const UNBOUNDED: Self = Self {
         output: usize::MAX,
         expansion: usize::MAX,
+        work: None,
     };
 }
 
@@ -232,7 +237,7 @@ pub(crate) fn encode_json(
     value: &dyn JsonValue,
     flags: Option<JsonFlags>,
     depth: Option<i32>,
-    limits: EncodingLimits,
+    limits: EncodingLimits<'_>,
 ) -> Result<(String, usize), EncodeError> {
     let flags = flags.unwrap_or(JsonFlags::BLADE_DEFAULT);
     let mut encoder = Encoder::new(flags, depth, limits);
@@ -247,7 +252,7 @@ pub(crate) fn encode_js(
     value: &dyn JsonValue,
     flags: JsonFlags,
     depth: Option<i32>,
-    limits: EncodingLimits,
+    limits: EncodingLimits<'_>,
 ) -> Result<(String, usize), EncodeError> {
     let required =
         flags | JsonFlags::BLADE_DEFAULT | JsonFlags::UNESCAPED_UNICODE | JsonFlags::THROW_ON_ERROR;
@@ -261,7 +266,7 @@ pub(crate) fn encode_js(
     encoder.value(value, kind)?;
     let encoded = encoder.output.text;
     let entries = limits.expansion - encoder.remaining_entries;
-    let mut output = Sink::new(limits.output);
+    let mut output = Sink::new(limits.output, limits.work);
     if is_string {
         let end = encoded.len().saturating_sub(1);
         let contents = encoded.get(1..end).unwrap_or_default();
@@ -278,16 +283,20 @@ pub(crate) fn encode_js(
     Ok((output.text, entries))
 }
 
-struct Sink {
+struct Sink<'b> {
     text: String,
     limit: usize,
+    work: Option<&'b crate::engine::RenderBudget>,
+    work_failed: bool,
 }
 
-impl Sink {
-    fn new(limit: usize) -> Self {
+impl<'b> Sink<'b> {
+    fn new(limit: usize, work: Option<&'b crate::engine::RenderBudget>) -> Self {
         Self {
             text: String::new(),
             limit,
+            work,
+            work_failed: false,
         }
     }
 
@@ -295,10 +304,21 @@ impl Sink {
         self.limit - self.text.len()
     }
 
+    fn charge_work(&mut self, amount: usize) -> Result<(), EncodeError> {
+        if let Some(budget) = self.work
+            && budget.charge_work(amount).is_err()
+        {
+            self.work_failed = true;
+            return Err(EncodeError::WorkLimit);
+        }
+        Ok(())
+    }
+
     fn push_str(&mut self, text: &str) -> Result<(), EncodeError> {
         if text.len() > self.remaining() {
             return Err(EncodeError::OutputLimit);
         }
+        self.charge_work(text.len())?;
         self.text.push_str(text);
         Ok(())
     }
@@ -308,21 +328,27 @@ impl Sink {
     }
 
     fn formatted(&mut self, args: fmt::Arguments<'_>) -> Result<(), EncodeError> {
-        self.write_fmt(args).map_err(|_| EncodeError::OutputLimit)
+        self.write_fmt(args).map_err(|_| {
+            if self.work_failed {
+                EncodeError::WorkLimit
+            } else {
+                EncodeError::OutputLimit
+            }
+        })
     }
 }
 
-impl fmt::Write for Sink {
+impl fmt::Write for Sink<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.push_str(text).map_err(|_| fmt::Error)
     }
 }
 
-struct Encoder {
+struct Encoder<'b> {
     flags: JsonFlags,
     max_depth: usize,
     remaining_entries: usize,
-    output: Sink,
+    output: Sink<'b>,
 }
 
 struct Container<'a> {
@@ -332,17 +358,18 @@ struct Container<'a> {
     entries_reserved: bool,
 }
 
-impl Encoder {
-    fn new(flags: JsonFlags, depth: Option<i32>, limits: EncodingLimits) -> Self {
+impl<'b> Encoder<'b> {
+    fn new(flags: JsonFlags, depth: Option<i32>, limits: EncodingLimits<'b>) -> Self {
         Self {
             flags,
             max_depth: depth.unwrap_or(512).try_into().unwrap_or(0),
             remaining_entries: limits.expansion,
-            output: Sink::new(limits.output),
+            output: Sink::new(limits.output, limits.work),
         }
     }
 
     fn charge_entry(&mut self) -> Result<(), EncodeError> {
+        self.output.charge_work(1)?;
         self.remaining_entries = self
             .remaining_entries
             .checked_sub(1)
@@ -501,6 +528,7 @@ impl Encoder {
         {
             return Err(EncodeError::OutputLimit);
         }
+        self.output.charge_work(input.len())?;
         let Some(text) = decode_utf8(input, replacement) else {
             if self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
                 self.output.push_str(if key { "\"\"" } else { "null" })?;
@@ -608,7 +636,7 @@ fn numeric_string(input: &[u8]) -> Option<Numeric> {
 }
 
 fn write_string(
-    output: &mut Sink,
+    output: &mut Sink<'_>,
     text: &str,
     flags: JsonFlags,
     quotes: bool,

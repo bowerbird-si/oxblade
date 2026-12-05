@@ -65,7 +65,7 @@ pub type Clock = Arc<dyn Fn() -> jiff::ZonedDateTime + Send + Sync>;
 pub(crate) struct Services<'a> {
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
     pub(crate) methods: Arc<Vec<crate::render::components::MethodRegistration>>,
-    pub(crate) errors: Option<ValueMap<'a>>,
+    pub(crate) errors: Option<Value<'a>>,
     pub(crate) user: Option<Value<'a>>,
     pub(crate) session: ValueMap<'a>,
     pub(crate) old_input: ValueMap<'a>,
@@ -298,9 +298,7 @@ impl<'a> Evaluator<'a> {
         if value.is_none() && self.facts_visible {
             return match name {
                 "user" => self.services.user.as_ref().map(Borrowed),
-                "errors" => self.services.errors.as_ref().map(|errors| {
-                    Owned(crate::render::errors::error_bag(errors.clone(), "default"))
-                }),
+                "errors" => self.services.errors.as_ref().map(Borrowed),
                 _ => None,
             };
         }

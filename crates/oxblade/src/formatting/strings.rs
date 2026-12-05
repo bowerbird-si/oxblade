@@ -244,11 +244,16 @@ fn replace<'a>(
                 }
             }
             "replace_array" => {
-                return format_result(laravel::replace_array(
-                    search()?,
-                    &args.optional_strings(1)?,
-                    subject,
-                ));
+                let search = search()?;
+                let replacements = args.optional_strings(1)?;
+                if !search.is_empty() {
+                    let matches = subject.matches(search).count();
+                    args.limits.charge_work(subject.len())?;
+                    for text in replacements.iter().take(matches).flatten() {
+                        args.limits.charge_work(text.len())?;
+                    }
+                }
+                return format_result(laravel::replace_array(search, &replacements, subject));
             }
             "replace_first" => laravel::replace_first(search()?, replacement()?, subject),
             "replace_last" => laravel::replace_last(search()?, replacement()?, subject),

@@ -580,7 +580,7 @@ impl BladeEngine {
         // Extensions can tighten the environment limits. Keep that ceiling on
         // the adapter handle too, including for mail finalization after render.
         let budget = env.constrain_budget(&match inherited_budget {
-            Some(budget) => budget.with_ceiling(self.options.limits),
+            Some(budget) => budget.for_nested_render(self.options.limits),
             None => RenderBudget::new(self.options.limits),
         });
         let each = if matches!(operation, Some(Operation::Each)) {

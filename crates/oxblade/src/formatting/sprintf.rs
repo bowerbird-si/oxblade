@@ -51,7 +51,10 @@ pub(super) fn bounded(
         let argument = parser.argument(position)?;
         parameters[count] = Some(argument);
 
-        for measure in [width, precision].into_iter().flatten() {
+        for measure in [width, if specifier == b's' { None } else { precision }]
+            .into_iter()
+            .flatten()
+        {
             if measure >= 0 {
                 limits.check_bytes(usize::try_from(measure).ok())?;
             }
@@ -64,9 +67,11 @@ pub(super) fn bounded(
             _ => 0,
         };
         limits.check_bytes(output.len().checked_add(width.max(text_bytes)))?;
-        let known_bytes = width
-            .max(text_bytes)
-            .max(precision.unwrap_or(0).max(0) as usize);
+        let known_bytes = width.max(text_bytes).max(if specifier == b's' {
+            0
+        } else {
+            precision.unwrap_or(0).max(0) as usize
+        });
         limits.charge_work(known_bytes)?;
         let spec = std::str::from_utf8(&conversion).map_err(|_| invalid_format())?;
         // Every initialized parameter is referenced exactly once by the

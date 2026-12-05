@@ -25,6 +25,13 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
         "text": "a".repeat(1024),
         "patterns": vec!["/z/"; 12],
         "pieces": vec!["x"; 40],
+        "needles": vec!["no"; 12],
+        "affixes": vec!["a".repeat(511) + "z"; 12],
+        "growth": "x".repeat(256),
+        "small": "a".repeat(16),
+        "translation": ":x ".repeat(512),
+        "replacements": { "x": "x".repeat(2048) },
+        "replacements_list": vec!["x".repeat(256); 16],
     });
     let cases = [
         ("recursive dedup", "{{ rows.unique().len() }}".into(), 800),
@@ -42,6 +49,60 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
             "{{ text.replace_matches(patterns, 'b') }}".into(),
             3000,
         ),
+        (
+            "sprintf width",
+            "{{ php::sprintf('%1024.65536s', 'Tea') }}".into(),
+            300,
+        ),
+        ("JSON encoding", "{{ json(rows) }}".into(), 300),
+        ("JS encoding", "{{ js(rows) }}".into(), 300),
+        (
+            "translation replacements",
+            "{{ __(':x', replacements) }}".into(),
+            300,
+        ),
+        (
+            "translation formatting",
+            "{{ __(translation, { x: 'Tea' }) }}".into(),
+            2000,
+        ),
+        (
+            "each string search",
+            "{{ text.contains_any(needles) }}".into(),
+            3000,
+        ),
+        (
+            "regex replacement growth",
+            "{{ small.replace_matches(['/a/', '/z/'], growth) }}".into(),
+            14000,
+        ),
+        (
+            "range construction",
+            "{{ collection::range(1, 2000).len() }}".into(),
+            300,
+        ),
+        (
+            "times construction",
+            "{{ collection::times(2000).len() }}".into(),
+            300,
+        ),
+        (
+            "PHP array fill",
+            "{{ php::array_fill(0, 1000, 'abc').len() }}".into(),
+            400,
+        ),
+        (
+            "array string replacement",
+            "{{ str::replace_array('a', replacements_list, small) }}".into(),
+            1800,
+        ),
+        (
+            "each prefix comparison",
+            "{{ str::starts_with(text, affixes) }}".into(),
+            3000,
+        ),
+        ("read-only error fallback", "{{ errors }}".into(), 250),
+        ("region dispatch", "@part() @endpart ".repeat(20), 8),
         ("owned binding read", "{{ ignore(owned) }}".repeat(20), 800),
         ("component dispatch", "<x-blank />".repeat(16), 10),
         ("directive dispatch", "@noop() ".repeat(16), 10),
@@ -54,6 +115,13 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
         )
         .work_limit(allowance)
         .helper("ignore", std::sync::Arc::new(|_| Ok(Value::Null)))
+        .region_fn(
+            "part",
+            "endpart",
+            oxblade::region::Registration::new("fixture.part", "1"),
+            |_| Ok(()),
+        )
+        .unwrap()
         .directive_fn("noop", |_, _, _| Ok(()))
         .unwrap()
         .build();
@@ -70,7 +138,18 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
                 4
             ]),
         );
-        work_error(name, env.render("page", data).unwrap_err());
+        let mut request = RequestContext::default();
+        if name == "read-only error fallback" {
+            request.errors.insert(
+                "bag".into(),
+                Value::List(vec![Value::string("data".repeat(100)); 10]),
+            );
+        }
+        work_error(
+            name,
+            env.render_layers("page", [data], &request, None)
+                .unwrap_err(),
+        );
     }
 }
 
@@ -182,4 +261,86 @@ fn borrowed_collection_metadata_is_constant_work() {
             .unwrap(),
         "016383false"
     );
+}
+
+#[test]
+fn readonly_user_is_borrowed() {
+    let owned = Value::List(vec![Value::string("data".repeat(100)); 10]);
+    let env = Environment::builder(MemoryLoader::new().view("name", "{{ user.name }}".repeat(10)))
+        .work_limit(250)
+        .build();
+    let request = RequestContext {
+        user: Some(Value::Map(ValueMap::from_iter([
+            ("name".into(), Value::string("Tea")),
+            ("details".into(), owned),
+        ]))),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("name", [ValueMap::new()], &request, None)
+            .unwrap(),
+        "Tea".repeat(10)
+    );
+}
+
+#[test]
+fn string_precision_only_charges_the_actual_text() {
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@for(i in 0..1024){{ php::sprintf('%.65536s', 'Tea') }}@endfor",
+    ))
+    .build();
+    assert_eq!(
+        env.render("page", ValueMap::new()).unwrap(),
+        "Tea".repeat(1024)
+    );
+}
+
+#[test]
+fn standalone_and_inline_regions_charge_one_dispatch() {
+    use oxblade::region::{RegionState, Registration};
+    use std::sync::{Arc, Mutex};
+
+    let saved = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&saved);
+    let env = Environment::builder(MemoryLoader::new().view("page", "@part()@endpart"))
+        .region_view("page")
+        .region_fn(
+            "part",
+            "endpart",
+            Registration::new("fixture.part", "1"),
+            move |region| {
+                if let Some(selection) = region.selection() {
+                    *capture.lock().unwrap() = Some(selection.clone());
+                }
+                Ok(())
+            },
+        )
+        .unwrap()
+        .build();
+    let request = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_work_limit(1)),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("page", [ValueMap::new()], &request, None)
+            .unwrap(),
+        ""
+    );
+    let selection = saved.lock().unwrap().take().unwrap();
+    work_error(
+        "standalone region",
+        env.render_region(&selection, &RegionState::default(), &request)
+            .unwrap_err(),
+    );
+}
+
+#[test]
+fn metered_regex_preserves_byte_oriented_static_sequences() {
+    let source = json!({ "subject": "é!", "patterns": [r"/\xC3/", r"/\xA9/"] });
+    let env = Environment::builder(
+        MemoryLoader::new().view("page", "{{ subject.replace_matches(patterns, '') }}"),
+    )
+    .build();
+    assert_eq!(env.render_json("page", &source).unwrap(), "!");
 }

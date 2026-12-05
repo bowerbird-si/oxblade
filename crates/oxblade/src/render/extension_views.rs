@@ -194,9 +194,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         for event in
             matching(&extensions.creators, &name).chain(matching(&extensions.composers, &name))
         {
-            for (name, value) in
-                event.run(&name, eval, self.callback_request()?, &extensions.display)?
-            {
+            for (name, value) in event.run(
+                &name,
+                eval,
+                self.callback_request(true)?,
+                &extensions.display,
+            )? {
                 eval.bind(name, value, false);
             }
         }

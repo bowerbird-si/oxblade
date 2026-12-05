@@ -252,6 +252,12 @@ fn array_fill<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     };
     let depth = limits.depth;
     fill_value_cost(value, &mut limits, depth)?;
+    args.limits.charge_work(count)?;
+    if let Some(budget) = args.limits.work {
+        for _ in 0..count {
+            value.charge_copy(budget)?;
+        }
+    }
     Ok(if start == 0 {
         Value::List(vec![value.clone(); count])
     } else {

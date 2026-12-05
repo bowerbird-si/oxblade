@@ -22,15 +22,11 @@ pub(super) fn subject_first<'a>(
         "before_last" => 1..=1, formatted(laravel::before_last(scan()?, args.str(0)?).to_owned());
         "between" => 2..=2, formatted(laravel::between(scan()?, args.str(0)?, args.str(1)?).to_owned());
         "between_first" => 2..=2, formatted(laravel::between_first(scan()?, args.str(0)?, args.str(1)?).to_owned());
-        "chop_start" => 1..=1, formatted(laravel::chop_start_any(scan()?, &args.string_or_list(0)?).to_owned());
-        "chop_end" => 1..=1, formatted(laravel::chop_end_any(scan()?, &args.string_or_list(0)?).to_owned());
-        "contains" | "contains_any" => 1..=2, Ok(Value::Bool(laravel::contains_any_with(scan()?, &args.string_or_list(0)?, args.bool_or(1, false)?)));
-        "contains_all" => 1..=2, Ok(Value::Bool(laravel::contains_all_with(scan()?, &args.strings(0)?, args.bool_or(1, false)?)));
-        "doesnt_contain" => 1..=2, Ok(Value::Bool(laravel::doesnt_contain_any_with(scan()?, &args.string_or_list(0)?, args.bool_or(1, false)?)));
-        "starts_with" => 1..=1, Ok(Value::Bool(laravel::starts_with_any(scan()?, &args.string_or_list(0)?)));
-        "ends_with" => 1..=1, Ok(Value::Bool(laravel::ends_with_any(scan()?, &args.string_or_list(0)?)));
-        "doesnt_start_with" => 1..=1, Ok(Value::Bool(laravel::doesnt_start_with_any(scan()?, &args.string_or_list(0)?)));
-        "doesnt_end_with" => 1..=1, Ok(Value::Bool(laravel::doesnt_end_with_any(scan()?, &args.string_or_list(0)?)));
+        "chop_start" | "chop_end" | "starts_with" | "ends_with" |
+        "doesnt_start_with" | "doesnt_end_with" => 1..=1, affix(name, subject.clone()?, args);
+        "contains" | "contains_any" => 1..=2, contains(subject.clone(), args, "any");
+        "contains_all" => 1..=2, contains(subject.clone(), args, "all");
+        "doesnt_contain" => 1..=2, contains(subject.clone(), args, "none");
         "start" => 1..=1, formatted(laravel::start(scan()?, args.str(0)?));
         "finish" => 1..=1, formatted(laravel::finish(scan()?, args.str(0)?));
         "wrap" => 1..=2, formatted(laravel::wrap_with(scan()?, args.str(0)?, args.opt_str(1)?.unwrap_or(args.str(0)?)));
@@ -74,6 +70,81 @@ pub(super) fn subject_first<'a>(
             args.str(0)?, scan()?, args.int_or(1, i64::MAX)?
         ))?));
     })
+}
+
+fn affix<'a>(name: &str, subject: &str, args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let end = name.contains("end");
+    let chop = name.starts_with("chop");
+    let negative = name.starts_with("doesnt");
+    for pattern in args.string_or_list(0)? {
+        args.limits.charge_work(
+            1 + if !pattern.is_empty() && pattern.len() <= subject.len() {
+                pattern.len()
+            } else {
+                0
+            },
+        )?;
+        let matched = if end {
+            laravel::ends_with(subject, pattern)
+        } else {
+            laravel::starts_with(subject, pattern)
+        };
+        if matched {
+            if chop {
+                let text = if end {
+                    &subject[..subject.len() - pattern.len()]
+                } else {
+                    &subject[pattern.len()..]
+                };
+                args.limits.charge_work(text.len())?;
+                return formatted(text.to_owned());
+            }
+            return Ok(Value::Bool(!negative));
+        }
+    }
+    if chop {
+        args.limits.charge_work(subject.len())?;
+        formatted(subject.to_owned())
+    } else {
+        Ok(Value::Bool(negative))
+    }
+}
+
+fn contains<'a>(subject: Result<&str>, args: Args<'_, 'a, '_>, mode: &str) -> Result<Value<'a>> {
+    let subject = subject?;
+    let patterns = if mode == "all" {
+        args.strings(0)?
+    } else {
+        args.string_or_list(0)?
+    };
+    let ignore_case = args.bool_or(1, false)?;
+    if patterns.is_empty() {
+        return Ok(Value::Bool(mode == "none"));
+    }
+    let lowered;
+    let subject = if ignore_case {
+        args.limits.charge_work(subject.len())?;
+        lowered = laravel::lower(subject);
+        lowered.as_str()
+    } else {
+        subject
+    };
+    for pattern in patterns {
+        args.limits.charge_work(
+            1usize
+                .saturating_add(pattern.len())
+                .saturating_add(if pattern.is_empty() { 0 } else { subject.len() }),
+        )?;
+        let matched = if ignore_case {
+            laravel::contains(subject, &laravel::lower(pattern))
+        } else {
+            laravel::contains(subject, pattern)
+        };
+        if matched != (mode == "all") {
+            return Ok(Value::Bool(mode == "any"));
+        }
+    }
+    Ok(Value::Bool(mode != "any"))
 }
 
 pub(super) fn wildcard<'a>(

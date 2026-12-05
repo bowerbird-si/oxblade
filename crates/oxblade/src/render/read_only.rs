@@ -19,24 +19,34 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let first = layers.next();
         let rest: Vec<_> = layers.collect();
         let request = self.request;
+        let errors = OnceCell::new();
         let mut out = Buffer::default();
         let result = (|| {
             // A parent layout can invoke callbacks that start a new renderer with this budget.
             let _depth = self.budget.enter_view(None)?;
-            let lookup = |name: &str| {
-                rest.iter()
+            let budget = self.budget.clone();
+            let lookup = |name: &str| -> Result<_> {
+                let layered = rest
+                    .iter()
                     .rev()
                     .chain(first.iter())
-                    .find_map(|layer| lookup_layer(layer, name))
-                    .map(Cow::Borrowed)
-                    .or_else(|| {
-                        match name {
-                            "user" => request.user.clone(),
-                            "errors" => Some(errors::error_bag(request.errors.clone(), "default")),
-                            _ => None,
+                    .find_map(|layer| lookup_layer(layer, name));
+                Ok(match (layered, name) {
+                    (Some(value), _) => Some(Cow::Borrowed(value)),
+                    (None, "user") => request.user.as_ref().map(Cow::Borrowed),
+                    (None, "errors") => {
+                        if errors.get().is_none() {
+                            for (key, value) in &request.errors {
+                                budget.charge_work(key.len())?;
+                                value.charge_copy(&budget)?;
+                            }
                         }
-                        .map(Cow::Owned)
-                    })
+                        Some(Cow::Borrowed(errors.get_or_init(|| {
+                            errors::error_bag(request.errors.clone(), "default")
+                        })))
+                    }
+                    _ => None,
+                })
             };
             self.read_nodes(&program.template.nodes, &lookup, &mut out, 0)?;
             if let Some(index) = program.read_only_layout {
@@ -122,7 +132,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &Evaluator<'a>,
         span: Span,
     ) -> Option<Result<Buffer>> {
-        if self.request.budget.is_some()
+        if !self.implicit_budget
             || self.frames.len() >= self.env.options.limits.depth.min(128)
             || !self.env.extensions.creators.is_empty()
             || !self.env.extensions.composers.is_empty()
@@ -137,7 +147,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         Some(self.read_child(
             source,
             &program.template.nodes,
-            &|name| eval.lookup_ref(name),
+            &|name| Ok(eval.lookup_ref(name)),
             span,
         ))
     }
@@ -146,7 +156,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         source: &Source,
         nodes: &[Node],
-        lookup: &impl Fn(&str) -> Option<Cow<'l, Value<'a>>>,
+        lookup: &impl Fn(&str) -> Result<Option<Cow<'l, Value<'a>>>>,
         span: Span,
     ) -> Result<Buffer>
     where
@@ -171,7 +181,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn read_nodes<'l>(
         &mut self,
         nodes: &[Node],
-        lookup: &impl Fn(&str) -> Option<Cow<'l, Value<'a>>>,
+        lookup: &impl Fn(&str) -> Result<Option<Cow<'l, Value<'a>>>>,
         out: &mut Buffer,
         depth: usize,
     ) -> Result<()>
@@ -240,7 +250,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn read_layout_instruction<'l>(
         &mut self,
         node: &Node,
-        lookup: &impl Fn(&str) -> Option<Cow<'l, Value<'a>>>,
+        lookup: &impl Fn(&str) -> Result<Option<Cow<'l, Value<'a>>>>,
         out: &mut Buffer,
         depth: usize,
     ) -> Result<()>
@@ -279,7 +289,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn read_expr<'l>(
         &self,
         expr: &Expr,
-        lookup: &impl Fn(&str) -> Option<Cow<'l, Value<'a>>>,
+        lookup: &impl Fn(&str) -> Result<Option<Cow<'l, Value<'a>>>>,
     ) -> Result<Cow<'l, Value<'a>>>
     where
         'a: 'l,
@@ -288,7 +298,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             self.budget.charge_work(1)?;
             let name =
                 read_only::name(expr).ok_or_else(|| fault("invalid read-only expression"))?;
-            let value = lookup(name)
+            let value = lookup(name)?
                 .ok_or_else(|| fault(format!("undefined variable or constant `{name}`")))?;
             self.check_read_value(&value)?;
             Ok(value)

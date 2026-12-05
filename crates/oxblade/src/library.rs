@@ -151,6 +151,9 @@ pub(crate) fn encode(
     let flags = rest
         .first()
         .map(|value| {
+            if let Some(budget) = limits.work {
+                value.charge_entries_work(budget)?;
+            }
             let entries = value.entries(limits.expansion.min(32))?;
             let names = entries
                 .iter()
@@ -166,6 +169,7 @@ pub(crate) fn encode(
     let limits = EncodingLimits {
         output: limits.output,
         expansion: limits.expansion,
+        work: limits.work,
     };
     let encoded = if name == "js" {
         encode_js(value, flags.unwrap_or_default(), depth, limits)
@@ -174,9 +178,11 @@ pub(crate) fn encode(
     };
     match encoded {
         Ok(encoded) => Ok(encoded),
-        Err(error @ (EncodeError::OutputLimit | EncodeError::ExpansionLimit)) => {
-            Err(Error::new(ErrorKind::Limit, error.to_string(), None))
-        }
+        Err(
+            error @ (EncodeError::OutputLimit
+            | EncodeError::ExpansionLimit
+            | EncodeError::WorkLimit),
+        ) => Err(Error::new(ErrorKind::Limit, error.to_string(), None)),
         Err(error)
             if name == "js"
                 || flags.is_some_and(|flags| flags.contains(JsonFlags::THROW_ON_ERROR)) =>

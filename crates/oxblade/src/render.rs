@@ -116,6 +116,8 @@ pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
     effective_request: OnceCell<Rc<RequestContext<'a>>>,
+    work_request: OnceCell<Rc<RequestContext<'a>>>,
+    implicit_budget: bool,
     constrained_budget: bool,
     sources: SourceMap,
     plain_sources: Vec<Source>,
@@ -141,10 +143,20 @@ pub(crate) struct Renderer<'e, 'a, L> {
 
 impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn new(env: &'e Environment<L>, request: &'e RequestContext<'a>) -> Self {
-        let base = request
+        let implicit_budget = request
             .budget
-            .clone()
-            .unwrap_or_else(|| crate::engine::RenderBudget::new(env.options.limits));
+            .as_ref()
+            .is_none_or(|budget| budget.work_only());
+        let base = request.budget.as_ref().map_or_else(
+            || crate::engine::RenderBudget::new(env.options.limits),
+            |budget| {
+                if implicit_budget {
+                    budget.for_nested_render(env.options.limits)
+                } else {
+                    budget.clone()
+                }
+            },
+        );
         let constrained = env.constrained_budget(&base);
         let constrained_budget = constrained.is_some();
         let budget = constrained.unwrap_or(base);
@@ -152,6 +164,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             env,
             request,
             effective_request: OnceCell::new(),
+            work_request: OnceCell::new(),
+            implicit_budget,
             constrained_budget,
             sources: SourceMap::new(),
             plain_sources: Vec::new(),
@@ -176,23 +190,32 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         }
     }
 
-    fn callback_request_owner(&self) -> Result<Option<&Rc<RequestContext<'a>>>> {
-        if !self.constrained_budget && self.request.budget.is_some() {
+    fn callback_request_owner(
+        &self,
+        inherit_local: bool,
+    ) -> Result<Option<&Rc<RequestContext<'a>>>> {
+        if !self.constrained_budget && !self.implicit_budget {
             return Ok(None);
         }
-        if self.effective_request.get().is_none() {
+        let inherit_counters = inherit_local || !self.implicit_budget;
+        let cache = if inherit_counters {
+            &self.effective_request
+        } else {
+            &self.work_request
+        };
+        if cache.get().is_none() {
             self.request.charge_copy(&self.budget)?;
         }
-        Ok(Some(self.effective_request.get_or_init(|| {
+        Ok(Some(cache.get_or_init(|| {
             let mut request = self.request.clone();
-            request.budget = Some(self.budget.clone());
+            request.budget = Some(self.budget.for_callback(inherit_counters));
             Rc::new(request)
         })))
     }
 
-    fn callback_request(&self) -> Result<&RequestContext<'a>> {
+    fn callback_request(&self, inherit_local: bool) -> Result<&RequestContext<'a>> {
         Ok(self
-            .callback_request_owner()?
+            .callback_request_owner(inherit_local)?
             .map_or(self.request, Rc::as_ref))
     }
 
@@ -203,7 +226,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         fragment: Option<&str>,
     ) -> Result<String> {
         let source = self.env.loader.load(name)?;
-        if self.request.budget.is_none()
+        if self.implicit_budget
             && !self.env.has_source_transforms()
             && self.env.extensions.creators.is_empty()
             && self.env.extensions.composers.is_empty()
@@ -456,7 +479,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
-        if !matches!(node.kind, NodeKind::Text(_) | NodeKind::Comment) {
+        if !matches!(
+            node.kind,
+            NodeKind::Text(_) | NodeKind::Comment | NodeKind::Region(_)
+        ) {
             self.budget.charge_work(1)?;
         }
         match &node.kind {

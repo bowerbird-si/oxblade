@@ -167,6 +167,44 @@ pub trait Translator {
         Ok(text)
     }
 
+    /// Looks up a template translation with the active evaluation budget.
+    #[doc(hidden)]
+    fn get_metered(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        work: Option<&crate::engine::RenderBudget>,
+    ) -> Result<TranslationLine> {
+        let line = self.get_for_template(key, replace, locale, max_bytes)?;
+        if let Some(work) = work {
+            work.charge_work(match &line {
+                TranslationLine::Text(text) => text.len(),
+                TranslationLine::Trusted(text) => text.len(),
+            })?;
+        }
+        Ok(line)
+    }
+
+    /// Chooses a template plural with the active evaluation budget.
+    #[doc(hidden)]
+    fn choice_metered(
+        &self,
+        key: &str,
+        number: Number,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        work: Option<&crate::engine::RenderBudget>,
+    ) -> Result<String> {
+        let line = self.choice_for_template(key, number, replace, locale, max_bytes)?;
+        if let Some(work) = work {
+            work.charge_work(line.len())?;
+        }
+        Ok(line)
+    }
+
     /// Laravel's `Lang::has()`: whether a translation exists for `key` in the locale or, when it
     /// has one, the fallback locale.
     fn has(&self, key: &str, locale: Option<&str>) -> bool;
@@ -307,6 +345,7 @@ impl JsonTranslator {
         replace: &[(&str, &str)],
         locale: Option<&str>,
         max_bytes: Option<usize>,
+        work: Option<&crate::engine::RenderBudget>,
     ) -> Result<String> {
         // `localeForChoice`: the fallback locale pluralizes a key the requested locale lacks.
         let requested = self.locale_or_default(locale);
@@ -316,13 +355,20 @@ impl JsonTranslator {
             self.fallback_locale()
         };
         let resolved = self.resolve(key, locale, true);
-        let chosen = selector::select(resolved.text.as_deref().unwrap_or(key), number, locale);
+        let line = resolved.text.as_deref().unwrap_or(key);
+        if let Some(work) = work {
+            work.charge_work(line.len())?;
+        }
+        let chosen = selector::select(line, number, locale);
         if !chosen.contains(':') {
             check_bytes(chosen.len(), max_bytes.unwrap_or(usize::MAX))?;
+            if let Some(work) = work {
+                work.charge_work(chosen.len())?;
+            }
             return Ok(chosen.to_owned());
         }
         let count = php::echo(number.php());
-        replacements::make_with_count(chosen, replace, &count, max_bytes).map(Cow::into_owned)
+        replacements::make_with_count(chosen, replace, &count, max_bytes, work).map(Cow::into_owned)
     }
 
     fn translated(
@@ -331,10 +377,16 @@ impl JsonTranslator {
         replace: &[(&str, &str)],
         locale: Option<&str>,
         max_bytes: Option<usize>,
+        work: Option<&crate::engine::RenderBudget>,
     ) -> Result<String> {
         let resolved = self.resolve(key, locale, true);
-        replacements::make(resolved.text.as_deref().unwrap_or(key), replace, max_bytes)
-            .map(Cow::into_owned)
+        replacements::make(
+            resolved.text.as_deref().unwrap_or(key),
+            replace,
+            max_bytes,
+            work,
+        )
+        .map(Cow::into_owned)
     }
 
     /// `Translator::get` for one locale, as far as a string can hold the result: `text` is `None`
@@ -398,7 +450,7 @@ impl JsonTranslator {
 
 impl Translator for JsonTranslator {
     fn get(&self, key: &str, replace: &[(&str, &str)], locale: Option<&str>) -> String {
-        self.translated(key, replace, locale, None)
+        self.translated(key, replace, locale, None, None)
             .unwrap_or_default()
     }
 
@@ -409,7 +461,7 @@ impl Translator for JsonTranslator {
         replace: &[(&str, &str)],
         locale: Option<&str>,
     ) -> String {
-        self.choose(key, number, replace, locale, None)
+        self.choose(key, number, replace, locale, None, None)
             .unwrap_or_default()
     }
 
@@ -420,7 +472,7 @@ impl Translator for JsonTranslator {
         locale: Option<&str>,
         max_bytes: usize,
     ) -> Result<TranslationLine> {
-        self.translated(key, replace, locale, Some(max_bytes))
+        self.translated(key, replace, locale, Some(max_bytes), None)
             .map(TranslationLine::Text)
     }
 
@@ -432,7 +484,31 @@ impl Translator for JsonTranslator {
         locale: Option<&str>,
         max_bytes: usize,
     ) -> Result<String> {
-        self.choose(key, number, replace, locale, Some(max_bytes))
+        self.choose(key, number, replace, locale, Some(max_bytes), None)
+    }
+
+    fn get_metered(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        work: Option<&crate::engine::RenderBudget>,
+    ) -> Result<TranslationLine> {
+        self.translated(key, replace, locale, Some(max_bytes), work)
+            .map(TranslationLine::Text)
+    }
+
+    fn choice_metered(
+        &self,
+        key: &str,
+        number: Number,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        work: Option<&crate::engine::RenderBudget>,
+    ) -> Result<String> {
+        self.choose(key, number, replace, locale, Some(max_bytes), work)
     }
 
     fn has(&self, key: &str, locale: Option<&str>) -> bool {

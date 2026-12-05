@@ -8,7 +8,10 @@ use std::{
 use laravel_rust_format_core::str;
 
 use super::check_bytes;
-use crate::error::{Error, ErrorKind, Result};
+use crate::{
+    engine::RenderBudget,
+    error::{Error, ErrorKind, Result},
+};
 
 pub(crate) const MIN_MATCHER_STATES: usize = 64;
 const MAX_MATCHER_STATES: usize = 32_768;
@@ -27,8 +30,9 @@ pub(super) fn make<'l>(
     line: &'l str,
     replace: &[(&str, &str)],
     max_bytes: Option<usize>,
+    work: Option<&RenderBudget>,
 ) -> Result<Cow<'l, str>> {
-    replace_all(line, replace.iter().copied(), max_bytes)
+    replace_all(line, replace.iter().copied(), max_bytes, work)
 }
 
 /// The same after `Translator::choice` added the number as `:count`, unless `replace` already has
@@ -38,26 +42,31 @@ pub(super) fn make_with_count<'l>(
     replace: &[(&str, &str)],
     count: &str,
     max_bytes: Option<usize>,
+    work: Option<&RenderBudget>,
 ) -> Result<Cow<'l, str>> {
     let count = (!replace.iter().any(|&(key, _)| key == "count")).then_some(("count", count));
-    replace_all(line, replace.iter().copied().chain(count), max_bytes)
+    replace_all(line, replace.iter().copied().chain(count), max_bytes, work)
 }
 
 fn replace_all<'l, 'r>(
     line: &'l str,
     replace: impl Iterator<Item = (&'r str, &'r str)>,
     max_bytes: Option<usize>,
+    work: Option<&RenderBudget>,
 ) -> Result<Cow<'l, str>> {
     let max_states = max_bytes.map_or(usize::MAX, |bytes| {
         bytes.clamp(MIN_MATCHER_STATES, MAX_MATCHER_STATES)
     });
     let max_bytes = max_bytes.unwrap_or(usize::MAX);
+    charge(work, line.len())?;
     if !line.contains(':') {
         check_bytes(line.len(), max_bytes)?;
+        charge(work, line.len())?;
         return Ok(Cow::Borrowed(line));
     }
     let mut entries = indexmap::IndexMap::new();
     for (key, value) in replace {
+        charge(work, 1 + key.len())?;
         if entries.len() == max_states && !entries.contains_key(key) {
             return Err(matcher_limit());
         }
@@ -65,6 +74,7 @@ fn replace_all<'l, 'r>(
     }
     let mut matcher = Matcher::default();
     for (key, value) in entries {
+        charge(work, key.len().saturating_mul(2))?;
         for (spelling, replacement) in [
             (ucfirst(key), Replacement::First(value)),
             (upper(key), Replacement::Upper(value)),
@@ -75,7 +85,7 @@ fn replace_all<'l, 'r>(
             }
         }
     }
-    matcher.replace(line, max_bytes)
+    matcher.replace(line, max_bytes, work)
 }
 
 #[derive(Clone, Copy)]
@@ -142,19 +152,20 @@ impl<'a> Matcher<'a> {
         Ok(())
     }
 
-    fn step(&self, mut state: usize, byte: u8) -> usize {
+    fn step(&self, mut state: usize, byte: u8, work: Option<&RenderBudget>) -> Result<usize> {
         loop {
+            charge(work, 1)?;
             if let Some(&next) = self.states[state].next.get(&byte) {
-                return next;
+                return Ok(next);
             }
             if state == 0 {
-                return 0;
+                return Ok(0);
             }
             state = self.states[state].fail;
         }
     }
 
-    fn link_fallbacks(&mut self) {
+    fn link_fallbacks(&mut self, work: Option<&RenderBudget>) -> Result<()> {
         let mut queue: VecDeque<_> = self.states[0].next.values().copied().collect();
         while let Some(parent) = queue.pop_front() {
             let fallback = self.states[parent].fail;
@@ -164,7 +175,7 @@ impl<'a> Matcher<'a> {
                 .map(|(&byte, &child)| (byte, child))
                 .collect();
             for (byte, child) in children {
-                let fail = self.step(fallback, byte);
+                let fail = self.step(fallback, byte, work)?;
                 let longest = self.states[fail].longest;
                 let state = &mut self.states[child];
                 state.fail = fail;
@@ -172,20 +183,27 @@ impl<'a> Matcher<'a> {
                 queue.push_back(child);
             }
         }
+        Ok(())
     }
 
-    fn replace<'l>(mut self, line: &'l str, max_bytes: usize) -> Result<Cow<'l, str>> {
-        self.link_fallbacks();
+    fn replace<'l>(
+        mut self,
+        line: &'l str,
+        max_bytes: usize,
+        work: Option<&RenderBudget>,
+    ) -> Result<Cow<'l, str>> {
+        self.link_fallbacks(work)?;
         let mut state = 0;
         let mut matches = Vec::new();
         for (start, byte) in line.bytes().enumerate().rev() {
-            state = self.step(state, byte);
+            state = self.step(state, byte, work)?;
             if let Some(terminal) = self.states[state].longest {
                 matches.push((start, terminal));
             }
         }
         if matches.is_empty() {
             check_bytes(line.len(), max_bytes)?;
+            charge(work, line.len())?;
             return Ok(Cow::Borrowed(line));
         }
         let mut output = String::new();
@@ -197,9 +215,15 @@ impl<'a> Matcher<'a> {
             }
             let state = &self.states[terminal];
             if let Some(replacement) = state.replacement {
-                let value = transformed
-                    .entry(terminal)
-                    .or_insert_with(|| replacement.text());
+                let value = match transformed.entry(terminal) {
+                    std::collections::hash_map::Entry::Occupied(value) => value.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        if let Replacement::First(text) | Replacement::Upper(text) = replacement {
+                            charge(work, text.len())?;
+                        }
+                        slot.insert(replacement.text())
+                    }
+                };
                 check_bytes(
                     output
                         .len()
@@ -207,12 +231,14 @@ impl<'a> Matcher<'a> {
                         .saturating_add(value.len()),
                     max_bytes,
                 )?;
+                charge(work, (start - copied).saturating_add(value.len()))?;
                 output.push_str(&line[copied..start]);
                 output.push_str(value);
                 copied = start + state.length;
             }
         }
         check_bytes(output.len().saturating_add(line.len() - copied), max_bytes)?;
+        charge(work, line.len() - copied)?;
         output.push_str(&line[copied..]);
         Ok(Cow::Owned(output))
     }
@@ -240,6 +266,10 @@ fn upper(text: &str) -> Cow<'_, str> {
     }
 }
 
+fn charge(work: Option<&RenderBudget>, amount: usize) -> Result<()> {
+    work.map_or(Ok(()), |budget| budget.charge_work(amount))
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
@@ -247,11 +277,11 @@ mod tests {
     use super::*;
 
     fn make<'l>(line: &'l str, replace: &[(&str, &str)]) -> Cow<'l, str> {
-        super::make(line, replace, None).unwrap()
+        super::make(line, replace, None, None).unwrap()
     }
 
     fn make_with_count<'l>(line: &'l str, replace: &[(&str, &str)], count: &str) -> Cow<'l, str> {
-        super::make_with_count(line, replace, count, None).unwrap()
+        super::make_with_count(line, replace, count, None, None).unwrap()
     }
 
     fn made(line: &str, replace: &[(&str, &str)]) -> String {
@@ -303,7 +333,7 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::Limit);
         assert_eq!(matcher.states.len(), 3);
         assert!(!matcher.states[0].next.contains_key(&b'y'));
-        assert_eq!(matcher.replace(":x", 6).unwrap(), "second");
+        assert_eq!(matcher.replace(":x", 6, None).unwrap(), "second");
     }
 
     #[test]

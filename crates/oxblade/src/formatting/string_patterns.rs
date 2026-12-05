@@ -147,14 +147,14 @@ pub(super) fn replace_matches<'a>(
         None => args.str(2)?,
     };
     let patterns = args.string_or_list(0)?;
-    // The formatting library owns the replacement sequence and its cumulative match cap.
-    // Charge each planned attempt before handing it the sequence.
-    for pattern in &patterns {
-        limits.charge_work(
-            1usize
-                .saturating_add(pattern.len())
-                .saturating_add(if limit == 0 { 0 } else { subject.len() }),
-        )?;
+    if limits.work.is_some() && !patterns.is_empty() && patterns.len() <= 128 && limit != 0 {
+        return metered_replace(args, &patterns, subject, limit, replacement);
+    }
+    if limit == 0 || patterns.is_empty() {
+        limits.charge_work(subject.len())?;
+        for pattern in &patterns {
+            limits.charge_work(1 + pattern.len())?;
+        }
     }
 
     match replacement {
@@ -210,4 +210,198 @@ pub(super) fn replace_matches<'a>(
             }
         }
     }
+}
+
+fn metered_replace<'a>(
+    args: Args<'_, 'a, '_>,
+    patterns: &[&str],
+    subject: &str,
+    limit: i64,
+    replacement: Arg<'a, '_>,
+) -> Result<Value<'a>> {
+    use std::borrow::Cow;
+
+    let limits = args.limits;
+    let mut current = Cow::Borrowed(subject);
+    let list_arg;
+    let mut replacement = match replacement {
+        Arg::Value(value) => {
+            list_arg = [Arg::Value(value)];
+            let Some(Arg::Value(value)) = list_arg.first() else {
+                return Err(args.invalid(1, "a replacement"));
+            };
+            if let Some(text) = string(value) {
+                RegexReplacement::Text(text)
+            } else {
+                if string(args.value(0)?).is_some() {
+                    return Err(
+                        args.invalid(1, "a replacement string or closure for a single pattern")
+                    );
+                }
+                RegexReplacement::Each(
+                    Args::new("replace_matches", &list_arg)
+                        .with_limits(limits)
+                        .strings(0)?,
+                )
+            }
+        }
+        Arg::Closure(callback) => RegexReplacement::Callback(callback),
+    };
+    let mut remaining = laravel::RegexLimits::default().max_matches;
+    for (index, pattern) in patterns.iter().enumerate() {
+        limits.charge_work(
+            1usize
+                .saturating_add(pattern.len())
+                .saturating_add(current.len()),
+        )?;
+        if patterns.len() == 1
+            && let Some(text) = replacement.text(index)
+        {
+            // Keep the upstream byte-oriented substitution for a single pattern.
+            let output = upstream(laravel::replace_matches_with_limit(
+                *pattern, text, &current, limit,
+            ))?;
+            limits.charge_work(output.len())?;
+            return formatted(output);
+        }
+        let before = remaining;
+        let mut failure = None;
+        let output = laravel::replace_matches_with(*pattern, &current, limit, |captures| {
+            let replaced = (|| {
+                remaining = remaining
+                    .checked_sub(1)
+                    .ok_or_else(|| render_error("PCRE match count limit exceeded"))?;
+                limits.charge_work(1)?;
+                match &mut replacement {
+                    RegexReplacement::Callback(callback) => {
+                        let mut values = Vec::new();
+                        while let Some(capture) = upstream(captures.get(values.len()))? {
+                            limits.charge_work(1 + capture.len())?;
+                            values.push(Value::string(capture.to_owned()));
+                        }
+                        let value = callback.call(&[Value::List(values)])?;
+                        let text = string(&value).ok_or_else(|| {
+                            render_error("replace_matches closure must return a string")
+                        })?;
+                        limits.charge_work(text.len())?;
+                        Ok(text.to_owned())
+                    }
+                    replacement => expand_template(
+                        replacement.text(index).unwrap_or_default(),
+                        captures,
+                        limits,
+                    ),
+                }
+            })();
+            replaced.map_err(|error| {
+                let upstream = laravel_rust_format_core::Error::invalid_argument(error.to_string());
+                failure = Some(error);
+                upstream
+            })
+        });
+        let result = failure.map_or_else(|| upstream(output), Err);
+        let output = match result {
+            Ok(output) => output,
+            Err(error)
+                if error.message.contains("not valid UTF-8")
+                    && replacement.text(index).is_some() =>
+            {
+                // Raw byte replacements can regain valid UTF-8 in a later pass. The
+                // upstream string callback API cannot expose those intermediate subjects.
+                let policy = laravel::RegexLimits {
+                    max_matches: before,
+                    ..Default::default()
+                };
+                let fallback = &patterns[index..];
+                limits.charge_work(
+                    current.len().saturating_add(
+                        fallback
+                            .len()
+                            .saturating_sub(1)
+                            .saturating_mul(policy.output.max_output_bytes),
+                    ),
+                )?;
+                for pattern in fallback {
+                    limits.charge_work(1 + pattern.len())?;
+                }
+                let texts = (index..patterns.len())
+                    .map(|index| replacement.text(index).unwrap_or_default())
+                    .collect::<Vec<_>>();
+                let output = upstream(laravel::replace_matches_many_with_limits(
+                    fallback, &texts, &current, limit, policy,
+                ))?;
+                limits.charge_work(output.len())?;
+                return formatted(output);
+            }
+            Err(error) => return Err(error),
+        };
+        limits.charge_work(output.len())?;
+        current = Cow::Owned(output);
+    }
+    formatted(current.into_owned())
+}
+
+enum RegexReplacement<'s, 'a, 'c> {
+    Text(&'s str),
+    Each(Vec<&'s str>),
+    Callback(&'c mut dyn crate::value::Callable<'a>),
+}
+
+impl RegexReplacement<'_, '_, '_> {
+    fn text(&self, index: usize) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Each(values) => Some(values.get(index).copied().unwrap_or_default()),
+            Self::Callback(_) => None,
+        }
+    }
+}
+
+// Parse PHP numeric references ($1, ${1}, \1) for the upstream callback API.
+// The callback API exposes UTF-8 capture strings, not raw PCRE byte ranges.
+fn expand_template(
+    mut rest: &str,
+    captures: &laravel::MatchCaptures<'_, '_>,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<String> {
+    limits.charge_work(rest.len())?;
+    let mut output = String::new();
+    let mut push = |text: &str| {
+        limits.charge_work(text.len())?;
+        output.push_str(text);
+        Ok::<(), crate::error::Error>(())
+    };
+    while let Some(index) = rest.find(['$', '\\']) {
+        let marker = &rest[index..index + 1];
+        push(&rest[..index])?;
+        rest = &rest[index + 1..];
+        if marker == "\\" && rest.starts_with(['\\', '$']) {
+            push(&rest[..1])?;
+            rest = &rest[1..];
+        } else if let Some((index, suffix)) = numeric_reference(rest, marker) {
+            push(upstream(captures.get(index))?.unwrap_or_default())?;
+            rest = suffix;
+        } else {
+            push(marker)?;
+        }
+    }
+    push(rest)?;
+    Ok(output)
+}
+
+fn numeric_reference<'s>(text: &'s str, marker: &str) -> Option<(usize, &'s str)> {
+    let braced = marker == "$" && text.starts_with('{');
+    let digits = if braced { &text[1..] } else { text };
+    let length = digits
+        .bytes()
+        .take(2)
+        .take_while(u8::is_ascii_digit)
+        .count();
+    let tail = &digits[length..];
+    let tail = if braced {
+        tail.strip_prefix('}')?
+    } else {
+        tail
+    };
+    Some((digits[..length].parse().ok()?, tail))
 }

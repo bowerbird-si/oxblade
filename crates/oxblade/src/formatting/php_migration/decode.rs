@@ -90,6 +90,7 @@ pub(in crate::formatting) fn encode_decoded<'a>(
     let limits = EncodingLimits {
         output: args.limits.output,
         expansion: args.limits.expansion,
+        work: args.limits.work,
     };
     encode_json(
         value,
@@ -100,7 +101,7 @@ pub(in crate::formatting) fn encode_decoded<'a>(
     .map(|(text, _)| Value::string(text))
     .map_err(|error| {
         use crate::encode::EncodeError::*;
-        let kind = if matches!(error, Depth | OutputLimit | ExpansionLimit) {
+        let kind = if matches!(error, Depth | OutputLimit | ExpansionLimit | WorkLimit) {
             ErrorKind::Limit
         } else {
             ErrorKind::Render
@@ -112,6 +113,7 @@ pub(in crate::formatting) fn encode_decoded<'a>(
 pub(super) fn json_decode<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     let text = super::scalar_string(args, 0)?;
     args.limits.check_bytes(Some(text.len()))?;
+    args.limits.charge_work(text.len())?;
     let depth = if args.len() < 3 {
         512
     } else {

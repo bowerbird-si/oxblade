@@ -288,12 +288,14 @@ fn constructor<'a>(name: &str, mut args: Args<'a, '_, '_>) -> Result<Value<'a>> 
         "unwrap" => args.value(0)?,
         "from_json" => {
             let text = string(&args.value(0)?)?;
+            args.1.charge_work(text.len())?;
             let parsed = serde_json::from_str(&text)
                 .map_err(|e| error(format!("invalid collection JSON: {e}")))?;
             mutate::wrap(from_json(parsed))
         }
         "times" => {
             let n = arrange::expansion(magnitude(args.int(0, 0)?.max(0)), 1)?;
+            args.1.charge_work(n)?;
             let mut out = Vec::with_capacity(n);
             for k in 0..n {
                 let v = index(k + 1);
@@ -318,6 +320,7 @@ fn constructor<'a>(name: &str, mut args: Args<'a, '_, '_>) -> Result<Value<'a>> 
                 .unwrap_or(usize::MAX)
                 .saturating_add(1);
             let n = arrange::expansion(length, 1)?;
+            args.1.charge_work(n)?;
             let step = if start <= end { step } else { -step };
             let mut out = Vec::with_capacity(n);
             let mut current = start;

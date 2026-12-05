@@ -545,7 +545,7 @@ mod tests {
         async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
             let path = request.path().to_owned();
             let marker = match path.as_str() {
-                "/two-phases" | "/explicit-shared-replay" | "/occupied" => {
+                "/two-phases" | "/explicit-shared-replay" | "/occupied" | "/implicit-replay" => {
                     Some(CaptureRenderRecipe::install(&mut request)?)
                 }
                 _ => None,
@@ -584,6 +584,43 @@ mod tests {
             }
             if let Some(marker) = marker {
                 let recipe = marker.take(&mut response).await?.unwrap();
+                if path == "/implicit-replay" {
+                    let recipe = Arc::new(recipe);
+                    for (work_limit, succeeds) in [(7, true), (6, false)] {
+                        let recipe = Arc::clone(&recipe);
+                        let env = Environment::builder(
+                            oxblade::loader::MemoryLoader::new().view("parent", "@replay()"),
+                        )
+                        .options(oxblade::engine::Options {
+                            limits: phase_limits(1),
+                            ..Default::default()
+                        })
+                        .work_limit(work_limit)
+                        .directive_fn("replay", move |_, out, cx| {
+                            let rendered = recipe.render(cx.request()).map_err(|error| {
+                                oxblade::error::Error::new(
+                                    oxblade::error::ErrorKind::Render,
+                                    error.to_string(),
+                                    None,
+                                )
+                            })?;
+                            assert_eq!(rendered, RenderedView::Html(Html::raw("page")));
+                            out.raw("!")
+                        })
+                        .unwrap()
+                        .build();
+                        let result = env.render("parent", oxblade::value::ValueMap::new());
+                        if succeeds {
+                            assert_eq!(result.unwrap(), "!");
+                        } else {
+                            let error = result.unwrap_err().to_string();
+                            assert!(error.contains("render work limit exceeded"), "{error}");
+                        }
+                    }
+                    assert_eq!(remaining_work(&shared), work - 6);
+                    return Ok(response);
+                }
+
                 // Model an asynchronous mount between discovery renders without
                 // retaining any local RenderBudget over the suspension.
                 tokio::task::yield_now().await;
@@ -666,6 +703,7 @@ mod tests {
             .with_routing(|routing, _| {
                 routing.routes(|routes| {
                     routes.get("/two-phases", phase_page);
+                    routes.get("/implicit-replay", phase_page);
                     routes.get("/explicit-shared-replay", phase_page);
                     routes.get("/budget-only", phase_page);
                     routes.get("/without-extension", phase_page);
@@ -676,6 +714,7 @@ mod tests {
 
         for (path, expected_renders) in [
             ("/two-phases", 2),
+            ("/implicit-replay", 3),
             ("/explicit-shared-replay", 2),
             ("/budget-only", 1),
             ("/without-extension", 1),

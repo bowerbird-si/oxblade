@@ -160,7 +160,7 @@ async fn pagination_subviews_share_the_outer_render_iteration_budget() {
 }
 
 #[tokio::test]
-async fn pagination_keeps_the_environment_work_ceiling() {
+async fn pagination_keeps_the_environment_work_and_output_ceilings() {
     let root = tempfile::tempdir().unwrap();
     let views = root.path().join("resources/views");
     fs::create_dir_all(&views).unwrap();
@@ -172,25 +172,46 @@ async fn pagination_keeps_the_environment_work_ceiling() {
     .unwrap();
     fs::write(views.join("links.blade.html"), "{{ 1 }}".repeat(20)).unwrap();
 
-    let app = Application::configure()
-        .for_testing(root.path())
-        .with_providers(|providers| {
-            providers.add(BladeServiceProvider::new(|_| {
-                BladeEngine::new().extend(|builder| builder.work_limit(75))
-            }));
+    for (work, output, message) in [
+        (
+            75,
+            oxblade::engine::Limits::default().output,
+            "render work limit exceeded",
+        ),
+        (
+            oxblade::engine::DEFAULT_WORK_LIMIT,
+            40,
+            "render output limit exceeded",
+        ),
+    ] {
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(move |providers| {
+                providers.add(BladeServiceProvider::new(move |_| {
+                    BladeEngine::new().extend(move |builder| {
+                        builder.work_limit(work).options(oxblade::engine::Options {
+                            limits: oxblade::engine::Limits {
+                                output,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                    })
+                }));
+            })
+            .create();
+        app.scope(async || {
+            let wire: Value = serde_json::from_str(BASELINE.lines().next().unwrap()).unwrap();
+            let data = json!({"p": wire["wire"]});
+            assert_eq!(
+                view("single", &data).render().unwrap().as_str(),
+                "1".repeat(20)
+            );
+            let error = view("double", &data).render().unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
         })
-        .create();
-    app.scope(async || {
-        let wire: Value = serde_json::from_str(BASELINE.lines().next().unwrap()).unwrap();
-        let data = json!({"p": wire["wire"]});
-        assert_eq!(
-            view("single", &data).render().unwrap().as_str(),
-            "1".repeat(20)
-        );
-        let error = view("double", &data).render().unwrap_err().to_string();
-        assert!(error.contains("render work limit exceeded"), "{error}");
-    })
-    .await;
+        .await;
+    }
 }
 
 #[test]

@@ -46,6 +46,7 @@ fn translate<'a>(
         _ => return Err(fault(format!("invalid arguments for {name}"))),
     };
     let message = string(message)?;
+    limits.charge_work(message.len())?;
     let locale = optional
         .get(1)
         .filter(|locale| !locale.is_null())
@@ -59,6 +60,9 @@ fn translate<'a>(
         {
             return Err(fault("translation replacements must be a map"));
         }
+        if let Some(budget) = limits.work {
+            replacements.charge_entries_work(budget)?;
+        }
         replacements.entries(limits.expansion)?
     } else {
         Vec::new()
@@ -67,6 +71,9 @@ fn translate<'a>(
     let replacements = entries
         .iter()
         .map(|(name, value)| {
+            limits.charge_text(name)?;
+            limits.charge_copy(value)?;
+            limits.charge_text(value)?;
             let name = key(name)?;
             key_bytes = key_bytes.checked_sub(name.len()).ok_or_else(|| {
                 Error::new(
@@ -94,12 +101,21 @@ fn translate<'a>(
     let translator = translator.unwrap_or(&*EMPTY);
     match number {
         Some(number) => translator
-            .choice_for_template(message, number, &replace, locale, limits.output)
+            .choice_metered(
+                message,
+                number,
+                &replace,
+                locale,
+                limits.output,
+                limits.work,
+            )
             .map(Value::string),
-        None => match translator.get_for_template(message, &replace, locale, limits.output)? {
-            TranslationLine::Text(text) => Ok(Value::string(text)),
-            TranslationLine::Trusted(text) => Ok(Value::html(text)),
-        },
+        None => {
+            match translator.get_metered(message, &replace, locale, limits.output, limits.work)? {
+                TranslationLine::Text(text) => Ok(Value::string(text)),
+                TranslationLine::Trusted(text) => Ok(Value::html(text)),
+            }
+        }
     }
 }
 

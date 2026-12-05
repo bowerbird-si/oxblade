@@ -120,6 +120,8 @@ pub struct RenderBudget {
     extensions: Rc<RequestExtensions>,
     ceiling: Option<Rc<BudgetCeiling>>,
     work_floor: usize,
+    work: Rc<Cell<usize>>,
+    work_only: bool,
 }
 
 #[derive(Debug)]
@@ -146,7 +148,6 @@ struct BudgetCounters {
     output: Cell<usize>,
     iterations: Cell<usize>,
     expansion: Cell<usize>,
-    work: Cell<usize>,
     depth: Cell<usize>,
     shared: Option<SharedBudget>,
 }
@@ -172,13 +173,50 @@ impl RenderBudget {
                 output: Cell::new(limits.output),
                 iterations: Cell::new(limits.iterations),
                 expansion: Cell::new(limits.expansion),
-                work: Cell::new(DEFAULT_WORK_LIMIT),
                 depth: Cell::new(0),
                 shared,
             }),
             extensions: Rc::default(),
             ceiling: None,
             work_floor: 0,
+            work: Rc::new(Cell::new(DEFAULT_WORK_LIMIT)),
+            work_only: false,
+        }
+    }
+
+    pub(crate) fn for_callback(&self, inherit_counters: bool) -> Self {
+        if inherit_counters {
+            self.clone()
+        } else {
+            Self {
+                work_only: true,
+                work: Rc::clone(&self.work),
+                work_floor: self.work_floor,
+                extensions: Rc::clone(&self.extensions),
+                ..Self::new(Limits::default())
+            }
+        }
+    }
+
+    pub(crate) fn work_only(&self) -> bool {
+        self.work_only
+    }
+
+    /// Starts a nested render with these inherited allowances and the supplied fallback limits.
+    ///
+    /// Implicit callback requests inherit only work. Explicit budgets also share the
+    /// existing response counters, narrowed by the supplied limits.
+    #[doc(hidden)]
+    pub fn for_nested_render(&self, limits: Limits) -> Self {
+        if self.work_only {
+            Self {
+                work: Rc::clone(&self.work),
+                work_floor: self.work_floor,
+                extensions: Rc::clone(&self.extensions),
+                ..Self::new(limits)
+            }
+        } else {
+            self.with_ceiling(limits)
         }
     }
 
@@ -253,7 +291,7 @@ impl RenderBudget {
             counters: Rc::clone(&self.counters),
             extensions: Rc::clone(&self.extensions),
             ceiling: Some(Rc::new(ceiling)),
-            work_floor: self.work_floor,
+            ..self.clone()
         })
     }
 
@@ -263,16 +301,14 @@ impl RenderBudget {
     /// resets the allowance nor reserves work against other handles.
     pub fn with_work_limit(&self, work: usize) -> Self {
         Self {
-            work_floor: self
-                .work_floor
-                .max(self.counters.work.get().saturating_sub(work)),
+            work_floor: self.work_floor.max(self.work.get().saturating_sub(work)),
             ..self.clone()
         }
     }
 
     /// Returns work still available to this handle, as a snapshot rather than a reservation.
     pub fn remaining_work(&self) -> usize {
-        let local = self.counters.work.get().saturating_sub(self.work_floor);
+        let local = self.work.get().saturating_sub(self.work_floor);
         self.counters.shared.as_ref().map_or(local, |shared| {
             local.min(shared.0.work.load(Relaxed).saturating_sub(shared.1))
         })
@@ -280,7 +316,7 @@ impl RenderBudget {
 
     pub(crate) fn charge_work(&self, amount: usize) -> Result<()> {
         consume(
-            &self.counters.work,
+            &self.work,
             self.counters
                 .shared
                 .as_ref()
@@ -808,7 +844,10 @@ impl<L: Loader> Environment<L> {
         let services = Services {
             helpers: Arc::clone(&self.helpers),
             methods: Arc::clone(&self.methods),
-            errors: Some(request.errors.clone()),
+            errors: Some(crate::render::errors::error_bag(
+                request.errors.clone(),
+                "default",
+            )),
             user: request.user.clone(),
             session: request.session.clone(),
             old_input: request.old_input.clone(),
@@ -821,7 +860,10 @@ impl<L: Loader> Environment<L> {
             layers.into_iter().collect(),
             services,
             budget,
-            request.budget.is_some(),
+            request
+                .budget
+                .as_ref()
+                .is_some_and(|budget| !budget.work_only()),
         )
         .retain_shared_layers(self.shared_layers)
     }

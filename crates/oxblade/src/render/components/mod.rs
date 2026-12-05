@@ -159,10 +159,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let result = self.read_nodes(
                 body,
                 &|name| {
-                    attributes.iter().zip(&values).find_map(|(attr, value)| {
+                    Ok(attributes.iter().zip(&values).find_map(|(attr, value)| {
                         (bound_name(attr) == Some(name))
                             .then_some(std::borrow::Cow::Borrowed(value))
-                    })
+                    }))
                 },
                 &mut out,
                 self.nesting,
@@ -361,7 +361,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 data.extend(std::mem::take(&mut slots));
             }
             let effective = if class.is_some() || matches!(target, Target::Prefix(..)) {
-                self.callback_request_owner()?.cloned()
+                self.callback_request_owner(self.region_state.is_some())?
+                    .cloned()
             } else {
                 None
             };

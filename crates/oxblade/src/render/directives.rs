@@ -216,7 +216,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 };
                 let context = DirectiveContext {
                     opener: directive_opener(state, span)?,
-                    request: self.callback_request()?,
+                    request: self.callback_request(self.region_state.is_some())?,
                     region_state: self.region_state.as_ref(),
                     region_completion: self.region_completion.as_deref(),
                     completion_rejection: self.completion_rejection.as_deref(),
@@ -284,7 +284,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 };
                 let context = DirectiveContext {
                     opener,
-                    request: self.callback_request()?,
+                    request: self.callback_request(self.region_state.is_some())?,
                     region_state: self.region_state.as_ref(),
                     region_completion: self.region_completion.as_deref(),
                     completion_rejection: self.completion_rejection.as_deref(),
@@ -301,7 +301,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             BlockCallback::Lazy(callback) => {
                 // Share the active context without borrowing through the renderer while
                 // the deferred body has mutable access to it.
-                let effective_request = self.callback_request_owner()?.cloned();
+                let effective_request = self.callback_request_owner(true)?.cloned();
                 let region_state = self.region_state.clone();
                 let completion = self.region_completion.clone();
                 let rejection = self.completion_rejection.clone();
