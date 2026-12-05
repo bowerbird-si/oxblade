@@ -139,6 +139,10 @@ under `[extensions]` in `oxblade-migrate.toml`. For example, with `directives = 
 `include_aliases = ["fixtureRow"]` to migrate the data arguments. Register the equivalent
 extensions in Rust. See the [CLI options](cli.md#convert-templates) for a complete example.
 
+If the target uses different extension names, configure [renames](cli.md#rename-extension-calls).
+For Livewire views, explicitly select [the Livewire preset](cli.md#migrate-from-livewire-to-oxwire)
+to convert Livewire tags and directives to Oxwire spellings.
+
 ## 3. Map what the command can't know
 
 Values that came from PHP services become shared data, and types the command couldn't infer from the template are

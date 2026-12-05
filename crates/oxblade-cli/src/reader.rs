@@ -3,9 +3,11 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use oxblade::{
-    lexer::{DirectiveTable, Mode, TokenKind, lex},
+    lexer::{Mode, TokenKind, lex},
     span::FileId,
 };
+
+use crate::renames::Renames;
 
 pub(crate) struct Token<'a> {
     pub(crate) start: usize,
@@ -37,7 +39,11 @@ pub(crate) enum Kind<'a> {
 }
 
 pub(crate) fn read(source: &str) -> Vec<Token<'_>> {
-    let mut tags = component_tags(source);
+    read_with_renames(source, &Renames::default())
+}
+
+pub(crate) fn read_with_renames<'a>(source: &'a str, renames: &Renames) -> Vec<Token<'a>> {
+    let mut tags = component_tags(source, renames);
     let mut tokens = Vec::new();
     let mut start = 0;
     let mut cursor = 0;
@@ -45,7 +51,7 @@ pub(crate) fn read(source: &str) -> Vec<Token<'_>> {
         let tail = &source[cursor..];
         let token = tags
             .remove(&cursor)
-            .or_else(|| at(tail, source[..cursor].chars().next_back()));
+            .or_else(|| at_with_renames(tail, source[..cursor].chars().next_back(), Some(renames)));
         if let Some((len, kind)) = token {
             if cursor > start {
                 tokens.push(Token {
@@ -76,6 +82,14 @@ pub(crate) fn read(source: &str) -> Vec<Token<'_>> {
 }
 
 pub(crate) fn at(s: &str, previous: Option<char>) -> Option<(usize, Kind<'_>)> {
+    at_with_renames(s, previous, None)
+}
+
+fn at_with_renames<'a>(
+    s: &'a str,
+    previous: Option<char>,
+    renames: Option<&Renames>,
+) -> Option<(usize, Kind<'a>)> {
     if let Some(rest) = s.strip_prefix("{{--") {
         return Some(
             rest.find("--}}")
@@ -131,7 +145,9 @@ pub(crate) fn at(s: &str, previous: Option<char>) -> Option<(usize, Kind<'_>)> {
                 },
             ));
         }
-        if laravel_directive(name) {
+        if laravel_directive(name)
+            || renames.is_some_and(|renames| renames.directives.contains_key(name))
+        {
             return Some((s.len(), Kind::Incomplete));
         }
     }
@@ -294,11 +310,11 @@ fn find_word(s: &str, start: usize, word: &str) -> Option<usize> {
     (start..s.len()).find(|&index| s.get(index..).is_some_and(|tail| fixed_word(tail, word)))
 }
 
-fn component_tags(source: &str) -> BTreeMap<usize, (usize, Kind<'_>)> {
-    if !source.contains("<x-") && !source.contains("<x:") {
+fn component_tags<'a>(source: &'a str, renames: &Renames) -> BTreeMap<usize, (usize, Kind<'a>)> {
+    if renames.tag_namespaces.is_empty() && !source.contains("<x-") && !source.contains("<x:") {
         return BTreeMap::new();
     }
-    lex(FileId(0), source, &DirectiveTable::new(), Mode::Lossless)
+    lex(FileId(0), source, &renames.tag_table(), Mode::Lossless)
         .tokens
         .into_iter()
         .filter_map(|token| {

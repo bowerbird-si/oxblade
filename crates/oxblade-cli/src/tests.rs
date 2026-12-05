@@ -77,6 +77,7 @@ fn fixture_extensions(extended: bool) -> crate::php::Extensions {
         directives: directives.into_iter().map(str::to_owned).collect(),
         conditions: ["weekend".to_owned()].into(),
         include_aliases: ["fixtureRow".to_owned()].into(),
+        ..crate::php::Extensions::default()
     }
 }
 

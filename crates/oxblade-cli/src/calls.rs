@@ -1,5 +1,7 @@
 //! Built-in PHP and Laravel call translations.
 
+use std::collections::BTreeSet;
+
 use mago_syntax::cst::*;
 
 use crate::php::{
@@ -10,21 +12,39 @@ use crate::php::{
 
 impl Translator<'_> {
     pub(crate) fn arguments(&mut self, list: &ArgumentList<'_>) -> Result<Vec<Value>> {
+        self.arguments_with_maps(list, None)
+    }
+
+    pub(crate) fn arguments_with_maps(
+        &mut self,
+        list: &ArgumentList<'_>,
+        maps: Option<&BTreeSet<usize>>,
+    ) -> Result<Vec<Value>> {
         list.arguments
             .iter()
-            .map(|arg| match arg {
-                Argument::Positional(p) if p.ellipsis.is_none() => self.expr(p.value),
-                Argument::Named(n) => {
-                    let v = self.expr(n.value)?;
-                    Ok(Value::new(
-                        format!("{}: {}", self.raw(&n.name), v.code),
-                        Ty::Unknown,
-                    ))
+            .enumerate()
+            .map(|(index, arg)| {
+                let mut translate = |value| {
+                    if maps.is_some_and(|maps| maps.contains(&(index + 1))) {
+                        self.array_as_map(value)
+                    } else {
+                        self.expr(value)
+                    }
+                };
+                match arg {
+                    Argument::Positional(p) if p.ellipsis.is_none() => translate(p.value),
+                    Argument::Named(n) => {
+                        let v = translate(n.value)?;
+                        Ok(Value::new(
+                            format!("{}: {}", self.raw(&n.name), v.code),
+                            Ty::Unknown,
+                        ))
+                    }
+                    _ => Err(Issue(
+                        "php-raw",
+                        "write explicit positional or named arguments or call a helper. PHP unpacking can determine argument names and arity at runtime",
+                    )),
                 }
-                _ => Err(Issue(
-                    "php-raw",
-                    "write explicit positional or named arguments or call a helper. PHP unpacking can determine argument names and arity at runtime",
-                )),
             })
             .collect()
     }

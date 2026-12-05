@@ -29,6 +29,13 @@ impl DirectiveTable {
         Self::default()
     }
 
+    /// Registers a validated tag namespace for lossless lexing or template compilation.
+    #[doc(hidden)]
+    pub fn register_tag_namespace(&mut self, registration: TagNamespace) {
+        self.compile_config
+            .register_tag_namespace(registration.namespace, registration.prefix);
+    }
+
     pub(crate) fn disable_component_tags(&mut self) {
         self.compile_config.disable_component_tags();
     }

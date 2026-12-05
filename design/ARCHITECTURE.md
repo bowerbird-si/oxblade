@@ -17,6 +17,8 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
    records for each directive whether the newline after it is consumed (whitespace rules W2 to W12). A
    lossless mode keeps every byte, for the migration CLI. Registered tag namespaces lower to canonical
    x-tag names with original spans; the parser uses those spans to pair namespaced tags strictly.
+   The migration CLI can register source namespaces in its lossless directive table and rename only
+   the source prefix span while reusing component attribute translation.
 2. **Expression parser** (`oxblade::syntax`): the expression language (spec, "Expressions") into
    `ast::Expr`, `@code` statements into `ast::Stmt`, patterns into `ast::Pattern`. Pratt parser with
    Rust's precedence, plus `??` and `?.`.

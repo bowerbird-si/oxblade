@@ -14,6 +14,7 @@ use crate::{
     merge::{self, Labels},
     migration,
     php::Config,
+    renames::Preset,
     report::Report,
     work::{Sources, source_dirs},
 };
@@ -25,6 +26,7 @@ pub(crate) fn replay(
     source: &Path,
     out: &Path,
     config: Option<&Path>,
+    preset: Option<Preset>,
     mut report: Option<&mut Report>,
 ) -> Result<usize> {
     let (old, new) = revisions
@@ -90,6 +92,9 @@ pub(crate) fn replay(
         let config = working_config(&absolute_config, config.is_some())?;
         (config.clone(), config)
     };
+
+    let old_config = old_config.resolve(preset)?;
+    let new_config = new_config.resolve(preset)?;
 
     let sources = if report.is_some() {
         git.sources(&new)?

@@ -9,6 +9,8 @@ use mago_span::HasSpan;
 use mago_syntax::{cst::*, parser::parse_file_content};
 use serde::Deserialize;
 
+use crate::renames::{Preset, Renames};
+
 #[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
@@ -17,6 +19,7 @@ pub(crate) struct Config {
     pub(crate) classes: BTreeMap<String, String>,
     pub(crate) models: BTreeMap<String, String>,
     pub(crate) types: BTreeMap<String, Ty>,
+    pub(crate) preset: Option<Preset>,
     pub(crate) extensions: Extensions,
 }
 
@@ -26,6 +29,25 @@ pub(crate) struct Extensions {
     pub(crate) directives: BTreeSet<String>,
     pub(crate) conditions: BTreeSet<String>,
     pub(crate) include_aliases: BTreeSet<String>,
+    pub(crate) rename: Renames,
+}
+
+impl Config {
+    pub(crate) fn resolve(mut self, preset: Option<Preset>) -> std::result::Result<Self, String> {
+        let configured_preset = self.preset.take();
+        if let Some(preset) = preset.or(configured_preset) {
+            let mut renames = preset.renames();
+            renames
+                .tag_namespaces
+                .append(&mut self.extensions.rename.tag_namespaces);
+            renames
+                .directives
+                .append(&mut self.extensions.rename.directives);
+            self.extensions.rename = renames;
+        }
+        self.extensions.rename.validate()?;
+        Ok(self)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -1428,10 +1450,28 @@ impl<'a> Translator<'a> {
         entries: impl Iterator<Item = &'b ArrayElement<'b>> + std::clone::Clone,
         conditions: bool,
     ) -> Result<Value> {
-        let keyed = entries.clone().any(|entry| match entry {
-            ArrayElement::KeyValue(pair) => !conditions || css_positional_key(pair.key),
-            _ => false,
-        });
+        self.lower_array(entries, conditions, false)
+    }
+
+    pub(crate) fn array_as_map(&mut self, expression: &Expression<'_>) -> Result<Value> {
+        match ungroup(expression) {
+            Expression::Array(array) => self.lower_array(array.elements.iter(), false, true),
+            Expression::LegacyArray(array) => self.lower_array(array.elements.iter(), false, true),
+            _ => self.expr(expression),
+        }
+    }
+
+    fn lower_array<'b>(
+        &mut self,
+        entries: impl Iterator<Item = &'b ArrayElement<'b>> + std::clone::Clone,
+        conditions: bool,
+        force_map: bool,
+    ) -> Result<Value> {
+        let keyed = force_map
+            || entries.clone().any(|entry| match entry {
+                ArrayElement::KeyValue(pair) => !conditions || css_positional_key(pair.key),
+                _ => false,
+            });
         let mut automatic_key = NextArrayIndex::First;
         let entries = entries
             .map(|e| match e {
@@ -1497,7 +1537,12 @@ impl<'a> Translator<'a> {
             .collect::<Result<Vec<_>>>()?;
         let body = entries.join(", ");
         Ok(if keyed {
-            Value::new(format!("{{ {body} }}"), Ty::Map)
+            let code = if body.is_empty() {
+                "{}".into()
+            } else {
+                format!("{{ {body} }}")
+            };
+            Value::new(code, Ty::Map)
         } else {
             Value::new(format!("[{body}]"), Ty::List)
         })

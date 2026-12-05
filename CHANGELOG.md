@@ -11,6 +11,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Register independent template regions with fresh body scope and revision-checked standalone rendering.
 - Register lazy Rust block directives with `block_directive_fn_lazy`. Their callbacks can
   render the body once or skip it entirely, including its side effects and render cost.
+- Configure tag namespace and directive renames in the migration CLI, with optional PHP argument
+  translation. Select `--preset livewire` to convert Livewire tags and directives to Oxwire.
 
 ### Fixed
 

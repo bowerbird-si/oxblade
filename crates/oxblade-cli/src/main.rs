@@ -11,6 +11,7 @@ mod migration;
 mod php;
 mod proxies;
 mod reader;
+mod renames;
 mod report;
 mod statements;
 mod work;
@@ -26,7 +27,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use oxblade as _;
 
-use crate::{destination::Destination, php::Config, report::Report};
+use crate::{destination::Destination, php::Config, renames::Preset, report::Report};
 
 #[derive(Parser)]
 #[command(
@@ -51,6 +52,9 @@ enum Command {
         /// TOML mappings file. Defaults to oxblade-migrate.toml when present.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Apply an opt-in migration preset.
+        #[arg(long, value_enum)]
+        preset: Option<Preset>,
         /// Replay changes from two Git commits on already-migrated templates.
         #[arg(long, value_name = "OLD..NEW")]
         diff: Option<String>,
@@ -99,6 +103,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             src,
             out,
             config,
+            preset,
             diff,
             report,
         } => {
@@ -109,6 +114,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     &src,
                     &out,
                     config.as_deref(),
+                    preset,
                     report.as_ref().map(|_| &mut summary),
                 )?;
                 if let Some(path) = report {
@@ -125,7 +131,8 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     load_config(Path::new("oxblade-migrate.toml"))?
                 }
                 None => Config::default(),
-            };
+            }
+            .resolve(preset)?;
             let files = input_files(&src)?;
             if let Some(path) = &report
                 && path.exists()

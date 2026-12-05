@@ -16,7 +16,7 @@ is subject to the same checks.
 ## Convert templates
 
 ```text
-oxblade migrate <src> --out <directory> [--config <file>] [--report <file>] [--diff <old>..<new>]
+oxblade migrate <src> --out <directory> [--config <file>] [--preset livewire] [--report <file>] [--diff <old>..<new>]
 ```
 
 Pass a `.blade.php` file or a directory of views as `<src>`. The command writes `.blade.html` files
@@ -84,6 +84,48 @@ oxblade migrate legacy/views --out resources/views --report migration.json
 In a Git checkout, pass `--diff OLD..NEW` to replay the upstream PHP Blade changes between two
 commits onto views you have already migrated. Use the source and output directories for that
 migration. The command exits unsuccessfully if the replay has conflicts.
+
+### Rename extension calls
+
+Use `[extensions.rename]` to change extension names without editing templates by hand.
+
+```toml
+[extensions.rename.tag_namespaces]
+legacy = "widgets"
+
+[extensions.rename.directives]
+oldBadge = { to = "badge", arguments = {} }
+oldMount = { to = "mount", arguments = { maps = [2] } }
+oldStyles = { to = "widgetStyles" }
+```
+
+Names are exact and case-sensitive. Tag renames change the namespace on opening, closing and
+self-closing tags. Bound PHP attribute expressions are migrated as on Blade component tags.
+Omit `arguments` to keep a directive's arguments as written. Set `arguments = {}` to translate
+PHP expressions. Set `maps` to one-based argument positions whose literal arrays must become maps,
+including empty arrays. Nested arrays use the ordinary expression rules. A nonliteral value at a
+map position still needs to supply a map at runtime.
+
+### Migrate from Livewire to Oxwire
+
+```sh
+oxblade migrate resources/views --out next/resources/views --preset livewire --report migration.json
+```
+
+You can instead set `preset = "livewire"` at the top level of `oxblade-migrate.toml`, before any
+tables. An explicit `--preset` takes precedence. App entries in `[extensions.rename]` add to or
+override individual preset entries. For `--diff`, a CLI preset applies to both revisions.
+Without an explicit preset, the CLI does not look for Livewire or load its renames.
+
+The preset renames `<livewire:…>` to `<oxwire:…>`, including `<livewire:slot>`. It converts
+`@livewire('counter', ['count' => 5])` to `@oxwire('counter', { count: 5 })`, and renames the
+asset directives to `@oxwireStyles`, `@oxwireScripts` and `@oxwireScriptConfig`.
+Existing expression translation handles `$this->prop` as `this.prop`. The preset does not rename
+`wire:` or Alpine `x-` attributes, or translate their JavaScript.
+
+This only migrates templates. Register the target components and directives in your Rust
+application and review the report alongside the
+[Oxwire migration guide](https://github.com/bowerbird-si/oxwire/blob/main/docs/migrating-from-livewire.md).
 
 ## Export language files
 

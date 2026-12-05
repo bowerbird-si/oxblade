@@ -17,6 +17,7 @@ use crate::{
         ungroup,
     },
     reader::{self, Kind, Token},
+    renames::DirectiveRename,
     report::{FileReport, Todo, Warning},
     statements::{LoopBody, Scope},
 };
@@ -41,7 +42,7 @@ pub(crate) fn migrate(
         case_numbers: BTreeMap::new(),
     };
     migration.translator.mutable = mutable_bindings(source);
-    let mut output = migration.fragment(source, 0);
+    let mut output = migration.fragment(source, 0, true);
     // A previous TODO may have replaced a structural token. Diagnose a
     // missing closer only after the remaining migration is clean.
     if migration.report.pending == 0
@@ -109,9 +110,13 @@ impl Migration<'_> {
         );
     }
 
-    fn fragment(&mut self, source: &str, offset: usize) -> String {
+    fn fragment(&mut self, source: &str, offset: usize, rename_extensions: bool) -> String {
         let mut out = String::new();
-        let tokens = reader::read(source);
+        let tokens = if rename_extensions {
+            reader::read_with_renames(source, &self.translator.config.extensions.rename)
+        } else {
+            reader::read(source)
+        };
         let mut i = 0;
         while let Some(token) = tokens.get(i) {
             let position = offset + token.start;
@@ -124,7 +129,12 @@ impl Migration<'_> {
                     out.push_str(token.raw);
                 }
             } else {
-                out.push_str(&self.token(token, position, loop_body(source, &tokens, i)));
+                out.push_str(&self.token(
+                    token,
+                    position,
+                    loop_body(source, &tokens, i),
+                    rename_extensions,
+                ));
             }
             self.warnings(position);
             i += 1;
@@ -132,7 +142,13 @@ impl Migration<'_> {
         out
     }
 
-    fn token(&mut self, token: &Token<'_>, offset: usize, loop_body: Option<&str>) -> String {
+    fn token(
+        &mut self,
+        token: &Token<'_>,
+        offset: usize,
+        loop_body: Option<&str>,
+        rename_extensions: bool,
+    ) -> String {
         let raw = token.raw;
         let result = match &token.kind {
             Kind::Text | Kind::Comment | Kind::Verbatim => return raw.into(),
@@ -142,6 +158,7 @@ impl Migration<'_> {
                     *attributes,
                     matches!(token.kind, Kind::Slot { .. }),
                     offset,
+                    rename_extensions,
                 );
             }
             Kind::RawPhp => {
@@ -217,6 +234,21 @@ impl Migration<'_> {
                 })
             }
             Kind::Directive { name, args } => {
+                if rename_extensions
+                    && let Some(rename) = self
+                        .translator
+                        .config
+                        .extensions
+                        .rename
+                        .directives
+                        .get(*name)
+                    && (args.is_some()
+                        || !self.source[offset + raw.len()..]
+                            .trim_start_matches([' ', '\t'])
+                            .starts_with(['=', '.', '-', ':']))
+                {
+                    return self.rename_directive(raw, name, args.as_ref(), rename, offset);
+                }
                 let lower = name.to_ascii_lowercase();
                 let extension = extension_directive(&self.translator.config.extensions, name);
                 if let Some(extension) = extension {
@@ -366,8 +398,69 @@ impl Migration<'_> {
         }
     }
 
-    fn tag(&mut self, raw: &str, attributes: usize, slot: bool, offset: usize) -> String {
+    fn rename_directive(
+        &mut self,
+        raw: &str,
+        name: &str,
+        args: Option<&Range<usize>>,
+        rename: &DirectiveRename,
+        offset: usize,
+    ) -> String {
+        let mut output = format!("@{}", rename.to);
+        let name_end = 1 + name.len();
+        if let (Some(args), Some(translation)) = (args, &rename.arguments) {
+            self.translator.line = self.line(offset + args.start);
+            let original = &raw[args.clone()];
+            let result =
+                with_directive_arguments(&mut self.translator, name, original, |t, args| {
+                    Ok(join(&t.arguments_with_maps(args, Some(&translation.maps))?))
+                })
+                .and_then(|code| {
+                    check_php_calls(&code)?;
+                    Ok(code)
+                });
+            match result {
+                Ok(code) => {
+                    output.push_str(&raw[name_end..args.start]);
+                    output.push_str(&preserve_padding(original, &code));
+                    output.push_str(&raw[args.end..]);
+                }
+                Err(issue) => {
+                    self.issue(offset, raw, &issue);
+                    return marker(raw, &issue);
+                }
+            }
+        } else {
+            output.push_str(&raw[name_end..]);
+        }
+        self.report.converted += 1;
+        output
+    }
+
+    fn tag(
+        &mut self,
+        raw: &str,
+        attributes: usize,
+        slot: bool,
+        offset: usize,
+        rename_extensions: bool,
+    ) -> String {
         let mut output = raw[..attributes].to_owned();
+        if rename_extensions {
+            let from = if raw.starts_with("</") { 2 } else { 1 };
+            if let Some((namespace, local)) = raw[from..attributes].split_once(':')
+                && let Some(to) = self
+                    .translator
+                    .config
+                    .extensions
+                    .rename
+                    .tag_namespaces
+                    .get(namespace)
+            {
+                output = format!("{}{to}:{local}", &raw[..from]);
+                self.report.converted += 1;
+            }
+        }
         if slot && let Some((prefix, slot_name)) = output.split_once("x-slot:") {
             output = format!("{prefix}x-slot:{}", name(slot_name));
         }
@@ -386,7 +479,15 @@ impl Migration<'_> {
                     Kind::Directive { name, args } => {
                         (reader::laravel_directive(name)
                             || extension_directive(&self.translator.config.extensions, name)
-                                .is_some())
+                                .is_some()
+                            || (rename_extensions
+                                && self
+                                    .translator
+                                    .config
+                                    .extensions
+                                    .rename
+                                    .directives
+                                    .contains_key(*name)))
                             && (args.is_some()
                                 || !tail[len..].trim_start().starts_with(['=', '.', '-', ':']))
                     }
@@ -398,7 +499,7 @@ impl Migration<'_> {
                     raw: &tail[..len],
                     kind,
                 };
-                output.push_str(&self.token(&token, offset + pos, None));
+                output.push_str(&self.token(&token, offset + pos, None, rename_extensions));
                 self.warnings(offset + pos);
                 pos += len;
                 continue;
@@ -481,7 +582,10 @@ impl Migration<'_> {
             } else if slot && key == "name" && identifier(value) {
                 output.push_str(&name(value));
             } else {
-                output.push_str(&self.fragment(value, offset + start));
+                // Keep client code literal even if it quotes a renamed directive or tag.
+                let rename_extensions =
+                    rename_extensions && !key.starts_with("wire:") && !key.starts_with("x-");
+                output.push_str(&self.fragment(value, offset + start, rename_extensions));
             }
             if end < raw.len() {
                 output.push(quote);
@@ -864,30 +968,39 @@ fn directive_with_body(
                 Ok(names.join(", "))
             })
         }
-        _ => {
-            let source = format!("<?php\n{SYNTHETIC}({raw}\n);");
-            with_php(translator, &source, directive, |t, stmts| {
-                let [Statement::OpeningTag(_), Statement::Expression(stmt)] = stmts else {
-                    return Err(UNSUPPORTED);
-                };
-                let Expression::Call(Call::Function(call)) = stmt.expression else {
-                    return Err(UNSUPPORTED);
-                };
-                if let Some(extension) = extension {
-                    let mut values = t.arguments(&call.argument_list)?;
-                    if matches!(extension, ExtensionDirective::IncludeAlias)
-                        && let [value] = values.as_mut_slice()
-                        && value.code == "[]"
-                    {
-                        *value = Value::new("{}", Ty::Map);
-                    }
-                    Ok(join(&values))
-                } else {
-                    directive_args(t, directive, &call.argument_list)
+        _ => with_directive_arguments(translator, directive, raw, |t, args| {
+            if let Some(extension) = extension {
+                let mut values = t.arguments(args)?;
+                if matches!(extension, ExtensionDirective::IncludeAlias)
+                    && let [value] = values.as_mut_slice()
+                    && value.code == "[]"
+                {
+                    *value = Value::new("{}", Ty::Map);
                 }
-            })
-        }
+                Ok(join(&values))
+            } else {
+                directive_args(t, directive, args)
+            }
+        }),
     }
+}
+
+fn with_directive_arguments(
+    translator: &mut Translator<'_>,
+    directive: &str,
+    raw: &str,
+    run: impl FnOnce(&mut Translator<'_>, &ArgumentList<'_>) -> Result<String>,
+) -> Result<String> {
+    let source = format!("<?php\n{SYNTHETIC}({raw}\n);");
+    with_php(translator, &source, directive, |t, stmts| {
+        let [Statement::OpeningTag(_), Statement::Expression(stmt)] = stmts else {
+            return Err(UNSUPPORTED);
+        };
+        let Expression::Call(Call::Function(call)) = stmt.expression else {
+            return Err(UNSUPPORTED);
+        };
+        run(t, &call.argument_list)
+    })
 }
 
 fn directive_args(

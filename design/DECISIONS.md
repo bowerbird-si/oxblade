@@ -193,3 +193,5 @@ reason.
 - **2026-12-05, WP56.** Fix the last 0.3.0 check: unproven collection receivers and chunk elements
   report pending, `php::array_unique`, `php::array_merge` and `php::pow` move to a later release,
   and expected range errors include their location. See [WP56](decisions/wp56.md).
+- **2026-12-05, GIN-4841.** Resolve opt-in migration presets to generic extension rename tables.
+  See [Migration rename tables and presets](decisions/migration-renames.md).

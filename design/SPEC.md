@@ -2762,6 +2762,11 @@ Every `php::` call the CLI emits is checked against the runtime's function table
 "request()->routeIs" = "route_is"
 ```
 
+The optional `[extensions.rename.tag_namespaces]` and `[extensions.rename.directives]` tables
+map extension spellings. Renamed directives only translate arguments if the rename opts in.
+The CLI's opt-in `livewire` preset supplies entries for Oxwire. It does not change the default
+Blade conversion or register any runtime extensions. See [the CLI reference](../docs/cli.md#rename-extension-calls).
+
 ### TODO markers
 
 A construct the CLI can't convert stays in place, inert, inside a marker, so the file still parses and

@@ -614,10 +614,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Installs a tag namespace that has already been validated by an adapter.
     #[doc(hidden)]
     pub fn with_tag_namespace(mut self, registration: TagNamespace) -> Self {
-        self.0
-            .directives
-            .compile_config
-            .register_tag_namespace(registration.namespace, registration.prefix);
+        self.0.directives.register_tag_namespace(registration);
         self
     }
 

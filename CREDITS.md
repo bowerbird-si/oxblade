@@ -6,3 +6,5 @@
 - Laravel's mail components and default theme (Illuminate Mail, MIT) and the CSS cascade rules from
   CssToInlineStyles (BSD-3-Clause). Both notices ship in the `oxblade-mail` archive.
   [Mail credits](crates/oxblade-mail/CREDITS.md)
+- Laravel Pulse and the Laravel Livewire starter kit (MIT). The CLI's preset tests include
+  [short view excerpts with pinned sources and licence details](crates/oxblade-cli/tests/fixtures/livewire/README.md).
