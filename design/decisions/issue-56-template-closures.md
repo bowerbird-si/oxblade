@@ -1,11 +1,11 @@
 # Issue 56: Template closures
 
-2026-12-05. Design only, for review before any code. Answers the eight questions put to the
-capture package session. A template closure is a body sub-program of the owning `Program`,
-as [WP43 phase 1](wp43-phase1.md) compiles for a region, that a package binds in the view
+2026-12-05. Design, reviewed by the oxblade owner the same day; the decisions are recorded
+here. A template closure is a body sub-program of the owning `Program`, as
+[WP43 phase 1](wp43-phase1.md) compiles for a region, that a package binds in the view
 under a name. Calling the value enters the body with arguments and returns trusted HTML.
 The first user is a port of a Blade package whose `@capture` / `@endcapture` pair stores a
-block in a variable ([#56]). Laravel 13.45 and that package at 1.1.1 are the oracle: 68
+block in a variable ([#56]). Laravel 13.45 and that package at 1.1.1 are the oracle: 74
 cases in the package's `conformance/cases`, each with the PHP template, the Rust Blade
 template and PHP's bytes or error class.
 
@@ -22,31 +22,34 @@ return one from its own objects. The type has no constructor outside the engine,
 data.
 
 `Object::call` has no renderer. The evaluator therefore checks the callee for an engine
-closure before the generic call, and enters the body through a host the renderer lends it:
+closure before the generic call and enters the body through a host. The host is a cloneable
+handle in the evaluator's services, built once per render, so expression closures keep it
+and no evaluator call site changes.
 
-- **One loan per evaluation.** The renderer's helper `value(eval, expr)` puts `&mut self`
-  into `Loan(Cell<Option<&mut Renderer>>)` and runs `eval.with_body_host(&loan, ..)`. The
-  cell is the sound form of a mutable slot behind a shared reference: a caller `take()`s the
-  renderer and puts it back, so at most one `&mut Renderer` exists. No unsafe code.
-- **Same renderer.** On a call the host takes the renderer out, enters the body with it,
-  and returns it. Sections, `@parent` offsets, stacks, once keys, fragments, frames and
-  program caches are those of the enclosing render, as for an inline region body.
-- **Bounded by borrow checking.** While the loan is out, the method that made it cannot
-  touch `self`. About 96 evaluator call sites under `render/` move to the helper.
-- **Carried, not stored.** The host reference lives for one evaluation, which is shorter
-  than `'a`. The evaluator takes it as a parameter on its internal `evaluate`, `call` and
-  statement paths. The `Callback` the evaluator hands collection methods carries the same
-  reference, so `items.filter(|c| row(c))` reaches a template closure. An expression
-  closure stored as a value keeps no host.
+- **A fresh renderer per call**, on the caller's request. The call shares the response's
+  `RenderBudget`, so output, iterations, expansion and view depth are one chain, and
+  [WP57](wp57-shared-render-state.md)'s `RenderState` handle, so stacks and once keys are
+  shared. A render that has a closure registration attaches a handle to its budget when the
+  request supplies none, so its own stacks and once keys are the shared store.
+- **No sections or fragments in a closure body.** `@section` in each of its forms, `@parent`,
+  a directive that affects `@yield`, and fragment markers are a compile-time error at the
+  directive's span, in the body and in the regions nested in it. Reads are errors too: the
+  fresh renderer starts with empty sections, so a `@yield` there would print nothing. This
+  is a documented difference from Laravel, which registers the body's sections on the view
+  factory at call time.
+- **Evidence for that difference.** One of the 74 cases puts a section in a captured body,
+  the case written for it. No case puts a fragment there. None of the three captures in
+  Filament's panel components puts either in a body.
 
-The value never outlives its render. It holds `'a` data and no reference to the renderer.
-Outside an evaluation with a host (another render, a helper, code that kept the value),
-`Object::call` returns a render error: `captured block `hello` is called outside its
-render`. It never panics and never touches state that is gone.
+The value never outlives its render. It holds `'a` data and a host whose renderer and
+request references end with the render. Outside an evaluation with a host (another
+render, a helper, code that kept the value), `Object::call` returns a render error:
+``captured block `hello` is called outside its render``.
 
-Rejected: a fresh `Renderer` per call, on the request's budget and render-state handle as
-a standalone region entry. It needs no loan, but a `@section` in the body would not reach
-the enclosing view, and each call starts with empty render-local caches.
+Rejected: lending the active renderer to the evaluator for each evaluation. It would move
+about 96 evaluator call sites to a new helper on the hot path and collide with the work in
+flight. Rejected as well: sections and fragments on the render-state handle. No case and no
+known template needs them.
 
 ## 2. The scope snapshot
 
@@ -81,12 +84,13 @@ the body lands in that call's evaluator and is gone when the call returns.
 - **Result.** Trusted `Html`: the body's bytes with the package's lead and trail text. An
   escaped echo inside the body still escapes. A plain-text render cannot enter a body and
   reports the region error.
-- **Charging.** The body's writes charge when they are produced. Every echo of the result
-  charges again, as the echo of any HTML value does.
+- **Charging.** The body's writes charge when they are produced, and every echo of the
+  result charges again, as the echo of any HTML value does. The result is a value, not a
+  pending capture, so there is no free first write.
 - **Printing.** `{{ hello }}` or `{!! hello !!}` is a render error, mirroring PHP's
   `TypeError`: `captured block `hello` is not printed; call it: `hello()``.
 - **Errors.** An error in the body carries the body's frames and the call expression's
-  span. Completed effects stay, as in [WP57](wp57-shared-render-state.md).
+  span. Completed effects stay, as in WP57.
 
 ## 4. Side effects
 
@@ -96,9 +100,8 @@ call expression:
 
 - `@push` and `@prepend` append on every call.
 - `@once` claims its key on the first call. The key follows the implicit-key rule in WP57.
-- `@section` registers at call time, so a later `@yield` in the same view shows it, and its
-  `@parent` offsets refer to the body's own capture.
 - Assignments stay in the call's evaluator.
+- Sections and fragments do not exist in a body (section 1).
 
 After an error, completed pushes, once claims and charges stay. An unfinished capture is
 not inserted.
@@ -106,9 +109,9 @@ not inserted.
 ## 5. Lifetime
 
 The binding is a view binding: it starts where the block stands and ends with the
-enclosing view's nodes. It outlives the `@if`, `@foreach`, `@once`, `@section` or `@push`
-body the block stood in, which is PHP's function scope. A block inside a body binds until
-that body execution returns. A later block with the same target replaces the binding.
+enclosing view's nodes. It outlives the `@if`, `@foreach`, `@once` or `@push` body the
+block stood in, which is PHP's function scope. A block inside a body binds until that body
+execution returns. A later block with the same target replaces the binding.
 
 - **`@include`** keeps the caller's evaluator, so the value is visible there unchanged.
   `@includeIsolated` sees it only as given data. The snapshot stays the one taken at the
@@ -131,9 +134,18 @@ package parses the text:
   parentheses, and each is `name` or `name = default`;
 - a trailing comma is allowed.
 
-The migrator drops `$` from the target and the parameter names, keeps `=`, and converts
-the default by the ordinary expression rules (`['k' => 'v']` becomes `{'k': 'v'}`, `null`
-becomes `None`). It leaves a TODO for a type declaration, `&`, `...`, a named call
+The migrator gets a generic rule, not a package name. The migration config's
+`[extensions]` section gains `closures`, beside `directives`, `conditions` and
+`include_aliases`:
+
+```toml
+[extensions]
+closures = ["capture"]
+```
+
+For a listed opener it drops `$` from the target and the parameter names, keeps `=`, and
+converts the default by the ordinary expression rules (`['k' => 'v']` becomes `{'k': 'v'}`,
+`null` becomes `None`). It leaves a TODO for a type declaration, `&`, `...`, a named call
 argument, and a target that is not a plain variable. Calls follow the echo rules.
 
 ## 7. Whitespace
@@ -159,6 +171,7 @@ is to keep the body verbatim.
 - A call is checked for arity: too few arguments is an error, extra arguments are allowed,
   and argument types are not checked, because template values are dynamic.
 - Printing the value without calling it is an error.
+- A section or fragment directive in the body is an error, as at compilation.
 - The rest of the opener is the package's text and stays unchecked.
 
 ## Registration sketch
@@ -191,22 +204,17 @@ struct ViewBinding<'a> { name: String, value: Value<'a> }
 
 ## Test plan
 
-- The 68 Laravel-checked cases, byte for byte or by error class: whitespace and CRLF,
-  nesting, loop snapshots, blocks inside `@if`, `@foreach`, `@once` and `@section`, a push,
-  a once and a section in a body, an include, defaults, arity, printing without a call.
+- The 74 Laravel-checked cases, byte for byte or by error class, with the section case
+  marked as the expected difference: whitespace and CRLF, nesting, loop snapshots, blocks
+  inside `@if`, `@foreach`, `@once` and `@section`, a push and a once in a body, an include,
+  a layout, defaults, arity, printing without a call.
 - Engine limits: recursion stops at the depth limit, a loop of definitions charges per
   iteration, each echo charges, a body error keeps its frames and the call span.
 - Boundaries: a value called after its render errors, a call from an expression closure
-  inside a collection callback works, a plain-text render refuses the body.
+  inside a collection callback works, a plain-text render refuses the body, and a section
+  or fragment directive in a body fails compilation at its span.
 - `scripts/kit ci` and `conformance/generate.sh --check` give byte-identical output without
   the registration, and the compile cache key changes with the registration's id or version.
-
-## Open questions
-
-1. Is the per-evaluation loan acceptable, or should sections and fragments move onto the
-   render-state handle so a call can use a fresh renderer?
-2. Does an echo of a result charge a second time, or should the first unchanged echo be
-   free, as `DirectiveOutput::write_body` is?
-3. Should the migrator rule for this pair ship with the engine work or with the package?
+- The migrator rule has its own test with `[extensions] closures`.
 
 [#56]: https://github.com/bowerbird-si/oxblade/issues/56
