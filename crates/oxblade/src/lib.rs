@@ -16,6 +16,7 @@ pub mod lexer;
 pub mod loader;
 #[doc(hidden)]
 pub mod parser;
+pub mod region;
 pub mod shape;
 pub mod span;
 #[doc(hidden)]

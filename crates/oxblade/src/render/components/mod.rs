@@ -39,8 +39,8 @@ pub(super) struct Incoming<'a> {
 
 #[derive(Clone)]
 pub(super) enum Target {
-    Anonymous(Rc<Source>),
-    Legacy(Rc<Source>),
+    Anonymous(Rc<Source>, Option<String>),
+    Legacy(Rc<Source>, Option<String>),
     Class(RegisteredComponent, String),
     Prefix(PrefixComponent, Arc<str>, usize),
 }
@@ -99,7 +99,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         {
             return None;
         }
-        let Target::Anonymous(source) = self.component_targets.get(&component.name)? else {
+        let Target::Anonymous(source, _) = self.component_targets.get(&component.name)? else {
             return None;
         };
         let program = self.programs.get(source.as_ref())?.clone();
@@ -207,7 +207,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .loader
                 .load(alias)
                 .map(Rc::new)
-                .map(Target::Anonymous);
+                .map(|source| Target::Anonymous(source, Some(alias.clone())));
         }
         if let Some(class) = self.env.components.get(name) {
             return Ok(Target::Class(class.clone(), name.to_owned()));
@@ -222,20 +222,22 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if let Some((namespace, local)) = name.split_once("::") {
             for view in component_views(&format!("{namespace}::components.{local}")) {
                 if let Some(source) = self.env.loader.find(&view)? {
-                    return Ok(Target::Anonymous(Rc::new(source)));
+                    return Ok(Target::Anonymous(Rc::new(source), Some(view)));
                 }
             }
             if let Some(directory) = self.env.anonymous_component_namespaces.get(namespace) {
                 for view in component_views(local) {
                     let logical = view.strip_prefix("components.").unwrap_or(&view);
-                    if let Some(source) = self.env.loader.find(&format!("{directory}.{logical}"))? {
-                        return Ok(Target::Anonymous(Rc::new(source)));
+                    let key = format!("{directory}.{logical}");
+                    if let Some(source) = self.env.loader.find(&key)? {
+                        return Ok(Target::Anonymous(Rc::new(source), Some(key)));
                     }
                 }
             }
         }
         if let Some(source) = self.env.loader.find_component(name)? {
-            return Ok(Target::Anonymous(Rc::new(source)));
+            // This hook returns a diagnostic source, not the winning lookup key.
+            return Ok(Target::Anonymous(Rc::new(source), None));
         }
         Err(missing_view(name))
     }
@@ -354,11 +356,21 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             } else {
                 data.extend(std::mem::take(&mut slots));
             }
-            let request = self.request;
+            let effective = (class.is_some() || matches!(target, Target::Prefix(..)))
+                .then(|| self.callback_request_owner().cloned())
+                .flatten();
+            let request = effective.as_deref().unwrap_or(self.request);
             let buffer = match (target, class) {
-                (Target::Anonymous(source) | Target::Legacy(source), None) => eval
+                (Target::Anonymous(source, key) | Target::Legacy(source, key), None) => eval
                     .with_component_view(data, incoming, |eval| {
-                        self.view(&source, eval, Some(span), Some(markup))
+                        self.named_view_at(
+                            &source.name,
+                            key.as_deref(),
+                            &source,
+                            eval,
+                            Some(span),
+                            Some(markup),
+                        )
                     })?,
                 (Target::Class(_, component_name), Some(instance)) => {
                     let context = ComponentContext::new(
@@ -435,10 +447,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     ) -> Result<Buffer> {
         let mut output = Output::new(self.budget.remaining_output());
         let stacks = self.stack_context(self.frames.len() + 1);
-        let source = match render(&data, &mut output, stacks)? {
-            ComponentRender::View(view) => self.env.loader.load(&view)?,
+        let (source, key) = match render(&data, &mut output, stacks)? {
+            ComponentRender::View(view) => (self.env.loader.load(&view)?, Some(view)),
             ComponentRender::Template(template) => {
-                Source::new(format!("<component {name}>"), template)
+                (Source::new(format!("<component {name}>"), template), None)
             }
             ComponentRender::Direct => {
                 return Ok(Buffer {
@@ -448,7 +460,14 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
         };
         eval.with_view(data, true, |eval| {
-            self.view(&source, eval, Some(span), None)
+            self.named_view_at(
+                &source.name,
+                key.as_deref(),
+                &source,
+                eval,
+                Some(span),
+                None,
+            )
         })
     }
 
@@ -465,17 +484,19 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             args.first()
                 .ok_or_else(|| fault("component requires a view"))?,
         )?;
-        let source = if *kind == BlockKind::ComponentFirst {
-            let mut source = None;
+        let (source, loader_key) = if *kind == BlockKind::ComponentFirst {
+            let mut found = None;
             for (_, name) in eval.entries(&names)? {
-                source = self.env.loader.find(string(&name)?)?;
-                if source.is_some() {
+                let key = string(&name)?;
+                if let Some(source) = self.env.loader.find(key)? {
+                    found = Some((source, key.to_owned()));
                     break;
                 }
             }
-            source.ok_or_else(|| missing_view("@componentFirst"))?
+            found.ok_or_else(|| missing_view("@componentFirst"))?
         } else {
-            self.env.loader.load(string(&names)?)?
+            let key = string(&names)?;
+            (self.env.loader.load(key)?, key.to_owned())
         };
         let mut markup = Markup::default();
         if let Some(data) = args.get(1) {
@@ -490,7 +511,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let name = format!("@component({})", source.name);
         self.component_frame(&name, span, |renderer| {
             renderer.invoke_component(
-                Target::Legacy(Rc::new(source)),
+                Target::Legacy(Rc::new(source), Some(loader_key)),
                 markup,
                 body,
                 eval,

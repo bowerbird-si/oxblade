@@ -274,6 +274,17 @@ fn with_fixture<T>(
             .with_fallback(fallback);
         builder = builder.translator(with_pagination_defaults(translator));
     }
+    if std::env::var_os("OXBLADE_CONFORMANCE_UNUSED_REGION").is_some() {
+        builder = builder.region_fn(
+            "unusedConformanceRegion",
+            "endUnusedConformanceRegion",
+            oxblade::region::Registration {
+                id: "conformance.unused-region",
+                version: "1",
+            },
+            |_| panic!("conformance fixtures must not invoke the unused registration"),
+        );
+    }
     let environment = builder.build();
     let request_path = helpers::request_url(setup)
         .split('?')

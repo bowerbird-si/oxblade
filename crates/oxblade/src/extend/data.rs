@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::{
     data_json::serialize_model,
+    engine::RequestContext,
     error::Result,
     eval::Evaluator,
     library::fault,
@@ -15,6 +16,7 @@ use crate::{
 /// Read-only access to the view being created or composed.
 pub struct ViewData<'r, 'a> {
     pub(crate) name: &'r str,
+    pub(crate) request: &'r RequestContext<'a>,
     pub(crate) evaluator: &'r Evaluator<'a>,
 }
 
@@ -22,6 +24,11 @@ impl<'a> ViewData<'_, 'a> {
     /// Returns the logical view name.
     pub fn name(&self) -> &str {
         self.name
+    }
+
+    /// Returns the request facts and host-set request extensions.
+    pub fn request(&self) -> &RequestContext<'a> {
+        self.request
     }
 
     /// Returns an existing field, including values supplied by earlier hooks.
@@ -67,9 +74,17 @@ impl ViewEvent {
         &self,
         name: &str,
         evaluator: &Evaluator<'a>,
+        request: &RequestContext<'a>,
         display: &DisplayHandlers,
     ) -> Result<ValueMap<'a>> {
-        (self.run)(ViewData { name, evaluator }, display)
+        (self.run)(
+            ViewData {
+                name,
+                evaluator,
+                request,
+            },
+            display,
+        )
     }
 }
 

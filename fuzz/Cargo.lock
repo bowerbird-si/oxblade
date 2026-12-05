@@ -691,6 +691,7 @@ dependencies = [
 name = "oxblade"
 version = "0.3.0"
 dependencies = [
+ "blake3",
  "indexmap",
  "inventory",
  "jiff",

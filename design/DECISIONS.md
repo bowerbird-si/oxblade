@@ -146,6 +146,9 @@ reason.
 - **2026-12-05, WP39.** Migrated ternaries and `??` keep the collection echo, CSS helpers treat
   canonical decimal keys as positional, and Rust component and extension code can push, prepend
   and run once on named stacks. See [WP39](decisions/wp39.md).
+- **2026-12-05, WP43 phase 1.** Compile region bodies as independent entries, reopen trusted loader
+  keys for standalone rendering, and key shared programs by their compile configuration. See
+  [WP43 phase 1](decisions/wp43-phase1.md).
 - **2026-12-05, WP44.** Fix the 0.2.1 review's engine and checker findings: stack names and once keys
   count against render limits, checker signatures match dispatch with checker/renderer parity pairs,
   class component views defer runtime-bound calls, and CSS helpers classify keys with PHP `is_numeric`

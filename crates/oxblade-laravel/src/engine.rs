@@ -191,6 +191,31 @@ impl BladeEngine {
         self
     }
 
+    /// Registers an independently renderable region directive pair.
+    ///
+    /// Register trusted loader keys with `extend(|builder| builder.region_view(...))`.
+    /// Packages can make both registrations in their extension snapshot.
+    pub fn region_fn(
+        self,
+        open: &str,
+        close: &str,
+        registration: oxblade::region::Registration,
+        callback: impl for<'r, 'a> Fn(
+            &mut oxblade::region::Region<'r, 'a>,
+        ) -> oxblade::error::Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let open = open.to_owned();
+        let close = close.to_owned();
+        let callback = Arc::new(callback);
+        self.extend(move |builder| {
+            let callback = Arc::clone(&callback);
+            builder.region_fn(&open, &close, registration, move |region| callback(region))
+        })
+    }
+
     /// Registers an application handler for a component tag prefix.
     ///
     /// See [`EnvironmentBuilder::component_prefix`] for resolution order and handler inputs.

@@ -1,0 +1,322 @@
+//! Package extension points for independently renderable template bodies.
+
+use std::{any::Any, rc::Rc, sync::Arc};
+
+use crate::{
+    Html,
+    ast::Expr,
+    engine::{Environment, EnvironmentBuilder, RenderBudget, RequestContext},
+    error::{Error, ErrorKind, Result},
+    eval::Evaluator,
+    extend::{DirectiveArgs, DirectiveOutput, EvaluatedDirectiveArgs},
+    loader::{CompileConfig, Loader, Source},
+    render::Renderer,
+    span::Span,
+    value::{Value, ValueMap, check_owned_layer},
+};
+
+/// A stable identity for a package's compiler extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Registration {
+    /// Package-qualified identity.
+    pub id: &'static str,
+    /// Version to bump when the extension's compilation rules change.
+    pub version: &'static str,
+}
+
+/// An opaque loader key from an environment's trusted source catalogue.
+///
+/// This type has no string constructor or deserializer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TrustedViewKey(pub(crate) Arc<str>);
+
+/// A mount-time binding to one region in a specific source revision.
+///
+/// Store this value in trusted host state, associated with the authenticated mount.
+/// It is not a wire token and cannot be deserialized from request input.
+///
+/// ```compile_fail
+/// let _ = oxblade::region::RegionSelection::from("a-request-parameter");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RegionSelection {
+    pub(crate) view: TrustedViewKey,
+    pub(crate) source_revision: [u8; 32],
+    pub(crate) revision: [u8; 32],
+    pub(crate) kind: Arc<str>,
+    pub(crate) entry: usize,
+    pub(crate) config: CompileConfig,
+    pub(crate) opener: (u32, u32),
+    pub(crate) closer: (u32, u32),
+}
+
+impl RegionSelection {
+    /// Returns the opaque key for the defining loader source.
+    pub fn view(&self) -> &TrustedViewKey {
+        &self.view
+    }
+
+    /// Returns the opening directive spelling.
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    /// Returns the one-based declaration index within this program, including nested regions.
+    pub fn entry(&self) -> usize {
+        self.entry + 1
+    }
+}
+
+/// Host-owned invocation data, separate from template bindings.
+#[derive(Clone, Default)]
+pub struct RegionState(Option<Rc<dyn Any>>);
+
+impl RegionState {
+    /// Carries a host value to callbacks. It is not exposed as template data.
+    pub fn new<T: 'static>(value: T) -> Self {
+        Self(Some(Rc::new(value)))
+    }
+
+    /// Recovers a value of the type originally supplied by the host.
+    pub fn get<T: 'static>(&self) -> Option<&T> {
+        self.0.as_deref()?.downcast_ref()
+    }
+}
+
+/// Whether the engine entered the region from its caller or a stored selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegionMode {
+    /// An invocation encountered while rendering a template.
+    Inline,
+    /// An independently selected entry without a caller evaluator.
+    Standalone,
+}
+
+/// A captured body whose HTML has already been charged to the render budget.
+///
+/// It can be inspected, dropped, or forwarded once with `DirectiveOutput::write_body`.
+pub struct RenderedBody {
+    pub(crate) html: Html,
+    pub(crate) parents: Vec<usize>,
+    pub(crate) budget: RenderBudget,
+}
+
+impl RenderedBody {
+    /// Borrows the already escaped HTML.
+    pub fn html(&self) -> &Html {
+        &self.html
+    }
+}
+
+pub(crate) type RegionCallback =
+    Arc<dyn for<'r, 'a> Fn(&mut Region<'r, 'a>) -> Result<()> + Send + Sync>;
+
+pub(crate) type Prologue<'p, 'a> = dyn FnMut(&mut RegionPrologue<'_, 'a>) -> Result<()> + 'p;
+
+pub(crate) type RenderBody<'r, 'a> =
+    dyn FnMut(ValueMap<'a>, Option<&mut Prologue<'_, 'a>>) -> Result<RenderedBody> + 'r;
+
+/// The active invocation of a package's registered region callback.
+pub struct Region<'r, 'a> {
+    pub(crate) kind: &'r str,
+    pub(crate) mode: RegionMode,
+    pub(crate) selection: Option<&'r RegionSelection>,
+    pub(crate) state: &'r RegionState,
+    pub(crate) request: &'r RequestContext<'a>,
+    pub(crate) span: Span,
+    pub(crate) args: &'r [Expr],
+    pub(crate) caller: Option<&'r mut Evaluator<'a>>,
+    pub(crate) render: &'r mut RenderBody<'r, 'a>,
+    pub(crate) output: DirectiveOutput<'r>,
+}
+
+impl<'r, 'a> Region<'r, 'a> {
+    /// The opener spelling, without the @.
+    pub fn kind(&self) -> &str {
+        self.kind
+    }
+
+    /// The opening directive's source span.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// Returns a reusable selector if the defining source has a trusted catalogue key.
+    pub fn selection(&self) -> Option<&RegionSelection> {
+        self.selection
+    }
+
+    /// Identifies inline and standalone entry.
+    pub fn mode(&self) -> RegionMode {
+        self.mode
+    }
+
+    /// Returns the effective package state for this invocation.
+    pub fn state(&self) -> &RegionState {
+        self.state
+    }
+
+    /// Returns the request facts and host-set request extensions.
+    pub fn request(&self) -> &RequestContext<'a> {
+        self.request
+    }
+
+    /// Returns the effective budget, including when the request supplied no budget.
+    pub fn budget(&self) -> &RenderBudget {
+        self.output.budget.response_budget()
+    }
+
+    /// Evaluates the opener in the caller's scope, or errors on a standalone entry.
+    pub fn eval_caller_args(&mut self) -> Result<EvaluatedArgs<'r, 'a>> {
+        let caller = self.caller.as_deref_mut().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Render,
+                "standalone region has no caller scope",
+                self.span,
+            )
+        })?;
+        caller.directive_arguments(self.args).map(EvaluatedArgs)
+    }
+
+    /// Renders the body in a fresh scope after running an optional package prologue.
+    pub fn render_body(
+        &mut self,
+        scope: ValueMap<'a>,
+        prologue: impl FnOnce(&mut RegionPrologue<'_, 'a>) -> Result<()>,
+    ) -> Result<RenderedBody> {
+        let mut prologue = Some(prologue);
+        let mut invoke = |ctx: &mut RegionPrologue<'_, 'a>| {
+            prologue.take().map_or(Ok(()), |prologue| prologue(ctx))
+        };
+        (self.render)(scope, Some(&mut invoke))
+    }
+
+    /// Renders the body without a package prologue.
+    pub fn render_body_plain(&mut self, scope: ValueMap<'a>) -> Result<RenderedBody> {
+        (self.render)(scope, None)
+    }
+
+    /// Writes the callback's output against the enclosing render's budget.
+    pub fn out(&mut self) -> &mut DirectiveOutput<'r> {
+        &mut self.output
+    }
+}
+
+/// Owns evaluated opener values, exposing the same arguments as a function directive.
+pub struct EvaluatedArgs<'r, 'a>(EvaluatedDirectiveArgs<'r, 'a>);
+
+impl<'a> EvaluatedArgs<'_, 'a> {
+    /// Borrows the evaluated arguments in source order.
+    pub fn args(&self) -> DirectiveArgs<'_, 'a> {
+        self.0.as_args()
+    }
+}
+
+/// A package hook that runs in the fresh body evaluator before any body nodes.
+pub struct RegionPrologue<'r, 'a> {
+    pub(crate) evaluator: &'r mut Evaluator<'a>,
+    pub(crate) args: &'r [Expr],
+    pub(crate) state: &'r mut RegionState,
+}
+
+impl<'r, 'a> RegionPrologue<'r, 'a> {
+    /// Evaluates the authored opener in the body scope, not the caller's scope.
+    pub fn eval_opener(&mut self) -> Result<EvaluatedArgs<'r, 'a>> {
+        self.evaluator
+            .directive_arguments(self.args)
+            .map(EvaluatedArgs)
+    }
+
+    /// Adds or shadows body bindings, including bindings from earlier overlays.
+    pub fn overlay(&mut self, data: ValueMap<'a>) -> Result<()> {
+        for (name, value) in check_owned_layer(data)? {
+            self.evaluator.bind(name, value, false);
+        }
+        Ok(())
+    }
+
+    /// Reads a visible body binding.
+    pub fn get(&self, name: &str) -> Option<Value<'a>> {
+        self.evaluator.lookup(name)
+    }
+
+    /// Replaces the state inherited by invocations inside this body.
+    pub fn set_body_state(&mut self, state: RegionState) {
+        *self.state = state;
+    }
+}
+
+impl<L: Loader> EnvironmentBuilder<L> {
+    /// Registers a case-sensitive region pair. A later overlapping region pair replaces it.
+    ///
+    /// The two directive names must be distinct. Regions take precedence over other custom
+    /// directives of the same spelling. Openers and closers consume their following newline.
+    pub fn region_fn(
+        mut self,
+        open: &str,
+        close: &str,
+        registration: Registration,
+        callback: impl for<'r, 'a> Fn(&mut Region<'r, 'a>) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.0.directives.register_region(open, close, registration);
+        Arc::make_mut(&mut self.0.extensions)
+            .regions
+            .insert(open.to_owned(), Arc::new(callback));
+        self
+    }
+
+    /// Registers a logical loader key in the trusted source catalogue.
+    ///
+    /// Use boot-time application or package configuration, never request data. The loader
+    /// must serve the key even when a worker has not rendered the caller before.
+    pub fn region_view(mut self, key: impl Into<Arc<str>>) -> Self {
+        Arc::make_mut(&mut self.0.extensions)
+            .region_views
+            .insert(key.into());
+        self
+    }
+
+    /// Declares the fields a region's package scope and prologue supply to static checking.
+    ///
+    /// This is the complete body scope, with no caller bindings inherited by the checker.
+    pub fn region_scope(mut self, kind: impl Into<String>, scope: crate::check::Scope) -> Self {
+        Arc::make_mut(&mut self.0.extensions)
+            .region_scopes
+            .insert(kind.into(), scope);
+        self
+    }
+}
+
+impl<L: Loader> Environment<L> {
+    /// Returns the declared scope and overlay types for one registered region kind.
+    pub fn region_scope(&self, kind: &str) -> Option<&crate::check::Scope> {
+        self.extensions.region_scopes.get(kind)
+    }
+
+    /// Reopens the trusted source and renders only the selected entry.
+    ///
+    /// Missing, stale, and invalid selections are load errors. This never falls back to
+    /// rendering the full view. Each call starts new stacks, sections and once keys.
+    pub fn render_region<'a>(
+        &self,
+        selection: &RegionSelection,
+        state: &RegionState,
+        request: &RequestContext<'a>,
+    ) -> Result<String> {
+        let request = request.bound_owned_inputs();
+        Renderer::new(self, &request).render_region(selection, state)
+    }
+}
+
+pub(crate) fn hash_field(hash: &mut blake3::Hasher, bytes: &[u8]) {
+    hash.update(&(bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+}
+
+pub(crate) fn source_revision(source: &Source) -> [u8; 32] {
+    let mut digest = blake3::Hasher::new();
+    hash_field(&mut digest, source.name.as_bytes());
+    hash_field(&mut digest, source.text.as_bytes());
+    *digest.finalize().as_bytes()
+}

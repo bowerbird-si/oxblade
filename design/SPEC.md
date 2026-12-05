@@ -2320,6 +2320,68 @@ its benchmarks don't measure.
 - Template roots are trusted. The finder validates view names and checks `is_file()`; it doesn't confine
   symlinks, and the engine doesn't claim to.
 
+### Independent regions
+
+Regions are a package extension, distinct from Blade fragments. Fragments capture output
+from a full render. A region can be entered without running its caller.
+
+```rust
+use oxblade::{engine::Environment, loader::MemoryLoader, region::Registration, value::ValueMap};
+
+let loader = MemoryLoader::new().view("page", "@part('name')<p>Body</p>@endpart");
+let env = Environment::builder(loader)
+    .region_view("page")
+    .region_fn("part", "endpart", Registration { id: "example.part", version: "1" },
+        |region| {
+            let capture = region.render_body_plain(ValueMap::new())?;
+            region.out().write_body(capture)
+        })
+    .build();
+
+assert_eq!(env.render("page", ValueMap::new()).unwrap(), "<p>Body</p>");
+```
+
+Register the same pair on the Laravel `BladeEngine` or through its `extend` builder or
+package extension snapshot. The pair is case-sensitive and both directives consume a
+following newline. Unregistered region spellings remain literal text, like other unknown
+directives. Register distinct names for the opener and closer.
+
+- `Region::mode` identifies inline and standalone invocations. Inline callbacks can inspect
+  the invocation before calling `eval_caller_args`. A standalone entry has no caller scope.
+- `Region::render_body(scope, prologue)` starts with exactly the supplied data layers,
+  applicable lexical source imports, helpers, and request facts. Caller locals and implicit
+  layers are absent. The prologue can evaluate the opener in that scope and add overlays.
+  Both opener sites accept labels and expose their spans using the ordinary directive
+  argument API. Use `region_scope` to declare the body and overlay shape to the checker.
+  The checker marks opener evaluation as runtime-dependent because callbacks choose its scope.
+- `Region::selection` yields a storable selector only for a trusted catalogue key registered
+  at boot with `region_view`. Keep that value in trusted mount state, distinct from
+  application tokens received over the wire. `Environment::render_region` reopens the key
+  and checks the revisions, kind and entry. Missing or stale selectors are load errors.
+  The diagnostic filename, including `<inline>` on raw strings, is never used as a loader
+  key. For generated templates, register a logical key with a loader that serves the source
+  on cold workers. Catalogue keys must resolve to current source bytes. An opaque
+  anonymous component lookup cannot issue a selector. An explicit component alias can
+  supply a known key.
+- `RegionState` is host-owned data, not a template variable. Nested invocations inherit it
+  unless a prologue overrides it. View and directive callbacks can read request extensions
+  attached with `RenderBudget::with_extension` on the request's budget handle.
+- An inline body shares the caller's stacks, sections and once keys. A standalone render
+  starts each of those fresh. Both finalize as views, including leading byte trimming and
+  layouts. Loop transfers cannot cross the boundary. Callbacks receive the effective budget,
+  so any nested render using the callback request shares those limits.
+- A standalone entry is charged to the expansion budget before the source is reopened.
+  Every invocation uses shared render depth, even if its callback skips the body. Every
+  body execution charges one expansion unit before the prologue, including empty repeats.
+  HTML writes and repeats are charged. Forwarding a charged capture with `write_body` consumes
+  it without charging the same budget a second time.
+- Shared loader caches distinguish programs by the effective region directive pairs and
+  registration IDs and versions in `CompileConfig`, plus ordinary directive newline
+  rules and condition names. The cache also checks source, diagnostic mapping and span
+  file ID. Renders and precompile use the same cache path. Bump the
+  registration version when lowering rules change. Environments without region
+  registrations keep the previous compilation keys and output bytes.
+
 ### Errors
 
 Every error is a framework `TemplateError` with path, line, the template's source (so the debug page shows

@@ -2,7 +2,13 @@
 
 mod programs;
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    any::{Any, TypeId},
+    cell::Cell,
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+};
 
 use crate::{
     error::Result,
@@ -43,9 +49,11 @@ impl Default for Limits {
     }
 }
 
+type RequestExtensions = HashMap<TypeId, Rc<dyn Any>>;
+
 /// Resource counters shared by the renders that make up a response.
 #[derive(Clone, Debug)]
-pub struct RenderBudget(Rc<BudgetCounters>);
+pub struct RenderBudget(Rc<BudgetCounters>, Rc<RequestExtensions>);
 
 #[derive(Debug)]
 struct BudgetCounters {
@@ -59,13 +67,28 @@ struct BudgetCounters {
 impl RenderBudget {
     /// Start a response budget with the supplied limits.
     pub fn new(limits: Limits) -> Self {
-        Self(Rc::new(BudgetCounters {
-            limits,
-            output: Cell::new(limits.output),
-            iterations: Cell::new(limits.iterations),
-            expansion: Cell::new(limits.expansion),
-            depth: Cell::new(0),
-        }))
+        Self(
+            Rc::new(BudgetCounters {
+                limits,
+                output: Cell::new(limits.output),
+                iterations: Cell::new(limits.iterations),
+                expansion: Cell::new(limits.expansion),
+                depth: Cell::new(0),
+            }),
+            Rc::default(),
+        )
+    }
+
+    /// Attaches host-only typed request data to this handle without changing its counters.
+    ///
+    /// Put this handle in `RequestContext::budget` to expose the value to render callbacks.
+    pub fn with_extension<T: 'static>(mut self, value: T) -> Self {
+        Rc::make_mut(&mut self.1).insert(TypeId::of::<T>(), Rc::new(value));
+        self
+    }
+
+    pub(crate) fn same_response(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
     /// Return the output bytes still available to the response.
@@ -177,7 +200,16 @@ pub struct RequestContext<'a> {
 }
 
 impl<'a> RequestContext<'a> {
-    fn bound_owned_inputs(&self) -> std::borrow::Cow<'_, Self> {
+    /// Reads host-only typed data attached to the request's response budget.
+    pub fn extension<T: 'static>(&self) -> Option<&T> {
+        self.budget
+            .as_ref()?
+            .1
+            .get(&TypeId::of::<T>())?
+            .downcast_ref()
+    }
+
+    pub(crate) fn bound_owned_inputs(&self) -> std::borrow::Cow<'_, Self> {
         if self
             .session
             .values()

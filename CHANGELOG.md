@@ -6,6 +6,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Register independent template regions with fresh body scope and revision-checked standalone rendering.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

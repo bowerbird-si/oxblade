@@ -56,6 +56,7 @@ struct File {
     name: String,
     text: String,
     lines: Vec<usize>,
+    generated: Vec<(std::ops::Range<u32>, u32)>,
 }
 
 /// Sources with indexed line starts. CRLF counts as one newline.
@@ -93,8 +94,15 @@ impl SourceMap {
             name: name.into(),
             text,
             lines,
+            generated: Vec::new(),
         });
         Some(id)
+    }
+
+    pub(crate) fn map_generated(&mut self, id: FileId, mapping: Vec<(std::ops::Range<u32>, u32)>) {
+        if let Some(file) = self.files.get_mut(id.0 as usize) {
+            file.generated = mapping;
+        }
     }
 
     /// Returns the source text associated with the identifier.
@@ -105,7 +113,17 @@ impl SourceMap {
     /// Looks up the start of a span.
     pub fn location(&self, span: Span) -> Option<Location<'_>> {
         let file = self.files.get(span.file.0 as usize)?;
-        let offset = span.start as usize;
+        let mut offset = span.start;
+        // Nested expansions always point back to an earlier offset in the same file.
+        while let Some((range, origin)) = file.generated.get(
+            file.generated
+                .partition_point(|(range, _)| range.end <= offset),
+        ) && range.contains(&offset)
+            && *origin < offset
+        {
+            offset = *origin;
+        }
+        let offset = offset as usize;
         let line = file.lines.partition_point(|start| *start <= offset);
         let prefix = file.text.get(file.lines[line - 1]..offset)?;
         Some(Location {

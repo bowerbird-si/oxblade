@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use crate::{
     ast::DirectiveName,
@@ -6,6 +6,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     lexer::{self, DirectiveTable, Lexed, Mode, Token, TokenKind},
     loader::{Loader, Source},
+    region::{hash_field, source_revision},
     span::{FileId, SourceMap, Span},
     syntax::parse_arguments,
 };
@@ -47,17 +48,37 @@ pub(crate) fn compile(
         table,
         extensions,
         text: text.into_owned(),
+        mapping: Vec::new(),
     };
     let tokens = match expansion.tokens(tokens, 0) {
         Ok(tokens) => tokens,
         Err(error) => {
-            add_source(sources, source, expansion.text)?;
+            let file = add_source(sources, source, expansion.text)?;
+            if table.has_regions() {
+                sources.map_generated(file, expansion.mapping);
+            }
             return Err(error);
         }
     };
     let file = add_source(sources, source, expansion.text)?;
+    if table.has_regions() {
+        sources.map_generated(file, expansion.mapping.clone());
+    }
     let text = sources.source(file).ok_or_else(source_limit)?;
-    Program::compile_tokens(file, text, table, &tokens).map(Arc::new)
+    if !table.has_regions() {
+        // Preserve the legacy path for generated token streams.
+        return Program::compile_tokens(file, text, table, &tokens).map(Arc::new);
+    }
+    let prepared = Source::new(&source.name, text);
+    compile_prepared(
+        loader,
+        source,
+        &prepared,
+        file,
+        table,
+        Some((&tokens, &expansion.mapping)),
+        || Program::compile_tokens(file, text, table, &tokens),
+    )
 }
 
 fn compile_plain(
@@ -71,7 +92,10 @@ fn compile_plain(
     if text == source.text.as_ref() {
         compile_program(loader, source, file, table)
     } else {
-        compile_program(loader, &Source::new(&source.name, text), file, table)
+        let prepared = Source::new(&source.name, text);
+        compile_prepared(loader, source, &prepared, file, table, None, || {
+            Program::compile(file, text, table)
+        })
     }
 }
 
@@ -81,8 +105,61 @@ pub(crate) fn compile_program(
     file: FileId,
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
-    let mut compile = || Program::compile(file, &source.text, table);
-    loader.compile_with_config(source, file, &table.compile_config, &mut compile)
+    compile_prepared(loader, source, source, file, table, None, || {
+        Program::compile(file, &source.text, table)
+    })
+}
+
+type DiagnosticMapping<'a> = (&'a [Token], &'a [(Range<u32>, u32)]);
+
+fn compile_prepared(
+    loader: &impl Loader,
+    original: &Source,
+    prepared: &Source,
+    file: FileId,
+    table: &DirectiveTable,
+    mapping: Option<DiagnosticMapping<'_>>,
+    mut compile: impl FnMut() -> Result<Program>,
+) -> Result<Arc<Program>> {
+    let config = &table.compile_config;
+    if !table.has_regions() {
+        return loader.compile_with_config(prepared, file, config, &mut compile);
+    }
+    let raw = source_revision(original);
+    let mut digest = blake3::Hasher::new();
+    hash_field(&mut digest, &raw);
+    hash_field(&mut digest, prepared.text.as_bytes());
+    if let Some((tokens, origins)) = mapping {
+        // Equal prepared bytes can map to different authored call sites, or have
+        // their generated tokens delivered to the parser in a different order.
+        digest.update(&[1]);
+        digest.update(&(tokens.len() as u64).to_le_bytes());
+        for token in tokens {
+            digest.update(&token.span.start.to_le_bytes());
+            digest.update(&token.span.end.to_le_bytes());
+            digest.update(&[u8::from(token.consumes_newline)]);
+        }
+        for (range, origin) in origins {
+            digest.update(&range.start.to_le_bytes());
+            digest.update(&range.end.to_le_bytes());
+            digest.update(&origin.to_le_bytes());
+        }
+    } else {
+        digest.update(&[0]);
+    }
+    let revision = *digest.finalize().as_bytes();
+    let transformed;
+    let config = if mapping.is_some() || !std::ptr::eq(original, prepared) {
+        transformed = config.with_region_input_revision(revision);
+        &transformed
+    } else {
+        config
+    };
+    loader.compile_with_config(prepared, file, config, &mut || {
+        let mut program = compile()?;
+        program.revision = Some((raw, revision));
+        Ok(program)
+    })
 }
 
 fn add_source(sources: &mut SourceMap, source: &Source, text: impl Into<String>) -> Result<FileId> {
@@ -164,6 +241,7 @@ struct Expansion<'a> {
     table: &'a DirectiveTable,
     extensions: &'a Extensions,
     text: String,
+    mapping: Vec<(Range<u32>, u32)>,
 }
 
 impl Expansion<'_> {
@@ -203,6 +281,10 @@ impl Expansion<'_> {
             }
             self.text.push('\n');
             self.text.push_str(&expanded);
+            if self.table.has_regions() {
+                let end = u32::try_from(self.text.len()).map_err(|_| source_limit())?;
+                self.mapping.push((offset..end, token.span.start));
+            }
             let tokens =
                 checked_lex(token.span.file, &expanded, self.table).map_err(|mut error| {
                     error.span = Some(token.span);

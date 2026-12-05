@@ -24,6 +24,8 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
    nodes and component nodes. Recovers after errors and reports all of them.
 4. **Compiler** (`oxblade::compile`): resolves names, applies the whitespace rules that don't depend on
    data, expands template directives, specializes per input type when a `Shape` is known.
+   A region is a source-spanned call site and an immutable body table entry. The compiler tracks
+   the source order, imports and view-level whitespace of each entry independently.
 5. **Renderer** (`oxblade::render`): runs a program against data layers and writes one output `String`.
    Owns scopes, the `loop` variable, sections, stacks, `@once`, fragments, components and slots, limits.
 6. **Evaluator** (`oxblade::eval`) and **library** (`oxblade::library`): values, operators with Rust's
@@ -57,7 +59,8 @@ crate root.
 | `error` | `Error` (kind, message, span, help, chain of views and components), `Result<T>` |
 | `ast` | `Template`, `Node`, `Expr`, `Stmt`, `Pattern`, `ComponentAttr`, `DirectiveName` |
 | `value` | `Value<'a>`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Html` (trusted), borrowed `Json(&'a serde_json::Value)`, `List`, `Map` (ordered), `Object(Rc<dyn Object<'a>>)` for engine objects (loop, slot, attribute bag, date, paginator, errors, closure) |
-| `loader` | `trait Loader { fn load(&self, name: &str) -> Result<Source>; }` with namespaces, index components and anonymous component paths. The defaulted `compile_with_config` hook scopes shared caches by opaque `CompileConfig`. |
+| `loader` | `Loader` resolves sources, including anonymous components. Standalone region entry calls `load` with a registered catalogue key and checks the returned source revision. The defaulted `compile_with_config` hook scopes shared caches by opaque `CompileConfig`. |
+| `region` | Package registration, opaque loader-key selections, invocation scope and state, charged captures |
 | `engine` | `Environment` builder and `render(name, data) -> Result<String>` |
 
 ## Ownership

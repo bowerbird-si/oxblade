@@ -167,6 +167,7 @@ impl<'r> StackContext<'r> {
         self.state.borrow().reserve_capture(stack, self.budget)?;
         let mut buffer = Buffer::default();
         write(&mut DirectiveOutput {
+            parents: &mut buffer.parents,
             text: &mut buffer.text,
             budget: self.budget,
             double_encode: self.double_encode,

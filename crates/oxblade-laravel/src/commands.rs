@@ -370,6 +370,10 @@ impl Resolver for Templates<'_> {
             .map_or(&[], Vec::as_slice)
     }
 
+    fn region_scope(&self, kind: &str) -> Option<&Scope> {
+        self.env.region_scope(kind)
+    }
+
     fn debug_directives(&self) -> bool {
         self.env.debug_directives_enabled()
     }

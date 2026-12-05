@@ -25,6 +25,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .unwrap_or(result.text))
     }
 
+    pub(crate) fn render_inline_source(
+        mut self,
+        source: Source,
+        mut eval: Evaluator<'a>,
+    ) -> Result<String> {
+        self.view(&source, &mut eval, None, None)
+            .map(|buffer| buffer.text)
+            .map_err(|error| self.diagnostic(error))
+    }
+
     pub(crate) fn render_fragments(
         mut self,
         name: &str,
@@ -176,7 +186,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         for event in
             matching(&extensions.creators, &name).chain(matching(&extensions.composers, &name))
         {
-            for (name, value) in event.run(&name, eval, &extensions.display)? {
+            for (name, value) in
+                event.run(&name, eval, self.callback_request(), &extensions.display)?
+            {
                 eval.bind(name, value, false);
             }
         }

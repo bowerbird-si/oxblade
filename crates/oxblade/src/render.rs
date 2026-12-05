@@ -6,9 +6,16 @@ mod directives;
 pub(crate) mod errors;
 mod extension_views;
 mod read_only;
+mod regions;
 pub(crate) mod stacks;
 
-use std::{cell::RefCell, collections::HashMap, fmt::Write as _, rc::Rc, sync::Arc};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    fmt::Write as _,
+    rc::Rc,
+    sync::Arc,
+};
 
 use indexmap::IndexMap;
 
@@ -72,6 +79,8 @@ impl Buffer {
 struct ViewState<'a, 'p> {
     layouts: Vec<Layout<'p>>,
     program: Option<&'p Program>,
+    rows: Option<&'p HashMap<Span, crate::compile::RowProgram>>,
+    loader_key: Option<&'p str>,
     props: Option<components::Markup<'a>>,
 }
 
@@ -87,6 +96,7 @@ use stacks::{StackContext, StackState};
 pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
+    effective_request: OnceCell<Rc<RequestContext<'a>>>,
     sources: SourceMap,
     plain_sources: Vec<Source>,
     programs: HashMap<Source, Arc<Program>>,
@@ -99,6 +109,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
     translation_replacements: Option<Value<'a>>,
+    region_state: Option<crate::region::RegionState>,
     projected_values: Vec<Value<'a>>,
     pub(crate) budget: crate::engine::RenderBudget,
     buffers: Vec<Buffer>,
@@ -110,6 +121,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Self {
             env,
             request,
+            effective_request: OnceCell::new(),
             sources: SourceMap::new(),
             plain_sources: Vec::new(),
             programs: HashMap::new(),
@@ -122,6 +134,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             slots: Vec::new(),
             component_data: Vec::new(),
             translation_replacements: None,
+            region_state: None,
             projected_values: Vec::new(),
             budget: request
                 .budget
@@ -130,6 +143,21 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             buffers: Vec::new(),
             nesting: 0,
         }
+    }
+
+    fn callback_request_owner(&self) -> Option<&Rc<RequestContext<'a>>> {
+        self.request.budget.is_none().then(|| {
+            self.effective_request.get_or_init(|| {
+                let mut request = self.request.clone();
+                request.budget = Some(self.budget.clone());
+                Rc::new(request)
+            })
+        })
+    }
+
+    fn callback_request(&self) -> &RequestContext<'a> {
+        self.callback_request_owner()
+            .map_or(self.request, Rc::as_ref)
     }
 
     pub(crate) fn render(
@@ -187,7 +215,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
-        self.named_view(&source.name, source, eval, call, props)
+        self.named_view_at(&source.name, None, source, eval, call, props)
     }
 
     fn named_view(
@@ -198,12 +226,29 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
+        self.named_view_at(name, Some(name), source, eval, call, props)
+    }
+
+    fn named_view_at(
+        &mut self,
+        name: &str,
+        loader_key: Option<&str>,
+        source: &Source,
+        eval: &mut Evaluator<'a>,
+        call: Option<Span>,
+        props: Option<components::Markup<'a>>,
+    ) -> Result<Buffer> {
         self.frames.push(Frame {
             name: source.name.clone(),
             span: call,
         });
         let result = (|| {
-            if self.frames.len() > self.budget.limits().depth.min(128) {
+            // The legacy read-only path uses frame depth. Region-enabled renders also
+            // count their optimized root in the shared budget, and standalone source
+            // frames are diagnostic-only, so only the budget measures active depth.
+            if !self.env.directives.has_regions()
+                && self.frames.len() > self.budget.limits().depth.min(128)
+            {
                 return Err(Error::new(
                     ErrorKind::Limit,
                     "view render depth limit exceeded",
@@ -212,7 +257,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             }
             let _depth = self.budget.enter_view(call)?;
             self.apply_view_events(name, eval)?;
-            self.run_view(source, eval, props)
+            self.run_view(source, loader_key, eval, props)
         })();
         let result = result.map_err(|mut error| {
             if error.chain.is_empty() {
@@ -227,6 +272,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn run_view(
         &mut self,
         source: &Source,
+        loader_key: Option<&str>,
         eval: &mut Evaluator<'a>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
@@ -235,6 +281,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let mut state = ViewState {
             layouts: Vec::new(),
             program: Some(&program),
+            rows: Some(&program.row_programs),
+            loader_key,
             props,
         };
         if self.nodes(&program.template.nodes, eval, &mut state, &mut output)? != Flow::Normal {
@@ -243,7 +291,17 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 program.template.span,
             ));
         }
-        if program.layout_separator && !state.layouts.is_empty() {
+        self.finalize_view(output, state, program.layout_separator, eval)
+    }
+
+    fn finalize_view(
+        &mut self,
+        mut output: Buffer,
+        state: ViewState<'a, '_>,
+        layout_separator: bool,
+        eval: &mut Evaluator<'a>,
+    ) -> Result<Buffer> {
+        if layout_separator && !state.layouts.is_empty() {
             self.write(&mut output, "\n")?;
         }
         for layout in state.layouts.into_iter().rev() {
@@ -330,6 +388,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         match &node.kind {
             NodeKind::Inline { kind, args, .. } => {
                 self.inline(kind, args, eval, state, out, node.span)
+            }
+            NodeKind::Region(region) => {
+                self.inline_region(region, eval, state, out)?;
+                Ok(Flow::Normal)
             }
             NodeKind::Conditional(branches) => self.branches(branches, eval, state, out),
             NodeKind::Component(component) => {
@@ -419,10 +481,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 empty,
             } => {
                 let value = eval.eval(iterable)?;
-                if let Some(row) = state
-                    .program
-                    .as_ref()
-                    .and_then(|program| program.row_programs.get(&node.span))
+                if let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
                     && self.request.budget.is_none()
                     && !eval.has_alias(&row.name)
                     && self.nesting < 128

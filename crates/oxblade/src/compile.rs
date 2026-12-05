@@ -1,6 +1,9 @@
 //! An immutable, source-spanned program for the renderer.
 
+mod regions;
 mod slots;
+
+pub(crate) use regions::{RegionProgram, Regions};
 
 pub(crate) mod read_only;
 
@@ -22,6 +25,8 @@ use crate::{
 #[derive(Debug)]
 pub struct Program {
     pub(crate) template: Template,
+    pub(crate) regions: Regions,
+    pub(crate) revision: Option<([u8; 32], [u8; 32])>,
     pub(crate) layout_separator: bool,
     pub(crate) read_only: bool,
     pub(crate) read_only_layout: Option<usize>,
@@ -65,6 +70,18 @@ impl Program {
         let mut row_programs = std::collections::HashMap::new();
         slots::compile(&parsed.template.nodes, &mut row_programs);
         Ok(Self {
+            regions: if directives.has_regions()
+                && tokens.iter().any(|token| {
+                    matches!(
+                        token.kind,
+                        TokenKind::Directive(DirectiveName::RegionOpen(..), _)
+                    )
+                }) {
+                Regions::compile(&parsed.template.nodes, source, directives, tokens)?
+            } else {
+                Regions::default()
+            },
+            revision: None,
             read_only: read_only::nodes(&parsed.template.nodes),
             read_only_layout: read_only::layout(&parsed.template.nodes),
             projected_component: read_only::projected_component(&parsed.template.nodes),
@@ -164,6 +181,10 @@ fn node(node: &mut Node) -> Result<()> {
                 }
                 nodes(&mut arm.body)?;
             }
+        }
+        NodeKind::Region(region) => {
+            expressions(&region.args)?;
+            nodes(std::sync::Arc::make_mut(&mut region.body))?;
         }
         NodeKind::Block { args, body, .. } => {
             expressions(args)?;

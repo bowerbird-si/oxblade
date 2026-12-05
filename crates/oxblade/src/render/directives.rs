@@ -19,6 +19,10 @@ struct CapturedBodyBudget<'a> {
 }
 
 impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
+    fn response_budget(&self) -> &crate::engine::RenderBudget {
+        self.budget
+    }
+
     fn charge(&self, html: &str) -> Result<()> {
         if std::ptr::eq(html, self.body) && !self.forwarded.replace(true) {
             return Ok(());
@@ -158,11 +162,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let directive = &self.env.extensions.function_directives[name];
                 let mut output = crate::extend::DirectiveOutput {
                     text: &mut out.text,
+                    parents: &mut out.parents,
                     budget: &self.budget,
                     double_encode: self.env.options.double_encode,
                 };
                 let context = crate::extend::DirectiveContext {
-                    request: self.request,
+                    request: self.callback_request(),
+                    region_state: self.region_state.as_ref(),
                     evaluator: eval,
                     stacks: self.stack_context(self.frames.len()),
                 };
@@ -198,11 +204,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         };
         let mut output = crate::extend::DirectiveOutput {
             text: &mut out.text,
+            parents: &mut out.parents,
             budget: &budget,
             double_encode: self.env.options.double_encode,
         };
         let context = crate::extend::DirectiveContext {
-            request: self.request,
+            request: self.callback_request(),
+            region_state: self.region_state.as_ref(),
             evaluator: eval,
             stacks: self.stack_context(self.frames.len()),
         };

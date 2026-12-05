@@ -1,6 +1,6 @@
 //! View source loading contract. Implementations resolve names and namespaces.
 
-use crate::error::Result;
+use crate::{error::Result, region::Registration};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -41,6 +41,8 @@ struct CompileSettings {
     inline_directives: BTreeMap<String, bool>,
     conditions: BTreeSet<String>,
     component_tags_disabled: bool,
+    regions: BTreeMap<String, (String, Registration)>,
+    region_input_revision: Option<[u8; 32]>,
 }
 
 impl CompileConfig {
@@ -103,6 +105,37 @@ impl CompileConfig {
                 .is_some()
     }
 
+    pub(crate) fn regions(&self) -> &BTreeMap<String, (String, Registration)> {
+        &self.0.regions
+    }
+
+    pub(crate) fn register_region(&mut self, open: &str, close: &str, registration: Registration) {
+        let regions = &mut Arc::make_mut(&mut self.0).regions;
+        // Only disjoint pairs compile. Later overlapping registrations replace earlier ones.
+        regions.retain(|head, (tail, _)| {
+            head != open && head != close && tail != open && tail != close
+        });
+        regions.insert(open.into(), (close.into(), registration));
+    }
+
+    /// Returns the stable cache slot for this configuration, without a source revision.
+    ///
+    /// A cache can replace superseded source revisions in the same slot. Compare the
+    /// full configuration on lookup before reusing a compiled program.
+    pub fn cache_slot(&self) -> Self {
+        let mut slot = self.clone();
+        if self.0.region_input_revision.is_some() {
+            Arc::make_mut(&mut slot.0).region_input_revision = None;
+        }
+        slot
+    }
+
+    pub(crate) fn with_region_input_revision(&self, revision: [u8; 32]) -> Self {
+        let mut config = self.clone();
+        Arc::make_mut(&mut config.0).region_input_revision = Some(revision);
+        config
+    }
+
     pub(crate) fn component_tags_enabled(&self) -> bool {
         !self.0.component_tags_disabled
     }
@@ -115,6 +148,9 @@ impl CompileConfig {
 /// Resolves a view name to its source. Implementations own namespace and path lookup.
 pub trait Loader {
     /// Loads a view by its logical name.
+    ///
+    /// Keys in a region catalogue are reopened through this method. A loader that serves
+    /// those keys must return current source bytes so the engine can reject stale selections.
     fn load(&self, name: &str) -> Result<Source>;
 
     /// Compiles a prepared source or reuses a program for its exact source and span file ID.

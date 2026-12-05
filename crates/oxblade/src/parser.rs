@@ -345,6 +345,22 @@ impl Parser<'_> {
                     body,
                 })
             }
+            D::RegionOpen(kind, close) => {
+                let args = self.labeled_arguments(raw);
+                let stops = vec![D::RegionClose(close).into()];
+                let body = self.nodes(stops.clone());
+                let end = self.end(&stops, span)?;
+                if let TokenKind::Directive(_, Some(args)) = end.kind {
+                    self.error(args, "region closer does not accept arguments");
+                }
+                Some(NodeKind::Region(RegionNode {
+                    kind,
+                    opener: span,
+                    closer: end.span,
+                    args: args.into(),
+                    body: body.into(),
+                }))
+            }
             D::Switch => self.switch(span, raw),
             D::Foreach | D::Forelse | D::For => self.iteration(span, raw, name),
             D::While => {
@@ -877,7 +893,8 @@ fn opens_block(token: &TokenKind) -> bool {
                 || block(name, None).is_some()
                 || matches!(
                     name,
-                    D::Switch
+                    D::RegionOpen(..)
+                        | D::Switch
                         | D::Foreach
                         | D::Forelse
                         | D::For

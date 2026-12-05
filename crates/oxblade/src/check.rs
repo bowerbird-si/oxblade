@@ -170,6 +170,11 @@ pub trait Resolver {
         &[]
     }
 
+    /// Returns package-supplied scope and overlay types for a region body.
+    fn region_scope(&self, _kind: &str) -> Option<&Scope> {
+        None
+    }
+
     /// Whether debug directives execute in the checked environment.
     fn debug_directives(&self) -> bool {
         true

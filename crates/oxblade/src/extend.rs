@@ -31,6 +31,9 @@ type SourceHook = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
+    pub(crate) regions: IndexMap<String, crate::region::RegionCallback>,
+    pub(crate) region_views: IndexSet<Arc<str>>,
+    pub(crate) region_scopes: IndexMap<String, crate::check::Scope>,
     pub(crate) templates: IndexMap<String, String>,
     pub(crate) function_directives: IndexMap<String, FunctionDirective>,
     pub(crate) block_directives: IndexMap<String, BlockDirective>,
@@ -170,16 +173,22 @@ impl<'r, 'a> DirectiveArgs<'r, 'a> {
 pub struct DirectiveOutput<'a> {
     pub(crate) text: &'a mut String,
     pub(crate) budget: &'a dyn DirectiveBudget,
+    pub(crate) parents: &'a mut Vec<usize>,
     pub(crate) double_encode: bool,
 }
 
 pub(crate) trait DirectiveBudget {
     fn charge(&self, html: &str) -> Result<()>;
+    fn response_budget(&self) -> &RenderBudget;
 }
 
 impl DirectiveBudget for RenderBudget {
     fn charge(&self, html: &str) -> Result<()> {
         self.charge_output(html.len())
+    }
+
+    fn response_budget(&self) -> &RenderBudget {
+        self
     }
 }
 
@@ -190,6 +199,20 @@ impl DirectiveOutput<'_> {
             text,
             self.double_encode,
         ))
+    }
+
+    /// Forwards an already charged capture, consuming it so it cannot be forwarded again.
+    ///
+    /// A capture sent to a different budget is charged there, too.
+    pub fn write_body(&mut self, body: crate::region::RenderedBody) -> Result<()> {
+        if !self.budget.response_budget().same_response(&body.budget) {
+            self.budget.charge(body.html.as_str())?;
+        }
+        let offset = self.text.len();
+        self.text.push_str(body.html.as_str());
+        self.parents
+            .extend(body.parents.into_iter().map(|pos| pos + offset));
+        Ok(())
     }
 
     /// Writes explicitly trusted markup supplied by the registered application function.
@@ -203,6 +226,7 @@ impl DirectiveOutput<'_> {
 /// Request and helper access made available to a function directive.
 pub struct DirectiveContext<'r, 'a> {
     pub(crate) request: &'r RequestContext<'a>,
+    pub(crate) region_state: Option<&'r crate::region::RegionState>,
     pub(crate) evaluator: &'r crate::eval::Evaluator<'a>,
     pub(crate) stacks: StackContext<'r>,
 }
@@ -211,6 +235,11 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     /// Returns the request facts for this render.
     pub fn request(&self) -> &'r RequestContext<'a> {
         self.request
+    }
+
+    /// Returns host state while executing a region body.
+    pub fn region_state(&self) -> Option<&crate::region::RegionState> {
+        self.region_state
     }
 
     /// Accesses the current render's stacks and explicit `@once` keys.

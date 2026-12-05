@@ -56,6 +56,7 @@ struct CompiledKey {
 }
 
 struct Compiled {
+    config: CompileConfig,
     hash: u64,
     text: Arc<str>,
     program: Arc<Program>,
@@ -293,7 +294,7 @@ impl Loader for FinderLoader<'_> {
         let key = CompiledKey {
             source: source.name.clone(),
             file,
-            config: config.clone(),
+            config: config.cache_slot(),
         };
         let mut hasher = DefaultHasher::new();
         source.text.hash(&mut hasher);
@@ -304,6 +305,7 @@ impl Loader for FinderLoader<'_> {
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(hit) = compiled.get(&key)
+            && &hit.config == config
             && hash == hit.hash
             && source.text == hit.text
         {
@@ -319,6 +321,7 @@ impl Loader for FinderLoader<'_> {
             .insert(
                 key,
                 Compiled {
+                    config: config.clone(),
                     hash,
                     text: Arc::clone(&source.text),
                     program: Arc::clone(&program),
@@ -357,4 +360,42 @@ pub(crate) fn message(error: &Error) -> String {
         message.push_str(&format!("\n  in {}", frame.name));
     }
     message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxblade::{engine::Environment, region::Registration};
+
+    #[test]
+    fn transformed_revisions_replace_the_finder_slot_without_reusing_stale_programs() {
+        let loader = FinderLoader::for_check();
+        let programs = Arc::clone(&loader.programs);
+        let env = Environment::builder(loader)
+            .prepare_source(|_| "@piece()<b>prepared</b>@endpiece".into())
+            .region_fn(
+                "piece",
+                "endpiece",
+                Registration {
+                    id: "test",
+                    version: "1",
+                },
+                |_| Ok(()),
+            )
+            .build();
+
+        // All originals prepare to identical text but their selection revisions differ.
+        let mut previous = None;
+        for revision in 0..32 {
+            let source = Source::new("page", revision.to_string());
+            let program = env.compile_source(&source, &mut SourceMap::new()).unwrap();
+            let reused = env.compile_source(&source, &mut SourceMap::new()).unwrap();
+            assert!(Arc::ptr_eq(&program, &reused));
+            if let Some(previous) = previous {
+                assert!(!Arc::ptr_eq(&program, &previous));
+            }
+            previous = Some(program);
+            assert_eq!(programs.compiled.read().unwrap().len(), 1);
+        }
+    }
 }

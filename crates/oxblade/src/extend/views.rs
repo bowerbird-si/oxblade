@@ -218,7 +218,7 @@ impl<L: Loader> Environment<L> {
         let request = RequestContext::default();
         let renderer = Renderer::new(self, &request);
         let eval = self.evaluator([data], &request, renderer.budget.clone());
-        renderer.render_source("<inline>", Source::new("<inline>", template), eval, None)
+        renderer.render_inline_source(Source::new("<inline>", template), eval)
     }
 
     /// Renders a registered or anonymous component with the given props and an empty slot.

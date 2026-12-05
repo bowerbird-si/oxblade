@@ -1,0 +1,964 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+use oxblade::{
+    Shape,
+    compile::Program,
+    engine::{Environment, Limits, RenderBudget, RequestContext},
+    error::{ErrorKind, Result},
+    loader::{CompileConfig, Loader, MemoryLoader, Source, missing_view},
+    region::{Region, RegionMode, RegionSelection, RegionState, Registration},
+    span::{FileId, SourceMap},
+    value::{Value, ValueMap},
+};
+use serde::Serialize;
+
+const REG: Registration = Registration {
+    id: "fixture.part",
+    version: "1",
+};
+
+fn passthrough(region: &mut Region<'_, '_>) -> Result<()> {
+    let capture = region.render_body_plain(ValueMap::new())?;
+    region.out().write_body(capture)
+}
+
+fn scope<'a>(name: &str, value: &'a str) -> ValueMap<'a> {
+    [(name.into(), Value::string(value))].into_iter().collect()
+}
+
+#[derive(Clone, Debug)]
+struct PackageRequest(&'static str);
+
+#[derive(Shape, Serialize)]
+struct HookData {}
+
+#[test]
+fn cold_entry_uses_only_the_body_scope_and_host_request() {
+    const PAGE: &str = concat!(
+        "@use(package::greet as welcome)\n",
+        "@let(caller_only = 'private')\n",
+        "[{{ welcome(arg) }}:@part(arg)\r\n",
+        "  {{ caller_only ?? 'missing' }}|@isset(caller_only){{ 'bad' }}@endisset\n",
+        "{{ shared }}|{{ welcome(arg) }}|@context('id'){{ value }}@endcontext|",
+        "@include('child')\n@endpart]",
+    );
+    let build = |text| {
+        let selection = Arc::new(Mutex::new(None));
+        let saved = Arc::clone(&selection);
+        let env = Environment::builder(
+            MemoryLoader::new()
+                .view("page", text)
+                .view("child", "@packageInfo"),
+        )
+        .region_view("page")
+        .helper(
+            "package::greet",
+            Arc::new(|values| Ok(Value::string(format!("hello {}", values[0].display()?)))),
+        )
+        .creator(["child"], |view| {
+            assert_eq!(
+                view.request().extension::<PackageRequest>().unwrap().0,
+                "request"
+            );
+            HookData {}
+        })
+        .directive_fn("packageInfo", |_, out, cx| {
+            assert_eq!(
+                cx.request().extension::<PackageRequest>().unwrap().0,
+                "request"
+            );
+            out.raw(
+                cx.region_state()
+                    .and_then(RegionState::get::<String>)
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+        .region_fn("part", "endpart", REG, move |region| {
+            assert_eq!(
+                region.request().extension::<PackageRequest>().unwrap().0,
+                "request"
+            );
+            match region.mode() {
+                RegionMode::Inline => {
+                    assert_eq!(region.eval_caller_args()?.args().string(0)?, "outer");
+                    *saved.lock().unwrap() = region.selection().cloned();
+                }
+                RegionMode::Standalone => {
+                    assert!(region.eval_caller_args().is_err());
+                    assert_eq!(region.state().get::<String>().unwrap(), "mounted");
+                }
+                _ => unreachable!(),
+            }
+            let mut data = scope("arg", "inner");
+            data.extend(scope("shared", "shared"));
+            let capture = region.render_body(data, |body| {
+                assert!(body.get("caller_only").is_none());
+                assert_eq!(body.eval_opener()?.args().string(0)?, "inner");
+                body.overlay(scope("arg", "overlay"))?;
+                body.set_body_state(RegionState::new("effective".to_owned()));
+                Ok(())
+            })?;
+            region.out().write_body(capture)
+        })
+        .build();
+        (env, selection)
+    };
+    let request = RequestContext {
+        context: scope("id", "42"),
+        budget: Some(
+            RenderBudget::new(Limits::default()).with_extension(PackageRequest("request")),
+        ),
+        ..Default::default()
+    };
+    let (warm, selected) = build(PAGE);
+    assert_eq!(
+        warm.render_layers("page", [scope("arg", "outer")], &request, None)
+            .unwrap(),
+        "[hello outer:missing|shared|hello overlay|42|effective]",
+    );
+    let selected = selected.lock().unwrap().take().unwrap();
+    assert_eq!(selected.kind(), "part");
+    assert_eq!(selected.entry(), 1);
+    let mounted = RegionState::new("mounted".to_owned());
+    let (cold, _) = build(PAGE);
+    assert_eq!(
+        cold.render_region(&selected, &mounted, &request).unwrap(),
+        "missing|shared|hello overlay|42|effective",
+    );
+    let (edited, _) = build("@part(){{ 'different' }}@endpart");
+    assert_eq!(
+        edited
+            .render_region(&selected, &mounted, &request)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Load
+    );
+    let updated = Environment::builder(MemoryLoader::new().view("page", PAGE))
+        .region_view("page")
+        .region_fn(
+            "part",
+            "endpart",
+            Registration {
+                version: "2",
+                ..REG
+            },
+            passthrough,
+        )
+        .build();
+    assert_eq!(
+        updated
+            .render_region(&selected, &mounted, &request)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Load,
+    );
+}
+
+#[test]
+fn lexes_only_registered_pairs_and_rejects_malformed_or_cross_region_flow() {
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn("part", "endpart", REG, passthrough)
+        .build();
+    let source = "{{-- @part() --}}@verbatim @part() @endpart @endverbatim @@part() @part(){{ 'ok' }}@endpart";
+    assert_eq!(
+        env.render_str(source, ValueMap::new()).unwrap(),
+        "@part() @endpart  @part() ok"
+    );
+    assert_eq!(
+        Environment::builder(MemoryLoader::new())
+            .build()
+            .render_str("@part(){{ 'ok' }}@endpart", ValueMap::new())
+            .unwrap(),
+        "@part()ok@endpart"
+    );
+    for template in [
+        "@part()open",
+        "@endpart",
+        "@part(){{ 'closed' }}@endpart('bad')",
+        "@part()@if(true){{ 'x' }}@endpart @endif",
+    ] {
+        assert_eq!(
+            env.render_str(template, ValueMap::new()).unwrap_err().kind,
+            ErrorKind::Parse,
+            "{template}"
+        );
+    }
+    for template in [
+        "@foreach(n in [1])@part()@break()@endpart @endforeach",
+        "@part()@foreach(n in [1])@continue(2) @endforeach @endpart",
+        "@part()@code break; @endcode @endpart",
+    ] {
+        assert_eq!(
+            env.render_str(template, ValueMap::new()).unwrap_err().kind,
+            ErrorKind::Compile,
+            "{template}"
+        );
+    }
+    assert_eq!(
+        env.render_str(
+            "@part()@foreach(n in [1, 2]){{ n }}@break @endforeach @endpart",
+            ValueMap::new()
+        )
+        .unwrap()
+        .trim_end(),
+        "1",
+    );
+}
+
+#[test]
+fn nested_entries_share_once_stacks_and_state_and_keep_the_slot_defining_view() {
+    let selections = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&selections);
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                concat!(
+                    "@push('scripts'){{ 'P' }}@endpush\n",
+                    "@once('outer'){{ 'O' }}@endonce\n",
+                    "<x-card><x-slot:title>@part('outer')",
+                    "@once('outer'){{ 'C' }}@endonce\n",
+                    "@push('scripts'){{ 'S' }}@endpush\n",
+                    "@part('inner')@paint()@endpart\n",
+                    "@endpart</x-slot:title></x-card>",
+                    "[@stack('scripts')]",
+                ),
+            )
+            .view("components.card", "<h1>{{ title }}</h1>"),
+    )
+    .region_view("page")
+    .directive_fn("paint", |_, out, cx| {
+        out.raw(
+            cx.region_state()
+                .and_then(RegionState::get::<&str>)
+                .copied()
+                .unwrap_or("empty"),
+        )
+    })
+    .unwrap()
+    .region_fn("part", "endpart", REG, move |region| {
+        if region.mode() == RegionMode::Inline {
+            record
+                .lock()
+                .unwrap()
+                .push(region.selection().unwrap().clone());
+        }
+        let capture = region.render_body(ValueMap::new(), |body| {
+            if body.eval_opener()?.args().string(0)? == "outer" {
+                body.set_body_state(RegionState::new("nested"));
+            }
+            Ok(())
+        })?;
+        region.out().write_body(capture)
+    })
+    .build();
+    assert_eq!(
+        env.render("page", ValueMap::new()).unwrap(),
+        "O<h1>nested</h1>[PS]"
+    );
+    let saved = selections.lock().unwrap().clone();
+    assert_eq!(
+        saved.iter().map(RegionSelection::entry).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(saved[0].view(), saved[1].view());
+    for _ in 0..2 {
+        assert_eq!(
+            env.render_region(
+                &saved[0],
+                &RegionState::new("external"),
+                &RequestContext::default()
+            )
+            .unwrap()
+            .trim_end(),
+            "Cnested",
+        );
+        assert_eq!(
+            env.render_region(
+                &saved[1],
+                &RegionState::new("target"),
+                &RequestContext::default()
+            )
+            .unwrap()
+            .trim_end(),
+            "target",
+        );
+    }
+}
+
+#[test]
+fn generated_and_anonymous_sources_need_real_catalogue_keys() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("<inline>", "@part(){{ 'loader' }}@endpart")
+            .view("page", "<x-card />")
+            .view("components.card", "@part(){{ 'card' }}@endpart"),
+    )
+    .region_view("<inline>")
+    .region_view("components.card")
+    .alias_component("components.card", "card")
+    .region_fn("part", "endpart", REG, |region| {
+        if region.selection().is_none() {
+            region.out().raw("unkeyed:")?;
+        }
+        passthrough(region)
+    })
+    .build();
+    assert_eq!(
+        env.render_str("@part(){{ 'string' }}@endpart", ValueMap::new())
+            .unwrap(),
+        "unkeyed:string"
+    );
+    assert_eq!(env.render("<inline>", ValueMap::new()).unwrap(), "loader");
+    assert_eq!(env.render("page", ValueMap::new()).unwrap(), "card");
+}
+
+#[test]
+fn captures_unwind_errors_and_charge_skips_writes_and_rewrites() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                "@part('try')@part('fail'){{ missing }}@endpart @endpart",
+            )
+            .view("output", "@part('repeat'){{ '123' }}@endpart")
+            .view("skip", "@skipPart(){{ missing }}@endSkipPart")
+            .view("after", "ok"),
+    )
+    .region_fn("part", "endpart", REG, |region| {
+        let mode = region.eval_caller_args()?.args().string(0)?.to_owned();
+        match mode.as_str() {
+            "try" => {
+                let err = match region.render_body_plain(ValueMap::new()) {
+                    Ok(_) => panic!("missing binding should fail"),
+                    Err(err) => err,
+                };
+                assert_eq!(
+                    err.chain
+                        .iter()
+                        .map(|frame| frame.name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["page", "@part", "@part"]
+                );
+                region.out().raw("caught")
+            }
+            "skip" => Ok(()),
+            "repeat" => {
+                let body = region.render_body_plain(ValueMap::new())?;
+                region.out().raw(body.html().as_str())?;
+                region.out().write_body(body)
+            }
+            _ => passthrough(region),
+        }
+    })
+    .region_fn("skipPart", "endSkipPart", REG, |_| Ok(()))
+    .build();
+    let request = |output, depth| RequestContext {
+        budget: Some(RenderBudget::new(Limits {
+            output,
+            depth,
+            ..Limits::default()
+        })),
+        ..Default::default()
+    };
+    let budget = request(8, 3);
+    assert_eq!(
+        env.render_layers("page", [], &budget, None).unwrap(),
+        "caught"
+    );
+    assert_eq!(env.render_layers("after", [], &budget, None).unwrap(), "ok");
+    assert_eq!(budget.budget.unwrap().remaining_output(), 0);
+    assert_eq!(
+        env.render_layers("output", [], &request(6, 2), None)
+            .unwrap(),
+        "123123"
+    );
+    assert_eq!(
+        env.render_layers("output", [], &request(5, 2), None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Limit
+    );
+    assert_eq!(
+        env.render_layers("skip", [], &request(0, 1), None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Limit
+    );
+    assert_eq!(
+        env.render_layers("skip", [], &request(0, 2), None).unwrap(),
+        ""
+    );
+}
+
+type CacheKey = (String, Arc<str>, FileId, CompileConfig);
+
+#[derive(Clone, Default)]
+struct CachedLoader {
+    views: Rc<RefCell<HashMap<String, &'static str>>>,
+    opens: Rc<Cell<usize>>,
+    legacy: Rc<RefCell<Vec<(String, FileId)>>>,
+    compiled: Rc<RefCell<HashMap<CacheKey, Arc<Program>>>>,
+}
+
+impl Loader for CachedLoader {
+    fn load(&self, name: &str) -> Result<Source> {
+        self.opens.set(self.opens.get() + 1);
+        self.views
+            .borrow()
+            .get(name)
+            .map(|&text| Source::new("diagnostic.blade.html", text))
+            .ok_or_else(|| missing_view(name))
+    }
+
+    fn compile(
+        &self,
+        source: &Source,
+        file: FileId,
+        compile: &mut dyn FnMut() -> Result<Program>,
+    ) -> Result<Arc<Program>> {
+        self.legacy.borrow_mut().push((source.name.clone(), file));
+        compile().map(Arc::new)
+    }
+    fn compile_with_config(
+        &self,
+        source: &Source,
+        file: FileId,
+        config: &CompileConfig,
+        compile: &mut dyn FnMut() -> Result<Program>,
+    ) -> Result<Arc<Program>> {
+        if config.is_default() {
+            return self.compile(source, file, compile);
+        }
+        let key = (
+            source.name.clone(),
+            Arc::clone(&source.text),
+            file,
+            config.clone(),
+        );
+        if let Some(program) = self.compiled.borrow().get(&key) {
+            return Ok(Arc::clone(program));
+        }
+        let program = Arc::new(compile()?);
+        self.compiled.borrow_mut().insert(key, Arc::clone(&program));
+        Ok(program)
+    }
+}
+
+#[test]
+fn region_cache_is_shared_across_environments_and_the_precompile_path() {
+    let loader = CachedLoader::default();
+    loader
+        .views
+        .borrow_mut()
+        .insert("test".into(), "@part(){{ 'ok' }}@endpart");
+    let plain = Environment::builder(loader.clone()).build();
+    assert!(plain.compile_views(["test"]).is_empty());
+    assert_eq!(
+        plain.render("test", ValueMap::new()).unwrap(),
+        "@part()ok@endpart"
+    );
+    let legacy_calls = [
+        ("diagnostic.blade.html".into(), FileId(0)),
+        ("diagnostic.blade.html".into(), FileId(0)),
+    ];
+    assert_eq!(*loader.legacy.borrow(), legacy_calls);
+
+    let source = loader.load("test").unwrap();
+    let precompile = Environment::builder(loader.clone())
+        .region_fn("part", "endpart", REG, passthrough)
+        .build();
+    assert!(precompile.compile_views(["test"]).is_empty());
+    let compiled = precompile
+        .compile_source(&source, &mut SourceMap::new())
+        .unwrap();
+
+    let render = Environment::builder(loader.clone())
+        .region_fn("part", "endpart", REG, |region| {
+            region.out().raw("new callback:")?;
+            passthrough(region)
+        })
+        .build();
+    assert_eq!(
+        render.render("test", ValueMap::new()).unwrap(),
+        "new callback:ok"
+    );
+    let reused = render
+        .compile_source(&source, &mut SourceMap::new())
+        .unwrap();
+    assert!(Arc::ptr_eq(&compiled, &reused));
+    assert_eq!(loader.compiled.borrow().len(), 1);
+    assert_eq!(*loader.legacy.borrow(), legacy_calls);
+
+    let mut second_file = SourceMap::new();
+    second_file.add("preceding", "file");
+    let other = render.compile_source(&source, &mut second_file).unwrap();
+    assert_eq!(other.template().span.file, FileId(1));
+    assert!(!Arc::ptr_eq(&compiled, &other));
+}
+
+#[test]
+fn shared_cache_key_includes_each_registration_field_and_only_effective_pairs() {
+    let loader = CachedLoader::default();
+    loader
+        .views
+        .borrow_mut()
+        .insert("test".into(), "<p>Same bytes</p>");
+    for (open, close, reg) in [
+        ("part", "endpart", REG),
+        (
+            "part",
+            "endpart",
+            Registration {
+                id: "fixture.other",
+                ..REG
+            },
+        ),
+        (
+            "part",
+            "endpart",
+            Registration {
+                version: "2",
+                ..REG
+            },
+        ),
+        ("other", "endpart", REG),
+        ("part", "endother", REG),
+    ] {
+        let env = Environment::builder(loader.clone())
+            .region_fn(open, close, reg, passthrough)
+            .build();
+        assert_eq!(
+            env.render("test", ValueMap::new()).unwrap(),
+            "<p>Same bytes</p>"
+        );
+    }
+    assert_eq!(loader.compiled.borrow().len(), 5);
+    let replaced = Environment::builder(loader.clone())
+        .region_fn("part", "endother", REG, passthrough)
+        .region_fn("other", "endpart", REG, passthrough)
+        .region_fn("part", "endpart", REG, passthrough)
+        .build();
+    assert_eq!(
+        replaced.render("test", ValueMap::new()).unwrap(),
+        "<p>Same bytes</p>"
+    );
+    assert_eq!(loader.compiled.borrow().len(), 5);
+}
+
+#[test]
+fn transformed_programs_have_distinct_revisions_for_identical_text_with_different_maps() {
+    let loader = CachedLoader::default();
+    loader
+        .views
+        .borrow_mut()
+        .insert("test".into(), "@first|@second");
+    let selections = Arc::new(Mutex::new(Vec::new()));
+    let build = |first, second| {
+        let saved = Arc::clone(&selections);
+        Environment::builder(loader.clone())
+            .directive("first", first)
+            .unwrap()
+            .directive("second", second)
+            .unwrap()
+            .region_view("test")
+            .region_fn("part", "endpart", REG, move |region| {
+                if region.mode() == RegionMode::Inline {
+                    saved
+                        .lock()
+                        .unwrap()
+                        .push(region.selection().unwrap().clone());
+                }
+                passthrough(region)
+            })
+            .build()
+    };
+    let left = build("\n@part(){{ 'X' }}@endpart", "");
+    let right = build("", "@part(){{ 'X' }}@endpart\n");
+    let source = loader.load("test").unwrap();
+    let mut left_map = SourceMap::new();
+    let mut right_map = SourceMap::new();
+    let compiled = left.compile_source(&source, &mut left_map).unwrap();
+    right.compile_source(&source, &mut right_map).unwrap();
+    assert_eq!(left_map.source(FileId(0)), right_map.source(FileId(0)));
+    assert_eq!(left.render("test", ValueMap::new()).unwrap(), "X|");
+    assert_eq!(right.render("test", ValueMap::new()).unwrap(), "|X");
+    let reused = left.compile_source(&source, &mut SourceMap::new()).unwrap();
+    assert!(Arc::ptr_eq(&compiled, &reused));
+
+    let selected = selections.lock().unwrap();
+    assert_ne!(selected[0], selected[1]);
+    assert_eq!(
+        right
+            .render_region(
+                &selected[0],
+                &RegionState::default(),
+                &RequestContext::default()
+            )
+            .unwrap_err()
+            .kind,
+        ErrorKind::Load,
+    );
+    assert!(loader.legacy.borrow().is_empty());
+}
+
+#[test]
+fn standalone_precharges_before_open_and_finalizes_its_own_layout() {
+    let loader = CachedLoader::default();
+    loader.views.borrow_mut().extend([
+        (
+            "page".into(),
+            "@part()\n @section('main', 'B')@extends('layout')@endpart",
+        ),
+        ("layout".into(), "<main>@yield('main')</main>"),
+    ]);
+    let saved = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&saved);
+    let env = Environment::builder(loader.clone())
+        .region_view("page")
+        .region_fn("part", "endpart", REG, move |region| {
+            if region.mode() == RegionMode::Inline {
+                *out.lock().unwrap() = region.selection().cloned();
+            }
+            passthrough(region)
+        })
+        .build();
+    assert_eq!(
+        env.render("page", ValueMap::new()).unwrap(),
+        "<main>B</main>"
+    );
+    let selection = saved.lock().unwrap().clone().unwrap();
+    let before = loader.opens.get();
+    let request = RequestContext {
+        budget: Some(RenderBudget::new(Limits {
+            expansion: 0,
+            ..Limits::default()
+        })),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_region(&selection, &RegionState::default(), &request)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Limit
+    );
+    assert_eq!(loader.opens.get(), before);
+    let exactly_two = RequestContext {
+        budget: Some(RenderBudget::new(Limits {
+            depth: 2,
+            ..Limits::default()
+        })),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_region(&selection, &RegionState::default(), &exactly_two)
+            .unwrap(),
+        "<main>B</main>"
+    );
+}
+
+#[test]
+fn generated_region_errors_point_to_the_transform_call_and_keep_region_frames() {
+    let env = Environment::builder(MemoryLoader::new().view("page", "first\n @generate"))
+        .directive("generate", "@part()\n{{ missing }}@endpart")
+        .unwrap()
+        .region_fn("part", "endpart", REG, passthrough)
+        .build();
+    let err = env.render("page", ValueMap::new()).unwrap_err();
+    assert!(err.message.contains("page:2:2"), "{err:?}");
+    assert_eq!(err.chain.last().unwrap().name, "@part");
+}
+
+#[test]
+fn saved_selection_rejects_changed_closer_and_compile_config() {
+    const TEXT: &str = "@part()<b>first</b>@endpart\n<b>second</b>@finish";
+    let saved = Arc::new(Mutex::new(None));
+    let record = Arc::clone(&saved);
+    let build = || Environment::builder(MemoryLoader::new().view("page", TEXT)).region_view("page");
+    let warm = build()
+        .region_fn("part", "endpart", REG, move |region| {
+            *record.lock().unwrap() = region.selection().cloned();
+            passthrough(region)
+        })
+        .build();
+    warm.render("page", ValueMap::new()).unwrap();
+    let selection = saved.lock().unwrap().take().unwrap();
+    let moved = build()
+        .region_fn("part", "finish", REG, passthrough)
+        .build();
+    assert_eq!(
+        moved.render("page", ValueMap::new()).unwrap(),
+        "<b>first</b>@endpart\n<b>second</b>"
+    );
+    let unrelated = build()
+        .region_fn("part", "endpart", REG, passthrough)
+        .condition("unused_condition", || true)
+        .build();
+    for env in [moved, unrelated] {
+        assert_eq!(
+            env.render_region(
+                &selection,
+                &RegionState::default(),
+                &RequestContext::default()
+            )
+            .unwrap_err()
+            .kind,
+            ErrorKind::Load
+        );
+    }
+}
+
+#[test]
+fn opaque_anonymous_lookup_cannot_relabel_an_equal_catalogued_source() {
+    let loader = CachedLoader::default();
+    loader.views.borrow_mut().extend([
+        ("page".into(), "<x-card />"),
+        ("components.card".into(), "@part()<b>same</b>@endpart"),
+        ("components.card.index".into(), "@part()<b>same</b>@endpart"),
+    ]);
+    let build = || {
+        Environment::builder(loader.clone())
+            .region_view("components.card.index")
+            .region_fn("part", "endpart", REG, |region| {
+                let prefix = if region.selection().is_some() {
+                    "selected:"
+                } else {
+                    "opaque:"
+                };
+                region.out().raw(prefix)?;
+                passthrough(region)
+            })
+    };
+    assert_eq!(
+        build().build().render("page", ValueMap::new()).unwrap(),
+        "opaque:<b>same</b>"
+    );
+    assert_eq!(
+        build()
+            .alias_component("components.card.index", "card")
+            .build()
+            .render("page", ValueMap::new())
+            .unwrap(),
+        "selected:<b>same</b>"
+    );
+}
+
+#[test]
+fn region_cache_distinguishes_ordinary_directives_newlines_and_conditions() {
+    let loader = CachedLoader::default();
+    loader
+        .views
+        .borrow_mut()
+        .insert("test".into(), "[@badge()\n@visible()<b>yes</b>@endvisible]");
+    let build =
+        || Environment::builder(loader.clone()).region_fn("part", "endpart", REG, passthrough);
+    assert_eq!(
+        build().build().render("test", ValueMap::new()).unwrap(),
+        "[@badge()\n@visible()<b>yes</b>@endvisible]"
+    );
+    assert_eq!(
+        build()
+            .directive_fn("badge", |_, out, _| out.raw("A"))
+            .unwrap()
+            .build()
+            .render("test", ValueMap::new())
+            .unwrap(),
+        "[A@visible()<b>yes</b>@endvisible]"
+    );
+    assert_eq!(
+        build()
+            .directive_helper("badge", false)
+            .unwrap()
+            .helper("badge", Arc::new(|_| Ok(Value::string("A"))))
+            .build()
+            .render("test", ValueMap::new())
+            .unwrap(),
+        "[A\n@visible()<b>yes</b>@endvisible]"
+    );
+    assert_eq!(
+        build()
+            .condition("visible", || true)
+            .build()
+            .render("test", ValueMap::new())
+            .unwrap(),
+        "[@badge()\n<b>yes</b>]"
+    );
+    assert_eq!(loader.compiled.borrow().len(), 4);
+}
+
+#[test]
+fn empty_repeated_bodies_charge_before_running_the_prologue() {
+    let prologues = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&prologues);
+    let env = Environment::builder(MemoryLoader::new().view("page", "@part()@endpart"))
+        .region_fn("part", "endpart", REG, move |region| {
+            for _ in 0..3 {
+                region.render_body(ValueMap::new(), |_| {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
+        .build();
+    let request = RequestContext {
+        budget: Some(RenderBudget::new(Limits {
+            expansion: 2,
+            output: 0,
+            ..Limits::default()
+        })),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("page", [], &request, None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Limit
+    );
+    assert_eq!(prologues.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn checker_defers_region_opener_scope_but_checks_the_declared_body() {
+    use oxblade::{
+        ast::Template,
+        check::{Checker, ComponentDefinition, Resolver, Scope},
+        shape::{TypeDesc, TypeRegistry},
+    };
+    struct PackageScope(Scope);
+    impl Resolver for PackageScope {
+        fn include(&self, _: &str) -> Option<&Template> {
+            None
+        }
+        fn component(&self, _: &str) -> Option<ComponentDefinition<'_>> {
+            None
+        }
+        fn region_scope(&self, _: &str) -> Option<&Scope> {
+            Some(&self.0)
+        }
+    }
+    let packages = PackageScope(Scope::from([("title".into(), TypeDesc::String)]));
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn("part", "endpart", REG, |region| {
+            let captured = region.render_body(scope("title", "body title"), |prologue| {
+                assert_eq!(prologue.eval_opener()?.args().string(0)?, "body title");
+                Ok(())
+            })?;
+            region.out().write_body(captured)
+        })
+        .build();
+    let text = "@part(title: title){{ title }}@endpart";
+    let mut sources = SourceMap::new();
+    let parsed = env
+        .parse_source(&Source::new("page", text), &mut sources)
+        .unwrap();
+    assert!(parsed.errors.is_empty());
+    let types = TypeRegistry::default();
+    let report = Checker::new(&types, &sources, &packages).check(&parsed.template, &Scope::new());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "region-opener")
+    );
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.kind == oxblade::check::DiagnosticKind::Error)
+    );
+    assert_eq!(env.render_str(text, ValueMap::new()).unwrap(), "body title");
+}
+
+#[test]
+fn default_callback_requests_share_limits_with_nested_standalone_entry() {
+    let saved = Arc::new(Mutex::new(None));
+    let record = Arc::clone(&saved);
+    let inner =
+        Environment::builder(MemoryLoader::new().view("inner", "@part()<b>inner</b>@endpart"))
+            .region_view("inner")
+            .region_fn("part", "endpart", REG, move |region| {
+                if region.mode() == RegionMode::Inline {
+                    *record.lock().unwrap() = region.selection().cloned();
+                }
+                passthrough(region)
+            })
+            .build();
+    inner.render("inner", ValueMap::new()).unwrap();
+    let selection = saved.lock().unwrap().take().unwrap();
+    let outer =
+        Environment::builder(MemoryLoader::new().view("page", "@part()@check_budget()@endpart"))
+            .options(oxblade::engine::Options {
+                limits: Limits {
+                    depth: 2,
+                    ..Limits::default()
+                },
+                ..Default::default()
+            })
+            .creator(["page"], |view| {
+                assert!(view.request().budget.is_some());
+                HookData {}
+            })
+            .directive_fn("check_budget", |_, _, cx| {
+                assert_eq!(
+                    cx.request().budget.as_ref().unwrap().remaining_expansion(),
+                    Limits::default().expansion - 2
+                );
+                Ok(())
+            })
+            .unwrap()
+            .region_fn("part", "endpart", REG, move |region| {
+                let error = inner
+                    .render_region(&selection, &RegionState::default(), region.request())
+                    .unwrap_err();
+                assert_eq!(error.kind, ErrorKind::Limit);
+                passthrough(region)
+            })
+            .build();
+    // The failed nested selection precharges one entry before failing on depth.
+    assert_eq!(outer.render("page", ValueMap::new()).unwrap(), "");
+}
+
+#[test]
+fn region_openers_expose_phase_two_labels_and_spans_at_both_eval_sites() {
+    const TEXT: &str = "@part(label: title, 7, label: title){{ title }}@endpart";
+    fn check(args: oxblade::extend::DirectiveArgs<'_, '_>, title: &str) {
+        assert_eq!(
+            args.iter_labeled()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>(),
+            [Some("label"), None, Some("label")]
+        );
+        assert_eq!(
+            args.iter_spanned()
+                .map(|(_, _, span)| span.slice(TEXT))
+                .collect::<Vec<_>>(),
+            [Some("label: title"), Some("7"), Some("label: title")]
+        );
+        assert_eq!(args.string(0).unwrap(), title);
+        assert_eq!(args.integer(1).unwrap(), 7);
+        assert_eq!(args.string(2).unwrap(), title);
+    }
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn("part", "endpart", REG, |region| {
+            check(region.eval_caller_args()?.args(), "caller");
+            let body = region.render_body(scope("title", "body"), |prologue| {
+                check(prologue.eval_opener()?.args(), "body");
+                Ok(())
+            })?;
+            region.out().write_body(body)
+        })
+        .build();
+    assert_eq!(
+        env.render_str(TEXT, scope("title", "caller")).unwrap(),
+        "body"
+    );
+}

@@ -1,0 +1,373 @@
+use std::mem;
+
+use crate::{
+    Html,
+    ast::RegionNode,
+    compile::{Program, RegionProgram},
+    extend::DirectiveOutput,
+    region::{
+        Prologue, Region, RegionMode, RegionPrologue, RegionSelection, RegionState, RenderedBody,
+        TrustedViewKey, source_revision,
+    },
+    value::check_owned_layer,
+};
+
+use super::*;
+
+struct Call<'r, 'a> {
+    owner: &'r Program,
+    body: &'r RegionProgram,
+    selection: Option<&'r RegionSelection>,
+    state: RegionState,
+    loader_key: Option<&'r str>,
+    caller: Option<&'r mut Evaluator<'a>>,
+}
+
+impl<'a, L: Loader> Renderer<'_, 'a, L> {
+    pub(crate) fn render_region(
+        mut self,
+        selection: &RegionSelection,
+        state: &RegionState,
+    ) -> Result<String> {
+        // Charge even an invalid selection, before any loader or compilation work.
+        self.budget.charge_expansion(1)?;
+        let _depth = self.budget.enter_view(None)?;
+        let result = self.selected_region(selection, state);
+        result.map_err(|error| self.diagnostic(error))
+    }
+
+    fn selected_region(
+        &mut self,
+        selection: &RegionSelection,
+        state: &RegionState,
+    ) -> Result<String> {
+        let key = selection.view.0.as_ref();
+        if !self.env.extensions.region_views.contains(key)
+            || self.env.directives.compile_config != selection.config
+        {
+            return Err(invalid_selection());
+        }
+        let source = self.env.loader.load(key)?;
+        self.frames.push(Frame {
+            name: source.name.clone(),
+            span: None,
+        });
+        let result = (|| {
+            if source_revision(&source) != selection.source_revision {
+                return Err(invalid_selection());
+            }
+            let program = self.program(&source).map_err(|error| {
+                if matches!(
+                    error.kind,
+                    ErrorKind::Lex | ErrorKind::Parse | ErrorKind::Compile
+                ) {
+                    let mut stale = invalid_selection();
+                    stale.span = error.span;
+                    stale
+                } else {
+                    error
+                }
+            })?;
+            if program.revision != Some((selection.source_revision, selection.revision)) {
+                return Err(invalid_selection());
+            }
+            let body = program
+                .regions
+                .entry(selection.entry)
+                .filter(|entry| {
+                    let opener = entry.syntax.opener;
+                    entry.syntax.kind == *selection.kind
+                        && (opener.start, opener.end) == selection.opener
+                        && (entry.syntax.closer.start, entry.syntax.closer.end) == selection.closer
+                })
+                .ok_or_else(invalid_selection)?;
+            let mut out = Buffer::default();
+            self.invoke_region(
+                Call {
+                    owner: &program,
+                    body,
+                    selection: Some(selection),
+                    state: state.clone(),
+                    loader_key: Some(key),
+                    caller: None,
+                },
+                &mut out,
+            )?;
+            Ok(out.text)
+        })()
+        .map_err(|error| self.region_chain(error));
+        self.frames.pop();
+        result
+    }
+
+    pub(super) fn inline_region(
+        &mut self,
+        region: &RegionNode,
+        eval: &mut Evaluator<'a>,
+        state: &ViewState<'a, '_>,
+        out: &mut Buffer,
+    ) -> Result<()> {
+        let owner = state.program.ok_or_else(invalid_selection)?;
+        let entry = owner
+            .regions
+            .index(region.opener)
+            .ok_or_else(invalid_selection)?;
+        let body = owner.regions.entry(entry).ok_or_else(invalid_selection)?;
+        let selection = state.loader_key.and_then(|key| {
+            let (source_revision, revision) = owner.revision?;
+            let key = self.env.extensions.region_views.get(key)?;
+            Some(RegionSelection {
+                view: TrustedViewKey(Arc::clone(key)),
+                source_revision,
+                revision,
+                kind: Arc::from(region.kind.as_str()),
+                entry,
+                config: self.env.directives.compile_config.clone(),
+                opener: (region.opener.start, region.opener.end),
+                closer: (region.closer.start, region.closer.end),
+            })
+        });
+        self.invoke_region(
+            Call {
+                owner,
+                body,
+                selection: selection.as_ref(),
+                state: self.region_state.clone().unwrap_or_default(),
+                loader_key: state.loader_key,
+                caller: Some(eval),
+            },
+            out,
+        )
+    }
+
+    fn invoke_region(&mut self, call: Call<'_, 'a>, out: &mut Buffer) -> Result<()> {
+        let syntax = &call.body.syntax;
+        let mode = if call.caller.is_some() {
+            RegionMode::Inline
+        } else {
+            RegionMode::Standalone
+        };
+        self.frames.push(Frame {
+            name: format!("@{}", syntax.kind),
+            span: Some(syntax.opener),
+        });
+        let result = (|| {
+            let budget = self.budget.clone();
+            let _depth = if mode == RegionMode::Inline {
+                Some(budget.enter_view(Some(syntax.opener))?)
+            } else {
+                // A standalone invocation already entered depth before loading.
+                None
+            };
+            let callback = self
+                .env
+                .extensions
+                .regions
+                .get(&syntax.kind)
+                .cloned()
+                .ok_or_else(invalid_selection)?;
+            let effective = self.callback_request_owner().cloned();
+            let request = effective.as_deref().unwrap_or(self.request);
+            let double_encode = self.env.options.double_encode;
+            let mut render = |scope, prologue: Option<&mut Prologue<'_, 'a>>| {
+                self.region_body(
+                    call.owner,
+                    call.body,
+                    call.loader_key,
+                    call.state.clone(),
+                    scope,
+                    prologue,
+                )
+                .map_err(|error| self.region_chain(at(error, syntax.opener)))
+            };
+            callback(&mut Region {
+                kind: &syntax.kind,
+                mode,
+                span: syntax.opener,
+                args: &syntax.args,
+                selection: call.selection,
+                state: &call.state,
+                request,
+                caller: call.caller,
+                render: &mut render,
+                output: DirectiveOutput {
+                    text: &mut out.text,
+                    parents: &mut out.parents,
+                    budget: &budget,
+                    double_encode,
+                },
+            })
+        })()
+        .map_err(|error| self.region_chain(at(error, syntax.opener)));
+        self.frames.pop();
+        result
+    }
+
+    fn region_body(
+        &mut self,
+        owner: &Program,
+        body: &RegionProgram,
+        loader_key: Option<&str>,
+        mut state: RegionState,
+        scope: ValueMap<'a>,
+        prologue: Option<&mut Prologue<'_, 'a>>,
+    ) -> Result<RenderedBody> {
+        self.budget.charge_expansion(1)?;
+        let mut eval = self.env.evaluator(
+            [check_owned_layer(scope)?],
+            self.request,
+            self.budget.clone(),
+        );
+        owner.regions.apply_imports(body, &mut eval);
+        if let Some(prologue) = prologue {
+            prologue(&mut RegionPrologue {
+                evaluator: &mut eval,
+                args: &body.syntax.args,
+                state: &mut state,
+            })?;
+        }
+        let previous_state = self.region_state.replace(state);
+        let slots = mem::take(&mut self.slots);
+        let component_data = mem::take(&mut self.component_data);
+        let translation_replacements = self.translation_replacements.take();
+        let result = (|| {
+            let mut out = self.buffers.pop().unwrap_or_default();
+            let mut view = ViewState {
+                program: Some(owner),
+                rows: Some(&body.rows),
+                loader_key,
+                ..ViewState::default()
+            };
+            if self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)? != Flow::Normal {
+                return Err(fault("break or continue crosses a region boundary"));
+            }
+            self.finalize_view(out, view, body.layout_separator, &mut eval)
+                .map(|buffer| RenderedBody {
+                    html: Html::new(buffer.text),
+                    parents: buffer.parents,
+                    budget: self.budget.clone(),
+                })
+        })();
+        self.translation_replacements = translation_replacements;
+        self.component_data = component_data;
+        self.slots = slots;
+        self.region_state = previous_state;
+        result
+    }
+
+    fn region_chain(&self, mut error: Error) -> Error {
+        if error.chain.is_empty() {
+            error.chain.clone_from(&self.frames);
+        }
+        error
+    }
+}
+
+fn invalid_selection() -> Error {
+    Error::new(ErrorKind::Load, "missing or stale region selection", None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        engine::{Environment, RequestContext},
+        loader::MemoryLoader,
+        region::Registration,
+    };
+
+    #[test]
+    fn region_tokens_keep_directive_spans_and_newline_flags() {
+        use crate::{
+            ast::DirectiveName,
+            lexer::{DirectiveTable, Mode, TokenKind, lex},
+        };
+
+        let mut table = DirectiveTable::new();
+        table.register_region(
+            "part",
+            "endpart",
+            Registration {
+                id: "test",
+                version: "1",
+            },
+        );
+        let source = concat!(
+            "{{-- @part() @endpart --}}@verbatim @part() @endpart @endverbatim",
+            " @@part() @part('x')\r\nbody.\r\n@endpart\n",
+        );
+        let tokens = lex(FileId(7), source, &table, Mode::Template);
+        assert!(tokens.errors.is_empty());
+        let regions: Vec<_> = tokens
+            .tokens
+            .iter()
+            .filter(|token| {
+                matches!(
+                    token.kind,
+                    TokenKind::Directive(
+                        DirectiveName::RegionOpen(..) | DirectiveName::RegionClose(_),
+                        _
+                    )
+                )
+            })
+            .collect();
+        let [open, close] = regions.as_slice() else {
+            panic!("expected exactly one unmasked region: {regions:?}");
+        };
+        assert_eq!(open.span.file, FileId(7));
+        assert_eq!(open.span.slice(source), Some("@part('x')"));
+        assert_eq!(close.span.slice(source), Some("@endpart"));
+        assert!(open.consumes_newline && close.consumes_newline);
+        assert!(matches!(
+            open.kind,
+            TokenKind::Directive(DirectiveName::RegionOpen(..), Some(args))
+                if args.slice(source) == Some("'x'")
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_entry_and_kind_before_callbacks() {
+        let loader = MemoryLoader::new().view("page", "@part(){{ 'body' }}@endpart");
+        let env = Environment::builder(loader)
+            .region_view("page")
+            .region_fn(
+                "part",
+                "endpart",
+                Registration {
+                    id: "test",
+                    version: "1",
+                },
+                |_| {
+                    panic!("unknown entries must not invoke a callback");
+                },
+            )
+            .build();
+        let source = env.loader.load("page").unwrap();
+        let program = env.cached_program(&source, FileId(0)).unwrap();
+        let (source_revision, revision) = program.revision.unwrap();
+        let syntax = &program.regions.entry(0).unwrap().syntax;
+        let opener = syntax.opener;
+        for (entry, kind) in [(1, "part"), (0, "other")] {
+            let selection = RegionSelection {
+                view: TrustedViewKey(Arc::from("page")),
+                source_revision,
+                revision,
+                kind: Arc::from(kind),
+                entry,
+                config: env.directives.compile_config.clone(),
+                opener: (opener.start, opener.end),
+                closer: (syntax.closer.start, syntax.closer.end),
+            };
+            assert_eq!(
+                env.render_region(
+                    &selection,
+                    &RegionState::default(),
+                    &RequestContext::default()
+                )
+                .unwrap_err()
+                .kind,
+                ErrorKind::Load
+            );
+        }
+    }
+}

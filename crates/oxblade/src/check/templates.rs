@@ -241,6 +241,34 @@ impl Run<'_, '_> {
                 } => {
                     self.legacy_component(kind, args, body, span, env);
                 }
+                NodeKind::Region(region) => {
+                    if !region.args.is_empty() {
+                        self.unchecked(
+                            "region-opener",
+                            region.opener,
+                            "the package decides whether opener arguments run in the caller, body, or both",
+                        );
+                    }
+                    let mut body = Environment::default();
+                    body.bind("errors".into(), Ty::Errors, false);
+                    if let Some(scope) = self.config.resolver.region_scope(&region.kind) {
+                        for (name, ty) in scope {
+                            body.bind(
+                                name.clone(),
+                                scope.binding_type(name, ty, Direction::Serialize),
+                                false,
+                            );
+                        }
+                    } else {
+                        body.untyped = true;
+                        self.unchecked(
+                            "region-scope",
+                            region.opener,
+                            "region uses package-supplied scope",
+                        );
+                    }
+                    self.nodes(&region.body, &mut body);
+                }
                 NodeKind::Block { kind, args, body } => {
                     if let BlockKind::Custom(name) = kind
                         && let Some(signature) =

@@ -20,6 +20,7 @@ use ends::{Ends, Scan};
 pub struct DirectiveTable {
     block_ends: HashSet<String>,
     pub(crate) compile_config: CompileConfig,
+    region_closers: HashSet<String>,
 }
 
 impl DirectiveTable {
@@ -69,9 +70,34 @@ impl DirectiveTable {
         self.block_ends.contains(name)
     }
 
+    pub(crate) fn register_region(
+        &mut self,
+        open: &str,
+        close: &str,
+        reg: crate::region::Registration,
+    ) {
+        self.compile_config.register_region(open, close, reg);
+        self.region_closers = self
+            .compile_config
+            .regions()
+            .values()
+            .map(|(close, _)| close.clone())
+            .collect();
+    }
+
+    pub(crate) fn has_regions(&self) -> bool {
+        !self.compile_config.regions().is_empty()
+    }
+
     /// Looks up a directive without its leading @, respecting the registration's case rules.
     pub fn resolve(&self, name: &str) -> Option<DirectiveName> {
         use DirectiveName::*;
+        if let Some((close, _)) = self.compile_config.regions().get(name) {
+            return Some(RegionOpen(name.into(), close.clone()));
+        }
+        if self.region_closers.contains(name) {
+            return Some(RegionClose(name.into()));
+        }
         if self.compile_config.inline_directives().contains_key(name) {
             return Some(Custom(name.to_owned()));
         }

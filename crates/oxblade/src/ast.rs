@@ -691,6 +691,21 @@ pub enum InlineKind {
     Custom(String),
 }
 
+/// A registered region's syntax, shared with the owning program's body table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionNode {
+    /// Opening directive spelling without the @.
+    pub kind: String,
+    /// Opening directive and argument span.
+    pub opener: Span,
+    /// Closing directive span.
+    pub closer: Span,
+    /// Opening operands in source order.
+    pub args: std::sync::Arc<[Expr]>,
+    /// Region body, evaluated independently of the caller.
+    pub body: std::sync::Arc<[Node]>,
+}
+
 /// Template operations.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -750,6 +765,8 @@ pub enum NodeKind {
         /// Nested content.
         body: Vec<Node>,
     },
+    /// An independently enterable region invocation.
+    Region(RegionNode),
     /// A layout section.
     Section {
         /// Section name.
@@ -1029,6 +1046,10 @@ pub enum DirectiveName {
     Dump,
     /// The `@dd` directive.
     Dd,
+    /// An application-registered region opener (opening and closing spellings).
+    RegionOpen(String, String),
+    /// An application-registered region closer.
+    RegionClose(String),
     /// An application-registered single directive.
     Custom(String),
     /// An application-registered block opener and its matching closing name.
@@ -1306,7 +1327,9 @@ impl DirectiveName {
             Self::Custom(name)
             | Self::CustomBlock(name, _)
             | Self::EndCustomBlock(name)
-            | Self::Condition(name) => name.clone(),
+            | Self::Condition(name)
+            | Self::RegionOpen(name, _)
+            | Self::RegionClose(name) => name.clone(),
             Self::UnlessCondition(name) => format!("unless{name}"),
             Self::ElseCondition(name) => format!("else{name}"),
             Self::EndCondition(name) => format!("end{name}"),
