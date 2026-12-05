@@ -60,27 +60,21 @@ impl<'r> MountSite<'r> {
     pub fn source_identity(&self) -> &'r str;
 }
 
-pub struct LoopSite<'r> { /* private */ }
-impl<'r> LoopSite<'r> {
-    pub fn ordinal(&self) -> u32;
-    pub fn source_identity(&self) -> &'r str;
-}
-
 pub struct StructuralFrames<'r> { /* private */ }
 impl<'r> StructuralFrames<'r> {
     pub fn root_to_current(&self) -> &'r [StructuralFrame];
+    pub fn current_is_null(&self) -> bool;
 }
 pub struct StructuralFrame { /* private */ }
 impl StructuralFrame {
     pub fn nested_loop_ordinal(&self) -> Option<usize>;
     pub fn iteration_index(&self) -> Option<usize>;
-    pub fn isolated_loop_site(&self) -> Option<LoopSite<'_>>;
     pub fn attribute(&self) -> Option<ObservedAttribute<'_>>;
 }
 
 #[non_exhaustive]
 pub enum ObservedAttribute<'r> {
-    /// Evaluated authored text, with the original quote form.
+    /// Evaluated lexical key-hook text, with the original quote form.
     #[non_exhaustive]
     Text { value: &'r str, quote: AttributeQuote },
     Bag(&'r AttributeValue),
@@ -97,7 +91,7 @@ pub enum LoopPhase {
     Leave(LoopLeave),
 }
 #[non_exhaustive]
-pub enum LoopLeave { Exhausted, ForelseTransition, Break, ContinueToOuter, RegionComplete }
+pub enum LoopLeave { Exhausted, ForelseTransition, Break }
 
 #[non_exhaustive]
 pub enum StructuralEvent<'r> {
@@ -199,34 +193,6 @@ the closing tag's `>`. Do not treat iframe or textarea bodies as excluded HTML
 states. Protected payloads do not end, start, or extend an exclusion range in
 surrounding source. No additional HTML tokenizer or rendered-byte scan.
 
-**Authored attribute facts.** Reuse the same tag-boundary facts to recognize the
-host's exact, case-sensitive name on ordinary lexical tag shapes. Observe only
-single- or double-quoted assignments with statically authored names and delimiters,
-whose recipes consist of literals and existing Blade echo expressions. No bare
-or unquoted ordinary assignments, names manufactured by output, or deferred
-insertion recipes. Do not apply the marker-only script/style ranges to this plan.
-An authored tag-shaped assignment in such a range can qualify. A lookalike
-assignment in free text or protected source does not. Component bags instead
-use their normal evaluated effective entry, including forwarded values and
-non-string types. A selected prefix mount's own key stays a mount argument. Its bag is not
-an attribute event source and cannot set the caller's frame.
-
-For a static ordinary value, borrow the authored text between quotes. For an
-interpolated value, use the same parsed expressions, evaluation and echo formatting
-as normal rendering, including entity escaping for ordinary escaped echoes and
-unchanged text for raw echoes. In the existing echo path, evaluate and format once.
-Pass the formatted contributions to both the ordinary writer and a bounded
-attribute value accumulator, not to an HTML parser. Finish the value and publish
-at the end of that authored occurrence before the next executable operation.
-Borrow from the accumulator or static text, never from rendered output. No extra
-entity decoding, conversion, trust gate, duplicate formatting, or second
-evaluation. Trust affects normal echo formatting, never site eligibility.
-`Text` describes the evaluated authored recipe, not an assertion about
-where a browser would place a delimiter after raw output. Preserve empty text,
-source order of distinct occurrences, and the original quote form as a source
-fact, not as a key policy. Ordinary rendering continues to
-use its existing writer and error paths. A failed evaluation publishes nothing.
-
 ## Livewire 4.4.11 source and recordings
 
 **Verified lexical recognition.** `SupportMorphAwareBladeCompilation::compileDirectives`
@@ -258,13 +224,9 @@ The smart-key regex has no raw-element or tag-interior gate of its own. It can
 match lookalikes in free text, repeats matching source spellings by replacement,
 and passes only the double-quote capture to `compileKeyExpression`. In the
 single-quote case the PHP assignment is therefore the empty string, even when
-the authored value contains an echo. The generic API reports only authored
-assignments, once per executing occurrence, and preserves quote form and the
-evaluated recipe. We use the evaluated value for both quote forms. Neither
-oxblade nor its consumer needs to reproduce an accidental empty key. The engine
-does not copy regex false positives or evaluate a Rust expression twice to
-imitate PHP injecting a separate assignment.
-Unquoted assignments are not selected by either compiler. [Key precompiler][keys]
+the authored value contains an echo. That empty value, repeat replacement and free-text matches are parity
+requirements for key hooks, not required behavior of ordinary attribute
+rendering. Unquoted assignments are not selected. [Key precompiler][keys]
 
 **Native CLI recording.** Booted the conformance PHP app with the installed
 Composer lock (Laravel 13.39.0, Livewire 4.4.11 at
@@ -350,8 +312,8 @@ and without markers and frame tracking. Do not put rendered output in these cach
 `Environment::parse_source` uses the same lexer context and structural planner. On the
 untransformed path retain normal multi-error parser recovery, planning only well-formed
 nodes. The transformed path uses its existing prepared diagnostics. Type-check the
-original AST once, including all authored echo and bound expressions in their existing
-scopes. Instrumentation has no new symbols, expression types or application callback work.
+original AST and hook expressions in their original scopes. Reuse an expression's
+check at the same source occurrence instead of duplicating diagnostics. Instrumentation has no new symbols, expression types or application callback work.
 Register bag signatures on the checker's native attributes receiver via
 `Environment::configure_checker` (including Laravel's `blade:check`). Check arity,
 ordered eager argument types and return type via the existing `Signature` machinery;
@@ -360,90 +322,45 @@ signatures through existing checker registrations. Built-in chain methods still
 produce the attributes receiver type. An absent extension follows the normal
 unknown-method diagnostic, and a checked runtime bag method never executes during checking.
 
-## Loop frames and automatic keys
+## Key hook parity
 
-Frame tracking is independent of the marker flag and follows the original lexical
-boundary classification, not the output writer. It begins with an empty root.
-The loop opener's actual execution increments the enclosing ordinal only in the
-first of these two modes:
+Key hooks mirror the Livewire 4.4.11 compiler and PHP frame functions. Share
+source tokens and the compile walk, not the marker eligibility decision.
+Plan **each** hook if and only if the corresponding native precompiler inserts
+it at that position, and run it only on the path executing the generated PHP.
+Use the pinned source as the authority for hook-specific regex boundaries,
+quote and expression handling, protected masking, ignored ranges and
+precompiler ordering. In particular, do not apply the marker planner's corrected
+tag or range rules to the native compatibility hooks. In oxblade the selector
+and mount registrations supply the host names. There is no rendered HTML scan.
 
-- **Upstream mode, both boundaries eligible.** Use the Livewire loop hooks in
-  the same execution order. On enter, increment the current frame's nested-loop
-  ordinal (unset becomes zero), push it and start an empty child. Start an
-  iteration after the iteration limit and loop binding succeed. Increment the
-  index from unset to zero, then by one. On an executed normal tail clear the child's
-  attribute and nested-loop ordinal but keep its index. Continue skips that tail.
-  Pop only when the upstream close hook would execute. For foreach, for and while
-  this is the matching closer, including a locally consumed break. A transfer
-  that jumps over an inner close hook does not synthesize a key-frame pop there.
-  Closing a hook pops the top frame, even if an earlier transfer left a frame
-  on it. For forelse with a bare `@empty`, the executed empty arm pops before
-  its body and a populated execution does not pop there. Preserve that
-  observable suffix, even though marker unwinding is balanced separately.
-  Rust-only forms with no corresponding PHP program, such as a forelse without
-  the empty token, use balanced frames and their actual closer. Do not promise
-  that a later child's key stays fixed when toggling an upstream-mode loop.
-  Entering an empty upstream-mode loop still advances the enclosing ordinal.
-- **Isolated mode, either boundary excluded.** Enter a local frame for actual
-  execution without touching the parent, including when there are zero rows.
-  Advance the local iteration index normally. Track authored attributes and
-  nested-loop facts locally, then restore the unchanged parent on all exits.
-  Discard any upstream-mode frames retained inside that isolation scope. An
-  isolated forelse keeps its local scope through an executed empty arm, with
-  no iteration index in that arm, and restores the parent afterward. The outside
-  frame is identical whether the isolated loop ran or not.
+| Hook site | Planned hooks and execution |
+| --- | --- |
+| Eligible foreach, for, while or forelse opener | `openLoop` before evaluation, `startLoopIteration` after binding on each entered iteration. A later excluded closer does not cancel them. |
+| Eligible endforeach, endfor or endwhile | `endLoop` in the normal iteration tail, `closeLoop` after the loop. A prior excluded opener does not cancel them. |
+| Eligible bare forelse `@empty` | `endLoop` on normal body tails, `closeLoop` only in the executed empty arm, before its body. `@endforelse` emits neither key hook. A populated forelse can leave its frame active. |
+| Taken break or continue | Execute no synthetic key hooks. Run only the hooks reached by PHP control flow, including a target's post-loop close if reached. A skipped tail or close stays skipped. |
+| Key text and component bag | Replay the quoted-selector search, self-closing host-tag masking and exact-spelling replacement of `SupportCompiledWireKeys::compile`. Keep native matches in free text, replacement multiplicity, and the empty single-quote assignment. Evaluate the generated double-quote recipe at its insertion point using the existing echo expressions and formatting. This is separate from the authored echo and has its own execution and work charges if native evaluates it again. The component hook follows native `withAttributes` placement, before slots, and updates the current key only on a bag hit. Selected mount arguments use native tag lowering and are not wrapper bag events. |
 
-The compiler assigns each loop opener a zero-based ordinal in deterministic
-opener order, separate from mount ordinals, within its defining program. Use
-the same logical source identity and prepared-source revision rules as for
-mounts. Reuse its identity in standalone regions. The ordinal is not affected
-by branch choice, cache hits or environment flags. An isolated frame exposes
-this borrowed identity through `isolated_loop_site()`; an ordinary frame
-returns `None`. Includes and caller-side slots inherit the live frame path,
-including enclosing isolated sites from another source. No source path copy or
-key creation is needed for events.
+Start with native empty current facts and an empty ancestor stack. `openLoop`
+increments the current count (unset becomes zero), pushes it and starts empty
+facts. `startLoopIteration` increments the current index (unset becomes zero)
+even if no open hook ran. `endLoop` retains only the current index.
+`closeLoop` assigns the actual top of the stack, including PHP's null result
+on an empty pop. Do not repair the stack from the engine's active AST loops.
+Represent null current separately from an empty frame, use native field access
+and assignment behavior on it, and match native failures where the PHP harness
+raises one. A snapshot borrows the ordered non-null frames and reports null
+current explicitly. Events report the executed hook's span and post-hook
+state. Restore or discard render-local state at existing error and render
+boundaries, without adding events on successful Blade transfers.
 
-Loop events report the associated state after the hook. Enter, iteration-start
-and normal-tail report the loop opener. Ordinary leave reports the closing
-hook's span (the closer or the bare empty token). An isolated scope left by a
-non-local transfer reports its own loop opener and restores its saved parent.
-For isolated forelse, report the empty transition before its empty body with
-the local identity still active, then leave at the closer when the scope pops.
-If that arm is skipped, leave once at the closer. Early region completion,
-errors and discarded captures restore any enclosing isolation checkpoint without
-publishing phantom upstream hook events. Pending compatibility frames are
-render-local and cannot outlive a render. This is separate from the obligations
-to close output markers and unwind ordinary engine control flow.
-
-### Consumer key encoding
-
-A host without isolated frames uses its existing upstream-shaped automatic key,
-including the existing precedence of authored attribute over iteration index
-and the enclosing ordinal. An explicit mount key keeps its normal precedence.
-For this consumer, when any active frame is isolated, generate the following
-automatic key instead. This is a **host format**, not engine markup or an
-oxblade naming policy.
-
-```text
-iso-v1:<hex(mount-base)>:<frame>/<frame>/...
-ordinary frame  = u:<key>:<index>:<count>
-isolated frame  = i:<hex(source-identity)>:<loop-ordinal>:<key>:<index>:<count>
-key             = n | k<hex(evaluated-key-text)>
-index, count    = n | <unsigned decimal with no leading zeroes>
-```
-
-List frames root first through the current frame. The loop ordinal is unsigned
-decimal with no leading zeroes. Hex is lowercase over UTF-8 bytes with no
-prefix. Apply the consumer's existing attribute-to-key conversion and preserve
-the difference between a missing key (`n`) and an authored empty key (`k`).
-Encode the iteration index even when a key field is present in isolated mode.
-All delimiters are outside the field alphabets, so two different isolated
-sites or different indices encode differently, including an included mount
-with the same mount base. The `iso-v1:` namespace is disjoint from the
-consumer's upstream-shaped generated keys. Explicit duplicate keys remain a
-host/author concern. Encode the final key for HTML in the existing writer,
-separately from composing the key for the memo. Recompute the same frame path
-on replay, and validate identity before reusing a child.
+Compose keys with the native `generateKey` traversal. For each frame, append
+the non-null key, otherwise its set index, then its set count. Preserve native
+scalar conversion, delimiter and null/empty handling, and explicit mount-key
+precedence. No isolated loop frames, alternate key namespace, hidden isolation
+ordinal, deduplication or remount fallback. Native duplicates remain duplicates.
+Any duplicate-key diagnostic belongs in Oxwire, separately from oxblade's model.
 
 ## Runtime order and isolation
 
@@ -471,7 +388,11 @@ on replay, and validate identity before reusing a child.
   publishing their output. When an error prevents completion, do not publish
   a partially closed capture as successful output. This balance guarantee is
   for engine-written structural pairs, not comments emitted by host code or
-  recovery from a failed writer.
+  recovery from a failed writer. The native split-parent case below is the one
+  exception to balancing. Where source boundaries show that a taken exit skips
+  an authored closing tag and separates the markers' DOM parents as in that
+  case, use the native exit and closer writes for the affected pair. Plan this
+  from authored source and the actual transfer path, never by scanning output.
 - **Attributes and mounts.** An executed attribute replaces the current frame's attribute
   fact without introducing element scope. A missing entry leaves it alone. A present
   null publishes a null bag value so the host can choose its fallback. For a
@@ -512,8 +433,8 @@ on replay, and validate identity before reusing a child.
   the callback and supply its own ambient key prefix. Reopen using existing region
   origin/source/config checks ([WP43](wp43.md), [WP65][selected]). Never run the caller
   or synthesize entry events for lexical ancestors skipped by a selected region. Region
-  completion restores any exited isolation scope without normal tails and closes only
-  marker pairs that actually opened.
+  completion executes no synthetic key hooks and closes only marker pairs that
+  actually opened, subject to the native split-parent exception.
   A replay that actually executes a template recomputes facts and events; forwarding
   prepared bytes does not. Use [WP60](wp60.md) and WP64's invocation-bound replay, not
   a trace cache. The consumer must reuse equivalent flags/input and reject a prepared
@@ -533,7 +454,7 @@ let an optimized component warmup or cached row bypass an event.
 | Open, normal close, unwound close | One dispatch unit plus marker UTF-8 byte length for the copy, immediately before calling the existing metered writer at that span. The writer debits normal output bytes before append. Charge every unwound close separately if a transfer leaves several wrappers. No unmetered side channel, advance reservation or second structural dispatch when a capture is forwarded. |
 | Each loop event | One unit before changing frame state or delivering the corresponding event, even without a sink. Iteration charge stays before iteration-start. No host call during error cleanup. |
 | Effective bag lookup | Before probing, including a miss, debit one unit plus the selector's UTF-8 byte length. Precompute its hash only if compatible with the bag's existing hasher. Use the ordinary lookup, not a bag scan or a new allocation. A miss does not debit event or retained-copy work. |
-| Evaluated attribute | One unit at the completed ordinary value or effective bag lookup hit, before replacing the current frame and delivering the event. Borrow the evaluated attribute for delivery. Before construction or copy, debit bytes appended to the ordinary key accumulator and bytes plus entries/nodes visited for retained facts, using WP63's bounded owned-copy path for nested bag values. Never scan or copy the output buffer or the rest of the tag/bag. Ordinary output byte charging is unchanged. |
+| Evaluated attribute | One unit at the completed ordinary value or effective bag lookup hit, before replacing the current frame and delivering the event. Borrow the evaluated hook value for delivery. Charge every executed native-equivalent key-hook expression through normal evaluation. Before construction or copy, debit bytes appended to the key recipe accumulator and bytes plus entries/nodes visited for retained facts, using WP63's bounded owned-copy path for nested bag values. Never scan or copy the output buffer or the rest of the tag/bag. Ordinary output byte charging is unchanged. |
 | Mount identity and callback snapshot | Borrow the ordinal/name with no scan or new dispatch. If a callback needs a shallow snapshot, debit the frame count before copying entries, share immutable payloads, and keep it only for that callback. Snapshot access and event delivery borrow the already available data. |
 | Bag-method registry probe | If a native bag reaches extension lookup and the active registry is nonempty, debit one unit plus the full method name's UTF-8 byte length before probing, on a hit or miss. Use hash lookup, not a linear name scan. An empty registry takes the existing path without an added debit. |
 | Registered bag method | In addition to its registry probe, one dispatch unit once a registered method is selected on a native bag, after eager arguments are evaluated and before argument validation/callback entry. Do not double debit expression dispatch. For `render_entry`, debit validation/serialization work by visited entries and bytes before construction/copy, bounded by the current remaining output. Writing the result to a template uses the normal output meter. |
@@ -599,12 +520,14 @@ lists the order of writes and events, followed by the exact output.
 
 | Template shape | Ordered writes and loop events | Output |
 | --- | --- | --- |
-| `@forelse` with no `@empty`, zero rows | O, Enter(F), Leave(Exhausted, EndF), C at EndF | `<!--open--><!--close-->` |
-| Same, one row and body `<i></i>` | O, Enter(F), IterationStart(F), write `<i></i>`, NormalTail(F), Leave(Exhausted, EndF), C at EndF | `<!--open--><i></i><!--close-->` |
+| Rust-only `@forelse` with no `@empty`, zero rows | O, Enter(F), C at EndF | `<!--open--><!--close-->` |
+| Same, one row and body `<i></i>` | O, Enter(F), IterationStart(F), write `<i></i>`, C at EndF | `<!--open--><i></i><!--close-->` |
 | Nested foreach, inner body `@break(2)` | O at F, Enter(F), IterationStart(F), O at G, Enter(G), IterationStart(G), C at AtBreak, Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
 | Foreach contains switch, matching case runs `@break(2)` | O at F, Enter(F), IterationStart(F), O at switch, C at AtBreak, Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
 
-The inner foreach or switch closes its own pair during propagation. The outer
+The Rust-only forelse rows pin marker output and eligible opener hooks, not a
+PHP key result for unsupported syntax. No bare empty token means no tail or
+close key hook. The inner foreach or switch closes its own pair during propagation. The outer
 foreach consumes the transfer and closes its pair once. This deliberately does
 not reproduce an extra upstream exit close when no paired structure would be
 left open. For example, an unconditionally taken switch break emits just O,
@@ -615,38 +538,36 @@ inner frame and reports the restored outer iteration (index zero, nested-loop
 ordinal zero), just as the upstream key hooks do. Output closes are still
 balanced independently.
 
-## Compatibility decisions and fixtures
+## Native differential acceptance gate
 
-Mirror intentional author-visible behavior, not regex or lowering accidents.
-These fixtures pin oxblade's outcome. In this table, `base` is the applicable
-mount site's own deterministic base, `O`/`C` are the configured comments, and
-`data-k` is a host-supplied selector. The consumer comparator maps opaque child
-keys rather than requiring identical spelling. In cases where spelling differs,
-check uniqueness and stable mount/update identity rather than reproducing a
-stale frame or a non-attribute match. Marker differences below correct lexical
-boundaries rather than depending on rendered output.
+Run the consumer harness against native Livewire 4.4.11 before accepting the
+key implementation. Compare literal memo keys in order, and child identity
+across updates, not a renumbered set of opaque keys. Give both sides the same
+source-identity bytes for native base construction and a fresh compiler
+sequence for each fixture. Do not rewrite suffixes, deduplicate children,
+or normalize keys after composition. For identical input, discovery and replay
+must produce byte-identical keys at the same mounts. Compare failures as well
+as successful results. Keep protocol fixtures in Oxwire.
 
-| Fixture | Required oxblade outcome |
+Retain all key fixtures above and the round 3–7 cases as named seeds. The
+short names below identify the input shapes, with native expectations
+recorded in the harness, not a separate table of engine exceptions.
+
+| Seed | Required coverage |
 | --- | --- |
-| A foreach wholly inside `<script>`, then a mount outside | No markers. Frame events still follow execution. The outside mount uses `base`, matching Livewire. The loop cannot advance the root's ordinal. |
-| `<script>@foreach(rows as row)</script>@endforeach` followed by a mount, one row | Excluded opener, eligible closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base`. |
-| `@foreach(rows as row)<script>@endforeach</script>` followed by a mount, one row | Eligible opener, excluded closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base`. |
-| `<script>@foreach(rows as row)</script>`, a selected child mount, then `<script>@endforeach</script>`, two rows | Neither loop boundary emits markers. Both mounts execute the same compiled site. The trace has Enter, then IterationStart(0), Mount with isolated index 0, NormalTail, IterationStart(1), Mount with isolated index 1, NormalTail, then Leave(Exhausted). For source `view`, loop ordinal 0 and base `base`, the exact keys are `iso-v1:62617365:u:n:n:n/i:76696577:0:n:0:n` and `iso-v1:62617365:u:n:n:n/i:76696577:0:n:1:n`. Assert the same keys in replay. |
-| `<script>@if(flag) @foreach(rows as row) @endforeach @endif</script>` followed by a selected mount | Mount with `flag=false`, then update to `true` with zero rows and again with populated rows. Outside key remains `base` and the same child ID and state survive. Also check that an already-set outer ordinal or attribute survives an isolated loop unchanged. |
-| An eligible conditional breaks inside a foreach whose opener lies in an authored tag | Only the conditional writes a pair. With `stop=true`, its open and unwind close both precede the following sibling. No close is generated for the unpaired loop. |
-| Two nested eligible conditionals take a same-loop continue | Close both conditionals inside-out exactly once at the transfer. Keep the loop open until its normal join. With one row and no body text, the marker sequence is O O O C C C. |
-| A mixed-boundary loop inside `@if(flag)`, then a child outside that conditional | Toggle from absent to executed with zero rows and then with rows. The child's key stays `base` and its ID and state survive. The loop is isolated in all executions. |
-| Two different isolated loops in source `view`, each including the same partial with a selected mount, one row each | The mount in the partial has the same base `base` both times. The expected keys are `iso-v1:62617365:u:n:n:n/i:76696577:0:n:0:n` and `iso-v1:62617365:u:n:n:n/i:76696577:1:n:0:n`. Require distinct child IDs and the same two IDs on replay. A mount outside both loops keeps its own bare base. |
-| Eligible foreach under a conditional, then a child outside, with zero rows | With the flag off, the outside child uses `base`. With it on, the open and close hooks execute and the outside key is `base-0`, matching the PHP probe. |
-| Eligible forelse with a bare `@empty`, two populated rows and then a mount outside | Two iterations and normal tails but no empty-arm close. Pin the native suffix `-0-1` on the outside key. |
-| Same eligible forelse, zero rows, with mounts in the empty arm and after the loop | Enter, then Leave(ForelseTransition) before the empty arm. Both mounts use their own `base-0`. No iteration-start or normal-tail. |
-| Selected mount A with explicit key `fixed`, then an unkeyed selected mount B | A uses `fixed`. Its bag contributes no caller event. B uses its own `base`, not `base-fixed`. |
-| Non-mount panel with `data-k="panel"` around a selected mount in the slot | Panel's bag event precedes the slot child and the child uses `base-panel`. Assert the same event and key when the panel renders the slot and when it discards it. Run for an anonymous panel as well as a class panel. |
-| `<script>@if(true)X @endif</script >@if(true)Y @endif` | `<script>X </script >` followed by O, `"Y "`, C. A whitespace-bearing close ends the paired range. The upstream range regex requires the exact closer and may instrument inside the script. |
-| `<i data-x=( @if(true)hidden @endif>Y</i>@if(true)Z @endif` | `<i data-x=( hidden >Y</i>` followed by O, `"Z "`, C. The literal parenthesis neither ends the tag exclusion early nor extends it past `>`. The upstream delimiter heuristic can treat it as expression nesting. |
-| Free text containing ` data-k="ghost" ` followed by a selected mount | Leave the text alone, publish no attribute event and use the mount's `base`. It is not an attribute, even if the upstream search matches the spelling. |
-| A single-quoted authored `data-k='row-{{ value }}'` with `value` equal to `a&b` | Emit `Text` with `Single` quote form and `row-a&amp;b`, and use the evaluated suffix for the following mount, not the empty string caused by the upstream capture-group mismatch. |
-| Two authored double-quoted assignments with identical spelling and a counted echo | Each occurrence emits one fact and evaluates its echo once. Do not reproduce global source replacement or redundant runtime evaluation. |
+| Two keyed rows and a child mount | Escaped wrapper key and following row, discovery and replay. |
+| Whole script loop, opener-only split, closer-only split, both ends split | Mounts inside and after the loops. Include flag toggles, zero rows, repeated sites and the script-split keyed row reorder. |
+| Forelse populated, empty, missing or excluded bare empty | Native arm hooks, later child key, and the excluded-empty insertion update. For a syntax-only native error record it as such rather than inventing a key. |
+| Includes of split loops | Two different loops including the same mount partial, and two includes of the same partial containing a split loop. Keep the second seed's native `base-0-0` and `base-0-0-0-0` observations. |
+| Exit through unpaired loop, nested continue, two-level switch break | Key-hook skips, depths and subsequent mounts. Run the separate marker append regressions too. |
+| Selected mount's own key, keyed panel slot kept or discarded | Explicit sibling key, pre-slot bag hook, default and named slots. |
+| Tag and text quirks | Whitespace in end tag, literal parenthesis, raw/protected text, free-text key spellings, quoted/unquoted values, repeated exact spellings and single-quote capture. |
+
+Generate combinations of loops, forelse/empty, break/continue, conditionals,
+script/style ranges splitting boundaries, repeated and nested includes,
+components and slots. Reorder and insert keyed rows across updates. Compare
+every generated case against native, including keys in discovery and replay.
+Keep minimized failing combinations as additional seeds.
 
 **Native list-break recording.** In the same CLI harness, with one row, the
 exact authored list shape `<ul>@foreach($rows as $row)<li>A@break </li>@endforeach</ul>`
@@ -661,17 +582,18 @@ hypothetical output.
 As a control, adding a space before `@break` really took the break. Native
 bytes were `<ul>` O `"<li>A "` C C `</ul>`. A true transfer over a literal
 HTML end tag can therefore leave the markers under different DOM parents in
-upstream too. WP66 balances the engine's own marker pairs, not authored tags
-skipped by control flow. Do not infer closing tags or move marker bytes across
-DOM parents. The separate append fixture exercises an abandoned **marker**
-wrapper without requiring recovery of skipped authored HTML.
+upstream too. Pin the executed-break bytes as a native exception, including both
+close comments. WP66 must mirror those bytes rather than rebalance that split
+pair, infer a closing tag or move bytes across DOM parents. The separate append
+fixture exercises an abandoned **marker** wrapper without requiring recovery of
+skipped authored HTML.
 
 **Client append regression.** Livewire 4.4.11's morph client scans siblings for
 a closing comment when it sees an opening one and constructs a `Block`.
 `Block.appendChild` calls `this.endComment.before(child)` without a null check.
 An orphan opener is not a tolerable opaque-key difference. In the consumer's
 client fixture use two variants in a stable root. In the first, render the
-eligible-opener/excluded-closer loop above, then append a sibling after the loop's
+`@foreach(rows as row)<script>@endforeach</script>` loop, then append a sibling after the loop's
 emitted markup. In the second, render
 `<div @foreach(rows as row)>@if(stop)@break @endif @endforeach<span>A</span></div>`
 with one row and `stop=true`, then append another span after the existing one
@@ -700,29 +622,11 @@ oxblade byte test. [Block discovery][client-discovery] · [Block append][client-
    writer/work exhaustion on every marker path, including failure partway through unwinding several pairs. Verify baseline conformance bytes
    with no registration and with flags off. This PR adds the planner and marker part of
    the public registration without a placeholder smart-key API that does nothing.
-2. **Smart keys on the same walk and registration.** Test cold/warm/shared cache parity,
-   namespace/longest-prefix resolution and alias/class shadowing, paired slot postorder,
-   explicit-key ordinals, expansions, included-source identity, independent flags and
-   empty/unvisited branches. Probe event and mount order for all loops, zero entries,
-   forelse transition, skipped normal tails, multi-level exits, switch transfer and error
-   recovery, including the exact traces above. Require a two-row keyed wrapper
-   with a host-produced mounted child on each row, in both discovery and replay.
-   Assert matching mount identities in both passes, with the first escaped
-   suffix `-0-row-a&amp;b` and second authored suffix `-0-row-c`, not an index
-   fallback. Assert that quoted ordinary-string input `a&b` yields evaluated text
-   `a&amp;b`; test static and dynamic quoted values, preserved quote form,
-   quoted raw/trusted values and suppression of unquoted or free-text lookalikes.
-   Test that script/style ranges gate markers but not executed loops or authored attribute recipes. In a
-   section put a deferred `@parent` in a selected attribute immediately after a
-   recognized occurrence of the same name. Only the neighbor publishes and no
-   event appears at substitution. Check duplicates, dynamic-name exclusions
-   and one evaluation with a counting helper. Assert shared and local budget
-   exhaustion before an effective bag miss probes and no event/copy charge on a
-   successful miss. Cover typed/null effective bags, prop filtering, forwarding,
-   caller-side anonymous/class timing, discarded slots and slots twice echoed, lazy failure, independent region entry,
-   nested render and discovery/replay. Assert budget failure before observer delivery and
-   compare optimized paths to the instrumented evaluator. Keep any consuming protocol's
-   differential fixtures in its own package, not in this API or tests.
+2. **Smart keys on the same walk and registration.** Pass the native differential
+   acceptance gate above. Also test cache identity and reuse, site ordinals,
+   immutable snapshots, and budget exhaustion before each hook or bag lookup.
+   Check equivalent optimized and reference paths, error recovery, and
+   no additional key work when the capability is disabled.
 3. **Attribute-bag method registration.** Separate PR, no compile-plan dependency.
    Test duplicate/reserved names (both registration orders), bad arity and closures,
    wrong receiver, absent signature, return method typing, chain preservation through
