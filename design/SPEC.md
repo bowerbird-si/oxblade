@@ -2389,9 +2389,10 @@ region pair may reuse names from an earlier region registration.
   unless a prologue overrides it. View and directive callbacks can read request extensions
   attached with `RenderBudget::with_extension` on the request's budget handle.
 - An inline body shares the caller's stacks, sections and once keys. A standalone render
-  starts each of those fresh. Both finalize as views, including leading byte trimming and
-  layouts. Loop transfers cannot cross the boundary. Callbacks receive the effective budget,
-  so any nested render using the callback request shares those limits.
+  starts each of those fresh unless the request supplies a [shared stack and once store](decisions/wp57-shared-render-state.md).
+  Both finalize as views, including leading byte trimming and layouts. Loop transfers cannot
+  cross the boundary. Callbacks receive the effective budget, so any nested render using
+  the callback request shares those limits.
 - A standalone entry is charged to the expansion budget before the source is reopened.
   Every invocation uses shared render depth, even if its callback skips the body. Every
   body execution charges one expansion unit before the prologue, including empty repeats.
@@ -2423,8 +2424,10 @@ template directive's expansion, all configurable.
 
 ### Concurrency
 
-Programs are immutable and shared (`Arc`, `Send + Sync`); each render has its own frames, stacks and
-`@once` set. No global mutable state besides the cache.
+Programs are immutable and shared (`Arc`, `Send + Sync`). Each render has its own frames and,
+by default, its own stacks and `@once` set. Callers may opt into shared stacks and once keys by
+attaching a request-scoped handle to the render budget, as specified in
+[WP57](decisions/wp57-shared-render-state.md). No global mutable state besides the cache.
 
 ## Integration with Laravel for Rust
 

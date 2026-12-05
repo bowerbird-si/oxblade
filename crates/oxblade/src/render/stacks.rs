@@ -1,6 +1,8 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use indexmap::IndexMap;
@@ -8,6 +10,103 @@ use indexmap::IndexMap;
 use crate::{engine::RenderBudget, error::Result, extend::DirectiveOutput, span::Span};
 
 use super::Buffer;
+
+/// Request-scoped stacks and once keys that can be shared by separate render calls.
+///
+/// Use one handle per response via [`RenderBudget::with_render_state`]. A handle
+/// can cross threads even though the render budget and request inputs cannot.
+/// A stack yields only completed captures. Sequence the producers before yielding
+/// the stack if their order matters. Once claims take effect before the body runs
+/// and are kept on error. HTML and plain-text renders use separate stores.
+///
+/// ```
+/// use oxblade::{
+///     engine::{Environment, Limits, RenderBudget, RenderState, RequestContext},
+///     loader::MemoryLoader,
+///     value::ValueMap,
+/// };
+///
+/// let loader = MemoryLoader::new()
+///     .view("child", r#"@push('scripts')<script src="/child.js"></script>@endpush"#)
+///     .view("layout", "@stack('scripts')");
+/// let env = Environment::builder(loader).build();
+/// let request = RequestContext {
+///     budget: Some(RenderBudget::new(Limits::default()).with_render_state(RenderState::new())),
+///     ..Default::default()
+/// };
+/// env.render_layers("child", [ValueMap::new()], &request, None)?;
+/// let html = env.render_layers("layout", [ValueMap::new()], &request, None)?;
+/// assert_eq!(html, r#"<script src="/child.js"></script>"#);
+/// # Ok::<(), oxblade::error::Error>(())
+/// ```
+#[derive(Clone, Default)]
+pub struct RenderState(Arc<[Mutex<StackState>; 2]>);
+
+impl RenderState {
+    /// Creates an empty response state.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for RenderState {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("RenderState").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum StackStore {
+    Local(Rc<RefCell<StackState>>),
+    Shared(RenderState, bool),
+}
+
+impl StackStore {
+    pub(super) fn new(shared: Option<&RenderState>, plain_text: bool) -> Self {
+        match shared {
+            Some(shared) => Self::Shared(shared.clone(), plain_text),
+            None => Self::Local(Rc::default()),
+        }
+    }
+
+    pub(super) fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(..))
+    }
+
+    pub(super) fn read<T>(&self, read: impl FnOnce(&StackState) -> T) -> T {
+        match self {
+            Self::Local(state) => read(&state.borrow()),
+            Self::Shared(state, plain_text) => read(
+                &state.0[usize::from(*plain_text)]
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            ),
+        }
+    }
+
+    pub(super) fn update<T>(&self, mutate: impl FnOnce(&mut StackState) -> T) -> T {
+        match self {
+            Self::Local(state) => mutate(&mut state.borrow_mut()),
+            Self::Shared(state, plain_text) => mutate(
+                &mut state.0[usize::from(*plain_text)]
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            ),
+        }
+    }
+
+    pub(super) fn clear_local(&self) {
+        if let Self::Local(state) = self {
+            state.borrow_mut().clear();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum OnceSite {
+    Local(Span),
+    Shared([u8; 32], u32, u32),
+}
 
 #[derive(Default)]
 struct Stack {
@@ -29,7 +128,7 @@ impl Stack {
 pub(super) struct StackState {
     stacks: HashMap<String, Stack>,
     explicit_once: HashSet<String>,
-    source_once: HashSet<Span>,
+    source_once: HashSet<OnceSite>,
 }
 
 impl StackState {
@@ -84,7 +183,11 @@ impl StackState {
         Ok(self.explicit_once.insert(key.to_owned()))
     }
 
-    pub(super) fn mark_source_once(&mut self, key: Span, budget: &RenderBudget) -> Result<bool> {
+    pub(super) fn mark_source_once(
+        &mut self,
+        key: OnceSite,
+        budget: &RenderBudget,
+    ) -> Result<bool> {
         if self.source_once.contains(&key) {
             return Ok(false);
         }
@@ -92,7 +195,7 @@ impl StackState {
         Ok(self.source_once.insert(key))
     }
 
-    pub(super) fn clear(&mut self) {
+    fn clear(&mut self) {
         self.stacks.clear();
         self.explicit_once.clear();
         self.source_once.clear();
@@ -101,7 +204,7 @@ impl StackState {
 
 /// Access to the current render's stacks and explicit `@once` keys.
 pub struct StackContext<'r> {
-    state: &'r RefCell<StackState>,
+    state: &'r StackStore,
     budget: &'r RenderBudget,
     depth: usize,
     double_encode: bool,
@@ -109,7 +212,7 @@ pub struct StackContext<'r> {
 
 impl<'r> StackContext<'r> {
     pub(super) fn new(
-        state: &'r RefCell<StackState>,
+        state: &'r StackStore,
         budget: &'r RenderBudget,
         depth: usize,
         double_encode: bool,
@@ -144,14 +247,14 @@ impl<'r> StackContext<'r> {
         self.capture(stack, true, write)
     }
 
-    /// Runs the closure on the first use of an explicit key in this render.
+    /// Runs the closure on the first use of an explicit key in the active store.
     ///
-    /// The key is shared with template `@once`, `@pushOnce`, and `@prependOnce`.
+    /// The key is shared with template `@once`, `@pushOnce`, and `@prependOnce`,
+    /// including across renders when the request has a [`RenderState`].
     pub fn once(&self, key: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
         let first = self
             .state
-            .borrow_mut()
-            .mark_explicit_once(key, self.budget)?;
+            .update(|state| state.mark_explicit_once(key, self.budget))?;
         if first {
             run()?;
         }
@@ -164,7 +267,8 @@ impl<'r> StackContext<'r> {
         prepend: bool,
         write: impl FnOnce(&mut DirectiveOutput<'_>) -> Result<()>,
     ) -> Result<()> {
-        self.state.borrow().reserve_capture(stack, self.budget)?;
+        self.state
+            .read(|state| state.reserve_capture(stack, self.budget))?;
         let mut buffer = Buffer::default();
         write(&mut DirectiveOutput {
             parents: &mut buffer.parents,
@@ -173,8 +277,7 @@ impl<'r> StackContext<'r> {
             double_encode: self.double_encode,
         })?;
         self.state
-            .borrow_mut()
-            .add(self.depth, stack, buffer, prepend);
+            .update(|state| state.add(self.depth, stack, buffer, prepend));
         Ok(())
     }
 }

@@ -93,6 +93,51 @@ printing the stack each count against the render's output budget. New stack name
 explicit once keys also charge that budget by byte length. Each capture, even an empty one,
 and each new once key spends one expansion entry. The same rules apply to template directives.
 
+## Share stacks across separate renders
+
+Normally each render has its own stacks and once keys. To let a Rust directive or
+component render a separate view that contributes to the same response, attach a
+fresh `RenderState` to that response's budget. Pass the same request to each
+render. In a directive or component callback, forward the request from its
+context instead of constructing a new one.
+
+```rust
+use oxblade::{
+    engine::{Environment, Limits, RenderBudget, RenderState, RequestContext},
+    loader::MemoryLoader,
+    value::ValueMap,
+};
+
+let env = Environment::builder(MemoryLoader::new()
+    .view("child", "@push('scripts')<script src='/child.js'></script>@endpush")
+    .view("layout", "<head>@stack('scripts')</head>"))
+    .build();
+
+let request = RequestContext {
+    budget: Some(RenderBudget::new(Limits::default()).with_render_state(RenderState::new())),
+    ..Default::default()
+};
+
+env.render_layers("child", [ValueMap::new()], &request, None)?;
+let html = env.render_layers("layout", [ValueMap::new()], &request, None)?;
+assert_eq!(html, "<head><script src='/child.js'></script></head>");
+```
+
+A stack yields only what has already been pushed or prepended. It does not go
+back and fill in earlier output. With `@extends`, Oxblade renders the page's
+section bodies before it renders the layout, so pushes from those sections are
+visible even to a stack in the layout's head.
+
+Explicit `@once` keys also apply across these renders, including keys used by
+`@pushOnce` and `@prependOnce`. An unkeyed `@once` runs once per directive site
+in the same source revision. Standalone region renders only share this state
+when given the handle. Fragment selection does not change when pushes happen.
+
+Use a new handle for each response. For parallel renders, each worker creates
+its own request context and budget, attaching a clone of the same handle. Run
+producers in order if stack order matters, and finish them before rendering
+the consumer. Plain-text captures never enter the HTML stack namespace.
+
 ## Register function block directives
 
 Register matching names with `block_directive_fn("wrap", "endwrap", callback)` to

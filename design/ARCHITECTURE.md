@@ -112,6 +112,10 @@ crate root.
 - `RequestContext::budget` can carry a request-local `RenderBudget` across environments. The renderer
   charges writes, loop iterations and bounded collection expansion and tracks active view depth on
   that budget. Host finalizers can charge bytes and entries against the same budget.
+- A request budget can optionally carry a `RenderState` for several renderers. Only the stack and
+  once store is synchronized, not the renderer, data, or counters. Shared implicit once keys use a
+  source revision and byte range instead of renderer-local file IDs. Compile cache keys do not
+  include runtime state. See [WP57](decisions/wp57-shared-render-state.md).
 - Evaluator dispatch passes the active output, expansion and data-depth caps to built-in operations.
   The engine uses its configured render depth as the cap for built-in traversal. Captured evaluators retain these limits.
 - Owned lists and maps have a 128-container ceiling to protect Rust's recursive cloning and destruction

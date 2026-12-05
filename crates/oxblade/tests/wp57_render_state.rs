@@ -1,0 +1,324 @@
+#![allow(missing_docs, clippy::unwrap_used)]
+
+use std::{
+    sync::{Arc, Barrier, Mutex},
+    thread,
+};
+
+use oxblade::{
+    engine::{Environment, Limits, RenderBudget, RenderState, RequestContext},
+    error::{ErrorKind, Result},
+    loader::{Loader, MemoryLoader, Source},
+    region::{RegionMode, RegionState, Registration},
+    value::{Value, ValueMap},
+};
+
+fn request(state: &RenderState) -> RequestContext<'static> {
+    RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state.clone())),
+        ..Default::default()
+    }
+}
+
+fn render(
+    env: &Environment<impl Loader>,
+    view: &str,
+    request: &RequestContext<'_>,
+) -> Result<String> {
+    env.render_layers(view, [ValueMap::new()], request, None)
+}
+
+#[test]
+fn separate_child_contributes_to_layout_after_the_child_sections() {
+    let child = Environment::builder(MemoryLoader::new().view(
+        "child",
+        "@push('scripts'){{ 'B' }}@endpush\n@prepend('scripts'){{ 'Y' }}@endprepend<article/>",
+    ))
+    .build();
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                concat!(
+                    "@extends('layout')",
+                    "@section('body')",
+                    "<first>@stack('scripts','none')</first>",
+                    "@push('scripts'){{ 'A' }}@endpush\n@prepend('scripts'){{ 'X' }}@endprepend\n",
+                    "@child()",
+                    "@push('scripts'){{ 'C' }}@endpush\n",
+                    "@endsection",
+                ),
+            )
+            .view(
+                "layout",
+                "<head>@hasstack('scripts')@stack('scripts')@endif</head><body>@yield('body')</body>",
+            ),
+    )
+    .directive_fn("child", move |_, out, cx| {
+        out.raw(&render(&child, "child", cx.request())?)
+    })
+    .unwrap()
+    .build();
+    let local = "<head>XAC</head><body><first>none</first><article/></body>";
+    assert_eq!(env.render("page", ValueMap::new()).unwrap(), local);
+    assert_eq!(
+        render(&env, "page", &RequestContext::default()).unwrap(),
+        local
+    );
+    let no_handle = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default())),
+        ..Default::default()
+    };
+    assert_eq!(render(&env, "page", &no_handle).unwrap(), local);
+
+    let shared = request(&RenderState::new());
+    assert_eq!(
+        render(&env, "page", &shared).unwrap(),
+        "<head>YXACB</head><body><first>none</first><article/></body>"
+    );
+}
+
+#[test]
+fn once_keys_and_source_sites_survive_separate_renders_without_aliasing() {
+    struct Sources;
+    impl Loader for Sources {
+        fn load(&self, name: &str) -> Result<Source> {
+            let (diagnostic, text) = match name {
+                "wrapper" => ("wrapper.html", "@include('entry')"),
+                "other" => ("other.html", "@once(){{ 'A' }}@endonce"),
+                "edited" => ("same.html", "@once(){{ 'B' }}@endonce"),
+                _ => ("same.html", "@once(){{ 'A' }}@endonce"),
+            };
+            Ok(Source::new(diagnostic, text))
+        }
+    }
+    let env = Environment::builder(Sources).build();
+    let state = RenderState::new();
+    let shared = request(&state);
+    assert_eq!(render(&env, "entry", &shared).unwrap(), "A");
+    assert_eq!(render(&env, "other", &shared).unwrap(), "A");
+    assert_eq!(render(&env, "edited", &shared).unwrap(), "B");
+    assert_eq!(render(&env, "alias", &shared).unwrap(), "");
+    assert_eq!(render(&env, "wrapper", &shared).unwrap(), "");
+    assert_eq!(render(&env, "entry", &shared).unwrap(), "");
+    assert_eq!(
+        render(&env, "entry", &request(&RenderState::new())).unwrap(),
+        "A"
+    );
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("one", "@once('unique'){{ 'first' }}@endonce")
+            .view(
+                "two",
+                "@once('unique'){{ 'second' }}@endonce\n@pushOnce('js','unique'){{ 'bad' }}@endpushOnce\n@tryonce()@stack('js','empty')",
+            ),
+    )
+    .directive_fn("tryonce", |_, out, cx| {
+        cx.stacks().once("unique", || out.raw("unexpected"))
+    })
+    .unwrap()
+    .build();
+    assert_eq!(render(&env, "one", &shared).unwrap(), "first");
+    assert_eq!(render(&env, "two", &request(&state)).unwrap(), "empty");
+}
+
+#[test]
+fn a_standalone_region_can_join_the_store_without_sharing_fragment_output() {
+    let selection = Arc::new(Mutex::new(None));
+    let saved = selection.clone();
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("seed", "@push('js'){{ 'S' }}@endpush")
+            .view(
+                "page",
+                "@part()@stack('js','-')@push('js'){{ 'R' }}@endpush\n@endpart",
+            )
+            .view("consumer", "@fragment('f')@stack('js','-')@endfragment"),
+    )
+    .region_view("page")
+    .region_fn(
+        "part",
+        "endpart",
+        Registration {
+            id: "test.part",
+            version: "1",
+        },
+        move |region| {
+            if region.mode() == RegionMode::Inline {
+                *saved.lock().unwrap() = region.selection().cloned();
+                return Ok(());
+            }
+            let body = region.render_body(ValueMap::new(), |_| Ok(()))?;
+            region.out().write_body(body)
+        },
+    )
+    .unwrap()
+    .build();
+    let shared = request(&RenderState::new());
+    render(&env, "page", &shared).unwrap();
+    let selection = selection.lock().unwrap().take().unwrap();
+    let local = RequestContext::default();
+    let region_state = RegionState::default();
+    render(&env, "seed", &shared).unwrap();
+    assert_eq!(
+        env.render_region(&selection, &region_state, &local)
+            .unwrap(),
+        "-"
+    );
+    assert_eq!(render(&env, "consumer", &shared).unwrap(), "S");
+    assert_eq!(
+        env.render_region(&selection, &region_state, &shared)
+            .unwrap(),
+        "S"
+    );
+    assert_eq!(
+        env.render_fragment_layers("consumer", [ValueMap::new()], &shared, Some(&["f"]))
+            .unwrap(),
+        "SR"
+    );
+    assert_eq!(render(&env, "consumer", &local).unwrap(), "-");
+}
+
+#[test]
+fn budget_charges_captures_keys_yields_and_nested_view_depth() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("producer", "@pushOnce('s','k'){{ 'A' }}@endpushOnce")
+            .view("consumer", "@stack('s')"),
+    )
+    .build();
+    let budget = RenderBudget::new(Limits {
+        output: 4,    // one each for the key, name, capture and first yield
+        expansion: 2, // the once claim and the stack capture
+        ..Limits::default()
+    })
+    .with_render_state(RenderState::new());
+    let shared = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    assert_eq!(render(&env, "producer", &shared).unwrap(), "");
+    assert_eq!(render(&env, "producer", &shared).unwrap(), "");
+    assert_eq!(budget.remaining_expansion(), 0);
+    assert_eq!(budget.remaining_output(), 1);
+    assert_eq!(render(&env, "consumer", &shared).unwrap(), "A");
+    assert_eq!(budget.remaining_output(), 0);
+    assert_eq!(
+        render(&env, "consumer", &shared).unwrap_err().kind,
+        ErrorKind::Limit
+    );
+
+    let outer = Environment::builder(MemoryLoader::new().view("page", "@child()"))
+        .directive_fn("child", move |_, out, cx| {
+            out.raw(&render(&env, "producer", cx.request())?)
+        })
+        .unwrap()
+        .build();
+    let shallow = RequestContext {
+        budget: Some(
+            RenderBudget::new(Limits {
+                depth: 1,
+                ..Limits::default()
+            })
+            .with_render_state(RenderState::new()),
+        ),
+        ..Default::default()
+    };
+    assert_eq!(
+        render(&outer, "page", &shallow).unwrap_err().kind,
+        ErrorKind::Limit
+    );
+}
+
+#[test]
+fn caught_lazy_body_error_keeps_only_completed_effects() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "producer",
+                concat!(
+                    "@recover()",
+                    "@push('js'){{ 'kept' }}@endpush\n",
+                    "@once('seen'){{ 'discarded' }}@endonce\n",
+                    "@push('js')incomplete{{ 1 / 0 }}@endpush\n",
+                    "@endrecover",
+                ),
+            )
+            .view(
+                "consumer",
+                "@once('seen'){{ 'unexpected' }}@endonce\n@stack('js')",
+            ),
+    )
+    .block_directive_fn_lazy("recover", "endrecover", |_, body, _, _| {
+        assert!(body.render().unwrap_err().message.contains("zero"));
+        Ok(())
+    })
+    .unwrap()
+    .build();
+    let shared = request(&RenderState::new());
+    assert_eq!(render(&env, "producer", &shared).unwrap(), "");
+    assert_eq!(render(&env, "consumer", &shared).unwrap(), "kept");
+}
+
+#[test]
+fn concurrent_once_claim_skips_inflight_body_and_captures_publish_at_completion() {
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let state = RenderState::new();
+    let worker_state = state.clone();
+    let (begin, end) = (entered.clone(), release.clone());
+    let worker = thread::spawn(move || {
+        let env = Environment::builder(MemoryLoader::new().view(
+            "producer",
+            "@pushOnce('s','key')@pause(){{ 'A' }}@endpushOnce",
+        ))
+        .directive_fn("pause", move |_, _, _| {
+            begin.wait();
+            end.wait();
+            Ok(())
+        })
+        .unwrap()
+        .build();
+        render(&env, "producer", &request(&worker_state)).unwrap()
+    });
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "producer",
+                "@pushOnce('s','key'){{ 'X' }}@endpushOnce\n@push('s'){{ 'B' }}@endpush",
+            )
+            .view("consumer", "@stack('s','empty')"),
+    )
+    .build();
+    let shared = request(&state);
+    entered.wait();
+    let before = render(&env, "consumer", &shared);
+    let producer = render(&env, "producer", &shared);
+    release.wait();
+    assert_eq!(worker.join().unwrap(), "");
+    assert_eq!(before.unwrap(), "empty");
+    assert_eq!(producer.unwrap(), "");
+    assert_eq!(render(&env, "consumer", &shared).unwrap(), "BA");
+}
+
+#[test]
+fn plain_text_stack_output_cannot_be_yielded_as_html() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("producer", "@push('s'){{ dangerous }}@endpush")
+            .view("consumer", "@stack('s','empty')"),
+    )
+    .plain_text(true)
+    .build();
+    let shared = request(&RenderState::new());
+    let data = [("dangerous".to_owned(), Value::string("<script/>"))]
+        .into_iter()
+        .collect();
+    env.render_layers("producer", [data], &shared, None)
+        .unwrap();
+    assert_eq!(render(&env, "consumer", &shared).unwrap(), "<script/>");
+    let html =
+        Environment::builder(MemoryLoader::new().view("consumer", "@stack('s','empty')")).build();
+    assert_eq!(render(&html, "consumer", &shared).unwrap(), "empty");
+}

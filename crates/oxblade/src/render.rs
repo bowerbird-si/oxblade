@@ -9,13 +9,7 @@ mod read_only;
 mod regions;
 pub(crate) mod stacks;
 
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::HashMap,
-    fmt::Write as _,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::OnceCell, collections::HashMap, fmt::Write as _, rc::Rc, sync::Arc};
 
 use indexmap::IndexMap;
 
@@ -105,7 +99,7 @@ struct Layout<'p> {
     span: Span,
 }
 
-use stacks::{StackContext, StackState};
+use stacks::{OnceSite, StackContext, StackStore};
 
 pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
@@ -118,7 +112,8 @@ pub(crate) struct Renderer<'e, 'a, L> {
     component_targets: HashMap<String, components::Target>,
     frames: Vec<Frame>,
     sections: IndexMap<String, Buffer>,
-    stacks: Rc<RefCell<StackState>>,
+    stacks: StackStore,
+    stack_sources: HashMap<FileId, [u8; 32]>,
     fragments: IndexMap<String, String>,
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
@@ -143,7 +138,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             component_targets: HashMap::new(),
             frames: Vec::new(),
             sections: IndexMap::new(),
-            stacks: Rc::default(),
+            stacks: StackStore::new(request.render_state(), env.plain_text),
+            stack_sources: HashMap::new(),
             fragments: IndexMap::new(),
             slots: Vec::new(),
             component_data: Vec::new(),
@@ -340,6 +336,19 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.plain_sources.push(source.clone());
             result?
         };
+        if self.stacks.is_shared() {
+            let file = program.template.span.file;
+            let mut identity = crate::region::source_revision(source);
+            if let Some(prepared) = self.sources.source(file)
+                && prepared != source.text.as_ref()
+            {
+                let mut digest = blake3::Hasher::new();
+                digest.update(&identity);
+                digest.update(prepared.as_bytes());
+                identity = *digest.finalize().as_bytes();
+            }
+            self.stack_sources.insert(file, identity);
+        }
         self.programs.insert(source.clone(), Arc::clone(&program));
         Ok(program)
     }
@@ -807,20 +816,28 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 crate::library::string(&value)?
             };
         self.stacks
-            .borrow_mut()
-            .reserve_capture(name, &self.budget)?;
+            .read(|state| state.reserve_capture(name, &self.budget))?;
         let (buffer, flow) = self.capture(nodes, eval, state)?;
+        let depth = self.stack_depth(0);
         self.stacks
-            .borrow_mut()
-            .add(self.frames.len(), name, buffer, prepend);
+            .update(|state| state.add(depth, name, buffer, prepend));
         Ok(flow)
     }
 
-    fn stack_context(&self, depth: usize) -> StackContext<'_> {
+    fn stack_depth(&self, offset: usize) -> usize {
+        let depth = if self.stacks.is_shared() {
+            self.budget.view_depth()
+        } else {
+            self.frames.len()
+        };
+        depth + offset
+    }
+
+    fn stack_context(&self, offset: usize) -> StackContext<'_> {
         StackContext::new(
             &self.stacks,
             &self.budget,
-            depth,
+            self.stack_depth(offset),
             self.env.options.double_encode,
         )
     }
@@ -832,16 +849,23 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         eval: &mut Evaluator<'a>,
     ) -> Result<bool> {
         let Some(expr) = expr else {
+            let site = if self.stacks.is_shared() {
+                let source = self
+                    .stack_sources
+                    .get(&span.file)
+                    .ok_or_else(|| fault("implicit once site has no registered source"))?;
+                OnceSite::Shared(*source, span.start, span.end)
+            } else {
+                OnceSite::Local(span)
+            };
             return self
                 .stacks
-                .borrow_mut()
-                .mark_source_once(span, &self.budget);
+                .update(|state| state.mark_source_once(site, &self.budget));
         };
         if let crate::ast::ExprKind::Literal(crate::ast::Literal::String(key)) = &expr.kind {
             return self
                 .stacks
-                .borrow_mut()
-                .mark_explicit_once(key, &self.budget);
+                .update(|state| state.mark_explicit_once(key, &self.budget));
         }
         let value = eval.eval(expr)?;
         // Use the unescaped display value without copying borrowed strings before the charge.
@@ -849,8 +873,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         value.write_text(None, |key| {
             first = self
                 .stacks
-                .borrow_mut()
-                .mark_explicit_once(key, &self.budget)?;
+                .update(|state| state.mark_explicit_once(key, &self.budget))?;
             Ok(())
         })?;
         Ok(first)

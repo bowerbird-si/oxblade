@@ -1,0 +1,1 @@
+<head>@hasstack('scripts')@stack('scripts')@endif</head><body>@yield('body')</body>

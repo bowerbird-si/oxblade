@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -125,7 +124,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         });
                 exists == (condition.kind == HasSection)
             }
-            HasStack => self.stacks.borrow().contains(&self.name_arg(first, eval)?),
+            HasStack => {
+                let name = self.name_arg(first, eval)?;
+                self.stacks.read(|state| state.contains(&name))
+            }
             Error => {
                 let field = self.name_arg(first, eval)?;
                 let bag = if let Some(expr) = condition.args.get(1) {
@@ -187,7 +189,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     request: self.callback_request(),
                     region_state: self.region_state.as_ref(),
                     helper_call: &|name, values| eval.function(name, values),
-                    stacks: self.stack_context(self.frames.len()),
+                    stacks: self.stack_context(0),
                 };
                 directive(args.as_args(), &mut output, &context)?;
             }
@@ -240,7 +242,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     request: self.callback_request(),
                     region_state: self.region_state.as_ref(),
                     helper_call: &|name, values| eval.function(name, values),
-                    stacks: self.stack_context(self.frames.len()),
+                    stacks: self.stack_context(0),
                 };
                 callback(args.as_args(), &body, &mut output, &context)?;
                 Ok(flow)
@@ -250,7 +252,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 // the deferred body has mutable access to it.
                 let effective_request = self.callback_request_owner().cloned();
                 let region_state = self.region_state.clone();
-                let stacks = Rc::clone(&self.stacks);
+                let stacks = self.stacks.clone();
                 let shared_budget = self.budget.clone();
                 let double_encode = self.env.options.double_encode;
                 let budget = CapturedBodyBudget {
@@ -278,7 +280,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     stacks: super::StackContext::new(
                         &stacks,
                         &shared_budget,
-                        self.frames.len(),
+                        self.stack_depth(0),
                         double_encode,
                     ),
                 };
@@ -355,7 +357,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             Stack => {
                 let name = self.name_arg(args.first(), eval)?;
-                let found = self.stacks.borrow().write(&name, out, &self.budget)?;
+                let found = self
+                    .stacks
+                    .read(|state| state.write(&name, out, &self.budget))?;
                 if !found && let Some(default) = args.get(1) {
                     self.echo(out, EchoKind::Escaped, &eval.eval(default)?)?;
                 }
@@ -672,7 +676,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             for (key, value) in entries {
                 if span.is_none() {
                     self.sections.clear();
-                    self.stacks.borrow_mut().clear();
+                    self.stacks.clear_local();
                     self.fragments.clear();
                 }
                 eval.charge_iteration()?;

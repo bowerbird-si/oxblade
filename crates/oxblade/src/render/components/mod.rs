@@ -378,7 +378,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &data,
                         &slots,
                         &self.env.component_services,
-                        self.stack_context(self.frames.len() + 1),
+                        self.stack_context(1),
                         request,
                     );
                     for (field, value) in instance.view_data(&context)? {
@@ -446,7 +446,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         render: impl FnOnce(&ValueMap<'a>, &mut Output, StackContext<'_>) -> Result<ComponentRender>,
     ) -> Result<Buffer> {
         let mut output = Output::new(self.budget.remaining_output());
-        let stacks = self.stack_context(self.frames.len() + 1);
+        let stacks = self.stack_context(1);
         let (source, key) = match render(&data, &mut output, stacks)? {
             ComponentRender::View(view) => (self.env.loader.load(&view)?, Some(view)),
             ComponentRender::Template(template) => {

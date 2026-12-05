@@ -15,6 +15,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   translation. Select `--preset livewire` to convert Livewire tags and directives to Oxwire.
 - Identify inline and block directive openers across renders and workers with
   `DirectiveContext::site()`. Keys can change when a template is edited.
+- Share Blade stacks and once keys across separate renders by attaching a
+  `RenderState` to the request's budget. Renders remain isolated by default.
 
 ### Fixed
 

@@ -25,6 +25,8 @@ use crate::render::components::{
     PrefixComponent, PrefixComponentRender, RegisteredComponent,
 };
 
+pub use crate::render::stacks::RenderState;
+
 /// Per-render resource limits.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -85,6 +87,18 @@ impl RenderBudget {
     pub fn with_extension<T: 'static>(mut self, value: T) -> Self {
         Rc::make_mut(&mut self.1).insert(TypeId::of::<T>(), Rc::new(value));
         self
+    }
+
+    /// Attaches a stack and once store to the request that receives this budget.
+    ///
+    /// Clones of the supplied [`RenderState`] share that store. This does not reset
+    /// the budget counters. Put the result in [`RequestContext::budget`].
+    pub fn with_render_state(self, state: RenderState) -> Self {
+        self.with_extension(state)
+    }
+
+    pub(crate) fn view_depth(&self) -> usize {
+        self.0.depth.get()
     }
 
     pub(crate) fn same_response(&self, other: &Self) -> bool {
@@ -200,6 +214,13 @@ pub struct RequestContext<'a> {
 }
 
 impl<'a> RequestContext<'a> {
+    /// Returns the attached stack and once store, or `None` for render-local state.
+    ///
+    /// See [`RenderBudget::with_render_state`] and the [`RenderState`] example.
+    pub fn render_state(&self) -> Option<&RenderState> {
+        self.extension()
+    }
+
     /// Reads host-only typed data attached to the request's response budget.
     pub fn extension<T: 'static>(&self) -> Option<&T> {
         self.budget
