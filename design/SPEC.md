@@ -2354,6 +2354,8 @@ directives. Register distinct names for the opener and closer.
   Both opener sites accept labels and expose their spans using the ordinary directive
   argument API. Use `region_scope` to declare the body and overlay shape to the checker.
   The checker marks opener evaluation as runtime-dependent because callbacks choose its scope.
+  Isolated includes and components inside a region keep request facts but inherit neither
+  its package bindings nor the application’s shared view layers.
 - `Region::selection` yields a storable selector only for a trusted catalogue key registered
   at boot with `region_view`. Keep that value in trusted mount state, distinct from
   application tokens received over the wire. `Environment::render_region` reopens the key
@@ -2373,6 +2375,7 @@ directives. Register distinct names for the opener and closer.
 - A standalone entry is charged to the expansion budget before the source is reopened.
   Every invocation uses shared render depth, even if its callback skips the body. Every
   body execution charges one expansion unit before the prologue, including empty repeats.
+  Collection expansion inside the body also uses the effective response budget.
   HTML writes and repeats are charged. Forwarding a charged capture with `write_body` consumes
   it without charging the same budget a second time.
 - Shared loader caches distinguish programs by the effective region directive pairs and

@@ -283,6 +283,7 @@ pub(super) struct Binding {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct Environment {
+    pub region_isolation: bool,
     pub bindings: BTreeMap<String, Binding>,
     pub absent: BTreeSet<String>,
     pub narrowed: BTreeSet<Place>,
@@ -429,6 +430,7 @@ impl Environment {
                 env.mark_middleware(name);
             }
         }
+        env.region_isolation = self.region_isolation;
         env.narrowed = self.narrowed.clone();
         env.absent = self.absent.clone();
         env.loop_depth = self.loop_depth;

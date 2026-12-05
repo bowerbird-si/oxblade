@@ -249,8 +249,7 @@ impl Run<'_, '_> {
                             "the package decides whether opener arguments run in the caller, body, or both",
                         );
                     }
-                    let mut body = Environment::default();
-                    body.bind("errors".into(), Ty::Errors, false);
+                    let mut body = self.isolated_root(true);
                     if let Some(scope) = self.config.resolver.region_scope(&region.kind) {
                         for (name, ty) in scope {
                             body.bind(
@@ -665,6 +664,16 @@ impl Run<'_, '_> {
         }
     }
 
+    fn isolated_root(&self, region: bool) -> Environment {
+        if !region {
+            return self.root();
+        }
+        let mut scope = Environment::default();
+        scope.region_isolation = true;
+        scope.bind("errors".into(), Ty::Errors, false);
+        scope
+    }
+
     fn include(&mut self, kind: &InlineKind, args: &[Expr], span: Span, env: &mut Environment) {
         use InlineKind::*;
         let conditional = matches!(kind, IncludeWhen | IncludeUnless);
@@ -685,7 +694,7 @@ impl Run<'_, '_> {
             return;
         }
         if kind == &IncludeIsolated {
-            caller = self.root();
+            caller = self.isolated_root(env.region_isolation);
         }
         self.include_data(args.get(1 + usize::from(conditional)), env, &mut caller);
         let first = matches!(kind, IncludeFirst | ExtendsFirst);
@@ -759,7 +768,7 @@ impl Run<'_, '_> {
         let (key, value) = self.iterable(&ty, iterable.span);
         let item = args.get(2).and_then(string);
         if let (Some(name), Some(item)) = (string(view), item) {
-            let mut scope = self.root();
+            let mut scope = self.isolated_root(env.region_isolation);
             scope.bind(item.into(), value, false);
             scope.bind("key".into(), key, false);
             let empty = matches!(self.resolve(&ty), Ty::ListLiteral(items) if items.is_empty());
@@ -782,7 +791,9 @@ impl Run<'_, '_> {
         }
         if let Some(empty) = args.get(3) {
             if let Some(name) = string(empty) {
-                if !name.starts_with("raw|") && !self.check_include(name, self.root(), span) {
+                if !name.starts_with("raw|")
+                    && !self.check_include(name, self.isolated_root(env.region_isolation), span)
+                {
                     self.error(
                         "missing-include",
                         empty.span,
@@ -806,6 +817,7 @@ impl Run<'_, '_> {
             return caller;
         }
         let mut scope = Environment::default();
+        scope.region_isolation = caller.region_isolation;
         scope.untyped = caller.untyped;
         scope.optional_slots = caller.optional_slots;
         scope.dynamic_slots = caller.dynamic_slots;
@@ -959,9 +971,16 @@ impl Run<'_, '_> {
         }
         let class = resolver.class_component(&name);
         if let Some(definition) = resolver.component(&name) {
-            self.component_contract(&name, definition, &inputs, &slots, spread, span);
+            self.component_contract(
+                &name,
+                definition,
+                &inputs,
+                &slots,
+                spread,
+                (span, env.region_isolation),
+            );
             if let Some(class) = class {
-                self.check_class_view(class, &slots, Some(span));
+                self.check_class_view(class, &slots, Some(span), env.region_isolation);
             }
         } else {
             self.error(
@@ -1040,7 +1059,14 @@ impl Run<'_, '_> {
                         .flatten()
                 })
             {
-                self.component_contract(name, definition, &inputs, &slots, false, span);
+                self.component_contract(
+                    name,
+                    definition,
+                    &inputs,
+                    &slots,
+                    false,
+                    (span, env.region_isolation),
+                );
                 return;
             }
         }
@@ -1055,7 +1081,7 @@ impl Run<'_, '_> {
         if let Some(class) = self.config.resolver.class_component(tag)
             && !self.checked_classes.contains(&class.tag)
         {
-            self.check_class_view(class, &Slots::default(), None);
+            self.check_class_view(class, &Slots::default(), None, false);
         }
     }
 
@@ -1064,6 +1090,7 @@ impl Run<'_, '_> {
         class: &ClassComponentCheck,
         supplied_slots: &Slots,
         caller: Option<Span>,
+        region: bool,
     ) {
         let Some(view) = &class.view else {
             // The component contract already reports the runtime-selected output at the tag.
@@ -1094,7 +1121,7 @@ impl Run<'_, '_> {
             return;
         };
         self.checked_classes.insert(class.tag.clone());
-        let mut scope = self.root();
+        let mut scope = self.isolated_root(region);
         scope.untyped = class.extra_view_data || caller.is_none() || supplied_slots.dynamic;
         scope.runtime_component_callables = class.bindings_unknown;
         scope.optional_slots = true;
@@ -1142,9 +1169,9 @@ impl Run<'_, '_> {
         inputs: &BTreeMap<String, Input>,
         supplied_slots: &Slots,
         spread: bool,
-        span: Span,
+        (span, region): (Span, bool),
     ) {
-        let mut scope = self.root();
+        let mut scope = self.isolated_root(region);
         scope.optional_slots = supplied_slots.dynamic;
         scope.dynamic_slots = supplied_slots.dynamic;
         scope.untyped = spread;

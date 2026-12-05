@@ -213,11 +213,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         prologue: Option<&mut Prologue<'_, 'a>>,
     ) -> Result<RenderedBody> {
         self.budget.charge_expansion(1)?;
-        let mut eval = self.env.evaluator(
-            [check_owned_layer(scope)?],
-            self.request,
-            self.budget.clone(),
-        );
+        // The package layer is region-local. A zero shared-layer boundary still
+        // keeps request facts visible to isolated descendants.
+        let mut eval = self
+            .env
+            .evaluator(
+                [check_owned_layer(scope)?],
+                self.callback_request(),
+                self.budget.clone(),
+            )
+            .retain_shared_layers(Some(0));
         owner.regions.apply_imports(body, &mut eval);
         if let Some(prologue) = prologue {
             prologue(&mut RegionPrologue {

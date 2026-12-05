@@ -66,7 +66,7 @@ impl Program {
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
-        nodes(&mut parsed.template.nodes)?;
+        nodes(&mut parsed.template.nodes, None)?;
         let mut row_programs = std::collections::HashMap::new();
         slots::compile(&parsed.template.nodes, &mut row_programs);
         Ok(Self {
@@ -116,7 +116,8 @@ fn layout_separator(source: &str, directives: &DirectiveTable, tokens: &[Token])
     })
 }
 
-fn nodes(nodes: &mut [Node]) -> Result<()> {
+// None keeps code-transfer validation unchanged outside regions.
+fn nodes(nodes: &mut [Node], loops: Option<usize>) -> Result<()> {
     let mut previous_echo = None;
     for item in nodes {
         if let NodeKind::Text(text) = &mut item.kind
@@ -127,39 +128,39 @@ fn nodes(nodes: &mut [Node]) -> Result<()> {
             text.remove(0);
         }
         previous_echo = matches!(item.kind, NodeKind::Echo(..)).then_some(item.span.end);
-        node(item)?;
+        node(item, loops)?;
     }
     Ok(())
 }
 
-fn expressions(exprs: &[Expr]) -> Result<()> {
-    exprs.iter().try_for_each(expression)
+fn expressions(exprs: &[Expr], loops: Option<usize>) -> Result<()> {
+    exprs.iter().try_for_each(|expr| expression(expr, loops))
 }
 
-fn fields(fields: &[crate::ast::FieldDecl]) -> Result<()> {
+fn fields(fields: &[crate::ast::FieldDecl], loops: Option<usize>) -> Result<()> {
     fields
         .iter()
         .filter_map(|field| field.default.as_ref())
-        .try_for_each(expression)
+        .try_for_each(|expr| expression(expr, loops))
 }
 
-fn node(node: &mut Node) -> Result<()> {
+fn node(node: &mut Node, loops: Option<usize>) -> Result<()> {
     match &mut node.kind {
         NodeKind::Text(_) | NodeKind::Comment | NodeKind::Use(_) => {}
-        NodeKind::Echo(_, expr) => expression(expr)?,
-        NodeKind::Inline { args, .. } => expressions(args)?,
-        NodeKind::Code(stmts) => statements(stmts)?,
+        NodeKind::Echo(_, expr) => expression(expr, loops)?,
+        NodeKind::Inline { args, .. } => expressions(args, loops)?,
+        NodeKind::Code(stmts) => statements(stmts, loops)?,
         NodeKind::Conditional(branches) => {
             for branch in branches {
                 if let Some(test) = &branch.test {
-                    expressions(&test.args)?;
+                    expressions(&test.args, loops)?;
                 }
-                nodes(&mut branch.body)?;
+                nodes(&mut branch.body, loops)?;
             }
         }
         NodeKind::While { test, body } => {
-            expression(test)?;
-            nodes(body)?;
+            expression(test, loops)?;
+            nodes(body, loops)?;
         }
         NodeKind::Loop {
             iterable,
@@ -167,28 +168,28 @@ fn node(node: &mut Node) -> Result<()> {
             empty,
             ..
         } => {
-            expression(iterable)?;
-            nodes(body)?;
+            expression(iterable, loops)?;
+            nodes(body, loops)?;
             if let Some(empty) = empty {
-                nodes(empty)?;
+                nodes(empty, loops)?;
             }
         }
         NodeKind::Switch { value, arms } => {
-            expression(value)?;
+            expression(value, loops)?;
             for arm in arms {
                 if let Some(test) = &arm.test {
-                    expression(test)?;
+                    expression(test, loops)?;
                 }
-                nodes(&mut arm.body)?;
+                nodes(&mut arm.body, loops)?;
             }
         }
         NodeKind::Region(region) => {
-            expressions(&region.args)?;
-            nodes(std::sync::Arc::make_mut(&mut region.body))?;
+            expressions(&region.args, Some(0))?;
+            nodes(std::sync::Arc::make_mut(&mut region.body), Some(0))?;
         }
         NodeKind::Block { args, body, .. } => {
-            expressions(args)?;
-            nodes(body)?;
+            expressions(args, loops)?;
+            nodes(body, loops)?;
         }
         NodeKind::Section {
             name,
@@ -196,49 +197,49 @@ fn node(node: &mut Node) -> Result<()> {
             body,
             ..
         } => {
-            expression(name)?;
+            expression(name, loops)?;
             if let Some(content) = content {
-                expression(content)?;
+                expression(content, loops)?;
             }
-            nodes(body)?;
+            nodes(body, loops)?;
         }
         NodeKind::PushIf(branches) => {
             for branch in branches {
                 if let Some(test) = &branch.condition {
-                    expression(test)?;
+                    expression(test, loops)?;
                 }
-                expression(&branch.stack)?;
-                nodes(&mut branch.body)?;
+                expression(&branch.stack, loops)?;
+                nodes(&mut branch.body, loops)?;
             }
         }
-        NodeKind::Props(props) | NodeKind::Aware(props) => fields(props)?,
-        NodeKind::Inject(field) => fields(std::slice::from_ref(field))?,
+        NodeKind::Props(props) | NodeKind::Aware(props) => fields(props, loops)?,
+        NodeKind::Inject(field) => fields(std::slice::from_ref(field), loops)?,
         NodeKind::Component(component) => {
-            attrs(&component.attributes)?;
-            nodes(&mut component.body)?;
+            attrs(&component.attributes, loops)?;
+            nodes(&mut component.body, loops)?;
         }
         NodeKind::Slot(slot) => {
-            attrs(&slot.attributes)?;
-            nodes(&mut slot.body)?;
+            attrs(&slot.attributes, loops)?;
+            nodes(&mut slot.body, loops)?;
         }
     }
     Ok(())
 }
 
-fn attrs(attrs: &[ComponentAttr]) -> Result<()> {
+fn attrs(attrs: &[ComponentAttr], loops: Option<usize>) -> Result<()> {
     for attr in attrs {
         match &attr.kind {
             ComponentAttrKind::Bound { value, .. }
             | ComponentAttrKind::Spread(value)
             | ComponentAttrKind::Class(value)
-            | ComponentAttrKind::Style(value) => expression(value)?,
+            | ComponentAttrKind::Style(value) => expression(value, loops)?,
             ComponentAttrKind::Literal { parts, .. }
             | ComponentAttrKind::Escaped {
                 parts: Some(parts), ..
             } => {
                 for part in parts {
                     if let AttributePart::Echo(_, value) = part {
-                        expression(value)?;
+                        expression(value, loops)?;
                     }
                 }
             }
@@ -248,29 +249,36 @@ fn attrs(attrs: &[ComponentAttr]) -> Result<()> {
     Ok(())
 }
 
-fn block(body: &Block) -> Result<()> {
-    statements(&body.statements)?;
+fn block(body: &Block, loops: Option<usize>) -> Result<()> {
+    statements(&body.statements, loops)?;
     if let Some(tail) = &body.tail {
-        expression(tail)?;
+        expression(tail, loops)?;
     }
     Ok(())
 }
 
-fn statements(stmts: &[Stmt]) -> Result<()> {
+fn statements(stmts: &[Stmt], loops: Option<usize>) -> Result<()> {
     for stmt in stmts {
         match &stmt.kind {
-            StmtKind::Let { value, .. } | StmtKind::Expr(value) => expression(value)?,
+            StmtKind::Let { value, .. } | StmtKind::Expr(value) => expression(value, loops)?,
             StmtKind::Assign { target, value, .. } => {
-                expression(target)?;
-                expression(value)?;
+                expression(target, loops)?;
+                expression(value, loops)?;
             }
             StmtKind::For { iterable, body, .. } => {
-                expression(iterable)?;
-                block(body)?;
+                expression(iterable, loops)?;
+                block(body, loops.map(|depth| depth + 1))?;
             }
             StmtKind::While { test, body } => {
-                expression(test)?;
-                block(body)?;
+                expression(test, loops)?;
+                block(body, loops.map(|depth| depth + 1))?;
+            }
+            StmtKind::Break | StmtKind::Continue if loops == Some(0) => {
+                return Err(Error::new(
+                    ErrorKind::Compile,
+                    "code break or continue requires a code loop",
+                    stmt.span,
+                ));
             }
             StmtKind::Break | StmtKind::Continue => {}
         }
@@ -278,21 +286,21 @@ fn statements(stmts: &[Stmt]) -> Result<()> {
     Ok(())
 }
 
-fn expression(expr: &Expr) -> Result<()> {
+fn expression(expr: &Expr, loops: Option<usize>) -> Result<()> {
     match &expr.kind {
         ExprKind::Literal(_) | ExprKind::Path(_) => {}
-        ExprKind::List(items) | ExprKind::Tuple(items) => expressions(items)?,
+        ExprKind::List(items) | ExprKind::Tuple(items) => expressions(items, loops)?,
         ExprKind::Map(fields) => {
             for (key, value) in fields {
                 if let MapKey::Computed(key) = key {
-                    expression(key)?;
+                    expression(key, loops)?;
                 }
-                expression(value)?;
+                expression(value, loops)?;
             }
         }
         ExprKind::ConditionalEntry { value, condition } => {
-            expression(value)?;
-            expression(condition)?;
+            expression(value, loops)?;
+            expression(condition, loops)?;
         }
         ExprKind::NamedArgument { value, .. }
         | ExprKind::Field {
@@ -300,30 +308,30 @@ fn expression(expr: &Expr) -> Result<()> {
         }
         | ExprKind::Try(value)
         | ExprKind::Cast { value, .. }
-        | ExprKind::Unary { value, .. } => expression(value)?,
+        | ExprKind::Unary { value, .. } => expression(value, loops)?,
         ExprKind::Binary { left, right, .. }
         | ExprKind::Index {
             receiver: left,
             index: right,
             ..
         } => {
-            expression(left)?;
-            expression(right)?;
+            expression(left, loops)?;
+            expression(right, loops)?;
         }
         ExprKind::Call { callee, args } => {
             if matches!(&callee.kind, ExprKind::Path(path) if path == &["format"]) {
                 validate_format(&args.values, expr.span)?;
             }
-            expression(callee)?;
-            expressions(&args.values)?;
+            expression(callee, loops)?;
+            expressions(&args.values, loops)?;
         }
         ExprKind::Method { receiver, args, .. } => {
-            expression(receiver)?;
-            expressions(&args.values)?;
+            expression(receiver, loops)?;
+            expressions(&args.values, loops)?;
         }
         ExprKind::Range { start, end, .. } => {
             for endpoint in [start, end].into_iter().flatten() {
-                expression(endpoint)?;
+                expression(endpoint, loops)?;
             }
         }
         ExprKind::If {
@@ -331,23 +339,23 @@ fn expression(expr: &Expr) -> Result<()> {
             then,
             otherwise,
         } => {
-            expression(test)?;
-            block(then)?;
+            expression(test, loops)?;
+            block(then, loops)?;
             if let Some(otherwise) = otherwise {
-                expression(otherwise)?;
+                expression(otherwise, loops)?;
             }
         }
-        ExprKind::Block(body) => block(body)?,
+        ExprKind::Block(body) => block(body, loops)?,
         ExprKind::Match { value, arms } => {
-            expression(value)?;
+            expression(value, loops)?;
             for arm in arms {
                 if let Some(guard) = &arm.guard {
-                    expression(guard)?;
+                    expression(guard, loops)?;
                 }
-                expression(&arm.value)?;
+                expression(&arm.value, loops)?;
             }
         }
-        ExprKind::Closure { body, .. } => expression(body)?,
+        ExprKind::Closure { body, .. } => expression(body, loops.map(|_| 0))?,
     }
     Ok(())
 }

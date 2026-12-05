@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    ast::{Expr, ExprKind, InlineKind, Literal, Node, NodeKind, RegionNode, StmtKind},
+    ast::{Expr, ExprKind, InlineKind, Literal, Node, NodeKind, RegionNode},
     error::{Error, ErrorKind, Result},
     eval::Evaluator,
     lexer::{DirectiveTable, Token},
@@ -132,9 +132,6 @@ impl Compiler<'_> {
                 } if depth.is_some_and(|depth| exceeds_depth(args.first(), depth)) => {
                     return Err(transfer_error(node.span));
                 }
-                NodeKind::Code(stmts) if depth.is_some() => {
-                    check_code_transfers(stmts, 0)?;
-                }
                 _ => {}
             }
         }
@@ -184,21 +181,6 @@ fn transfer_error(span: Span) -> Error {
         "break or continue crosses a region boundary",
         span,
     )
-}
-
-fn check_code_transfers(stmts: &[crate::ast::Stmt], loops: usize) -> Result<()> {
-    for stmt in stmts {
-        match &stmt.kind {
-            StmtKind::Break | StmtKind::Continue if loops == 0 => {
-                return Err(transfer_error(stmt.span));
-            }
-            StmtKind::For { body, .. } | StmtKind::While { body, .. } => {
-                check_code_transfers(&body.statements, loops + 1)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

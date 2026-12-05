@@ -962,3 +962,148 @@ fn region_openers_expose_phase_two_labels_and_spans_at_both_eval_sites() {
         "body"
     );
 }
+
+#[test]
+fn isolated_children_keep_request_facts_without_inheriting_package_data() {
+    let child = "{{ package_only ?? '-' }}:{{ overlay_only ?? '-' }}:{{ user }}";
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                "@part()@include('child')|@includeIsolated('child')|<x-probe />@endpart",
+            )
+            .view("child", child)
+            .view("components.probe", child),
+    )
+    .shared_layers(3)
+    .region_fn("part", "endpart", REG, |region| {
+        let body = region.render_body(scope("package_only", "package"), |prologue| {
+            prologue.overlay(scope("overlay_only", "overlay"))
+        })?;
+        region.out().write_body(body)
+    })
+    .build();
+
+    let request = RequestContext {
+        user: Some(Value::string("request-user")),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("page", [], &request, None).unwrap(),
+        "package:overlay:request-user|-:-:request-user|-:-:request-user",
+    );
+}
+
+#[test]
+fn checker_does_not_inherit_the_application_shared_scope_inside_isolated_region_children() {
+    use oxblade::{
+        ast::Template,
+        check::{Checker, ComponentDefinition, Resolver, Scope},
+        shape::{TypeDesc, TypeRegistry},
+    };
+
+    struct Child(Template);
+    impl Resolver for Child {
+        fn include(&self, name: &str) -> Option<&Template> {
+            (name == "child").then_some(&self.0)
+        }
+
+        fn component(&self, _: &str) -> Option<ComponentDefinition<'_>> {
+            None
+        }
+    }
+
+    let env = Environment::builder(MemoryLoader::new())
+        .region_fn("part", "endpart", REG, passthrough)
+        .build();
+    let mut sources = SourceMap::new();
+    let root = env
+        .parse_source(
+            &Source::new("root", "@part()@includeIsolated('child')@endpart"),
+            &mut sources,
+        )
+        .unwrap();
+    let child = env
+        .parse_source(&Source::new("child", "{{ app_only }}"), &mut sources)
+        .unwrap();
+    assert!(root.errors.is_empty() && child.errors.is_empty());
+    let resolver = Child(child.template);
+    let types = TypeRegistry::default();
+    let mut checker = Checker::new(&types, &sources, &resolver);
+    checker.shared.insert("app_only".into(), TypeDesc::String);
+    let report = checker.check(&root.template, &Scope::new());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "unknown-name")
+    );
+}
+
+#[test]
+fn default_region_body_charges_loop_expansion_to_the_callback_budget() {
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@part()@foreach(item in items){{ item }}@endforeach\n@remaining()@endpart",
+    ))
+    .options(oxblade::engine::Options {
+        limits: Limits {
+            expansion: 4,
+            ..Limits::default()
+        },
+        ..Default::default()
+    })
+    .directive_fn("remaining", |_, out, context| {
+        let available = context
+            .request()
+            .budget
+            .as_ref()
+            .unwrap()
+            .remaining_expansion();
+        out.raw(&format!(":{available}"))
+    })
+    .unwrap()
+    .region_fn("part", "endpart", REG, |region| {
+        let items = Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let body = region.render_body_plain(ValueMap::from([("items".into(), items)]))?;
+        assert_eq!(region.budget().remaining_expansion(), 0);
+        region.out().write_body(body)
+    })
+    .build();
+
+    assert_eq!(env.render("page", ValueMap::new()).unwrap(), "123:0");
+}
+
+#[test]
+fn precompile_rejects_code_transfers_in_expression_blocks_without_a_loop() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("break", "@part()@code if true { break; } @endcode @endpart")
+            .view(
+                "continue",
+                "@part()@code let x = if false { continue; } else { 1 }; @endcode @endpart",
+            )
+            .view(
+                "valid",
+                "@part()@code for item in [1] { if true { break; } } @endcode @endpart",
+            ),
+    )
+    .region_fn("part", "endpart", REG, passthrough)
+    .build();
+
+    assert!(env.compile_views(["valid"]).is_empty());
+    for name in ["break", "continue"] {
+        let errors = env.compile_views([name]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].kind, ErrorKind::Compile, "{name}: {errors:?}");
+        let source = if name == "break" {
+            "@part()@code if true { break; } @endcode @endpart"
+        } else {
+            "@part()@code let x = if false { continue; } else { 1 }; @endcode @endpart"
+        };
+        assert_eq!(
+            errors[0].span.unwrap().start as usize,
+            source.find(name).unwrap()
+        );
+    }
+}
