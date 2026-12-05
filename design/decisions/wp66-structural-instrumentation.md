@@ -170,10 +170,10 @@ contain. A structure gets a marker plan only if **both** its opener and matching
 closer are lexically outside authored tag interiors, paired script/style ranges,
 and protected source. A protected or escaped directive has no executable token.
 If either boundary is excluded, emit neither marker. An eligible pair is planned
-even for an untaken branch. A taken exit must itself be lexically eligible and
-belong to an instrumented structure. This guards against a stray exit close from
-a structure whose pair was suppressed. It does not rebalance the established
-exit sequences of instrumented structures. No runtime HTML state, branch-context joins, output proofs, or
+even for an untaken branch. The plan controls **where a marker pair starts**.
+Once opened, it must be closed in the successful output, even if a taken
+transfer skips its lexical closer. A transfer never opens a pair or emits a
+close for a structure that did not open. No runtime HTML state, branch-context joins, output proofs, or
 callee summaries. Trusted or raw output, prior mounts, and previous rows
 do not affect compiled sites. Plain-text mode still disables HTML instrumentation.
 
@@ -355,34 +355,53 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
 
 ## Runtime order and isolation
 
-- **Marker writes.** Write open before evaluating the structure, and close at its normal
-  join, including a locally consumed break. This wraps if, unless, error, isset,
-  conditional empty, auth, guest, registered conditions, switch, foreach, forelse, for
-  and while. Branch/case tokens and bare forelse `@empty` generate no writes.
-  Zero entries and no selected branch still produce the pair. In the actual
-  `Break | Continue` handler, after evaluating its condition and validating its positive
-  depth, write **one** close before returning the non-normal `Flow` if the exit
-  site is eligible and its innermost lexical loop or switch has a planned pair. A false condition
-  writes none. A switch may consume the transfer and then write its normal close.
-  A transfer propagating through enclosing bodies skips their normal joins. Do not
-  balance marker pairs on exits, errors, early completion or teardown.
-- **Loop frames.** With frame tracking enabled, follow actual loop execution,
-  independent of marker placement or the marker flag. Frames start with one empty
-  root. Every entered loop increments the parent's nested-loop ordinal (unset becomes
-  zero) and pushes an empty child before iterable/first-test evaluation. Iteration-start
-  advances the child index after the iteration limit and loop binding succeed, before
-  the body runs. On a normal body tail, clear the child attribute and nested-loop
-  ordinal, retain its index and publish normal-tail. A same-loop continue skips
-  normal-tail. A loop always releases its own frame when exited, including loops
-  with either or both lexical marker boundaries excluded.
+- **Marker writes.** For a planned pair, write open before evaluating the structure
+  and close at its normal join. This wraps if, unless, error, isset, conditional
+  empty, auth, guest, registered conditions, switch, foreach, forelse, for and
+  while. Branch/case tokens and bare forelse `@empty` generate no writes.
+  Zero entries and no selected branch still produce the pair. Every opener the
+  engine writes has exactly one close in the successful output, in the same
+  buffer and in reverse nesting order. Keep the pending close in the wrapper
+  that wrote the opener rather than inserting a fixed close at the directive
+  that initiates a transfer.
+- **Marker unwinding.** Evaluate and validate the exit first. A false conditional
+  exit does not unwind. As a taken transfer propagates, each instrumented wrapper
+  it abandons writes its pending close to its own buffer before passing control
+  outward. Close every skipped wrapper up to the actual transfer boundary, even
+  if that loop or switch has no pair or the exit token could not introduce a
+  marker on its own. A break target finishes and closes its pair once, consuming
+  the transfer as usual. A same-loop continue keeps the target loop's pair open
+  and closes only the exited wrappers inside it. A continue to an outer loop
+  closes the intervening wrappers and leaves the target open until its normal
+  end. Respect the engine's existing switch/loop depth rules. No duplicate
+  close at the join and no speculative extra close for an unpaired loop.
+  Successful early region completion also closes abandoned wrappers before
+  publishing their output. When an error prevents completion, do not publish
+  a partially closed capture as successful output. This balance guarantee is
+  for engine-written structural pairs, not comments emitted by host code or
+  recovery from a failed writer.
+- **Loop frames.** With frame tracking enabled, follow actual loop execution
+  independently of the marker flag. Frames start with one empty root. Before
+  evaluating the iterable/first test, create the loop's child frame and advance
+  the parent's nested-loop ordinal (unset becomes zero) **unless both lexical
+  loop boundaries are excluded**. A loop with both excluded is isolated for
+  key accounting. Entering it does not touch the parent, including when there
+  are no rows. Its child frame still advances a zero-based iteration index and
+  accepts authored attributes and nested-loop facts. On leave, restore the
+  untouched parent without copying back any child facts. One excluded boundary
+  does not isolate a loop. Iteration-start advances the child index after the
+  existing iteration limit and binding succeed, before the body runs. On a
+  normal body tail, clear the child attribute and nested-loop ordinal, retain
+  its index and publish normal-tail. Same-loop continue skips normal-tail.
+  Always pop the loop's child frame when exited.
 - **Loop exits and spans.** On normal exhaustion use the matching closer for leave,
   or the bare forelse `@empty` if present. At that token report one
   `ForelseTransition`, whether populated or empty, before the empty arm runs if
   selected. Without that token emit `Exhausted` at `@endforelse`, even with zero
   entries. On break, outward continue or early region completion, each exited loop
   pops and publishes leave innermost first, using **that loop's own opener span**.
-  Enter, iteration-start and normal-tail use the loop opener span. An independently
-  eligible taken-exit marker still uses the original break/continue span. Leave
+  Enter, iteration-start and normal-tail use the loop opener span. A marker close due to a transfer uses the original break/continue span for
+  diagnostics, while its owning wrapper determines where the bytes are written. Leave
   reports the restored parent snapshot. Use the actual post-transition state,
   never infer an index from collection keys. Switch is a transfer boundary, not a
   loop frame.
@@ -426,7 +445,8 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
   the callback and supply its own ambient key prefix. Reopen using existing region
   origin/source/config checks ([WP43](wp43.md), [WP65][selected]). Never run the caller
   or synthesize entry events for lexical ancestors skipped by a selected region. Region
-  completion unwinds active loop frames without writing fictional closes or normal tails.
+  completion unwinds active loop frames without normal tails and closes only marker
+  pairs that actually opened.
   A replay that actually executes a template recomputes facts and events; forwarding
   prepared bytes does not. Use [WP60](wp60.md) and WP64's invocation-bound replay, not
   a trace cache. The consumer must reuse equivalent flags/input and reject a prepared
@@ -443,7 +463,7 @@ let an optimized component warmup or cached row bypass an event.
 
 | Operation | Exact charge site |
 | --- | --- |
-| Open, normal close, taken-exit close | One dispatch unit plus marker UTF-8 byte length for the copy, immediately before calling the existing metered writer at that span. The writer debits normal output bytes before append. No unmetered side channel, advance reservation or second structural dispatch when a capture is forwarded. |
+| Open, normal close, unwound close | One dispatch unit plus marker UTF-8 byte length for the copy, immediately before calling the existing metered writer at that span. The writer debits normal output bytes before append. Charge every unwound close separately if a transfer leaves several wrappers. No unmetered side channel, advance reservation or second structural dispatch when a capture is forwarded. |
 | Each loop event | One unit before changing frame state or delivering the corresponding event, even without a sink. Iteration charge stays before iteration-start. No host call during error cleanup. |
 | Effective bag lookup | Before probing, including a miss, debit one unit plus the selector's UTF-8 byte length. Precompute its hash only if compatible with the bag's existing hasher. Use the ordinary lookup, not a bag scan or a new allocation. A miss does not debit event or retained-copy work. |
 | Evaluated attribute | One unit at the completed ordinary value or effective bag lookup hit, before replacing the current frame and delivering the event. Borrow the evaluated attribute for delivery. Before construction or copy, debit bytes appended to the ordinary key accumulator and bytes plus entries/nodes visited for retained facts, using WP63's bounded owned-copy path for nested bag values. Never scan or copy the output buffer or the rest of the tag/bag. Ordinary output byte charging is unchanged. |
@@ -455,7 +475,8 @@ Errors keep the nearest original span (open/close/exit, loop transition, authore
 attribute or call expression) and existing view/component chain. Failed debits do not
 invoke the callback or write the affected marker. Already completed debits, writes
 within their existing capture boundaries, stack pushes and once claims are not rolled
-back. On an error restore the frame stack to the invocation checkpoint, discarding
+back. A failed close aborts that output path and no enclosing callback receives
+an incomplete marked capture as a successful body. On an error restore the frame stack to the invocation checkpoint, discarding
 unfinished attribute and capture state without emitting cleanup events. For recoverable
 nested body errors restore the pre-entry active frame facts before returning to the
 handler. Take the recoverable checkpoint before entry, charging one unit per copied
@@ -513,11 +534,14 @@ lists the order of writes and events, followed by the exact output.
 | --- | --- | --- |
 | `@forelse` with no `@empty`, zero rows | O, Enter(F), Leave(Exhausted, EndF), C at EndF | `<!--open--><!--close-->` |
 | Same, one row and body `<i></i>` | O, Enter(F), IterationStart(F), write `<i></i>`, NormalTail(F), Leave(Exhausted, EndF), C at EndF | `<!--open--><i></i><!--close-->` |
-| Nested foreach, inner body `@break(2)` | O at F, Enter(F), IterationStart(F), O at G, Enter(G), IterationStart(G), C at AtBreak, Leave(Break, G), Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
+| Nested foreach, inner body `@break(2)` | O at F, Enter(F), IterationStart(F), O at G, Enter(G), IterationStart(G), Leave(Break, G), C at AtBreak, Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
 | Foreach contains switch, matching case runs `@break(2)` | O at F, Enter(F), IterationStart(F), O at switch, C at AtBreak, Leave(Break, F), C at EndF | `<!--open--><!--open--><!--close--><!--close-->` |
 
-The inner foreach or switch has no normal close on the propagated break. The
-outer foreach consumes it and closes normally. No exited iteration has a normal
+The inner foreach or switch closes its own pair during propagation. The outer
+foreach consumes the transfer and closes its pair once. This deliberately does
+not reproduce an extra upstream exit close when no paired structure would be
+left open. For example, an unconditionally taken switch break emits just O,
+the body text, then C, not a second C. No exited iteration has a normal
 tail. Assert snapshots as well as positions. In the nested foreach fixture the
 first leave sees the outer iteration (index zero, nested-loop ordinal zero).
 The second leave sees the root (no index, nested-loop ordinal zero).
@@ -535,10 +559,13 @@ boundaries rather than depending on rendered output.
 
 | Fixture | Required oxblade outcome |
 | --- | --- |
-| A foreach wholly inside `<script>`, then a mount outside | No markers. Frame events still follow execution. The outside mount uses `base-0`, rather than Livewire's `base`. This is a stable spelling difference under opaque-key comparison. |
+| A foreach wholly inside `<script>`, then a mount outside | No markers. Frame events still follow execution. The outside mount uses `base`, matching Livewire. The loop cannot advance the root's ordinal. |
 | `<script>@foreach(rows as row)</script>@endforeach` followed by a mount, one row | Excluded opener, eligible closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base-0`. |
 | `@foreach(rows as row)<script>@endforeach</script>` followed by a mount, one row | Eligible opener, excluded closer. No markers. Enter, IterationStart, NormalTail and Leave(Exhausted). The outside mount uses `base-0`. |
-| `<script>@foreach(rows as row)</script>`, a selected child mount, then `<script>@endforeach</script>`, two rows | Neither loop boundary emits markers. Both mounts execute the same compiled site. The trace has Enter, then IterationStart(0), Mount(`base-0-0`), NormalTail, IterationStart(1), Mount(`base-0-1`), NormalTail, then Leave(Exhausted). Assert distinct keys in discovery and the same two keys in replay. |
+| `<script>@foreach(rows as row)</script>`, a selected child mount, then `<script>@endforeach</script>`, two rows | Neither loop boundary emits markers. Both mounts execute the same compiled site. The trace has Enter, then IterationStart(0), Mount(`base-0`), NormalTail, IterationStart(1), Mount(`base-1`), NormalTail, then Leave(Exhausted). Assert distinct keys in discovery and the same two keys in replay. |
+| `<script>@if(flag) @foreach(rows as row) @endforeach @endif</script>` followed by a selected mount | Mount with `flag=false`, then update to `true` with zero rows and again with populated rows. Outside key remains `base` and the same child ID and state survive. Also check that an already-set outer ordinal or attribute survives an isolated loop unchanged. |
+| An eligible conditional breaks inside a foreach whose opener lies in an authored tag | Only the conditional writes a pair. With `stop=true`, its open and unwind close both precede the following sibling. No close is generated for the unpaired loop. |
+| Two nested eligible conditionals take a same-loop continue | Close both conditionals inside-out exactly once at the transfer. Keep the loop open until its normal join. With one row and no body text, the marker sequence is O O O C C C. |
 | Forelse with a bare `@empty`, a populated body and then a mount outside | A body iteration and normal-tail, then one Leave(ForelseTransition) at the bare token and no empty arm. Outside key `base-0`. Livewire's emitted close sits in the empty arm only and can leave the populated frame on its stack. Do not copy that lowering accident. |
 | Same forelse, zero rows, with mounts in the empty arm and after the loop | Enter, then one Leave(ForelseTransition) before the empty arm. Both mounts use their own `base-0` with no child loop frame. No iteration-start or normal-tail. |
 | Selected mount A with explicit key `fixed`, then an unkeyed selected mount B | A uses `fixed`. Its bag contributes no caller event. B uses its own `base`, not `base-fixed`. |
@@ -553,11 +580,16 @@ boundaries rather than depending on rendered output.
 a closing comment when it sees an opening one and constructs a `Block`.
 `Block.appendChild` calls `this.endComment.before(child)` without a null check.
 An orphan opener is not a tolerable opaque-key difference. In the consumer's
-client fixture, render the eligible-opener/excluded-closer loop above inside a
-stable root, then update the same root to append a new sibling immediately after
-the loop's emitted markup. Assert neither render has a structural comment for
-that loop, morph completes without an exception, the existing sibling keeps its
-identity, and the newly appended sibling appears exactly once. Keep the fixture
+client fixture use two variants in a stable root. In the first, render the
+eligible-opener/excluded-closer loop above, then append a sibling after the loop's
+emitted markup. In the second, render
+`<div @foreach(rows as row)>@if(stop)@break @endif @endforeach<span>A</span></div>`
+with one row and `stop=true`, then append another span after the existing one
+inside the same root. In both renders of the first variant there is no pair
+for the loop. In both renders of the second, the conditional's O and unwind C
+are both present before the first span, with no markers for the loop. In both
+variants morph completes without an exception, the existing sibling keeps its
+identity, and the new sibling appears exactly once. Keep the fixture
 at the consumer's client boundary, not as browser behavior inferred from an
 oxblade byte test. [Block discovery][client-discovery] · [Block append][client-append]
 
@@ -565,7 +597,7 @@ oxblade byte test. [Block discovery][client-discovery] · [Block append][client-
 
 1. **Markers and shared walk.** Compare exact bytes for each opted-in structure, zero
    iterations, empty/untaken branches, nested conditions, boolean and numeric exits,
-   switch break/fallthrough, skipped closers and CRLF/whitespace. Check single/double/unquoted
+   switch break/fallthrough, close order across skipped boundaries, and CRLF/whitespace. Check single/double/unquoted
    tags and quoted `>`, conditional attributes, escaped directives and protected
    spans. Run the five lexical tag/protected fixtures above, including the marker
    after the unclosed verbatim payload. A callee containing an unclosed textarea
@@ -575,7 +607,7 @@ oxblade byte test. [Block discovery][client-discovery] · [Block append][client-
    closures, tags, multiple comments and exterior bytes. Reproduce the capture
    yielded into an attribute without relocating or suppressing its compiled writes.
    Exercise unchanged forwarding, region completion and metered
-   writer/work exhaustion on all three kinds of marker. Verify baseline conformance bytes
+   writer/work exhaustion on every marker path, including failure partway through unwinding several pairs. Verify baseline conformance bytes
    with no registration and with flags off. This PR adds the planner and marker part of
    the public registration without a placeholder smart-key API that does nothing.
 2. **Smart keys on the same walk and registration.** Test cold/warm/shared cache parity,
