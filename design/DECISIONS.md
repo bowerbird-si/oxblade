@@ -213,3 +213,6 @@ reason.
   results to the exact live view, and replace superseded cache entries. See [WP64](decisions/wp64.md).
 - **2026-12-05, WP62.** Share cumulative resource limits across synchronous discovery renders,
   with local nesting and a separate response budget. See [WP62](decisions/wp62-shared-budget.md).
+- **2026-12-05, issue 56.** Add template closures: a body sub-program that a package binds as a
+  callable value, entered in a fresh renderer, with no sections or fragments in a body.
+  See [Template closures](decisions/issue-56-template-closures.md).
