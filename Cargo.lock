@@ -3160,6 +3160,7 @@ name = "oxblade-laravel"
 version = "0.3.1"
 dependencies = [
  "laravel-rust",
+ "laravel-rust-core",
  "laravel-rust-database",
  "laravel-vite-rust",
  "oxblade",

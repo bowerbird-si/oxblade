@@ -68,21 +68,20 @@ async fn report(request: Request) -> RecordedView {
 }
 ```
 
-In middleware, insert a fresh `CaptureRenderRecipe::default()` into the request extensions
-and keep a clone before calling `next.run(request).await`. Call `marker.take(&response)`
-afterward. The recipe is available once, only for that response. Use
-`recipe.request_context()` to restore the recorded facts, set its budget to share counters
-or stacks with another render, and pass it to `recipe.render(&context)`. The result is a
+In middleware, call `CaptureRenderRecipe::install(&mut request)?` before
+`next.run(request).await`. Call `marker.take(&response)` afterward. The recipe is available
+once, only for that response in the originating request. Use
+`recipe.with_request_context(|mut context| { ... })` to access the recorded facts, set the
+budget to share counters or stacks, and call `recipe.render(&context)`. The result is a
 `RenderedView` tagged as trusted HTML or plain text. Use `write_to` in a component callback
 to escape the plain-text variant. Replay uses the recipe's request facts and takes the
-budget and its extensions from the supplied context. Replay while the original Laravel
-request context is still active.
+budget and its extensions from the supplied context.
 
 The recipe preserves the fragment and data layers, including trusted markup. Ordinary strings
 stay plain. Creators and composers run again on replay and should be side-effect-free.
 Recording uses an extra copy of the input data, markup and request facts, held until the
-recipe is dropped or the middleware finishes without taking it. Nothing is copied for
-recording without a marker. Returning a bare `View` or rendering a partial never records a
+originating request ends. Retaining a marker or recipe handle does not keep its inputs
+alive. Nothing is copied for recording without a marker. Returning a bare `View` or rendering a partial never records a
 recipe. Laravel 0.2 does not let the adapter distinguish a bare response view from a partial.
 
 ## Register component families

@@ -19,6 +19,7 @@ route-named = []
 
 [dependencies]
 laravel-rust = { version = "0.2", default-features = false }
+laravel_core = { package = "laravel-rust-core", version = "0.2", default-features = false }
 laravel-vite-rust = "0.1.1"
 serde.workspace = true
 oxblade.workspace = true

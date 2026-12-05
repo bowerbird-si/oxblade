@@ -10,6 +10,7 @@ use laravel::{
     http::{IntoResponse, Request, Response},
     view::{Html, View, ViewFinder},
 };
+use laravel_core::{context::Internals, errors::report::PendingError};
 use oxblade::{engine::RequestContext, loader::Source};
 use serde_json::{Map, Value};
 
@@ -17,34 +18,69 @@ use crate::{BladeEngine, RenderedView, engine::request_context, fail, trust::Lay
 
 /// Request extension enabling capture of one successful [RecordedView] render.
 ///
-/// Create a fresh marker in middleware for each request and keep a clone to take the recipe.
-/// An untaken recipe is dropped with the marker. Never share a marker across requests.
-#[derive(Clone, Default)]
-pub struct CaptureRenderRecipe(Arc<Mutex<Slot>>);
+/// Install it in request middleware with [Self::install]. This handle holds no view data.
+#[derive(Clone)]
+pub struct CaptureRenderRecipe(Weak<RequestRecipes>);
+
+#[derive(Default)]
+struct RequestRecipes(Mutex<Slot>);
+
+fn request_recipes() -> Option<Arc<RequestRecipes>> {
+    Some(Context::current()?.request()?.local())
+}
 
 #[derive(Default)]
 enum Slot {
     #[default]
     Empty,
-    Recorded(ResponseKey, Box<RenderRecipe>),
-    Taken,
+    Pending(Arc<()>, Box<CapturedRecipe>),
+    Recorded(Arc<()>, Box<CapturedRecipe>),
+    Taken(Arc<CapturedRecipe>),
 }
 
-// Only a small identity token goes on the response, never the recipe.
-#[derive(Clone)]
-struct ResponseKey(Arc<()>);
+// http::Extensions requires Clone. Copies of the extension deliberately carry no authority.
+struct ResponseKey(Option<Arc<()>>);
+
+impl Clone for ResponseKey {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
 
 impl CaptureRenderRecipe {
-    /// Takes the recipe for this exact response. Subsequent calls return `None`.
+    /// Installs the capture marker for the active Laravel request.
     ///
-    /// An ordinary view, failed render, or different response cannot consume the recipe.
+    /// The framework's typed request-local allocation is the opaque identity nonce.
+    /// The HTTP extension only refers to it weakly, so clones cannot retain a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no active Laravel request.
+    pub fn install(request: &mut Request) -> laravel::Result<Self> {
+        let recipes =
+            request_recipes().ok_or_else(|| fail("capture requires a Laravel request"))?;
+        let marker = Self(Arc::downgrade(&recipes));
+        request.extensions_mut().insert(marker.clone());
+        Ok(marker)
+    }
+
+    fn current_slot(&self) -> Option<Arc<RequestRecipes>> {
+        let recipes = request_recipes()?;
+        self.0.ptr_eq(&Arc::downgrade(&recipes)).then_some(recipes)
+    }
+
+    /// Takes the recipe for this exact response in its originating request.
+    ///
+    /// Subsequent calls, error responses, and responses with copied extensions return `None`.
     pub fn take(&self, response: &Response) -> Option<RenderRecipe> {
-        let response_key = response.extensions().get::<ResponseKey>()?;
-        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(&*slot, Slot::Recorded(key, _) if Arc::ptr_eq(&key.0, &response_key.0))
-            && let Slot::Recorded(_, recipe) = std::mem::replace(&mut *slot, Slot::Taken)
+        let recipes = self.current_slot()?;
+        let response_key = response.extensions().get::<ResponseKey>()?.0.as_ref()?;
+        let mut slot = recipes.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(&*slot, Slot::Recorded(key, _) if Arc::ptr_eq(key, response_key))
+            && let Slot::Recorded(_, recipe) = std::mem::take(&mut *slot)
         {
-            return Some(*recipe);
+            *slot = Slot::Taken(Arc::from(recipe));
+            return Some(RenderRecipe(self.clone()));
         }
         None
     }
@@ -74,39 +110,74 @@ impl RecordedView {
 impl IntoResponse for RecordedView {
     fn into_response(self) -> Response {
         let Self { view, marker } = self;
-        let Some(marker) = marker else {
+        let Some(recipes) = marker.as_ref().and_then(CaptureRenderRecipe::current_slot) else {
             return view.into_response();
         };
         if ACTIVE.with(|active| active.borrow().is_some()) {
             return view.into_response();
         }
-        let key = ResponseKey(Arc::new(()));
-        // Laravel borrows exactly this live View's name buffer during response conversion. No
-        // text comparison, address dereference, or address retained past response conversion.
+        let key = Arc::new(());
+        // Laravel borrows exactly this live View's name buffer during response conversion.
         ACTIVE.with(|active| {
             active.replace(Some(Pending {
                 target: view.name().as_ptr(),
-                slot: Arc::downgrade(&marker.0),
-                key: Some(key.clone()),
+                slot: Arc::downgrade(&recipes),
+                key: Some(Arc::clone(&key)),
             }));
         });
-        let restore = Restore;
+        let attempt = Attempt { recipes, key };
         let mut response = view.into_response();
-        drop(restore);
-        if matches!(
-            &*marker.0.lock().unwrap_or_else(PoisonError::into_inner),
-            Slot::Recorded(recorded, _) if Arc::ptr_eq(&recorded.0, &key.0)
-        ) {
-            response.extensions_mut().insert(key);
-        }
+        attempt.finish(&mut response);
         response
+    }
+}
+
+struct Attempt {
+    recipes: Arc<RequestRecipes>,
+    key: Arc<()>,
+}
+
+impl Attempt {
+    fn finish(&self, response: &mut Response) {
+        // A header error replaces the rendered body with Laravel's PendingError response.
+        // This is not a status test: a view can intentionally render at any status.
+        if response.extensions().get::<PendingError>().is_some() {
+            return;
+        }
+        let mut slot = self
+            .recipes
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if matches!(&*slot, Slot::Pending(key, _) if Arc::ptr_eq(key, &self.key))
+            && let Slot::Pending(key, recipe) = std::mem::take(&mut *slot)
+        {
+            response
+                .extensions_mut()
+                .insert(ResponseKey(Some(Arc::clone(&key))));
+            *slot = Slot::Recorded(key, recipe);
+        }
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        ACTIVE.with(|active| active.replace(None));
+        let mut slot = self
+            .recipes
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if matches!(&*slot, Slot::Pending(key, _) if Arc::ptr_eq(key, &self.key)) {
+            *slot = Slot::Empty;
+        }
     }
 }
 
 struct Pending {
     target: *const u8,
-    slot: Weak<Mutex<Slot>>,
-    key: Option<ResponseKey>,
+    slot: Weak<RequestRecipes>,
+    key: Option<Arc<()>>,
 }
 
 thread_local! {
@@ -114,17 +185,9 @@ thread_local! {
     static ACTIVE: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
 
-struct Restore;
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        ACTIVE.with(|active| active.replace(None));
-    }
-}
-
 pub(crate) struct Capture {
-    slot: Arc<Mutex<Slot>>,
-    key: ResponseKey,
+    slot: Arc<RequestRecipes>,
+    key: Arc<()>,
 }
 
 pub(crate) fn claim(name: &str) -> Option<Capture> {
@@ -142,7 +205,11 @@ pub(crate) fn claim(name: &str) -> Option<Capture> {
         })
     })?;
     if matches!(
-        &*capture.slot.lock().unwrap_or_else(PoisonError::into_inner),
+        &*capture
+            .slot
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
         Slot::Empty
     ) {
         Some(capture)
@@ -152,38 +219,60 @@ pub(crate) fn claim(name: &str) -> Option<Capture> {
 }
 
 impl Capture {
-    pub(crate) fn record(&self, recipe: RenderRecipe) {
-        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+    pub(crate) fn record(&self, recipe: CapturedRecipe) {
+        let mut slot = self.slot.0.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(&*slot, Slot::Empty) {
             #[cfg(test)]
             tests::SNAPSHOTS.set(tests::SNAPSHOTS.get() + 1);
-            *slot = Slot::Recorded(self.key.clone(), Box::new(recipe));
+            *slot = Slot::Pending(self.key.clone(), Box::new(recipe));
         }
     }
 }
 
-/// Owned inputs for a single Blade response, including the original trust and data layers.
+/// A handle to a single response's captured inputs, usable only within the original request.
 ///
-/// Keeping a recipe retains one additional copy of the view data, shared layers, and markup
-/// alongside the response. Take it from [CaptureRenderRecipe] and use it in the same request.
-pub struct RenderRecipe {
+/// The request retains one additional copy of the view data, shared layers, and markup.
+pub struct RenderRecipe(CaptureRenderRecipe);
+
+pub(crate) struct CapturedRecipe {
     pub(crate) engine: BladeEngine,
     pub(crate) data: RecipeData,
 }
 
 impl RenderRecipe {
-    /// Reconstructs the first render's request facts with no shared budget or stack state.
+    fn current(&self) -> laravel::Result<Arc<CapturedRecipe>> {
+        let recipes = self
+            .0
+            .current_slot()
+            .ok_or_else(|| fail("replaying a view requires its original Laravel request"))?;
+        let slot = recipes.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*slot {
+            Slot::Taken(recipe) => Ok(Arc::clone(recipe)),
+            _ => Err(fail("the render recipe is no longer available")),
+        }
+    }
+
+    /// Calls back with the original request facts and no shared budget or stack state.
     ///
-    /// Set the context's budget to share counters and stack state with other renders.
-    pub fn request_context(&self) -> RequestContext<'_> {
-        request_context(
-            self.data.layers(),
-            &self.engine.auth_user,
-            self.data.config.app.env.as_str(),
-            &self.data.session,
-            &self.data.context,
-            self.data.locale.clone(),
-        )
+    /// Set the context's budget inside the callback to share counters and stack state.
+    ///
+    /// # Errors
+    ///
+    /// Fails outside the original Laravel request.
+    pub fn with_request_context<T>(
+        &self,
+        consume: impl for<'a> FnOnce(RequestContext<'a>) -> T,
+    ) -> laravel::Result<T> {
+        let recipe = self.current()?;
+        let data = &recipe.data;
+        Ok(consume(request_context(
+            data.layers(),
+            &recipe.engine.auth_user,
+            data.config.app.env.as_str(),
+            &data.session,
+            &data.context,
+            data.locale.clone(),
+        )))
     }
 
     /// Renders the recorded view and fragment again, with an explicit request context.
@@ -196,16 +285,10 @@ impl RenderRecipe {
     ///
     /// # Errors
     ///
-    /// Fails outside of the original Laravel application, or if the new render fails.
+    /// Fails outside of the original Laravel request, or if the new render fails.
     pub fn render(&self, request: &RequestContext<'_>) -> laravel::Result<RenderedView> {
-        if !Context::current().is_some_and(|context| context.is_request())
-            || !Arc::ptr_eq(&laravel::config(), &self.data.config)
-        {
-            return Err(fail(
-                "replaying a view requires its Laravel request context",
-            ));
-        }
-        self.engine.replay(&self.data, request)
+        let recipe = self.current()?;
+        recipe.engine.replay(&recipe.data, request)
     }
 }
 
@@ -299,67 +382,81 @@ mod tests {
         .with_header("cache-control", "no-store")
     }
 
+    struct DropProbe {
+        _marker: CaptureRenderRecipe,
+        sentinel: Weak<str>,
+    }
+
     #[derive(Clone)]
     struct CaptureMiddleware {
-        drop_probe: Arc<Mutex<Option<Weak<str>>>>,
+        drop_probe: Arc<Mutex<Option<DropProbe>>>,
     }
 
     impl Middleware for CaptureMiddleware {
         async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
             let path = request.path().to_owned();
-            let marker = CaptureRenderRecipe::default();
-            if path != "/unmarked" && path != "/bare-unmarked" {
-                request.extensions_mut().insert(marker.clone());
-            }
+            let marker = if path != "/unmarked" && path != "/bare-unmarked" {
+                Some(CaptureRenderRecipe::install(&mut request)?)
+            } else {
+                None
+            };
             let before = SNAPSHOTS.get();
             let response = next.run(request).await;
             if path == "/marked" {
-                let unrelated = Response::new("other response");
-                assert!(marker.take(&unrelated).is_none());
+                let marker = marker.as_ref().unwrap();
+                let mut unrelated = Response::new("fallback response");
+                *unrelated.extensions_mut() = response.extensions().clone();
+                assert!(
+                    marker.take(&unrelated).is_none(),
+                    "copied extensions authorized fallback"
+                );
                 let recipe = marker.take(&response).expect("recorded response");
                 assert!(marker.take(&response).is_none());
                 assert_eq!(SNAPSHOTS.get(), before + 1);
 
                 // Replay must not use a later framework shared-data snapshot.
                 share("request_value", "request after");
-                let request = recipe.request_context();
-                assert_eq!(
-                    recipe.render(&request).unwrap(),
-                    RenderedView::Html(Html::raw(EXPECTED))
-                );
+                recipe.with_request_context(|request| {
+                    assert_eq!(
+                        recipe.render(&request).unwrap(),
+                        RenderedView::Html(Html::raw(EXPECTED))
+                    );
 
-                let request = RequestContext {
-                    budget: Some(
-                        RenderBudget::new(Limits::default()).with_render_state(RenderState::new()),
-                    ),
-                    ..request
-                };
-                Environment::builder(oxblade::loader::MemoryLoader::new().view(
-                    "push",
-                    "@push('scripts')<script src='child.js'></script>@endpush",
-                ))
-                .build()
-                .render_layers("push", [], &request, None)
-                .unwrap();
-                assert_eq!(
-                    recipe.render(&request).unwrap(),
-                    RenderedView::Html(Html::raw(format!(
-                        "{EXPECTED}<script src='child.js'></script>"
-                    )))
-                );
-                let tight = RequestContext {
-                    budget: Some(RenderBudget::new(Limits {
-                        output: 1,
-                        ..Limits::default()
-                    })),
-                    ..request
-                };
-                assert!(recipe.render(&tight).is_err());
+                    let request = RequestContext {
+                        budget: Some(
+                            RenderBudget::new(Limits::default())
+                                .with_render_state(RenderState::new()),
+                        ),
+                        ..request
+                    };
+                    Environment::builder(oxblade::loader::MemoryLoader::new().view(
+                        "push",
+                        "@push('scripts')<script src='child.js'></script>@endpush",
+                    ))
+                    .build()
+                    .render_layers("push", [], &request, None)
+                    .unwrap();
+                    assert_eq!(
+                        recipe.render(&request).unwrap(),
+                        RenderedView::Html(Html::raw(format!(
+                            "{EXPECTED}<script src='child.js'></script>"
+                        )))
+                    );
+                    let tight = RequestContext {
+                        budget: Some(RenderBudget::new(Limits {
+                            output: 1,
+                            ..Limits::default()
+                        })),
+                        ..request
+                    };
+                    assert!(recipe.render(&tight).is_err());
+                })?;
             } else if path == "/untaken" {
                 let sentinel: Arc<str> = "recipe-only drop sentinel".into();
                 let weak = Arc::downgrade(&sentinel);
                 {
-                    let mut slot = marker.0.lock().unwrap();
+                    let recipes = marker.as_ref().unwrap().current_slot().unwrap();
+                    let mut slot = recipes.0.lock().unwrap();
                     let Slot::Recorded(_, recipe) = &mut *slot else {
                         panic!("expected an untaken recipe");
                     };
@@ -367,9 +464,12 @@ mod tests {
                 }
                 assert_eq!(SNAPSHOTS.get(), before + 1);
                 assert!(weak.upgrade().is_some());
-                *self.drop_probe.lock().unwrap() = Some(weak);
+                *self.drop_probe.lock().unwrap() = Some(DropProbe {
+                    _marker: marker.unwrap(),
+                    sentinel: weak,
+                });
             } else {
-                assert!(marker.take(&response).is_none());
+                assert!(marker.and_then(|marker| marker.take(&response)).is_none());
                 assert_eq!(SNAPSHOTS.get(), before, "unexpected recipe for {path}");
             }
             Ok(response)
@@ -492,6 +592,7 @@ mod tests {
                         .unwrap()
                         .as_ref()
                         .unwrap()
+                        .sentinel
                         .upgrade()
                         .is_none(),
                     "response retained the untaken recipe after the request ended"
@@ -517,14 +618,13 @@ mod tests {
 
     impl Middleware for PlainTextMiddleware {
         async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
-            let marker = CaptureRenderRecipe::default();
-            request.extensions_mut().insert(marker.clone());
+            let marker = CaptureRenderRecipe::install(&mut request)?;
             let response = next.run(request).await;
             let recipe = marker.take(&response).expect("recorded plain-text view");
 
             // Even a later extension configuration that enables HTML cannot upgrade the recipe.
             self.0.store(false, Ordering::SeqCst);
-            let rendered = recipe.render(&recipe.request_context())?;
+            let rendered = recipe.with_request_context(|facts| recipe.render(&facts))??;
             assert_eq!(rendered, RenderedView::PlainText("<b>plain</b>".into()));
 
             let parent = Environment::builder(
@@ -581,5 +681,146 @@ mod tests {
         let response = app.get("/plain").await;
         response.assert_ok();
         assert_eq!(response.text(), "<b>plain</b>");
+    }
+
+    #[derive(Default)]
+    struct Retained {
+        taken: Option<(Context, RenderRecipe)>,
+        untaken: Option<(Context, CaptureRenderRecipe, Response)>,
+    }
+
+    #[derive(Clone, Default)]
+    struct RetainAcrossRequests(Arc<Mutex<Retained>>);
+
+    impl Middleware for RetainAcrossRequests {
+        async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+            let path = request.path().to_owned();
+            let marker = CaptureRenderRecipe::install(&mut request)?;
+            laravel::context::add("probe", path.as_str());
+            let response = next.run(request).await;
+            let mut retained = self.0.lock().unwrap();
+            match path.as_str() {
+                "/taken" => {
+                    let recipe = marker.take(&response).unwrap();
+                    recipe.with_request_context(|facts| {
+                        assert_eq!(facts.context.get("probe").unwrap().as_str(), Some("/taken"));
+                    })?;
+                    retained.taken = Some((Context::current().unwrap(), recipe));
+                }
+                "/untaken" => {
+                    assert!(response.extensions().get::<ResponseKey>().is_some());
+                    retained.untaken = Some((Context::current().unwrap(), marker, response));
+                    return Ok(Response::new("held for test"));
+                }
+                "/later" => {
+                    let (_, recipe) = retained.taken.as_ref().unwrap();
+                    assert!(
+                        recipe
+                            .with_request_context(|_| panic!("exposed recorded facts"))
+                            .is_err()
+                    );
+                    assert!(recipe.render(&RequestContext::default()).is_err());
+                    let (_, marker, response) = retained.untaken.as_ref().unwrap();
+                    assert!(marker.take(response).is_none());
+                    *retained = Retained::default();
+                }
+                _ => unreachable!(),
+            }
+            Ok(response)
+        }
+    }
+
+    async fn probe(request: Request) -> RecordedView {
+        RecordedView::new(view("probe", ()), &request)
+    }
+
+    #[tokio::test]
+    async fn another_request_cannot_take_replay_or_read_recorded_facts() {
+        let root = tempfile::tempdir().unwrap();
+        let views = root.path().join("resources/views");
+        fs::create_dir_all(&views).unwrap();
+        fs::write(
+            views.join("probe.blade.html"),
+            "@context('probe'){{ value }}@endcontext",
+        )
+        .unwrap();
+        let middleware = RetainAcrossRequests::default();
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_middleware(move |global, _| {
+                global.append(middleware.clone());
+            })
+            .with_views(|views, _| {
+                views.engine("blade.html", BladeEngine::new());
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    routes.get("/taken", probe);
+                    routes.get("/untaken", probe);
+                    routes.get("/later", probe);
+                });
+            })
+            .create();
+
+        for (path, expected) in [
+            ("/taken", "/taken"),
+            ("/untaken", "held for test"),
+            ("/later", "/later"),
+        ] {
+            let response = app
+                .get(path)
+                .header("x-request-id", "shared-request-id")
+                .await;
+            response.assert_ok();
+            assert_eq!(response.text(), expected);
+        }
+    }
+
+    async fn header_probe(mut request: Request) -> laravel::Result<Response> {
+        let marker = CaptureRenderRecipe::install(&mut request)?;
+        let failed = RecordedView::new(
+            view("probe", ()).with_header("invalid header name", "bad"),
+            &request,
+        )
+        .into_response();
+        assert_eq!(failed.status().as_u16(), 500);
+        assert!(failed.extensions().get::<PendingError>().is_some());
+        assert!(marker.take(&failed).is_none());
+        let recipes = marker.current_slot().unwrap();
+        assert!(matches!(*recipes.0.lock().unwrap(), Slot::Empty));
+
+        let valid = RecordedView::new(view("probe", ()).with_status(500), &request).into_response();
+        assert_eq!(valid.status().as_u16(), 500);
+        assert_eq!(
+            marker
+                .take(&valid)
+                .unwrap()
+                .render(&RequestContext::default())?,
+            RenderedView::Html(Html::raw("deliberate error page"))
+        );
+        Ok(valid)
+    }
+
+    #[tokio::test]
+    async fn header_failure_discards_capture_but_intentional_error_status_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let views = root.path().join("resources/views");
+        fs::create_dir_all(&views).unwrap();
+        fs::write(views.join("probe.blade.html"), "deliberate error page").unwrap();
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_views(|views, _| {
+                views.engine("blade.html", BladeEngine::new());
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    routes.get("/headers", header_probe);
+                });
+            })
+            .create();
+
+        let response = app.get("/headers").await;
+        response.assert_status(500);
+        response.assert_see_html("deliberate error page");
     }
 }

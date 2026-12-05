@@ -28,7 +28,7 @@ use crate::{
     input,
     nested::{RenderedView, take_pending_render},
     pagination::{PaginationRuntime, template_value},
-    recipe::{Capture, RecipeData, RenderRecipe},
+    recipe::{Capture, CapturedRecipe, RecipeData},
     trust::{Layers, data_field},
     views::{EachInput, Operation, VIEW_OPERATION, operation_response, take_each_input},
 };
@@ -717,7 +717,7 @@ impl BladeEngine {
             && input::validate_map(&session).is_ok()
             && input::validate_map(&context).is_ok()
         {
-            capture.record(RenderRecipe {
+            capture.record(CapturedRecipe {
                 engine: self.for_replay(),
                 data: RecipeData {
                     name: name.into(),
