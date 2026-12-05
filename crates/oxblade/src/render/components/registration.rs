@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::{decode, snake_case};
-use crate::extend::StackContext;
+use crate::extend::{DirectiveSource, Site, StackContext};
 
 type Constructor =
     for<'a> fn(ValueMap<'a>, &ComponentServices) -> Result<Option<Box<dyn ComponentInstance>>>;
@@ -102,6 +102,7 @@ pub struct ComponentContext<'cx, 'a> {
     services: &'cx ComponentServices,
     stacks: StackContext<'cx>,
     request: &'cx crate::engine::RequestContext<'a>,
+    opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
 }
 
 impl<'cx, 'a> ComponentContext<'cx, 'a> {
@@ -112,6 +113,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
         services: &'cx ComponentServices,
         stacks: StackContext<'cx>,
         request: &'cx crate::engine::RequestContext<'a>,
+        opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
     ) -> Self {
         Self {
             attributes,
@@ -120,6 +122,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
             services,
             stacks,
             request,
+            opener,
         }
     }
 
@@ -146,6 +149,16 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     /// Returns the request facts for this render, using defaults if none were supplied.
     pub fn request(&self) -> &'cx crate::engine::RequestContext<'a> {
         self.request
+    }
+
+    /// Identifies the calling component tag's opener using the same key derivation
+    /// as [`DirectiveContext::site`](crate::extend::DirectiveContext::site).
+    ///
+    /// For an alias or dynamic component this is the tag in the caller, not
+    /// the resolved component's view. Returns `None` if Rust invoked the component
+    /// directly without a tag.
+    pub fn site(&self) -> Option<Site> {
+        self.opener.map(|(source, offset)| source.site(offset))
     }
 
     /// Reads the rendered default and named slots.

@@ -293,7 +293,7 @@ impl DirectiveOutput<'_> {
     }
 }
 
-/// The source location of a registered function directive's opener.
+/// The source location of a function directive or component tag opener.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Site {
@@ -327,7 +327,7 @@ impl<'a> DirectiveSource<'a> {
         }
     }
 
-    fn site(&self, offset: u32) -> Site {
+    pub(crate) fn site(&self, offset: u32) -> Site {
         let name = self.loader_key.unwrap_or(&self.source.name);
         let revision = self
             .revision

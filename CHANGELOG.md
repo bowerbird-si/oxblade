@@ -6,6 +6,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Identify component tag openers across renders and workers with `ComponentContext::site()`.
+  Components invoked directly from Rust have no opener.
+
 ## [0.3.1] - 2026-12-05
 
 ### Added

@@ -368,6 +368,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 })
                 .flatten();
             let request = effective.as_deref().unwrap_or(self.request);
+            let opener = state.directive_source.map(|source| (source, span.start));
             let buffer = match (target, class) {
                 (Target::Anonymous(source, key) | Target::Legacy(source, key), None) => eval
                     .with_component_view(data, incoming, |eval| {
@@ -388,6 +389,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &self.env.component_services,
                         self.stack_context(1),
                         request,
+                        opener,
                     );
                     for (field, value) in instance.view_data(&context)? {
                         if data.contains_key(&field) {
@@ -411,6 +413,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 services,
                                 stacks,
                                 request,
+                                opener,
                             );
                             instance.render(&context, output)
                         },
@@ -431,6 +434,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 services,
                                 stacks,
                                 request,
+                                opener,
                             );
                             render(&name, &name[suffix_start..], &context, output)
                                 .map(ComponentRender::from)

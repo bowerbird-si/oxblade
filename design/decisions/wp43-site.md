@@ -1,10 +1,15 @@
-# WP43 — Stable function directive opener sites
+# WP43 — Stable directive and component opener sites
 
 Inline, eager block and lazy block function callbacks can read an owned `Site`
 from `DirectiveContext::site()`. It identifies the opener, not the invocation
 or closer. Loop iterations share a key. Includes and components use their own
 view identity, and standalone and inline execution of a region share the
 enclosing view's identity.
+
+Class and prefix component callbacks get the calling tag's opener through
+`ComponentContext::site()`, including for namespaced tags, aliases and
+`<x-dynamic-component>`. Direct calls from Rust via
+`Environment::render_component` have no tag and return `None`.
 
 The key is the full lowercase hexadecimal BLAKE3 digest of the following
 byte sequence:

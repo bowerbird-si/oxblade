@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use oxblade::{
     engine::Environment,
     error::Result,
-    extend::Site,
+    extend::{ComponentContext, Output, PrefixComponentRender, Site},
     loader::{Loader, MemoryLoader, Source, missing_view},
     region::{RegionState, Registration},
 };
@@ -181,4 +181,132 @@ fn standalone_region_keeps_the_owning_view_site() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0], seen[1]);
+}
+
+fn with_component_sites(loader: MemoryLoader) -> Environment<MemoryLoader> {
+    Environment::builder(loader)
+        .tag_namespace("wire", "fixture")
+        .unwrap()
+        .component_prefix("fixture", |_, _, cx, out| {
+            out.escaped(cx.site().as_ref().map_or("no tag", Site::key))?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .directive_fn("site_key", |_, out, cx| out.escaped(cx.site().key()))
+        .unwrap()
+        .build()
+}
+
+#[test]
+fn component_sites_distinguish_tags_directives_and_source_revisions() {
+    let source = "<wire:item />|<x-fixture-item />|@site_key";
+    let build = |source| {
+        with_component_sites(
+            MemoryLoader::new()
+                .view("page", source)
+                .view("caller", "@include('page')"),
+        )
+    };
+    let env = build(source);
+    let render = |env: &Environment<_>, view| env.render(view, Default::default()).unwrap();
+    let original = render(&env, "page");
+    let keys: Vec<_> = original.split('|').collect();
+    assert_eq!(keys.len(), 3);
+    assert!(keys.iter().all(|key| key.len() == 64));
+    assert_ne!(keys[0], keys[1]);
+    assert_ne!(keys[0], keys[2]);
+    assert_ne!(keys[1], keys[2]);
+    assert_eq!(original, render(&env, "page"));
+    assert_eq!(original, render(&build(source), "caller"));
+
+    let edited = render(
+        &build("<b/><wire:item />|<x-fixture-item />|@site_key"),
+        "page",
+    );
+    assert_ne!(
+        keys[0],
+        edited
+            .strip_prefix("<b/>")
+            .unwrap()
+            .split('|')
+            .next()
+            .unwrap()
+    );
+    assert_eq!(
+        env.render_component("fixture-item", Default::default())
+            .unwrap(),
+        "no tag"
+    );
+}
+
+#[test]
+fn dynamic_components_use_their_own_tag_openers() {
+    let env = with_component_sites(MemoryLoader::new().view(
+        "page",
+        r#"<x-dynamic-component component="fixture-item" />|<x-dynamic-component component="fixture-item" />"#,
+    ));
+    let render = || env.render("page", Default::default()).unwrap();
+    let original = render();
+    let (first, second) = original.split_once('|').unwrap();
+    assert_eq!(first.len(), 64);
+    assert_eq!(second.len(), 64);
+    assert_ne!(first, second);
+    assert_eq!(original, render());
+}
+
+#[derive(serde::Deserialize, oxblade::Shape)]
+struct SiteComponent {
+    #[serde(default)]
+    tagless: String,
+}
+
+#[derive(serde::Serialize)]
+struct SiteView {
+    opener: String,
+}
+
+#[oxblade::component("site-component")]
+impl SiteComponent {
+    fn view(&self, cx: &ComponentContext<'_, '_>) -> SiteView {
+        SiteView {
+            opener: cx
+                .site()
+                .as_ref()
+                .map_or(self.tagless.as_str(), Site::key)
+                .to_owned(),
+        }
+    }
+
+    fn render(&self, cx: &ComponentContext<'_, '_>, out: &mut Output) -> Result<()> {
+        let site = cx.site();
+        let key = site.as_ref().map_or(self.tagless.as_str(), Site::key);
+        assert_eq!(cx.data()["opener"].display()?, key);
+        out.escaped(key)
+    }
+}
+
+#[test]
+fn class_components_and_aliases_use_the_caller_tag_when_present() {
+    let env = Environment::builder(
+        MemoryLoader::new().view("page", "<x-site-component></x-site-component>|<x-alias />"),
+    )
+    .component(SiteComponent::OXBLADE_COMPONENT)
+    .alias_component("site-component", "alias")
+    .build();
+    let render = || env.render("page", Default::default()).unwrap();
+    let output = render();
+    let (direct, alias) = output.split_once('|').unwrap();
+    assert_eq!(direct.len(), 64);
+    assert_eq!(alias.len(), 64);
+    assert_ne!(direct, alias);
+    assert_eq!(output, render());
+    assert_eq!(
+        env.render_component(
+            "alias",
+            [("tagless".into(), oxblade::value::Value::string("no tag"))]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap(),
+        "no tag"
+    );
 }
