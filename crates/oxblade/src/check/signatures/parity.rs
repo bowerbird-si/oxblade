@@ -122,6 +122,7 @@ fn method_checked(ty: &Ty, name: &str) -> bool {
                     item: Ty::Int,
                     list: !keyed,
                     map_key: keyed.then_some(Ty::String),
+                    positions: None,
                 };
                 collection_signature(name, 0, &collection).is_some()
                     || crate::collections::method_arity(name).is_some()

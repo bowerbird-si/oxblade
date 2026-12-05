@@ -201,6 +201,9 @@ fn helper(name: &str) -> Option<Builtin> {
         }
         "php::array_key_exists" => a(2, vec![Any, Any], Bool),
         "php::array_slice" => a(2, vec![Any, Any, Any, Any], Any),
+        "php::array_keys" => a(1, vec![Any], Ty::list(Any)),
+        "php::collection_chunk" => a(2, vec![Any, Any, Any], Ty::list(Any)),
+        "php::collection_entries" => a(1, vec![Any], Ty::list(Tuple(vec![Any, Any]))),
         "php::array_fill" => a(3, vec![Any, Any, Any], Any),
         "php::array_column" => a(2, vec![Any, Any, Any], Any),
         "php::json_decode" => a(1, vec![Any, Any, Any, Any], Any),
@@ -729,6 +732,7 @@ struct Collection {
     item: Ty,
     list: bool,
     map_key: Option<Ty>,
+    positions: Option<Vec<Ty>>,
 }
 
 impl Collection {
@@ -738,6 +742,40 @@ impl Collection {
             (Some(key), false) => key.clone(),
             (None, _) => Ty::Int,
         }
+    }
+
+    fn combined(&self, name: &str, other: Self) -> Ty {
+        if let (Some(left), Some(right)) = (&self.positions, &other.positions)
+            && left.len().saturating_add(right.len()) <= 128
+        {
+            // Ordered list operations can prove the types selected by first/last and indexing.
+            let items = match name {
+                "union" => left
+                    .iter()
+                    .cloned()
+                    .chain(right.iter().skip(left.len()).cloned())
+                    .collect(),
+                "replace" => {
+                    let len = right.len();
+                    right.iter().chain(left.iter().skip(len)).cloned().collect()
+                }
+                _ => left.iter().chain(right).cloned().collect(),
+            };
+            return Ty::ListLiteral(items);
+        }
+        let item = union(self.item.clone(), other.item);
+        if name == "concat" {
+            return self.preserving(item);
+        }
+
+        let mut result = Ty::Infer;
+        if self.list && other.list {
+            result = Ty::list(item.clone());
+        }
+        if self.map_key.is_some() || other.map_key.is_some() {
+            result = union(result, Ty::map(Ty::String, item));
+        }
+        result
     }
 
     fn preserving(&self, item: Ty) -> Ty {
@@ -761,27 +799,32 @@ impl Run<'_, '_> {
                 list: true,
                 item: *item,
                 map_key: None,
+                positions: None,
             },
             Ty::ListLiteral(items) | Ty::Tuple(items) => Collection {
                 list: true,
-                item: items.into_iter().reduce(union).unwrap_or(Ty::Infer),
+                item: items.iter().cloned().reduce(union).unwrap_or(Ty::Infer),
                 map_key: None,
+                positions: Some(items),
             },
             Ty::Map(key, item) => Collection {
                 list: false,
                 item: *item,
                 map_key: Some(*key),
+                positions: None,
             },
             Ty::Record(fields) => Collection {
                 list: false,
                 item: fields.into_values().reduce(union).unwrap_or(Ty::Infer),
                 map_key: Some(Ty::String),
+                positions: None,
             },
             Ty::Union(types) => {
                 let mut types = types.iter();
                 let mut combined = self.collection_shape_bounded(types.next()?, remaining)?;
                 for ty in types {
                     let branch = self.collection_shape_bounded(ty, remaining)?;
+                    combined.positions = None;
                     combined.list |= branch.list;
                     combined.item = union(combined.item, branch.item);
                     if let Some(key) = branch.map_key {
@@ -912,8 +955,8 @@ impl Run<'_, '_> {
             let bound = self.expr(callee, env);
             return self.call_value(bound, &args.values, span, env);
         };
-        let name = path.join("::");
-        if name == "todo" {
+        let name = env.resolve_path(path);
+        if name == "todo" || path.as_slice() == ["todo"] {
             self.arguments(&args.values, env);
             self.error("migration-todo", span, "unresolved migration TODO");
             return Ty::Error;
@@ -925,7 +968,8 @@ impl Run<'_, '_> {
         if let Some(signature) = env.helpers.get(&name).cloned() {
             return self.check_signature(&name, &signature, &args.values, span, env);
         }
-        if path.len() == 1 && env.runtime_component_callables {
+        if path.len() == 1 && !env.aliases.contains_key(&path[0]) && env.runtime_component_callables
+        {
             self.arguments(&args.values, env);
             self.unchecked(
                 "runtime-component-call",
@@ -1573,6 +1617,18 @@ impl Run<'_, '_> {
                     }
                     actual
                 }
+                Some(Param::Collection) => {
+                    let actual = self.expr(arg, env);
+                    if self.collection_shape(&actual).is_none() {
+                        self.require(
+                            &actual,
+                            &Union(vec![Ty::list(Any), Ty::map(Any, Any)]),
+                            arg.span,
+                            "argument-type",
+                        );
+                    }
+                    actual
+                }
                 Some(Param::Typed(expected)) => {
                     let actual = if index == 1
                         && let Some(initial) = &reduce_initial
@@ -1593,6 +1649,26 @@ impl Run<'_, '_> {
         let result = match signature.output {
             Output::Fixed(ty) => ty,
             Output::Preserved => preserved,
+            Output::Combined => {
+                let other = outputs
+                    .first()
+                    .and_then(|ty| self.collection_shape(ty))
+                    .unwrap_or(Collection {
+                        item: Any,
+                        list: true,
+                        map_key: Some(Ty::String),
+                        positions: None,
+                    });
+                collection.combined(name, other)
+            }
+            Output::CombinedKeys => {
+                self.require(item, &Union(vec![String, Int]), span, "collection-key");
+                let values = outputs
+                    .first()
+                    .and_then(|ty| self.collection_shape(ty))
+                    .map_or(Any, |other| other.item);
+                Ty::map(String, values)
+            }
             Output::Map => collection.preserving(selected),
             Output::Values => Ty::list(item.clone()),
             Output::Groups | Output::Keyed => {
@@ -1618,12 +1694,28 @@ impl Run<'_, '_> {
                 |default| union(item.clone(), default.clone()),
             ),
             Output::First => {
+                let edge = matches!(name, "first" | "last");
+                if edge
+                    && (args.is_empty() || outputs.first() == Some(&Null))
+                    && let Some(positions) = &collection.positions
+                {
+                    return Some(
+                        if name == "first" {
+                            positions.first()
+                        } else {
+                            positions.last()
+                        }
+                        .or_else(|| outputs.get(1))
+                        .cloned()
+                        .unwrap_or(Null),
+                    );
+                }
                 self.unchecked(
                     "collection-element",
                     span,
                     "collection may have no matching element at runtime",
                 );
-                if matches!(name, "first" | "last") {
+                if edge {
                     outputs.get(1).map_or_else(
                         || item.clone(),
                         |default| union(item.clone(), default.clone()),
@@ -1641,6 +1733,7 @@ impl Run<'_, '_> {
                         list: true,
                         map_key: collection.map_key.clone(),
                         item: item.clone(),
+                        positions: None,
                     }
                     .preserving(item.clone()),
                 };
@@ -1950,6 +2043,7 @@ impl Run<'_, '_> {
 
 enum Param {
     Typed(Ty),
+    Collection,
     Selector,
     Mapper,
     SpreadMapper,
@@ -1966,6 +2060,8 @@ enum Param {
 enum Output {
     Fixed(Ty),
     Preserved,
+    Combined,
+    CombinedKeys,
     Map,
     Values,
     Groups,
@@ -2098,12 +2194,9 @@ fn collection_signature(
             )],
             Preserved,
         ),
-        "merge" | "concat" | "union" | "diff" | "intersect" | "diff_keys" | "intersect_by_keys" => {
-            (
-                vec![Typed(Ty::Union(vec![Ty::list(Any), Ty::map(Any, Any)]))],
-                Preserved,
-            )
-        }
+        "merge" | "concat" | "union" | "replace" => (vec![Collection], Combined),
+        "combine" => (vec![Collection], CombinedKeys),
+        "diff" | "intersect" | "diff_keys" | "intersect_by_keys" => (vec![Collection], Preserved),
         "zip" | "cross_join" => (vec![], Zip),
         _ => return None,
     };

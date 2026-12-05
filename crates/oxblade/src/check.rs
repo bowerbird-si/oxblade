@@ -140,6 +140,13 @@ pub trait Resolver {
     /// Resolves an include or layout name.
     fn include(&self, name: &str) -> Option<&Template>;
 
+    /// Reports whether a failed lookup proves that this view source does not exist.
+    ///
+    /// Return false for names that the runtime can resolve outside the checker catalogue.
+    fn has_complete_view_sources(&self, _name: &str) -> bool {
+        false
+    }
+
     /// Resolves a component tag or legacy component name.
     fn component(&self, name: &str) -> Option<ComponentDefinition<'_>>;
 

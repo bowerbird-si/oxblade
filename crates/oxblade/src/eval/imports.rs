@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 
-pub(super) fn register(tree: &str, prefix: &str, aliases: &mut IndexMap<String, String>) {
+pub(crate) fn register(tree: &str, prefix: &str, aliases: &mut IndexMap<String, String>) {
     if let Some((root, branches)) = tree.split_once('{')
         && let Some(branches) = branches.trim().strip_suffix('}')
     {

@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use oxblade::{
     ast::Template,
     check::{
-        Checker, ClassComponentCheck, ComponentDefinition, Diagnostic, DiagnosticKind, Resolver,
-        Scope, Signature,
+        Checker, ClassComponentCheck, ComponentDefinition, DiagnosticKind, Resolver, Scope,
+        Signature,
     },
     shape::{Shape, TypeDesc, TypeRegistry},
     span::SourceMap,
@@ -43,6 +43,10 @@ impl Resolver for FixtureResolver<'_> {
             template: Some(template),
             ..Default::default()
         })
+    }
+
+    fn has_complete_view_sources(&self, _: &str) -> bool {
+        true
     }
 
     fn has_runtime_component(&self, name: &str) -> bool {
@@ -118,10 +122,21 @@ fn rendered_corpus_has_no_checker_errors() {
                     .map(|(name, value)| (name.clone(), fixture_type(value)))
                     .collect::<BTreeMap<_, _>>(),
             );
-            match render_case_view(env, case, data, settings, fragment) {
-                Ok(_) => {}
-                Err(_) if matches!(case.expected, Expected::Error(_)) => return Ok(()),
-                Err(error) => return Err(format!("render failed: {error}")),
+            match (
+                &case.expected,
+                render_case_view(env, case, data, settings, fragment),
+            ) {
+                (Expected::Html(_), Ok(_)) => {}
+                (Expected::Error(category), Err(error))
+                    if error_category(&error) == Some(category.as_str()) =>
+                {
+                    return Ok(());
+                }
+                (_, result) => {
+                    return Err(format!(
+                        "render outcome differs from the fixture: {result:?}"
+                    ));
+                }
             }
             let loader = CaseLoader(case);
             let mut sources = SourceMap::new();
@@ -205,14 +220,20 @@ fn rendered_corpus_has_no_checker_errors() {
             // as discovered sources with available shape information layered onto the root.
             let report = checker.check_all_views([], [("template", &resolver.views["template"])]);
             checked += 1;
-            for diagnostic in report
+            let mut actual = report
                 .diagnostics
                 .iter()
-                .filter(|d| d.kind == DiagnosticKind::Error && !known_error(&case.id, d))
-            {
+                .filter(|diagnostic| diagnostic.kind == DiagnosticKind::Error)
+                .map(|diagnostic| (diagnostic.code, diagnostic.message.as_str()))
+                .collect::<Vec<_>>();
+            actual.sort_unstable();
+            let mut expected = expected_checker_errors(&case.id).to_vec();
+            expected.sort_unstable();
+            if actual != expected {
                 failures.push(format!(
-                    "{}: [{}] {}",
-                    case.id, diagnostic.code, diagnostic.message
+                    "{}: expected {expected:?}, found {actual:?}\n{}",
+                    case.id,
+                    report.render(&sources),
                 ));
             }
             Ok(())
@@ -233,13 +254,14 @@ fn rendered_corpus_has_no_checker_errors() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-// Match a specific diagnostic, not a skipped fixture: all other errors in these
-// cases must still fail the test. The decision record explains each limitation.
-fn known_error(case: &str, diag: &Diagnostic) -> bool {
-    let code = diag.code;
-    let message = diag.message.as_str();
-    let matches =
-        |expected_code, expected_message| (code, message) == (expected_code, expected_message);
+// These are intentional differences between static checking and a successful render on one input.
+// Compare the whole multiset of error codes and messages: a missing, repeated, or extra error fails.
+fn expected_checker_errors(case: &str) -> &'static [(&'static str, &'static str)] {
+    const DEBUG: (&str, &str) = ("debug-directive", "debug directive remains in the template");
+    const OPTION_EQ: (&str, &str) = (
+        "operator-types",
+        "Eq cannot combine Option<String> and String",
+    );
     if let Some(case) = case.strip_prefix("compiler-whitespace/") {
         let suffixes = [
             "cr",
@@ -256,135 +278,52 @@ fn known_error(case: &str, diag: &Diagnostic) -> bool {
             case.strip_prefix(base)
                 .is_some_and(|suffix| suffixes.contains(&suffix))
         };
+        // Production policy forbids debug directives even in an inactive branch.
         if variant("inactive-debug-") {
-            return matches("debug-directive", "debug directive remains in the template");
+            return &[DEBUG, DEBUG];
         }
+        // A statically named non-optional include is checked independently of its guard.
         if variant("include-when-") || variant("include-unless-") {
-            return matches("missing-include", "cannot resolve template absent");
-        }
-        if variant("legacy-component-first-") || variant("legacy-component-slot-") {
-            return matches(
-                "unknown-component-slot",
-                "`<x-box>` has no named slot `heading`",
-            ) || matches("unknown-name", "unknown name `heading`");
-        }
-        if variant("unset-") {
-            return matches("unknown-name", "`label` was unset");
-        }
-        if variant("use-") {
-            return matches("unknown-helper", "unknown helper `ops::headline`");
+            return &[("missing-include", "cannot resolve template absent")];
         }
     }
     match case {
-        "compiler/legacy-component-first-matching-terminator" | "directives/component-first" => {
-            matches(
-                "unknown-component-slot",
-                "`<x-box>` has no named slot `title`",
-            ) || matches("unknown-name", "unknown name `title`")
-        }
-        "components/bound-names-and-slot-scope" => {
-            matches(
-                "unknown-component-slot",
-                "`<x-example>` has no named slot `comment`",
-            ) || matches(
-                "unknown-component-slot",
-                "`<x-example>` has no named slot `empty`",
-            ) || code == "unknown-name"
-                && [
-                    "unknown name `left_sidebar`",
-                    "unknown name `comment`",
-                    "unknown name `empty`",
-                ]
-                .contains(&message)
-        }
-        "components/class-skips-slots" => {
-            matches("unknown-name", "unknown name `label`")
-                || matches("unknown-name", "unknown name `component`")
-        }
-        "components/legacy-slot-forms" => {
-            matches(
-                "unknown-component-slot",
-                "`<x-card>` has no named slot `footer`",
-            ) || matches(
-                "unknown-component-slot",
-                "`<x-card>` has no named slot `heading`",
-            ) || code == "unknown-name"
-                && [
-                    "unknown name `caption`",
-                    "unknown name `heading`",
-                    "unknown name `footer`",
-                ]
-                .contains(&message)
-        }
-        "directives/break-depth" | "directives/continue-depth" => {
-            matches("condition-type", "condition must be Bool, found Int")
-        }
-        "directives/dump-and-dd-in-inactive-branch" => {
-            matches("debug-directive", "debug directive remains in the template")
-        }
-        "directives/each-raw-fallback" => matches("unknown-name", "unknown name `label`"),
-        "directives/unset" => matches("unknown-name", "`x` was unset"),
-        "directives/use" => matches("unknown-helper", "unknown helper `words::headline`"),
-        "examples/h07-dynamic-and-legacy-components" | "spec-by-example/e13-dynamic" => matches(
-            "unknown-component-slot",
-            "`<x-components.demo-alert>` has no named slot `title`",
-        ),
-        "formatting/number-locales-and-spelling" => {
-            matches(
+        "directives/dump-and-dd-in-inactive-branch" => &[DEBUG, DEBUG],
+        // The checker never runs should_render. It checks the first alert's view
+        // without a label, although the constructor gate skips that tag in this fixture.
+        "components/class-skips-slots" => &[("unknown-name", "unknown name `label`")],
+        // The same hook skips the alert before it tries to load the known missing source.
+        // The static contract still requires that source for any invocation that renders.
+        "directives/component-skips-slot" => &[(
+            "missing-class-view",
+            "class component `<x-alert>` cannot resolve view `components.alert`",
+        )],
+        // A successful sample does not rule out false from these fallible formatting helpers.
+        "formatting/number-locales-and-spelling" => &[
+            (
                 "operator-types",
                 "Add cannot combine String | Bool and String",
-            ) || matches(
+            ),
+            (
                 "operator-types",
                 "Add cannot combine String | Bool and String | Bool",
-            )
-        }
-        "formatting/php-escaping-and-codecs" => matches(
+            ),
+        ],
+        "formatting/php-escaping-and-codecs" => &[(
             "operator-types",
             "Add cannot combine String and String | Bool",
-        ),
-        "issue-31/prop-echo-branches" => {
-            matches("branch-type", "branch types String and Bool differ")
-        }
-        "issue-31/untyped-props" => {
-            matches("branch-type", "branch types String and Int differ")
-                || matches(
-                    "literal-prop-type",
-                    "literal `2rem` cannot be parsed as Int; use a bound attribute for an expression",
-                )
-        }
-        "spec-by-example/e06-strings" => matches("unknown-field", "no field `year` on `Date`"),
-        "spec-by-example/e19-inject-use" => {
-            matches("unknown-helper", "unknown helper `icon_map::tint`")
-        }
-        "spec-syntax/05-panel" | "spec-syntax/11-alpine" | "spec-syntax/15-ws" => matches(
-            "operator-types",
-            "Eq cannot combine Option<String> and String",
-        ),
-        "spec-syntax/06-header" => {
-            matches(
-                "operator-types",
-                "Eq cannot combine Option<String> and String",
-            ) || matches(
-                "component-prop-type",
-                "`<x-ui.page-header>` prop `crumbs` expects list literal, found list literal",
-            ) || matches("index-bounds", "index 0 is out of bounds")
-        }
-        "whitespace/w06-named-slot-trim-cr"
-        | "whitespace/w06-named-slot-trim-crlf"
-        | "whitespace/w06-named-slot-trim-lf"
-        | "whitespace/w11-slot-adjacency-cr"
-        | "whitespace/w11-slot-adjacency-crlf"
-        | "whitespace/w11-slot-adjacency-lf" => {
-            matches(
-                "unknown-component-slot",
-                "`<x-tag>` has no named slot `head`",
-            ) || matches("unknown-name", "unknown name `head`")
-        }
-        "wp23/attribute-bag" => matches("migration-todo", "unresolved migration TODO"),
-        "wp39/mixed-attribute-keys" => matches(
-            "argument-type",
-            "expected Option<Text | Html | Bool | List<Any> | Map<Int | String, Any>>, found Slot | Map<Int | String, String | Bool>",
-        ),
-        _ => false,
+        )],
+        // PHP-style mixed arms may render for these inputs, but Rust expressions require
+        // compatible branch types. php::echo does not change the type rules inside its operand.
+        "issue-31/prop-echo-branches" => &[("branch-type", "branch types String and Bool differ")],
+        "issue-31/untyped-props" => &[("branch-type", "branch types String and Int differ")],
+        // These icon-view comparisons need to guard or unwrap their optional props.
+        "spec-syntax/05-panel"
+        | "spec-syntax/06-header"
+        | "spec-syntax/11-alpine"
+        | "spec-syntax/15-ws" => &[OPTION_EQ, OPTION_EQ],
+        // A lazy fallback may avoid the TODO on this input, but the migration marker is an error.
+        "wp23/attribute-bag" => &[("migration-todo", "unresolved migration TODO")],
+        _ => &[],
     }
 }

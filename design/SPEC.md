@@ -2465,8 +2465,14 @@ don't push for a merge.
   binding ends what an earlier `if` had proved about it.
 - Conditions are `bool`; arithmetic and comparisons between one type; no implicit conversion anywhere. A
   report lists every `php::` call per template, so the remaining PHP-isms are a number that can only go down.
+  Loop control is an exception to Boolean-only arguments: `@break` and `@continue` accept a Boolean
+  condition or a positive integer depth. Literal depths must fit the enclosing loops and switches.
+  Computed depths are checked at runtime.
 - Named slots: a component's template may read any slot as optional (`isset(footer)`); `@props` can list a
-  slot as required, and then a call site without it is an error.
+  slot as required, and then a call site without it is an error. An anonymous or legacy component
+  without an explicit slot contract receives the named slots supplied at its call site. A default
+  for an untyped prop supplies the value when omitted or `None` without fixing the type of other
+  values supplied at an anonymous or legacy component call.
 - `@can` calls each view model's abilities snapshot must cover; composers' typed output added to the views
   they match.
 - `RUST-BLADE-TODO` markers left by the migration (errors); `@switch` without `@break`, an echoed bool,
@@ -2533,6 +2539,11 @@ pub struct CityShow {
   value types into a closure's parameters and takes the closure's result type back (`filter`, `map`,
   `reduce`, `map_with_keys`). Collection calls accept a list/map union, preserve both possible
   shapes through shape-preserving methods, and infer a list for `collect` of a known scalar.
+  Combining collections accounts for the types of values from both sides. For ordered list
+  combinations with known positions, `first()` and `last()` can select an exact type.
+  Helper and constant lookups resolve `@use` aliases in the current view.
+  When a literal match guard makes an arm unreachable, that arm does not contribute to the
+  result type. The checker still checks the arm's expressions for errors.
   `loop.parent` is a `Loop` inside a nested loop, not an `Option`; a fixed-length
   list literal fits a tuple type (`[['Libraries', url], [name, None]]` for `Vec<(String, Option<String>)>`),
   since PHP has no tuples. There is no inference across templates. Helpers and methods declare optional
@@ -2544,9 +2555,12 @@ pub struct CityShow {
   `resources/views/**/*.blade.html` on disk and the registered view catalogue. It first visits linked
   model roots and their dependencies, then checks the other discovered sources with caller data marked
   as unknown. Package directories and embedded views that the finder cannot enumerate can be
-  supplied through the checker source catalogue. Registered default class views are separate entry
-  points. The `#[component]` macro supplies projected prop names and exposed method names and arities.
-  These bindings follow ordinary includes and layouts, including partials with `@props`, but do not
+  supplied through the checker source catalogue. A registered class component with a known default
+  view reports an error at its tag if that view is absent from enumerable sources. A resolver that
+  cannot establish absence reports an unchecked source lookup instead. Registered default class
+  views are separate entry points. The `#[component]` macro supplies projected prop names and
+  exposed method names and arities. These bindings follow ordinary includes and layouts, including
+  partials with `@props`, but do not
   leak to an isolated include or to the same template reached from an ordinary page. Computed targets
   and custom output hooks are unchecked at the caller. A registration without metadata can have an
   unchecked bare call in its possible default view on the class path only. The checker never constructs

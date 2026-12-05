@@ -30,6 +30,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Diagnose missing default class component views at the calling tag when their sources are enumerable.
+- Infer value types from both inputs of collection combinations and keep known list positions for
+  `first()` and `last()`.
+- Resolve `@use` aliases and check integer `@break` and `@continue` depths separately from Boolean conditions.
+- Check supplied untyped props and implicit slots at their call site, allow guarded reads after
+  `@unset`, and recognize date properties and unreachable item views in an empty `@each`.
+- Infer match result types from reachable arms when a literal guard determines which arms can run,
+  and check indexing on each member of a union.
+- Pin intentional checker corpus differences by exact diagnostic and occurrence count.
 - Count retained stack names and once keys against the output budget, and each capture or once
   record against expansion, even when no HTML is written.
 - Match the checker to the renderer for string method calls including `substr_replace`,

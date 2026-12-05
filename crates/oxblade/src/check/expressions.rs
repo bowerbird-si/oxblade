@@ -88,7 +88,12 @@ impl Run<'_, '_> {
             }
             ExprKind::ConditionalEntry { value, condition } => {
                 self.condition(condition, env);
-                self.expr(value, env)
+                let value = self.expr(value, env);
+                match condition.kind {
+                    ExprKind::Literal(Literal::Bool(true)) => value,
+                    ExprKind::Literal(Literal::Bool(false)) => Ty::Null,
+                    _ => value.optional(),
+                }
             }
             ExprKind::NamedArgument { value, .. } => self.expr(value, env),
             ExprKind::Field {
@@ -257,16 +262,33 @@ impl Run<'_, '_> {
                 let value = self.expr(value, env);
                 let mut result = Ty::Infer;
                 let mut exits = Vec::new();
+                let mut remaining = true;
                 for arm in arms {
                     let mut local = env.clone();
                     self.pattern(&arm.pattern, &value, false, &mut local);
-                    if let Some(test) = &arm.guard {
+                    let guard = if let Some(test) = &arm.guard {
                         self.condition(test, &mut local);
                         narrow(test, true, &mut local);
-                    }
+                        match test.kind {
+                            ExprKind::Literal(Literal::Bool(value)) => Some(value),
+                            _ => None,
+                        }
+                    } else {
+                        Some(true)
+                    };
                     let ty = self.expr(&arm.value, &mut local);
-                    result = self.merge_branches(result, ty, arm.value.span);
-                    exits.push(local);
+                    if remaining && guard != Some(false) {
+                        result = self.merge_branches(result, ty, arm.value.span);
+                        exits.push(local);
+                    }
+                    if guard == Some(true)
+                        && matches!(
+                            arm.pattern.kind,
+                            PatternKind::Wildcard | PatternKind::Binding(_)
+                        )
+                    {
+                        remaining = false;
+                    }
                 }
                 for exit in exits {
                     env.join(&exit);
@@ -331,7 +353,10 @@ impl Run<'_, '_> {
         env: &Environment,
         guard: bool,
     ) -> Ty {
-        let name = path.join("::");
+        let name = env.resolve_path(path);
+        if guard && env.absent.contains(&name) {
+            return Ty::Null;
+        }
         if let Some(binding) = env.bindings.get(&name) {
             if binding.model
                 && let Some(frame) = self.frames.last_mut()
@@ -359,6 +384,14 @@ impl Run<'_, '_> {
             && name != "loop"
         {
             return Ty::Slot.optional();
+        }
+        if env.dynamic_slots && name != "loop" && !env.absent.contains(&name) && path.len() == 1 {
+            self.unchecked(
+                "dynamic-component-slot",
+                span,
+                format!("binding `{name}` depends on a computed slot name"),
+            );
+            return Ty::Slot;
         }
         if env.untyped && name != "loop" && !env.absent.contains(&name) {
             self.unchecked(
@@ -443,6 +476,26 @@ impl Run<'_, '_> {
     }
 
     fn index(&mut self, ty: &Ty, key: &Ty, expr: &Expr, guarded: bool) -> Ty {
+        self.index_bounded(ty, key, expr, guarded, &mut 128)
+    }
+
+    fn index_bounded(
+        &mut self,
+        ty: &Ty,
+        key: &Ty,
+        expr: &Expr,
+        guarded: bool,
+        remaining: &mut usize,
+    ) -> Ty {
+        let Some(next) = remaining.checked_sub(1) else {
+            self.unchecked(
+                "recursive-index",
+                expr.span,
+                "index into a deeply nested or recursive union is checked at runtime",
+            );
+            return Ty::Any;
+        };
+        *remaining = next;
         let (items, length, element, fixed) = match self.resolve(ty) {
             Ty::Tuple(items) => {
                 let len = items.len();
@@ -471,6 +524,13 @@ impl Run<'_, '_> {
                     .members(ty)
                     .and_then(|fields| fields.into_values().reduce(union))
                     .unwrap_or(Ty::Any);
+            }
+            Ty::Union(types) => {
+                return types
+                    .iter()
+                    .map(|ty| self.index_bounded(ty, key, expr, guarded, remaining))
+                    .reduce(union)
+                    .unwrap_or(Ty::Infer);
             }
             Ty::Null if guarded => return Ty::Null,
             other if other.unknown() => return other,

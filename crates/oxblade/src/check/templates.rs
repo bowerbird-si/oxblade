@@ -1,6 +1,6 @@
-use super::expressions::{narrow, present, string};
+use super::expressions::{integer, narrow, present, string};
 use super::signatures::flag_names;
-use super::types::{Environment, Place, Ty, shape_fields};
+use super::types::{Environment, Place, Ty, shape_fields, union};
 use super::{ClassComponentCheck, ComponentDefinition, Frame, Memo, Run};
 use crate::ast::*;
 use crate::shape::{Direction, Presence, TypeDesc};
@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Prop {
     ty: Ty,
     required: bool,
+    typed: bool,
     spelling: Option<String>,
     aliases: Vec<String>,
 }
@@ -180,8 +181,7 @@ impl Run<'_, '_> {
                     };
                     let mut local = env.clone();
                     local.loop_depth += 1;
-                    local.break_scopes += 1;
-                    local.continue_scopes += 1;
+                    local.jump_scopes += 1;
                     local.bind("loop".into(), Ty::Loop(local.loop_depth), false);
                     self.pattern(pattern, &ty, false, &mut local);
                     let mut next = local.clone();
@@ -199,16 +199,14 @@ impl Run<'_, '_> {
                 NodeKind::While { test, body } => {
                     self.condition(test, env);
                     let mut local = env.clone();
-                    local.break_scopes += 1;
-                    local.continue_scopes += 1;
+                    local.jump_scopes += 1;
                     narrow(test, true, &mut local);
                     self.nodes(body, &mut local);
                     let mut next = env.clone();
                     if next.forget_loop_mutations(env, &local) {
                         self.condition(test, &mut next);
                         narrow(test, true, &mut next);
-                        next.break_scopes += 1;
-                        next.continue_scopes += 1;
+                        next.jump_scopes += 1;
                         self.nodes(body, &mut next);
                     }
                     env.join(&local);
@@ -219,7 +217,7 @@ impl Run<'_, '_> {
                     for (index, arm) in arms.iter().enumerate() {
                         let mut local = env.clone();
                         local.join(&previous);
-                        local.break_scopes += 1;
+                        local.jump_scopes += 1;
                         if let Some(test) = &arm.test {
                             let actual = self.expr(test, &mut local);
                             if !self.same(&actual, &ty) {
@@ -317,7 +315,7 @@ impl Run<'_, '_> {
                         self.error("inject-type", span, "injected service needs a type");
                     }
                 }
-                NodeKind::Use(_) => {}
+                NodeKind::Use(tree) => crate::eval::imports::register(tree, "", &mut env.aliases),
                 NodeKind::Component(component) => self.component(component, span, env),
                 NodeKind::Slot(slot) => {
                     self.attributes(&slot.attributes, env);
@@ -474,9 +472,8 @@ impl Run<'_, '_> {
                 }
             }
             InlineKind::Break | InlineKind::Continue => {
-                if (kind == &InlineKind::Break && env.break_scopes == 0)
-                    || (kind == &InlineKind::Continue && env.continue_scopes == 0)
-                {
+                let available = env.jump_scopes;
+                if available == 0 {
                     self.error(
                         "loop-control",
                         span,
@@ -484,7 +481,41 @@ impl Run<'_, '_> {
                     );
                 }
                 for arg in args {
-                    self.condition(arg, env);
+                    let ty = self.expr(arg, env);
+                    if !self.fits(&ty, &Ty::Union(vec![Ty::Int, Ty::Bool])) {
+                        self.error(
+                            "loop-control-depth",
+                            arg.span,
+                            format!(
+                                "expected a Bool condition or Int depth, found {}",
+                                self.type_name(&ty)
+                            ),
+                        );
+                    } else if let Some(depth) = integer(arg) {
+                        if depth <= 0 {
+                            self.error(
+                                "loop-control-depth",
+                                arg.span,
+                                "loop control depth must be positive",
+                            );
+                        } else if available > 0
+                            && usize::try_from(depth).map_or(true, |depth| depth > available)
+                        {
+                            self.error(
+                                "loop-control-depth",
+                                arg.span,
+                                format!(
+                                    "depth {depth} exceeds {available} enclosing loops or switches"
+                                ),
+                            );
+                        }
+                    } else if !self.fits(&ty, &Ty::Bool) {
+                        self.unchecked(
+                            "loop-control-depth",
+                            arg.span,
+                            "computed depth must be positive and within the enclosing loops or switches",
+                        );
+                    }
                 }
             }
             InlineKind::Dump | InlineKind::Dd => {
@@ -703,7 +734,8 @@ impl Run<'_, '_> {
             let mut scope = self.root();
             scope.bind(item.into(), value, false);
             scope.bind("key".into(), key, false);
-            if !self.check_include(name, scope, span) {
+            let empty = matches!(self.resolve(&ty), Ty::ListLiteral(items) if items.is_empty());
+            if !empty && !self.check_include(name, scope, span) {
                 self.error(
                     "missing-include",
                     view.span,
@@ -747,6 +779,8 @@ impl Run<'_, '_> {
         }
         let mut scope = Environment::default();
         scope.untyped = caller.untyped;
+        scope.optional_slots = caller.optional_slots;
+        scope.dynamic_slots = caller.dynamic_slots;
         scope.helpers.clone_from(&caller.helpers);
         scope.runtime_component_callables = caller.runtime_component_callables;
         for name in &caller.component_bindings {
@@ -838,6 +872,7 @@ impl Run<'_, '_> {
         Prop {
             ty,
             required: decl.default.is_none(),
+            typed: decl.ty.is_some(),
             spelling: decl.ty.clone(),
             aliases: Vec::new(),
         }
@@ -1006,8 +1041,28 @@ impl Run<'_, '_> {
             // The component contract already reports the runtime-selected output at the tag.
             return;
         };
-        let Some(template) = self.config.resolver.include(view) else {
-            // The resolver may not be able to enumerate package sources.
+        let resolver = self.config.resolver;
+        let Some(template) = resolver.include(view) else {
+            // The fallback name is only a guess for a manual registration, already
+            // reported as runtime-selected at the tag.
+            if let Some(at) = caller.filter(|_| !class.bindings_unknown) {
+                if resolver.has_complete_view_sources(view) {
+                    self.error(
+                        "missing-class-view",
+                        at,
+                        format!(
+                            "class component `<x-{}>` cannot resolve view `{view}`",
+                            class.tag
+                        ),
+                    );
+                } else {
+                    self.unchecked(
+                        "opaque-class-view",
+                        at,
+                        format!("view `{view}` is not in the checker source catalogue"),
+                    );
+                }
+            }
             return;
         };
         self.checked_classes.insert(class.tag.clone());
@@ -1062,7 +1117,9 @@ impl Run<'_, '_> {
         span: Span,
     ) {
         let mut scope = self.root();
-        scope.optional_slots = true;
+        scope.optional_slots = supplied_slots.dynamic;
+        scope.dynamic_slots = supplied_slots.dynamic;
+        scope.untyped = spread;
         scope.helpers = definition.helpers;
         scope.bind("slot".into(), Ty::Slot, false);
         scope.bind("attributes".into(), Ty::Attributes, false);
@@ -1083,21 +1140,29 @@ impl Run<'_, '_> {
                     Prop {
                         ty: Ty::shape(ty, Direction::Deserialize),
                         required: presence,
+                        typed: true,
                         spelling: None,
                         aliases,
                     },
                 );
             }
         }
+        let mut explicit_slots = !slots.is_empty();
         if let Some(template) = definition.template {
             for decl in declarations(&template.nodes) {
                 let prop = self.declaration(decl, &mut scope);
                 if matches!(self.resolve(&prop.ty), Ty::Slot | Ty::Option(_))
                     && slot_type(&self.resolve(&prop.ty))
                 {
+                    explicit_slots = true;
                     slots.insert(decl.name.clone(), prop.required && prop.ty == Ty::Slot);
                 } else {
                     props.insert(decl.name.clone(), prop);
+                }
+            }
+            for (name, input) in inputs {
+                if !matches!(name.as_str(), "attributes" | "slot") && !props.contains_key(name) {
+                    scope.bind(name.clone(), input.ty.clone(), false);
                 }
             }
             implicit_slots(&template.nodes, &mut slots, &props, &scope);
@@ -1109,13 +1174,24 @@ impl Run<'_, '_> {
                     .iter()
                     .find_map(|alias| inputs.get(&normalize(alias)))
             });
+            let mut effective_type = prop.ty.clone();
             if let Some(input) = input {
-                let ty = if let Some(literal) = &input.literal {
+                let ty = if !prop.typed {
+                    input.ty.clone()
+                } else if let Some(literal) = &input.literal {
                     self.literal_prop(literal, prop, input.span)
                 } else {
                     input.ty.clone()
                 };
-                if !self.fits(&ty, &prop.ty) {
+                if !prop.typed {
+                    effective_type = match self.resolve(&ty) {
+                        Ty::Null if !prop.required => prop.ty.clone(),
+                        Ty::Option(_) | Ty::Absent(_) if !prop.required => {
+                            union(self.present_type(ty), prop.ty.clone())
+                        }
+                        _ => ty,
+                    };
+                } else if !self.fits(&ty, &prop.ty) {
                     self.error(
                         "component-prop-type",
                         input.span,
@@ -1134,7 +1210,10 @@ impl Run<'_, '_> {
                     self.error("missing-component-prop", span, message);
                 }
             }
-            scope.bind(prop_name.clone(), prop.ty.clone(), false);
+            if !prop.typed && input.is_none() && spread {
+                effective_type = Ty::Any;
+            }
+            scope.bind(prop_name.clone(), effective_type, false);
         }
         let runtime_class = definition.props.is_some() && definition.template.is_none();
         if runtime_class
@@ -1152,13 +1231,20 @@ impl Run<'_, '_> {
                 ),
             );
         }
-        for (slot, &(at, _)) in &supplied_slots.named {
-            if !runtime_class && !slots.contains_key(slot) {
-                self.error(
-                    "unknown-component-slot",
-                    at,
-                    format!("`<x-{name}>` has no named slot `{slot}`"),
-                );
+        if !runtime_class {
+            for (slot, &(at, _)) in &supplied_slots.named {
+                if let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(slot.clone())
+                {
+                    if explicit_slots {
+                        self.error(
+                            "unknown-component-slot",
+                            at,
+                            format!("`<x-{name}>` has no named slot `{slot}`"),
+                        );
+                    } else {
+                        entry.insert(false);
+                    }
+                }
             }
         }
         let contract_names: BTreeSet<_> = props.keys().chain(slots.keys()).cloned().collect();
@@ -1182,7 +1268,7 @@ impl Run<'_, '_> {
                 }
             }
             scope.bind(
-                slot,
+                slot.clone(),
                 if supplied || required {
                     Ty::Slot
                 } else {
@@ -1190,6 +1276,9 @@ impl Run<'_, '_> {
                 },
                 false,
             );
+            if !required && provided.is_none() && !supplied_slots.dynamic {
+                scope.absent.insert(slot);
+            }
         }
         for (field, ty) in &definition.computed {
             if contract_names.contains(field) || matches!(field.as_str(), "attributes" | "slot") {
@@ -1540,7 +1629,11 @@ fn trusted(ty: &Ty) -> bool {
 }
 
 fn unconditional_break(node: &Node) -> bool {
-    matches!(&node.kind, NodeKind::Inline { kind: InlineKind::Break, args, .. } if args.is_empty())
+    matches!(&node.kind, NodeKind::Inline { kind: InlineKind::Break | InlineKind::Continue, args, .. }
+    if args.first().is_none_or(|arg| {
+        integer(arg).is_some_and(|depth| depth > 0)
+            || matches!(arg.kind, ExprKind::Literal(Literal::Bool(true)))
+    }))
 }
 
 fn normalize(name: &str) -> String {

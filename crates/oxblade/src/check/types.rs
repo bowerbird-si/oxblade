@@ -288,11 +288,12 @@ pub(super) struct Environment {
     pub narrowed: BTreeSet<Place>,
     pub loop_depth: usize,
     pub code_loops: usize,
-    pub break_scopes: usize,
-    pub continue_scopes: usize,
+    pub jump_scopes: usize,
     pub helpers: BTreeMap<String, Signature>,
+    pub aliases: indexmap::IndexMap<String, String>,
     pub contract: BTreeSet<String>,
     pub optional_slots: bool,
+    pub dynamic_slots: bool,
     pub untyped: bool,
     pub runtime_component_callables: bool,
     pub component_bindings: BTreeSet<String>,
@@ -302,6 +303,20 @@ pub(super) struct Environment {
 }
 
 impl Environment {
+    pub(super) fn resolve_path(&self, path: &[String]) -> String {
+        if let Some((head, tail)) = path.split_first()
+            && let Some(prefix) = self.aliases.get(head)
+        {
+            if tail.is_empty() {
+                prefix.clone()
+            } else {
+                format!("{prefix}::{}", tail.join("::"))
+            }
+        } else {
+            path.join("::")
+        }
+    }
+
     pub(super) fn bind(&mut self, name: String, ty: Ty, mutable: bool) {
         self.clear(&name);
         self.absent.remove(&name);
@@ -418,6 +433,7 @@ impl Environment {
         env.absent = self.absent.clone();
         env.loop_depth = self.loop_depth;
         env.optional_slots = self.optional_slots;
+        env.dynamic_slots = self.dynamic_slots;
         env.untyped = self.untyped;
         env.runtime_component_callables = self.runtime_component_callables;
         env.component_bindings.clone_from(&self.component_bindings);
@@ -606,6 +622,38 @@ impl Run<'_, '_> {
                 "first" | "last" | "even" | "odd" => Some(Ty::Bool),
                 "parent" if depth > 1 => Some(Ty::Loop(depth - 1)),
                 "parent" => Some(Ty::Null),
+                _ => None,
+            },
+            Ty::Date => match name {
+                "year"
+                | "month"
+                | "day"
+                | "hour"
+                | "minute"
+                | "second"
+                | "micro"
+                | "milli"
+                | "day_of_week"
+                | "day_of_week_iso"
+                | "day_of_year"
+                | "week_of_year"
+                | "iso_week"
+                | "iso_week_year"
+                | "week_of_month"
+                | "week_number_in_month"
+                | "quarter"
+                | "days_in_month"
+                | "days_in_year"
+                | "days_in_quarter"
+                | "timestamp"
+                | "offset"
+                | "decade"
+                | "century"
+                | "millennium"
+                | "age" => Some(Ty::Int),
+                "offset_hours" => Some(Ty::Float),
+                "dst" | "utc" | "local" => Some(Ty::Bool),
+                "timezone_name" => Some(Ty::String),
                 _ => None,
             },
             Ty::Slot if name == "attributes" => Some(Ty::Attributes),

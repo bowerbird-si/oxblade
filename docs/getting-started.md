@@ -134,7 +134,10 @@ Run `cargo run -- blade:check` to check discovered Blade sources. A linked
 checker follows static includes and applies typed creators and composers after include data.
 It checks names, expressions, helper arguments, component props, and declared slots.
 A view without a model can still be checked for invalid calls and known types. Unknown
-data bindings on those views are reported as unchecked.
+data bindings on those views are reported as unchecked. Helper calls use the same `@use` aliases
+as rendering. In `@break` and `@continue`, a Boolean controls whether to jump and an integer
+sets how many enclosing loops or switches to leave. The checker validates literal depths and
+reports computed depths as unchecked.
 
 The console command uses the same package and application registrations as the renderer.
 Template directives are expanded before checking. Register a callback with
@@ -152,7 +155,9 @@ nonempty suffix, then anonymous views. A prefix callback decides which props and
 accepts and which view it renders. For a registered `#[oxblade::component]` with a default
 view, the checker uses its projected props and exposed method names and argument counts.
 That scope follows ordinary includes even when a partial declares `@props`. A page that
-includes the same file without the component does not get its methods.
+includes the same file without the component does not get its methods. A missing default
+view is an error at the component tag when the checker can enumerate its sources. If it
+cannot, the call reports an unchecked source lookup.
 
 Computed component names and custom output hooks are unchecked at the component call.
 For registrations without checker metadata, bare calls in a possible default class view

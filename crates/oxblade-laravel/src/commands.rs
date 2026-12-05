@@ -114,6 +114,7 @@ impl<'a> BladeCheck<'a> {
             views: BTreeMap::new(),
             callback_scopes: BTreeMap::new(),
             classes: BTreeMap::new(),
+            namespaces: &namespaces,
             aliases,
             env: &env,
         };
@@ -307,6 +308,7 @@ struct Templates<'a> {
     views: BTreeMap<String, Template>,
     callback_scopes: BTreeMap<String, Vec<Scope>>,
     classes: BTreeMap<String, ClassComponentCheck>,
+    namespaces: &'a BTreeMap<String, PathBuf>,
     aliases: Option<&'a RouteAliases>,
     env: &'a Environment<FinderLoader<'a>>,
 }
@@ -314,6 +316,19 @@ struct Templates<'a> {
 impl Resolver for Templates<'_> {
     fn include(&self, name: &str) -> Option<&Template> {
         self.views.get(&logical_name(name))
+    }
+
+    fn has_complete_view_sources(&self, name: &str) -> bool {
+        name.split_once("::").is_none_or(|(namespace, view)| {
+            if namespace == "pagination" && crate::pagination::builtin_view(view).is_some() {
+                return false;
+            }
+            #[cfg(feature = "mail")]
+            if namespace == "mail" && oxblade_mail::engine::Format::Html.component(view).is_some() {
+                return false;
+            }
+            self.namespaces.contains_key(namespace)
+        })
     }
 
     fn has_runtime_component(&self, name: &str) -> bool {
