@@ -166,7 +166,7 @@ registered condition. [Tag namespaces](wp40.md) already canonicalize before sele
 [WP47](wp47.md) and [WP48](wp48.md) migration/corpus behavior is unchanged.
 
 **Lexical placement.** Use source spans, not what the destination buffer happens to
-contain. The marker plan asks whether each opener, closer or exit is lexically
+contain. The shared marker and loop-frame plan asks whether each boundary is lexically
 outside an authored tag interior, a paired script/style range and protected
 source. Apply those checks independently at each original token, as the
 precompiler does. A protected or escaped directive has no executable token. A
@@ -184,8 +184,11 @@ recognizer to emit private source-boundary facts for ordinary tag-shaped input
 (including Blade component tags already represented by tokens), even with
 component tags disabled. The same recognizer skips over quoted `>`, Blade
 echo delimiters and directive arguments, and records the existing parser token
-spans against those facts. The marker-only paired ranges use ASCII-insensitive
-script/style names. Do not treat iframe or textarea bodies as excluded HTML
+spans against those facts. Only recognized Blade argument/echo syntax can
+shield a boundary via expression nesting. A literal `(` in a tag attribute
+is just attribute text. The paired ranges used by markers and loop frames
+use ASCII-insensitive script/style names and accept HTML whitespace before
+the closing tag's `>`. Do not treat iframe or textarea bodies as excluded HTML
 states. Protected payloads do not end, start, or extend an exclusion range in
 surrounding source. No additional HTML tokenizer or rendered-byte scan.
 
@@ -194,12 +197,12 @@ host's exact, case-sensitive name on ordinary lexical tag shapes. Observe only
 single- or double-quoted assignments with statically authored names and delimiters,
 whose recipes consist of literals and existing Blade echo expressions. No bare
 or unquoted ordinary assignments, names manufactured by output, or deferred
-insertion recipes. Do not apply marker-only script/style ranges to this plan.
+insertion recipes. Do not apply the marker and loop-frame script/style ranges to this plan.
 An authored tag-shaped assignment in such a range can qualify. A lookalike
 assignment in free text or protected source does not. Component bags instead
 use their normal evaluated effective entry, including forwarded values and
-non-string types. Selected prefix mount arguments go through their normal
-component path and are not ordinary attribute events.
+non-string types. A selected prefix mount's own key stays a mount argument. Its bag is not
+an attribute event source and cannot set the caller's frame.
 
 For a static ordinary value, borrow the authored text between quotes. For an
 interpolated value, use the same parsed expressions, evaluation and echo formatting
@@ -213,8 +216,8 @@ entity decoding, conversion, trust gate, duplicate formatting, or second
 evaluation. Trust affects normal echo formatting, never site eligibility.
 `Text` describes the evaluated authored recipe, not an assertion about
 where a browser would place a delimiter after raw output. Preserve empty text,
-source order of distinct occurrences, and the original quote form for hosts
-that emulate a quote-specific upstream quirk. Ordinary rendering continues to
+source order of distinct occurrences, and the original quote form as a source
+fact, not as a key policy. Ordinary rendering continues to
 use its existing writer and error paths. A failed evaluation publishes nothing.
 
 ## Livewire 4.4.11 source and recordings
@@ -250,9 +253,10 @@ and passes only the double-quote capture to `compileKeyExpression`. In the
 single-quote case the PHP assignment is therefore the empty string, even when
 the authored value contains an echo. The generic API reports only authored
 assignments, once per executing occurrence, and preserves quote form and the
-evaluated recipe. A host matching that PHP quirk maps the single-quote fact to
-the empty string. The engine does not copy regex false positives or evaluate
-the same Rust expression twice to imitate PHP injecting a separate assignment.
+evaluated recipe. We use the evaluated value for both quote forms. Neither
+oxblade nor its consumer needs to reproduce an accidental empty key. The engine
+does not copy regex false positives or evaluate a Rust expression twice to
+imitate PHP injecting a separate assignment.
 Unquoted assignments are not selected by either compiler. [Key precompiler][keys]
 
 **Native CLI recording.** Booted the conformance PHP app with the installed
@@ -361,39 +365,54 @@ unknown-method diagnostic, and a checked runtime bag method never executes durin
   writes none. A switch may consume the transfer and then write its normal close.
   A transfer propagating through enclosing bodies skips their normal joins. Do not
   balance marker pairs on exits, errors, early completion or teardown.
-- **Loop frames.** Frames start with one empty root. Enter before iterable/first-test
-  evaluation and increment the parent's nested-loop ordinal (unset becomes zero), then
-  push an empty child. On a successful iteration, after the iteration limit and
-  loop binding succeed, advance the child index and publish before the body runs.
-  After `Flow::Normal` only, clear the child attribute and nested-loop ordinal,
-  retain its index and publish normal-tail. Same-loop continue skips normal-tail and
-  retains the frame. Break, continue to an outer loop, ordinary exhaustion and successful
-  early region completion pop each exited loop once, innermost first. For a forelse
-  with a bare `@empty`, ordinary exhaustion emits `ForelseTransition` at that token
-  before running the empty arm if selected. Without that token emit `Exhausted` at
-  `@endforelse`, even with zero entries. Other normal exhaustions use their matching
-  closer. Enter, iteration-start and normal-tail use the loop opener span. On break,
-  outward continue or early completion, each exited loop's leave uses **that loop's
-  own opener span**, not the transfer directive span or the target loop's span. The
-  taken-exit marker still uses the original break/continue span. Leave reports the
-  restored parent snapshot. Use the actual post-transition state, never infer an
-  index from collection keys. Switch is a transfer boundary, not a loop frame.
+- **Loop frames.** Frames start with one empty root. Use the same lexical predicate as
+  markers at each relevant boundary, independently of the marker flag. An eligible
+  opener increments the parent's nested-loop ordinal (unset becomes zero) and pushes
+  an empty child before iterable/first-test evaluation. Iteration-start shares the
+  opener's eligibility and advances the child index after the iteration limit and
+  loop binding succeed, before the body runs. On a normal body tail, clear the child
+  attribute and nested-loop ordinal, retain its index and publish normal-tail only if
+  the tail boundary is eligible. The tail boundary is the bare forelse `@empty` if
+  present and the matching closer otherwise. A same-loop continue skips normal-tail.
+  A loop without an eligible opener never owns a child frame, so neither its tail
+  nor its leave can update or publish against the parent. A loop with an eligible
+  opener always releases its own frame when exited. If the corresponding leave
+  boundary is excluded, restore the parent silently, without synthesizing a leave
+  event. This cleanup is not an implicit event or marker. A wholly excluded loop
+  has no frame transitions and does not advance the parent's ordinal.
+- **Loop exits and spans.** On normal exhaustion use the tail boundary for leave.
+  For a forelse with a bare `@empty` this is one `ForelseTransition`, whether
+  populated or empty, and it occurs before the empty arm runs if selected. Without
+  that token report `Exhausted` at `@endforelse`, even with zero entries. Other
+  normal exhaustions use their matching closer. On a break or continue to an
+  outer loop, carry the transfer site's lexical eligibility while unwinding.
+  Each exited loop pops innermost first, publishes a leave only if it owned a
+  frame and the transfer site qualifies, and reports **that loop's own opener
+  span**. On region completion use each loop's matching closer for eligibility
+  and its own opener for the leave span. Enter, iteration-start and normal-tail
+  use the loop opener span. The taken-exit marker still uses the original
+  break/continue span. Leave reports the restored parent snapshot. Use the actual
+  post-transition state, never infer an index from collection keys. Switch is a
+  transfer boundary, not a loop frame.
 - **Attributes and mounts.** An executed attribute replaces the current frame's attribute
-  fact without introducing element scope. Only compiled authored sites and
-  effective bag hits update it. A missing entry leaves it alone. A
-  present null publishes a null bag value so the host can choose its fallback. For class
-  and prefix components use the effective caller bag after prop extraction, forwarding
-  and class `with_attributes`, at installation before slot capture. For anonymous/legacy
-  components use the installed bag, after the normal leading `@props` binding when
-  present, before the view body. A later manual bag assignment is not an authored
-  component event. Observe on the active frame, and supply caller-side source/span even
-  when observation runs at callee entry. Match the component bag's final lookup, not its
-  pre-prop inputs. The caller-side slots of an anonymous component execute before that
-  installed-bag event, as they do before its `@props`. A mount callback sees the
-  snapshot immediately before dispatch, after its arguments and any emitted slot events.
-  Class or nonselected directive callbacks can read frames too, but have no mount ordinal.
+  fact without introducing element scope. A missing entry leaves it alone. A present
+  null publishes a null bag value so the host can choose its fallback. For a
+  non-mount Blade component observe the effective caller-side bag at the authored
+  opener, after evaluating its supplied attributes and forwarding, **before**
+  executing default or named slots. For classes, use the bag after prop extraction
+  and the existing pre-slot `with_attributes` step. For anonymous/legacy views,
+  use the installed caller bag at the opener, without evaluating callee `@props`
+  or a callee view ahead of the slot. Callee prop extraction, defaults and later
+  bag assignments do not republish a caller attribute. The event uses the caller
+  source/span and affects subsequent slot children even if the component then
+  discards the rendered slot. The effective caller bag of an actual selected
+  prefix handler is never probed for observation, even if reached by a dynamically
+  named call without an ordinal. Its own explicit key affects only that mount.
+  A mount callback sees the snapshot immediately before dispatch, after its
+  arguments and any emitted slot events. Class or nonselected directive callbacks
+  can read frames too, but have no mount ordinal.
 - **Views and captures.** A synchronous include (including isolated data) inherits active
-  structural frames and gating, and borrows its own source identity. The same holds for
+  structural frames and render flags, and borrows its own source identity. The same holds for
   synchronous component bodies and layouts on the renderer. Caller-side slots inherit
   the caller's live frames and program, even when never echoed. The callee's
   placements are compiled in its own source, never gated or recategorized by
@@ -437,7 +456,8 @@ let an optimized component warmup or cached row bypass an event.
 | Effective bag lookup | Before probing, including a miss, debit one unit plus the selector's UTF-8 byte length. Precompute its hash only if compatible with the bag's existing hasher. Use the ordinary lookup, not a bag scan or a new allocation. A miss does not debit event or retained-copy work. |
 | Evaluated attribute | One unit at the completed ordinary value or effective bag lookup hit, before replacing the current frame and delivering the event. Borrow the evaluated attribute for delivery. Before construction or copy, debit bytes appended to the ordinary key accumulator and bytes plus entries/nodes visited for retained facts, using WP63's bounded owned-copy path for nested bag values. Never scan or copy the output buffer or the rest of the tag/bag. Ordinary output byte charging is unchanged. |
 | Mount identity and callback snapshot | Borrow the ordinal/name with no scan or new dispatch. If a callback needs a shallow snapshot, debit the frame count before copying entries, share immutable payloads, and keep it only for that callback. Snapshot access and event delivery borrow the already available data. |
-| Registered bag method | One dispatch unit once a registered method is selected on a native bag, after eager arguments are evaluated and before argument validation/callback entry. Do not double debit expression dispatch. For `render_entry`, debit validation/serialization work by visited entries and bytes before construction/copy, bounded by the current remaining output. Writing the result to a template uses the normal output meter. |
+| Bag-method registry probe | If a native bag reaches extension lookup and the active registry is nonempty, debit one unit plus the full method name's UTF-8 byte length before probing, on a hit or miss. Use hash lookup, not a linear name scan. An empty registry takes the existing path without an added debit. |
+| Registered bag method | In addition to its registry probe, one dispatch unit once a registered method is selected on a native bag, after eager arguments are evaluated and before argument validation/callback entry. Do not double debit expression dispatch. For `render_entry`, debit validation/serialization work by visited entries and bytes before construction/copy, bounded by the current remaining output. Writing the result to a template uses the normal output meter. |
 
 Errors keep the nearest original span (open/close/exit, loop transition, authored
 attribute or call expression) and existing view/component chain. Failed debits do not
@@ -464,8 +484,11 @@ Preserve existing native dispatch including its error for bad built-in arguments
 
 Native bags carry **no** method table. At method evaluation, downcast through the
 existing native-bag path and consult only the active environment's registry and
-effective evaluator allowance. The same applies to filtered, merged and forwarded
-bags. If A and B register the same name and a bag from A reaches B, B invokes its
+effective evaluator allowance. Preserve the existing eager argument evaluation,
+then debit the probe before lookup. Native methods do not probe the extension
+registry. A failed debit stops before lookup and cannot invoke the handler or
+fall through to an unknown-method error. The same applies to filtered, merged
+and forwarded bags. If A and B register the same name and a bag from A reaches B, B invokes its
 handler, never A's. If B has no registration, report the ordinary unknown-method
 error. There is no fallback to a former environment, to a receiver budget or to an
 extension dispatched through `Object::method` outside evaluation. Do not re-evaluate arguments, pass executable
@@ -507,6 +530,32 @@ tail. Assert snapshots as well as positions. In the nested foreach fixture the
 first leave sees the outer iteration (index zero, nested-loop ordinal zero).
 The second leave sees the root (no index, nested-loop ordinal zero).
 
+## Compatibility decisions and fixtures
+
+Mirror intentional author-visible behavior, not regex or lowering accidents.
+These fixtures pin oxblade's outcome. In this table, `base` is the applicable
+mount site's own deterministic base, `O`/`C` are the configured comments, and
+`data-k` is a host-supplied selector. The consumer comparator maps opaque child
+keys rather than requiring identical spelling. In cases where spelling differs,
+check uniqueness and stable mount/update identity rather than reproducing a
+stale frame or a non-attribute match. Marker differences below correct lexical
+boundaries rather than depending on rendered output.
+
+| Fixture | Required oxblade outcome |
+| --- | --- |
+| A foreach wholly inside `<script>`, then a mount outside | No loop events, no markers inside script, and outside mount key `base`. |
+| `<script>@foreach(rows as row)</script>@endforeach` followed by a mount, one row | Excluded opener, eligible closer. Only C at the loop closer, no loop events, mount key `base`. The tail and closer cannot operate on the root as if it were the loop's child. |
+| `@foreach(rows as row)<script>@endforeach</script>` followed by a mount, one row | Eligible opener, excluded closer. Only O at the opener. Enter and IterationStart, but no NormalTail or Leave. Restore the root on exit and keep its earned nested-loop ordinal, so the outside mount gets `base-0`, not a leaked iteration suffix. |
+| Forelse with a bare `@empty`, a populated body and then a mount outside | A body iteration and normal-tail, then one Leave(ForelseTransition) at the bare token and no empty arm. Outside key `base-0`. Livewire's emitted close sits in the empty arm only and can leave the populated frame on its stack. Do not copy that lowering accident. |
+| Same forelse, zero rows, with mounts in the empty arm and after the loop | Enter, then one Leave(ForelseTransition) before the empty arm. Both mounts use their own `base-0` with no child loop frame. No iteration-start or normal-tail. |
+| Selected mount A with explicit key `fixed`, then an unkeyed selected mount B | A uses `fixed`. Its bag contributes no caller event. B uses its own `base`, not `base-fixed`. |
+| Non-mount panel with `data-k="panel"` around a selected mount in the slot | Panel's bag event precedes the slot child and the child uses `base-panel`. Assert the same event and key when the panel renders the slot and when it discards it. Run for an anonymous panel as well as a class panel. |
+| `<script>@if(true)X @endif</script >@if(true)Y @endif` | `<script>X </script >` followed by O, `"Y "`, C. A whitespace-bearing close ends the paired range. The upstream range regex requires the exact closer and may instrument inside the script. |
+| `<i data-x=( @if(true)hidden @endif>Y</i>@if(true)Z @endif` | `<i data-x=( hidden >Y</i>` followed by O, `"Z "`, C. The literal parenthesis neither ends the tag exclusion early nor extends it past `>`. The upstream delimiter heuristic can treat it as expression nesting. |
+| Free text containing ` data-k="ghost" ` followed by a selected mount | Leave the text alone, publish no attribute event and use the mount's `base`. It is not an attribute, even if the upstream search matches the spelling. |
+| A single-quoted authored `data-k='row-{{ value }}'` with `value` equal to `a&b` | Emit `Text` with `Single` quote form and `row-a&amp;b`, and use the evaluated suffix for the following mount, not the empty string caused by the upstream capture-group mismatch. |
+| Two authored double-quoted assignments with identical spelling and a counted echo | Each occurrence emits one fact and evaluates its echo once. Do not reproduce global source replacement or redundant runtime evaluation. |
+
 ## Verification and delivery
 
 1. **Markers and shared walk.** Compare exact bytes for each opted-in structure, zero
@@ -536,14 +585,14 @@ The second leave sees the root (no index, nested-loop ordinal zero).
    fallback. Assert that quoted ordinary-string input `a&b` yields evaluated text
    `a&amp;b`; test static and dynamic quoted values, preserved quote form,
    quoted raw/trusted values and suppression of unquoted or free-text lookalikes.
-   Test that marker-only script/style ranges are not a smart-key gate. In a
+   Test that script/style ranges gate loop boundaries but not authored attribute recipes. In a
    section put a deferred `@parent` in a selected attribute immediately after a
    recognized occurrence of the same name. Only the neighbor publishes and no
    event appears at substitution. Check duplicates, dynamic-name exclusions
    and one evaluation with a counting helper. Assert shared and local budget
    exhaustion before an effective bag miss probes and no event/copy charge on a
    successful miss. Cover typed/null effective bags, prop filtering, forwarding,
-   anonymous/class timing, slots twice echoed, lazy failure, independent region entry,
+   caller-side anonymous/class timing, discarded slots and slots twice echoed, lazy failure, independent region entry,
    nested render and discovery/replay. Assert budget failure before observer delivery and
    compare optimized paths to the instrumented evaluator. Keep any consuming protocol's
    differential fixtures in its own package, not in this API or tests.
@@ -555,8 +604,13 @@ The second leave sees the root (no index, nested-loop ordinal zero).
    errors with spans and suppressed callbacks on exhausted work. Pass a native bag
    from A into B when both register the same name and verify only B's callback runs
    under B's allowance. Repeat with no registration in B and assert unknown-method.
-   Verify cache reuse
-   across different runtime method tables and no stock behavior change.
+   With one long registered name and a same-length absent name, place the
+   allowance just below the pre-probe debit and assert a work limit on both
+   calls, before lookup or callback. With enough for the probe, assert ordinary
+   unknown-method for the miss and the separately charged dispatch for the hit.
+   With no registry, assert unchanged work at the exact baseline threshold for
+   native bag operations and an unchanged unknown-method path. Verify cache
+   reuse across different runtime method tables and no stock behavior change.
 
 This note and its index are the only changes in the design PR. No implementation or
 migration-preset changes ship from it.
