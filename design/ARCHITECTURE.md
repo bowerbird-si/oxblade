@@ -119,9 +119,9 @@ crate root.
   they use a reserved context slot so exhaustive `RequestContext` literals remain compatible.
   Ordinary renders do not use that slot.
 - A request budget can optionally carry a `RenderState` for several renderers. The state synchronizes
-  only the stack and once store. Shared implicit once keys use a source revision and byte range instead
-  of renderer-local file IDs. Compile cache keys do not include runtime state.
-  See [WP57](decisions/wp57-shared-render-state.md).
+  stacks, once keys, and, with explicit opt-in, completed sections. Shared implicit once keys use a
+  source revision and byte range instead of renderer-local file IDs. Compile cache keys do not include
+  runtime state. See [WP57](decisions/wp57-shared-render-state.md) and [WP73](decisions/wp73.md).
 - A synchronous render chain can start its local budget from a `SharedBudget`. Output, iterations
   expansion and evaluation work then also debit an atomic pool shared across threads. Active depth and child ceilings
   stay local. The Laravel response wrapper can opt its initial render into that pool.

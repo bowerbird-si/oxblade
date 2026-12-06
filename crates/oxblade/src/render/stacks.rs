@@ -9,15 +9,17 @@ use indexmap::IndexMap;
 
 use crate::{engine::RenderBudget, error::Result, extend::DirectiveOutput, span::Span};
 
-use super::Buffer;
+use super::{Buffer, sections::Sections};
 
-/// Request-scoped stacks and once keys that can be shared by separate render calls.
+/// Request-scoped stacks, once keys and optional sections shared by separate renders.
 ///
 /// Use one handle per response via [`RenderBudget::with_render_state`]. A handle
 /// can cross threads even though the render budget and request inputs cannot.
 /// A stack yields only completed captures. Sequence the producers before yielding
 /// the stack if their order matters. Once claims take effect before the body runs
 /// and are kept on error. HTML and plain-text renders use separate stores.
+/// Sections stay local unless the handle was created with
+/// [`RenderState::with_shared_sections`].
 ///
 /// ```
 /// use oxblade::{
@@ -40,12 +42,38 @@ use super::Buffer;
 /// # Ok::<(), oxblade::error::Error>(())
 /// ```
 #[derive(Clone, Default)]
-pub struct RenderState(Arc<[Mutex<StackState>; 2]>);
+pub struct RenderState(Arc<SharedState>);
+
+#[derive(Default)]
+struct SharedState {
+    stacks: [Mutex<StackState>; 2],
+    sections: Option<Box<[Mutex<Sections>; 2]>>,
+}
 
 impl RenderState {
     /// Creates an empty response state.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates an empty response state that also shares completed sections.
+    ///
+    /// Attach clones of this handle to renders in the same response. A yield
+    /// sees the sections completed so far in its trust mode. Yielding neither
+    /// consumes a section nor backfills earlier output. Sequence renders when
+    /// section order matters.
+    pub fn with_shared_sections() -> Self {
+        Self(Arc::new(SharedState {
+            sections: Some(Box::default()),
+            ..SharedState::default()
+        }))
+    }
+
+    pub(super) fn sections(&self, plain_text: bool) -> Option<&Mutex<Sections>> {
+        self.0
+            .sections
+            .as_deref()
+            .map(|sections| &sections[usize::from(plain_text)])
     }
 }
 
@@ -77,7 +105,7 @@ impl StackStore {
         match self {
             Self::Local(state) => read(&state.borrow()),
             Self::Shared(state, plain_text) => read(
-                &state.0[usize::from(*plain_text)]
+                &state.0.stacks[usize::from(*plain_text)]
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner),
             ),
@@ -88,7 +116,7 @@ impl StackStore {
         match self {
             Self::Local(state) => mutate(&mut state.borrow_mut()),
             Self::Shared(state, plain_text) => mutate(
-                &mut state.0[usize::from(*plain_text)]
+                &mut state.0.stacks[usize::from(*plain_text)]
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner),
             ),

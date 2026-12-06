@@ -2398,9 +2398,9 @@ region pair may reuse names from an earlier region registration.
 - `RegionState` is host-owned data, not a template variable. Nested invocations inherit it
   unless a prologue overrides it. View and directive callbacks can read request extensions
   attached with `RenderBudget::with_extension` on the request's budget handle.
-- An inline body shares the caller's stacks, sections and once keys. A standalone render
-  always starts with fresh sections and uses fresh stacks and once keys unless the request
-  supplies a [shared stack and once store](decisions/wp57-shared-render-state.md).
+- An inline body shares the caller's stacks, sections and once keys. A standalone render starts
+  with fresh state unless the request supplies a [shared stack and once store](decisions/wp57-shared-render-state.md).
+  Its sections are also fresh unless the store [opts in to shared sections](decisions/wp73.md).
   Both finalize as views, including leading byte trimming and layouts. Loop transfers cannot
   cross the boundary. Region callbacks and callbacks in region bodies receive the active
   budget. A nested render using that request shares the counters and still obeys tighter

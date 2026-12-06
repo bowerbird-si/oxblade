@@ -99,11 +99,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .evaluator(layers, self.request, self.budget.clone());
         self.named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
-        Ok(self
-            .sections
-            .into_iter()
-            .map(|(key, buffer)| (key, buffer.text))
-            .collect())
+        self.sections
+            .take_output(&self.budget)
+            .map_err(|error| self.diagnostic(error))
     }
 
     pub(crate) fn render_component(

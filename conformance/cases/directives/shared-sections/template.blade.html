@@ -1,0 +1,2 @@
+@extends('layout')<middle>@hasSection('title')@yield('title')@endif @sectionMissing('zero')<empty/>@endif<before>@yield('body')</before></middle>@section('title', 'ignored')@section('footer')<new/>@overwrite
+@section('footer')<extra/>@append
