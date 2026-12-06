@@ -122,6 +122,11 @@ struct Compiled {
     program: Arc<Program>,
 }
 
+enum LocatedFile {
+    Prepended(PathBuf),
+    Framework(ViewFile),
+}
+
 /// Resolves sources for one render using Laravel's registered view finder.
 pub struct FinderLoader<'a> {
     finder: Option<Arc<ViewFinder>>,
@@ -319,7 +324,16 @@ impl<'a> FinderLoader<'a> {
         }
     }
 
-    fn locate(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<ViewFile>> {
+    fn locate(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<LocatedFile>> {
+        if let Some(path) = self.locate_prepended(name, tried)? {
+            return Ok(Some(LocatedFile::Prepended(path)));
+        }
+        Ok(self
+            .locate_framework(name, tried)?
+            .map(LocatedFile::Framework))
+    }
+
+    fn locate_framework(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<ViewFile>> {
         #[cfg(feature = "mail")]
         if let Some(component) = name.strip_prefix("mail::") {
             let directory = match self.mail {
@@ -351,30 +365,38 @@ impl<'a> FinderLoader<'a> {
         Ok(None)
     }
 
-    fn resolve(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
+    fn locate_prepended(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<PathBuf>> {
         if self.locations.search_prepended(name) {
             let relative = relative_view_path(name)?;
             for directory in self.locations.prepended.iter().rev() {
                 let path = self.locations.base.join(directory).join(&relative);
                 // Like the framework finder, follow symlinks but only join validated names.
                 if path.is_file() {
-                    let source =
-                        fs::read_to_string(&path).map_err(|error| source_error(&path, error))?;
-                    return Ok(Some(Source::new(path.to_string_lossy(), source)));
+                    return Ok(Some(path));
                 }
                 tried.push(path);
             }
         }
-        if let Some(file) = self.locate(name, tried)? {
-            let source = file
-                .contents()
-                .map_err(|error| source_error(&file.path, error))?;
-            return Ok(Some(Source::new(
-                file.path.to_string_lossy(),
-                source.as_ref(),
-            )));
+        Ok(None)
+    }
+
+    fn resolve(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
+        match self.locate(name, tried)? {
+            Some(LocatedFile::Prepended(path)) => {
+                let text = fs::read_to_string(&path).map_err(|error| source_error(&path, error))?;
+                Ok(Some(Source::new(path.to_string_lossy(), text)))
+            }
+            Some(LocatedFile::Framework(file)) => {
+                let text = file
+                    .contents()
+                    .map_err(|error| source_error(&file.path, error))?;
+                Ok(Some(Source::new(
+                    file.path.to_string_lossy(),
+                    text.as_ref(),
+                )))
+            }
+            None => self.builtin_source(name, None),
         }
-        self.builtin_source(name, None)
     }
 
     fn builtin_source(&self, name: &str, budget: Option<&RenderBudget>) -> Result<Option<Source>> {
@@ -610,12 +632,18 @@ impl Loader for FinderLoader<'_> {
                 return Err(missing_view(name));
             }
             file
-        } else if let Some(file) = self.locate(name)? {
-            Arc::new(file)
         } else {
-            return self
-                .builtin_source(name, Some(budget))?
-                .ok_or_else(|| missing_view(name));
+            match self.locate(name, &mut Vec::new())? {
+                Some(LocatedFile::Prepended(path)) => {
+                    return read_region_file(&path, budget)?.ok_or_else(|| missing_view(name));
+                }
+                Some(LocatedFile::Framework(file)) => Arc::new(file),
+                None => {
+                    return self
+                        .builtin_source(name, Some(budget))?
+                        .ok_or_else(|| missing_view(name));
+                }
+            }
         };
         if file.is_embedded() {
             let text = file.contents().map_err(|_| missing_view(name))?;

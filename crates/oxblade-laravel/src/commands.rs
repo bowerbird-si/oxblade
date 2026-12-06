@@ -25,7 +25,7 @@ use oxblade::{
 
 use crate::{
     BladeEngine, RouteAliases, fail,
-    finder::{FinderLoader, location_namespace, relative_view_path},
+    finder::{FinderLoader, location_namespace},
 };
 
 pub(crate) const COMPILE_ONLY: &str = "__oxblade_compile_only";
@@ -99,19 +99,25 @@ impl<'a> BladeCheck<'a> {
                 inputs.insert(logical_name(name), Source::new(name, *text));
             }
         }
-        for (name, path) in files {
-            if overrides.contains_key(&name) {
-                if relative_view_path(&format!("{}.blade.html", name.replace('.', "/")))
-                    .is_ok_and(|relative| root.join(relative) == path)
-                {
-                    entry_inputs.push((name, path));
+        for (explicit, path) in files {
+            let name = logical_name(&explicit);
+            let canonical = explicit_view_name(&name) == explicit;
+            let shadowed = overrides.contains_key(&name);
+            if !canonical || shadowed {
+                // Both the literal filename and a shadowed app entry remain reachable
+                // through the framework, even if a nested lookup selects another file.
+                if root.join(&explicit) == path && !explicit.contains("::") {
+                    entry_inputs.push((if canonical { name } else { explicit }, path));
+                    continue;
                 }
-            } else {
-                inputs.insert(
-                    name,
-                    Source::new(path.to_string_lossy(), fs::read_to_string(&path)?),
-                );
+                if shadowed {
+                    continue;
+                }
             }
+            inputs.insert(
+                name,
+                Source::new(path.to_string_lossy(), fs::read_to_string(&path)?),
+            );
         }
         for (name, path) in overrides {
             inputs.insert(
@@ -266,7 +272,8 @@ impl<'a> BladeCheck<'a> {
             .into_iter()
             .filter_map(|(name, shape)| {
                 if let Some(template) = entry_templates
-                    .get(&logical_name(name))
+                    .get(name)
+                    .or_else(|| entry_templates.get(&logical_name(name)))
                     .or_else(|| parsed.include(name))
                 {
                     let mut scope = checker.scope(shape);
@@ -474,6 +481,15 @@ fn resolve_namespaces(base: &Path, engine: &BladeEngine) -> BTreeMap<String, Pat
         .collect()
 }
 
+fn explicit_view_name(name: &str) -> String {
+    // A caller that already supplied an explicit filename may mean literal dots.
+    if name.ends_with(".blade.html") {
+        name.to_owned()
+    } else {
+        format!("{}.blade.html", name.replace('.', "/"))
+    }
+}
+
 fn resolve_paths(base: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
     paths.iter().map(|path| base.join(path)).collect()
 }
@@ -499,7 +515,10 @@ fn discover_prepended(prepended: &[PathBuf]) -> laravel::Result<BTreeMap<String,
     for path in prepended {
         scan(path, path, None, false, &mut files)?;
     }
-    Ok(files)
+    Ok(files
+        .into_iter()
+        .map(|(name, path)| (logical_name(&name), path))
+        .collect())
 }
 
 fn scan(
@@ -539,7 +558,7 @@ fn scan(
             } else {
                 relative.to_owned()
             };
-            files.insert(logical_name(&name), path);
+            files.insert(name, path);
         }
     }
     Ok(())
@@ -601,15 +620,14 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
     let mut names: BTreeSet<_> = discover(&root, &namespaces, &locations)?
         .into_keys()
         .collect();
-    names.extend(engine.catalogue.keys().map(|name| logical_name(name)));
-    names.extend(view_models().map(|view| logical_name(view.name)));
+    names.extend(engine.catalogue.keys().map(|name| explicit_view_name(name)));
+    names.extend(view_models().map(|view| explicit_view_name(view.name)));
     let overrides = discover_prepended(&prepended)?;
     let mut count = 0;
-    for name in &names {
-        let view = name.replace('.', "/");
-        let explicit = format!("{view}.blade.html");
+    for explicit in names {
+        let name = logical_name(&explicit);
         let framework_entry = laravel::view::exists(&explicit);
-        if overrides.contains_key(name) && !framework_entry {
+        if overrides.contains_key(&name) && !framework_entry {
             continue;
         }
         let lookup = if name.contains("::") || framework_entry {

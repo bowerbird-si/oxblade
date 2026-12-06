@@ -431,14 +431,18 @@ impl BladeEngine {
         Ok(())
     }
 
-    fn region_preflight_environment(
-        &self,
+    fn region_preflight_environment<'a>(
+        &'a self,
         finder: &Arc<ViewFinder>,
-        config: &Config,
+        config: &'a Config,
         plain_text: bool,
-    ) -> laravel::Result<(Environment<FinderLoader<'static>>, RegionIdentity)> {
-        let loader =
-            FinderLoader::for_region(finder, config.app.debug, &self.cache, self.locations.len());
+    ) -> laravel::Result<(Environment<FinderLoader<'a>>, RegionIdentity)> {
+        let loader = FinderLoader::without_root(
+            finder,
+            config.app.debug,
+            &self.cache,
+            self.search_locations(config),
+        );
         let identity = loader.region_identity();
         let builder = self
             .environment_builder(

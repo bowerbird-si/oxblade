@@ -354,3 +354,24 @@ async fn adding_a_prepend_invalidates_cached_nested_sources_for_the_same_finder(
     })
     .await;
 }
+
+#[tokio::test]
+async fn console_checks_literal_dotted_app_filenames_separately_from_nested_views() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/card.compact.blade.html", "{{");
+    write(
+        root.path(),
+        "resources/views/card/compact.blade.html",
+        "app",
+    );
+    write(root.path(), "theme/card/compact.blade.html", "theme");
+    let app = app(root.path(), || BladeEngine::new().prepend_location("theme"));
+    app.command("blade:check")
+        .await
+        .assert_failed()
+        .assert_output_contains("resources/views/card.compact.blade.html");
+    app.command("blade:cache")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("resources/views/card.compact.blade.html");
+}

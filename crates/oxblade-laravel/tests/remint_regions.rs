@@ -786,3 +786,58 @@ async fn compile_only_validation_charges_embedded_views_before_preparing_them() 
         })
         .await;
 }
+
+#[tokio::test]
+async fn remint_and_check_follow_the_current_prepended_winner() {
+    let root = tempfile::tempdir().unwrap();
+    views(root.path());
+    let theme = root.path().join("theme");
+    fs::create_dir(&theme).unwrap();
+    let fixture = Fixture::default();
+    let app = || {
+        let fixture = fixture.clone();
+        Application::configure()
+            .for_testing(root.path())
+            .with_config(|config, _| config.app.debug = false)
+            .with_providers(move |providers| {
+                providers.add(BladeServiceProvider::new(move |_| {
+                    fixture
+                        .engine(Settings::default())
+                        .prepend_location("theme")
+                }));
+            })
+            .create()
+    };
+
+    let app_descriptor = app()
+        .scope(async || {
+            render_view_with_request(&view("page", ()), &RequestContext::default()).unwrap();
+            let selection = fixture.saved.lock().unwrap().take().unwrap();
+            let descriptor = selection.descriptor().unwrap();
+            check_region_selection(&selection).unwrap();
+            check_region_selection(&remint_region_selection(&descriptor).unwrap()).unwrap();
+
+            // Even the same bytes at a new path invalidate a descriptor for the app view.
+            fs::write(theme.join("panel.blade.html"), SOURCE).unwrap();
+            stale(remint_region_selection(&descriptor).unwrap_err());
+            stale(check_region_selection(&selection).unwrap_err());
+            descriptor
+        })
+        .await;
+
+    app()
+        .scope(async || {
+            render_view_with_request(&view("page", ()), &RequestContext::default()).unwrap();
+            let selection = fixture.saved.lock().unwrap().take().unwrap();
+            let descriptor = selection.descriptor().unwrap();
+            assert_ne!(descriptor, app_descriptor);
+            check_region_selection(&selection).unwrap();
+            let reminted = remint_region_selection(&descriptor).unwrap();
+            check_region_selection(&reminted).unwrap();
+            assert_eq!(
+                update(&reminted).unwrap(),
+                RenderedView::Html(Html::raw("<b>selected</b>"))
+            );
+        })
+        .await;
+}
