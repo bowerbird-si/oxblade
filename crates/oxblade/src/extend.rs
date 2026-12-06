@@ -1026,7 +1026,8 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     ///         Ok(source.trim().eq("GREETING").then(|| "'ADA'".to_owned()))
     ///     })
     ///     .build();
-    /// assert_eq!(env.render("page", Default::default())?, "Hello, ADA!");
+    /// let html = env.render("page", Default::default()).unwrap();
+    /// assert_eq!(html, "Hello, ADA!");
     /// ```
     pub fn echo_source(
         mut self,

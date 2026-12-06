@@ -59,7 +59,7 @@ pub(crate) fn parse_echo_source(text: &str, span: Span) -> Result<Expr> {
     Ok(expression)
 }
 
-fn echo_text<'a>(source: &'a str, span: Span) -> Result<&'a str> {
+fn echo_text(source: &str, span: Span) -> Result<&str> {
     span.slice(source)
         .ok_or_else(|| Error::new(ErrorKind::Syntax, "invalid expression range", span))
 }
