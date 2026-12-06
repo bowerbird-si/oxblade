@@ -375,3 +375,124 @@ async fn console_checks_literal_dotted_app_filenames_separately_from_nested_view
         .assert_failed()
         .assert_error_output_contains("resources/views/card.compact.blade.html");
 }
+
+#[tokio::test]
+async fn console_checks_a_literal_dotted_theme_file_even_when_a_slashed_file_is_valid() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('card.compact.blade.html')",
+    );
+    write(root.path(), "theme/card.compact.blade.html", "{{");
+    write(
+        root.path(),
+        "theme/card/compact.blade.html",
+        "valid theme-slash",
+    );
+    let app = app(root.path(), || BladeEngine::new().prepend_location("theme"));
+    app.command("blade:check")
+        .await
+        .assert_failed()
+        .assert_output_contains("theme/card.compact.blade.html");
+    app.command("blade:cache")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("theme/card.compact.blade.html");
+    app.scope(async || {
+        assert!(view("page", ()).render().is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn literal_dotted_include_without_prepends_keeps_the_v034_behavior() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('card.compact.blade.html')",
+    );
+    write(
+        root.path(),
+        "resources/views/card.compact.blade.html",
+        "<b>literal</b>",
+    );
+    let app = app(root.path(), BladeEngine::new);
+    app.command("blade:check")
+        .await
+        .assert_successful()
+        .assert_output_contains("Checked 2 Blade templates");
+    app.command("blade:cache")
+        .await
+        .assert_successful()
+        .assert_output_contains("Compiled 2 Blade templates");
+    app.scope(async || {
+        assert_eq!(
+            view("page", ()).render().unwrap().as_str(),
+            "<b>literal</b>"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dotted_and_slashed_sources_resolve_independently_in_the_app_and_theme() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('card.compact.blade.html', {literal: 'dot'})|@include('card.compact', {nested: 'slash'})|@include('card/compact.blade.html', {nested: 'slash'})",
+    );
+    for (root_dir, label) in [("resources/views", "app"), ("theme", "theme")] {
+        write(
+            root.path(),
+            &format!("{root_dir}/card.compact.blade.html"),
+            &format!("{label}-{{{{ literal }}}}"),
+        );
+        write(
+            root.path(),
+            &format!("{root_dir}/card/compact.blade.html"),
+            &format!("{label}-{{{{ nested }}}}"),
+        );
+    }
+    for (prepend, label, count) in [(false, "app", 3), (true, "theme", 5)] {
+        let app = app(root.path(), move || {
+            let engine = BladeEngine::new();
+            if prepend {
+                engine.prepend_location("theme")
+            } else {
+                engine
+            }
+        });
+        app.command("blade:check")
+            .await
+            .assert_successful()
+            .assert_output_contains(&format!("Checked {count} Blade templates"));
+        app.command("blade:cache")
+            .await
+            .assert_successful()
+            .assert_output_contains(&format!("Compiled {count} Blade templates"));
+        app.scope(async || {
+            assert_eq!(
+                view("page", ()).render().unwrap().as_str(),
+                format!("{label}-dot|{label}-slash|{label}-slash")
+            );
+            assert_eq!(
+                view("card.compact.blade.html", json!({"literal": "dot"}))
+                    .render()
+                    .unwrap()
+                    .as_str(),
+                "app-dot"
+            );
+            assert_eq!(
+                view("card.compact", json!({"nested": "slash"}))
+                    .render()
+                    .unwrap()
+                    .as_str(),
+                "app-slash"
+            );
+        })
+        .await;
+    }
+}

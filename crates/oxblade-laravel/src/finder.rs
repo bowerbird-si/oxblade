@@ -325,59 +325,23 @@ impl<'a> FinderLoader<'a> {
     }
 
     fn locate(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<LocatedFile>> {
-        if let Some(path) = self.locate_prepended(name, tried)? {
-            return Ok(Some(LocatedFile::Prepended(path)));
-        }
-        Ok(self
-            .locate_framework(name, tried)?
-            .map(LocatedFile::Framework))
-    }
-
-    fn locate_framework(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<ViewFile>> {
-        #[cfg(feature = "mail")]
-        if let Some(component) = name.strip_prefix("mail::") {
-            let directory = match self.mail {
-                MailFormat::Html => "html",
-                MailFormat::Text => "text",
-            };
-            let separator = if component.ends_with(".blade.html") {
-                "/"
-            } else {
-                "."
-            };
-            if let Some(file) =
-                self.find_file(&format!("mail::{directory}{separator}{component}"), tried)?
-            {
-                return Ok(Some(file));
-            }
-        }
-        let direct = self.find_file(name, tried)?;
-        if direct.is_some() || name.contains("::") {
-            return Ok(direct);
-        }
-        for index in 0..self.locations.appended {
-            if let Some(file) =
-                self.find_file(&format!("{}::{name}", location_namespace(index)), tried)?
-            {
-                return Ok(Some(file));
-            }
-        }
-        Ok(None)
-    }
-
-    fn locate_prepended(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<PathBuf>> {
-        if self.locations.search_prepended(name) {
-            let relative = relative_view_path(name)?;
-            for directory in self.locations.prepended.iter().rev() {
-                let path = self.locations.base.join(directory).join(&relative);
-                // Like the framework finder, follow symlinks but only join validated names.
+        search_view(
+            self.locations,
+            self.mail,
+            name,
+            tried,
+            |root, relative, tried| {
+                let path = root.join(relative);
+                // Like Laravel, follow symlinks but only join validated names.
                 if path.is_file() {
-                    return Ok(Some(path));
+                    Some(LocatedFile::Prepended(path))
+                } else {
+                    tried.push(path);
+                    None
                 }
-                tried.push(path);
-            }
-        }
-        Ok(None)
+            },
+            |key, tried| Ok(self.find_file(key, tried)?.map(LocatedFile::Framework)),
+        )
     }
 
     fn resolve(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
@@ -473,6 +437,53 @@ impl<'a> FinderLoader<'a> {
             loaded.source
         }))
     }
+}
+
+// Keep the lookup order in one place. Runtime delegates framework probes to Laravel;
+// the offline checker probes its inventory of configured files instead.
+pub(crate) fn search_view<T>(
+    locations: Locations<'_>,
+    mail: MailFormat,
+    name: &str,
+    tried: &mut Vec<PathBuf>,
+    mut prepended: impl FnMut(&Path, &str, &mut Vec<PathBuf>) -> Option<T>,
+    mut framework: impl FnMut(&str, &mut Vec<PathBuf>) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    if locations.search_prepended(name) {
+        let relative = relative_view_path(name)?;
+        for directory in locations.prepended.iter().rev() {
+            if let Some(file) = prepended(&locations.base.join(directory), &relative, tried) {
+                return Ok(Some(file));
+            }
+        }
+    }
+    #[cfg(not(feature = "mail"))]
+    let _ = mail;
+    #[cfg(feature = "mail")]
+    if let Some(component) = name.strip_prefix("mail::") {
+        let directory = match mail {
+            MailFormat::Html => "html",
+            MailFormat::Text => "text",
+        };
+        let separator = if component.ends_with(".blade.html") {
+            "/"
+        } else {
+            "."
+        };
+        if let Some(file) = framework(&format!("mail::{directory}{separator}{component}"), tried)? {
+            return Ok(Some(file));
+        }
+    }
+    let direct = framework(name, tried)?;
+    if direct.is_some() || name.contains("::") {
+        return Ok(direct);
+    }
+    for index in 0..locations.appended {
+        if let Some(file) = framework(&format!("{}::{name}", location_namespace(index)), tried)? {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
 }
 
 // Match the framework finder's dotted and explicit .blade.html name rules.
