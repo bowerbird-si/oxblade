@@ -957,6 +957,17 @@ fn callback_capture_flags_survive_threads_and_async_suspension() -> Result<()> {
 fn livewire_literal_suffixes_and_mixed_case_loop_exits() -> Result<()> {
     let literal = [
         ("@if2(x)", "«@if2(x)"),
+        ("@endif2(x)z", "@endif2(x)z"),
+        ("@endif_foo('{{ 1 }}')", "@endif_foo('1')»"),
+        ("@@if2('@if2')", "@if2('@if2')"),
+        ("@endif2(nested(')'))", "@endif2(nested(')'))»"),
+        ("@endif2('@if2')", "«@endif2('@if2')"),
+        ("@endif2(') @if2(x)')", "«@endif2(') «@if2(x)')"),
+        (r#"@endif2("{$a["x)"]}")"#, r#"@endif2("{$a["x)"]}")»"#),
+        (
+            "@endif2(<<<'TAG'\n)\nTAG\n)\nZ",
+            "@endif2(<<<'TAG'\n)\nTAG\n)»Z",
+        ),
         ("@iF_foo", "«@iF_foo"),
         ("@endif_foo\r\nZ", "@endif_foo»Z"),
         ("@EnDiF2(x)", "@EnDiF2(x)»"),

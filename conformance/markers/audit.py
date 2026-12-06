@@ -4,11 +4,12 @@ import json
 import random
 import subprocess
 import sys
-from generate import HERE, OUT, generate
+from generate import HERE, OUT, rows_for
 
-seed, count = map(int, sys.argv[1:])
+seed = sys.argv[1]
 OUT.mkdir(parents=True, exist_ok=True)
-rows = list(generate(seed, count))
+rows = rows_for(seed, int(sys.argv[2]) if len(sys.argv) > 2 else 0)
+count = len(rows)
 trace = subprocess.run(
     ["php8.4", str(HERE / "trace.php")],
     input="".join(json.dumps(php) + "\n" for _, _, php in rows),
@@ -29,7 +30,7 @@ for i, ((family, rust, php), result) in enumerate(zip(rows, results, strict=True
 rate = len(excluded) / count
 print(f"seed={seed} generated={count} excluded={len(excluded)} rate={rate:.4%} eligible={count-len(excluded)}")
 print("exclusions by family:", dict(families))
-rng = random.Random(seed)
+rng = random.Random(int(seed) if seed.isdigit() else seed)
 sample = []
 for family in sorted(families):
     pool = [row for row in excluded if row["family"] == family]
@@ -45,3 +46,14 @@ with (OUT / f"trace-{seed}-{count}-exclusions.jsonl").open("w") as out:
 generated = Counter(family for family, _, _ in rows)
 for family in sorted(generated):
     print(f"{family}	{generated[family]}	{families[family]}	{families[family]/generated[family]:.4%}")
+
+if seed == "names":
+    # Keep the native detector independent. Save its individual rewrite
+    # positions as an oracle for the same Rust matcher used by the planner.
+    path = OUT / f"trace-{seed}-{count}-sites.jsonl"
+    with path.open("w") as sites:
+        subprocess.run(
+            ["php8.4", str(HERE / "trace.php"), "names"],
+            input="".join(json.dumps(php) + "\n" for _, _, php in rows),
+            stdout=sites, check=True, encoding="utf-8",
+        )

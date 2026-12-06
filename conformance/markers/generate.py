@@ -13,6 +13,38 @@ ROOT = HERE.parents[1]
 OUT = ROOT / "target/wp66-native"
 ORACLE = HERE / "native.php"
 
+# Every conditional opener and closer in the pinned precompiler, plus the
+# registered condition. Keep the matrix separate from random sample size.
+CONDITIONS = (
+    "if", "unless", "error", "isset", "empty", "auth", "guest", "switch",
+    "foreach", "forelse", "while", "for", "disk",
+)
+NAME_FAMILIES = {
+    "name-suffix-digit": "2",
+    "name-suffix-underscore": "_foo",
+    "name-suffix-letter": "Suffix",
+    "name-suffix-qualified": "::fn",
+}
+NAME_ARGUMENTS = ("", "(x)", " (x)", "('{{ 1 }}')", "('@if2')", "(nested(')'))")
+NAME_CONTEXTS = ("{}z", "{}\r\nZ", "X{}|Y", "@{}|Y", "<script>{}</script>", '<b title="{}">Y</b>')
+
+def name_variants(name):
+    return name, name.upper(), name.capitalize(), name[:2] + name[2:].upper()
+
+def directive_name_rows():
+    for base in CONDITIONS:
+        for name in (base, "end" + base):
+            # Some short names produce the same mixed/uppercase spelling.
+            for variant in dict.fromkeys(name_variants(name)):
+                for family, suffix in NAME_FAMILIES.items():
+                    for args in NAME_ARGUMENTS:
+                        for context in NAME_CONTEXTS:
+                            source = context.format("@" + variant + suffix + args)
+                            yield family, source, source
+
+def rows_for(seed, n):
+    return list(directive_name_rows() if seed == "names" else generate(int(seed), n))
+
 def generate(seed, n):
     rng = random.Random(seed)
     choose = rng.choice
@@ -41,7 +73,7 @@ def generate(seed, n):
             "unknown-in-echo-string", "comment-after-escaped-closer",
             "verbatim-between", "php-between", "comment-between",
             "repeated-openers", "quoted-close-tag",
-            "name-suffix-digit", "name-suffix-underscore", "name-suffix-letter",
+            *NAME_FAMILIES,
             "case-variant-exit", "authored-marker", "include-trim",
         ]) if weight >= 45 else (
             "executable-between-openers" if weight < 30 else "executable-between-closers"
@@ -147,17 +179,11 @@ def generate(seed, n):
             rs = f"@foreach(n in rows) @continue({guard}){payload} @endforeach|{alt}"
             php = rs.replace("n in rows", "$rows as $n")
         elif c.startswith("name-suffix-"):
-            name = choose(["if", "endif", "elseif", "unless", "endunless", "foreach",
-                           "endforeach", "forelse", "endforelse", "for", "endfor",
-                           "while", "endwhile", "empty", "endempty", "guest",
-                           "endguest", "disk", "enddisk", "break", "continue"])
-            name = choose([name, name.upper(), name.capitalize(), name[:2] + name[2:].upper()])
-            suffix = {"name-suffix-digit": "2", "name-suffix-underscore": "_foo",
-                      "name-suffix-letter": "Suffix"}[c]
-            word = "@" + name + suffix + choose(["", "(x)", " (x)"])
-            rs = choose([word + newline + payload, f"<script>{word}</script>|{payload}",
-                         f'<b title="{word}">{payload}</b>', f"{alt}{word}|{payload}",
-                         f"@{word}|{payload}"])
+            name = choose((*CONDITIONS, "elseif"))
+            if name != "elseif" and choose([True, False]):
+                name = "end" + name
+            word = "@" + choose(name_variants(name)) + NAME_FAMILIES[c] + choose(NAME_ARGUMENTS)
+            rs = choose(NAME_CONTEXTS).format(word) + "|" + payload
         elif c == "case-variant-exit":
             name = choose(["break", "continue"])
             mixed = choose([name.title(), name.upper(), name[:2] + name[2:].upper(),
@@ -224,8 +250,9 @@ def record(rows, excluded, *, start=0):
             yield {**original, "stock": stock["native"]}, changed, disagreement
 
 if __name__ == "__main__":
-    seed, n = map(int, sys.argv[1:])
-    rows = list(generate(seed, n))
+    seed = sys.argv[1]
+    rows = rows_for(seed, int(sys.argv[2]) if len(sys.argv) > 2 else 0)
+    n = len(rows)
     OUT.mkdir(parents=True, exist_ok=True)
     output = OUT / f"native-{seed}-{n}.jsonl"
     exclusion_path = OUT / f"trace-{seed}-{n}-exclusions.jsonl"

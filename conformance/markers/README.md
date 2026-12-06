@@ -53,6 +53,20 @@ unknown statements can advance the cursor without adding a directive token.
 The precision check compares the explicit precompiler invocation against
 Livewire's registered precompiler hook.
 
+Run the exhaustive directive-name family separately to make sure random
+sampling cannot miss a spelling. The batch also checks marker rewrite
+coordinates before either renderer executes the view.
+
+```sh
+python3 -B conformance/markers/audit.py names
+python3 -B conformance/markers/generate.py names
+OXBLADE_NATIVE_MARKER_SITES="$PWD"/target/wp66-native/trace-names-14832-sites.jsonl \
+  cargo test --locked -p oxblade --lib native_precompiler_sites_batch -- --ignored --nocapture
+OXBLADE_NATIVE_MARKER_BATCH="$PWD"/target/wp66-native/native-names-14832.jsonl \
+OXBLADE_NATIVE_MARKER_EXCLUSIONS="$PWD"/target/wp66-native/trace-names-14832-exclusions.jsonl \
+  cargo test --locked -p oxblade --lib native_marker_batch -- --ignored --nocapture
+```
+
 The Rust and PHP generator inputs use equivalent syntax. In the repeated
 comparison family only, the oracle replaces the single literal `$a<!$b`
 spelling with its authored Rust spelling `a<!b` before comparing bytes.

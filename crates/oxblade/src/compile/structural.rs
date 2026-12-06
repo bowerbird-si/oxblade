@@ -116,7 +116,6 @@ impl StructuralPlan {
 
 pub(super) struct Planner<'a> {
     sites: StructuralSites,
-    source: &'a str,
     tokens: &'a [Token],
     eligible: Vec<bool>,
     edits: Vec<TextEdit>,
@@ -125,7 +124,7 @@ pub(super) struct Planner<'a> {
 
 impl<'a> Planner<'a> {
     pub(super) fn new(
-        source: &'a str,
+        source: &str,
         tokens: &'a [Token],
         sites: StructuralSites,
         directives: &DirectiveTable,
@@ -150,7 +149,6 @@ impl<'a> Planner<'a> {
         edits.sort_by_key(|edit| (edit.span.start, edit.marker.is_none()));
         Self {
             sites,
-            source,
             tokens,
             eligible: eligibility.directives,
             edits,
@@ -198,13 +196,7 @@ impl<'a> Planner<'a> {
         let eligible = |index: usize| self.eligible[index].then_some(self.tokens[index].span);
         let placement = match opener.kind {
             TokenKind::Directive(D::Break | D::Continue, _) => Placement {
-                // Only the early-exit regex lacks Livewire's case-insensitive flag.
-                // Blade still executes the mixed-case spelling as an ordinary exit.
-                exit: opener
-                    .span
-                    .slice(self.source)
-                    .filter(|text| text.starts_with("@break") || text.starts_with("@continue"))
-                    .and_then(|_| eligible(site.opener)),
+                exit: eligible(site.opener),
                 ..Placement::default()
             },
             TokenKind::Directive(ref name, raw) if site.closer.is_some() => Placement {

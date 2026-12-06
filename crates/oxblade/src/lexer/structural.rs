@@ -1,16 +1,14 @@
-use std::{collections::HashMap, ops::Range};
+use std::collections::HashMap;
 
-use super::{
-    DirectiveTable, Mode, Token, TokenKind, argument_end, echo_delimiters,
-    ends::{Ends, Scan},
-    skip_horizontal, statement_name_end, take_while, word,
-};
-
+use super::{DirectiveTable, Token, TokenKind, echo_delimiters, skip_horizontal, take_while, word};
 use crate::{
     ast::DirectiveName,
     compile::structural::{LiteralMarker, MarkerKind, closer, opens},
     span::Span,
 };
+
+mod precompiler;
+use precompiler::{Kind, Statement};
 
 pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
@@ -18,13 +16,39 @@ pub(crate) struct StructuralEligibility {
     pub(crate) removals: Vec<Span>,
 }
 
-/// Work in precompiler order, not storage order after expansion. Blade deletes
-/// its comments entirely and replaces stored raw blocks with opaque placeholders.
+/// Project native precompiler matches onto the stock AST. Unlike the native
+/// Blade compiler, instrumentation must not change executable occurrences.
 pub(crate) fn structural_eligibility(
     source: &str,
     tokens: &[Token],
     table: &DirectiveTable,
 ) -> StructuralEligibility {
+    let mut result = StructuralEligibility {
+        directives: vec![false; tokens.len()],
+        literal_markers: Vec::new(),
+        removals: Vec::new(),
+    };
+    let mut first = 0;
+    for end in 1..=tokens.len() {
+        if tokens
+            .get(end)
+            .is_none_or(|next| next.span.start != tokens[end - 1].span.end)
+        {
+            // Generated chunks were lexed independently.
+            project_segment(source, &tokens[first..end], table, first, &mut result);
+            first = end;
+        }
+    }
+    result
+}
+
+fn project_segment(
+    source: &str,
+    tokens: &[Token],
+    table: &DirectiveTable,
+    base: usize,
+    result: &mut StructuralEligibility,
+) {
     let mut text = Vec::new();
     let mut offsets = Vec::with_capacity(tokens.len());
     for token in tokens {
@@ -43,7 +67,10 @@ pub(crate) fn structural_eligibility(
             _ => text.extend_from_slice(bytes),
         }
     }
-
+    let statements = precompiler::discover(&text);
+    if statements.is_empty() {
+        return;
+    }
     let mut tag_text = text.clone();
     for (token, &start) in tokens.iter().zip(&offsets) {
         if let TokenKind::Echo(_, body) | TokenKind::Directive(_, Some(body)) = token.kind
@@ -55,371 +82,169 @@ pub(crate) fn structural_eligibility(
             mask_rust_comparisons(expression);
         }
     }
-    let relocated = relocated_spellings(source, tokens, &text, &offsets, &mut tag_text);
-    let ignored = ignored_ranges(&tag_text);
-    let mut ranges = ignored.iter().peekable();
-    let mut tag = TagInterior::default();
-    let mut directives = Vec::with_capacity(tokens.len());
-    let mut literal_markers = Vec::new();
-    let mut literal_until = 0;
-    let mut literal_ends = Ends::default();
-    let mut removals = Vec::new();
-    // The flag distinguishes a literal closer from a stock PHP directive.
-    let mut close_boundary: Option<(usize, bool)> = None;
-    let mut pending_lf = false;
-    let mut segment_start = 0;
-    let mut previous_end = 0;
-    for (index, token) in tokens.iter().enumerate() {
-        let start = offsets[index];
-        let end = offsets.get(index + 1).copied().unwrap_or(text.len());
-        if token.span.start != previous_end {
-            // Generated chunks were lexed independently. Do not infer word
-            // adjacency or relocate a spelling across a source gap.
-            segment_start = start;
-            close_boundary = None;
-            pending_lf = false;
-        }
-        previous_end = token.span.end;
-        let mut eligible = false;
-        for at in start..end {
-            while ranges.peek().is_some_and(|(_, end)| *end <= at) {
-                ranges.next();
-            }
-            let outside = !tag.open && !ranges.peek().is_some_and(|(start, _)| *start <= at);
-            let source_span = |from: usize, to: usize| {
-                Span::new(
-                    token.span.file,
-                    token.span.start + (from - start) as u32,
-                    token.span.start + (to - start) as u32,
-                )
-            };
-            // Look at consecutive bytes in the precompiler stream, not in
-            // this token. A deleted comment can sit between CR and LF in the
-            // source, so map the consumed bytes back to their own token spans.
-            if std::mem::take(&mut pending_lf) && text[at] == b'\n' {
-                removals.push(source_span(at, at + 1));
-            } else if close_boundary == Some((at, true)) && matches!(text[at], b'\r' | b'\n') {
-                removals.push(source_span(at, at + 1));
-                pending_lf = text[at] == b'\r';
-            }
-            if text[at] == b'@' {
-                let (previous, word_adjacent, escaped) =
-                    statement_boundary(&text[segment_start..at]);
-                if at == start
-                    && let TokenKind::Directive(name, args) = &token.kind
-                {
-                    eligible = outside && !word_adjacent && !escaped;
-                    let kind = marker_kind(name, args.is_some());
-                    if eligible && kind == Some(MarkerKind::Close) {
-                        close_boundary = Some((end, false));
-                    }
-                } else if !word_adjacent && !escaped && at >= literal_until {
-                    let marker = if close_boundary.is_some_and(|(boundary, _)| at == boundary + 1)
-                        && previous == Some(b'@')
-                        && (token.kind == TokenKind::Text
-                            || matches!(token.kind, TokenKind::Escaped { .. }))
-                    {
-                        // Comment deletion can put an escaped closer directly
-                        // against the previous closer's final word byte.
-                        let name_end = take_while(&text[..end], at + 1, word);
-                        let name = std::str::from_utf8(&text[at + 1..name_end]).ok();
-                        name.and_then(|name| DirectiveName::builtin(&name.to_ascii_lowercase()))
-                            .filter(closer)
-                            .map(|_| {
-                                let args_at = skip_horizontal(&text, name_end);
-                                let boundary = if text.get(args_at) == Some(&b'(') {
-                                    argument_end(&text, args_at, Mode::Template)
-                                        .map_or(name_end, |close| close + 1)
-                                } else {
-                                    name_end
-                                };
-                                let last = offsets.partition_point(|&offset| offset < boundary) - 1;
-                                let span = Span::new(
-                                    token.span.file,
-                                    source_span(at, name_end).start,
-                                    tokens[last].span.start + (boundary - offsets[last]) as u32,
-                                );
-                                (
-                                    LiteralMarker {
-                                        span,
-                                        kind: MarkerKind::Close,
-                                    },
-                                    boundary,
-                                )
-                            })
-                    } else {
-                        relocated.get(&at).map(|&marker| {
-                            let boundary = start + (marker.span.end - token.span.start) as usize;
-                            (marker, boundary)
-                        })
-                    };
-                    if let Some((marker, boundary)) = marker {
-                        if outside {
-                            if marker.kind == MarkerKind::Close {
-                                close_boundary = Some((boundary, true));
-                            }
-                            literal_markers.push((marker.span.end, marker));
-                        }
-                    } else if token.kind == TokenKind::Text
-                        && let Some((kind, boundary)) =
-                            suffixed_marker(&text[..end], at, table, &mut literal_ends)
-                    {
-                        literal_until = boundary;
-                        if outside {
-                            let span = source_span(at, boundary);
-                            let position = if kind == MarkerKind::Open {
-                                span.start
-                            } else {
-                                close_boundary = Some((boundary, true));
-                                span.end
-                            };
-                            literal_markers.push((position, LiteralMarker { span, kind }));
-                        }
-                    }
+
+    let mut pending = HashMap::<(&[u8], Kind), usize>::new();
+    let mut next = 0;
+    let mut relocated = Vec::with_capacity(statements.len());
+    for raw in &statements {
+        let mut statement = raw.clone();
+        // Blade's replacement cursor can use an earlier spelling which was
+        // not picked up by \B. Record that relationship for AST projection,
+        // not for precompiler discovery, whose positions never relocate.
+        let token = token_at(&offsets, statement.head);
+        while next <= token {
+            let at = offsets[next];
+            if text.get(at.wrapping_sub(1)).copied().is_some_and(word)
+                && let TokenKind::Directive(name, args) = &tokens[next].kind
+                && let Some(kind) = ast_kind(name, args.is_some())
+                && let Some(spelling) = tokens[next].span.slice(source)
+            {
+                let end = at + spelling.len();
+                let end = if kind == Kind::Open && args.is_none() {
+                    skip_horizontal(&text, end)
+                } else {
+                    end
+                };
+                if let Some(spelling) = text.get(at..end) {
+                    *pending.entry((spelling, kind)).or_default() += 1;
                 }
             }
-            tag.scan(&tag_text, at);
+            next += 1;
         }
-        directives.push(eligible);
+        if !statement.escaped && !pending.is_empty() && tokens[token].kind == TokenKind::Text {
+            statement.balance(&text);
+        }
+        let mut moved = false;
+        if !statement.escaped
+            && !pending.is_empty()
+            && tokens[token].kind == TokenKind::Text
+            && let Some(spelling) = text.get(statement.head..statement.end)
+            && let Some(kind) = precompiler::classify(spelling, table)
+        {
+            let spelling = if kind == Kind::Close {
+                spelling.trim_ascii_end()
+            } else {
+                spelling
+            };
+            if let Some(count) = pending.get_mut(&(spelling, kind)).filter(|n| **n > 0) {
+                *count -= 1;
+                moved = true;
+                if let Some(body) = &statement.args {
+                    mask_rust_comparisons(&mut tag_text[body.clone()]);
+                }
+            }
+        }
+        relocated.push(moved);
     }
-    StructuralEligibility {
-        directives,
-        literal_markers,
-        removals,
+
+    let outside = outside_tags(&tag_text, &statements);
+    let mut last_close = None;
+    for precompiler::Match { index, kind, end } in
+        precompiler::placements(&text, &statements, &outside, table)
+    {
+        let statement = &statements[index];
+        let head = statement.head;
+        let token = token_at(&offsets, head);
+        if head == offsets[token]
+            && let TokenKind::Directive(name, args) = &tokens[token].kind
+        {
+            result.directives[base + token] = ast_kind(name, args.is_some()) == Some(kind);
+            if kind == Kind::Close && result.directives[base + token] {
+                last_close = Some(end);
+            }
+            continue;
+        }
+
+        let marker_kind = match kind {
+            Kind::Open => MarkerKind::Open,
+            Kind::Close => MarkerKind::Close,
+            Kind::Exit => continue, // An exit is only replayed on an executable AST exit.
+        };
+        let name = std::str::from_utf8(&text[head + 1..statement.name_end]).ok();
+        let unknown = name.is_some_and(|name| table.resolve(name).is_none());
+        let adjacent_escape = kind == Kind::Close
+            && last_close == head.checked_sub(1)
+            && text.get(head.wrapping_sub(1)) == Some(&b'@');
+        let literal = tokens[token].kind == TokenKind::Text && (relocated[index] || unknown);
+        if !literal
+            && !(adjacent_escape
+                && matches!(
+                    tokens[token].kind,
+                    TokenKind::Text | TokenKind::Escaped { .. }
+                ))
+        {
+            continue;
+        }
+
+        let from = source_byte(tokens, &offsets, head);
+        let to = source_byte(tokens, &offsets, end - 1);
+        let span = Span::new(from.file, from.start, to.end);
+        let at = if kind == Kind::Open && !relocated[index] {
+            span.start
+        } else {
+            span.end
+        };
+        result.literal_markers.push((
+            at,
+            LiteralMarker {
+                span,
+                kind: marker_kind,
+            },
+        ));
+        if kind == Kind::Close {
+            last_close = Some(end);
+            let len = super::newline_len(&text[end..]);
+            result
+                .removals
+                .extend((end..end + len).map(|at| source_byte(tokens, &offsets, at)));
+        }
     }
 }
 
-// Livewire discovers a full Blade statement (\w+ and optional arguments),
-// then tests known names against (?![a-zA-Z]), not a word boundary. Digits
-// and underscores can therefore qualify even when Blade leaves the name
-// literal. Place only the comment, preserving the literal statement.
-fn suffixed_marker(
-    text: &[u8],
-    at: usize,
-    table: &DirectiveTable,
-    ends: &mut Ends,
-) -> Option<(MarkerKind, usize)> {
-    let name_start = at + 1;
-    let name_end = statement_name_end(text, name_start);
-    let name = std::str::from_utf8(&text[name_start..name_end]).ok()?;
-    let first_suffix = name.find(|ch: char| !ch.is_ascii_alphabetic())?;
-    // Built-in names contain only letters. Check the first boundary once,
-    // rather than lowercasing every possible prefix of a long literal name.
-    // In particular @empty requires parentheses instead of a suffix.
-    let builtin = DirectiveName::builtin(&name[..first_suffix].to_ascii_lowercase())
-        .and_then(|directive| marker_kind(&directive, false));
-    let matches_prefix = |spelling: &str, registered: &str| {
-        spelling
-            .get(..registered.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(registered))
-            && spelling
-                .as_bytes()
-                .get(registered.len())
-                .is_some_and(|next| !next.is_ascii_alphabetic())
-    };
-    let conditions = table.compile_config.conditions();
-    let kind = if builtin == Some(MarkerKind::Open)
-        || conditions.iter().any(|id| matches_prefix(name, id))
-    {
-        MarkerKind::Open
-    } else if builtin == Some(MarkerKind::Close)
-        || name
-            .get(..3)
-            .is_some_and(|head| head.eq_ignore_ascii_case("end"))
-            && conditions.iter().any(|id| matches_prefix(&name[3..], id))
-    {
-        MarkerKind::Close
-    } else {
-        return None;
-    };
-    let args_at = skip_horizontal(text, name_end);
-    let boundary = if text.get(args_at) == Some(&b'(') {
-        ends.find(text, args_at + 1, Scan::Paren, Mode::Template, || {
-            argument_end(text, args_at, Mode::Template)
-        })
-        .map_or(name_end, |close| close + 1)
-    } else {
-        name_end
-    };
-    Some((kind, boundary))
-}
-
-fn marker_kind(name: &DirectiveName, has_args: bool) -> Option<MarkerKind> {
+fn ast_kind(name: &DirectiveName, has_args: bool) -> Option<Kind> {
     if opens(name, has_args) {
-        Some(MarkerKind::Open)
-    } else if !has_args && closer(name) {
-        Some(MarkerKind::Close)
+        Some(Kind::Open)
+    } else if closer(name) {
+        Some(Kind::Close)
+    } else if matches!(name, DirectiveName::Break | DirectiveName::Continue) {
+        Some(Kind::Exit)
     } else {
         None
     }
 }
 
-fn statement_boundary(before: &[u8]) -> (Option<u8>, bool, bool) {
-    let previous = before.last().copied();
-    let word_adjacent = previous.is_some_and(word);
-    // The first @ consumes an escaped statement only if it can start a
-    // regex match itself. In X@@endif the second @ can match.
-    let escaped = previous == Some(b'@')
-        && !before
-            .get(before.len().wrapping_sub(2))
-            .copied()
-            .is_some_and(word);
-    (previous, word_adjacent, escaped)
+fn token_at(offsets: &[usize], at: usize) -> usize {
+    offsets.partition_point(|&offset| offset <= at) - 1
 }
 
-// Discover relocated spellings before scanning HTML, so their expression
-// bytes get the same masking as parsed arguments, even in ignored tag ranges.
-fn relocated_spellings(
-    source: &str,
-    tokens: &[Token],
-    text: &[u8],
-    offsets: &[usize],
-    tag_text: &mut [u8],
-) -> HashMap<usize, LiteralMarker> {
-    let mut relocated = Relocations::default();
-    let mut markers = HashMap::new();
-    let mut segment_start = 0;
-    let mut previous_end = 0;
-    for (index, token) in tokens.iter().enumerate() {
-        let start = offsets[index];
-        let end = offsets.get(index + 1).copied().unwrap_or(text.len());
-        if token.span.start != previous_end {
-            segment_start = start;
-            relocated.by_name.clear();
-        }
-        previous_end = token.span.end;
-        match &token.kind {
-            TokenKind::Directive(name, args)
-                if statement_boundary(&text[segment_start..start]).1 =>
-            {
-                if let Some(kind) = marker_kind(name, args.is_some())
-                    && let Some(spelling) = token.span.slice(source)
-                {
-                    relocated.record(source.as_bytes(), token.span, spelling.as_bytes(), kind);
-                }
+fn source_byte(tokens: &[Token], offsets: &[usize], at: usize) -> Span {
+    let token = token_at(offsets, at);
+    let span = tokens[token].span;
+    let at = span.start + (at - offsets[token]) as u32;
+    Span::new(span.file, at, at + 1)
+}
+
+fn outside_tags(text: &[u8], statements: &[Statement]) -> Vec<bool> {
+    let ignored = ignored_ranges(text);
+    let mut ranges = ignored.iter().peekable();
+    let mut tag = TagInterior::default();
+    let mut cursor = 0;
+    statements
+        .iter()
+        .map(|statement| {
+            while ranges.peek().is_some_and(|(_, end)| *end <= statement.head) {
+                ranges.next();
             }
-            TokenKind::Text if !relocated.by_name.is_empty() => {
-                let mut search = LiteralSearch::default();
-                for at in start..end {
-                    if text[at] != b'@' {
-                        continue;
-                    }
-                    let (_, word_adjacent, escaped) = statement_boundary(&text[segment_start..at]);
-                    if !word_adjacent
-                        && !escaped
-                        && let Some((marker, body)) = relocated.take_match(
-                            token.span,
-                            &text[start..end],
-                            at - start,
-                            &mut search,
-                        )
-                    {
-                        if let Some(body) = body {
-                            mask_rust_comparisons(
-                                &mut tag_text[start + body.start..start + body.end],
-                            );
-                        }
-                        markers.insert(at, marker);
-                    }
-                }
+            for at in cursor..statement.head {
+                tag.scan(text, at);
             }
-            _ => {}
-        }
-    }
-    markers
-}
-
-#[derive(Default)]
-struct Relocations<'a> {
-    by_name: HashMap<&'a [u8], Pending<'a>>,
-}
-
-struct Pending<'a> {
-    kind: MarkerKind,
-    spellings: HashMap<&'a [u8], usize>,
-}
-
-#[derive(Default)]
-struct LiteralSearch {
-    next: usize,
-    ends: Ends,
-}
-
-impl<'a> Relocations<'a> {
-    fn record(&mut self, source: &'a [u8], span: Span, spelling: &'a [u8], kind: MarkerKind) {
-        let name_end = take_while(spelling, 1, word);
-        let full = match kind {
-            MarkerKind::Open if name_end == spelling.len() => {
-                // Blade includes trailing horizontal whitespace in a match
-                // without arguments, even though its token doesn't own it.
-                &source[span.start as usize..skip_horizontal(source, span.end as usize)]
-            }
-            _ => spelling,
-        };
-        *self
-            .by_name
-            .entry(&spelling[..name_end])
-            .or_insert_with(|| Pending {
-                kind,
-                spellings: HashMap::new(),
-            })
-            .spellings
-            .entry(full)
-            .or_default() += 1;
-    }
-
-    fn take_match(
-        &mut self,
-        token: Span,
-        text: &[u8],
-        at: usize,
-        search: &mut LiteralSearch,
-    ) -> Option<(LiteralMarker, Option<Range<usize>>)> {
-        if at < search.next || self.by_name.is_empty() {
-            return None;
-        }
-        let name_end = take_while(text, at + 1, word);
-        let matches = self.by_name.get_mut(&text[at..name_end])?;
-        if text[name_end..].starts_with(b"::") && text.get(name_end + 2).copied().is_some_and(word)
-        {
-            return None;
-        }
-        let args_at = skip_horizontal(text, name_end);
-        let match_end = if text.get(args_at) == Some(&b'(') {
-            search
-                .ends
-                .find(text, args_at + 1, Scan::Paren, Mode::Template, || {
-                    argument_end(text, args_at, Mode::Template)
-                })
-                .map_or(args_at, |close| close + 1)
-        } else if matches.kind == MarkerKind::Close {
-            // Livewire right-trims closing spellings before inserting a suffix.
-            name_end
-        } else {
-            args_at
-        };
-        // A directive match consumes its arguments even if its spelling does
-        // not match a pending relocation. Do not scan nested matches again.
-        search.next = match_end;
-        let spelling = &text[at..match_end];
-        let span = Span::new(
-            token.file,
-            token.start + at as u32,
-            token.start + match_end as u32,
-        );
-        let pending = matches.spellings.get_mut(spelling)?;
-        let kind = matches.kind;
-        *pending -= 1;
-        if *pending == 0 {
-            matches.spellings.remove(spelling);
-        }
-        if matches.spellings.is_empty() {
-            self.by_name.remove(&text[at..name_end]);
-        }
-        let body = (text.get(args_at) == Some(&b'(') && match_end > args_at)
-            .then(|| args_at + 1..match_end - 1);
-        Some((LiteralMarker { span, kind }, body))
-    }
+            cursor = statement.head;
+            !tag.open
+                && !ranges
+                    .peek()
+                    .is_some_and(|(start, _)| *start <= statement.head)
+        })
+        .collect()
 }
 
 // A Rust variable (possibly followed by a member chain) can abut < or <!.
@@ -565,4 +390,50 @@ fn tag_candidate(tail: &[u8]) -> bool {
     }
     let tail = tail.strip_prefix(b"/").unwrap_or(tail);
     tail.first().is_some_and(u8::is_ascii_alphabetic) || echo_delimiters(tail).is_some()
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a directive-name site batch recorded from Livewire 4.4.11"]
+fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        env,
+        fs::File,
+        io::{BufRead, BufReader},
+    };
+
+    let path = env::var("OXBLADE_NATIVE_MARKER_SITES")?;
+    let mut table = DirectiveTable::new();
+    table.register_condition("disk");
+    let mut total = 0;
+    let mut differences = 0;
+    for line in BufReader::new(File::open(path)?).lines() {
+        let (source, expected): (String, Vec<(usize, usize, String)>) =
+            serde_json::from_str(&line?)?;
+        let text = source.as_bytes();
+        let statements = precompiler::discover(text);
+        let outside = outside_tags(text, &statements);
+        let actual: Vec<_> = precompiler::placements(text, &statements, &outside, &table)
+            .into_iter()
+            .map(|site| {
+                let name = match site.kind {
+                    Kind::Open => "open",
+                    Kind::Close => "close",
+                    Kind::Exit => "exit",
+                };
+                (statements[site.index].head, site.end, name.to_owned())
+            })
+            .collect();
+        if actual != expected {
+            differences += 1;
+            if differences <= 20 {
+                println!("{source:?}: expected {expected:?}, found {actual:?}");
+            }
+        }
+        total += 1;
+    }
+    assert!(total > 0);
+    println!("directive_name_site_rows={total} differences={differences}");
+    assert_eq!(differences, 0);
+    Ok(())
 }

@@ -31,6 +31,7 @@ blake3 = "1"
 oxblade-macros.workspace = true
 laravel-rust-format-core = { version = "0.1.6", default-features = false, features = ["random"] }
 inventory = "0.3"
+regex = "1"
 jiff = "1"
 ulid = { version = "1", features = ["serde"], optional = true }
 rust_decimal = { version = "1", optional = true }

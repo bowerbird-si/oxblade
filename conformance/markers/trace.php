@@ -441,6 +441,22 @@ if (($argv[1] ?? '') === 'precision') {
     exit;
 }
 
+if (($argv[1] ?? '') === 'names') {
+    while (($line = fgets(STDIN)) !== false) {
+        $source = '<main>'.json_decode($line, true, flags: JSON_THROW_ON_ERROR).'</main>';
+        $plain->compileString($source);
+        $prepared = $plain->prepared;
+        MarkerPrecompiler::simulate($prepared);
+        $placements = [];
+        foreach (array_reverse(MarkerPrecompiler::$edits) as [$at, $old, $head, $kept, $tail]) {
+            $kind = $head !== '' ? 'open' : ($tail !== '' ? 'close' : 'exit');
+            $placements[] = [$at, $at + strlen($old), $kind];
+        }
+        echo json_encode([$prepared, $placements], JSON_THROW_ON_ERROR), PHP_EOL;
+    }
+    exit;
+}
+
 while (($line = fgets(STDIN)) !== false) {
     $source = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
     if (($argv[1] ?? '') !== 'corpus') {
