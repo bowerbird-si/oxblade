@@ -51,49 +51,82 @@ pub(crate) struct Search<'s, 'b> {
     needle: &'s [u8],
     failure: Vec<usize>,
     fold_ascii: bool,
+    backward: bool,
     limits: CallLimits<'b>,
 }
 
 impl<'s, 'b> Search<'s, 'b> {
     pub(crate) fn new(needle: &'s str, fold_ascii: bool, limits: CallLimits<'b>) -> Result<Self> {
+        Self::build(needle, fold_ascii, false, limits)
+    }
+
+    fn build(
+        needle: &'s str,
+        fold_ascii: bool,
+        backward: bool,
+        limits: CallLimits<'b>,
+    ) -> Result<Self> {
         limits.charge_work(needle.len())?;
         let needle = needle.as_bytes();
-        let mut failure = vec![0; needle.len()];
+        let mut search = Self {
+            needle,
+            failure: vec![0; needle.len()],
+            fold_ascii,
+            backward,
+            limits,
+        };
         let mut matched = 0;
         for i in 1..needle.len() {
             loop {
                 limits.charge_work(1)?;
-                if bytes_equal(needle[i], needle[matched], fold_ascii) {
+                if bytes_equal(search.byte(i), search.byte(matched), fold_ascii) {
                     matched += 1;
                     break;
                 }
                 if matched == 0 {
                     break;
                 }
-                matched = failure[matched - 1];
+                matched = search.failure[matched - 1];
             }
-            failure[i] = matched;
+            search.failure[i] = matched;
         }
-        Ok(Self {
-            needle,
-            failure,
-            fold_ascii,
-            limits,
-        })
+        Ok(search)
+    }
+
+    fn byte(&self, index: usize) -> u8 {
+        self.needle[if self.backward {
+            self.needle.len() - 1 - index
+        } else {
+            index
+        }]
     }
 
     pub(crate) fn find(&self, text: &str) -> Result<Option<usize>> {
+        if self.backward {
+            Ok(self
+                .walk(text.bytes().rev(), text.len())?
+                .map(|from_end| text.len() - from_end - self.needle.len()))
+        } else {
+            self.walk(text.bytes(), text.len())
+        }
+    }
+
+    pub(crate) fn find_bytes(&self, bytes: &[u8]) -> Result<Option<usize>> {
+        self.walk(bytes.iter().copied(), bytes.len())
+    }
+
+    fn walk(&self, bytes: impl Iterator<Item = u8>, len: usize) -> Result<Option<usize>> {
         if self.needle.is_empty() {
             return Ok(Some(0));
         }
         let mut matched = 0;
-        for (index, byte) in text.bytes().enumerate() {
-            if self.needle.len() - matched > text.len() - index {
+        for (index, byte) in bytes.enumerate() {
+            if self.needle.len() - matched > len - index {
                 return Ok(None);
             }
             loop {
                 self.limits.charge_work(1)?;
-                if bytes_equal(byte, self.needle[matched], self.fold_ascii) {
+                if bytes_equal(byte, self.byte(matched), self.fold_ascii) {
                     matched += 1;
                     if matched == self.needle.len() {
                         return Ok(Some(index + 1 - matched));
@@ -130,4 +163,41 @@ pub(crate) fn find(text: &str, needle: &str, limits: CallLimits<'_>) -> Result<O
         return Ok(Some(0));
     }
     Search::new(needle, false, limits)?.find(text)
+}
+
+pub(crate) fn rfind(text: &str, needle: &str, limits: CallLimits<'_>) -> Result<Option<usize>> {
+    if needle.len() > text.len() {
+        return Ok(None);
+    }
+    if limits.work.is_none() {
+        return Ok(text.rfind(needle));
+    }
+    if affix(text, needle, true, limits)? {
+        return Ok(Some(text.len() - needle.len()));
+    }
+    Search::build(needle, false, true, limits)?.find(text)
+}
+
+// Visit split fields in order. A positive limit does not search the final tail.
+pub(crate) fn split<'s>(
+    mut text: &'s str,
+    separator: &str,
+    mut limit: usize,
+    limits: CallLimits<'_>,
+    mut visit: impl FnMut(&'s str) -> Result<()>,
+) -> Result<()> {
+    debug_assert!(!separator.is_empty() && limit != 0);
+    if limit == 1 || separator.len() > text.len() {
+        return visit(text);
+    }
+    let matcher = Search::new(separator, false, limits)?;
+    while limit > 1 {
+        let Some(index) = matcher.find(text)? else {
+            break;
+        };
+        visit(&text[..index])?;
+        text = &text[index + separator.len()..];
+        limit -= 1;
+    }
+    visit(text)
 }

@@ -105,7 +105,7 @@ Set structural limits through `Options { limits: Limits { .. }, .. }` and evalua
 | `output` | 8 MiB | Bytes written, including captured slots, sections and stacks nobody prints, and strings a method would build (`repeat`, `replace`) |
 | `iterations` | 100,000 | Loop iterations across the whole render: endless `@while`, nested `@foreach`, huge ranges |
 | `expansion` | 100,000 | Items in a collection a method creates or iterates (`sliding`, `cross_join`, `multiply`, `pad`, `flat_map`) |
-| evaluation work | 67,108,864 units | Repeated engine dispatch, scans, recursive comparisons and known-size value construction |
+| evaluation work | 1,073,741,824 units | Repeated engine dispatch, scans, recursive comparisons and known-size value construction |
 
 The Laravel adapter shares the render budget across pagination subviews and repeated views.
 Markdown mail post-processing charges for its final output and bounds CSS inlining work.

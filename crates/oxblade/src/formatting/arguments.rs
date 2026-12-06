@@ -330,6 +330,18 @@ pub(super) fn text_bytes<'a>(bytes: impl AsRef<[u8]>) -> Result<Value<'a>> {
     formatted(text.to_owned())
 }
 
+pub(super) fn metered_fields<'a, 's>(
+    fields: impl IntoIterator<Item = &'s str>,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<Value<'a>> {
+    let mut output = Vec::new();
+    for field in fields {
+        limits.charge_work(1 + field.len())?;
+        output.push(Value::string(field.to_owned()));
+    }
+    Ok(Value::List(output))
+}
+
 pub(super) fn text_list<'a>(values: impl IntoIterator<Item = impl Into<String>>) -> Value<'a> {
     Value::List(
         values

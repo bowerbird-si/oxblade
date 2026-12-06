@@ -1,4 +1,4 @@
-use super::arguments::{Args, formatted, slice_bytes, text_bytes, text_list};
+use super::arguments::{Args, formatted, metered_fields, slice_bytes, text_bytes};
 use super::php_values::{PhpView, from_php};
 use super::{character_offsets, dispatch, php_replacement, string_search, upstream};
 use crate::error::Result;
@@ -36,8 +36,8 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             slice_bytes(character_offsets::substring(text, start, count, args.limits)?, args.limits)
         };
         "mb_strlen" => 1..=2, string_search::length(args.str(0)?, args.opt_str(1)?, args.limits);
-        "mb_strpos" => 2..=4, string_search::position(args.scan(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_str(3)?);
-        "substr_count" => 2..=4, string_search::count(args.scan(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_int(3)?);
+        "mb_strpos" => 2..=4, string_search::position(args.str(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_str(3)?, args.limits);
+        "substr_count" => 2..=4, string_search::count(args.str(0)?, args.str(1)?, args.int_or(2, 0)?, args.opt_int(3)?, args.limits);
         "mb_strtoupper" => 1..=1, formatted(laravel_rust_format_core::str::upper(args.scan(0)?));
         "mb_strtolower" => 1..=1, formatted(laravel_rust_format_core::str::lower(args.scan(0)?));
         "mb_strwidth" => 1..=1, Ok(Value::Int(php::mb_strwidth(args.scan(0)?) as i64));
@@ -48,7 +48,15 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             args.limits.charge_work(output.len().saturating_add(1))?;
             formatted(output)
         };
-        "mb_str_split" => 1..=2, Ok(text_list(upstream(php::mb_str_split(args.scan(0)?, args.int_or(1, 1)?))?));
+        "mb_str_split" => 1..=2, {
+            let subject = args.str(0)?;
+            let length = args.int_or(1, 1)?;
+            // All scalars participate in the split, including those in the last field.
+            upstream(php::mb_str_split("", length))?;
+            args.limits.charge_work(subject.len())?;
+            let fields = upstream(php::mb_str_split(subject, length))?;
+            metered_fields(fields, args.limits)
+        };
         "str_word_count" => 1..=3, {
             let characters = if args.len() < 3 && (args.is_null(1) || super::arguments::string(args.value(1)?).is_some()) {
                 args.opt_str(1)?
@@ -69,12 +77,12 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
                         PhpKind::String(text) => text.len(),
                         _ => php::strval(value).len(),
                     };
-                    args.limits.charge_work(bytes)?;
+                    args.limits.charge_work(1 + bytes)?;
                 }
             }
             formatted(upstream(php::implode(separator, &parts))?)
         };
-        "explode" => 2..=3, Ok(text_list(upstream(php::explode(args.scan(0)?, args.str(1)?, args.int_or(2, i64::MAX)?))?));
+        "explode" => 2..=3, string_search::explode(args.str(0)?, args.str(1)?, args.int_or(2, i64::MAX)?, args.limits);
         "addslashes" => 1..=1, formatted(php::addslashes(args.scan(0)?));
         "stripslashes" => 1..=1, formatted(php::stripslashes(args.scan(0)?));
         "quotemeta" => 1..=1, formatted(php::quotemeta(args.scan(0)?));

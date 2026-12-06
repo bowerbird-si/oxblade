@@ -456,9 +456,47 @@ fn tiny_output_does_not_hide_traversal_cost() {
         "nonzero_tail": "0".repeat(8192) + "2",
         "prefix_subject": "a".repeat(8192),
         "prefix_search": "A".repeat(128) + "z",
+        "long_suffix": "z".to_owned() + &"a".repeat(8192),
+        "short_labels": vec!["a"; 128],
+        "long_rules": (0..64).map(|i| format!("absent-{i}")).collect::<Vec<_>>(),
         "growing_terms": ["x", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
     });
     let cases = [
+        (
+            "PHP str_replace visits rules longer than the subject",
+            "php::str_replace(long_rules, 'x', short_labels).len()",
+            2000,
+        ),
+        (
+            "PHP str_ireplace visits rules longer than the subject",
+            "php::str_ireplace(long_rules, 'x', short_labels).len()",
+            2000,
+        ),
+        (
+            "PHP explode searches even when nothing is returned",
+            "php::explode(',', text, -1).len()",
+            400,
+        ),
+        (
+            "Laravel explode pays for an unread tail it copies",
+            "text.explode(',', 1).first().len()",
+            400,
+        ),
+        (
+            "PHP mb_str_split copies selected fields",
+            "php::mb_str_split(text, 100000).first().len()",
+            12_000,
+        ),
+        (
+            "directional search scans a long prefix",
+            "text.before('z').len()",
+            400,
+        ),
+        (
+            "reverse search scans a long suffix",
+            "long_suffix.after_last('z').len()",
+            400,
+        ),
         ("blank scan", "blank(spaces)", 400),
         ("filled scan", "filled(spaces)", 400),
         ("empty scan", "empty(spaces)", 400),
@@ -843,5 +881,103 @@ fn slot_content_predicate_charges_through_the_first_non_comment() {
         } else {
             work_error("slot comment scan", actual.unwrap_err());
         }
+    }
+}
+
+#[test]
+fn realistic_render_cost_is_within_default_margin() {
+    use oxblade::engine::DEFAULT_WORK_LIMIT;
+
+    let cases = [
+        (
+            "8 MiB report body",
+            "@for(i in 0..1024){{ chunk.upper() }}@endfor",
+            json!({"chunk": "a".repeat(8192)}),
+            Limits::default().output,
+        ),
+        (
+            "10,000 rows, shared 4–6 KiB notices",
+            concat!(
+                "@foreach(row in rows)<tr><td>{{ row }}</td>",
+                "<td>{{ notice.before('\\n') }}</td><td>{{ flags.after_last('|') }}</td>",
+                "<td>{{ str::contains(notice, 'alert!') }}</td>",
+                "<td>{{ str::length(summary) }}</td><td>{{ summary.position('ref=') }}</td></tr>@endforeach"
+            ),
+            json!({
+                "rows": (0..10_000).collect::<Vec<_>>(),
+                "notice": format!("Ready\n{}alert!", "notes.  ".repeat(512)),
+                "flags": format!("{}|Healthy", "check ".repeat(680)),
+                "summary": format!("{}ref=45", "résumé ".repeat(680)),
+            }),
+            908_890,
+        ),
+    ];
+    let mut largest = 0;
+    for (name, template, data, expected_bytes) in cases {
+        let budget = RenderBudget::new(Limits::default());
+        let request = RequestContext {
+            budget: Some(budget.clone()),
+            ..Default::default()
+        };
+        let fields = data
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::Json(value)))
+            .collect();
+        let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+        let rendered = env
+            .render_layers("page", [fields], &request, None)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let used = DEFAULT_WORK_LIMIT - budget.remaining_work();
+        println!(
+            "WP63-MEASURE {name}: {} bytes, {used} work units",
+            rendered.len()
+        );
+        assert_eq!(rendered.len(), expected_bytes, "{name}");
+        largest = largest.max(used);
+    }
+    assert!(largest <= DEFAULT_WORK_LIMIT / 4, "largest: {largest}");
+}
+
+#[test]
+fn directional_slices_and_bounded_searches_skip_unread_bytes() {
+    let source = json!({
+        "heading": "Ready\n".to_owned() + &"x".repeat(65_536),
+        "tail": "x".repeat(65_536) + "\nReady",
+        "tags": "[Ready]".to_owned() + &"x".repeat(65_536),
+    });
+    for (expression, expected) in [
+        ("str::before(heading, '\\n')", "Ready"),
+        ("heading.before('\\n')", "Ready"),
+        ("tail.after_last('\\n')", "Ready"),
+        ("tags.between_first('[', ']')", "Ready"),
+        ("php::substr_count(heading, 'e', 0, 5)", "1"),
+        ("php::substr_count(tail, 'e', -5, 5)", "1"),
+        ("php::mb_strpos(heading, 'Ready')", "0"),
+        ("php::mb_strpos(tail, 'Ready', -5, '8bit')", "65537"),
+        ("str::position(heading, 'Ready')", "0"),
+        (
+            "tail.replace_last('Ready', '').after_last('\\n').len()",
+            "0",
+        ),
+    ] {
+        // A replace still copies its retained bytes. The inexpensive probes
+        // above actually return a tiny slice, metadata value, or position.
+        let budget = if expression.starts_with("tail.replace_last") {
+            150_000
+        } else {
+            128
+        };
+        let env = Environment::builder(
+            MemoryLoader::new().view("page", format!("{{{{ {expression} }}}}")),
+        )
+        .work_limit(budget)
+        .build();
+        assert_eq!(
+            env.render_json("page", &source).unwrap(),
+            expected,
+            "{expression}"
+        );
     }
 }

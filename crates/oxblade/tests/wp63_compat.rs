@@ -272,6 +272,66 @@ fn differential_helper_table() {
         "empty_terms": vec![""; 8192],
         "array_subject": vec!["A"; 4096],
     });
+    let ready = json!({"notice": format!("Ready\n{}", "x".repeat(18_000))});
+    let template = "@for(i in 0..4096)<td>{{ str::before(notice, '\\n') }}</td>@endfor";
+    let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+    let result = env.render_json("page", &ready);
+    assert_eq!(result.as_ref().unwrap().len(), 57_344);
+    assert_eq!(result.as_ref().unwrap(), &"<td>Ready</td>".repeat(4096));
+    record("Ready headline in 4096 rows", result, false);
+
+    let directional = json!({
+        "search": "あああ! ab[Ready][Other]z",
+        "rules": (0..64).map(|id| format!("missing-{id}")).collect::<Vec<_>>(),
+        "labels": vec!["a"; 128],
+    });
+    let cases = [
+        (
+            "directional and overlapping selectors",
+            "{{ json(['abc'.before(''), 'abc'.after(''), 'abc'.before_last(''), 'abc'.after_last(''), 'あああ!'.before_last('ああ'), 'あああ!'.after_last('ああ'), search.between('[', ']'), search.between_first('[', ']'), 'abc]'.between('[', ']'), 'abc'.before('missing')]) }}",
+            false,
+        ),
+        (
+            "replace one occurrence and affixes",
+            "{{ json(['aaa'.replace_first('aa','Z'), 'aaa'.replace_last('aa','Z'), 'aaa'.replace_start('aa','Z'), 'aaa'.replace_end('aa','Z'), 'aaa'.replace_end('','Z')]) }}",
+            false,
+        ),
+        (
+            "literal and unicode splitters",
+            "{{ json([php::explode('aa','aaaaa',-1), php::explode('aa','aaaaa',0), php::explode('aa','aaaaa',2), 'a,b,c'.explode(',',-1), 'éx'.split(''), 'a,,'.split(','), php::mb_str_split('é猫a',2), php::implode(',', ['a',None,'é'])]) }}",
+            false,
+        ),
+        (
+            "split argument order and empty separator",
+            "{{ php::explode('', 'Ready') }}",
+            true,
+        ),
+        (
+            "bounded byte count and positions",
+            "{{ json([php::substr_count('ééx','é',1,-1), php::substr_count('aaaa','aa',1,3), php::substr_count('aaaa','aa',4,0), 'ééx'.substr_count('x',-1,1), 'éax'.position('x',-1), 'éax'.position('a',1,'binary'), 'éax'.position('x',2,'UTF-8'), 'éax'.position('',-2)]) }}",
+            false,
+        ),
+        (
+            "out of range count error",
+            "{{ php::substr_count('éx','x',1,3) }}",
+            true,
+        ),
+        (
+            "out of range character offset",
+            "{{ 'éx'.position('x',3) }}",
+            true,
+        ),
+        (
+            "length-rejected PHP replacement rules",
+            "{{ json([php::str_replace(rules,'x',labels).len(),php::str_ireplace(rules,'x',labels).first()]) }}",
+            false,
+        ),
+    ];
+    for (name, template, error) in cases {
+        let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+        record(name, env.render_json("page", &directional), error);
+    }
+
     let cases = [
         (
             "empty PHP search rules against an array",

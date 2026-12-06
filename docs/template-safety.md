@@ -37,11 +37,17 @@ allowlist if the requested fragment controls what a caller may see.
 
 ## Resource limits
 
-The evaluation allowance defaults to 67,108,864 units per render chain. Expressions and
+The evaluation allowance defaults to 1,073,741,824 units per render chain. Expressions and
 dispatch have a base cost. Collection traversal and comparisons, text processing, and
 known-size constructions also spend work. Reading stored collection length or emptiness
 does not scan the collection. Exhaustion returns a source-positioned `ErrorKind::Limit`
 with the message `render work limit exceeded`.
+
+The default is about 4.61 times the heaviest render measured when setting it, a 10,000-row
+report with five string helpers per row on shared multi-KiB values (233,070,007 units).
+A report at the 8 MiB output ceiling used 8,400,900 units. The HTML and plain-text mail
+digests used 254,148 and 254,114 evaluation units, respectively. The [WP63 decision](../design/decisions/wp63.md)
+records all four fixtures. The 8 MiB output ceiling is separate and unchanged.
 
 Use `Environment::builder(loader).work_limit(units)` to tighten the ceiling for a
 specific environment. In Laravel, configure the builder with

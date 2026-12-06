@@ -1,8 +1,11 @@
-use super::arguments::{Args, formatted, slice_bytes, string, text_list};
+use super::arguments::{Args, formatted, slice_bytes, string};
 use super::php_values::{PhpView, from_php};
 use super::{character_offsets, dispatch, upstream};
 use crate::value::Value;
-use crate::{error::Result, library::text_work};
+use crate::{
+    error::Result,
+    library::{CallLimits, text_work},
+};
 use laravel_rust_format_core::{php::PhpValue, str as laravel};
 
 pub(super) fn subject_first<'a>(
@@ -16,12 +19,23 @@ pub(super) fn subject_first<'a>(
         Ok(text)
     };
     dispatch!(name, args, {
-        "after" => 1..=1, formatted(laravel::after(scan()?, args.str(0)?).to_owned());
-        "after_last" => 1..=1, formatted(laravel::after_last(scan()?, args.str(0)?).to_owned());
-        "before" => 1..=1, formatted(laravel::before(scan()?, args.str(0)?).to_owned());
-        "before_last" => 1..=1, formatted(laravel::before_last(scan()?, args.str(0)?).to_owned());
-        "between" => 2..=2, formatted(laravel::between(scan()?, args.str(0)?, args.str(1)?).to_owned());
-        "between_first" => 2..=2, formatted(laravel::between_first(scan()?, args.str(0)?, args.str(1)?).to_owned());
+        "after" | "after_last" | "before" | "before_last" => 1..=1, {
+            let text = slice_at(name, subject.clone()?, args.str(0)?, args.limits)?;
+            slice_bytes(text, args.limits)
+        };
+        "between" | "between_first" => 2..=2, {
+            let text = subject.clone()?;
+            let opening = args.str(0)?;
+            let closing = args.str(1)?;
+            let text = if opening.is_empty() || closing.is_empty() {
+                text
+            } else {
+                let tail = slice_at("after", text, opening, args.limits)?;
+                let close = if name == "between" { "before_last" } else { "before" };
+                slice_at(close, tail, closing, args.limits)?
+            };
+            slice_bytes(text, args.limits)
+        };
         "chop_start" | "chop_end" | "starts_with" | "ends_with" |
         "doesnt_start_with" | "doesnt_end_with" => 1..=1, affix(name, subject.clone()?, args);
         "contains" | "contains_any" => 1..=2, contains(subject.clone(), args, "any");
@@ -82,7 +96,7 @@ pub(super) fn subject_first<'a>(
                 .map_or(Value::Null, Value::string))
         };
         "length" => 0..=1, length(subject.clone()?, args.opt_str(0)?, args.limits);
-        "position" => 1..=3, position(scan()?, args.str(0)?, args.int_or(1, 0)?, args.opt_str(2)?);
+        "position" => 1..=3, position(subject.clone()?, args.str(0)?, args.int_or(1, 0)?, args.opt_str(2)?, args.limits);
         "substr" => 1..=3, {
             let subject = subject.clone()?;
             let start = args.int(0)?;
@@ -111,11 +125,70 @@ pub(super) fn subject_first<'a>(
             let (start, count) = if n < 0 { (n, None) } else { (0, Some(n)) };
             slice_bytes(character_offsets::substring(text, start, count, args.limits)?, args.limits)
         };
-        "substr_count" => 1..=3, count(scan()?, args.str(0)?, args.int_or(1, 0)?, args.opt_int(2)?);
-        "explode" => 1..=2, Ok(text_list(upstream(laravel_rust_format_core::php::explode(
-            args.str(0)?, scan()?, args.int_or(1, i64::MAX)?
-        ))?));
+        "substr_count" => 1..=3, count(subject.clone()?, args.str(0)?, args.int_or(1, 0)?, args.opt_int(2)?, args.limits);
+        "explode" => 1..=2, explode(args.str(0)?, subject.clone()?, args.int_or(1, i64::MAX)?, args.limits);
     })
+}
+
+fn slice_at<'s>(
+    name: &str,
+    subject: &'s str,
+    needle: &str,
+    limits: CallLimits<'_>,
+) -> Result<&'s str> {
+    if needle.is_empty() {
+        return Ok(subject);
+    }
+    let position = if name.ends_with("_last") {
+        text_work::rfind(subject, needle, limits)?
+    } else {
+        text_work::find(subject, needle, limits)?
+    };
+    Ok(match position {
+        Some(index) if name.starts_with("before") => &subject[..index],
+        Some(index) => &subject[index + needle.len()..],
+        None => subject,
+    })
+}
+
+pub(super) fn explode<'a>(
+    separator: &str,
+    text: &str,
+    limit: i64,
+    limits: CallLimits<'_>,
+) -> Result<Value<'a>> {
+    if separator.is_empty() {
+        return Err(super::render_error(
+            "explode(): Argument #1 ($separator) cannot be empty",
+        ));
+    }
+    let mut fields = Vec::new();
+    if limit < 0 {
+        // Negative limits are defined over the forward, non-overlapping split.
+        // Discover the fields before dropping the tail to avoid changing which
+        // delimiters win for overlapping needles.
+        let mut borrowed = Vec::new();
+        text_work::split(text, separator, usize::MAX, limits, |part| {
+            limits.charge_work(1)?;
+            borrowed.push(part);
+            Ok(())
+        })?;
+        let drop = usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX);
+        // Kept field bytes are charged just before copying below.
+        borrowed.truncate(borrowed.len().saturating_sub(drop));
+        for part in borrowed {
+            limits.charge_work(1 + part.len())?;
+            fields.push(Value::string(part.to_owned()));
+        }
+    } else {
+        let max = usize::try_from(limit.max(1)).unwrap_or(usize::MAX);
+        text_work::split(text, separator, max, limits, |part| {
+            limits.charge_work(1 + part.len())?;
+            fields.push(Value::string(part.to_owned()));
+            Ok(())
+        })?;
+    }
+    Ok(Value::List(fields))
 }
 
 fn affix<'a>(name: &str, subject: &str, args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
@@ -297,11 +370,54 @@ pub(super) fn position<'a>(
     needle: &str,
     offset: i64,
     encoding: Option<&str>,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
-    Ok(
+    let utf8 = match encoding {
+        Some(encoding) => character_offsets::utf8(encoding, limits)?,
+        None => true,
+    };
+    let position = if utf8 {
+        let start = character_offsets::boundary(subject, offset, limits)?.ok_or_else(|| {
+            super::render_error(
+                "mb_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)",
+            )
+        })?;
+        match text_work::find(&subject[start..], needle, limits)? {
+            Some(found) if offset >= 0 => {
+                limits.charge_work(found)?;
+                Some(offset as usize + subject[start..start + found].chars().count())
+            }
+            Some(found) => {
+                limits.charge_work(start + found)?;
+                Some(subject[..start + found].chars().count())
+            }
+            None => None,
+        }
+    } else if encoding.is_some_and(|encoding| {
+        let name = encoding.split('\0').next().unwrap_or_default();
+        name.eq_ignore_ascii_case("8bit") || name.eq_ignore_ascii_case("binary")
+    }) {
+        let start = usize::try_from(offset.unsigned_abs()).ok().and_then(|bytes| {
+            if offset < 0 { subject.len().checked_sub(bytes) } else { (bytes <= subject.len()).then_some(bytes) }
+        }).ok_or_else(|| {
+            super::render_error("mb_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)")
+        })?;
+        // Offsets and results are raw bytes, even inside a UTF-8 scalar.
+        let tail = &subject.as_bytes()[start..];
+        if needle.len() > tail.len() {
+            None
+        } else {
+            text_work::Search::new(needle, false, limits)?
+                .find_bytes(tail)?
+                .map(|found| start + found)
+        }
+    } else {
+        // Other encodings use the upstream byte/fixed-width decoder and its
+        // normalizer. The decoder does not expose a metered cursor.
+        limits.charge_work(subject.len().saturating_add(needle.len()))?;
         upstream(laravel::position_with(subject, needle, offset, encoding))?
-            .map_or(Value::Bool(false), |index| Value::Int(index as i64)),
-    )
+    };
+    Ok(position.map_or(Value::Bool(false), |index| Value::Int(index as i64)))
 }
 
 pub(super) fn count<'a>(
@@ -309,10 +425,45 @@ pub(super) fn count<'a>(
     needle: &str,
     offset: i64,
     count: Option<i64>,
+    limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
-    Ok(Value::Int(
-        upstream(laravel::substr_count_with(subject, needle, offset, count))? as i64,
-    ))
+    let start = usize::try_from(offset.unsigned_abs())
+        .ok()
+        .and_then(|offset_bytes| {
+            if offset < 0 {
+                subject.len().checked_sub(offset_bytes)
+            } else {
+                (offset_bytes <= subject.len()).then_some(offset_bytes)
+            }
+        });
+    let Some(start) = start.filter(|&start| {
+        !needle.is_empty()
+            && count.is_none_or(|count| count.unsigned_abs() <= (subject.len() - start) as u64)
+    }) else {
+        return Ok(Value::Int(
+            upstream(laravel::substr_count_with(subject, needle, offset, count))? as i64,
+        ));
+    };
+    let end = match count {
+        Some(n) if n < 0 => subject.len() - n.unsigned_abs() as usize,
+        Some(n) => start + n as usize,
+        None => subject.len(),
+    };
+    let Some(mut region) =
+        subject.get(subject.ceil_char_boundary(start)..subject.floor_char_boundary(end))
+    else {
+        return Ok(Value::Int(0));
+    };
+    if needle.len() > region.len() {
+        return Ok(Value::Int(0));
+    }
+    let matcher = text_work::Search::new(needle, false, limits)?;
+    let mut matches = 0;
+    while let Some(index) = matcher.find(region)? {
+        matches += 1;
+        region = &region[index + needle.len()..];
+    }
+    Ok(Value::Int(matches))
 }
 
 fn uuid_version(args: Args<'_, '_, '_>) -> Result<laravel::UuidVersion> {

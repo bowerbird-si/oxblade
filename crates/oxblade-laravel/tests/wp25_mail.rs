@@ -309,3 +309,85 @@ async fn mail_finalization_respects_a_tighter_extension_ceiling_with_shared_budg
     })
     .await;
 }
+
+#[tokio::test]
+async fn realistic_mail_cost_is_within_default_margin() {
+    use oxblade::engine::DEFAULT_WORK_LIMIT;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/message.blade.html",
+        concat!(
+            "<x-mail::layout>@foreach(row in rows)",
+            "<p>{{ row }} {{ description.before('\\n') }} {{ description.trim() }}</p>",
+            "@endforeach</x-mail::layout>"
+        ),
+    );
+    let allowance = Arc::new(AtomicUsize::new(DEFAULT_WORK_LIMIT));
+    let configure = Arc::clone(&allowance);
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(move |_| {
+                let allowance = Arc::clone(&configure);
+                BladeEngine::new()
+                    .extend(move |builder| builder.work_limit(allowance.load(Relaxed)))
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let data = json!({
+            "rows": (0..128).collect::<Vec<_>>(),
+            "description": format!("Ready\n{}", "Release notes. ".repeat(128)),
+        });
+        for (text, name) in [
+            (false, "HTML digest with CSS inlining"),
+            (true, "plain-text digest"),
+        ] {
+            let render = |limit| -> laravel::Result<usize> {
+                allowance.store(limit, Relaxed);
+                let digest = view("message", &data);
+                if text {
+                    let digest = digest.with_html("__oxblade_mail_text", Html::raw(""));
+                    let message = mail::render(Message::new().text(digest))?;
+                    let body = message.text().unwrap();
+                    assert!(!body.contains("<html"));
+                    Ok(body.len())
+                } else {
+                    let digest =
+                        digest.with_html("__oxblade_mail_theme", Html::raw("p { color: #333; }"));
+                    let message = mail::render(Message::new().html(digest))?;
+                    let body = message.html().unwrap();
+                    assert!(body.contains("style=\"color: #333;\""));
+                    Ok(body.len())
+                }
+            };
+            // The mail API owns the format selection and doesn't accept an
+            // explicit render budget. Measure the smallest allowance that works.
+            let mut min = 0_usize;
+            let mut max = DEFAULT_WORK_LIMIT / 4;
+            let bytes = render(max).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(bytes >= 200_000, "{name}: {bytes}");
+            while min < max {
+                let mid = min.midpoint(max);
+                match render(mid) {
+                    Ok(_) => max = mid,
+                    Err(error) => {
+                        assert!(
+                            error.to_string().contains("render work limit exceeded"),
+                            "{name}: {error}"
+                        );
+                        min = mid + 1;
+                    }
+                }
+            }
+            println!("WP63-MEASURE {name}: {bytes} bytes, {min} work units");
+        }
+    })
+    .await;
+}

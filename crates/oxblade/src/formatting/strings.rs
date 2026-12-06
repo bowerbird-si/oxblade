@@ -1,4 +1,4 @@
-use super::arguments::{Args, formatted, from_number, string, text_bytes, text_list};
+use super::arguments::{Args, formatted, from_number, metered_fields, string, text_bytes};
 use super::{character_offsets, dispatch, render_error, string_patterns, string_search, upstream};
 use crate::error::Result;
 use crate::value::{Arg, Value};
@@ -91,7 +91,7 @@ fn subject_first<'a>(
                 None => Value::string(laravel::ucwords(subject)),
             })
         };
-        "ucsplit" => 0..=0, Ok(text_list(laravel::ucsplit(subject()?)));
+        "ucsplit" => 0..=0, metered_fields(laravel::ucsplit(subject()?), args.limits);
         "headline" => 0..=0, formatted(laravel::headline(subject()?));
         "ascii" | "ascii_with" => 0..=1, formatted(laravel::ascii_with(subject()?, args.str_or(0, "en")?));
         "slug" | "slug_with" => 0..=3, {
@@ -245,10 +245,7 @@ fn replace<'a>(
         )?;
         let subject = subject?;
         let replacement = || args.str(1);
-        let search = || args.scan(0);
-        if !matches!(name, "replace" | "replace_with" | "replace_many") {
-            args.limits.charge_work(subject.len())?;
-        }
+        let search = || args.str(0);
         formatted(match name {
             "replace" | "replace_with" | "replace_many" => {
                 let sensitive = args.bool_or(optional, true)?;
@@ -276,6 +273,8 @@ fn replace<'a>(
             "replace_array" => {
                 let search = search()?;
                 let replacements = args.optional_strings(1)?;
+                args.limits
+                    .charge_work(subject.len().saturating_add(search.len()))?;
                 if !search.is_empty() {
                     let matches = subject.matches(search).count();
                     args.limits.charge_work(subject.len())?;
@@ -285,12 +284,44 @@ fn replace<'a>(
                 }
                 return format_result(laravel::replace_array(search, &replacements, subject));
             }
-            "replace_first" => laravel::replace_first(search()?, replacement()?, subject),
-            "replace_last" => laravel::replace_last(search()?, replacement()?, subject),
-            "replace_start" => laravel::replace_start(search()?, replacement()?, subject),
-            _ => laravel::replace_end(search()?, replacement()?, subject),
+            _ => replace_at(name, search()?, replacement()?, subject, args.limits)?,
         })
     })())
+}
+
+fn replace_at(
+    name: &str,
+    search: &str,
+    replacement: &str,
+    subject: &str,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<String> {
+    use crate::library::text_work;
+    let at = if search.is_empty() {
+        None
+    } else {
+        match name {
+            "replace_first" => text_work::find(subject, search, limits)?,
+            "replace_last" => text_work::rfind(subject, search, limits)?,
+            "replace_start" => text_work::affix(subject, search, false, limits)?.then_some(0),
+            _ => text_work::affix(subject, search, true, limits)?
+                .then(|| subject.len() - search.len()),
+        }
+    };
+    let Some(at) = at else {
+        limits.charge_work(subject.len())?;
+        return Ok(subject.to_owned());
+    };
+    let tail = &subject[at + search.len()..];
+    let len = at
+        .saturating_add(replacement.len())
+        .saturating_add(tail.len());
+    limits.charge_work(len)?;
+    let mut output = String::new();
+    output.push_str(&subject[..at]);
+    output.push_str(replacement);
+    output.push_str(tail);
+    Ok(output)
 }
 
 fn remove_or_swap<'a>(

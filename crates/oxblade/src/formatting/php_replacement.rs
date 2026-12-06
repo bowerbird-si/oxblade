@@ -61,6 +61,7 @@ pub(super) fn replace(
     let apply = |value: &super::php_values::PhpView<'_>| -> Result<PhpValue> {
         let mut current = text(value);
         for &(search, replacement) in &rules {
+            limits.charge_work(1)?;
             if search.len() > current.len() {
                 continue;
             }

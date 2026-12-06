@@ -469,14 +469,24 @@ fn string_method<'a>(
                     None => Value::Null,
                 },
                 _ => {
-                    limits.charge_work(text.len().saturating_add(operand.len()))?;
-                    let pieces = text
-                        .split(operand)
-                        .take(100_001)
-                        .map(|item| Value::string(item.to_owned()))
-                        .collect::<Vec<_>>();
-                    if pieces.len() > 100_000 {
-                        return Err(expansion_error());
+                    let mut pieces = Vec::new();
+                    let mut push = |part: &str| {
+                        if pieces.len() == 100_000 {
+                            return Err(expansion_error());
+                        }
+                        limits.charge_work(1 + part.len())?;
+                        pieces.push(Value::string(part.to_owned()));
+                        Ok(())
+                    };
+                    if operand.is_empty() {
+                        push("")?;
+                        for (index, ch) in text.char_indices() {
+                            limits.charge_work(ch.len_utf8())?;
+                            push(&text[index..index + ch.len_utf8()])?;
+                        }
+                        push("")?;
+                    } else {
+                        text_work::split(text, operand, usize::MAX, limits, push)?;
                     }
                     Value::List(pieces)
                 }

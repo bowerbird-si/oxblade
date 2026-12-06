@@ -55,7 +55,7 @@ impl Default for Limits {
 }
 
 /// Default evaluation allowance, in units of engine work per render chain.
-pub const DEFAULT_WORK_LIMIT: usize = 64 * 1024 * 1024;
+pub const DEFAULT_WORK_LIMIT: usize = 1 << 30;
 
 // Derive shared floors from a committed balance, not a tentative deduction
 // that a multi-pool charge might roll back. Ordinary single-pool debits are
