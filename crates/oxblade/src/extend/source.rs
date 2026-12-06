@@ -53,7 +53,7 @@ pub(crate) fn compile(
         Ok(tokens) => tokens,
         Err(error) => {
             let file = add_source(sources, source, expansion.text)?;
-            if table.has_regions() {
+            if table.has_regions() || table.compile_config.markers().is_some() {
                 sources.map_generated(file, expansion.mapping);
             }
             return Err(error);
@@ -62,7 +62,7 @@ pub(crate) fn compile(
     let prepared = Source::new(&source.name, expansion.text);
     let input = compile_input(source, &prepared.text, Some((&tokens, &expansion.mapping)));
     let file = add_source(sources, source, prepared.text.as_ref())?;
-    if table.has_regions() {
+    if table.has_regions() || table.compile_config.markers().is_some() {
         sources.map_generated(file, expansion.mapping);
     }
     compile_prepared(loader, &prepared, file, table, Some(input), || {
@@ -77,8 +77,7 @@ fn compile_plain(
     text: &str,
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
-    let input = table
-        .has_regions()
+    let input = (table.has_regions() || table.compile_config.markers().is_some())
         .then(|| compile_input(source, text, None));
     let file = add_source(sources, source, text)?;
     let transformed;
@@ -99,8 +98,7 @@ pub(crate) fn compile_program(
     file: FileId,
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
-    let input = table
-        .has_regions()
+    let input = (table.has_regions() || table.compile_config.markers().is_some())
         .then(|| compile_input(source, &source.text, None));
     compile_prepared(loader, source, file, table, input, || {
         Program::compile(file, &source.text, table)

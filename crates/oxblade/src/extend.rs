@@ -2,6 +2,9 @@
 
 mod data;
 mod source;
+mod structural;
+pub(crate) use structural::MarkerConfig;
+pub use structural::{StructuralInstrumentation, StructuralRender};
 mod views;
 
 pub(crate) use source::{compile, compile_program};

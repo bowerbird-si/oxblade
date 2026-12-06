@@ -5,6 +5,39 @@ mod adapter;
 #[cfg(feature = "render")]
 pub use adapter::{EnvironmentRenderer, fixture_check_errors};
 
+/// Renders the corpus with the structural compiler installed and marker writes disabled.
+#[cfg(feature = "render")]
+pub struct DisabledMarkersRenderer;
+
+#[cfg(feature = "render")]
+impl Renderer for DisabledMarkersRenderer {
+    fn render(&self, case: &Case) -> Result<Expected, String> {
+        use oxblade::{
+            engine::{Limits, RenderBudget},
+            extend::{StructuralInstrumentation, StructuralRender},
+            region::Registration,
+        };
+
+        adapter::render_with_fixture_config(
+            case,
+            None,
+            |builder| {
+                builder
+                    .structural_instrumentation(
+                        StructuralInstrumentation::new(Registration::new("fixture.markers", "1"))
+                            .markers("<!--open-->", "<!--close-->"),
+                    )
+                    .map_err(|error| error.to_string())
+            },
+            |request| {
+                request.budget = Some(
+                    RenderBudget::new(Limits::default()).with_extension(StructuralRender::new()),
+                );
+            },
+        )
+    }
+}
+
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};

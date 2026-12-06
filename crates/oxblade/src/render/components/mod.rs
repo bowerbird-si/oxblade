@@ -55,7 +55,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         span: Span,
     ) -> Result<Flow> {
         let (buffer, flow) = self.component_frame(&component.name, span, |renderer| {
-            if let Some(result) = renderer.projected_component(component, eval, span) {
+            if renderer.marker_config.is_none()
+                && let Some(result) = renderer.projected_component(component, eval, span)
+            {
                 return result.map(|buffer| (buffer, Flow::Normal));
             }
             let mut markup = renderer.component_attributes(&component.attributes, eval)?;

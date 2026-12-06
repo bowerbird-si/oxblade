@@ -119,6 +119,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     effective_request: OnceCell<Rc<RequestContext<'a>>>,
     _work_scope: crate::engine::WorkScope,
     implicit_budget: bool,
+    marker_config: Option<&'e crate::extend::MarkerConfig>,
     constrained_budget: bool,
     sources: SourceMap,
     plain_sources: Vec<Source>,
@@ -148,6 +149,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let (budget, constrained_budget) =
             env.prepare_budget(request.budget.as_ref(), env.options.limits);
         let work_scope = budget.enter_work_scope();
+        let marker_config = env.directives.compile_config.markers().filter(|_| {
+            !env.plain_text
+                && request
+                    .extension::<crate::extend::StructuralRender>()
+                    .is_some_and(|flags| flags.markers)
+        });
         Self {
             env,
             request,
@@ -155,6 +162,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             effective_request: OnceCell::new(),
             _work_scope: work_scope,
             implicit_budget,
+            marker_config,
             constrained_budget,
             sources: SourceMap::new(),
             plain_sources: Vec::new(),
@@ -243,7 +251,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             {
                 return Ok(text.trim_start_matches(php_space).to_owned());
             }
-            if program.read_only || program.read_only_layout.is_some() {
+            if self.marker_config.is_none()
+                && (program.read_only || program.read_only_layout.is_some())
+            {
                 return self.render_read_only(source, program, layers);
             }
             self.programs.insert(source.clone(), program);
@@ -434,7 +444,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         }
         for node in nodes {
             let flow = self
-                .node(node, eval, state, out)
+                .instrumented_node(node, eval, state, out)
                 .map_err(|error| at(error, node.span))?;
             // A successful node handled any rejection raised while it ran.
             if let Some(rejection) = &self.completion_rejection {
@@ -458,6 +468,41 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         out: &mut Buffer,
     ) -> Result<Flow> {
         eval.scoped(|eval| self.nodes(nodes, eval, state, out))
+    }
+
+    fn instrumented_node<'p>(
+        &mut self,
+        node: &'p Node,
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a, 'p>,
+        out: &mut Buffer,
+    ) -> Result<Flow> {
+        let Some(config) = self.marker_config else {
+            return self.node(node, eval, state, out);
+        };
+        let placement = state.program.map_or_else(Default::default, |program| {
+            program.structural.placement(node)
+        });
+        if let Some(span) = placement.open {
+            self.marker(out, &config.open, span)?;
+        }
+        let flow = self.node(node, eval, state, out)?;
+        let close = match flow {
+            Flow::Normal if !self.region_completed() => placement.close,
+            Flow::Break(_) | Flow::Continue(_) => placement.exit,
+            _ => None,
+        };
+        if let Some(span) = close {
+            self.marker(out, &config.close, span)?;
+        }
+        Ok(flow)
+    }
+
+    fn marker(&mut self, out: &mut Buffer, text: &str, span: Span) -> Result<()> {
+        self.budget
+            .charge_work(text.len().saturating_add(1))
+            .and_then(|()| self.write(out, text))
+            .map_err(|error| at(error, span))
     }
 
     fn node<'p>(
@@ -569,7 +614,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 empty,
             } => {
                 let value = eval.eval(iterable)?;
-                if let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
+                if self.marker_config.is_none()
+                    && let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
                     && !eval.has_shared_budget()
                     && !eval.has_alias(&row.name)
                     && self.nesting < 128

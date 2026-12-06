@@ -10,3 +10,5 @@
   [short view excerpts with pinned sources and licence details](crates/oxblade-cli/tests/fixtures/livewire/README.md).
 - Laravel for Rust's MIT-licensed `laravel-rust-format-core` word wrapping is the reference for
   oxblade's wrapping work preflight. The upstream helper still produces the output.
+- Livewire 4.4.11 (MIT) is the reference for structural marker placement and
+  output order. [Native precompiler](https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportMorphAwareBladeCompilation/SupportMorphAwareBladeCompilation.php)

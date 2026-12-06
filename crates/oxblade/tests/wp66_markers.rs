@@ -1,0 +1,361 @@
+#![allow(missing_docs, clippy::unwrap_used)]
+
+use oxblade::{
+    engine::{Environment, Limits, Options, RenderBudget, RequestContext, SharedBudget},
+    error::{ErrorKind, Result},
+    extend::{StructuralInstrumentation, StructuralRender},
+    loader::{Loader, MemoryLoader},
+    region::Registration,
+    value::{Value, ValueMap},
+};
+
+#[path = "structural/fixtures.rs"]
+mod fixtures;
+
+const OPEN: &str = "<!--[if BLOCK]><![endif]-->";
+const CLOSE: &str = "<!--[if ENDBLOCK]><![endif]-->";
+
+fn registration() -> StructuralInstrumentation {
+    StructuralInstrumentation::new(Registration::new("test.markers", "1")).markers(OPEN, CLOSE)
+}
+
+fn request(budget: RenderBudget) -> RequestContext<'static> {
+    RequestContext {
+        budget: Some(budget.with_extension(StructuralRender::new().markers(true))),
+        ..RequestContext::default()
+    }
+}
+
+fn render<'a>(
+    environment: &Environment<impl Loader>,
+    context: &RequestContext<'a>,
+    data: ValueMap<'a>,
+) -> Result<String> {
+    environment.render_layers("page", [data], context, None)
+}
+
+#[test]
+fn native_marker_bytes_and_lexical_placement() -> Result<()> {
+    for &(name, source, expected) in fixtures::FIXTURES {
+        let environment = Environment::builder(
+            MemoryLoader::new()
+                .view("page", source)
+                .view("child", "<textarea>"),
+        )
+        .structural_instrumentation(registration())?
+        .build();
+        let data = ValueMap::from([
+            ("rows".into(), Value::List(vec![Value::Int(1)])),
+            ("html".into(), Value::html("<textarea>")),
+            ("closer".into(), Value::html("</li>")),
+        ]);
+        let actual = render(
+            &environment,
+            &request(RenderBudget::new(Limits::default())),
+            data,
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(
+            actual,
+            expected.replace('«', OPEN).replace('»', CLOSE),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn registration_requires_exactly_one_comment_for_each_marker() {
+    let builder = || Environment::builder(MemoryLoader::new());
+    let identity = Registration::new("test.markers", "1");
+    for invalid in [
+        "",
+        "<!--",
+        "-->",
+        "<b>",
+        "<!--a--b-->",
+        "<!--a--!>",
+        "<!--a-->b-->",
+        "<!--a--><!--b-->",
+        " <!--a-->",
+        "<!--a-->\n",
+        "<!-->a-->",
+        "<!--->a-->",
+        "<!--a<!--->",
+    ] {
+        for (open, close) in [(invalid, CLOSE), (OPEN, invalid)] {
+            assert!(
+                builder()
+                    .structural_instrumentation(
+                        StructuralInstrumentation::new(identity).markers(open, close),
+                    )
+                    .is_err(),
+                "{invalid:?}"
+            );
+        }
+    }
+    for valid in ["<!---->", "<!--é-->", OPEN, CLOSE, "<!--<b>-->"] {
+        assert!(
+            builder()
+                .structural_instrumentation(
+                    StructuralInstrumentation::new(identity).markers(valid, valid),
+                )
+                .is_ok(),
+            "{valid:?}"
+        );
+    }
+    for identity in [Registration::new("", "1"), Registration::new("id", "")] {
+        assert!(
+            builder()
+                .structural_instrumentation(
+                    StructuralInstrumentation::new(identity).markers(OPEN, CLOSE),
+                )
+                .is_err()
+        );
+    }
+    assert!(
+        builder()
+            .structural_instrumentation(StructuralInstrumentation::new(identity))
+            .is_err()
+    );
+    assert!(
+        builder()
+            .structural_instrumentation(registration())
+            .unwrap()
+            .structural_instrumentation(registration())
+            .is_err()
+    );
+}
+
+#[test]
+fn plain_text_and_disabled_flags_do_not_emit_markers() -> Result<()> {
+    let views = MemoryLoader::new().view("page", "@if(true){{ \"X\" }}@endif");
+    let registered =
+        Environment::builder(views.clone()).structural_instrumentation(registration())?;
+    let plain = Environment::builder(views)
+        .with_registrations_from(&registered)
+        .plain_text(true)
+        .build();
+    assert_eq!(
+        render(
+            &plain,
+            &request(RenderBudget::new(Limits::default())),
+            ValueMap::new()
+        )?,
+        "X"
+    );
+    assert_eq!(
+        render(
+            &registered.build(),
+            &RequestContext::default(),
+            ValueMap::new()
+        )?,
+        "X"
+    );
+    Ok(())
+}
+
+#[test]
+fn forwarded_slots_keep_compiled_writes_and_region_completion_skips_close() -> Result<()> {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", "<x-frame><x-slot:extra>@if(true)A @endif</x-slot:extra>@if(true)X @endif</x-frame>")
+            .view("components.frame", "<x-print :$extra>{{ slot }}</x-print>")
+            .view("components.print", "<div>{{ extra }}|{{ slot }}|{{ slot }}</div>"),
+    )
+    .structural_instrumentation(registration())?.build();
+    let context = request(RenderBudget::new(Limits::default()));
+    let output = render(&env, &context, ValueMap::new())?;
+    assert_eq!(output.matches(OPEN).count(), 3, "{output}");
+    assert_eq!(output.matches(CLOSE).count(), 3, "{output}");
+    assert_eq!(output.matches(&format!("{OPEN}A {CLOSE}")).count(), 1);
+    assert_eq!(output.matches(&format!("{OPEN}X {CLOSE}")).count(), 2);
+
+    let env = Environment::builder(
+        MemoryLoader::new().view("page", "@part()@if(true)X @finish()Y @endif Z @endpart"),
+    )
+    .structural_instrumentation(registration())?
+    .region_fn(
+        "part",
+        "endpart",
+        Registration::new("test.part", "1").allow_early_completion(),
+        |region| {
+            let body = region.render_body_plain(ValueMap::new())?;
+            region.out().write_body(body)
+        },
+    )?
+    .directive_fn("finish", |_, _, context| context.complete_region())?
+    .build();
+    assert_eq!(
+        render(
+            &env,
+            &request(RenderBudget::new(Limits::default())),
+            ValueMap::new()
+        )?,
+        format!("{OPEN}X "),
+    );
+    Ok(())
+}
+
+#[test]
+fn writer_and_work_failures_point_at_the_individual_hook() -> Result<()> {
+    for (source, spelling, output, total_markers) in [
+        ("@if(false)@endif", "@if", OPEN.len() - 1, 2),
+        (
+            "@if(false)@endif",
+            "@endif",
+            OPEN.len() + CLOSE.len() - 1,
+            2,
+        ),
+        (
+            "@foreach(n in [1])@break @endforeach",
+            "@break",
+            OPEN.len() + CLOSE.len() - 1,
+            3,
+        ),
+    ] {
+        let env = Environment::builder(MemoryLoader::new().view("page", source))
+            .options(Options::default())
+            .structural_instrumentation(registration())?
+            .build();
+        let expected = source.find(spelling).unwrap() as u32;
+        let err = render(
+            &env,
+            &request(RenderBudget::new(Limits {
+                output,
+                ..Limits::default()
+            })),
+            ValueMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Limit);
+        assert!(err.message.contains("output"), "{err}");
+        assert_eq!(err.span.unwrap().start, expected);
+        assert_eq!(err.chain[0].name, "page");
+
+        // Bracket the failed debit without relying on unrelated expression/loop costs.
+        let mut found = false;
+        let mut minimum = None;
+        for allowance in 0..256 {
+            let shared = SharedBudget::new(Limits::default()).with_work_limit(allowance);
+            let budget = RenderBudget::from_shared(&shared);
+            match render(&env, &request(budget), ValueMap::new()) {
+                Ok(_) => {
+                    minimum = Some(allowance);
+                    break;
+                }
+                Err(error)
+                    if error.message.contains("work")
+                        && error.span.is_some_and(|span| span.start == expected) =>
+                {
+                    found = true;
+                }
+                Err(_) => {}
+            }
+        }
+        assert!(found, "no work failure at {spelling}");
+        let mut baseline_minimum = None;
+        for allowance in 0..256 {
+            let budget = RenderBudget::new(Limits::default()).with_work_limit(allowance);
+            let settings = RequestContext {
+                budget: Some(budget),
+                ..RequestContext::default()
+            };
+            if render(&env, &settings, ValueMap::new()).is_ok() {
+                baseline_minimum = Some(allowance);
+                break;
+            }
+        }
+        assert_eq!(
+            minimum.unwrap() - baseline_minimum.unwrap(),
+            OPEN.len() + 1 + (total_markers - 1) * (CLOSE.len() + 1)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expansion_can_lower_distinct_occurrences_with_the_same_diagnostic_origin() -> Result<()> {
+    let env = Environment::builder(MemoryLoader::new().view("page", "@twice()"))
+        .structural_instrumentation(registration())?
+        .directive("one", "@if(true){{ 'X' }}@endif")?
+        .directive("twice", "@one()@one()")?
+        .build();
+    assert_eq!(
+        render(
+            &env,
+            &request(RenderBudget::new(Limits::default())),
+            ValueMap::new()
+        )?,
+        format!("{OPEN}X{CLOSE}{OPEN}X{CLOSE}"),
+    );
+    Ok(())
+}
+
+#[test]
+fn marker_configuration_partitions_compilation_but_flags_reuse_it() -> Result<()> {
+    use oxblade::{
+        compile::Program,
+        loader::{CompileConfig, Source},
+        span::FileId,
+    };
+    use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+
+    type Cache = HashMap<(Source, FileId, CompileConfig), Arc<Program>>;
+
+    #[derive(Clone, Default)]
+    struct Cached(Rc<RefCell<Cache>>);
+
+    impl Loader for Cached {
+        fn load(&self, name: &str) -> Result<Source> {
+            Ok(Source::new(name, "@if(true){{ 'X' }}@endif"))
+        }
+
+        fn compile_with_config(
+            &self,
+            source: &Source,
+            file: FileId,
+            config: &CompileConfig,
+            compile: &mut dyn FnMut() -> Result<Program>,
+        ) -> Result<Arc<Program>> {
+            let key = (source.clone(), file, config.clone());
+            if let Some(program) = self.0.borrow().get(&key) {
+                return Ok(program.clone());
+            }
+            let program = Arc::new(compile()?);
+            self.0.borrow_mut().insert(key, program.clone());
+            Ok(program)
+        }
+    }
+
+    let loader = Cached::default();
+    let budget = || request(RenderBudget::new(Limits::default()));
+    let stock = Environment::builder(loader.clone()).build();
+    assert_eq!(render(&stock, &budget(), ValueMap::new())?, "X");
+    let marked = Environment::builder(loader.clone())
+        .structural_instrumentation(registration())?
+        .build();
+    assert_eq!(
+        render(&marked, &budget(), ValueMap::new())?,
+        format!("{OPEN}X{CLOSE}")
+    );
+    let disabled = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_extension(StructuralRender::new())),
+        ..RequestContext::default()
+    };
+    assert_eq!(render(&marked, &disabled, ValueMap::new())?, "X");
+    assert_eq!(loader.0.borrow().len(), 2);
+
+    let other = Environment::builder(loader.clone())
+        .structural_instrumentation(
+            StructuralInstrumentation::new(Registration::new("test.markers", "1"))
+                .markers("<!--a-->", "<!--b-->"),
+        )?
+        .build();
+    assert_eq!(
+        render(&other, &budget(), ValueMap::new())?,
+        "<!--a-->X<!--b-->"
+    );
+    assert_eq!(loader.0.borrow().len(), 3);
+    Ok(())
+}
