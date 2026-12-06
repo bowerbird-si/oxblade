@@ -28,6 +28,14 @@ pub(super) fn arithmetic<'a>(name: &str, args: Args<'_, 'a, '_>) -> Result<Value
     let (left_kind, left) = read(0)?;
     match name {
         "pos" => return Ok(value(left)),
+        "abs" => {
+            return Ok(match left {
+                PhpNumber::Int(n) => n
+                    .checked_abs()
+                    .map_or_else(|| Value::Float(-(n as f64)), Value::Int),
+                PhpNumber::Float(n) => Value::Float(n.abs()),
+            });
+        }
         "neg" => {
             return Ok(match left {
                 PhpNumber::Int(n) => n
@@ -308,6 +316,8 @@ mod tests {
             assert!(matches!(call(op, [Int(left), Int(right)]), Ok(Float(n)) if n == expected));
         }
         assert!(matches!(call("neg", [Int(i64::MIN)]), Ok(Float(n)) if n == -(i64::MIN as f64)));
+        assert!(matches!(call("abs", [Int(-3)]), Ok(Int(3))));
+        assert!(matches!(call("abs", [Int(i64::MIN)]), Ok(Float(n)) if n == -(i64::MIN as f64)));
         assert!(
             matches!(call("add", [Value::string("9223372036854775808"), Int(0)]), Ok(Float(n)) if n == -(i64::MIN as f64))
         );

@@ -1,0 +1,5 @@
+@let(n = php::pos(value))
+@while (php::numeric_cmp(n, bound) < 0)
+    <i>{{ php::echo(n) }}</i>
+    @break
+@endwhile

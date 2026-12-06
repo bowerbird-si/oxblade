@@ -161,6 +161,11 @@ impl Ty {
         }
     }
 
+    /// Identify a numeric value without promising one Rust numeric representation.
+    pub(crate) fn is_numeric(self) -> bool {
+        matches!(self, Self::Int | Self::Float | Self::Number)
+    }
+
     fn needs_php_number(self) -> bool {
         matches!(
             self,
@@ -1198,11 +1203,10 @@ impl<'a> Translator<'a> {
                 ));
             }
             LessThan(_) | LessThanOrEqual(_) | GreaterThan(_) | GreaterThanOrEqual(_) => {
-                let numeric = |ty| matches!(ty, Ty::Int | Ty::Float);
                 let dynamic = |ty| matches!(ty, Ty::Unknown | Ty::PhpValue | Ty::String);
                 if loop_comparison
-                    && ((numeric(left.ty) && dynamic(right.ty))
-                        || (dynamic(left.ty) && numeric(right.ty)))
+                    && ((left.ty.is_numeric() && dynamic(right.ty))
+                        || (dynamic(left.ty) && right.ty.is_numeric()))
                 {
                     return Ok(Value::new(
                         format!(
@@ -1216,7 +1220,7 @@ impl<'a> Translator<'a> {
                     .at(40));
                 }
                 let op = self.raw(&b.operator);
-                if left.ty != right.ty || !numeric(left.ty) {
+                if left.ty != right.ty || !matches!(left.ty, Ty::Int | Ty::Float) {
                     return Ok(Value::new(
                         format!("php::rel('{op}', {}, {})", left.code, right.code),
                         Ty::Bool,

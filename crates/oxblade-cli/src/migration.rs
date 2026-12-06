@@ -1163,9 +1163,9 @@ fn props<'a>(
             key.clone(),
             match declared {
                 Ty::Unknown
-                    if default
-                        .as_ref()
-                        .is_some_and(|value| matches!(value.ty, Ty::Bool | Ty::Float)) =>
+                    if default.as_ref().is_some_and(|value| {
+                        matches!(value.ty, Ty::Bool | Ty::Float | Ty::Number)
+                    }) =>
                 {
                     Ty::PhpValue
                 }

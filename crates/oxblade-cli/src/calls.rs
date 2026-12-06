@@ -627,10 +627,8 @@ impl Translator<'_> {
             }
             ("reject", [] | [_])
                 if args.is_empty()
-                    || matches!(
-                        args[0].ty,
-                        Ty::Bool | Ty::Int | Ty::Float | Ty::String | Ty::None
-                    ) =>
+                    || args[0].ty.is_numeric()
+                    || matches!(args[0].ty, Ty::Bool | Ty::String | Ty::None) =>
             {
                 let item = self.fresh_binding("_oxblade_item");
                 let needle = self.fresh_binding("_oxblade_needle");
@@ -1044,6 +1042,25 @@ impl Translator<'_> {
             }
             if function == "collect" && argument.ty == Ty::UnprovenGroupedCollection {
                 return Err(UNPROVEN_GROUP);
+            }
+        }
+        if let [argument] = &args[..]
+            && argument.ty == Ty::Number
+        {
+            match function.as_str() {
+                "abs" => {
+                    return Ok(Value::new(
+                        format!("php::abs({})", argument.code),
+                        Ty::Number,
+                    ));
+                }
+                "floor" | "ceil" => {
+                    return Ok(Value::new(
+                        format!("php::floatval({}).{function}()", argument.code),
+                        Ty::Float,
+                    ));
+                }
+                _ => {}
             }
         }
         let a = args.first();

@@ -445,6 +445,33 @@ fn wp67_typed_integer_arithmetic_keeps_loop_initializers_and_bounds() {
 }
 
 #[test]
+fn wp67_numeric_consumers_and_while_bounds_match_laravel() {
+    check_migrated_fixtures([
+        "issue-31/converted-numeric-consumers",
+        "issue-31/converted-numeric-while",
+        "issue-31/converted-non-numeric-while-bound",
+    ]);
+}
+
+#[test]
+fn wp67_dynamic_numeric_updates_preserve_the_number_kind() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let (output, report, _) = migration::migrate(
+        "@php $n = +$value; ++$n; $n--; $n += 2; $n *= 2; $n -= 1; $n %= 6; @endphp{{ $n }}",
+        "numeric-updates.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.pending, 0, "{output}");
+    let env = Environment::builder(MemoryLoader::new().view("page", output)).build();
+    assert_eq!(
+        env.render_json("page", &serde_json::json!({"value": "2.5"}))
+            .unwrap(),
+        "2"
+    );
+}
+
+#[test]
 fn wp67_pending_markers_do_not_increase_from_v033() {
     let baseline: std::collections::BTreeMap<_, usize> =
         include_str!("../../tests/fixtures/wp67-pending-v0.3.3.tsv")

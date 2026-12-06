@@ -188,7 +188,7 @@ fn helper(name: &str) -> Option<Builtin> {
         "php::boolval" => a(1, vec![Any], Bool),
         "php::numeric_bound" => a(1, vec![Any], Union(vec![Int, String])),
         "php::numeric_cmp" | "php::spaceship" => a(2, vec![Any, Any], Int),
-        "php::pos" | "php::neg" => a(1, vec![Any], number()),
+        "php::pos" | "php::neg" | "php::abs" => a(1, vec![Any], number()),
         "php::add" | "php::sub" | "php::mul" | "php::div" => a(2, vec![Any, Any], number()),
         "php::rem" => a(2, vec![Any, Any], Int),
         "php::rel" => a(3, vec![String, Any, Any], Bool),

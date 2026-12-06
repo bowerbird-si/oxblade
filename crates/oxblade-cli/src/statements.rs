@@ -249,6 +249,17 @@ impl Translator<'_> {
                 ));
             }
             let operator = assignment_operator(&a.operator)?;
+            if self.variables.get(&var) == Some(&Ty::Number)
+                && let Some(helper) = match operator {
+                    "+=" => Some("add"),
+                    "-=" => Some("sub"),
+                    "*=" => Some("mul"),
+                    "%=" => Some("rem"),
+                    _ => None,
+                }
+            {
+                return Ok(format!("{var} = php::{helper}({var}, {})", value.code));
+            }
             return Ok(format!("{var} {operator} {}", value.code));
         }
         if !a.operator.is_assign() {
@@ -283,19 +294,25 @@ impl Translator<'_> {
         }
     }
 
+    fn increment(&mut self, operand: &Expression<'_>, increment: bool) -> Result<String> {
+        let target = self.write_target(operand)?;
+        if target.ty == Ty::Number && direct(operand).is_some() {
+            let helper = if increment { "add" } else { "sub" };
+            return Ok(format!("{0} = php::{helper}({0}, 1)", target.code));
+        }
+        let operator = if increment { "+=" } else { "-=" };
+        Ok(format!("{} {operator} 1", target.code))
+    }
+
     pub(crate) fn statement(&mut self, stmt: &Statement<'_>, depth: usize) -> Result<String> {
         let code = match stmt {
             Statement::Expression(e) => {
                 let code = match e.expression {
                     Expression::Assignment(a) => self.assignment(a)?,
-                    Expression::UnaryPostfix(u) => {
-                        let op = if matches!(u.operator, UnaryPostfixOperator::PostIncrement(_)) {
-                            "+="
-                        } else {
-                            "-="
-                        };
-                        format!("{} {op} 1", self.write_target(u.operand)?.code)
-                    }
+                    Expression::UnaryPostfix(u) => self.increment(
+                        u.operand,
+                        matches!(u.operator, UnaryPostfixOperator::PostIncrement(_)),
+                    )?,
                     Expression::UnaryPrefix(u)
                         if matches!(
                             u.operator,
@@ -303,12 +320,10 @@ impl Translator<'_> {
                                 | UnaryPrefixOperator::PreDecrement(_)
                         ) =>
                     {
-                        let op = if matches!(u.operator, UnaryPrefixOperator::PreIncrement(_)) {
-                            "+="
-                        } else {
-                            "-="
-                        };
-                        format!("{} {op} 1", self.write_target(u.operand)?.code)
+                        self.increment(
+                            u.operand,
+                            matches!(u.operator, UnaryPrefixOperator::PreIncrement(_)),
+                        )?
                     }
                     expr => self.expr(expr)?.code,
                 };

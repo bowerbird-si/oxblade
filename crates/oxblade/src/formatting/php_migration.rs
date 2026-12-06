@@ -24,7 +24,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "numeric_bound" => 1..=1, numeric_bound(args);
         "descending_range" => 2..=2, descending_range(args);
         "numeric_cmp" => 2..=2, numeric_cmp(args);
-        "pos" | "neg" => 1..=1, numeric::arithmetic(name, args);
+        "pos" | "neg" | "abs" => 1..=1, numeric::arithmetic(name, args);
         "add" | "sub" | "mul" | "div" | "rem" => 2..=2, numeric::arithmetic(name, args);
         "rel" => 3..=3, numeric::relation(args);
         "spaceship" => 2..=2, numeric::spaceship(args);
