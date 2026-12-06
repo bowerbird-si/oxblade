@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-06
+
 ### Added
 
 - Render a saved Blade region through the registered Laravel engine with

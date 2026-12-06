@@ -4,7 +4,7 @@ The `oxblade` command converts PHP Blade views and language files, replays later
 and summarizes migration reports.
 
 ```sh
-cargo install --locked oxblade-cli --version 0.3.3
+cargo install --locked oxblade-cli --version 0.3.4
 ```
 
 Run `oxblade --help` or `oxblade <command> --help` for the argument list.
