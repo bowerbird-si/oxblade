@@ -207,7 +207,9 @@ Until capture span tables land in the next release, oxblade omits markers
 inside sections, pushes and stacks, component slots, fragments and
 render-to-string captures. Template checks and string reads see the same
 content as when markers are off. This includes a callback that calls a
-separate renderer, even if the outer environment did not register markers.
+separate renderer with its supplied request, even if the outer environment
+did not register markers. If the callback forwards a clone of the request's
+`StructuralRender` flags to another thread, the clone still suppresses markers.
 Includes rendered directly into the response can still emit markers.
 Livewire falls back to its normal morphing behaviour where these hints are absent.
 

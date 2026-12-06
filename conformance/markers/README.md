@@ -40,8 +40,10 @@ and their prepared-source spans before and after the pinned precompiler. The
 trace follows Blade's actual replacement cursor, records escape status and
 order relative to echoes, and preserves the guard or depth of directly lowered
 loop exits. For every generated row, compare native flag-off bytes with
-flag-on bytes after restoring only new marker-boundary newline consumption.
-A strip difference without an exclusion fails the run. The Rust test checks
+flag-on bytes after stripping only the native precompiler's recorded writes
+and restoring any new marker-boundary newline consumption. The strip runs at
+each view's output boundary, reapplying Laravel's normal leading trim. Authored
+marker-shaped comments are left alone. A strip difference without an exclusion fails the run. The Rust test checks
 the oxblade strip invariant before applying any differential exclusion. The
 full native marker comparison requires exact markers-off bytes to match
 between engines. Report baseline mismatches by family separately from

@@ -29,6 +29,9 @@ final class TracingBlade extends BladeCompiler
 
     private array $statements = [];
 
+    public string $prepared = '';
+    public array $markerSites = [];
+
     private array $origins = [];
     private array $inlineOffsets = [];
     private array $loweredExits = [];
@@ -38,6 +41,8 @@ final class TracingBlade extends BladeCompiler
 
     public function positions(string $prepared, array $edits): string
     {
+        $this->prepared = $prepared;
+        $this->markerSites = [];
         $this->origins = $this->inlineOffsets = $this->loweredExits = [];
         $this->inlineIndex = 0;
         $cursor = $shift = 0;
@@ -51,6 +56,13 @@ final class TracingBlade extends BladeCompiler
             } else {
                 $this->loweredExits[] = [$at, $at + strlen(rtrim($old, " \t"))];
             }
+            // The kept slice is authored unless Livewire lowered an exit.
+            // Never infer site identity from the bytes of that authored slice.
+            $this->recordMarkerSites($head, $at + $shift);
+            if ($kept !== $old) {
+                $this->recordMarkerSites($kept, $at + $shift + strlen($head));
+            }
+            $this->recordMarkerSites($tail, $at + $shift + strlen($head.$kept));
             $cursor = $at + strlen($old);
             $shift += strlen($head.$kept.$tail) - strlen($old);
         }
@@ -63,6 +75,19 @@ final class TracingBlade extends BladeCompiler
             $at += strlen(is_array($token) ? $token[1] : $token);
         }
         return $prepared;
+    }
+
+    private function recordMarkerSites(string $injected, int $at): void
+    {
+        foreach ([self::OPEN_MARKER, self::CLOSE_MARKER] as $guarded) {
+            if (($position = strpos($injected, $guarded)) !== false) {
+                $offset = $at + $position;
+                $this->markerSites[$offset + strlen($guarded)] = [
+                    $offset + strlen(self::MARKER_BEGIN),
+                    substr($guarded, strlen(self::MARKER_BEGIN), -strlen(self::MARKER_END)),
+                ];
+            }
+        }
     }
 
     protected function parseToken($token)
@@ -243,10 +268,10 @@ final class TracingBlade extends BladeCompiler
 function captureSites(array $sequence, array $edits): bool
 {
     $open = array_fill_keys(['section', 'push', 'pushif', 'pushonce', 'prepend',
-        'prependonce', 'component', 'componentslot', 'slot', 'fragment', 'capture'], true);
+        'prependonce', 'component', 'componentfirst', 'componentslot', 'slot', 'fragment', 'capture', 'lang'], true);
     $close = array_fill_keys(['endsection', 'stop', 'show', 'append', 'overwrite',
         'endpush', 'endpushif', 'endpushonce', 'endprepend', 'endprependonce',
-        'endcomponent', 'endcomponentslot', 'endslot', 'endfragment', 'endcapture'], true);
+        'endcomponent', 'endcomponentfirst', 'endcomponentclass', 'endcomponentslot', 'endslot', 'endfragment', 'endcapture', 'endlang'], true);
     $active = 0;
     $sites = array_column(array_reverse($edits), 0);
     $site = 0;
@@ -278,20 +303,23 @@ function captureSites(array $sequence, array $edits): bool
 
 function inlineCapture(string $name, ?string $args): bool
 {
+    if ($name === 'lang') {
+        // Blade starts a translation buffer only for bare @lang or when
+        // the expression starts with a replacement array.
+        return $args !== null && !str_starts_with($args, '([');
+    }
     if ($args === null || !in_array($name, ['section', 'slot', 'push', 'prepend'], true)) {
         return false;
     }
-    $stack = $name === 'push' || $name === 'prepend';
     $depth = 0;
     $inContent = false;
     $content = [];
+    $thirdArg = false;
     foreach (token_get_all('<?php '.$args) as $token) {
         if ($depth === 1 && ($token === ',' || $token === ')')) {
             if ($inContent || $token === ')') {
+                $thirdArg = $token === ',';
                 break;
-            }
-            if (!$stack) {
-                return true;
             }
             $inContent = true;
             continue;
@@ -305,16 +333,23 @@ function inlineCapture(string $name, ?string $args): bool
             --$depth;
         }
     }
-    // A stack's explicit empty string still starts an output buffer. Count
-    // dynamic expressions conservatively when the trace cannot know the value.
+    // Dynamic content can evaluate to the value that starts a buffer.
+    // Count those cases conservatively when the trace cannot know the value.
+    if (!$inContent) {
+        return false;
+    }
+    if ($name === 'slot' && !$thirdArg) {
+        return true;
+    }
     if (count($content) !== 1 || !is_array($content[0])) {
         return false;
     }
     [$kind, $value] = $content[0];
+    $stack = $name === 'push' || $name === 'prepend';
     return match ($kind) {
-        T_CONSTANT_ENCAPSED_STRING => strlen(ltrim($value, 'bB')) > 2,
+        T_CONSTANT_ENCAPSED_STRING => !$stack || strlen(ltrim($value, 'bB')) > 2,
         T_LNUMBER, T_DNUMBER => true,
-        T_STRING => in_array(strtolower($value), ['null', 'true', 'false'], true),
+        T_STRING => in_array(strtolower($value), $stack ? ['null', 'true', 'false'] : ['true', 'false'], true),
         default => false,
     };
 }

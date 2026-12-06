@@ -422,10 +422,10 @@ oxblade's model.
   across nested synchronous render calls, forward the same request-owned
   handle on the active budget. Do not retain it across requests.
 - **Sections and shared state.** `RenderState` shares stacks and once keys
-  across render calls. Section definitions and yields share state only within
-  one renderer. A separate nested renderer does not publish sections back
-  to its caller, even on the same `RenderState` or frame handle. WP66 leaves
-  this boundary unchanged.
+  across render calls. Sections are renderer-local by default.
+  `RenderState::with_shared_sections()` opts into sharing section definitions
+  and yields between renderers that use that same state. WP66 works with
+  both forms without changing their scope.
 
 ## Work and failure accounting
 
@@ -588,8 +588,11 @@ Marker settings partition the loader cache. The request flag does not. Static
 checking does not compile marker placements.
 
 Placement follows Livewire's paired script/style ranges and its lexical tag
-boundary check. Oxblade applies those rules to real parsed Blade sites, not to
-directive-like substrings inside a Rust expression or another directive name.
+boundary check. For a known opener or closer, Livewire rejects a following
+ASCII letter but can match a digit or underscore suffix. Oxblade also records
+these sites on literal spellings without executing them. The early-exit
+instrumentation is case-sensitive, even though Blade executes the exit itself
+case-insensitively. Rust expressions are not searched for additional sites.
 Blade comments are deleted before matching, both for raw-text closing tags and
 for the ASCII word boundary before a directive. An extra `@` escapes a spelling
 only when the first `@` can start the match. If Blade compiles an earlier
@@ -680,8 +683,10 @@ directive body. Marker registration does not change diagnostic remapping.
 PR 1 omits markers inside sections, pushes and stacks, component slots,
 fragments and render-to-string captures until the next release. Livewire
 falls back to its normal morphing behaviour in the absence of these hints.
-A callback that starts a separate renderer gets marker-free bytes even when
-the outer renderer is unregistered. Includes, layouts and components written
+The request handed to a callback suppresses markers in separate renderers, even
+when the outer renderer is unregistered. A clone of its `StructuralRender`
+configuration retains suppression when forwarded to another thread. Includes,
+layouts and components written
 directly by the outer renderer still participate in its marker plan.
 This design for PR 1b supersedes the earlier in-band capture rule. Capture storage and
 template-visible values stay clean, while actual output still follows the
@@ -710,7 +715,7 @@ spelling or strip authored comments. [PHP 8.4.27 closing-tag scanner][php-close-
   Blade's section precedence and stack order. Splice a parent's clean content
   and sites at each deferred `@parent` position, including repeated uses.
   Apply existing capture trims to clean content and rebase surviving sites.
-  Store only successful captures. Keep section state local at this head.
+  Store only successful captures. Keep section state local by default.
   Where `with_shared_sections` is enabled, carry the same owned metadata across
   renderers without borrowing a producer's program or source map. Shared
   stacks use the same rule. A disabled consumer reads clean content even when

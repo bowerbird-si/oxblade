@@ -37,7 +37,8 @@ impl StructuralInstrumentation {
 /// Request-scoped switches for compiled structural instrumentation.
 #[derive(Clone, Default, Debug)]
 pub struct StructuralRender {
-    pub(crate) markers: bool,
+    markers: bool,
+    captured: bool,
     #[cfg(any(test, feature = "conformance-markers"))]
     pub(crate) strip_for_conformance: bool,
 }
@@ -50,10 +51,23 @@ impl StructuralRender {
 
     /// Enables marker writes. Attach this configuration with
     /// [`RenderBudget::with_extension`](crate::engine::RenderBudget::with_extension).
+    /// A configuration forwarded from a render callback preserves its
+    /// capture suppression, including across threads.
     pub fn markers(mut self, enabled: bool) -> Self {
         self.markers = enabled;
         self
     }
+    pub(crate) fn writes_markers(&self) -> bool {
+        self.markers && !self.captured
+    }
+
+    pub(crate) fn for_capture(&self) -> Self {
+        Self {
+            captured: true,
+            ..self.clone()
+        }
+    }
+
     /// Returns stock-equivalent bytes from the instrumented render for conformance.
     ///
     /// Removes only recorded writes, restores their consumed newlines and applies
@@ -126,7 +140,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
         }
         config.set_markers(MarkerConfig {
             identity,
-            revision: 4,
+            revision: 5,
             open,
             close,
         });

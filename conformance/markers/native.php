@@ -27,41 +27,66 @@ class MarkerProbe extends Livewire\Component {
 }
 app('livewire')->component('marker-probe', MarkerProbe::class);
 app('blade.compiler')->if('disk', static fn ($value) => $value);
-$recordNewlines = getenv('RECORD_MARKER_NEWLINES') === '1';
-if ($recordNewlines) {
+// Keep the bytes of real marker writes distinguishable until view evaluation
+// completes. Strip at the same boundary where the stock engine applies ltrim,
+// so an included view can trim independently of the view that includes it.
+final class StrippingMarkerEngine extends Livewire\Mechanisms\ExtendBlade\ExtendedCompilerEngine
+{
+    public static array $restores = [];
+
+    protected function evaluatePath($__path, $__data)
+    {
+        // A stock trim already removed only whitespace before the first
+        // emitted byte. Trim again after restoring sites so whitespace
+        // formerly shielded by a leading marker is removed at this boundary.
+        return ltrim(strtr(parent::evaluatePath($__path, $__data), self::$restores));
+    }
+}
+
+if (getenv('STRIP_MARKER_SITES') === '1') {
     define('OXBLADE_TRACE_LIBRARY', true);
     require __DIR__.'/trace.php';
-    $stockDirectiveEnds = [];
-    // At the precompiler boundary, encode the newline consumed by exactly
-    // this marker's injected PHP closing tag. The original source cannot
-    // synthesize these annotation comments in the generator.
-    app('blade.compiler')->precompiler(static function (string $source) use (&$stockDirectiveEnds, $marked): string {
-        $at = 0;
-        $edits = [];
-        $suffix = '<?php endif; ?>';
-        $guard = '<?php if(\Livewire\Mechanisms\ExtendBlade\ExtendBlade::isRenderingLivewireComponent()): ?>';
-        foreach (token_get_all($source) as $token) {
-            $bytes = is_array($token) ? $token[1] : $token;
-            $at += strlen($bytes);
-            if (!is_array($token) || $token[0] !== T_CLOSE_TAG || strlen($bytes) <= 2) {
-                continue;
-            }
-            $end = $at - strlen($bytes) + 2;
-            foreach (['BLOCK', 'ENDBLOCK'] as $side) {
-                $marker = '<!--[if '.$side.']><![endif]-->';
-                $exact = $guard.$marker.$suffix;
-                if ($end >= strlen($exact) && substr($source, $end - strlen($exact), strlen($exact)) === $exact
-                    && !isset($stockDirectiveEnds[$marked->origin($end)])) {
-                    $edits[] = [
-                        $end - strlen($suffix) - strlen($marker),
-                        $marker,
-                        '<!--oxblade-marker-'.$side.'-'.bin2hex(substr($bytes, 2)).'-->',
-                    ];
-                }
+    $compiler = app('blade.compiler');
+    app('view.engine.resolver')->register('blade', fn () => new StrippingMarkerEngine($compiler));
+    // A per-process namespace cannot collide with authored bytes in the
+    // generated inputs. Only the recorded compiler edits can emit these IDs.
+    $nonce = bin2hex(random_bytes(12));
+    $compiler->precompiler(static function (string $source) use ($compiler, $plain, $marked, $nonce): string {
+        $template = file_get_contents($compiler->getPath());
+        $marked->compileString($template);
+        if ($source !== $marked->prepared) {
+            throw new LogicException('Recorded marker site coordinates differ from the native precompiler');
+        }
+        if ($marked->markerSites === []) {
+            return $source;
+        }
+        $stockDirectiveEnds = [];
+        foreach ($plain->sequence($template) as $token) {
+            if ($token[0] === 'directive') {
+                $stockDirectiveEnds[$token[3][1]] = true;
             }
         }
-        foreach (array_reverse($edits) as [$at, $old, $replacement]) {
-            $source = substr_replace($source, $replacement, $at, strlen($old));
+        $edits = [];
+        $at = 0;
+        foreach (token_get_all($source) as $token) {
+            $bytes = is_array($token) ? $token[1] : $token;
+            if (is_array($token) && $token[0] === T_CLOSE_TAG
+                && isset($marked->markerSites[$at + 2])) {
+                [$offset, $marker] = $marked->markerSites[$at + 2];
+                // A stock directive might already consume the newline at this
+                // position. Restore only consumption introduced by a marker.
+                $newline = strlen($bytes) > 2 && !isset($stockDirectiveEnds[$marked->origin($at + 2)])
+                    ? substr($bytes, 2)
+                    : '';
+                $id = count(StrippingMarkerEngine::$restores);
+                $identity = "<!--oxblade-marker-$nonce-$id-->";
+                StrippingMarkerEngine::$restores[$identity] = $newline;
+                $edits[] = [$offset, strlen($marker), $identity];
+            }
+            $at += strlen($bytes);
+        }
+        foreach (array_reverse($edits) as [$offset, $length, $identity]) {
+            $source = substr_replace($source, $identity, $offset, $length);
         }
         return $source;
     });
@@ -73,15 +98,6 @@ foreach (json_decode(stream_get_contents(STDIN), true) as $key => $source) {
     MarkerProbe::$calls = 0;
     MarkerProbe::$file = 'case'.md5($key);
     $template = '<main>'.$source.'</main>';
-    if ($recordNewlines) {
-        $stockDirectiveEnds = [];
-        foreach ($plain->sequence($template) as $token) {
-            if ($token[0] === 'directive') {
-                $stockDirectiveEnds[$token[3][1]] = true;
-            }
-        }
-        $marked->sequence($template);
-    }
     file_put_contents($dir.'/'.MarkerProbe::$file.'.blade.php', $template);
     try {
         $html = app('livewire')->mount('marker-probe');

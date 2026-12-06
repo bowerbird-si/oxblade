@@ -1,9 +1,9 @@
 use std::{collections::HashMap, ops::Range};
 
 use super::{
-    Mode, Token, TokenKind, argument_end, echo_delimiters,
+    DirectiveTable, Mode, Token, TokenKind, argument_end, echo_delimiters,
     ends::{Ends, Scan},
-    skip_horizontal, take_while, word,
+    skip_horizontal, statement_name_end, take_while, word,
 };
 
 use crate::{
@@ -14,13 +14,17 @@ use crate::{
 
 pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
-    pub(crate) literal_markers: Vec<LiteralMarker>,
+    pub(crate) literal_markers: Vec<(u32, LiteralMarker)>,
     pub(crate) removals: Vec<Span>,
 }
 
 /// Work in precompiler order, not storage order after expansion. Blade deletes
 /// its comments entirely and replaces stored raw blocks with opaque placeholders.
-pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> StructuralEligibility {
+pub(crate) fn structural_eligibility(
+    source: &str,
+    tokens: &[Token],
+    table: &DirectiveTable,
+) -> StructuralEligibility {
     let mut text = Vec::new();
     let mut offsets = Vec::with_capacity(tokens.len());
     for token in tokens {
@@ -56,7 +60,9 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
     let mut ranges = ignored.iter().peekable();
     let mut tag = TagInterior::default();
     let mut directives = Vec::with_capacity(tokens.len());
-    let mut literal_markers: Vec<LiteralMarker> = Vec::new();
+    let mut literal_markers = Vec::new();
+    let mut literal_until = 0;
+    let mut literal_ends = Ends::default();
     let mut removals = Vec::new();
     // The flag distinguishes a literal closer from a stock PHP directive.
     let mut close_boundary: Option<(usize, bool)> = None;
@@ -107,7 +113,7 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                     if eligible && kind == Some(MarkerKind::Close) {
                         close_boundary = Some((end, false));
                     }
-                } else if !word_adjacent && !escaped {
+                } else if !word_adjacent && !escaped && at >= literal_until {
                     let marker = if close_boundary.is_some_and(|(boundary, _)| at == boundary + 1)
                         && previous == Some(b'@')
                         && (token.kind == TokenKind::Text
@@ -147,13 +153,28 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                             (marker, boundary)
                         })
                     };
-                    if let Some((marker, boundary)) = marker
-                        && outside
-                    {
-                        if marker.kind == MarkerKind::Close {
-                            close_boundary = Some((boundary, true));
+                    if let Some((marker, boundary)) = marker {
+                        if outside {
+                            if marker.kind == MarkerKind::Close {
+                                close_boundary = Some((boundary, true));
+                            }
+                            literal_markers.push((marker.span.end, marker));
                         }
-                        literal_markers.push(marker);
+                    } else if token.kind == TokenKind::Text
+                        && let Some((kind, boundary)) =
+                            suffixed_marker(&text[..end], at, table, &mut literal_ends)
+                    {
+                        literal_until = boundary;
+                        if outside {
+                            let span = source_span(at, boundary);
+                            let position = if kind == MarkerKind::Open {
+                                span.start
+                            } else {
+                                close_boundary = Some((boundary, true));
+                                span.end
+                            };
+                            literal_markers.push((position, LiteralMarker { span, kind }));
+                        }
                     }
                 }
             }
@@ -166,6 +187,61 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
         literal_markers,
         removals,
     }
+}
+
+// Livewire discovers a full Blade statement (\w+ and optional arguments),
+// then tests known names against (?![a-zA-Z]), not a word boundary. Digits
+// and underscores can therefore qualify even when Blade leaves the name
+// literal. Place only the comment, preserving the literal statement.
+fn suffixed_marker(
+    text: &[u8],
+    at: usize,
+    table: &DirectiveTable,
+    ends: &mut Ends,
+) -> Option<(MarkerKind, usize)> {
+    let name_start = at + 1;
+    let name_end = statement_name_end(text, name_start);
+    let name = std::str::from_utf8(&text[name_start..name_end]).ok()?;
+    let first_suffix = name.find(|ch: char| !ch.is_ascii_alphabetic())?;
+    // Built-in names contain only letters. Check the first boundary once,
+    // rather than lowercasing every possible prefix of a long literal name.
+    // In particular @empty requires parentheses instead of a suffix.
+    let builtin = DirectiveName::builtin(&name[..first_suffix].to_ascii_lowercase())
+        .and_then(|directive| marker_kind(&directive, false));
+    let matches_prefix = |spelling: &str, registered: &str| {
+        spelling
+            .get(..registered.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(registered))
+            && spelling
+                .as_bytes()
+                .get(registered.len())
+                .is_some_and(|next| !next.is_ascii_alphabetic())
+    };
+    let conditions = table.compile_config.conditions();
+    let kind = if builtin == Some(MarkerKind::Open)
+        || conditions.iter().any(|id| matches_prefix(name, id))
+    {
+        MarkerKind::Open
+    } else if builtin == Some(MarkerKind::Close)
+        || name
+            .get(..3)
+            .is_some_and(|head| head.eq_ignore_ascii_case("end"))
+            && conditions.iter().any(|id| matches_prefix(&name[3..], id))
+    {
+        MarkerKind::Close
+    } else {
+        return None;
+    };
+    let args_at = skip_horizontal(text, name_end);
+    let boundary = if text.get(args_at) == Some(&b'(') {
+        ends.find(text, args_at + 1, Scan::Paren, Mode::Template, || {
+            argument_end(text, args_at, Mode::Template)
+        })
+        .map_or(name_end, |close| close + 1)
+    } else {
+        name_end
+    };
+    Some((kind, boundary))
 }
 
 fn marker_kind(name: &DirectiveName, has_args: bool) -> Option<MarkerKind> {

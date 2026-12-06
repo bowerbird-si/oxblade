@@ -53,6 +53,7 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
             Ok(Value::string("outside"))
         }),
     )
+    .condition("disk", |value: bool| value)?
     .structural_instrumentation(
         StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
     )?
@@ -63,11 +64,12 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
             ("b".into(), Value::Int(2)),
             ("rows".into(), Value::List(vec![Value::Int(1)])),
         ]);
+        let mut flags = StructuralRender::new().markers(markers);
+        if strip_for_conformance {
+            flags = flags.strip_for_conformance();
+        }
         let request = RequestContext {
-            budget: Some(RenderBudget::new(limits).with_extension(StructuralRender {
-                markers,
-                strip_for_conformance,
-            })),
+            budget: Some(RenderBudget::new(limits).with_extension(flags)),
             ..RequestContext::default()
         };
         let output = env.render_layers("page", [data], &request, None);

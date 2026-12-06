@@ -2,7 +2,7 @@ use std::{collections::HashMap, fmt};
 
 use crate::{
     ast::{DirectiveName as D, Node, NodeKind},
-    lexer::{Token, TokenKind},
+    lexer::{DirectiveTable, Token, TokenKind},
     parser::StructuralSites,
     span::Span,
 };
@@ -116,6 +116,7 @@ impl StructuralPlan {
 
 pub(super) struct Planner<'a> {
     sites: StructuralSites,
+    source: &'a str,
     tokens: &'a [Token],
     eligible: Vec<bool>,
     edits: Vec<TextEdit>,
@@ -123,37 +124,35 @@ pub(super) struct Planner<'a> {
 }
 
 impl<'a> Planner<'a> {
-    pub(super) fn new(source: &str, tokens: &'a [Token], sites: StructuralSites) -> Self {
-        let mut edits = Vec::new();
-        let eligible = if sites.is_empty() {
-            Vec::new()
-        } else {
-            let eligibility = crate::lexer::structural_eligibility(source, tokens);
-            edits.extend(
+    pub(super) fn new(
+        source: &'a str,
+        tokens: &'a [Token],
+        sites: StructuralSites,
+        directives: &DirectiveTable,
+    ) -> Self {
+        let eligibility = crate::lexer::structural_eligibility(source, tokens, directives);
+        let mut edits: Vec<_> = eligibility
+            .literal_markers
+            .into_iter()
+            .map(|(at, marker)| TextEdit {
+                span: Span::new(marker.span.file, at, at),
+                marker: Some(marker),
+            })
+            .chain(
                 eligibility
                     .removals
                     .into_iter()
                     .map(|span| TextEdit { span, marker: None }),
-            );
-            // Marker discovery may move across a literal occurrence, but
-            // never move the literal bytes or a parsed operation with it.
-            edits.extend(
-                eligibility
-                    .literal_markers
-                    .into_iter()
-                    .map(|marker| TextEdit {
-                        span: Span::new(marker.span.file, marker.span.end, marker.span.end),
-                        marker: Some(marker),
-                    }),
-            );
-            eligibility.directives
-        };
-        // At the same byte, a marker comes before a following deletion.
-        edits.sort_unstable_by_key(|edit| (edit.span.start, edit.marker.is_none()));
+            )
+            .collect();
+        // Keep lexical order for writes at the same byte, e.g. the closer
+        // followed by the opener in @endif2(x)@if2(x), then apply any deletion.
+        edits.sort_by_key(|edit| (edit.span.start, edit.marker.is_none()));
         Self {
             sites,
+            source,
             tokens,
-            eligible,
+            eligible: eligibility.directives,
             edits,
             plan: StructuralPlan::default(),
         }
@@ -176,7 +175,16 @@ impl<'a> Planner<'a> {
             });
             let kept: Vec<_> = self.edits[first..last]
                 .iter()
-                .filter(|edit| edit.span.end > identity.start && edit.span.end as usize >= start)
+                .filter(|edit| {
+                    let before_open = edit.marker.is_some_and(|marker| {
+                        marker.kind == MarkerKind::Open && edit.span.start == marker.span.start
+                    });
+                    (if before_open {
+                        edit.span.start >= identity.start && edit.span.start < identity.end
+                    } else {
+                        edit.span.end > identity.start
+                    }) && edit.span.end as usize >= start
+                })
                 .copied()
                 .collect();
             if !kept.is_empty() {
@@ -190,7 +198,13 @@ impl<'a> Planner<'a> {
         let eligible = |index: usize| self.eligible[index].then_some(self.tokens[index].span);
         let placement = match opener.kind {
             TokenKind::Directive(D::Break | D::Continue, _) => Placement {
-                exit: eligible(site.opener),
+                // Only the early-exit regex lacks Livewire's case-insensitive flag.
+                // Blade still executes the mixed-case spelling as an ordinary exit.
+                exit: opener
+                    .span
+                    .slice(self.source)
+                    .filter(|text| text.starts_with("@break") || text.starts_with("@continue"))
+                    .and_then(|_| eligible(site.opener)),
                 ..Placement::default()
             },
             TokenKind::Directive(ref name, raw) if site.closer.is_some() => Placement {

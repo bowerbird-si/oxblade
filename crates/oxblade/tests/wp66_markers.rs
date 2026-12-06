@@ -852,3 +852,152 @@ fn native_include_trim_stops_at_the_first_marker() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn callback_capture_flags_survive_threads_and_async_suspension() -> Result<()> {
+    use std::{
+        future::poll_fn,
+        sync::Arc,
+        task::{Context, Poll, Waker},
+        thread,
+    };
+
+    let leaf = Arc::new(
+        Environment::builder(MemoryLoader::new().view("page", "@if(false)X @endif"))
+            .structural_instrumentation(registration())?
+            .build(),
+    );
+    let child = |env: &Environment<MemoryLoader>, flags: StructuralRender| {
+        let request = RequestContext {
+            budget: Some(RenderBudget::new(Limits::default()).with_extension(flags)),
+            ..RequestContext::default()
+        };
+        render(env, &request, ValueMap::new())
+    };
+    let outer = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@section('a')@spawned()@endsection @section('b')@scoped()@endsection @section('c')@deferred()@endsection @hasSection('a')PRESENT @else EMPTY @endif|@hasSection('b')PRESENT @else EMPTY @endif|@hasSection('c')PRESENT @else EMPTY @endif",
+    ))
+    // Deliberately leave this renderer unregistered. Its flags still
+    // have to suppress the registered renderer it calls from a capture.
+    .directive_fn("spawned", {
+        let leaf = leaf.clone();
+        move |_, out, cx| {
+            let flags = cx.request().extension::<StructuralRender>().unwrap().clone();
+            let leaf = leaf.clone();
+            let html = thread::spawn(move || child(&leaf, flags)).join().unwrap()?;
+            out.raw(&html)
+        }
+    })?
+    .directive_fn("scoped", {
+        let leaf = leaf.clone();
+        move |_, out, cx| {
+            let flags = cx.request().extension::<StructuralRender>().unwrap();
+            let html = thread::scope(|scope| {
+                scope.spawn(|| child(&leaf, flags.clone())).join().unwrap()
+            })?;
+            out.raw(&html)
+        }
+    })?
+    .directive_fn("deferred", {
+        let leaf = leaf.clone();
+        move |_, out, cx| {
+            let flags = cx.request().extension::<StructuralRender>().unwrap().clone();
+            let leaf = leaf.clone();
+            let mut task = Box::pin(async move {
+                let mut first_poll = true;
+                poll_fn(|cx| {
+                    if std::mem::take(&mut first_poll) {
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(())
+                    }
+                })
+                .await;
+                child(&leaf, flags)
+            });
+            assert!(task.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            let Poll::Ready(html) = thread::spawn(move || {
+                task.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            }).join().unwrap() else {
+                panic!("the task should finish on its second poll");
+            };
+            out.raw(&html?)
+        }
+    })?
+    .build();
+
+    for enabled in [false, true] {
+        let flags = StructuralRender::new().markers(enabled);
+        let request = RequestContext {
+            budget: Some(RenderBudget::new(Limits::default()).with_extension(flags.clone())),
+            ..RequestContext::default()
+        };
+        assert_eq!(
+            render(&outer, &request, ValueMap::new())?,
+            "EMPTY | EMPTY | EMPTY "
+        );
+        assert_eq!(
+            child(&leaf, flags)?,
+            if enabled {
+                concat!(
+                    "<!--[if BLOCK]><![endif]-->",
+                    "<!--[if ENDBLOCK]><![endif]-->"
+                )
+            } else {
+                ""
+            },
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn livewire_literal_suffixes_and_mixed_case_loop_exits() -> Result<()> {
+    let literal = [
+        ("@if2(x)", "«@if2(x)"),
+        ("@iF_foo", "«@iF_foo"),
+        ("@endif_foo\r\nZ", "@endif_foo»Z"),
+        ("@EnDiF2(x)", "@EnDiF2(x)»"),
+        ("@DiSk2(x) @EnDdIsK_foo", "«@DiSk2(x) @EnDdIsK_foo»"),
+        ("@endif2(x)@if2(x)", "@endif2(x)»«@if2(x)"),
+        ("@ifExtra(x) @endifExtra", "@ifExtra(x) @endifExtra"),
+        ("@empty2(x)", "@empty2(x)"),
+        ("@EnDeMpTy_foo", "@EnDeMpTy_foo»"),
+        (
+            "<script>@if2(x) @endif_foo</script>",
+            "<script>@if2(x) @endif_foo</script>",
+        ),
+    ];
+    let loops = [
+        "Break", "BREAK", "bReAk", "bREAK", "BReAk", "brEAK", "Continue", "CONTINUE", "cOnTiNuE",
+        "cONTINUE", "COnTiNuE", "coNTINUE",
+    ];
+    for (stock, marked) in
+        literal
+            .into_iter()
+            .map(|(s, e)| (s.to_owned(), e))
+            .chain(loops.into_iter().map(|name| {
+                (
+                    format!("@foreach(n in rows) A @{name} X @endforeach"),
+                    "« A »",
+                )
+            }))
+    {
+        let env = Environment::builder(MemoryLoader::new().view("page", stock.as_str()))
+            .condition("disk", |value: bool| value)?
+            .structural_instrumentation(registration())?
+            .build();
+        assert_eq!(
+            render(
+                &env,
+                &request(RenderBudget::new(Limits::default())),
+                ValueMap::from([("rows".into(), Value::List(vec![Value::Int(1)]))])
+            )?,
+            marked.replace('«', OPEN).replace('»', CLOSE),
+            "{stock}",
+        );
+    }
+    Ok(())
+}

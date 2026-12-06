@@ -70,19 +70,23 @@ cases = {
     "cr": closer + "\rZ",
     "eof": closer,
     "include-trim": "@include('wp66-trim-partial')",
+    "authored-marker": "<!--[if BLOCK]><![endif]--><!--[if ENDBLOCK]><![endif]-->",
+    "authored-marker-with-site": "@if(true)<!--[if BLOCK]><![endif]--> @endif",
+    "literal-names": "@iF2(x) @EnDiF_foo",
+    "letter-suffix": "@ifExtra(x) @endifExtra",
 }
 
-def recorded(mode, annotate=""):
+def recorded(mode, strip=""):
     result = {}
     for line in invoke("native.php", json.dumps(cases), MARKERS=mode,
-                       RECORD_MARKER_NEWLINES=annotate).splitlines():
+                       STRIP_MARKER_SITES=strip).splitlines():
         name, body = line.split(" ", 1)
         html, calls = body.rsplit(" calls=", 1)
         assert calls == "0", line
         result[name] = json.loads(html)
     return result
 
-old, native, annotated = recorded("off"), recorded("on"), recorded("on", "1")
+old, native, stripped = recorded("off"), recorded("on"), recorded("on", "1")
 OPEN = "<!--[if BLOCK]><![endif]-->"
 CLOSE = "<!--[if ENDBLOCK]><![endif]-->"
 assert native["verbatim"] == OPEN+CLOSE+" Z" and old["verbatim"] == " Z"
@@ -92,14 +96,30 @@ assert native["quoted"] == OPEN+" X "+CLOSE
 for case, newline in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")]:
     assert old[case] == "X| @endif"+newline+"Z"
     assert native[case] == OPEN+"X| @endif"+CLOSE+"Z"
-    assert annotated[case] == OPEN+"X| @endif<!--oxblade-marker-ENDBLOCK-"+newline.encode().hex()+"-->Z"
+    assert stripped[case] == old[case]
 assert old["split-crlf"] == "X| @endif\r\nZ"
 assert native["split-crlf"] == native["crlf"]
-assert annotated["split-crlf"] == annotated["crlf"]
+assert stripped["split-crlf"] == stripped["crlf"]
 assert old["include-trim"] == "A "
 assert native["include-trim"] == OPEN+" A "+CLOSE
-assert native["eof"] == annotated["eof"] == OPEN+"X| @endif"+CLOSE
-print(f"{len(cases)} native byte fixtures passed")
+assert native["eof"] == OPEN+"X| @endif"+CLOSE
+assert old["eof"] == stripped["eof"] == "X| @endif"
+assert old["include-trim"] == stripped["include-trim"]
+assert native["authored-marker"] == old["authored-marker"] == stripped["authored-marker"] == OPEN+CLOSE
+assert native["authored-marker-with-site"] == OPEN+OPEN+" "+CLOSE
+assert old["authored-marker-with-site"] == stripped["authored-marker-with-site"] == OPEN+" "
+assert native["literal-names"] == OPEN+"@iF2(x) @EnDiF_foo"+CLOSE
+assert stripped["literal-names"] == old["literal-names"]
+assert native["letter-suffix"] == old["letter-suffix"] == stripped["letter-suffix"]
+for name in ["Break", "BREAK", "bReAk", "bREAK", "BReAk", "brEAK",
+             "Continue", "CONTINUE", "cOnTiNuE", "cONTINUE", "COnTiNuE", "coNTINUE"]:
+    # Blade executes the exit case-insensitively. Livewire does not add its
+    # early-exit marker, only the closer after an ordinary foreach block.
+    rest = "" if name.lower() == "break" else "(true)"
+    loop = "@foreach($rows as $n) A @" + name + rest + " X @endforeach"
+    [(row, changed, disagreement)] = record([("mixed-exit", loop, loop)], set())
+    assert row["native"] == OPEN+" A "+CLOSE and not changed and not disagreement, row
+print(f"{len(cases)} native byte fixtures and 12 mixed-case exits passed")
 
 captures = [
     ("@section('s')@if(false)X @endif @endsection @hasSection('s'){{ $probe() }}@else EMPTY @endif", True),
@@ -108,6 +128,15 @@ captures = [
     ("@push('s','')@if(true) A @endif @endpush", True),
     ("@prepend('s', $content)@if(true) A @endif @endprepend", True),
     ("@pushOnce('s','id')@if(true) A @endif @endPushOnce", True),
+    ("@lang @if(true) A @endif @endlang", True),
+    ("@lang(['x' => 'A']) @if(true) A @endif @endlang", True),
+    ("@lang('hello') @if(true) A @endif", False),
+    ("@componentFirst(['a','b']) @if(true) A @endif @endcomponent", True),
+    ("@componentFirst(['a','b']) @endcomponentfirst @if(true) A @endif", False),
+    ("@section('s', null) @if(true) A @endif @endsection", True),
+    ("@component('a')@slot('s', null, []) @if(true) A @endif @endslot @endcomponent", True),
+    ("<x-a>@if(true) A @endif</x-a> @if(true) B @endif", True),
+    ("<x-a></x-a> @if(true) B @endif", False),
 ]
 # Capture classification is exposed by corpus mode.
 trace = subprocess.run(

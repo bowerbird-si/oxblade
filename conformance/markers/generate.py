@@ -41,6 +41,8 @@ def generate(seed, n):
             "unknown-in-echo-string", "comment-after-escaped-closer",
             "verbatim-between", "php-between", "comment-between",
             "repeated-openers", "quoted-close-tag",
+            "name-suffix-digit", "name-suffix-underscore", "name-suffix-letter",
+            "case-variant-exit", "authored-marker", "include-trim",
         ]) if weight >= 45 else (
             "executable-between-openers" if weight < 30 else "executable-between-closers"
         )
@@ -144,6 +146,30 @@ def generate(seed, n):
             guard = choose(["'a?>b' == 'b'", "'a?>b' == 'a?>b'"])
             rs = f"@foreach(n in rows) @continue({guard}){payload} @endforeach|{alt}"
             php = rs.replace("n in rows", "$rows as $n")
+        elif c.startswith("name-suffix-"):
+            name = choose(["if", "endif", "elseif", "unless", "endunless", "foreach",
+                           "endforeach", "forelse", "endforelse", "for", "endfor",
+                           "while", "endwhile", "empty", "endempty", "guest",
+                           "endguest", "disk", "enddisk", "break", "continue"])
+            name = choose([name, name.upper(), name.capitalize(), name[:2] + name[2:].upper()])
+            suffix = {"name-suffix-digit": "2", "name-suffix-underscore": "_foo",
+                      "name-suffix-letter": "Suffix"}[c]
+            word = "@" + name + suffix + choose(["", "(x)", " (x)"])
+            rs = choose([word + newline + payload, f"<script>{word}</script>|{payload}",
+                         f'<b title="{word}">{payload}</b>', f"{alt}{word}|{payload}",
+                         f"@{word}|{payload}"])
+        elif c == "case-variant-exit":
+            name = choose(["break", "continue"])
+            mixed = choose([name.title(), name.upper(), name[:2] + name[2:].upper(),
+                            name[0].upper() + name[1:-1] + name[-1].upper()])
+            rs = f"@foreach(n in rows) {payload} @{mixed}{choose(['', '(true)', '(false)'])} {alt} @endforeach"
+            php = rs.replace("n in rows", "$rows as $n")
+        elif c == "authored-marker":
+            literal = choose(["<!--[if BLOCK]><![endif]-->", "<!--[if ENDBLOCK]><![endif]-->"])
+            rs = choose([literal + payload, f"{op}{literal} {end}|{payload}"])
+        elif c == "include-trim":
+            rs = f"{alt}|@include('partial')|{payload}"
+            php = rs.replace("'partial'", "'wp66-trim-partial'")
         assert rs is not None, c
         yield c, rs, rs if php is None else php
 
@@ -154,13 +180,13 @@ ORACLE_TEMP = re.compile(r"(?<=/)(wp66-)[0-9a-f]{12}(?=/)")
 def normalize_error(error):
     return ORACLE_TEMP.sub(r"\1<oracle>", error) if error is not None else None
 
-def oracle(rows, *, markers=True, annotate=False):
+def oracle(rows, *, markers=True, strip=False):
     cases = {f"i{i}": php for i, (_, _, php) in enumerate(rows)}
     proc = subprocess.run(
         ["php8.4", str(ORACLE)], input=json.dumps(cases), check=True,
         encoding="utf-8", stdout=subprocess.PIPE,
         env={**os.environ, "MARKERS": "on" if markers else "off",
-             "RECORD_MARKER_NEWLINES": "1" if annotate else ""},
+             "STRIP_MARKER_SITES": "1" if strip else ""},
     )
     lines = proc.stdout.splitlines()
     if len(lines) != len(rows):
@@ -183,24 +209,14 @@ def oracle(rows, *, markers=True, annotate=False):
         yield dict(rust=rs, native=html, calls=int(count), **{"class": cls})
 
 def record(rows, excluded, *, start=0):
-    annotations = re.compile(r"<!--oxblade-marker-(BLOCK|ENDBLOCK)-(0a|0d0a|0d)-->")
-    markers = re.compile(r"<!--\[if (?:BLOCK|ENDBLOCK)\]><!\[endif\]-->")
     for i in range(0, len(rows), 2048):
         batch = rows[i:i + 2048]
         for j, (stock, original, marked) in enumerate(zip(
-            oracle(batch, markers=False), oracle(batch), oracle(batch, annotate=True), strict=True,
+            oracle(batch, markers=False), oracle(batch), oracle(batch, strip=True), strict=True,
         )):
             index = start + i + j
-            html = marked["native"]
-            if html is not None:
-                restored = annotations.sub(lambda m: bytes.fromhex(m[2]).decode(), html)
-                restored = markers.sub("", restored)
-                native = annotations.sub(r"<!--[if \1]><![endif]-->", html)
-                assert native == original["native"], (index, original, marked)
-            else:
-                restored = None
             changed = (stock["native"], normalize_error(stock.get("error")), stock["calls"]) != (
-                restored, normalize_error(marked.get("error")), marked["calls"]
+                marked["native"], normalize_error(marked.get("error")), marked["calls"]
             )
             disagreement = changed and index not in excluded
             if disagreement:

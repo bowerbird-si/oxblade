@@ -88,7 +88,7 @@ impl Program {
             return Err(error);
         }
         let mut walk = Walk {
-            planner: enabled.then(|| structural::Planner::new(source, tokens, sites)),
+            planner: enabled.then(|| structural::Planner::new(source, tokens, sites, directives)),
             loops: None,
         };
         walk.nodes(&mut parsed.template.nodes)?;

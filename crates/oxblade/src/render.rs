@@ -197,39 +197,13 @@ struct Layout<'p> {
 use sections::SectionStore;
 use stacks::{OnceSite, StackContext, StackStore};
 
-thread_local! {
-    static ACTIVE_RENDERS: Cell<usize> = const { Cell::new(0) };
-}
-
-// Any separate renderer called during a render returns a string to its
-// caller, which may inspect it or store it. Internal includes and layouts
-// instead share the renderer and can still write directly to response output.
-struct RenderScope;
-
-impl RenderScope {
-    fn enter() -> (Self, bool) {
-        let outermost = ACTIVE_RENDERS.with(|depth| {
-            let previous = depth.get();
-            depth.set(previous + 1);
-            previous == 0
-        });
-        (Self, outermost)
-    }
-}
-
-impl Drop for RenderScope {
-    fn drop(&mut self) {
-        ACTIVE_RENDERS.with(|depth| depth.set(depth.get() - 1));
-    }
-}
-
 pub(crate) struct Renderer<'e, 'a, L> {
     pub(crate) mint_bound_region_selections: bool,
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
     effective_request: OnceCell<Rc<RequestContext<'a>>>,
+    marker_flags: Option<&'e crate::extend::StructuralRender>,
     _work_scope: crate::engine::WorkScope,
-    _render_scope: RenderScope,
     implicit_budget: bool,
     marker_config: Option<&'e crate::extend::MarkerConfig>,
     constrained_budget: bool,
@@ -262,21 +236,21 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             env.prepare_budget(request.budget.as_ref(), env.options.limits);
         let work_scope = budget.enter_work_scope();
         let render_state = request.render_state();
-        let (render_scope, outermost) = RenderScope::enter();
-        let marker_config = env.directives.compile_config.markers().filter(|_| {
-            outermost
-                && !env.plain_text
-                && request
-                    .extension::<crate::extend::StructuralRender>()
-                    .is_some_and(|flags| flags.markers)
-        });
+        let marker_flags = request
+            .extension::<crate::extend::StructuralRender>()
+            .filter(|flags| flags.writes_markers());
+        let marker_config = env
+            .directives
+            .compile_config
+            .markers()
+            .filter(|_| !env.plain_text && marker_flags.is_some());
         Self {
             env,
             request,
             mint_bound_region_selections: true,
             effective_request: OnceCell::new(),
+            marker_flags,
             _work_scope: work_scope,
-            _render_scope: render_scope,
             implicit_budget,
             marker_config,
             constrained_budget,
@@ -314,15 +288,27 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         } else {
             self.constrained_budget
         };
-        if !attach_budget {
+        if !attach_budget && self.marker_flags.is_none() {
             return Ok(None);
         }
-        if self.effective_request.get().is_none() {
-            self.request.charge_copy(&self.budget)?;
+        let cache = &self.effective_request;
+        if let Some(request) = cache.get() {
+            return Ok(Some(request));
         }
-        Ok(Some(self.effective_request.get_or_init(|| {
+        self.request.charge_copy(&self.budget)?;
+        Ok(Some(cache.get_or_init(|| {
             let mut request = self.request.clone();
-            request.budget = Some(self.budget.clone());
+            if attach_budget {
+                request.budget = Some(self.budget.clone());
+            }
+            // A separate render called by a callback returns data to that
+            // callback. Carry suppression even if the outer renderer did not
+            // register markers. Internal includes do not use this snapshot.
+            if let Some(flags) = self.marker_flags {
+                request.budget = request
+                    .budget
+                    .map(|budget| budget.with_extension(flags.for_capture()));
+            }
             Rc::new(request)
         })))
     }
