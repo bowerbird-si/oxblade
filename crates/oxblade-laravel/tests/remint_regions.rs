@@ -25,6 +25,7 @@ use oxblade_laravel::{
     BladeEngine, BladeServiceProvider, RenderedView, check_region_selection,
     check_region_selection_with_budget, remint_region_selection,
     remint_region_selection_with_budget, render_region_with_request, render_view_with_request,
+    warm,
 };
 
 const SOURCE: &str = "{{ probe() }}@piece(probe())<b>selected</b>@endpiece";
@@ -494,6 +495,153 @@ async fn charges_prepare_hook_expansion_before_revising_or_compiling() {
                 preparations + 1
             );
             assert_eq!(fixture.regions.load(Ordering::Relaxed), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn booted_warmup_never_dispatches_a_decoy_and_is_idempotent() {
+    struct OtherEngine(Arc<AtomicUsize>);
+    impl Engine for OtherEngine {
+        fn render(&self, _: &Template<'_>) -> laravel::Result<Html> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(Html::raw(""))
+        }
+    }
+    struct BrokenShare;
+    impl serde::Serialize for BrokenShare {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom(
+                "a second dispatch would see this error",
+            ))
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let views = views(root.path());
+    let decoy = views.join("vendor/oxblade-internal-finder");
+    fs::create_dir_all(&decoy).unwrap();
+    fs::write(decoy.join("borrow.review"), "not the warm-up view").unwrap();
+    let fixture = Fixture::default();
+    let descriptor = fixture
+        .save(root.path(), "panel", Settings::default())
+        .await
+        .descriptor()
+        .unwrap();
+    let before_boot_error = || {
+        let error = warm().unwrap_err();
+        assert!(error.to_string().contains("application context"));
+    };
+    before_boot_error();
+    let engine_calls = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_config(move |_, _| before_boot_error())
+        .with_providers(|providers| {
+            let fixture = fixture.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                fixture.engine(Settings::default())
+            }));
+        })
+        .with_views({
+            let engine_calls = engine_calls.clone();
+            move |views, _| {
+                views
+                    .namespace("oxblade-internal-finder", decoy)
+                    .engine("review", OtherEngine(engine_calls));
+            }
+        })
+        .booted(|_| async {
+            warm()?;
+            laravel::view::share("broken", BrokenShare);
+            warm()
+        })
+        .create();
+    app.boot().await.unwrap();
+    app.scope(async || {
+        assert_eq!(engine_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(fixture.preparations.load(Ordering::Relaxed), 1);
+        let selection = remint_region_selection(&descriptor).unwrap();
+        assert_eq!(
+            update(&selection).unwrap(),
+            RenderedView::Html(Html::raw("<b>selected</b>"))
+        );
+        assert_eq!(engine_calls.load(Ordering::Relaxed), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn compile_only_validation_charges_embedded_views_before_preparing_them() {
+    const fn embedded_text() -> [u8; 8192] {
+        let mut bytes = [b'x'; 8192];
+        let source = SOURCE.as_bytes();
+        let mut index = 0;
+        while index < source.len() {
+            bytes[index] = source[index];
+            index += 1;
+        }
+        bytes[index] = b'\n';
+        bytes
+    }
+    static TEXT: [u8; 8192] = embedded_text();
+    static FILES: &[(&str, &[u8])] = &[("panel.blade.html", &TEXT)];
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::default();
+    Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let fixture = fixture.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                fixture
+                    .engine(Settings {
+                        work: 32768,
+                        ..Default::default()
+                    })
+                    .extend(|builder| builder.region_view("embedded::panel"))
+            }));
+        })
+        .with_views(|views, _| {
+            views.namespace(
+                "embedded",
+                laravel_core::embed::Embedded::__new("\0virtual-embedded", FILES),
+            );
+        })
+        .create()
+        .scope(async || {
+            render_view_with_request(&view("embedded::panel", ()), &RequestContext::default())
+                .unwrap();
+            let selection = fixture.saved.lock().unwrap().take().unwrap();
+            let descriptor = selection.descriptor().unwrap();
+            let budget = RenderBudget::new(Limits::default()).with_work_limit(256);
+            let preparations = fixture.preparations.load(Ordering::Relaxed);
+            let preflight_error =
+                check_region_selection_with_budget(&selection, &budget).unwrap_err();
+            assert_eq!(
+                blade_error(&preflight_error).limit_kind(),
+                Some(LimitKind::Work)
+            );
+            let remint_error =
+                remint_region_selection_with_budget(&descriptor, &budget).unwrap_err();
+            assert_eq!(
+                blade_error(&remint_error).limit_kind(),
+                Some(LimitKind::Work)
+            );
+            assert_eq!(fixture.preparations.load(Ordering::Relaxed), preparations);
+
+            let normal = RenderBudget::new(Limits::default()).with_work_limit(32768);
+            check_region_selection_with_budget(&selection, &normal).unwrap();
+            assert!(normal.remaining_work() <= 32768 - TEXT.len());
+            let normal = RenderBudget::new(Limits::default()).with_work_limit(32768);
+            let reminted = remint_region_selection_with_budget(&descriptor, &normal).unwrap();
+            assert_eq!(reminted, selection);
+            assert!(normal.remaining_work() <= 32768 - TEXT.len());
+            assert_eq!(
+                fixture.preparations.load(Ordering::Relaxed),
+                preparations + 2
+            );
+            assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
         })
         .await;
 }

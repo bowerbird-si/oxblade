@@ -212,17 +212,36 @@ fn append_prepared(out: &mut String, text: &str, budget: Option<&RenderBudget>) 
     Ok(())
 }
 
+fn precompiler_marker(text: &str, budget: Option<&RenderBudget>) -> Result<String> {
+    const PREFIX: &str = "\0oxblade:";
+    meter_prepared(budget, text.len())?;
+    // These runs cannot overlap: the prefix starts with NUL and the run contains only colons.
+    let extra_colons = text
+        .match_indices(PREFIX)
+        .map(|(start, _)| {
+            text.as_bytes()[start + PREFIX.len()..]
+                .iter()
+                .take_while(|byte| **byte == b':')
+                .count()
+                + 1
+        })
+        .max()
+        .unwrap_or_default();
+    meter_prepared(budget, PREFIX.len() + extra_colons)?;
+    let mut marker = String::with_capacity(PREFIX.len() + extra_colons);
+    marker.push_str(PREFIX);
+    marker.extend(std::iter::repeat_n(':', extra_colons));
+    Ok(marker)
+}
+
 fn precompile(
     text: &str,
     table: &DirectiveTable,
     extensions: &Extensions,
     budget: Option<&RenderBudget>,
 ) -> Result<String> {
+    let marker = precompiler_marker(text, budget)?;
     let lexed = lexer::lex(FileId::default(), text, table, Mode::Template);
-    let mut marker = "\0oxblade:".to_owned();
-    while text.contains(&marker) {
-        marker.push(':');
-    }
     let mut masked = String::new();
     let mut regions = Vec::new();
     for token in lexed.tokens {
@@ -235,7 +254,8 @@ fn precompile(
                 | TokenKind::Comment
                 | TokenKind::Directive(DirectiveName::Php | DirectiveName::Code, _)
         ) {
-            append_prepared(&mut masked, &format!("{marker}{}\0", regions.len()), budget)?;
+            append_prepared(&mut masked, &marker, budget)?;
+            append_prepared(&mut masked, &format!("{}\0", regions.len()), budget)?;
             regions.push(part);
         } else {
             append_prepared(&mut masked, part, budget)?;
@@ -433,4 +453,31 @@ fn substitute(
     }
     append(rest)?;
     Ok(expanded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn bounds_marker_collision_search_and_preserves_rendering() {
+        let text = format!(
+            "<p>\0oxblade:{}\0oxblade::</p>@verbatim{{{{ frozen }}}}@endverbatim",
+            ":".repeat(1024)
+        );
+        let budget = RenderBudget::new(Default::default()).with_work_limit(text.len() - 1);
+        let error = precompiler_marker(&text, Some(&budget)).unwrap_err();
+        assert_eq!(error.limit_kind(), Some(crate::error::LimitKind::Work));
+        let marker = precompiler_marker(&text, None).unwrap();
+        assert_eq!(marker, format!("\0oxblade:{}", ":".repeat(1025)));
+        let loader = crate::loader::MemoryLoader::new().view("page", text.clone());
+        let env = crate::engine::Environment::builder(loader)
+            .precompiler(str::to_owned)
+            .build();
+        assert_eq!(
+            env.render("page", Default::default()).unwrap(),
+            text.replace("@verbatim", "").replace("@endverbatim", ""),
+        );
+    }
 }

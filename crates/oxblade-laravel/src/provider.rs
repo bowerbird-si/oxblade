@@ -113,6 +113,9 @@ where
                 engine: blade,
                 slot: Arc::downgrade(&registered),
             });
+            if let Some(namespace) = crate::warming::namespace() {
+                app.views().namespace(namespace, crate::warming::SOURCE);
+            }
             app.views().engine("blade.html", registered);
         } else {
             app.views().engine("blade.html", engine);

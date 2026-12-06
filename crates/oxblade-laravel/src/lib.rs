@@ -17,6 +17,7 @@ mod recipe;
 mod routing;
 mod trust;
 mod views;
+mod warming;
 
 pub use abilities::{Abilities, AbilityChecks, ability};
 pub use commands::{BladeCheck, CheckResult, check};
@@ -41,6 +42,7 @@ pub use views::{
     EachFallback, exists, first, fragments, fragments_if, nest, render_each, render_sections,
     render_unless, render_when,
 };
+pub use warming::warm;
 
 /// Implementation details used by the adapter's macros.
 #[doc(hidden)]

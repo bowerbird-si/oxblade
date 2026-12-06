@@ -433,6 +433,9 @@ impl Loader for FinderLoader<'_> {
         Ok(source)
     }
 
+    /// Bounds filesystem reads before opening source bytes. Laravel 0.2 does not
+    /// expose the raw length of trusted binary-embedded files. For those files
+    /// only, at most one linear UTF-8 validation precedes the source-byte charge.
     fn load_region_source_bounded(
         &self,
         name: &str,
@@ -453,15 +456,14 @@ impl Loader for FinderLoader<'_> {
                 .builtin_source(name, Some(budget))?
                 .ok_or_else(|| missing_view(name));
         };
-        if !file.is_embedded() {
-            return read_region_file(&file.path, budget)?.ok_or_else(|| missing_view(name));
+        if file.is_embedded() {
+            let text = file.contents().map_err(|_| missing_view(name))?;
+            charge_source_bytes(budget, text.len())?;
+            let name = file.path.to_string_lossy();
+            budget.charge_work(name.len())?;
+            return Ok(Source::new(name, text.as_ref()));
         }
-        let text = file.contents().map_err(|_| missing_view(name))?;
-        embedded_source(
-            file.path.to_string_lossy().into_owned(),
-            text.as_ref(),
-            Some(budget),
-        )
+        read_region_file(&file.path, budget)?.ok_or_else(|| missing_view(name))
     }
 
     fn find(&self, name: &str) -> Result<Option<Source>> {

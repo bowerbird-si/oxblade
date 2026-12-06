@@ -119,6 +119,17 @@ pub(crate) struct BoundRegion {
     pub(crate) root_lookup: bool,
 }
 
+struct RegionTarget<'a> {
+    view: &'a str,
+    source_revision: [u8; 32],
+    revision: [u8; 32],
+    kind: &'a str,
+    entry: usize,
+    opener: (u32, u32),
+    closer: (u32, u32),
+    root_lookup: bool,
+}
+
 /// An expansion unit already spent before adapter region preparation.
 #[doc(hidden)]
 pub struct RegionEntry(RenderBudget);
@@ -186,13 +197,18 @@ impl RegionEntry {
         environment: &Environment<L>,
         descriptor: &SelectionDescriptor,
     ) -> Result<RegionSelection> {
+        let budget = self.preflight_budget(environment)?;
+        environment.remint_region_selection(descriptor, &budget)
+    }
+
+    fn preflight_budget<L: Loader>(self, environment: &Environment<L>) -> Result<RenderBudget> {
         let mut limits = environment.limits();
         limits.expansion = limits
             .expansion
             .checked_sub(1)
             .ok_or_else(|| LimitDiagnostic::Expansion.error(None))?;
         let (budget, _) = environment.prepare_budget(Some(&self.0.with_ceiling(limits)), limits);
-        environment.remint_region_selection(descriptor, &budget)
+        Ok(budget)
     }
 
     /// Checks a live bound selection after the adapter charged the preflight entry.
@@ -202,14 +218,32 @@ impl RegionEntry {
         environment: &Environment<L>,
         selection: &RegionSelection,
     ) -> Result<()> {
+        let bound = selection.bound.as_ref().ok_or_else(invalid_selection)?;
         if !environment
             .region_identity
             .is_some_and(|identity| selection.belongs_to(identity))
+            || environment.is_plain_text() != bound.plain_text
+            || environment.directives.compile_config != selection.config
         {
             return Err(invalid_selection());
         }
-        let descriptor = selection.descriptor().ok_or_else(invalid_selection)?;
-        self.remint(environment, &descriptor).map(drop)
+        let budget = self.preflight_budget(environment)?;
+        budget.charge_work(1)?;
+        environment
+            .validate_region_target(
+                RegionTarget {
+                    view: &selection.view.0,
+                    source_revision: selection.source_revision,
+                    revision: selection.revision,
+                    kind: &selection.kind,
+                    entry: selection.entry,
+                    opener: selection.opener,
+                    closer: selection.closer,
+                    root_lookup: bound.root_lookup,
+                },
+                &budget,
+            )
+            .map(drop)
     }
 
     /// Consumes the opaque entry and renders only the selected region.
@@ -613,17 +647,10 @@ impl<L: Loader> Environment<L> {
         descriptor: &SelectionDescriptor,
         budget: &RenderBudget,
     ) -> Result<RegionSelection> {
-        let _depth = budget.enter_view(None)?;
         budget.charge_work(1)?;
-        budget.charge_work(descriptor.view.len())?;
         let identity = self
             .region_identity
             .filter(|identity| identity.matches(*identity))
-            .ok_or_else(invalid_selection)?;
-        let view = self
-            .extensions
-            .region_views
-            .get(descriptor.view.as_ref())
             .ok_or_else(invalid_selection)?;
         let config = &self.directives.compile_config;
         if self.is_plain_text() != descriptor.plain_text
@@ -631,30 +658,19 @@ impl<L: Loader> Environment<L> {
         {
             return Err(invalid_selection());
         }
-        let source = self
-            .loader
-            .load_region_source_bounded(view, descriptor.root_lookup, budget)
-            .map_err(remint_error)?;
-        if source_revision(&source) != descriptor.source_revision {
-            return Err(invalid_selection());
-        }
-        let program = self
-            .compile_region_source(&source, &mut SourceMap::new(), budget)
-            .map_err(remint_error)?;
-        if program.revision != Some((descriptor.source_revision, descriptor.revision)) {
-            return Err(invalid_selection());
-        }
-        let syntax = &program
-            .regions
-            .entry(descriptor.entry)
-            .ok_or_else(invalid_selection)?
-            .syntax;
-        if syntax.kind != *descriptor.kind
-            || (syntax.opener.start, syntax.opener.end) != descriptor.opener
-            || (syntax.closer.start, syntax.closer.end) != descriptor.closer
-        {
-            return Err(invalid_selection());
-        }
+        let view = self.validate_region_target(
+            RegionTarget {
+                view: &descriptor.view,
+                source_revision: descriptor.source_revision,
+                revision: descriptor.revision,
+                kind: &descriptor.kind,
+                entry: descriptor.entry,
+                opener: descriptor.opener,
+                closer: descriptor.closer,
+                root_lookup: descriptor.root_lookup,
+            },
+            budget,
+        )?;
         Ok(RegionSelection {
             bound: Some(BoundRegion {
                 identity,
@@ -670,6 +686,45 @@ impl<L: Loader> Environment<L> {
             opener: descriptor.opener,
             closer: descriptor.closer,
         })
+    }
+
+    fn validate_region_target(
+        &self,
+        target: RegionTarget<'_>,
+        budget: &RenderBudget,
+    ) -> Result<&Arc<str>> {
+        let _depth = budget.enter_view(None)?;
+        budget.charge_work(target.view.len())?;
+        let view = self
+            .extensions
+            .region_views
+            .get(target.view)
+            .ok_or_else(invalid_selection)?;
+        let source = self
+            .loader
+            .load_region_source_bounded(view, target.root_lookup, budget)
+            .map_err(remint_error)?;
+        if source_revision(&source) != target.source_revision {
+            return Err(invalid_selection());
+        }
+        let program = self
+            .compile_region_source(&source, &mut SourceMap::new(), budget)
+            .map_err(remint_error)?;
+        if program.revision != Some((target.source_revision, target.revision)) {
+            return Err(invalid_selection());
+        }
+        let syntax = &program
+            .regions
+            .entry(target.entry)
+            .ok_or_else(invalid_selection)?
+            .syntax;
+        if syntax.kind != target.kind
+            || (syntax.opener.start, syntax.opener.end) != target.opener
+            || (syntax.closer.start, syntax.closer.end) != target.closer
+        {
+            return Err(invalid_selection());
+        }
+        Ok(view)
     }
 
     /// Reopens the trusted source and renders only the selected entry.
@@ -862,6 +917,45 @@ mod tests {
             assert_eq!(error.kind, ErrorKind::Load);
             assert_eq!(error.message, "missing or stale region selection");
         }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn live_preflight_does_not_require_a_wire_sized_key() {
+        let key = "a".repeat(16 * 1024);
+        let (send, receive) = std::sync::mpsc::channel();
+        let env = Environment::builder(
+            crate::loader::MemoryLoader::new().view(&key, "@part()<b>ok</b>@endpart"),
+        )
+        .region_view(key.as_str())
+        .region_fn(
+            "part",
+            "endpart",
+            Registration::new("test.part", "1"),
+            move |region| {
+                if region.mode() == RegionMode::Inline {
+                    send.send(region.bound_selection().unwrap().clone())
+                        .unwrap();
+                }
+                Ok(())
+            },
+        )
+        .unwrap()
+        .bind_region_selections()
+        .build();
+        env.render(&key, ValueMap::new()).unwrap();
+        let selection = receive.recv().unwrap();
+        assert!(selection.descriptor().is_none());
+        RegionEntry::charge(RenderBudget::new(Default::default()))
+            .unwrap()
+            .check_selection(&env, &selection)
+            .unwrap();
+        env.render_region(
+            &selection,
+            &RegionState::default(),
+            &RequestContext::default(),
+        )
+        .unwrap();
     }
 
     #[test]

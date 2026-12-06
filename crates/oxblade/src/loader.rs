@@ -303,9 +303,10 @@ pub trait Loader {
         self.load(name)
     }
 
-    /// Reopens a source for compile-only region validation, bounding its read and
-    /// charging its name and raw bytes before copying or compiling them.
-    /// A loader that cannot bound the read must reject compile-only validation.
+    /// Reopens a source for compile-only region validation. Bound filesystem
+    /// reads and charge the source name and bytes before copying or compiling.
+    /// For trusted binary-embedded sources with no raw length API, at most one
+    /// linear UTF-8 validation may precede the charge, which must follow immediately.
     #[doc(hidden)]
     fn load_region_source_bounded(
         &self,

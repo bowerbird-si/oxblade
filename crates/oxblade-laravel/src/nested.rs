@@ -196,8 +196,8 @@ fn check_selection(
 /// The trusted descriptor must come from server-side mount state or from a
 /// snapshot authenticated by the host. This only reopens and compiles the
 /// defining source. It does not evaluate expressions, run the region callback,
-/// or render any view. In Laravel 0.2, the application must first perform a
-/// normal Blade render so the adapter can retain its live finder.
+/// or render any view. In Laravel 0.2, call [`crate::warm`] in the booted
+/// callback to capture the finder before the first ordinary Blade render.
 ///
 /// # Errors
 ///
@@ -297,7 +297,7 @@ impl RegisteredBlade {
         registrations.push((Arc::downgrade(app), slot.clone()));
     }
 
-    fn current(app: &Arc<Config>) -> Option<Arc<Self>> {
+    pub(crate) fn current(app: &Arc<Config>) -> Option<Arc<Self>> {
         let app = Arc::downgrade(app);
         let registrations = REGISTRATIONS.lock().unwrap_or_else(PoisonError::into_inner);
         registrations.iter().find_map(|(registered_app, slot)| {
@@ -308,16 +308,19 @@ impl RegisteredBlade {
         })
     }
 
-    fn finder(&self) -> Option<Arc<ViewFinder>> {
+    pub(crate) fn finder(&self) -> Option<Arc<ViewFinder>> {
         self.finder.get()?.upgrade()
     }
 }
 
 impl Engine for RegisteredBlade {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
-        // Laravel 0.2 lends out the actual finder only during normal dispatch.
-        // Re-mint never creates a view to obtain it.
+        // Laravel 0.2 lends out its actual finder only during engine dispatch.
+        let warmup = crate::warming::is_warmup(template)?;
         let _ = self.finder.set(Arc::downgrade(template.finder()));
+        if warmup {
+            return Ok(Html::raw(""));
+        }
         self.engine.render(template)
     }
 }

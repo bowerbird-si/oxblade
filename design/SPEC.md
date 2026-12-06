@@ -2398,8 +2398,8 @@ region pair may reuse names from an earlier region registration.
 - A bound selection can yield a `SelectionDescriptor`. An unbound selection cannot.
   The descriptor omits process identity. It is a capability kept in authenticated mount
   state or authenticated as part of a signed snapshot, never inferred from request data.
-  Laravel can re-mint it into the current registered engine after it has seen a normal
-  Blade dispatch. That dispatch need not render the caller.
+  Laravel can re-mint it into the current registered engine after the finder is
+  captured through an ordinary Blade dispatch or explicit boot warm-up.
   It reopens a trusted catalogue source using the recorded lookup, checks the raw and
   compiled revisions and current compiler configuration, and checks the exact region.
   Re-minting charges expansion, view depth and preparation work without running the

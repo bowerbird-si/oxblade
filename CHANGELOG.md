@@ -18,6 +18,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   current Laravel Blade engine after a restart, without rendering the caller (#108).
 - Check a bound selection before dispatching actions with the compile-only Laravel
   `check_region_selection` preflight (#108).
+- Call `oxblade_laravel::warm()` in Laravel’s `booted` callback to prepare a
+  worker for re-minting before its first ordinary Blade render (#108).
 
 ### Fixed
 
