@@ -23,13 +23,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Fix row labels in migrated Blade components passed a literal `rows="2"` attribute (#31).
   Helpers for untyped or string arithmetic preserve integer numeric strings and promote
-  integer overflow to float. Typed arithmetic keeps its previous conversion. Converted
-  scalar comparisons, including `<=>`, distinguish large numeric strings when PHP
-  compares their original bytes. Native Rust Blade operators are unchanged.
+  integer overflow to float. Converted scalar comparisons, including `<=>`, distinguish
+  large numeric strings when PHP compares their original bytes. Native Rust Blade
+  operators are unchanged.
 - Preserve numeric results in migrated `abs`, `floor`, `ceil`, collection `reject`,
   and numeric `@while` bounds when arithmetic can return either an integer or a float.
-- Keep int-or-float results through migrated branches and loop updates, and lower
-  compound arithmetic through PHP helpers when either operand needs numeric coercion.
+- Keep int-or-float results through migrated branches, loop updates, and early exits.
+  Lower compound arithmetic through PHP helpers when either operand needs numeric coercion.
+  Typed division assignment such as `$n /= 2` now converts through `php::div`
+  where v0.3.3 left a pending marker.
 
 ## [0.3.3] - 2026-12-06
 

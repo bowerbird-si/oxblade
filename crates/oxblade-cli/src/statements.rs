@@ -1,13 +1,16 @@
 //! Translate PHP control flow and assignments using the same CST as expressions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use mago_span::HasSpan;
 use mago_syntax::cst::*;
 
-use crate::php::{
-    IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value, branch, bytes, direct,
-    literal_items, name, ungroup,
+use crate::{
+    flow::{Control, Jump, Scope},
+    php::{
+        IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value, bytes, direct,
+        literal_items, name, ungroup,
+    },
 };
 
 pub(crate) enum LoopBody<'a> {
@@ -234,50 +237,9 @@ impl Translator<'_> {
             .insert(var.to_owned(), ty)
             .unwrap_or(Ty::Unknown);
         if self.declared.contains(var) && before != ty && (before.is_numeric() || ty.is_numeric()) {
-            self.widening.borrow_mut().flexible.insert(var.to_owned());
-        }
-    }
-
-    pub(crate) fn widen_loop_types(&mut self, offset: usize) {
-        let widening = self.widening.borrow();
-        let Some(carried) = widening.loops.get(&offset) else {
-            return;
-        };
-        for var in carried {
-            if let Some(ty) = self.variables.get_mut(var)
-                && ty.is_numeric()
-            {
-                *ty = branch(*ty, Ty::Number);
-            }
-        }
-    }
-
-    pub(crate) fn record_loop_types(&self, offset: usize, exit: &BTreeMap<String, Ty>) {
-        for (var, entered) in &self.variables {
-            if self.declared.contains(var)
-                && entered.is_numeric()
-                && let Some(&next) = exit.get(var)
-                && next.is_numeric()
-                && next != *entered
-            {
-                self.widening
-                    .borrow_mut()
-                    .loops
-                    .entry(offset)
-                    .or_default()
-                    .insert(var.clone());
-            }
-        }
-    }
-
-    pub(crate) fn carry_numeric_types(&mut self, exit: &BTreeMap<String, Ty>) {
-        for (var, entered) in &mut self.variables {
-            if self.declared.contains(var)
-                && entered.is_numeric()
-                && let Some(&next) = exit.get(var)
-                && next.is_numeric()
-            {
-                *entered = branch(*entered, next);
+            let mut widening = self.widening.borrow_mut();
+            if widening.flexible.insert(var.to_owned()) {
+                widening.revision += 1;
             }
         }
     }
@@ -413,45 +375,141 @@ impl Translator<'_> {
             }
             Statement::Foreach(node) => {
                 let state = self.scope();
-                let offset = self.origin + (node.span().start.offset as usize).saturating_sub(6);
                 let header = self.foreach(node, LoopBody::Php(self.raw(&node.body)))?;
-                self.widen_loop_types(offset);
-                let (body, exit) = self.translated_body(node.body.statements(), depth)?;
-                self.restore(state);
-                self.record_loop_types(offset, &exit.0);
-                self.carry_numeric_types(&exit.0);
-                format!("for {header} {body}")
+                self.php_loop(
+                    state,
+                    node,
+                    node.body.statements(),
+                    depth,
+                    format!("for {header}"),
+                )?
             }
             Statement::For(node) => {
                 let state = self.scope();
-                let offset = self.origin + (node.span().start.offset as usize).saturating_sub(6);
                 let header = self.for_range(node)?;
-                self.widen_loop_types(offset);
-                let (body, exit) = self.translated_body(node.body.statements(), depth)?;
-                self.restore(state);
-                self.record_loop_types(offset, &exit.0);
-                self.carry_numeric_types(&exit.0);
-                format!("for {header} {body}")
+                self.php_loop(
+                    state,
+                    node,
+                    node.body.statements(),
+                    depth,
+                    format!("for {header}"),
+                )?
             }
             Statement::While(node) => {
                 let state = self.scope();
-                let offset = self.origin + (node.span().start.offset as usize).saturating_sub(6);
-                self.widen_loop_types(offset);
+                self.widen_loop_types(self.statement_offset(node));
                 let condition = self.loop_condition(node.condition)?;
-                let (body, exit) = self.translated_body(node.body.statements(), depth)?;
-                self.restore(state);
-                self.record_loop_types(offset, &exit.0);
-                self.carry_numeric_types(&exit.0);
-                format!("while {condition} {body}")
+                self.php_loop(
+                    state,
+                    node,
+                    node.body.statements(),
+                    depth,
+                    format!("while {condition}"),
+                )?
             }
             Statement::If(node) => self.if_statement(node, depth)?,
-            Statement::Block(b) => self.scoped_body(b.statements.as_slice(), depth)?,
-            Statement::Continue(c) if c.level.is_none() => "continue;".into(),
-            Statement::Break(b) if b.level.is_none() => "break;".into(),
+            Statement::Block(b) => {
+                let (code, exit) = self.translated_body(b.statements.as_slice(), depth)?;
+                if let Some(edge) = exit.edge() {
+                    self.join_paths(&[edge], false);
+                } else {
+                    self.reachable = false;
+                }
+                format!("if true {code}")
+            }
+            Statement::Continue(c) => self.php_jump(Jump::Continue, c.level)?,
+            Statement::Break(b) => self.php_jump(Jump::Break, b.level)?,
             Statement::Echo(_) | Statement::EchoTag(_) => return Err(IO),
             Statement::Noop(_) => String::new(),
             _ => return Err(UNSUPPORTED),
         };
+        Ok(code)
+    }
+
+    fn statement_offset(&self, node: &impl HasSpan) -> usize {
+        self.origin + (node.span().start.offset as usize).saturating_sub(6)
+    }
+
+    fn jump_flag(&self, offset: usize) -> String {
+        let mut flag = format!("_oxblade_jump_{offset}");
+        while self.source.contains(flag.trim_start_matches('_'))
+            || self.config.types.contains_key(&flag)
+        {
+            flag.push('_');
+        }
+        flag
+    }
+
+    fn php_jump(&mut self, jump: Jump, level: Option<&Expression<'_>>) -> Result<String> {
+        let level = match level {
+            Some(expr) if matches!(ungroup(expr), Expression::Literal(Literal::Integer(_))) => self
+                .expr(expr)?
+                .code
+                .parse()
+                .ok()
+                .filter(|level| *level > 0)
+                .ok_or(UNSUPPORTED)?,
+            Some(_) => return Err(UNSUPPORTED),
+            None => 1,
+        };
+        let target = self.jump(jump, level, false).ok_or(UNSUPPORTED)?;
+        let (keyword, value) = match jump {
+            Jump::Break => ("break", 1),
+            Jump::Continue => ("continue", 2),
+        };
+        if level == 1 {
+            return Ok(format!("{keyword};"));
+        }
+        let offset = self.controls[target].offset;
+        self.controls[target].numbered = true;
+        for control in &mut self.controls[target + 1..] {
+            control.outer_jumps.insert(offset);
+        }
+        let flag = self.jump_flag(offset);
+        Ok(format!("{flag} = {value}; break;"))
+    }
+
+    fn php_loop(
+        &mut self,
+        state: Scope,
+        node: &impl HasSpan,
+        statements: &[Statement<'_>],
+        depth: usize,
+        header: String,
+    ) -> Result<String> {
+        let offset = self.statement_offset(node);
+        self.widen_loop_types(offset);
+        self.controls.push(Control {
+            offset,
+            ..Control::default()
+        });
+        let result = self.translated_body(statements, depth);
+        let control = self.controls.pop().ok_or(UNSUPPORTED)?;
+        self.restore(state.clone());
+        let (body, bottom) = result?;
+        let indent = "    ".repeat(depth);
+        let mut code = String::new();
+        if control.numbered {
+            let flag = self.jump_flag(offset);
+            code.push_str(&format!("let mut {flag} = 0;\n{indent}"));
+        }
+        code.push_str(&format!("{header} {body}"));
+        for &target in &control.outer_jumps {
+            let flag = self.jump_flag(target);
+            if self
+                .controls
+                .last()
+                .is_some_and(|parent| parent.offset == target)
+            {
+                code.push_str(&format!(
+                    "\n{indent}if {flag} == 1 {{ {flag} = 0; break; }} else if {flag} == 2 {{ {flag} = 0; continue; }}"
+                ));
+            } else {
+                code.push_str(&format!("\n{indent}if {flag} != 0 {{ break; }}"));
+            }
+        }
+        let exits = self.loop_exits(&state, control, bottom.edge(), true);
+        self.join_paths(&exits, true);
         Ok(code)
     }
 
@@ -478,26 +536,13 @@ impl Translator<'_> {
             }
             let (body, exit) = self.translated_body(statements, depth)?;
             code.push_str(&body);
-            outcomes.push(exit.0);
+            outcomes.extend(exit.edge());
         }
         if !matches!(arms.last(), Some((None, _))) {
-            outcomes.push(self.variables.clone());
+            outcomes.extend(self.scope().edge());
         }
-        for var in &self.declared {
-            if let Some(ty) = outcomes
-                .iter()
-                .map(|state| state.get(var).copied().unwrap_or(Ty::Unknown))
-                .reduce(branch)
-            {
-                self.variables.insert(var.clone(), ty);
-            }
-        }
+        self.join_paths(&outcomes, false);
         Ok(code)
-    }
-
-    fn scoped_body(&mut self, statements: &[Statement<'_>], depth: usize) -> Result<String> {
-        self.translated_body(statements, depth)
-            .map(|(code, _)| code)
     }
 
     fn translated_body(
@@ -514,36 +559,30 @@ impl Translator<'_> {
         let indent = "    ".repeat(depth + 1);
         let mut lines = Vec::new();
         for stmt in statements {
-            let code = self.statement(stmt, depth + 1)?;
+            let code = match self.statement(stmt, depth + 1) {
+                Ok(code) => code,
+                Err(issue) => {
+                    self.restore(state);
+                    return Err(issue);
+                }
+            };
             if !code.is_empty() {
                 lines.push(format!("{indent}{code}"));
             }
         }
-        if self.declared != state.1 {
+        if self.declared != state.declared {
             self.warn(
                 "Verify PHP variables declared inside control flow are unused outside that scope.",
             );
         }
-        let exit = (
-            std::mem::replace(&mut self.variables, state.0),
-            std::mem::replace(&mut self.declared, state.1),
-        );
+        let exit = self.scope();
+        self.restore(state);
         Ok((
             format!("{{\n{}\n{}}}", lines.join("\n"), "    ".repeat(depth)),
             exit,
         ))
     }
-
-    pub(crate) fn scope(&self) -> Scope {
-        (self.variables.clone(), self.declared.clone())
-    }
-
-    pub(crate) fn restore(&mut self, state: Scope) {
-        (self.variables, self.declared) = state;
-    }
 }
-
-pub(crate) type Scope = (BTreeMap<String, Ty>, BTreeSet<String>);
 
 type IfArm<'node, 'php> = (Option<&'node Expression<'php>>, &'node [Statement<'php>]);
 

@@ -92,11 +92,13 @@ render differences.
 
 ## Generated numeric differential
 
-`numeric-differential.py` generates 5,120 small templates from a fixed seed. It
+`numeric-differential.py` generates 9,216 small templates from a fixed seed. It
 compares pending markers per input file against the v0.3.3 migrator and renders
-every clean current migration against PHP 8.4. The PHP side uses the existing
-Laravel oracle with batches of isolated views. Fractional modulo operands are
-explicitly cast where PHP would otherwise emit a deprecation.
+every clean current migration against PHP 8.4. The 36 families include PHP and
+Blade early exits, numbered jumps across nested loops, switch fall-through,
+`match` within loops, and assignments on only some paths. The PHP side uses the
+existing Laravel oracle with batches of isolated views. Fractional modulo
+operands are explicitly cast where PHP would otherwise emit a deprecation.
 
 Build the v0.3.3 and current CLI executables in separate Cargo target directories.
 Build the `oxblade-conformance` corpus example with the `render` feature, then run:
@@ -109,7 +111,8 @@ python3 -B conformance/numeric-differential.py \
   --work-dir target
 ```
 
-A successful run with
+Override the seed with `--seed 0x89D` for a second independently ordered run.
+A successful run with the default seed and
 `--write-regression crates/oxblade-cli/tests/fixtures/wp67-numeric-regressions.json`
 refreshes the fixed 300-case subset. The normal CLI test suite checks the stored
 PHP bytes, the per-file pending budgets, and the static checker without running PHP.

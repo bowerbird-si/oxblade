@@ -393,12 +393,15 @@ impl Value {
 #[derive(Default)]
 pub(crate) struct BindingWidening {
     pub(crate) flexible: BTreeSet<String>,
-    pub(crate) loops: BTreeMap<usize, BTreeSet<String>>,
+    pub(crate) loops: BTreeMap<usize, BTreeMap<String, Ty>>,
+    pub(crate) revision: usize,
 }
 
 pub(crate) struct Translator<'a> {
     pub(crate) config: &'a Config,
     pub(crate) variables: BTreeMap<String, Ty>,
+    pub(crate) reachable: bool,
+    pub(crate) controls: Vec<crate::flow::Control>,
     pub(crate) warnings: BTreeSet<String>,
     pub(crate) findings: crate::analysis::Findings,
     pub(crate) line: usize,
@@ -516,6 +519,8 @@ impl<'a> Translator<'a> {
         Self {
             config,
             variables: config.types.clone(),
+            reachable: true,
+            controls: Vec::new(),
             warnings: BTreeSet::new(),
             findings: crate::analysis::Findings::default(),
             line: 1,

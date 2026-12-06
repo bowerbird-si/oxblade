@@ -477,6 +477,11 @@ fn wp67_rhs_number_and_match_join_match_laravel() {
 }
 
 #[test]
+fn wp67_break_preserves_the_assignment_on_the_exit_edge() {
+    check_migrated_fixtures(["issue-31/converted-loop-exit"]);
+}
+
+#[test]
 fn wp67_pending_markers_do_not_increase_from_v033() {
     let baseline: std::collections::BTreeMap<_, usize> =
         include_str!("../../tests/fixtures/wp67-pending-v0.3.3.tsv")

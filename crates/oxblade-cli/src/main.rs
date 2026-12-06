@@ -4,6 +4,7 @@ mod analysis;
 mod calls;
 mod destination;
 mod diff;
+mod flow;
 mod lang;
 mod lang_parser;
 mod merge;

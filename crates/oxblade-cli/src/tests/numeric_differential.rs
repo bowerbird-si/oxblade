@@ -21,6 +21,7 @@ struct Generated {
     entry: String,
     component: String,
     baseline: [usize; 2],
+    pending: [usize; 2],
     expected: String,
 }
 
@@ -68,7 +69,9 @@ fn wp67_generated_numeric_regression_matches_php_84() {
     assert_eq!(subset.seed, 0x67CDA2C);
     assert_eq!(subset.cases.len(), 300);
     let mut rendered = 0;
+    let mut families = std::collections::BTreeSet::new();
     for generated in subset.cases {
+        families.insert(generated.family.clone());
         let mut config = Config::default();
         config.types.insert("flag".into(), php::Ty::Bool);
         if generated.profile != "untyped" {
@@ -93,11 +96,8 @@ fn wp67_generated_numeric_regression_matches_php_84() {
                 "{label}: {now} pending markers, baseline {before}"
             );
         }
+        assert_eq!(pending, generated.pending, "{label}: pending marker budget");
         if pending != [0, 0] {
-            assert!(
-                generated.profile == "float" && generated.family == "for",
-                "{label}: previously clean migration became pending: {pending:?}"
-            );
             continue;
         }
         let case = Case {
@@ -120,8 +120,6 @@ fn wp67_generated_numeric_regression_matches_php_84() {
         );
         rendered += 1;
     }
-    assert!(
-        rendered >= 296,
-        "only {rendered} generated cases reached the renderer"
-    );
+    assert_eq!(families.len(), 36);
+    assert_eq!(rendered, 298);
 }

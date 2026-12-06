@@ -41,12 +41,35 @@ BODIES = {
     "reject": '{{ collect([1, 2])->reject(+$x)->count() }}|{{ collect([0, 1, 2])->reject(+$y)->count() }}',
     "intdiv": '{{ intdiv((int)(+$x), (int)(+$y)) }}|{{ round((+$x) / $y, 2) }}',
     "php-for-carried": '@php $n = 1; for ($i = 0; $i < 2; $i++) { $n += +$y; } @endphp\n{{ floor($n) }}',
+    "php-break": '@php $n = 0.5; for ($i = 0; $i < 2; $i++) { if ($flag) { $n = +$x; break; } $n = 0.0; } $n += 1.0; @endphp\n{{ $n }}',
+    "php-continue": '@php $n = 0.5; foreach ([0, 1, 2] as $i) { $n += 1.0; if ($flag) { $n = +$x; continue; } $n = 0.0; } $n += 1.0; @endphp\n{{ $n }}',
+    "php-numbered-break": '@php $n = 0.5; for ($i = 0; $i < 2; $i++) { foreach ([1, 2] as $j) { if ($flag) { $n = +$x; break 2; } } $n = 0.0; } $n += 1.0; @endphp\n{{ $n }}',
+    "php-numbered-continue": '@php $n = 0.5; for ($i = 0; $i < 2; $i++) { foreach ([0, 1] as $j) { while ($j < 1) { if ($flag) { $n = +$x; continue 3; } break; } } $n = 0.0; } $n += 1.0; @endphp\n{{ $n }}',
+    "php-block": '@php $n = 0.5; { if ($flag) { $n = +$x; } } $n += 1.0; @endphp\n{{ $n }}',
+    "php-back-edge-chain": '@php $a = 0.5; $b = 0.5; for ($i = 0; $i < 3; $i++) { $b += 1.0; if ($flag) { $b = $a; $a = +$x; continue; } $b = 0.0; } @endphp\n{{ $b + 1.0 }}',
+    "blade-break": '@php($n = 0.5)@for($i = 0; $i < 2; $i++)@if($flag)@php($n = +$x)@break @endif @php($n = 0.0)@endfor @php($n += 1.0){{ $n }}',
+    "blade-guarded-break": '@php($n = 0.5)@foreach([1, 2] as $i)@php($n = +$x)@break($flag)@php($n = 0.0)@endforeach @php($n += 1.0){{ $n }}',
+    "blade-continue": '@php($n = 0.5)@foreach([1, 2] as $i)@php($n += 1.0)@if($flag)@php($n = +$x)@continue @endif @php($n = 0.0)@endforeach @php($n += 1.0){{ $n }}',
+    "blade-guarded-continue": '@php($n = 0.5)@php($i = 0)@while($i < 2)@php($i++)@php($n += 1.0)@php($n = +$x)@continue($flag)@php($n = 0.0)@endwhile @php($n += 1.0){{ $n }}',
+    "blade-numbered-break": '@php($n = 0.5)@foreach([1, 2] as $i)@foreach([1, 2] as $j)@if($flag)@php($n = +$x)@break(2)@endif @endforeach @php($n = 0.0)@endforeach @php($n += 1.0){{ $n }}',
+    "blade-numbered-continue": '@php($n = 0.5)@foreach([1, 2] as $i)@php($n += 1.0)@foreach([1, 2] as $j)@if($flag)@php($n = +$x)@continue(2)@endif @endforeach @php($n = 0.0)@endforeach @php($n += 1.0){{ $n }}',
+    "blade-switch": '@php($n = 0.5)@foreach([1, 2] as $i)@switch($flag ? (abs((int)$x) % 2) : 2)@case(0)@php($n = +$x)@case(1)@php($n += 1.0)@break @default @php($n = 0.0)@endswitch @endforeach @php($n += 1.0){{ $n }}',
+    "blade-switch-continue": '@php($n = 0.5)@foreach([1, 2] as $i)@php($n += 1.0)@switch($flag)@case(true)@php($n = +$x)@continue(2)@default @php($n = 0.0)@endswitch @endforeach @php($n += 1.0){{ $n }}',
+    "blade-forelse": '@php($n = 0.5)@forelse(array_slice([1], 0, (int)$flag) as $i)@php($n = +$x)@break @empty @php($n = 0.0)@endforelse @php($n += 1.0){{ $n }}',
+    "blade-match-in-loop": '@php($n = 0.5)@foreach([1, 2] as $i)@if($flag)@php($n = match($i) {1 => +$x, default => +$y})@continue @endif @php($n = 0.0)@endforeach @php($n += 1.0){{ $n }}',
 }
 
 
-def cases():
+TOTAL = 64 * len(BODIES) * len(PROFILES)
+
+
+def cases(seed):
     variation = [(x, y, flag) for x in range(8) for y in range(4) for flag in (False, True)]
-    random.Random(SEED).shuffle(variation)
+    random.Random(seed).shuffle(variation)
+    # The fixed subset contains two complete variations. Exercise both sides
+    # of each conditional there regardless of the seed's initial shuffle.
+    opposite = next(i for i, (_, _, flag) in enumerate(variation) if flag != variation[0][2])
+    variation[1], variation[opposite] = variation[opposite], variation[1]
     for x, y, flag in variation:
         for family, body in BODIES.items():
             for profile, (xs, ys) in PROFILES.items():
@@ -131,8 +154,8 @@ def php_shard(repo, php, source, indexes, label):
 
 def verify(args, work):
     repo = Path(__file__).resolve().parents[1]
-    suite = list(cases())
-    assert len(suite) == 5120
+    suite = list(cases(args.seed))
+    assert len(suite) == TOTAL
     suite = suite[:args.limit]
     php = args.php
     version = successful(run([php, "-r", 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;']))
@@ -220,14 +243,14 @@ def verify(args, work):
     if regressions or mismatches:
         return 1
     if args.write_regression:
-        fields = ("id", "profile", "family", "entry", "component", "baseline")
+        fields = ("id", "profile", "family", "entry", "component", "baseline", "pending")
         cases_300 = [
             {**{field: suite[i][field] for field in fields}, "expected": expected[i][0].decode()}
             for i in range(300)
         ]
         lines = [json.dumps(case, ensure_ascii=False) for case in cases_300]
         args.write_regression.write_text(
-            f'{{"seed": {SEED}, "cases": [\n' + ",\n".join(lines) + '\n]}\n'
+            f'{{"seed": {args.seed}, "cases": [\n' + ",\n".join(lines) + '\n]}\n'
         )
     return 0
 
@@ -241,10 +264,11 @@ def main():
     parser.add_argument("--work-dir", type=Path, required=True,
                         help="Directory for generated source, reports and oracle shards")
     parser.add_argument("--write-regression", type=Path)
-    parser.add_argument("--limit", type=int, default=5120, help="Local smoke-run size (default: all 5120)")
+    parser.add_argument("--seed", type=lambda value: int(value, 0), default=SEED)
+    parser.add_argument("--limit", type=int, default=TOTAL, help=f"Local smoke-run size (default: all {TOTAL})")
     args = parser.parse_args()
-    if not 300 <= args.limit <= 5120:
-        parser.error("--limit must be between 300 and 5120")
+    if not 300 <= args.limit <= TOTAL:
+        parser.error(f"--limit must be between 300 and {TOTAL}")
     args.work_dir.mkdir(parents=True, exist_ok=True)
     for name in ("baseline", "current", "renderer"):
         setattr(args, name, getattr(args, name).resolve())

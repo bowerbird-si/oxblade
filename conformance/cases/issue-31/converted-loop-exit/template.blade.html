@@ -1,0 +1,12 @@
+@code
+    let mut n: Any = 0.5;
+    for i in 0..2 {
+        if php::boolval(flag) {
+            n = php::pos(x);
+            break;
+        }
+        n = 0.0;
+    }
+    n = php::floatval(php::add(n, 1.0));
+@endcode
+{{ php::echo(n) }}
