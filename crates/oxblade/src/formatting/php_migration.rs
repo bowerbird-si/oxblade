@@ -24,7 +24,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "descending_range" => 2..=2, descending_range(args);
         "numeric_cmp" => 2..=2, numeric_cmp(args);
         "array_search" => 2..=3, array_search::array_search(args);
-        "is_numeric" => 1..=1, Ok(Value::Bool(is_numeric(args.value(0)?)));
+        "is_numeric" => 1..=1, is_numeric(args.value(0)?, args.limits).map(Value::Bool);
         "array_key_exists" => 2..=2, array_key_exists(args);
         "array_slice" => 2..=4, array_slice(args);
         "array_fill" => 3..=3, array_fill(args);
@@ -71,16 +71,18 @@ fn numeric_cmp<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     ))
 }
 
-fn is_numeric(value: &Value<'_>) -> bool {
+fn is_numeric(value: &Value<'_>, limits: CallLimits<'_>) -> Result<bool> {
     if let Some(text) = value.as_str() {
-        return laravel_rust_format_core::PhpNumber::from_numeric_str(text).is_some();
+        return Ok(crate::library::numeric_work::number(text, limits)?.is_some());
     }
     match value {
-        Value::Object(object) => object.underlying().is_some_and(is_numeric),
-        _ => matches!(
+        Value::Object(object) => object
+            .underlying()
+            .map_or(Ok(false), |v| is_numeric(v, limits)),
+        _ => Ok(matches!(
             value,
             Value::Int(_) | Value::Float(_) | Value::Json(Json::Number(_))
-        ),
+        )),
     }
 }
 
@@ -397,7 +399,9 @@ fn weak_int(args: Args<'_, '_, '_>, index: usize) -> Result<i64> {
         Value::Bool(value) => return Ok(i64::from(value)),
         Value::Null => return Ok(0),
         Value::Float(value) => Some(PhpNumber::Float(value)),
-        _ => value.as_str().and_then(PhpNumber::from_numeric_str),
+        _ => value.as_str().map_or(Ok(None), |text| {
+            crate::library::numeric_work::number(text, args.limits)
+        })?,
     };
     match number {
         Some(PhpNumber::Int(value)) => Ok(value),

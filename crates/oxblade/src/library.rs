@@ -1,5 +1,7 @@
 //! Built-in function and method dispatch.
 
+pub(crate) mod numeric_work;
+pub(crate) mod text_work;
 pub(crate) mod translations;
 
 pub use crate::value::{Arg, Callable};
@@ -47,10 +49,6 @@ impl CallLimits<'_> {
         self.work.map_or(Ok(()), |budget| value.charge_copy(budget))
     }
 
-    pub(crate) fn charge_comparison(self, left: &str, right: &str) -> Result<()> {
-        self.charge_work(left.len().min(right.len()))
-    }
-
     pub(crate) fn equal_text(self, a: &str, b: &str) -> Result<bool> {
         if a.len() != b.len() {
             return Ok(false);
@@ -58,15 +56,7 @@ impl CallLimits<'_> {
         if self.work.is_none() {
             return Ok(a == b);
         }
-        // Compare small chunks to keep the fast length check and early exit,
-        // without replacing the standard library's byte comparison.
-        for (a, b) in a.as_bytes().chunks(64).zip(b.as_bytes().chunks(64)) {
-            self.charge_work(a.len())?;
-            if a != b {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(text_work::compare(a.as_bytes(), b.as_bytes(), self)?.is_eq())
     }
 
     pub(crate) fn build_text(self, bytes: Option<usize>) -> Result<()> {
@@ -147,17 +137,19 @@ pub(crate) fn key(value: &Value<'_>) -> Result<String> {
     }
 }
 
-pub(crate) fn blank(value: &Value<'_>) -> bool {
-    match value {
+pub(crate) fn blank(value: &Value<'_>, limits: CallLimits<'_>) -> Result<bool> {
+    Ok(match value {
         Value::Null | Value::Json(serde_json::Value::Null) => true,
-        Value::Str(text) => text.trim_matches(php_space).is_empty(),
-        Value::Json(serde_json::Value::String(text)) => text.trim_matches(php_space).is_empty(),
+        Value::Str(text) => text_work::all_bytes(text, limits, |byte| php_space(char::from(byte)))?,
+        Value::Json(serde_json::Value::String(text)) => {
+            text_work::all_bytes(text, limits, |byte| php_space(char::from(byte)))?
+        }
         Value::List(items) => items.is_empty(),
         Value::Map(items) => items.is_empty(),
         Value::Json(serde_json::Value::Array(items)) => items.is_empty(),
         Value::Json(serde_json::Value::Object(items)) => items.is_empty(),
         _ => false,
-    }
+    })
 }
 
 pub(crate) fn php_space(ch: char) -> bool {
@@ -308,12 +300,8 @@ fn builtin_function<'a>(
                 return Some(Err(fault("expected one value argument")));
             };
             match path {
-                "blank" | "empty" => limits
-                    .charge_text(value)
-                    .map(|()| Value::Bool(blank(value))),
-                "filled" => limits
-                    .charge_text(value)
-                    .map(|()| Value::Bool(!blank(value))),
+                "blank" | "empty" => blank(value, limits).map(Value::Bool),
+                "filled" => blank(value, limits).map(|blank| Value::Bool(!blank)),
                 "isset" => Ok(Value::Bool(!value.is_null())),
                 "Some" => limits.charge_copy(value).map(|()| value.clone()),
                 _ => value.display().map(|text| {
@@ -459,24 +447,29 @@ fn string_method<'a>(
             "starts_with" | "ends_with" | "contains" | "split" | "split_once" | "cmp",
             [Arg::Value(value)],
         ) => string(value).and_then(|operand| {
-            limits.charge_work(match name {
-                "starts_with" | "ends_with" | "cmp" => text.len().min(operand.len()),
-                _ => text.len().saturating_add(operand.len()),
-            })?;
             Ok(match name {
-                "starts_with" => Value::Bool(text.starts_with(operand)),
-                "ends_with" => Value::Bool(text.ends_with(operand)),
-                "contains" => Value::Bool(text.contains(operand)),
-                "cmp" => Value::Int(text.cmp(operand) as i64),
-                "split_once" => text
-                    .split_once(operand)
-                    .map_or(Value::Null, |(left, right)| {
+                "starts_with" => Value::Bool(text_work::affix(text, operand, false, limits)?),
+                "ends_with" => Value::Bool(text_work::affix(text, operand, true, limits)?),
+                "contains" => Value::Bool(text_work::find(text, operand, limits)?.is_some()),
+                "cmp" => Value::Int(
+                    text_work::compare(text.as_bytes(), operand.as_bytes(), limits)? as i64,
+                ),
+                "split_once" => match text_work::find(text, operand, limits)? {
+                    Some(index) if !operand.is_empty() => {
+                        limits.charge_work(text.len() - operand.len())?;
                         Value::List(vec![
-                            Value::string(left.to_owned()),
-                            Value::string(right.to_owned()),
+                            Value::string(text[..index].to_owned()),
+                            Value::string(text[index + operand.len()..].to_owned()),
                         ])
-                    }),
+                    }
+                    Some(_) => {
+                        limits.charge_work(text.len())?;
+                        Value::List(vec![Value::string(""), Value::string(text.to_owned())])
+                    }
+                    None => Value::Null,
+                },
                 _ => {
+                    limits.charge_work(text.len().saturating_add(operand.len()))?;
                     let pieces = text
                         .split(operand)
                         .take(100_001)

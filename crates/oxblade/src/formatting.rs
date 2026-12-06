@@ -6,6 +6,7 @@
 mod arguments;
 mod character_offsets;
 mod dates;
+mod json_predicate;
 mod numbers;
 mod php_migration;
 mod php_replacement;

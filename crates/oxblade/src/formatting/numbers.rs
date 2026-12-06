@@ -87,12 +87,12 @@ pub(super) fn number<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Va
                 3 => number::ParseType::Float,
                 _ => return Err(args.invalid(1, "an ICU number format type (1, 2 or 3)")),
             };
-            Ok(number::parse_with(args.str(0)?, output, icu(args, 2)?)
+            Ok(number::parse_with(args.scan(0)?, output, icu(args, 2)?)
                 .map_err(|error| render_error(error.to_string()))?
                 .map_or(Value::Bool(false), from_number))
         };
-        "parse_int" => 1..=1, Ok(number::parse_int(args.str(0)?).map_or(Value::Bool(false), Value::Int));
-        "parse_float" => 1..=1, Ok(number::parse_float(args.str(0)?).map_or(Value::Bool(false), Value::Float));
+        "parse_int" => 1..=1, Ok(number::parse_int(args.scan(0)?).map_or(Value::Bool(false), Value::Int));
+        "parse_float" => 1..=1, Ok(number::parse_float(args.scan(0)?).map_or(Value::Bool(false), Value::Float));
         "trim" => 1..=1, Ok(from_number(number::trim(args.number(0)?)));
         "clamp" => 3..=3, Ok(from_number(number::clamp(args.number(0)?, args.number(1)?, args.number(2)?)));
         "pairs" | "pairs_with" => 2..=4, {

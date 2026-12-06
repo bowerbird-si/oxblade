@@ -14,7 +14,7 @@ pub(crate) fn bound(
 ) -> Result<PhpNumber> {
     if let Some(text) = value.as_str() {
         limits.check_bytes(Some(text.len()))?;
-        return PhpNumber::from_numeric_str(text).ok_or_else(|| {
+        return crate::library::numeric_work::number(text, limits)?.ok_or_else(|| {
             fault("expected integer or numeric string range bound, got non-numeric string")
         });
     }

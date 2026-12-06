@@ -452,9 +452,51 @@ fn tiny_output_does_not_hide_traversal_cost() {
         "noop_regex": vec!["/no/"; 20],
         "short": "a".repeat(128),
         "replacement": "a".repeat(480),
+        "numeric": "0".repeat(8192) + "1",
+        "nonzero_tail": "0".repeat(8192) + "2",
+        "prefix_subject": "a".repeat(8192),
+        "prefix_search": "A".repeat(128) + "z",
         "growing_terms": ["x", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
     });
     let cases = [
+        ("blank scan", "blank(spaces)", 400),
+        ("filled scan", "filled(spaces)", 400),
+        ("empty scan", "empty(spaces)", 400),
+        (
+            "prefix-heavy case-insensitive search",
+            "php::str_ireplace(prefix_search, '', prefix_subject).len()",
+            2000,
+        ),
+        (
+            "PHP numeric string offset",
+            "php::offset_get('ok', numeric)",
+            400,
+        ),
+        ("full numeric predicate", "php::is_numeric(numeric)", 400),
+        ("PHP numeric prefix cast", "php::intval(numeric)", 400),
+        ("PHP floating prefix cast", "php::floatval(numeric)", 400),
+        (
+            "native range bound",
+            "@for(i in numeric..2){{ i }}@endfor",
+            400,
+        ),
+        (
+            "PHP numeric-string comparison",
+            "php::loose_eq(numeric, 1)",
+            400,
+        ),
+        (
+            "PHP nested numeric comparison",
+            "php::loose_eq([numeric], [1])",
+            400,
+        ),
+        (
+            "PHP weak int parsing",
+            "php::array_fill(numeric, 1, 'a').len()",
+            400,
+        ),
+        ("localized numeric parse", "number::parse_int(numeric)", 400),
+        ("native ordered comparison", "numeric < nonzero_tail", 400),
         // Traversals that compute a position or count rather than emit the input.
         (
             "PHP mb_substr forward",
@@ -534,7 +576,7 @@ fn tiny_output_does_not_hide_traversal_cost() {
         ("contains_all", "text.contains_all(['a', 'z'])", 400),
         ("starts_with", "str::starts_with(text, needle)", 400),
         ("ends_with", "str::ends_with(text, needle)", 400),
-        ("wildcard", "str::is('z*', text)", 400),
+        ("wildcard", "str::is('a*', text)", 400),
         ("is_json", "str::is_json(json_text)", 400),
         ("is_ascii", "str::is_ascii(identifiers)", 400),
         ("regex is_match", "text.is_match('/z/')", 400),
@@ -664,7 +706,11 @@ fn tiny_output_does_not_hide_traversal_cost() {
         ("PHP array fill", "php::array_fill(0, 8192, 'a').len()", 400),
     ];
     for (helper, expression, limit) in cases {
-        let template = format!("{{{{ {expression} }}}}");
+        let template = if expression.starts_with('@') {
+            expression.to_owned()
+        } else {
+            format!("{{{{ {expression} }}}}")
+        };
         let loader = || MemoryLoader::new().view("page", template.clone());
         let ordinary = Environment::builder(loader())
             .build()
@@ -715,5 +761,87 @@ fn metadata_and_nearby_boundaries_do_not_scan_the_input() {
             expected,
             "{expression}"
         );
+    }
+}
+
+#[test]
+fn empty_php_rules_are_filtered_once_and_keep_their_replacement_slots() {
+    let source = json!({
+        "searches": vec![""; 8192].into_iter().chain(["a"]).collect::<Vec<_>>(),
+        "replacements": vec!["wrong"; 8192].into_iter().chain(["b"]).collect::<Vec<_>>(),
+        "subjects": vec!["A"; 4096],
+    });
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "{{ php::str_ireplace(searches, replacements, subjects).first() }}",
+    ))
+    .work_limit(120_000)
+    .build();
+    assert_eq!(env.render_json("page", &source).unwrap(), "b");
+}
+
+#[test]
+fn early_predicates_do_not_debit_unread_suffixes() {
+    let source = json!({
+        "text": "a".repeat(65_536) + "z",
+        "invalid": "x".to_owned() + &"a".repeat(65_536),
+        "non_ascii": "é".to_owned() + &"a".repeat(65_536),
+        "numeric_prefix": "1x".to_owned() + &"9".repeat(65_536),
+    });
+    for (expression, expected) in [
+        ("filled(text)", "true"),
+        ("blank(text)", "false"),
+        ("empty(text)", "false"),
+        ("str::contains(text, 'aa')", "true"),
+        ("text.contains('aa')", "true"),
+        ("str::starts_with(text, invalid)", "false"),
+        ("text.cmp(invalid)", "-1"),
+        ("text < invalid", "true"),
+        ("str::is('z*', text)", "false"),
+        ("str::is('*', text)", "true"),
+        ("str::is_json(invalid)", "false"),
+        ("str::is_ascii(non_ascii)", "false"),
+        ("str::is_ulid(text)", "false"),
+        ("str::is_uuid(text)", "false"),
+        ("text.is_match('/aa/')", "true"),
+        ("text.match('/aa/')", "aa"),
+        ("php::loose_eq(true, text)", "true"),
+        ("php::loose_eq(1, invalid)", "false"),
+        ("php::intval(numeric_prefix)", "1"),
+        ("php::is_numeric(numeric_prefix)", "false"),
+    ] {
+        let env = Environment::builder(
+            MemoryLoader::new().view("page", format!("{{{{ {expression} }}}}")),
+        )
+        .work_limit(128)
+        .build();
+        assert_eq!(
+            env.render_json("page", &source).unwrap(),
+            expected,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn slot_content_predicate_charges_through_the_first_non_comment() {
+    for (content, work, expected) in [
+        ("x".repeat(8192), 128, Some("true")),
+        (format!("<!--{}-->", "x".repeat(8192)), 128, None),
+    ] {
+        let body = format!("<x-probe>{content}</x-probe>");
+        let env = Environment::builder(
+            MemoryLoader::new()
+                .view("page", body)
+                .view("components.probe", "{{ slot.has_actual_content() }}"),
+        )
+        .work_limit(work)
+        .build();
+        let actual = env.render("page", ValueMap::new());
+        if let Some(expected) = expected {
+            assert_eq!(actual.unwrap(), expected);
+        } else {
+            work_error("slot comment scan", actual.unwrap_err());
+        }
     }
 }

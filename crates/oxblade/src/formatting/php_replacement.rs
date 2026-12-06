@@ -27,12 +27,14 @@ pub(super) fn replace(
         return upstream_replace(search, replacement, subject, insensitive);
     }
 
-    let searches = if search_is_list {
+    let searches = if let PhpKind::Array(count) = search.kind() {
+        limits.charge_work(count)?;
         search.entries().map(|(_, item)| text(item)).collect()
     } else {
         vec![text(search)]
     };
-    let replacements: Vec<_> = if replace_is_list {
+    let replacements: Vec<_> = if let PhpKind::Array(count) = replacement.kind() {
+        limits.charge_work(count.min(searches.len()))?;
         replacement
             .entries()
             .take(searches.len())
@@ -41,39 +43,39 @@ pub(super) fn replace(
     } else {
         vec![text(replacement)]
     };
-    let apply = |value: &super::php_values::PhpView<'_>| -> Result<PhpValue> {
-        let mut current = text(value);
-        for (index, search) in searches.iter().enumerate() {
+    // Pair before filtering so an empty term still consumes its replacement.
+    limits.charge_work(searches.len())?;
+    let rules = searches
+        .iter()
+        .enumerate()
+        .filter_map(|(index, search)| {
             if search.is_empty() {
-                continue;
+                return None;
             }
             let replacement = replacements
                 .get(if replace_is_list { index } else { 0 })
                 .map_or("", |text| text.as_ref());
-            let scan = || limits.charge_work(current.len().saturating_add(search.len()));
-            scan()?;
-            if !replacement.is_empty() {
-                // A short replacement lets the upstream matcher count the
-                // case-insensitive hits without growing the subject.
-                let matches = if insensitive {
-                    upstream(php::str_ireplace(search.as_ref(), "", current.as_ref()))?.1
-                } else {
-                    current.matches(search.as_ref()).count()
-                };
-                scan()?;
-                limits.charge_work(
-                    current
-                        .len()
-                        .saturating_sub(matches.saturating_mul(search.len()))
-                        .saturating_add(matches.saturating_mul(replacement.len())),
-                )?;
+            Some((search.as_ref(), replacement))
+        })
+        .collect::<Vec<_>>();
+    let apply = |value: &super::php_values::PhpView<'_>| -> Result<PhpValue> {
+        let mut current = text(value);
+        for &(search, replacement) in &rules {
+            if search.len() > current.len() {
+                continue;
             }
-            let PhpValue::String(updated) =
-                upstream_replace(search.as_ref(), replacement, current.as_ref(), insensitive)?
-            else {
-                return Err(super::render_error("expected a string replacement result"));
-            };
-            current = Cow::Owned(updated);
+            let matcher = crate::library::text_work::Search::new(search, insensitive, limits)?;
+            let mut rest = current.as_ref();
+            let mut output = String::new();
+            while let Some(index) = matcher.find(rest)? {
+                limits.charge_work(index.saturating_add(replacement.len()))?;
+                output.push_str(&rest[..index]);
+                output.push_str(replacement);
+                rest = &rest[index + search.len()..];
+            }
+            limits.charge_work(rest.len())?;
+            output.push_str(rest);
+            current = Cow::Owned(output);
         }
         limits.charge_work(current.len())?;
         Ok(PhpValue::String(current.into_owned()))

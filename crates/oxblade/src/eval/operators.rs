@@ -27,16 +27,18 @@ pub(super) fn binary<'a>(
                     _ => false,
                 }
             }
-            limits.charge_text(left)?;
-            limits.charge_text(right)?;
-            limits.charge_copy(left)?;
-            limits.charge_copy(right)?;
-            Value::Bool(match (left.scalar(), right.scalar()) {
-                (Value::Int(left), Value::Int(right)) => apply(op, left, right),
-                (Value::Float(left), Value::Float(right)) => apply(op, left, right),
-                (Value::Str(left), Value::Str(right)) => apply(op, left, right),
-                _ => return Err(incompatible(left, right)),
-            })
+            if let (Some(a), Some(b)) = (left.as_str(), right.as_str()) {
+                let order = crate::library::text_work::compare(a.as_bytes(), b.as_bytes(), limits)?;
+                Value::Bool(apply(op, order, std::cmp::Ordering::Equal))
+            } else {
+                limits.charge_copy(left)?;
+                limits.charge_copy(right)?;
+                Value::Bool(match (left.scalar(), right.scalar()) {
+                    (Value::Int(left), Value::Int(right)) => apply(op, left, right),
+                    (Value::Float(left), Value::Float(right)) => apply(op, left, right),
+                    _ => return Err(incompatible(left, right)),
+                })
+            }
         }
         Add | Sub | Mul | Div | Rem => {
             limits.charge_copy(left)?;

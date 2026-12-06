@@ -249,6 +249,56 @@ fn differential_helper_table() {
         true,
     );
 
+    let notice = format!("Note{}", "x".repeat(18_000));
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@for(i in 0..4096){{ if filled(notice) { 'notice ready|' } else { '' } }}@endfor",
+    ))
+    .build();
+    let result = env.render_json("page", &json!({"notice": notice}));
+    assert_eq!(result.as_ref().unwrap().len(), 53_248);
+    record("filled notice in 4096 rows", result, false);
+
+    let data = json!({
+        "nested": "[".repeat(511) + "0" + &"]".repeat(511),
+        "too_deep": "[".repeat(512) + "0" + &"]".repeat(512),
+        "large_exponent": " 1e9999 ",
+        "emoji": r#""\ud83d\ude42""#,
+        "lone": r#""\ud83d""#,
+        "ascii": "Aé aé AÉ",
+        "rules": ["", "aé", "!", ""],
+        "replacements": ["skip", "!", "ok", "skip"],
+        "subjects": {"08": "Aé aé AÉ", "name": false, "int": 1},
+        "empty_terms": vec![""; 8192],
+        "array_subject": vec!["A"; 4096],
+    });
+    let cases = [
+        (
+            "empty PHP search rules against an array",
+            "{{ php::str_ireplace(empty_terms, 'wrong', array_subject).first() }}",
+        ),
+        (
+            "JSON recognition without numeric conversion",
+            "{{ json([str::is_json(nested),str::is_json(too_deep),str::is_json(large_exponent),str::is_json(emoji),str::is_json(lone)]) }}",
+        ),
+        (
+            "ASCII-folded PHP replacement with empty rule pairing",
+            "{{ json(php::str_ireplace(rules,replacements,subjects)) }}|{{ php::str_ireplace('aé','!',ascii) }}",
+        ),
+        (
+            "numeric and loose comparison early exits",
+            "{{ json([php::loose_eq(true, 'x'), php::loose_eq({x:'01',y:None},{y:None,x:1}), php::is_numeric('1.5e+02'), php::intval('  +12ab'), php::floatval('1e+rest')]) }}",
+        ),
+        (
+            "comparison and substring early exits",
+            "{{ json([str::starts_with('straße','str'),str::ends_with('straße','ße'),str::contains('abcab','cab'),str::is('a*c','abc'),str::is('*','abc'),'a'.cmp('z')]) }}",
+        ),
+    ];
+    for (name, template) in cases {
+        let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+        record(name, env.render_json("page", &data), false);
+    }
+
     let cases = [
         ("raw PHP substr", r"php::substr(large, 0, 1)"),
         ("Laravel substr", r"str::substr(large, 0, 1)"),

@@ -71,10 +71,37 @@ pub(super) fn bounded(
         for (slot, parameter) in sequential.iter_mut().zip(parameters.into_iter().flatten()) {
             *slot = parameter;
         }
+        let float = matches!(
+            specifier,
+            b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'h' | b'H'
+        );
+        let mut converted = None;
+        if float {
+            super::php_values::charge_numeric_cast(argument, limits)?;
+            converted = Some(PhpView::Scalar(PhpKind::Float(php::floatval(argument))));
+            if let Some(value) = &converted {
+                sequential[count] = value;
+            }
+        }
+        let minimum = match specifier {
+            b's' | b'd' | b'u' | b'b' | b'o' | b'x' | b'X' => width.max(text_bytes),
+            // Non-finite values do not pad. Characters and literal percents
+            // also ignore width.
+            _ if matches!(&converted, Some(PhpView::Scalar(PhpKind::Float(value))) if value.is_finite()) => {
+                width
+            }
+            _ => 0,
+        };
+        limits.charge_work(minimum)?;
+        if matches!(specifier, b'c' | b'd' | b'u')
+            || precision.is_none() && matches!(specifier, b'b' | b'o' | b'x' | b'X')
+        {
+            super::php_values::charge_numeric_cast(argument, limits)?;
+        }
         let bytes = php::sprintf_bytes(spec, &sequential[..count + 1])
             .map_err(|error| render_error(error.to_string()))?;
         limits.check_bytes(output.len().checked_add(bytes.len()))?;
-        limits.charge_work(bytes.len())?;
+        limits.charge_work(bytes.len().saturating_sub(minimum))?;
         output.extend_from_slice(&bytes);
     }
     limits.check_bytes(output.len().checked_add(parser.rest.len()))?;

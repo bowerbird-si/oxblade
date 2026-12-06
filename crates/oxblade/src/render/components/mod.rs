@@ -885,12 +885,9 @@ impl<'a> Object<'a> for SlotValue {
                     );
                 }
                 "to_html" => return Some(Err(fault("a plain-text slot is not trusted HTML"))),
+                "len" => return Some(Ok(Value::Int(self.content.len() as i64))),
                 "has_actual_content" => {
-                    return Some(
-                        limits
-                            .charge_work(self.content.len())
-                            .map(|()| Value::Bool(has_actual_content(&self.content))),
-                    );
+                    return Some(has_actual_content(&self.content, limits).map(Value::Bool));
                 }
                 _ => {}
             }
@@ -915,17 +912,30 @@ impl<'a> Object<'a> for SlotValue {
     }
 }
 
-fn has_actual_content(mut text: &str) -> bool {
-    while let Some((before, comment)) = text.split_once("<!--") {
-        if !before.trim_matches(php_space).is_empty() {
-            return true;
+fn has_actual_content(mut text: &str, limits: crate::library::CallLimits<'_>) -> Result<bool> {
+    use crate::library::text_work;
+    loop {
+        let mut start = 0;
+        for byte in text.bytes() {
+            limits.charge_work(1)?;
+            if !php_space(char::from(byte)) {
+                break;
+            }
+            start += 1;
         }
-        let Some((_, rest)) = comment.split_once("-->") else {
-            return true;
+        text = &text[start..];
+        if text.is_empty() {
+            return Ok(false);
+        }
+        if !text_work::affix(text, "<!--", false, limits)? {
+            return Ok(true);
+        }
+        let comment = &text[4..];
+        let Some(end) = text_work::find(comment, "-->", limits)? else {
+            return Ok(true);
         };
-        text = rest;
+        text = &comment[end + 3..];
     }
-    !text.trim_matches(php_space).is_empty()
 }
 
 fn field_default<'a>(field: &FieldDecl, eval: &mut Evaluator<'a>) -> Result<Value<'a>> {

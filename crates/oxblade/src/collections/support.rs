@@ -418,6 +418,9 @@ pub(super) fn compare(
     if is_collection(a) || is_collection(b) {
         return Err(incompatible());
     }
+    if let (Some(a), Some(b)) = (a.as_str(), b.as_str()) {
+        return crate::library::text_work::compare(a.as_bytes(), b.as_bytes(), limits);
+    }
     limits.charge_copy(a)?;
     limits.charge_copy(b)?;
     match (normalized(a), normalized(b)) {
@@ -428,8 +431,7 @@ pub(super) fn compare(
         }
         (Value::Bool(a), Value::Bool(b)) => Ok(a.cmp(&b)),
         (Value::Str(a), Value::Str(b)) | (Value::Html(a), Value::Html(b)) => {
-            limits.charge_comparison(&a, &b)?;
-            Ok(a.cmp(&b))
+            crate::library::text_work::compare(a.as_bytes(), b.as_bytes(), limits)
         }
         _ => Err(incompatible()),
     }

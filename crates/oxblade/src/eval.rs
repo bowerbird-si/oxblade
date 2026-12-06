@@ -995,7 +995,7 @@ impl<'a> Evaluator<'a> {
                     return Ok(Value::Bool(if name == "isset" {
                         !value.is_null()
                     } else {
-                        library::blank(&value)
+                        library::blank(&value, self.call_limits())?
                     }));
                 }
                 let operands = if matches!(name.as_str(), "json" | "js") {

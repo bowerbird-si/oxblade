@@ -28,10 +28,18 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             }
         };
         "boolval" => 1..=1, Ok(Value::Bool(php_truth(args.value(0)?)));
-        "intval" => 1..=1, Ok(Value::Int(php::intval(&view(0)?)));
-        "floatval" => 1..=1, Ok(Value::Float(php::floatval(&view(0)?)));
+        "intval" => 1..=1, {
+            let value = view(0)?;
+            charge_numeric_cast(&value, args.limits)?;
+            Ok(Value::Int(php::intval(&value)))
+        };
+        "floatval" => 1..=1, {
+            let value = view(0)?;
+            charge_numeric_cast(&value, args.limits)?;
+            Ok(Value::Float(php::floatval(&value)))
+        };
         "strval" => 1..=1, formatted(php::strval(&view(0)?));
-        "loose_eq" => 2..=2, Ok(Value::Bool(php::loose_eq(&view(0)?, &view(1)?)));
+        "loose_eq" => 2..=2, loose_eq(&view(0)?, &view(1)?, args.limits).map(Value::Bool);
         "sprintf" | "sprintf_bytes" => 1..=UNBOUNDED, {
             let parameters = (1..args.len()).map(view).collect::<Result<Vec<_>>>()?;
             let mut limits = args.limits;
@@ -77,8 +85,11 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "json_encode" => 1..=2, {
             let flags = json_flags(args)?;
             match view(0) {
-                Ok(value) => formatted(php::json_encode(&value, flags)
-                    .map_err(|error| render_error(error.to_string()))?),
+                Ok(value) => {
+                    value.charge_text_tree(args.limits)?;
+                    formatted(php::json_encode(&value, flags)
+                        .map_err(|error| render_error(error.to_string()))?)
+                },
                 Err(error) if error.kind != ErrorKind::Limit && php_migration::contains_decoded_object(args.value(0)?, args.limits.data_depth() + 1) => {
                     php_migration::encode_decoded(args.value(0)?, args)
                 }
@@ -97,6 +108,59 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
     result
         .or_else(|| super::php_migration::function(name, args))
         .or_else(|| super::php_strings::function(name, args))
+}
+
+pub(super) fn charge_numeric_cast(value: &PhpView<'_>, limits: CallLimits<'_>) -> Result<()> {
+    if let PhpKind::String(text) = value.kind() {
+        crate::library::numeric_work::charge(text, false, limits)?;
+    }
+    Ok(())
+}
+
+fn loose_eq(left: &PhpView<'_>, right: &PhpView<'_>, limits: CallLimits<'_>) -> Result<bool> {
+    use crate::library::numeric_work;
+    use PhpKind::{Array, Float, Int, String};
+
+    match (left.kind(), right.kind()) {
+        (Array(a), Array(b)) if a == b => {
+            limits.charge_work(b)?;
+            let mut fields = std::collections::HashMap::with_capacity(b);
+            for (key, value) in right.entries() {
+                if let PhpKeyRef::String(key) = key {
+                    limits.charge_work(key.len())?;
+                }
+                fields.insert(key, value);
+            }
+            for (key, value) in left.entries() {
+                limits.charge_work(1)?;
+                if let PhpKeyRef::String(key) = key {
+                    limits.charge_work(key.len())?;
+                }
+                let Some(other) = fields.get(&key) else {
+                    return Ok(false);
+                };
+                if !loose_eq(value, other, limits)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        (String(a), String(b)) => {
+            if limits.equal_text(a, b)? {
+                return Ok(true);
+            }
+            numeric_work::charge(a, true, limits)?;
+            numeric_work::charge(b, true, limits)?;
+        }
+        (Int(_), String(text)) | (String(text), Int(_)) => {
+            numeric_work::charge(text, true, limits)?
+        }
+        (Float(number), String(text)) | (String(text), Float(number)) if !number.is_nan() => {
+            numeric_work::charge(text, true, limits)?;
+        }
+        _ => {}
+    }
+    Ok(php::loose_eq(left, right))
 }
 
 // PHP truthiness of a collection or object needs only its outer shape, not
@@ -279,7 +343,9 @@ fn offset_array_key<'s>(index: &'s Value<'_>, limits: CallLimits<'_>) -> Result<
 }
 
 fn offset_integer(index: &Value<'_>, mut limits: CallLimits<'_>) -> Result<i64> {
-    Ok(php::intval(&PhpView::bounded(index, &mut limits)?))
+    let index = PhpView::bounded(index, &mut limits)?;
+    charge_numeric_cast(&index, limits)?;
+    Ok(php::intval(&index))
 }
 
 fn string_offset<'a>(
@@ -294,7 +360,7 @@ fn string_offset<'a>(
     };
     let position = if let Some(key) = key {
         limits.check_bytes(Some(key.len()))?;
-        string_offset_position(key, mode)
+        string_offset_position(key, mode, limits)?
     } else {
         match index {
             Value::Int(_)
@@ -335,18 +401,37 @@ fn string_offset<'a>(
     }
 }
 
-fn string_offset_position(key: &str, mode: Offset) -> Option<i64> {
-    let key = key.trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+fn string_offset_position(key: &str, mode: Offset, limits: CallLimits<'_>) -> Result<Option<i64>> {
+    let space = |byte: u8| matches!(byte, b' ' | b'\t'..=b'\r');
+    let mut start = 0;
+    for byte in key.bytes() {
+        limits.charge_work(1)?;
+        if !space(byte) {
+            break;
+        }
+        start += 1;
+    }
+    let mut end = key.len();
+    for byte in key[start..].bytes().rev() {
+        limits.charge_work(1)?;
+        if !space(byte) {
+            break;
+        }
+        end -= 1;
+    }
+    let key = &key[start..end];
     let sign = usize::from(key.starts_with(['+', '-']));
-    let digits = key
-        .as_bytes()
-        .get(sign..)?
-        .iter()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let mut digits = 0;
+    for &byte in &key.as_bytes()[sign..] {
+        limits.charge_work(1)?;
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        digits += 1;
+    }
     let (number, suffix) = key.split_at(sign + digits);
     if digits == 0 || !suffix.is_empty() && matches!(mode, Offset::Isset | Offset::Empty) {
-        return None;
+        return Ok(None);
     }
     // A numeric prefix can be used by a read (with a PHP warning), but a
     // decimal or exponent denotes a float rather than an integer offset.
@@ -356,9 +441,10 @@ fn string_offset_position(key: &str, mode: Offset) -> Option<i64> {
     if suffix.starts_with('.')
         || exponent.is_some_and(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit))
     {
-        return None;
+        return Ok(None);
     }
-    number.parse().ok()
+    limits.charge_work(number.len())?;
+    Ok(number.parse().ok())
 }
 
 fn collection_pluck<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {

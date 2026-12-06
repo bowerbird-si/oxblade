@@ -1,8 +1,8 @@
 use super::arguments::{Args, formatted, slice_bytes, string, text_list};
 use super::php_values::{PhpView, from_php};
 use super::{character_offsets, dispatch, upstream};
-use crate::error::Result;
 use crate::value::Value;
+use crate::{error::Result, library::text_work};
 use laravel_rust_format_core::{php::PhpValue, str as laravel};
 
 pub(super) fn subject_first<'a>(
@@ -34,20 +34,43 @@ pub(super) fn subject_first<'a>(
             let text = subject.clone()?;
             let start = args.str(0)?;
             let end = args.opt_str(1)?.unwrap_or(start);
-            args.limits.charge_work(start.len().min(text.len()).saturating_add(end.len().min(text.len())))?;
-            slice_bytes(laravel::unwrap_with(text, start, end), args.limits)
+            let text = if text_work::affix(text, start, false, args.limits)? { &text[start.len()..] } else { text };
+            let text = if text_work::affix(text, end, true, args.limits)? { &text[..text.len() - end.len()] } else { text };
+            slice_bytes(text, args.limits)
         };
         "counted" => 1..=1, formatted(laravel::counted(scan()?, args.number(0)?));
-        "is_ascii" => 0..=0, Ok(Value::Bool(laravel::is_ascii(scan()?)));
-        "is_json" => 0..=0, Ok(Value::Bool(laravel::is_json(scan()?)));
-        "is_ulid" => 0..=0, Ok(Value::Bool(laravel::is_ulid(scan()?)));
+        "is_ascii" => 0..=0, text_work::all_bytes(subject.clone()?, args.limits, |byte| {
+            matches!(byte, b'\t' | b'\n' | b'\r' | 0x10 | 0x13 | b' '..=b'~')
+        }).map(Value::Bool);
+        "is_json" => 0..=0, super::json_predicate::validate(subject.clone()?, args.limits).map(Value::Bool);
+        "is_ulid" => 0..=0, {
+            let text = subject.clone()?;
+            if text.len() != 26 || !matches!(text.as_bytes()[0], b'0'..=b'7') {
+                return Ok(Value::Bool(false));
+            }
+            text_work::all_bytes(text, args.limits, |byte| {
+                b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&byte.to_ascii_uppercase())
+            }).map(Value::Bool)
+        };
         "is_url" => 0..=1, Ok(Value::Bool(if args.is_null(0) {
             laravel::is_url(scan()?)
         } else {
             laravel::is_url_with(scan()?, &args.strings(0)?)
         }));
         "is_uuid" => 0..=1, Ok(Value::Bool(if args.is_null(0) {
-            laravel::is_uuid(scan()?)
+            {
+                let text = subject.clone()?;
+                if text.len() != 36 {
+                    return Ok(Value::Bool(false));
+                }
+                for (index, byte) in text.bytes().enumerate() {
+                    args.limits.charge_work(1)?;
+                    if if matches!(index, 8 | 13 | 18 | 23) { byte != b'-' } else { !byte.is_ascii_hexdigit() } {
+                        return Ok(Value::Bool(false));
+                    }
+                }
+                true
+            }
         } else {
             laravel::is_uuid_with(scan()?, uuid_version(args)?)
         }));
@@ -100,18 +123,8 @@ fn affix<'a>(name: &str, subject: &str, args: Args<'_, 'a, '_>) -> Result<Value<
     let chop = name.starts_with("chop");
     let negative = name.starts_with("doesnt");
     for pattern in args.string_or_list(0)? {
-        args.limits.charge_work(
-            1 + if !pattern.is_empty() && pattern.len() <= subject.len() {
-                pattern.len()
-            } else {
-                0
-            },
-        )?;
-        let matched = if end {
-            laravel::ends_with(subject, pattern)
-        } else {
-            laravel::starts_with(subject, pattern)
-        };
+        args.limits.charge_work(1)?;
+        let matched = !pattern.is_empty() && text_work::affix(subject, pattern, end, args.limits)?;
         if matched {
             if chop {
                 let text = if end {
@@ -145,7 +158,7 @@ fn contains<'a>(subject: Result<&str>, args: Args<'_, 'a, '_>, mode: &str) -> Re
         return Ok(Value::Bool(mode == "none"));
     }
     let lowered;
-    let subject = if ignore_case {
+    let subject = if ignore_case && patterns.iter().any(|pattern| !pattern.is_empty()) {
         args.limits.charge_work(subject.len())?;
         lowered = laravel::lower(subject);
         lowered.as_str()
@@ -153,15 +166,14 @@ fn contains<'a>(subject: Result<&str>, args: Args<'_, 'a, '_>, mode: &str) -> Re
         subject
     };
     for pattern in patterns {
-        args.limits.charge_work(
-            1usize
-                .saturating_add(pattern.len())
-                .saturating_add(if pattern.is_empty() { 0 } else { subject.len() }),
-        )?;
-        let matched = if ignore_case {
-            laravel::contains(subject, &laravel::lower(pattern))
+        args.limits.charge_work(1)?;
+        let matched = if pattern.is_empty() {
+            false
+        } else if ignore_case {
+            args.limits.charge_work(pattern.len())?;
+            text_work::find(subject, &laravel::lower(pattern), args.limits)?.is_some()
         } else {
-            laravel::contains(subject, pattern)
+            text_work::find(subject, pattern, args.limits)?.is_some()
         };
         if matched != (mode == "all") {
             return Ok(Value::Bool(mode == "any"));
@@ -181,14 +193,34 @@ pub(super) fn wildcard<'a>(
         let patterns = args.string_or_list(pattern)?;
         let text = subject?;
         let sensitive = args.bool_or(options, false)?;
+        let policy = laravel::RegexLimits::default();
+        if patterns.len() > 128 || text.len() > policy.max_subject_bytes {
+            return Ok(Value::Bool(false));
+        }
         for pattern in patterns {
-            args.limits.charge_work(
-                1usize
-                    .saturating_add(pattern.len())
-                    .saturating_add(text.len()),
-            )?;
-            if laravel::is_any_with(&[pattern], text, sensitive) {
+            args.limits.charge_work(1)?;
+            if pattern.len() > policy.max_pattern_bytes {
+                return Ok(Value::Bool(false));
+            }
+            if pattern == "*" || args.limits.equal_text(pattern, text)? {
                 return Ok(Value::Bool(true));
+            }
+            if !sensitive {
+                args.limits.charge_work(pattern.len())?;
+                let Some((prefix, _)) = pattern.split_once('*') else {
+                    continue;
+                };
+                if !text_work::affix(text, prefix, false, args.limits)? {
+                    continue;
+                }
+            }
+            // The upstream PCRE engine does not expose a metered scan hook.
+            args.limits
+                .charge_work(pattern.len().saturating_add(text.len()))?;
+            match laravel::try_is_any_with(&[pattern], text, sensitive) {
+                Ok(true) => return Ok(Value::Bool(true)),
+                Ok(false) => {}
+                Err(_) => return Ok(Value::Bool(false)),
             }
         }
         Ok(Value::Bool(false))

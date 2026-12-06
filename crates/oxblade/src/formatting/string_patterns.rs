@@ -88,6 +88,29 @@ pub(super) fn regex<'a>(
             Some(receiver) => receiver,
             None => args.str(1)?,
         };
+        let literal = |pattern: &str| {
+            let rule = pattern.strip_prefix('/')?.strip_suffix('/')?;
+            (!rule.is_empty()
+                && rule.len() <= 64
+                && rule
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b' '))
+            .then_some(rule.len())
+        };
+        let find_literal = |pattern: &str, len: usize| {
+            crate::library::text_work::find(subject, &pattern[1..1 + len], args.limits)
+        };
+        let policy = laravel::RegexLimits::default();
+        let cheap = |pattern: &str| -> Result<_> {
+            if subject.len() > policy.max_subject_bytes
+                || pattern.len() > policy.max_pattern_bytes
+                || pattern.len() > 66
+            {
+                return Ok(None);
+            }
+            args.limits.charge_work(pattern.len())?;
+            Ok(literal(pattern))
+        };
         let attempt = |pattern: &str| {
             args.limits.charge_work(
                 1usize
@@ -112,8 +135,13 @@ pub(super) fn regex<'a>(
                         .map(Value::Bool);
                 }
                 for pattern in patterns {
-                    attempt(pattern)?;
-                    if upstream(laravel::is_match(pattern, subject))? {
+                    let matched = if let Some(len) = cheap(pattern)? {
+                        find_literal(pattern, len)?.is_some()
+                    } else {
+                        attempt(pattern)?;
+                        upstream(laravel::is_match(pattern, subject))?
+                    };
+                    if matched {
                         return Ok(Value::Bool(true));
                     }
                 }
@@ -121,8 +149,12 @@ pub(super) fn regex<'a>(
             }
             _ => {
                 let pattern = args.str(0)?;
-                attempt(pattern)?;
-                let text = upstream(laravel::match_first(pattern, subject))?;
+                let text = if let Some(len) = cheap(pattern)? {
+                    find_literal(pattern, len)?.map_or("", |offset| &subject[offset..offset + len])
+                } else {
+                    attempt(pattern)?;
+                    upstream(laravel::match_first(pattern, subject))?
+                };
                 args.limits.charge_work(text.len())?;
                 formatted(text.to_owned())
             }
