@@ -1010,11 +1010,24 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// is parsed. Transforms run in registration order and each one receives the previous result.
     /// Return `None` to keep the source and its exact positions, or `Some(text)` to parse `text`
     /// in its place: the positions reported for it then lie inside the echo. An error fails the
-    /// compilation at the echo. Raw echoes, legacy echoes and `@{{ … }}` are not transformed.
+    /// compilation at the echo. Raw echoes, legacy echoes and `@{{ … }}` are not transformed, and
+    /// a transform may return at most 8 MiB.
     ///
     /// The registration identifies the transform in loader cache keys. The callback must be
     /// deterministic for its input and registration: change the version whenever its behaviour,
     /// including captured configuration, changes.
+    ///
+    /// ```
+    /// use oxblade::{engine::Environment, loader::MemoryLoader, region::Registration};
+    ///
+    /// let views = MemoryLoader::new().view("page", "Hello, {{ GREETING }}!");
+    /// let env = Environment::builder(views)
+    ///     .echo_source(Registration::new("example.greeting", "1"), |source| {
+    ///         Ok(source.trim().eq("GREETING").then(|| "'ADA'".to_owned()))
+    ///     })
+    ///     .build();
+    /// assert_eq!(env.render("page", Default::default())?, "Hello, ADA!");
+    /// ```
     pub fn echo_source(
         mut self,
         registration: crate::region::Registration,

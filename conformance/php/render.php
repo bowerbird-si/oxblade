@@ -112,7 +112,7 @@ try {
             });
             Blade::prepareStringsForCompilationUsing(static fn ($source) => str_replace('WP14_ORIGINAL', 'WP14_PREPARED', $source));
             Blade::precompiler(static fn ($source) => str_replace('WP14_PREPARED', 'WP14_COMPILED', $source));
-            Blade::extend(static fn ($view) => preg_replace('/(?<!@)\{\{\s*ECHO_SOURCE\s*\}\}/', "{{ 'ECHO_SOURCE_REWRITTEN' }}", $view));
+            Blade::extend(static fn ($view) => preg_replace('/(?<!@)\{\{\s*\$ECHO_SOURCE\s*\}\}/', "{{ 'ECHO_SOURCE_REWRITTEN' }}", $view));
             Blade::stringable(static fn (ArrayObject $amount) => '<'.$amount['cents'].'>');
             View::creator('widgets.*', static fn ($view) => $view->with('label', 'created'));
             View::composer('widgets.*', static fn ($view) => $view->with([

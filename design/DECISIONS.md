@@ -236,3 +236,6 @@ reason.
   See [WP75](decisions/wp75.md).
 - **2026-12-06, WP72.** Preserve PHP variable state through element writes and loop bindings.
   See [WP72](decisions/wp72.md).
+- **2026-12-06, issue 55.** Let a package rewrite the source of an escaped echo before it is
+  parsed, keyed by its registration in the compile configuration.
+  See [Echo source transforms](decisions/issue-55-echo-source.md).

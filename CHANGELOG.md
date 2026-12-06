@@ -8,6 +8,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Register a transform for the source of escaped echoes with `EnvironmentBuilder::echo_source`. It
+  runs on each `{{ … }}` in template text and component attribute values before the expression is
+  parsed, and its `Registration` keys loader caches.
 - Add `BladeEngine::prepend_location(dir)` for nested view, layout and anonymous component
   overrides. The last prepended directory is searched first, before the app and fallback
   directories. Namespaced views and the framework's top-level view entry point are unchanged (#102).

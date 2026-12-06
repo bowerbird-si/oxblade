@@ -85,6 +85,31 @@ additional public keys with `BladeEngine::allow_config`; any key outside the all
 error. See [Forms, auth and Laravel](forms-and-laravel.md) for route registration, forms and policies,
 and [`examples/laravel-app`](../examples/laravel-app/README.md) for a complete tested application.
 
+## Add syntax inside echoes
+
+Register an echo source transform to accept syntax the expression parser does not know, such as
+`{{ name | upper }}`. The callback receives the source of each escaped echo before the expression is
+parsed and returns the expression to parse instead. A package registers it like any other Blade
+extension, and `blade:check` checks the rewritten echo the way it renders.
+
+```rust
+use oxblade::{engine::Environment, loader::MemoryLoader, region::Registration};
+
+let views = MemoryLoader::new().view("page", "Hello, {{ GREETING }}!");
+let env = Environment::builder(views)
+    .echo_source(Registration::new("example.greeting", "1"), |source| {
+        Ok(source.trim().eq("GREETING").then(|| "'ADA'".to_owned()))
+    })
+    .build();
+
+assert_eq!(env.render("page", Default::default())?, "Hello, ADA!");
+```
+
+Return `None` to leave an echo as it is; its positions stay exact. The registration takes a
+package-qualified ID and a version, and a shared loader cache keeps programs apart by it, so change
+the version when the transform's output changes. Raw echoes, legacy echoes and `@{{ … }}` are not
+transformed.
+
 ## Check templates before deploying
 
 Run `cargo run -- blade:check` to validate every discovered `.blade.html` view against your
