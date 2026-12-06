@@ -278,6 +278,7 @@ impl<'s, 'a> Options<'s, 'a, '_> {
         }
     }
 
+    #[cfg(feature = "markdown")]
     pub(super) fn bool_or(&self, key: &str, default: bool) -> Result<bool> {
         match self.get(key).map(|value| value.scalar()) {
             Some(Value::Bool(value)) => Ok(value),

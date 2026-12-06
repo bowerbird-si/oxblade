@@ -41,5 +41,7 @@ jobs:
         env:
           OXBLADE_CONFORMANCE_UNUSED_REGION: "1"
         run: cargo run --locked -p oxblade-conformance --features render -- --check
+      - name: Check Markdown dependency isolation
+        run: scripts/check-markdown-dependencies
       - name: Check fuzz targets
         run: cargo check --manifest-path fuzz/Cargo.toml --locked --bins

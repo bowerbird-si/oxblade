@@ -38,7 +38,8 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
 
 The full template engine and the Laravel adapter compile with their default features. In `oxblade`,
 `jiff`, `ulid`, `uuid` and `rust_decimal` add `Shape` support for those types. The formatting bridge
-uses Jiff by default, and `carbon-locale-all` enables its full Carbon locale catalog.
+uses Jiff by default, and `carbon-locale-all` enables its full Carbon locale catalog. The
+default-enabled `markdown` feature adds the Markdown string helpers to rendering and checking.
 
 In `oxblade-laravel`, `mail` adds Markdown mail rendering and `route-named` lets apps register a resolver
 for names outside the route alias table.

@@ -451,6 +451,7 @@ fn string_method(name: &str) -> Option<Builtin> {
         "explode" => a(1, vec![String, Int], Ty::list(String)),
         "ucsplit" => a(0, vec![], Ty::list(String)),
         "split_once" => a(1, vec![String], Tuple(vec![String, String]).optional()),
+        #[cfg(feature = "markdown")]
         "markdown" | "inline_markdown" => a(0, vec![Any], String),
         "cmp" => a(1, vec![String], Int),
         "transliterate_strict" => a(1, vec![Any, Any], String),

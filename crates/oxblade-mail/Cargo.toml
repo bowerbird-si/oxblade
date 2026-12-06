@@ -23,7 +23,7 @@ indexmap.workspace = true
 regex = "1"
 
 [dev-dependencies]
-oxblade.workspace = true
+oxblade = { workspace = true, features = ["markdown"] }
 serde_json.workspace = true
 
 [lints]

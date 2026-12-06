@@ -51,6 +51,12 @@ fn main() -> oxblade::error::Result<()> {
 The [quick start](../crates/oxblade/examples/quickstart.rs) shows a layout, a loop and a component in
 one runnable program.
 
+Markdown helpers are enabled by default. If a standalone app does not use them, set
+`oxblade = { version = "0.3", default-features = false }` to omit the Markdown parser.
+Without the `markdown` feature, `str::markdown`, `str::inline_markdown` and their string methods
+are unavailable to both the renderer and the checker. A dependency that enables oxblade's default
+features can still bring them in.
+
 ## Use it in a Laravel for Rust app
 
 Add `oxblade-laravel` next to `oxblade`:

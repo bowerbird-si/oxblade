@@ -748,12 +748,19 @@ fn str_length_counts_characters() {
     assert!(matches!(call("str::length", vec![str("é")]), Value::Int(1)));
 }
 
+#[cfg(feature = "markdown")]
 #[test]
-fn str_markdown_formats_inline_markup() {
-    assert_text(
-        call("str::markdown", vec![str("**bold**")]),
-        "<p><strong>bold</strong></p>\n",
-    );
+fn markdown_formats_block_and_inline_markup() {
+    for (name, expected) in [
+        ("markdown", "<p><strong>bold</strong></p>\n"),
+        ("inline_markdown", "<strong>bold</strong>\n"),
+    ] {
+        assert_text(
+            call(&format!("str::{name}"), vec![str("**bold**")]),
+            expected,
+        );
+        assert_text(invoke(&str("**bold**"), name, vec![]), expected);
+    }
 }
 
 #[test]

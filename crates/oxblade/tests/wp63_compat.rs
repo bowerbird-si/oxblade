@@ -753,6 +753,7 @@ fn differential_helper_table() {
     }
     fixture!("formatting/str-transform");
     fixture!("formatting/str-search");
+    #[cfg(feature = "markdown")]
     fixture!("formatting/str-regex-and-markdown");
     fixture!("formatting/str-identifiers");
     fixture!("formatting/php-values-and-numbers");

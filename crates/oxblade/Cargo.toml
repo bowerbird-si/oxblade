@@ -14,7 +14,8 @@ keywords = ["blade", "laravel", "templates", "template-engine", "html"]
 categories = ["template-engine"]
 
 [features]
-default = []
+default = ["markdown"]
+markdown = ["laravel-rust-format-core/markdown"]
 jiff = ["jiff/serde"]
 ulid = ["dep:ulid"]
 rust_decimal = ["dep:rust_decimal"]
@@ -27,7 +28,7 @@ serde_json.workspace = true
 indexmap.workspace = true
 blake3 = "1"
 oxblade-macros.workspace = true
-laravel-rust-format-core = "0.1.1"
+laravel-rust-format-core = { version = "0.1.1", default-features = false, features = ["random"] }
 inventory = "0.3"
 jiff = "1"
 ulid = { version = "1", features = ["serde"], optional = true }

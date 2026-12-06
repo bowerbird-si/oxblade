@@ -10,6 +10,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Classify engine limit diagnostics with `Error::limit_kind()` and distinguish request
   budgets from authoring limits with `LimitKind::is_budget()` (#97).
+- The default-enabled `oxblade/markdown` Cargo feature preserves the Markdown helpers.
+  Standalone builds using `default-features = false` can now omit `comrak` and `finl_unicode` (#99).
 
 ## [0.3.4] - 2026-12-06
 

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Query the core crate alone so other workspace crates cannot unify its features.
+set -eu
+
+minimal=$(cargo tree --locked -p oxblade --no-default-features -e normal --prefix none)
+default=$(cargo tree --locked -p oxblade -e normal --prefix none)
+
+for crate in comrak finl_unicode; do
+    if printf '%s\n' "$minimal" | grep -q "^$crate "; then
+        printf '%s\n' "oxblade without default features unexpectedly pulls in $crate" >&2
+        exit 1
+    fi
+done
+
+if ! printf '%s\n' "$default" | grep -q '^comrak '; then
+    printf '%s\n' 'oxblade with default features is missing comrak' >&2
+    exit 1
+fi

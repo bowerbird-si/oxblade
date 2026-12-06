@@ -37,6 +37,26 @@ fn string_signature_regressions_match_rendering() {
     }
 }
 
+#[test]
+fn markdown_signatures_match_the_render_feature() {
+    let env = Environment::builder(MemoryLoader::new()).build();
+    let mut failures = Vec::new();
+    for expression in [
+        "str::markdown('**bold**')",
+        "str::inline_markdown('**bold**')",
+        "'**bold**'.markdown()",
+        "'**bold**'.inline_markdown()",
+    ] {
+        check_pair(
+            &env,
+            &format!("{{{{ {expression} }}}}"),
+            cfg!(feature = "markdown"),
+            &mut failures,
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 fn check_pair(
     env: &Environment<MemoryLoader>,
     source: &str,
@@ -125,6 +145,7 @@ fn optional_and_overloaded_string_methods_check_the_same_calls_they_render() {
         ("replace_matches", 2, &["'/A/'", "'x'", "1"][..]),
         ("word_wrap word_wrap_with", 0, &["3", "' '", "false"][..]),
         ("explode", 1, &["' '", "2"][..]),
+        #[cfg(feature = "markdown")]
         (
             "markdown inline_markdown",
             0,

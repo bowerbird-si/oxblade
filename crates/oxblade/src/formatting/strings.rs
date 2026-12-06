@@ -192,8 +192,14 @@ fn subject_first<'a>(
             format_result(laravel::word_wrap_with(text, width, br, cut))
         };
     })
-    .or_else(|| string_search::subject_first(name, source.clone(), args))
-    .or_else(|| string_patterns::markdown(name, source, args))
+    .or_else(|| {
+        #[cfg(feature = "markdown")]
+        let result = string_search::subject_first(name, source.clone(), args)
+            .or_else(|| string_patterns::markdown(name, source, args));
+        #[cfg(not(feature = "markdown"))]
+        let result = string_search::subject_first(name, source, args);
+        result
+    })
 }
 
 fn concatenate<'a>(name: &str, subject: &str, args: Args<'_, 'a, '_>) -> Result<Value<'a>> {

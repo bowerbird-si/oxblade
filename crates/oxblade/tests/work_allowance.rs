@@ -768,6 +768,7 @@ fn tiny_output_does_not_hide_traversal_cost() {
         ("prepend", "'x'.prepend(text).len()", 400),
         ("case transform", "text.upper().len()", 400),
         ("trim", "spaces.trim().len()", 400),
+        #[cfg(feature = "markdown")]
         ("Markdown", "str::markdown(text).len()", 400),
         ("base64", "php::base64_encode(text).len()", 400),
         ("URL encoding", "php::urlencode(utf8).len()", 400),

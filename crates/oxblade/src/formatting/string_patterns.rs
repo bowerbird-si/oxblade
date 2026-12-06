@@ -42,6 +42,7 @@ fn identifier_timestamp(
     Ok(date.timestamp())
 }
 
+#[cfg(feature = "markdown")]
 pub(super) fn markdown<'a>(
     name: &str,
     subject: Result<&str>,
