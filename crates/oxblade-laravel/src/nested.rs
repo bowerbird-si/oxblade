@@ -316,9 +316,13 @@ impl RegisteredBlade {
 impl Engine for RegisteredBlade {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
         // Laravel 0.2 lends out its actual finder only during engine dispatch.
-        let warmup = crate::warming::is_warmup(template)?;
+        let warmup = crate::warming::claim(self, template)?;
         let _ = self.finder.set(Arc::downgrade(template.finder()));
-        if warmup {
+        if let Some(captured) = warmup {
+            captured.set(
+                self.finder()
+                    .is_some_and(|finder| Arc::ptr_eq(&finder, template.finder())),
+            );
             return Ok(Html::raw(""));
         }
         self.engine.render(template)

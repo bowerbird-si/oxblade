@@ -319,11 +319,15 @@ Call `oxblade_laravel::warm()` at boot to make re-minting available before the w
 ```rust
 let app = laravel::Application::configure()
     // Register BladeServiceProvider with the rest of the application’s providers.
-    .booted(|_| async { oxblade_laravel::warm() })
+    .booted(|_| async {
+        if let Err(error) = oxblade_laravel::warm() {
+            eprintln!("Blade warm-up failed: {error}");
+        }
+    })
     .create();
 ```
 
-Warm-up is a no-op once the finder is available. If you skip it, re-minting fails closed until an ordinary Blade render gives the adapter the application’s finder. It checks the current trusted catalogue, defining source (including its resolved name and prepared revision), compile configuration and exact region. It does not evaluate expressions, run region callbacks or render the caller. If the selection is stale, remount. To share the cost of re-minting with the update or an enclosing render, pass its budget to `remint_region_selection_with_budget`. Re-minting does not reconstruct the mount's data or replace the host's authorization checks. With Laravel 0.2, compile-only validation of trusted views embedded in the binary charges their bytes immediately after one UTF-8 validation. Filesystem reads are bounded before reading. See [Preflight before running actions](cookbook.md#preflight-before-running-actions) for live selections and action ordering.
+Warm-up does not inherit request-shared data or the session, and is a no-op once the finder is available. If it fails or you skip it, re-minting fails closed until an ordinary Blade render gives the adapter the application’s finder. Log warm-up failures rather than failing boot if your application can continue without early re-minting. It checks the current trusted catalogue, defining source (including its resolved name and prepared revision), compile configuration and exact region. It does not evaluate expressions, run region callbacks or render the caller. If the selection is stale, remount. To share the cost of re-minting with the update or an enclosing render, pass its budget to `remint_region_selection_with_budget`. Re-minting does not reconstruct the mount's data or replace the host's authorization checks. With Laravel 0.2, compile-only validation of trusted views embedded in the binary charges their bytes immediately after one UTF-8 validation. Filesystem reads are bounded before reading. See [Preflight before running actions](cookbook.md#preflight-before-running-actions) for live selections and action ordering.
 
 For selected updates, `"\0oxblade:context-attachments"` (with a leading NUL) is a reserved `RequestContext::context` key in 0.3.x. A selected update rejects an application value at that key instead of overwriting it. Ordinary renders, recipe replay, mail, and pagination do not use the reserved key. Use `RenderRecipe::with_region_request_context` when preparing a selected update from a recipe and `RenderRecipe::with_request_context` for ordinary replay. In 0.4, once `RequestContext` is `#[non_exhaustive]`, this becomes a private typed field.
 

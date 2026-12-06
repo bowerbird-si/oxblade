@@ -573,6 +573,106 @@ async fn booted_warmup_never_dispatches_a_decoy_and_is_idempotent() {
 }
 
 #[tokio::test]
+async fn warmup_reports_the_actual_namespace_being_replaced_by_another_engine() {
+    struct OtherEngine(Arc<AtomicUsize>);
+    impl Engine for OtherEngine {
+        fn render(&self, _: &Template<'_>) -> laravel::Result<Html> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(Html::raw(""))
+        }
+    }
+
+    const REPLACEMENT: laravel_core::embed::Embedded =
+        laravel_core::embed::Embedded::__new("\0replaced-warmup", &[("empty\0.review", b"")]);
+    let root = tempfile::tempdir().unwrap();
+    views(root.path());
+    let fixture = Fixture::default();
+    let original = fixture
+        .save(root.path(), "panel", Settings::default())
+        .await;
+    let descriptor = original.descriptor().unwrap();
+    let invocations = Arc::new(AtomicUsize::new(0));
+    Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let fixture = fixture.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                fixture.engine(Settings::default())
+            }));
+        })
+        .with_views({
+            let invocations = invocations.clone();
+            move |views, _| {
+                let config = format!("{views:?}");
+                let (_, after_prefix) = config.split_once("oxblade-warm-").unwrap();
+                let nonce: String = after_prefix
+                    .chars()
+                    .take_while(char::is_ascii_alphanumeric)
+                    .collect();
+                assert_eq!(nonce.len(), 32);
+                views
+                    .namespace(&format!("oxblade-warm-{nonce}\0"), REPLACEMENT)
+                    .engine("review", OtherEngine(invocations));
+            }
+        })
+        .booted(|_| async {
+            let error = warm().unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Blade warm-up view was not rendered by the oxblade engine"
+            );
+        })
+        .create()
+        .scope(async || {
+            assert_eq!(invocations.load(Ordering::Relaxed), 1);
+            stale(remint_region_selection(&descriptor).unwrap_err());
+            assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn first_warmup_does_not_inherit_or_clear_broken_boot_shares() {
+    struct BrokenShare;
+    impl serde::Serialize for BrokenShare {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("a broken boot share"))
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    views(root.path());
+    let fixture = Fixture::default();
+    let original = fixture
+        .save(root.path(), "panel", Settings::default())
+        .await;
+    let descriptor = original.descriptor().unwrap();
+    Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let fixture = fixture.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                fixture.engine(Settings::default())
+            }));
+        })
+        .booted(|_| async {
+            laravel::view::share("broken", BrokenShare);
+            let before = view("panel", ()).render().unwrap_err();
+            assert!(before.to_string().contains("a broken boot share"));
+            warm()?;
+            let after = view("panel", ()).render().unwrap_err();
+            assert!(after.to_string().contains("a broken boot share"));
+            Ok::<(), laravel::Error>(())
+        })
+        .create()
+        .scope(async || {
+            assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
+            remint_region_selection(&descriptor).unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn compile_only_validation_charges_embedded_views_before_preparing_them() {
     const fn embedded_text() -> [u8; 8192] {
         let mut bytes = [b'x'; 8192];

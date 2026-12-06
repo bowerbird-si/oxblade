@@ -1,12 +1,20 @@
-use std::{path::Path, sync::OnceLock};
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+    rc::Rc,
+    sync::OnceLock,
+};
 
 use laravel::{
     context::Context,
     view::{Template, view},
 };
-use laravel_core::embed::Embedded;
+use laravel_core::{context::Internals, embed::Embedded};
 
-use crate::{fail, nested::RegisteredBlade};
+use crate::{
+    fail,
+    nested::{LiveViewIdentity, RegisteredBlade},
+};
 
 const DIRECTORY: &str = "\0oxblade-embedded-warmup";
 const STEM: &str = "empty\0";
@@ -39,14 +47,47 @@ pub(crate) fn namespace() -> Option<&'static str> {
     Some(warmup_view()?.namespace.as_str())
 }
 
-pub(crate) fn is_warmup(template: &Template<'_>) -> laravel::Result<bool> {
+const NOT_RENDERED: &str = "Blade warm-up view was not rendered by the oxblade engine";
+
+struct Attempt {
+    target: LiveViewIdentity,
+    registration: *const RegisteredBlade,
+    captured: Rc<Cell<bool>>,
+}
+
+thread_local! {
+    static ATTEMPT: RefCell<Option<Attempt>> = const { RefCell::new(None) };
+}
+
+struct RestoreAttempt(Option<Attempt>);
+
+impl Drop for RestoreAttempt {
+    fn drop(&mut self) {
+        ATTEMPT.with(|slot| slot.replace(self.0.take()));
+    }
+}
+
+pub(crate) fn claim(
+    registration: &RegisteredBlade,
+    template: &Template<'_>,
+) -> laravel::Result<Option<Rc<Cell<bool>>>> {
     if !warmup_view().is_some_and(|warmup| warmup.name == template.name()) {
-        return Ok(false);
+        return Ok(None);
     }
     if template.path() != Path::new(DIRECTORY).join(FILE) {
         return Err(fail("the internal Blade warm-up view was replaced"));
     }
-    Ok(true)
+    ATTEMPT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|attempt| {
+            std::ptr::eq(attempt.registration, registration)
+                && attempt.target.matches(template.name())
+        }) {
+            Ok(slot.take().map(|attempt| attempt.captured))
+        } else {
+            Err(fail(NOT_RENDERED))
+        }
+    })
 }
 
 /// Attaches the current application's Laravel finder before the first Blade render.
@@ -54,18 +95,22 @@ pub(crate) fn is_warmup(template: &Template<'_>) -> laravel::Result<bool> {
 /// Call this in [`laravel::foundation::ApplicationBuilder::booted`], after
 /// service providers have booted and Laravel has installed its views. Once the
 /// finder is available, this is a no-op. The internal empty view bypasses Blade
-/// compilation, application helpers and rendering extensions.
+/// compilation, application helpers and rendering extensions. It runs in a fresh
+/// context for the same application without inheriting request shares or sessions.
+///
+/// The internal namespace is not secret. Re-registering it is unsupported and
+/// detected if it causes dispatch to miss the registered Blade engine or view.
 ///
 /// # Errors
 ///
-/// Fails outside a booted Laravel context or if `BladeServiceProvider` has not
-/// directly registered a `BladeEngine` with the application.
+/// Fails outside a booted Laravel context, if `BladeServiceProvider` has not
+/// directly registered a `BladeEngine`, or if the registered engine did not
+/// capture the finder during this call. Log the error rather than failing boot
+/// if the application can continue without early re-minting.
 pub fn warm() -> laravel::Result<()> {
-    if Context::current().is_none() {
-        return Err(fail(
-            "Blade warm-up requires a Laravel application context after providers boot",
-        ));
-    }
+    let context = Context::current().ok_or_else(|| {
+        fail("Blade warm-up requires a Laravel application context after providers boot")
+    })?;
     let registration = RegisteredBlade::current(&laravel::config()).ok_or_else(|| {
         fail("Blade warm-up requires a directly registered Blade engine after providers boot")
     })?;
@@ -74,13 +119,22 @@ pub fn warm() -> laravel::Result<()> {
     }
     let warmup = warmup_view()
         .ok_or_else(|| fail("could not initialize the internal Blade warm-up view"))?;
-    // The logical name has no extension. Laravel can only find the one embedded
-    // file, whose full extension is `blade.html`, through the witnessed slot.
-    let _ = view(warmup.name.as_str(), ()).render()?;
-    if registration.finder().is_none() {
-        return Err(fail(
-            "the internal Blade warm-up view did not capture the finder",
-        ));
+    let view = view(warmup.name.as_str(), ());
+    let captured = Rc::new(Cell::new(false));
+    let attempt = Attempt {
+        target: LiveViewIdentity::of(&view),
+        registration: std::ptr::from_ref(registration.as_ref()),
+        captured: Rc::clone(&captured),
+    };
+    let _restore = RestoreAttempt(ATTEMPT.with(|slot| slot.replace(Some(attempt))));
+    // Laravel cannot target an exact engine: even explicit suffixes use its
+    // extension priority. The per-call acknowledgement proves who rendered it.
+    let result = context.of_application().sync_scope(|| view.render());
+    if !captured.get() {
+        return Err(match result {
+            Ok(_) => fail(NOT_RENDERED),
+            Err(error) => error.context(NOT_RENDERED),
+        });
     }
-    Ok(())
+    result.map(|_| ())
 }
