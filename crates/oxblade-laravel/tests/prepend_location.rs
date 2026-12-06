@@ -821,3 +821,151 @@ async fn hard_links_are_checked_once_and_warmed_under_both_paths() {
         .assert_output_contains("Compiled 1 Blade templates");
     assert_eq!(prepares.load(Ordering::Relaxed), 2);
 }
+
+async fn assert_console_agreement(app: &Application, failure: Option<&str>) {
+    let checked = app.command("blade:check").await;
+    let cached = app.command("blade:cache").await;
+    assert_eq!(checked.exit_code() == 0, cached.exit_code() == 0);
+    if let Some(path) = failure {
+        checked.assert_failed();
+        cached.assert_failed();
+        for output in [checked, cached] {
+            assert!(
+                output.output().contains(path) || output.error_output().contains(path),
+                "expected {path}: {}{}",
+                output.output(),
+                output.error_output()
+            );
+        }
+    } else {
+        checked.assert_successful();
+        cached.assert_successful();
+    }
+}
+
+#[tokio::test]
+async fn a_reregistered_namespace_does_not_redirect_discovered_file_validation() {
+    for (contents, failure) in [("original", None), ("{{", Some("a/item.blade.html"))] {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "a/item.blade.html", contents);
+        write(root.path(), "b/item.blade.html", "live");
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(|providers| {
+                providers.add(BladeServiceProvider::new(|_| {
+                    BladeEngine::new().namespace("pkg", "a")
+                }));
+            })
+            .with_views(|views, _| {
+                views.namespace("pkg", "b");
+            })
+            .create();
+        app.scope(async || {
+            assert_eq!(view("pkg::item", ()).render().unwrap().as_str(), "live");
+        })
+        .await;
+        assert_console_agreement(&app, failure).await;
+    }
+}
+
+#[tokio::test]
+async fn fallbacks_do_not_claim_an_application_namespace() {
+    for (contents, failure) in [("package", None), ("{{", Some("package/item.blade.html"))] {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "resources/views/page.blade.html",
+            "@include('oxblade-location-0::item')|@include('item')",
+        );
+        write(root.path(), "package/item.blade.html", contents);
+        write(root.path(), "fallback/item.blade.html", "fallback");
+        let app = app(root.path(), || {
+            BladeEngine::new()
+                .namespace("oxblade-location-0", "package")
+                .location("fallback")
+        });
+        assert_console_agreement(&app, failure).await;
+        app.scope(async || {
+            let rendered = view("page", ()).render();
+            if let Some(path) = failure {
+                assert!(rendered.unwrap_err().to_string().contains(path));
+            } else {
+                assert_eq!(rendered.unwrap().as_str(), "package|fallback");
+            }
+        })
+        .await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cache_warms_the_live_winner_for_a_name_discovered_in_another_root() {
+    use std::{
+        os::unix::fs::symlink,
+        sync::{Arc, Mutex},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/again/item.blade.html", "app");
+    write(root.path(), "theme/item.blade.html", "theme");
+    symlink(".", root.path().join("theme/again")).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&seen);
+    let app = app(root.path(), move || {
+        let recorded = Arc::clone(&recorded);
+        BladeEngine::new()
+            .prepend_location("theme")
+            .extend(move |builder| {
+                let recorded = Arc::clone(&recorded);
+                builder.prepare_source(move |source| {
+                    recorded.lock().unwrap().push(source.to_owned());
+                    source.to_owned()
+                })
+            })
+    });
+    let checked = app.command("blade:check").await;
+    checked
+        .assert_successful()
+        .assert_output_contains("Checked 2 Blade templates");
+    seen.lock().unwrap().clear();
+    let cached = app.command("blade:cache").await;
+    cached
+        .assert_successful()
+        .assert_output_contains("Compiled 2 Blade templates");
+    assert_eq!(checked.exit_code(), cached.exit_code());
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|source| source.as_str() == "theme")
+            .count(),
+        2
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_utf8_template_filenames_are_diagnosed_in_both_commands() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    for (invalid, lossy) in [
+        (
+            &b"invalid-\xff.blade.html"[..],
+            "invalid-\u{fffd}.blade.html",
+        ),
+        (
+            &b"invalid-\xff/item.blade.html"[..],
+            "invalid-\u{fffd}/item.blade.html",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .join("resources/views")
+            .join(OsString::from_vec(invalid.to_vec()));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "otherwise valid").unwrap();
+        let app = app(root.path(), BladeEngine::new);
+        assert_console_agreement(&app, Some(lossy)).await;
+    }
+}

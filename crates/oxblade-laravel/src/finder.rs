@@ -6,7 +6,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, PoisonError, RwLock, Weak},
+    sync::{Arc, OnceLock, PoisonError, RwLock, Weak},
 };
 
 use laravel::view::{TemplateError, ViewError, ViewFile, ViewFinder};
@@ -28,7 +28,7 @@ pub(crate) struct Cache {
     finders: RwLock<Vec<FinderPrograms>>,
     // The console can compile a prepended file without manufacturing a framework view.
     // Runtime loaders reuse only a program with identical compile inputs.
-    warmed: Arc<Programs>,
+    warmed: OnceLock<Arc<Programs>>,
     #[cfg(test)]
     exhaust_identity: bool,
 }
@@ -123,7 +123,7 @@ struct Compiled {
 }
 
 enum LocatedFile {
-    Prepended(PathBuf),
+    Directory(PathBuf),
     Framework(ViewFile),
 }
 
@@ -160,7 +160,7 @@ pub(crate) enum MailFormat {
 pub(crate) struct Locations<'a> {
     pub(crate) base: &'a Path,
     pub(crate) prepended: &'a [PathBuf],
-    pub(crate) appended: usize,
+    pub(crate) appended: &'a [PathBuf],
 }
 
 impl Locations<'_> {
@@ -224,7 +224,7 @@ impl<'a> FinderLoader<'a> {
             selected_root: Box::default(),
             root_cache_hits: Box::default(),
             programs,
-            warmed: (!locations.prepended.is_empty()).then(|| Arc::clone(&cache.warmed)),
+            warmed: cache.warmed.get().cloned(),
             status: Rc::default(),
             mail,
         })
@@ -247,7 +247,7 @@ impl<'a> FinderLoader<'a> {
             selected_root: Box::default(),
             root_cache_hits: Box::default(),
             programs: cache.for_finder(finder),
-            warmed: (!locations.prepended.is_empty()).then(|| Arc::clone(&cache.warmed)),
+            warmed: cache.warmed.get().cloned(),
             status: Rc::default(),
             mail: MailFormat::Html,
         }
@@ -274,7 +274,7 @@ impl<'a> FinderLoader<'a> {
             selected_root: Box::default(),
             root_cache_hits: Box::default(),
             programs: cache.for_finder(finder),
-            warmed: (!locations.prepended.is_empty()).then(|| Arc::clone(&cache.warmed)),
+            warmed: cache.warmed.get().cloned(),
             status: Rc::default(),
             mail: MailFormat::Html,
         }
@@ -286,7 +286,7 @@ impl<'a> FinderLoader<'a> {
             locations: Locations {
                 base: Path::new(""),
                 prepended: &[],
-                appended: 0,
+                appended: &[],
             },
             debug: true,
             root_name: None,
@@ -302,7 +302,7 @@ impl<'a> FinderLoader<'a> {
 
     pub(crate) fn for_cache(cache: &Cache) -> Self {
         Self {
-            programs: Arc::clone(&cache.warmed),
+            programs: Arc::clone(cache.warmed.get_or_init(Arc::default)),
             ..Self::for_check()
         }
     }
@@ -334,7 +334,7 @@ impl<'a> FinderLoader<'a> {
                 let path = root.join(relative);
                 // Like Laravel, follow symlinks but only join validated names.
                 if path.is_file() {
-                    Some(LocatedFile::Prepended(path))
+                    Some(LocatedFile::Directory(path))
                 } else {
                     tried.push(path);
                     None
@@ -344,9 +344,9 @@ impl<'a> FinderLoader<'a> {
         )
     }
 
-    fn resolve(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
+    pub(crate) fn resolve(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
         match self.locate(name, tried)? {
-            Some(LocatedFile::Prepended(path)) => {
+            Some(LocatedFile::Directory(path)) => {
                 let text = fs::read_to_string(&path).map_err(|error| source_error(&path, error))?;
                 Ok(Some(Source::new(path.to_string_lossy(), text)))
             }
@@ -446,13 +446,19 @@ pub(crate) fn search_view<T>(
     mail: MailFormat,
     name: &str,
     tried: &mut Vec<PathBuf>,
-    mut prepended: impl FnMut(&Path, &str, &mut Vec<PathBuf>) -> Option<T>,
+    mut directory: impl FnMut(&Path, &str, &mut Vec<PathBuf>) -> Option<T>,
     mut framework: impl FnMut(&str, &mut Vec<PathBuf>) -> Result<Option<T>>,
 ) -> Result<Option<T>> {
-    if locations.search_prepended(name) {
-        let relative = relative_view_path(name)?;
-        for directory in locations.prepended.iter().rev() {
-            if let Some(file) = prepended(&locations.base.join(directory), &relative, tried) {
+    let relative = if !name.contains("::")
+        && (locations.search_prepended(name) || !locations.appended.is_empty())
+    {
+        Some(relative_view_path(name)?)
+    } else {
+        None
+    };
+    if let Some(relative) = &relative {
+        for root in locations.prepended.iter().rev() {
+            if let Some(file) = directory(&locations.base.join(root), relative, tried) {
                 return Ok(Some(file));
             }
         }
@@ -478,9 +484,11 @@ pub(crate) fn search_view<T>(
     if direct.is_some() || name.contains("::") {
         return Ok(direct);
     }
-    for index in 0..locations.appended {
-        if let Some(file) = framework(&format!("{}::{name}", location_namespace(index)), tried)? {
-            return Ok(Some(file));
+    if let Some(relative) = &relative {
+        for root in locations.appended {
+            if let Some(file) = directory(&locations.base.join(root), relative, tried) {
+                return Ok(Some(file));
+            }
         }
     }
     Ok(None)
@@ -519,10 +527,6 @@ fn embedded_source(name: String, text: &str, budget: Option<&RenderBudget>) -> R
         charge_source_bytes(budget, text.len())?;
     }
     Ok(Source::new(name, text))
-}
-
-pub(crate) fn location_namespace(index: usize) -> String {
-    format!("oxblade-location-{index}")
 }
 
 impl Programs {
@@ -645,7 +649,7 @@ impl Loader for FinderLoader<'_> {
             file
         } else {
             match self.locate(name, &mut Vec::new())? {
-                Some(LocatedFile::Prepended(path)) => {
+                Some(LocatedFile::Directory(path)) => {
                     return read_region_file(&path, budget)?.ok_or_else(|| missing_view(name));
                 }
                 Some(LocatedFile::Framework(file)) => Arc::new(file),

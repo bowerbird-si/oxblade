@@ -51,21 +51,23 @@ anonymous components, and to console discovery. Namespaced views keep their norm
 paths. The framework's top-level `view(...)` entry point uses its own finder and is not
 affected. See the [theme override recipe](cookbook.md#override-nested-views-with-a-theme).
 
-View directories are trusted application configuration. Blade and the console commands
-follow file and directory symlinks just as Laravel does, including links to shared
-templates outside the configured view directories.
+View directories are trusted application configuration. Like Laravel's renderer, Blade
+rendering follows file and directory symlinks, including links to shared templates
+outside the configured view directories.
 
-Like Laravel’s `view:cache`, both console commands walk every configured view root,
-including namespace roots and directories registered with `location` and
-`prepend_location`. They report a broken template even if a higher-priority file
-normally shadows it. Discovery follows directory links and stops only when a branch
-revisits one of its ancestors. Includes still use the renderer’s search order, so a
-finite lookup through a cycle can resolve normally.
+Both console commands check shadowed files across configured view roots, as Laravel’s
+`view:cache` does. Unlike Laravel, oxblade also scans `vendor` override directories
+and descends directory symlinks. Discovery stops a branch when it revisits one of its
+ancestors. Includes still use the renderer’s search order, so a finite lookup through
+a cycle can resolve normally. Paths that cannot be represented in UTF-8 are diagnosed
+instead of being silently dropped.
 
 Both commands count physical files by device and inode on Unix and by canonical path
 elsewhere. `blade:check` checks each file once and reports a discovered view path.
-`blade:cache` warms discovered path aliases separately because Blade’s compile cache
-is keyed by view path. Paths through a pruned cycle can still be compiled on demand.
+`blade:cache` first compiles each physical file by its discovered path. It then
+resolves the discovered names through the live finder and warms any additional path
+keys. Names not discovered by the walk, such as deeper cycle aliases, can still be
+compiled on demand.
 
 ## Forms, CSRF, method spoofing and validation errors
 

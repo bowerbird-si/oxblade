@@ -208,7 +208,7 @@ impl BladeEngine {
         Locations {
             base: &config.app.base_path,
             prepended: &self.prepended_locations,
-            appended: self.locations.len(),
+            appended: &self.locations,
         }
     }
 
@@ -532,9 +532,20 @@ impl BladeEngine {
         self.configure(self.translations.configure(builder, config)?)
     }
 
-    // Compile a discovered lexical path without dispatching a framework entry point.
     pub(crate) fn warm_file(&self, config: &Config, path: &Path) -> laravel::Result<()> {
-        let diagnostic = |error| TemplateError::new(message(&error), path).caused_by(error);
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            TemplateError::new("could not read Blade template", path).caused_by(error)
+        })?;
+        let source = oxblade::loader::Source::new(path.to_string_lossy(), text);
+        self.warm_source(config, &source)
+    }
+
+    pub(crate) fn warm_source(
+        &self,
+        config: &Config,
+        source: &oxblade::loader::Source,
+    ) -> laravel::Result<()> {
+        let diagnostic = |error| TemplateError::new(message(&error), &source.name).caused_by(error);
         let facts = Arc::new(OnceLock::new());
         let env = self
             .environment_builder(
@@ -546,12 +557,8 @@ impl BladeEngine {
             )
             .map_err(diagnostic)?
             .build();
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            TemplateError::new("could not read Blade template", path).caused_by(error)
-        })?;
-        let source = oxblade::loader::Source::new(path.to_string_lossy(), text);
         let mut sources = oxblade::span::SourceMap::new();
-        env.compile_source(&source, &mut sources).map_err(|error| {
+        env.compile_source(source, &mut sources).map_err(|error| {
             let location = error.span.and_then(|span| sources.location(span));
             let diagnostic = diagnostic(error);
             if let Some(location) = location {
@@ -561,6 +568,19 @@ impl BladeEngine {
             }
         })?;
         Ok(())
+    }
+
+    pub(crate) fn live_cache_loader<'a>(
+        &'a self,
+        config: &'a Config,
+        finder: &Arc<ViewFinder>,
+    ) -> FinderLoader<'a> {
+        FinderLoader::without_root(
+            finder,
+            config.app.debug,
+            &self.cache,
+            self.search_locations(config),
+        )
     }
 
     fn render_framework_template(
