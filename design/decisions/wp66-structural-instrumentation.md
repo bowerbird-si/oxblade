@@ -204,7 +204,8 @@ with the eligibility and execution position of the corresponding compiler hook.
 Reuse the lexer/parser's protected ranges, quote/echo/argument and tag-end
 machinery, extending it to expose the required boundary facts for ordinary tag
 interiors and the native script/style exclusion ranges. Where native lexical
-matching differs from HTML interpretation, the pinned precompiler decides.
+matching differs from HTML interpretation, the pinned precompiler decides
+except for the expression masking described under PR 1 implementation boundaries.
 Do not pair sites by requiring both boundaries to qualify, infer DOM parents,
 scan rendered bytes or relocate operations on append or capture forwarding.
 
@@ -591,15 +592,20 @@ boundary check. Oxblade applies those rules to real parsed Blade sites, not to
 directive-like substrings inside a Rust expression or another directive name.
 Echo and directive argument payloads are masked for lexical matching, so
 Rust comparisons such as `a<b` never start a tag. Their outer delimiters are
-retained for tag nesting and dynamic tag names. Rust code and other protected
-lexer tokens are masked, and oxblade retains its
-own condition and exit-depth semantics. Neither the destination of a capture
-nor the bytes produced by an echo affect this plan.
+retained for tag nesting and dynamic tag names. Unlike Livewire 4.4.11, oxblade
+keeps markers balanced in these cases because masking prevents a string literal
+such as `"<b"` or an apostrophe in an expression inside a tag from changing the
+lexical tag state and suppressing one or both markers. Rust code and other
+protected lexer tokens are masked, and oxblade retains its own condition and
+exit-depth semantics. Neither the destination of a capture nor the bytes
+produced by an echo affect this plan.
 
 The v0.3.3 differential harness runs the same fixture application against the
 published release and this checkout. It compares all conformance cases and the
 marker fixture seeds without registration and with registration under default,
 explicitly disabled and enabled requests. The enabled comparison strips only
 the fixture marker bytes and pins the exact spaces retained when an initial
-comment prevents Blade from trimming a view. Successful stock renders also
-compare their minimum work ceiling.
+comment prevents Blade from trimming a view. Successful corpus renders also
+compare minimum work ceilings with and without registration under the default
+request, which leaves markers off. The checker comparison compares error codes
+and messages independent of order.

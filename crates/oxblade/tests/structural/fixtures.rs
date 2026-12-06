@@ -20,6 +20,22 @@ pub const FIXTURES: &[(&str, &str, &str)] = &[
         "{{ a<b }} @if(true)X @endif",
         "true «X »",
     ),
+    // Expression payloads cannot start a tag or change its quote state.
+    (
+        "echo-tag-literal",
+        r#"{{ "<b" }} @if(true)X @endif"#,
+        "&lt;b «X »",
+    ),
+    (
+        "directive-tag-literal",
+        r#"@if("<b" == "")Y @endif @if(true)X @endif"#,
+        "«» «X »",
+    ),
+    (
+        "tag-echo-apostrophe",
+        r#"<img alt="{{ "Don't" }}"> @if(true)X @endif"#,
+        r#"<img alt="Don&#039;t"> «X »"#,
+    ),
     (
         "raw-echo-comparison",
         "{!! if a<b { closer } else { html } !!} @if(true)X @endif",

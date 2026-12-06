@@ -252,9 +252,11 @@ pub(super) fn render_with_fixture_config<'case>(
 }
 
 // Share the actual configured environment and data conversion with the checker test.
-fn with_fixture<T>(
-    case: &Case,
-    work_limit: Option<usize>,
+fn with_fixture<'case, T>(
+    case: &'case Case,
+    configure: impl FnOnce(
+        EnvironmentBuilder<CaseLoader<'case>>,
+    ) -> Result<EnvironmentBuilder<CaseLoader<'case>>, String>,
     run: impl for<'data> FnOnce(
         &Environment<CaseLoader<'_>>,
         ValueMap<'data>,
@@ -262,7 +264,7 @@ fn with_fixture<T>(
         Option<&str>,
     ) -> Result<T, String>,
 ) -> Result<T, String> {
-    with_configured_fixture(case, work_limit, Ok, |_| {}, run)
+    with_configured_fixture(case, None, configure, |_| {}, run)
 }
 
 fn with_configured_fixture<'case, T>(
@@ -405,7 +407,7 @@ fn with_configured_fixture<'case, T>(
 #[path = "adapter/check_fixtures.rs"]
 mod check_fixtures;
 #[path = "adapter/checker.rs"]
-mod checker;
+pub(super) mod checker;
 pub use checker::fixture_check_errors;
 
 struct FixturePagination<'e, 'case>(&'e Environment<CaseLoader<'case>>);
