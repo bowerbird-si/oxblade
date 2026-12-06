@@ -397,6 +397,7 @@ impl Value {
 pub(crate) struct BindingWidening {
     pub(crate) flexible: BTreeSet<String>,
     pub(crate) loops: BTreeMap<usize, BTreeMap<String, Ty>>,
+    pub(crate) loop_slots: BTreeMap<usize, BTreeSet<String>>,
     pub(crate) revision: usize,
     pub(crate) hoisted: BTreeSet<String>,
 }

@@ -50,6 +50,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Keep nested assignments to named array keys convertible without enabling
+  unproven PHP string-offset writes (#93).
+
 - Preserve PHP key types after sparse array writes and keep list-only operations
   available after writes to index zero. Migrated positional destructuring
   updates existing locals without shadowing them (#93).

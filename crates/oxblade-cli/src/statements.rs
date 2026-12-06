@@ -47,6 +47,10 @@ impl Translator<'_> {
         if collection.ty == Ty::UnprovenGroupedCollection {
             return Err(UNPROVEN_GROUP);
         }
+        // A written array can contain sparse integer keys at a nested offset.
+        let php_keys = collection.ty.is_php_collection()
+            || collection.ty == Ty::Array
+            || collection.ty == Ty::Unknown && self.offset_in_written_array(node.expression);
         let declared = self.declared.clone();
         let value = self.pattern(node.target.value())?;
         let source = self.raw(node);
@@ -93,7 +97,7 @@ impl Translator<'_> {
                     }
                 }
                 let key_pattern = self.foreach_pattern(&key_pattern, &declared, source, None);
-                if (collection.ty.is_php_collection() || collection.ty == Ty::Array)
+                if php_keys
                     && direct(key)
                         .is_some_and(|key| declared.contains(&name(key)) || body.observes_key(key))
                 {
@@ -107,6 +111,17 @@ impl Translator<'_> {
             None => value,
         };
         Ok(format!("{pattern} in {}", collection.code))
+    }
+
+    fn offset_in_written_array(&self, expression: &Expression<'_>) -> bool {
+        let Expression::ArrayAccess(offset) = ungroup(expression) else {
+            return false;
+        };
+        let mut root = offset.array;
+        while let Expression::ArrayAccess(offset) = ungroup(root) {
+            root = offset.array;
+        }
+        direct(root).is_some_and(|root| self.variables.get(&name(root)) == Some(&Ty::Array))
     }
 
     fn foreach_pattern(
@@ -629,9 +644,16 @@ impl Translator<'_> {
                 "perform the PHP byte assignment in the view model. Oxblade strings do not support general index writes",
             ));
         }
-        // A nested receiver can be an array, null, or a string. Only the
-        // narrow byte-write form below is implemented for string receivers.
-        if !append && keys.len() > 1 {
+        // A literal named key cannot write a PHP string offset. Numeric
+        // strings (even with a sign or trailing text) can, so keep the
+        // byte-write guard whenever we cannot rule out a string offset.
+        let named_key = match ungroup(target) {
+            Expression::ArrayAccess(access) => literal_string(ungroup(access.index))
+                .and_then(|key| key.as_bytes().first())
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_'),
+            _ => false,
+        };
+        if !append && keys.len() > 1 && !named_key {
             let one_ascii_byte = value.code.parse::<u8>().is_ok_and(|digit| digit < 10)
                 || literal_string(ungroup(rhs))
                     .is_some_and(|text| text.len() == 1 && text.is_ascii());

@@ -106,6 +106,12 @@ FLOW_BODIES = {
     "conditional-nested-append": '@if($flag)@php($a = [[5]])@endif @php($a[0][] = 4)@json($a)',
     "first-indexed-write": '@php($a[0] = 4)@json($a)',
     "nested-string-offset": "@php($a = ['xy'])@php($a[0][$flag ? 0 : 1] = 'z')@json($a)",
+    "nested-named-write": '@php($a = ["wrapper" => null])@php($a["wrapper"]["value"] = +$x)@json($a)',
+    "nested-named-coalesce": '@php $a = $flag ? ["wrapper" => ["class" => "wide"]] : []; $a["wrapper"]["class"] = $a["wrapper"]["class"] ?? "narrow"; $a["wrapper"]["class"] = $a["wrapper"]["class"]." required"; @endphp\n@json($a)',
+    "nested-named-conditional": '@php $a = $flag ? ["wrapper" => ["class" => "wide"]] : []; if (!isset($a["wrapper"]["class"])) { $a["wrapper"]["class"] = "narrow"; } @endphp\n@json($a)',
+    "nested-named-foreach": '@php $a = $flag ? [["value" => +$x]] : ["item" => ["value" => +$y]]; foreach ($a as $k => $v) { $a[$k]["class"] = $v["class"] ?? "wide"; } @endphp\n@json($a)',
+    "nested-named-attribute-keys": '@php $a = ["attrs" => [2 => "ignored", "name" => "field"], "obj" => json_decode(\'{"2":"object"}\')]; $a["attrs"]["class"] = $flag ? "wide" : "narrow"; @endphp\n@foreach($a["attrs"] as $k => $v)@if(is_string($k)){{ $k }}={{ $v }}|@endif @endforeach @foreach($a["obj"] as $k => $v)@if(is_string($k)){{ $k }}={{ $v }}@endif @endforeach',
+    "nested-named-first-loop-write": '@php $seen = ""; foreach ([0, 1] as $i) { $seen = $seen.($a[0]["value"] ?? "none")."|"; $a[$i]["value"] = $flag ? +$x : +$y; } @endphp\n@json($a)|{{ $seen }}',
 }
 
 TOTAL = 64 * (len(BODIES) + len(FLOW_BODIES)) * len(PROFILES)

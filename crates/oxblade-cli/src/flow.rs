@@ -165,6 +165,16 @@ impl Translator<'_> {
                 self.variables.insert(var.clone(), *ty);
             }
         }
+        // The slot may still be empty on entry, but a prior iteration can
+        // have assigned it before this read.
+        if let Some(slots) = widening.loop_slots.get(&offset) {
+            self.locals.extend(
+                slots
+                    .iter()
+                    .filter(|var| !self.shadowed.contains(*var))
+                    .cloned(),
+            );
+        }
     }
 
     /// Recompute the loop header from its entry and the reachable back-edges.
@@ -181,6 +191,25 @@ impl Translator<'_> {
         control.continues.extend(bottom);
         if entry.reachable {
             for var in &entry.declared {
+                if !control.fresh.contains(var)
+                    && entry.unset.contains(var)
+                    && !entry.locals.contains(var)
+                    && self.uses_local_slot(var)
+                    && control
+                        .continues
+                        .iter()
+                        .any(|edge| edge.locals.contains(var))
+                {
+                    let mut widening = self.widening.borrow_mut();
+                    if widening
+                        .loop_slots
+                        .entry(control.offset)
+                        .or_default()
+                        .insert(var.clone())
+                    {
+                        widening.revision += 1;
+                    }
+                }
                 let Some(&entered) = entry.variables.get(var) else {
                     continue;
                 };

@@ -1,0 +1,10 @@
+@let(mut _oxblade_local_field: Any = [])@code
+    let mut other: Any = [];
+    if !(php::offset_isset(php::offset_coalesce(field ?? None, 'attributes'), 'autocomplete')) {
+        _oxblade_local_field = [php::array_set(field ?? None, ['attributes', 'autocomplete'], 'off')];
+    }
+    if !(php::offset_isset(php::offset_coalesce(other ?? None, 'attributes'), 'autocomplete')) {
+        other = php::array_set(other ?? None, ['attributes', 'autocomplete'], 'off');
+    }
+@endcode
+@json((if _oxblade_local_field.is_empty() { field } else { _oxblade_local_field[0] }))|@json(other)

@@ -1,0 +1,10 @@
+@code
+    let mut field: Any = { attributes: { [2]: 'ignore', title: 'Name' }, object: php::json_decode('{"2":"object"}') };
+    field = php::array_set(field ?? None, ['attributes', 'class'], php::offset_coalesce(php::offset_coalesce(field ?? None, 'attributes'), 'class') ?? 'form-control');
+@endcode
+@foreach([key, value] in php::collection_entries(php::offset_get(field, 'attributes')))
+    @if(php::is_string(key)){{ php::echo(key) }}="{{ php::echo(value) }}"@endif
+@endforeach
+@foreach([key, value] in php::collection_entries(php::offset_get(field, 'object')))
+    @if(php::is_string(key)){{ php::echo(key) }}="{{ php::echo(value) }}"@endif
+@endforeach

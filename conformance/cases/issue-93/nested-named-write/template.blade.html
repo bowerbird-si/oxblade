@@ -1,0 +1,5 @@
+@let(mut _oxblade_local_field: Any = [])@code
+    _oxblade_local_field = [php::array_set(field ?? None, ['wrapper', 'element'], 'div')];
+    _oxblade_local_field = [php::array_set(_oxblade_local_field[0] ?? None, ['wrapper', 'data-field-type'], php::offset_get(_oxblade_local_field[0], 'type'))];
+@endcode
+@json(_oxblade_local_field[0])

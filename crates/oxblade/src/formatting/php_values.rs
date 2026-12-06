@@ -73,11 +73,21 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "collection_pluck" => 2..=3, collection_pluck(args);
         "array_keys" => 1..=1, array_keys(args);
         "collection_entries" => 1..=1, {
-            let entries = array_entries(args)?;
             let mut limits = args.limits;
+            let input = args.value(0)?;
+            // A PHP object or iterator may yield a numeric-looking string key.
+            // Only PHP arrays coerce such keys to integers.
+            let object = matches!(input, Value::Object(_));
+            let entries = if object {
+                let entries = input.entries(limits.expansion)?;
+                limits.charge_work(entries.len())?;
+                entries
+            } else {
+                array_entries(args)?
+            };
             limits.charge_entries(entries.len().saturating_mul(3))?;
             Ok(Value::List(entries.into_iter().map(|(key, value)| {
-                Value::List(vec![normalize_key(key), value])
+                Value::List(vec![if object { key } else { normalize_key(key) }, value])
             }).collect()))
         };
         "collection_chunk" => 2..=3, collection_chunk(args);

@@ -625,6 +625,11 @@ fn wp72_variable_flow_matches_laravel() {
         "issue-93/conditional-nested-append",
         "issue-93/first-indexed-write",
         "issue-93/nested-string-offset",
+        "issue-93/nested-named-write",
+        "issue-93/nested-named-coalesce",
+        "issue-93/nested-named-conditional",
+        "issue-93/nested-named-foreach",
+        "issue-93/nested-named-attribute-keys",
     ]);
 }
 
@@ -632,6 +637,10 @@ fn wp72_variable_flow_matches_laravel() {
 fn wp72_unproven_writes_and_destructures_stay_pending() {
     for source in [
         "@php($a = ['xy'])@php($a[0][1] = $replacement)",
+        "@php($a = ['xy'])@php($a[0]['01'] = $replacement)",
+        "@php($a = ['xy'])@php($a[0][' +1 '] = $replacement)",
+        "@php($a = ['xy'])@php($a[0]['1x'] = $replacement)",
+        "@php($a = ['xy'])@php($a[0][$key] = $replacement)",
         "@php($i = 1)@php([$i, $fresh] = $values)",
     ] {
         let (_, report, _) = migration::migrate(source, "page.blade.php", &Config::default());

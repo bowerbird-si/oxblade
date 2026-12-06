@@ -1,0 +1,6 @@
+@let(mut _oxblade_local_widget: Any = [])@code
+    _oxblade_local_widget = [php::array_set(widget ?? None, ['wrapper', 'element'], php::offset_coalesce(php::offset_coalesce(widget ?? None, 'wrapper'), 'element') ?? 'div')];
+    _oxblade_local_widget = [php::array_set(_oxblade_local_widget[0] ?? None, ['wrapper', 'class'], php::offset_coalesce(php::offset_coalesce(_oxblade_local_widget[0] ?? None, 'wrapper'), 'class') ?? php::offset_coalesce(_oxblade_local_widget[0] ?? None, 'wrapperClass') ?? 'narrow')];
+    _oxblade_local_widget = [php::array_set(_oxblade_local_widget[0] ?? None, ['wrapper', 'class'], format('{} required', php::strval(php::offset_get(php::offset_get(_oxblade_local_widget[0], 'wrapper'), 'class'))))];
+@endcode
+@json(_oxblade_local_widget[0])

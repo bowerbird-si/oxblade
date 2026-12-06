@@ -1,0 +1,9 @@
+@let(mut _oxblade_local_details: Any = [])@code
+    let mut seen = '';
+    for (key, detail) in details {
+        seen = format('{}{}|', seen, php::strval(php::offset_coalesce(php::offset_coalesce((if _oxblade_local_details.is_empty() { details ?? None } else { _oxblade_local_details[0] }) ?? None, 0), 'class') ?? 'none'));
+        _oxblade_local_details = [php::array_set((if _oxblade_local_details.is_empty() { details ?? None } else { _oxblade_local_details[0] }) ?? None, [key, 'element'], php::offset_coalesce(detail ?? None, 'element') ?? 'span')];
+        _oxblade_local_details = [php::array_set(_oxblade_local_details[0] ?? None, [key, 'class'], php::offset_coalesce(detail ?? None, 'class') ?? 'text-reset')];
+    }
+@endcode
+@json((if _oxblade_local_details.is_empty() { details } else { _oxblade_local_details[0] }))|{{ seen }}
