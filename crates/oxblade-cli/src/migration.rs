@@ -332,6 +332,14 @@ impl Migration<'_> {
                     return raw.into();
                 }
                 if let Some(args) = args {
+                    if extension.is_none() && lower == "endfor" {
+                        if self.scope_boundary(&lower).as_deref() == Some("endwhile") {
+                            self.report.converted += 1;
+                            // Laravel's closer discards its operands.
+                            return "@endwhile".into();
+                        }
+                        return raw.into();
+                    }
                     if extension.is_none() && name.eq_ignore_ascii_case("php") {
                         return self.php_block(raw, &raw[args.clone()], offset);
                     }

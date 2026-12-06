@@ -612,5 +612,11 @@ fn wp72_variable_flow_matches_laravel() {
         "issue-93/nullable-loop-carried",
         "issue-93/foreach-key-value-alias",
         "issue-93/for-counter-reused",
+        "issue-93/conditional-index-json-shape",
+        "issue-93/conditional-nested-autovivification",
+        "issue-93/sparse-array-write",
+        "issue-93/for-body-mutated",
+        "issue-93/for-closer-spellings",
+        "issue-93/for-nonnumeric-update",
     ]);
 }

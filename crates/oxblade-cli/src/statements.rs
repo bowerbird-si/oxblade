@@ -147,6 +147,7 @@ impl Translator<'_> {
         if var == "_" {
             return var.into();
         }
+        self.write_counter(var);
         self.loop_header.fresh.insert(var.into());
         self.locals.insert(var.into());
         self.unset.remove(var);
@@ -284,9 +285,22 @@ impl Translator<'_> {
             let entry = self.scope();
             self.widen_loop_types(offset);
             let counter = self.expr(condition.lhs)?;
-            let advance =
-                self.store_local(&variable, &format!("php::add({}, {step})", counter.code));
-            let condition = self.loop_condition(test);
+            let numeric = counter.ty.is_numeric();
+            let update = match (numeric, increment) {
+                (false, Expression::UnaryPostfix(_) | Expression::UnaryPrefix(_)) => {
+                    let helper = if step > 0 { "inc" } else { "dec" };
+                    format!("php::{helper}({})", counter.code)
+                }
+                _ => format!("php::add({}, {step})", counter.code),
+            };
+            let advance = self.store_local(&variable, &update);
+            let condition = if numeric {
+                self.loop_condition(test)
+            } else {
+                // A mutated counter can become a nonnumeric string. PHP
+                // compares it lexically instead of requiring a numeric bound.
+                self.expr(test).map(|test| self.truth(test))
+            };
             self.restore(entry);
             let condition = condition?;
             self.loop_header.for_init = Some(format!("{init}; let mut {first} = true;"));
@@ -386,6 +400,15 @@ impl Translator<'_> {
         Ok(self.typed(format!("{}[{}]", base.wrap(90), key.code), Ty::Unknown))
     }
 
+    fn write_counter(&self, var: &str) {
+        if self.shadowed.contains(var) {
+            let mut widening = self.widening.borrow_mut();
+            if widening.hoisted.insert(var.to_owned()) {
+                widening.revision += 1;
+            }
+        }
+    }
+
     fn assign_type(&mut self, var: &str, ty: Ty) {
         self.locals.insert(var.to_owned());
         self.unset.remove(var);
@@ -408,6 +431,7 @@ impl Translator<'_> {
         let value = self.expr(a.rhs)?;
         if let Some(raw) = direct(a.lhs) {
             let var = name(raw);
+            self.write_counter(&var);
             let assign = a.operator.is_assign();
             if assign {
                 self.assign_type(&var, value.ty);
@@ -484,6 +508,11 @@ impl Translator<'_> {
         if !a.operator.is_assign() {
             return Err(UNSUPPORTED);
         }
+        if matches!(ungroup(a.lhs), Expression::ArrayAccess(_))
+            && let Some(write) = self.php_array_write(a.lhs, &value)?
+        {
+            return Ok(write);
+        }
         let mut setup = String::new();
         let write = match a.lhs {
             Expression::ArrayAppend(append) => {
@@ -511,14 +540,62 @@ impl Translator<'_> {
         Ok(with_write_setup(&setup, write))
     }
 
+    fn php_array_write(
+        &mut self,
+        target: &Expression<'_>,
+        value: &Value,
+    ) -> Result<Option<String>> {
+        let mut keys = Vec::new();
+        let mut root = target;
+        while let Expression::ArrayAccess(access) = ungroup(root) {
+            keys.push(access.index);
+            root = access.array;
+        }
+        let Some(raw) = direct(root) else {
+            return Ok(None);
+        };
+        let var = name(raw);
+        let array = self.optional_expr(root)?;
+        if !self.declared.contains(&var) || array.ty.is_php_collection() {
+            return Ok(None);
+        }
+        if array.ty == Ty::String {
+            return Err(Issue(
+                "string-offset",
+                "perform the PHP byte assignment in the view model. Oxblade strings do not support index writes",
+            ));
+        }
+        let keys = keys
+            .into_iter()
+            .rev()
+            .map(|index| self.expr(index).map(|index| index.code))
+            .collect::<Result<Vec<_>>>()?;
+        let root = format!("{} ?? None", array.wrap(21));
+        // The helper resolves the resulting list/map shape from the actual
+        // ordered PHP keys, including keys supplied at render time.
+        let result = format!(
+            "php::array_set({root}, [{}], {})",
+            keys.join(", "),
+            value.code
+        );
+        self.assign_type(&var, Ty::Unknown);
+        let mut widening = self.widening.borrow_mut();
+        if widening.flexible.insert(var.clone()) {
+            widening.revision += 1;
+        }
+        drop(widening);
+        Ok(Some(self.store_local(&var, &result)))
+    }
+
     fn increment(&mut self, operand: &Expression<'_>, increment: bool) -> Result<String> {
         if let Some(raw) = direct(operand) {
             let target = self.expr(operand)?;
             let var = name(raw);
+            self.write_counter(&var);
             if self.uses_local_slot(&var) {
-                let helper = if increment { "add" } else { "sub" };
+                let helper = if increment { "inc" } else { "dec" };
                 self.assign_type(&var, target.ty);
-                return Ok(self.store_local(&var, &format!("php::{helper}({}, 1)", target.code)));
+                return Ok(self.store_local(&var, &format!("php::{helper}({})", target.code)));
             }
             if target.ty == Ty::Number {
                 let helper = if increment { "add" } else { "sub" };

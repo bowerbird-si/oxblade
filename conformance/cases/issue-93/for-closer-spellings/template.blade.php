@@ -1,0 +1,1 @@
+@php($i = 8)@for($i = 0; $i < 2; $i++){{ $i }}@endfor|@for($i = 0; $i < 2; $i++){{ $i }}@endfor()

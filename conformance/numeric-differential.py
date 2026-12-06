@@ -91,6 +91,14 @@ FLOW_BODIES = {
     "for-new-counter-zero-or-more": '@for($i = (int)!$flag; $i < 1; $i++)<i>{{ $i }}</i>@endfor{{ $i }}',
     "for-counter-break-continue": '@php($i = 8)@for($i = 6; $i > 0; $i -= 2)@if($flag)@break @endif @continue @endfor{{ $i }}',
     "php-for-counter-reused": '@php $i = 8; for ($i = 1; $i <= 5; $i += 2) { if ($flag) { break; } continue; } @endphp\n{{ $i }}',
+    "conditional-index-json-shape": '@if($flag)@php($n = [5])@endif @php($n[0] = 4)@json($n)',
+    "conditional-nested-autovivification": '@if($flag)@php($n = [[5]])@endif @php($n[0][0] = 4)@json($n)',
+    "sparse-array-write": '@php($n = [5])@php($n[$flag ? 3 : 1] = 4)@json($n)',
+    "for-body-mutated": '@for($i = 0; $i < 4; $i++){{ $i }}@php($i++)@endfor',
+    "for-body-mutated-closer-args": '@for($i = 0; $i < 4; $i++){{ $i }}@php($i++)@endfor()',
+    "for-predeclared-closer-args": '@php($i = 8)@for($i = 0; $i < 2; $i++){{ $i }}@endfor()',
+    "for-nonnumeric-update": '@php($i = 8)@for($i = 0; $i < 2; $i++){{ $i }}@php($i = $flag ? "a" : "Az9")@endfor|{{ $i }}',
+    "php-for-body-mutated": '@php $seen = ""; for ($i = 0; $i < 4; $i++) { $seen = $seen . $i; $i++; } @endphp\n{{ $seen }}',
 }
 
 TOTAL = 64 * (len(BODIES) + len(FLOW_BODIES)) * len(PROFILES)

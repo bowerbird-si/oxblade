@@ -572,6 +572,16 @@ fn tiny_output_does_not_hide_traversal_cost() {
         ("PHP numeric prefix cast", "php::intval(numeric)", 400),
         ("PHP floating prefix cast", "php::floatval(numeric)", 400),
         ("PHP numeric arithmetic", "php::add(numeric, 1)", 400),
+        (
+            "PHP increment scans numeric strings",
+            "php::inc(numeric)",
+            400,
+        ),
+        (
+            "PHP indexed writes account for key length",
+            "php::array_set([], [numeric], 4).len()",
+            400,
+        ),
         ("PHP numeric ordering", "php::rel('<', numeric, 1)", 400),
         (
             "PHP spaceship",
