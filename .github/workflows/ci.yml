@@ -43,5 +43,7 @@ jobs:
         run: cargo run --locked -p oxblade-conformance --features render -- --check
       - name: Check Markdown dependency isolation
         run: scripts/check-markdown-dependencies
+      - name: Check checker and renderer agreement without Markdown
+        run: cargo test --locked -p oxblade --no-default-features --test wp44_checker markdown_signatures_match_the_render_feature
       - name: Check fuzz targets
         run: cargo check --manifest-path fuzz/Cargo.toml --locked --bins
