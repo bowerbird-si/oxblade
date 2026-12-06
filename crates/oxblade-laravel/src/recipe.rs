@@ -13,10 +13,7 @@ use laravel::{
     view::{Html, View, ViewFinder},
 };
 use laravel_core::{context::Internals, errors::report::PendingError};
-use oxblade::{
-    engine::{RenderBudget, RequestContext, SharedBudget},
-    loader::Source,
-};
+use oxblade::engine::{RenderBudget, RequestContext, SharedBudget};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -472,7 +469,7 @@ pub(crate) struct RecipeData {
     pub(crate) name: String,
     pub(crate) path: PathBuf,
     pub(crate) finder: Arc<ViewFinder>,
-    pub(crate) source: Source,
+    pub(crate) source: crate::finder::LocatedSource,
     pub(crate) config: Arc<Config>,
     pub(crate) block: Option<String>,
     pub(crate) plain_text: bool,
@@ -985,7 +982,7 @@ mod tests {
                     let Slot::Recorded(_, recipe) = &mut *slot else {
                         panic!("expected an untaken recipe");
                     };
-                    recipe.data.source.text = sentinel;
+                    recipe.data.source.source.text = sentinel;
                 }
                 assert_eq!(SNAPSHOTS.get(), before + 1);
                 assert!(weak.upgrade().is_some());

@@ -970,6 +970,22 @@ async fn selected_preparation_failure_still_spends_the_entry_unit() {
 #[cfg(feature = "mail")]
 #[tokio::test]
 async fn selected_mail_namespace_root_uses_its_original_lookup() {
+    check_mail_namespace_lookup(true, [("mail::receipt", "<root/>"), ("page", "<include/>")]).await;
+}
+
+#[cfg(feature = "mail")]
+#[tokio::test]
+async fn cached_mail_namespace_include_updates_with_the_lookup_that_supplied_its_bytes() {
+    check_mail_namespace_lookup(false, [("mail::receipt", "<root/>"), ("page", "<root/>")]).await;
+    check_mail_namespace_lookup(
+        false,
+        [("page", "<include/>"), ("mail::receipt", "<include/>")],
+    )
+    .await;
+}
+
+#[cfg(feature = "mail")]
+async fn check_mail_namespace_lookup(debug: bool, mounts: [(&str, &str); 2]) {
     let root = tempfile::tempdir().unwrap();
     write(
         root.path(),
@@ -985,6 +1001,7 @@ async fn selected_mail_namespace_root_uses_its_original_lookup() {
     let saved = Saved::default();
     let app = Application::configure()
         .for_testing(root.path())
+        .with_config(move |config, _| config.app.debug = debug)
         .with_providers(|providers| {
             let saved = saved.clone();
             providers.add(BladeServiceProvider::new(move |_| {
@@ -999,7 +1016,7 @@ async fn selected_mail_namespace_root_uses_its_original_lookup() {
         })
         .create();
     app.scope(async || {
-        for (page, expected) in [("mail::receipt", "<root/>"), ("page", "<include/>")] {
+        for (page, expected) in mounts {
             assert_eq!(view(page, ()).render().unwrap().as_str(), expected);
             let selection = saved.lock().unwrap().clone().unwrap();
             assert_eq!(

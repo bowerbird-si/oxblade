@@ -79,8 +79,14 @@ impl Cache {
 #[derive(Default)]
 pub(crate) struct Programs {
     identity: RegionIdentity,
-    sources: RwLock<HashMap<String, Source>>,
+    sources: RwLock<HashMap<String, LocatedSource>>,
     compiled: RwLock<HashMap<CompiledKey, Compiled>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LocatedSource {
+    pub(crate) source: Source,
+    root_lookup: bool,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -103,7 +109,8 @@ pub struct FinderLoader<'a> {
     locations: usize,
     debug: bool,
     root_name: Option<&'a str>,
-    root: Option<Source>,
+    root: Option<LocatedSource>,
+    root_cache_hits: RefCell<HashMap<String, Weak<str>>>,
     selected_root: RefCell<Option<(String, Source)>>,
     programs: Arc<Programs>,
     pub(crate) status: Rc<RenderStatus>,
@@ -152,7 +159,12 @@ impl<'a> FinderLoader<'a> {
         let programs = cache.for_finder(finder);
         let root = programs.source(name, debug, || {
             source()
-                .map(|text| Some(Source::new(path.to_string_lossy(), text.as_ref())))
+                .map(|text| {
+                    Some(LocatedSource {
+                        source: Source::new(path.to_string_lossy(), text.as_ref()),
+                        root_lookup: true,
+                    })
+                })
                 .map_err(|error| {
                     TemplateError::new("could not read Blade template", path).caused_by(error)
                 })
@@ -164,6 +176,7 @@ impl<'a> FinderLoader<'a> {
             root_name: Some(name),
             root,
             selected_root: RefCell::default(),
+            root_cache_hits: RefCell::default(),
             programs,
             status: Rc::default(),
             mail,
@@ -174,7 +187,7 @@ impl<'a> FinderLoader<'a> {
         name: &'a str,
         finder: &'a Arc<ViewFinder>,
         debug: bool,
-        root: Source,
+        root: LocatedSource,
         cache: &Cache,
         locations: usize,
     ) -> Self {
@@ -185,13 +198,14 @@ impl<'a> FinderLoader<'a> {
             root_name: Some(name),
             root: Some(root),
             selected_root: RefCell::default(),
+            root_cache_hits: RefCell::default(),
             programs: cache.for_finder(finder),
             status: Rc::default(),
             mail: MailFormat::Html,
         }
     }
 
-    pub(crate) fn recorded_source(&self) -> Option<Source> {
+    pub(crate) fn recorded_source(&self) -> Option<LocatedSource> {
         self.root.clone()
     }
 
@@ -210,6 +224,7 @@ impl<'a> FinderLoader<'a> {
             root_name: None,
             root: None,
             selected_root: RefCell::default(),
+            root_cache_hits: RefCell::default(),
             programs: cache.for_finder(finder),
             status: Rc::default(),
             mail: MailFormat::Html,
@@ -224,6 +239,7 @@ impl<'a> FinderLoader<'a> {
             root_name: None,
             root: None,
             selected_root: RefCell::default(),
+            root_cache_hits: RefCell::default(),
             programs: Arc::default(),
             status: Rc::default(),
             mail: MailFormat::Html,
@@ -319,8 +335,8 @@ impl Programs {
         &self,
         name: &str,
         debug: bool,
-        resolve: impl FnOnce() -> std::result::Result<Option<Source>, E>,
-    ) -> std::result::Result<Option<Source>, E> {
+        resolve: impl FnOnce() -> std::result::Result<Option<LocatedSource>, E>,
+    ) -> std::result::Result<Option<LocatedSource>, E> {
         let cache = &self.sources;
         if !debug
             && let Some(source) = cache
@@ -347,13 +363,23 @@ impl Loader for FinderLoader<'_> {
         self.find(name)?.ok_or_else(|| missing_view(name))
     }
 
-    fn region_root_lookup(&self, name: &str) -> bool {
-        self.root_name == Some(name)
+    fn region_source_uses_root_lookup(&self, name: &str, source: &Source) -> bool {
+        let matches = |loaded: &Source| Arc::ptr_eq(&loaded.text, &source.text);
+        (self.root_name == Some(name)
+            && self
+                .root
+                .as_ref()
+                .is_some_and(|root| root.root_lookup && matches(&root.source)))
             || self
                 .selected_root
                 .borrow()
                 .as_ref()
-                .is_some_and(|(key, _)| key == name)
+                .is_some_and(|(key, loaded)| key == name && matches(loaded))
+            || self
+                .root_cache_hits
+                .borrow()
+                .get(name)
+                .is_some_and(|cached| std::ptr::addr_eq(cached.as_ptr(), Arc::as_ptr(&source.text)))
     }
 
     fn load_region_source(&self, name: &str, root_lookup: bool) -> Result<Source> {
@@ -384,7 +410,7 @@ impl Loader for FinderLoader<'_> {
 
     fn find(&self, name: &str) -> Result<Option<Source>> {
         if Some(name) == self.root_name {
-            return Ok(self.root.clone());
+            return Ok(self.root.as_ref().map(|root| root.source.clone()));
         }
         if let Some((key, source)) = self.selected_root.borrow().as_ref()
             && key == name
@@ -404,12 +430,24 @@ impl Loader for FinderLoader<'_> {
         let source = self
             .programs
             .source(&key, self.debug || self.root_name.is_none(), || {
-                self.resolve(name)
+                self.resolve(name).map(|source| {
+                    source.map(|source| LocatedSource {
+                        source,
+                        root_lookup: false,
+                    })
+                })
             })?;
-        if source.is_some() && name == "mail::layout" {
-            self.status.used_mail_layout.set(true);
-        }
-        Ok(source)
+        Ok(source.map(|loaded| {
+            if name == "mail::layout" {
+                self.status.used_mail_layout.set(true);
+            }
+            if loaded.root_lookup {
+                self.root_cache_hits
+                    .borrow_mut()
+                    .insert(name.to_owned(), Arc::downgrade(&loaded.source.text));
+            }
+            loaded.source
+        }))
     }
 
     fn compile(

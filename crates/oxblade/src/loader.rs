@@ -204,6 +204,12 @@ pub trait Loader {
         false
     }
 
+    /// Records the origin of the exact source used by a bound selection.
+    #[doc(hidden)]
+    fn region_source_uses_root_lookup(&self, name: &str, _source: &Source) -> bool {
+        self.region_root_lookup(name)
+    }
+
     /// Reopens a bound selection using the same lookup that minted it.
     #[doc(hidden)]
     fn load_region_source(&self, name: &str, _root_lookup: bool) -> Result<Source> {

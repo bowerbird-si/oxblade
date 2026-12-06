@@ -139,7 +139,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     .map(|identity| crate::region::BoundRegion {
                         identity,
                         plain_text: self.env.is_plain_text(),
-                        root_lookup: self.env.loader.region_root_lookup(key),
+                        root_lookup: self
+                            .env
+                            .loader
+                            .region_source_uses_root_lookup(key, directive_source.source),
                     }),
                 view: TrustedViewKey(Arc::clone(key)),
                 source_revision,

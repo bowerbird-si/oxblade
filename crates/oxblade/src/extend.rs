@@ -357,7 +357,7 @@ impl Site {
 }
 
 pub(crate) struct DirectiveSource<'a> {
-    source: &'a Source,
+    pub(crate) source: &'a Source,
     pub(crate) loader_key: Option<&'a str>,
     revision: OnceCell<blake3::Hash>,
 }
