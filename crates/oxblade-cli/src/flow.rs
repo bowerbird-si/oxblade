@@ -129,7 +129,7 @@ impl Translator<'_> {
         }
         for var in &self.declared {
             let at = |path: &Scope| path.variables.get(var).copied().unwrap_or(Ty::Unknown);
-            let tracked = |ty: Ty| ty.is_numeric() || ty == Ty::None;
+            let tracked = |ty: Ty| ty.is_numeric() || matches!(ty, Ty::None | Ty::Array);
             if numeric_only
                 && !self.widening.borrow().hoisted.contains(var)
                 && !self.variables.get(var).copied().is_some_and(tracked)
@@ -185,7 +185,19 @@ impl Translator<'_> {
                     continue;
                 };
                 if control.fresh.contains(var)
-                    || !(entered.is_numeric() || matches!(entered, Ty::String | Ty::None))
+                    || !(entered.is_numeric()
+                        || matches!(
+                            entered,
+                            Ty::String | Ty::None | Ty::List | Ty::Map | Ty::Array
+                        ))
+                {
+                    continue;
+                }
+                if matches!(entered, Ty::List | Ty::Map)
+                    && !control
+                        .continues
+                        .iter()
+                        .any(|edge| edge.variables.get(var) == Some(&Ty::Array))
                 {
                     continue;
                 }
@@ -199,6 +211,10 @@ impl Translator<'_> {
                     // type widens to Number, and a nonnumeric join to PhpValue.
                     ty = if ty == next {
                         ty
+                    } else if matches!(ty, Ty::List | Ty::Map | Ty::Array)
+                        && matches!(next, Ty::List | Ty::Map | Ty::Array)
+                    {
+                        Ty::Array
                     } else if !ty.is_numeric() || !next.is_numeric() {
                         Ty::PhpValue
                     } else {

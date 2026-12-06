@@ -1,0 +1,1 @@
+@let(mut a: Any = [5])@code(a = php::array_set(a ?? None, [3], 4))@foreach([k, v] in php::collection_entries(a)){{ if [k].contains_strict(3) { 'Y' } else { 'N' } }}@endforeach

@@ -15,6 +15,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Preserve PHP key types after sparse array writes and keep list-only operations
+  available after writes to index zero. Migrated positional destructuring
+  updates existing locals without shadowing them (#93).
+
 - Preserve PHP list and sparse-array shapes after migrated offset writes,
   and preserve for-loop counter updates made inside the body. Converted
   while loops accept both source spellings of the for closer (#93).

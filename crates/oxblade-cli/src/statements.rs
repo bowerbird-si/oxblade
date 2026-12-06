@@ -9,7 +9,7 @@ use crate::{
     flow::{Control, Jump, Scope},
     php::{
         IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value, bytes, direct,
-        literal_items, name, ungroup,
+        literal_items, literal_string, name, ungroup,
     },
 };
 
@@ -93,7 +93,7 @@ impl Translator<'_> {
                     }
                 }
                 let key_pattern = self.foreach_pattern(&key_pattern, &declared, source, None);
-                if collection.ty.is_php_collection()
+                if (collection.ty.is_php_collection() || collection.ty == Ty::Array)
                     && direct(key)
                         .is_some_and(|key| declared.contains(&name(key)) || body.observes_key(key))
                 {
@@ -508,83 +508,176 @@ impl Translator<'_> {
         if !a.operator.is_assign() {
             return Err(UNSUPPORTED);
         }
-        if matches!(ungroup(a.lhs), Expression::ArrayAccess(_))
-            && let Some(write) = self.php_array_write(a.lhs, &value)?
-        {
-            return Ok(write);
-        }
-        let mut setup = String::new();
-        let write = match a.lhs {
+        match ungroup(a.lhs) {
+            Expression::ArrayAccess(_) => self.php_array_write(a.lhs, false, a.rhs, &value),
             Expression::ArrayAppend(append) => {
-                let list = self.write_target(append.array, &mut setup, "[]")?;
-                format!("{}.push({})", list.wrap(90), value.code)
-            }
-            Expression::ArrayAccess(access) => {
-                let base = self.write_target(access.array, &mut setup, "{}")?;
-                let key = self.expr(access.index)?;
-                if base.ty == Ty::Map && key.ty == Ty::String {
-                    // A PHP associative assignment may insert a field not
-                    // present in the record inferred from the map literal.
-                    format!("{}.insert({}, {})", base.wrap(90), key.code, value.code)
-                } else {
-                    let target = self.write_index(&base, &key)?;
-                    format!("{} = {}", target.code, value.code)
+                if direct(append.array).is_some_and(|raw| {
+                    let var = name(raw);
+                    self.declared.contains(&var) && self.variables.get(&var) == Some(&Ty::List)
+                }) {
+                    let mut setup = String::new();
+                    let list = self.write_target(append.array, &mut setup, "[]")?;
+                    return Ok(with_write_setup(
+                        &setup,
+                        format!("{}.push({})", list.wrap(90), value.code),
+                    ));
                 }
+                self.php_array_write(append.array, true, a.rhs, &value)
             }
-            Expression::List(_) | Expression::Array(_) => {
-                let binding = self.pattern(a.lhs)?;
-                format!("let {binding} = {}", value.code)
-            }
+            Expression::List(_) | Expression::Array(_) => self.destructure(a, &value),
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    fn destructure(&mut self, a: &Assignment<'_>, value: &Value) -> Result<String> {
+        if !destructuring_reuses_local(a.lhs, &self.declared) {
+            return Ok(format!(
+                "let {} = {}",
+                self.pattern(ungroup(a.lhs))?,
+                value.code
+            ));
+        }
+        let elements = match ungroup(a.lhs) {
+            Expression::List(target) => &target.elements,
+            Expression::Array(target) => &target.elements,
             _ => return Err(UNSUPPORTED),
         };
-        Ok(with_write_setup(&setup, write))
+        let targets = elements
+            .iter()
+            .map(|element| match element {
+                ArrayElement::Value(v) => direct(v.value).map(name).map(Some).ok_or(UNSUPPORTED),
+                ArrayElement::Missing(_) => Ok(None),
+                _ => Err(UNSUPPORTED),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let issue = || {
+            Issue(
+                "php-raw",
+                "destructure into distinct existing locals from an equally long positional array, or expand the PHP assignment manually",
+            )
+        };
+        let source = match ungroup(a.rhs) {
+            Expression::Array(array) => &array.elements,
+            Expression::LegacyArray(array) => &array.elements,
+            _ => return Err(issue()),
+        };
+        let mut distinct = BTreeSet::new();
+        if source.len() != targets.len()
+            || !targets
+                .iter()
+                .flatten()
+                .all(|var| self.declared.contains(var) && distinct.insert(var.clone()))
+            || !source
+                .iter()
+                .all(|item| matches!(item, ArrayElement::Value(_)))
+        {
+            return Err(issue());
+        }
+        let captured = self.fresh_binding("_oxblade_destructure");
+        let types = source
+            .iter()
+            .map(|item| match item {
+                ArrayElement::Value(item) => self.expr(item.value).map(|value| value.ty),
+                _ => Err(issue()),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut code = format!("if true {{ let {captured} = {}; ", value.code);
+        for (index, (var, ty)) in targets.into_iter().zip(types).enumerate() {
+            if let Some(var) = var {
+                self.write_counter(&var);
+                self.assign_type(&var, ty);
+                self.flexible_binding(&var);
+                code.push_str(&self.store_local(&var, &format!("{captured}[{index}]")));
+                code.push_str("; ");
+            }
+        }
+        code.push('}');
+        Ok(code)
+    }
+
+    fn flexible_binding(&self, var: &str) {
+        let mut widening = self.widening.borrow_mut();
+        if widening.flexible.insert(var.into()) {
+            widening.revision += 1;
+        }
     }
 
     fn php_array_write(
         &mut self,
         target: &Expression<'_>,
+        append: bool,
+        rhs: &Expression<'_>,
         value: &Value,
-    ) -> Result<Option<String>> {
+    ) -> Result<String> {
         let mut keys = Vec::new();
         let mut root = target;
         while let Expression::ArrayAccess(access) = ungroup(root) {
-            keys.push(access.index);
+            keys.push(self.expr(access.index)?);
             root = access.array;
         }
         let Some(raw) = direct(root) else {
-            return Ok(None);
+            return Err(UNSUPPORTED);
         };
         let var = name(raw);
         let array = self.optional_expr(root)?;
-        if !self.declared.contains(&var) || array.ty.is_php_collection() {
-            return Ok(None);
+        if array.ty.is_php_collection() {
+            return Err(UNSUPPORTED);
         }
         if array.ty == Ty::String {
             return Err(Issue(
                 "string-offset",
-                "perform the PHP byte assignment in the view model. Oxblade strings do not support index writes",
+                "perform the PHP byte assignment in the view model. Oxblade strings do not support general index writes",
             ));
         }
+        // A nested receiver can be an array, null, or a string. Only the
+        // narrow byte-write form below is implemented for string receivers.
+        if !append && keys.len() > 1 {
+            let one_ascii_byte = value.code.parse::<u8>().is_ok_and(|digit| digit < 10)
+                || literal_string(ungroup(rhs))
+                    .is_some_and(|text| text.len() == 1 && text.is_ascii());
+            if !one_ascii_byte || !keys.first().is_some_and(|key| key.ty == Ty::Int) {
+                return Err(Issue(
+                    "string-offset",
+                    "prove the nested receiver is an array or use a literal ASCII byte at an integer offset",
+                ));
+            }
+        }
+        if keys.iter().any(|key| key.ty.is_collection()) {
+            return Err(UNSUPPORTED);
+        }
+        if !self.declared.contains(&var) {
+            let mut widening = self.widening.borrow_mut();
+            if widening.hoisted.insert(var.clone()) {
+                widening.revision += 1;
+            }
+        }
+        // Index zero never makes an existing list sparse, even if it is
+        // empty. Retain the list proof for downstream list-only functions.
+        let ty = if array.ty == Ty::List
+            && (keys
+                .last()
+                .is_some_and(|key| key.ty == Ty::Int && key.code == "0")
+                || append && keys.is_empty())
+        {
+            Ty::List
+        } else {
+            Ty::Array
+        };
         let keys = keys
             .into_iter()
             .rev()
-            .map(|index| self.expr(index).map(|index| index.code))
-            .collect::<Result<Vec<_>>>()?;
-        let root = format!("{} ?? None", array.wrap(21));
-        // The helper resolves the resulting list/map shape from the actual
-        // ordered PHP keys, including keys supplied at render time.
+            .map(|key| key.code)
+            .collect::<Vec<_>>();
+        let helper = if append { "array_append" } else { "array_set" };
         let result = format!(
-            "php::array_set({root}, [{}], {})",
+            "php::{helper}({} ?? None, [{}], {})",
+            array.wrap(21),
             keys.join(", "),
-            value.code
+            value.code,
         );
-        self.assign_type(&var, Ty::Unknown);
-        let mut widening = self.widening.borrow_mut();
-        if widening.flexible.insert(var.clone()) {
-            widening.revision += 1;
-        }
-        drop(widening);
-        Ok(Some(self.store_local(&var, &result)))
+        self.assign_type(&var, ty);
+        self.flexible_binding(&var);
+        Ok(self.store_local(&var, &result))
     }
 
     fn increment(&mut self, operand: &Expression<'_>, increment: bool) -> Result<String> {
@@ -900,6 +993,22 @@ impl Translator<'_> {
             exit,
         ))
     }
+}
+
+fn destructuring_reuses_local(target: &Expression<'_>, declared: &BTreeSet<String>) -> bool {
+    if let Some(raw) = direct(target) {
+        return declared.contains(&name(raw));
+    }
+    let entries = match ungroup(target) {
+        Expression::Array(array) => &array.elements,
+        Expression::List(list) => &list.elements,
+        _ => return false,
+    };
+    entries.iter().any(|entry| match entry {
+        ArrayElement::Value(entry) => destructuring_reuses_local(entry.value, declared),
+        ArrayElement::KeyValue(entry) => destructuring_reuses_local(entry.value, declared),
+        _ => false,
+    })
 }
 
 fn with_write_setup(setup: &str, write: String) -> String {
