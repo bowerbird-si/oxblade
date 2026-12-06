@@ -373,7 +373,7 @@ fn wp67_migrated_row_arithmetic_matches_laravel() {
 #[test]
 fn wp67_emits_explicit_php_arithmetic_and_comparisons() {
     let (output, report, _) = migration::migrate(
-        "{{ $a + $b }} {{ $a - $b }} {{ $a * $b }} {{ $a / $b }} {{ $a % $b }} {{ -$a }} {{ +$b }} \
+        "{{ $a + $b }} {{ $a - $b }} {{ $a * $b }} {{ $a / $b }} {{ $a % $b }} {{ -$b }} {{ +$b }} {{ -$a }} \
          @if($a < $b || $a <= 2 || 1.0 > 2 || '3' >= '2' || $a == 2 || $b != '2.5') yes @endif",
         "operators.blade.php",
         &Config {
@@ -392,7 +392,8 @@ fn wp67_emits_explicit_php_arithmetic_and_comparisons() {
         "php::mul(a, b)",
         "php::div(a, b)",
         "php::rem(a, b)",
-        "php::neg(a)",
+        "php::neg(b)",
+        "{{ -a }}",
         "php::pos(b)",
         "php::rel('<', a, b)",
         "a <= 2",
@@ -403,6 +404,70 @@ fn wp67_emits_explicit_php_arithmetic_and_comparisons() {
     ] {
         assert!(output.contains(expected), "missing {expected} in {output}");
     }
+}
+
+#[test]
+fn wp67_converted_comparisons_match_laravel() {
+    check_migrated_fixtures(["issue-31/converted-comparisons"]);
+
+    let (output, report, _) = migration::migrate(
+        "{{ '2' <=> '10' }} {{ 2 <=> '3' }} {{ 2.0 <=> 2 }}",
+        "comparisons.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.pending, 0, "{output}");
+    assert_eq!(
+        output,
+        "{{ php::spaceship('2', '10') }} {{ php::spaceship(2, '3') }} {{ php::spaceship(2.0, 2) }}"
+    );
+}
+
+#[test]
+fn wp67_typed_integer_arithmetic_keeps_loop_initializers_and_bounds() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let (output, report, _) = migration::migrate(
+        "@for($i = $a + 0; $i < $a * 3 - 1; $i++){{ $i }}@endfor",
+        "typed-loop.blade.php",
+        &Config {
+            types: [("a".into(), crate::php::Ty::Int)].into(),
+            ..Config::default()
+        },
+    );
+    assert_eq!(report.pending, 0, "{output}");
+    assert!(output.contains("i in a + 0..a * 3 - 1"), "{output}");
+    let env = Environment::builder(MemoryLoader::new().view("page", output)).build();
+    assert_eq!(
+        env.render_json("page", &serde_json::json!({"a": 2}))
+            .unwrap(),
+        "234"
+    );
+}
+
+#[test]
+fn wp67_pending_markers_do_not_increase_from_v033() {
+    let baseline: std::collections::BTreeMap<_, usize> =
+        include_str!("../../tests/fixtures/wp67-pending-v0.3.3.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let (id, count) = line.split_once('\t').unwrap();
+                (id, count.parse().unwrap())
+            })
+            .collect();
+    let mut increases = Vec::new();
+    for mut case in load_cases(&default_cases_dir()).unwrap() {
+        let before = baseline.get(case.id.as_str()).copied().unwrap_or(0);
+        let after = migrate_case(&mut case);
+        if after != before {
+            let change = format!("{}: {before} -> {after}", case.id);
+            eprintln!("{change}");
+            if after > before {
+                increases.push(change);
+            }
+        }
+    }
+    assert!(increases.is_empty(), "{}", increases.join("\n"));
 }
 
 #[test]

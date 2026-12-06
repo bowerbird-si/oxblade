@@ -574,6 +574,16 @@ fn tiny_output_does_not_hide_traversal_cost() {
         ("PHP numeric arithmetic", "php::add(numeric, 1)", 400),
         ("PHP numeric ordering", "php::rel('<', numeric, 1)", 400),
         (
+            "PHP spaceship",
+            "php::spaceship(numeric, nonzero_tail)",
+            400,
+        ),
+        (
+            "PHP string equality",
+            "php::loose_eq(numeric, nonzero_tail)",
+            400,
+        ),
+        (
             "native range bound",
             "@for(i in numeric..2){{ i }}@endfor",
             400,

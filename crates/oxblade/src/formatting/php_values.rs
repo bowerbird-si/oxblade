@@ -153,8 +153,8 @@ fn loose_eq(left: &PhpView<'_>, right: &PhpView<'_>, limits: CallLimits<'_>) -> 
             if limits.equal_text(a, b)? {
                 return Ok(true);
             }
-            numeric_work::charge(a, true, limits)?;
-            numeric_work::charge(b, true, limits)?;
+            return php_migration::numeric::compare_strings(a, b, limits)
+                .map(std::cmp::Ordering::is_eq);
         }
         (Int(_), String(text)) | (String(text), Int(_)) => {
             numeric_work::charge(text, true, limits)?

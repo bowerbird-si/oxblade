@@ -1,0 +1,3 @@
+@foreach (pair in pairs)
+    {{ php::spaceship(pair[0], pair[1]) }} {{ if php::rel('<', pair[0], pair[1]) { 'LT' } else { '-' } }} {{ if php::loose_eq(pair[0], pair[1]) { 'EQ' } else { '-' } }} {{ if !php::loose_eq(pair[0], pair[1]) { 'NE' } else { '-' } }}
+@endforeach

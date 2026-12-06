@@ -161,6 +161,13 @@ impl Ty {
         }
     }
 
+    fn needs_php_number(self) -> bool {
+        matches!(
+            self,
+            Self::Unknown | Self::PhpValue | Self::Number | Self::String
+        )
+    }
+
     /// Check whether equality is identical under Rust and PHP's loose comparison.
     pub(crate) fn same_scalar_equality(self, other: Self) -> bool {
         self == other && matches!(self, Self::Bool | Self::Int | Self::Float | Self::None)
@@ -1047,14 +1054,26 @@ impl<'a> Translator<'a> {
                     Value::new(format!("!({condition})"), Ty::Bool).at(80)
                 }
             }
-            Plus(_) if matches!(value.ty, Ty::Int | Ty::Float | Ty::Number) => value,
-            Plus(_) => Value::new(format!("php::pos({})", value.code), Ty::Number),
-            Negation(_)
-                if value.ty == Ty::Float || literal_int(&value).is_some_and(|n| n != i64::MIN) =>
-            {
-                Value::new(format!("-{}", value.wrap(81)), value.ty).at(80)
+            Plus(_) | Negation(_) if value.ty.needs_php_number() => {
+                let helper = if matches!(u.operator, Plus(_)) {
+                    "pos"
+                } else {
+                    "neg"
+                };
+                Value::new(format!("php::{helper}({})", value.code), Ty::Number)
             }
-            Negation(_) => Value::new(format!("php::neg({})", value.code), Ty::Number),
+            Plus(_) | Negation(_) => {
+                let value = if matches!(value.ty, Ty::Int | Ty::Float) {
+                    value
+                } else {
+                    self.cast(value, Ty::Float)
+                };
+                if matches!(u.operator, Plus(_)) {
+                    value
+                } else {
+                    Value::new(format!("-{}", value.wrap(81)), value.ty).at(80)
+                }
+            }
             IntCast(..) | IntegerCast(..) => self.cast(value, Ty::Int),
             FloatCast(..) | DoubleCast(..) | RealCast(..) => self.cast(value, Ty::Float),
             BoolCast(..) | BooleanCast(..) => Value::new(self.truth(value), Ty::Bool).at(30),
@@ -1172,15 +1191,16 @@ impl<'a> Translator<'a> {
                     .at(if negate { 80 } else { 90 }));
                 }
             }
-            LessThan(_)
-            | LessThanOrEqual(_)
-            | GreaterThan(_)
-            | GreaterThanOrEqual(_)
-            | Spaceship(_) => {
+            Spaceship(_) => {
+                return Ok(Value::new(
+                    format!("php::spaceship({}, {})", left.code, right.code),
+                    Ty::Int,
+                ));
+            }
+            LessThan(_) | LessThanOrEqual(_) | GreaterThan(_) | GreaterThanOrEqual(_) => {
                 let numeric = |ty| matches!(ty, Ty::Int | Ty::Float);
                 let dynamic = |ty| matches!(ty, Ty::Unknown | Ty::PhpValue | Ty::String);
                 if loop_comparison
-                    && !matches!(b.operator, Spaceship(_))
                     && ((numeric(left.ty) && dynamic(right.ty))
                         || (dynamic(left.ty) && numeric(right.ty)))
                 {
@@ -1194,20 +1214,6 @@ impl<'a> Translator<'a> {
                         Ty::Bool,
                     )
                     .at(40));
-                }
-                if matches!(b.operator, Spaceship(_)) {
-                    if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
-                        self.warn(format!("Declare operand types for {} in [types]. Rust ordering needs compatible types.", self.raw(b)));
-                    }
-                    if numeric(left.ty) && numeric(right.ty) && left.ty != right.ty {
-                        left = self.cast(left, Ty::Float);
-                        right = self.cast(right, Ty::Float);
-                    }
-                    return Ok(Value::new(
-                        format!("{}.cmp({}) as i8", left.wrap(90), right.code),
-                        Ty::Int,
-                    )
-                    .at(75));
                 }
                 let op = self.raw(&b.operator);
                 if left.ty != right.ty || !numeric(left.ty) {
@@ -1291,16 +1297,7 @@ impl<'a> Translator<'a> {
                     }
                     _ => return Err(UNSUPPORTED),
                 };
-                let literal_result =
-                    literal_int(&left)
-                        .zip(literal_int(&right))
-                        .and_then(|(left, right)| match b.operator {
-                            Addition(_) => left.checked_add(right),
-                            Subtraction(_) => left.checked_sub(right),
-                            Multiplication(_) => left.checked_mul(right),
-                            _ => None,
-                        });
-                if literal_result.is_none() {
+                if left.ty.needs_php_number() || right.ty.needs_php_number() {
                     let ty = if matches!(b.operator, Modulo(_)) {
                         Ty::Int
                     } else {
@@ -1311,9 +1308,21 @@ impl<'a> Translator<'a> {
                         ty,
                     ));
                 }
+                // Keep the 0.3.3 lowering and static types on the typed path.
+                let ty = if matches!(b.operator, Modulo(_))
+                    || (!matches!(b.operator, Division(_))
+                        && left.ty == Ty::Int
+                        && right.ty == Ty::Int)
+                {
+                    Ty::Int
+                } else {
+                    Ty::Float
+                };
+                left = self.cast(left, ty);
+                right = self.cast(right, ty);
                 (
                     op,
-                    Ty::Int,
+                    ty,
                     if matches!(b.operator, Addition(_) | Subtraction(_)) {
                         50
                     } else {
@@ -1620,14 +1629,6 @@ pub(crate) fn member_name<'a>(member: &ClassLikeMemberSelector<'a>) -> Result<&'
             "php-raw",
             "choose a fixed Rust field or method or compute the lookup in the view model. PHP dynamic dispatch has no direct equivalent",
         )),
-    }
-}
-
-fn literal_int(value: &Value) -> Option<i64> {
-    if value.ty == Ty::Int {
-        value.code.parse().ok()
-    } else {
-        None
     }
 }
 

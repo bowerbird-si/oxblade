@@ -134,6 +134,84 @@ pub(super) fn relation<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     Ok(Value::Bool(order.is_some_and(matches)))
 }
 
+/// Return PHP's three-way comparison result for scalar operands.
+pub(super) fn spaceship<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let order = compare(operand(args, 0)?, operand(args, 1)?, args.limits)?;
+    // PHP's spaceship evaluates to 1 for an unordered comparison with NaN.
+    Ok(Value::Int(order.unwrap_or(Ordering::Greater) as i64))
+}
+
+/// Compare PHP strings, preserving the original bytes for overflow tie-breaks.
+pub(in crate::formatting) fn compare_strings(
+    left: &str,
+    right: &str,
+    limits: CallLimits<'_>,
+) -> Result<Ordering> {
+    let numeric = || -> Result<Option<Ordering>> {
+        let Some(a) = numeric_work::number(left, limits)? else {
+            return Ok(None);
+        };
+        let Some(b) = numeric_work::number(right, limits)? else {
+            return Ok(None);
+        };
+        use PhpNumber::{Float, Int};
+        Ok(match (a, b) {
+            (Int(a), Int(b)) => Some(a.cmp(&b)),
+            (Int(a), Float(b)) => match overflow_direction(right, limits)? {
+                Some(direction) => Some(direction.reverse()),
+                None => (a as f64).partial_cmp(&b),
+            },
+            (Float(a), Int(b)) => match overflow_direction(left, limits)? {
+                Some(direction) => Some(direction),
+                None => a.partial_cmp(&(b as f64)),
+            },
+            (Float(a), Float(b)) => {
+                let order = a.partial_cmp(&b);
+                if order == Some(Ordering::Equal) {
+                    if !a.is_finite() {
+                        return Ok(None);
+                    }
+                    if let Some(direction) = overflow_direction(left, limits)?
+                        && overflow_direction(right, limits)? == Some(direction)
+                    {
+                        return Ok(None);
+                    }
+                }
+                order
+            }
+        })
+    };
+    match numeric()? {
+        Some(order) => Ok(order),
+        None => text_work::compare(left.as_bytes(), right.as_bytes(), limits),
+    }
+}
+
+// For a string already classified as a float, PHP retains integer overflow
+// metadata if it saw 20 significant integer digits before any decimal point
+// or exponent. A 19-digit float also carries it if it used integer syntax,
+// including the signed minimum with trailing whitespace.
+fn overflow_direction(text: &str, limits: CallLimits<'_>) -> Result<Option<Ordering>> {
+    limits.charge_work(text.len())?;
+    let token = text.trim_matches(|c| matches!(c, ' ' | '\t'..='\r'));
+    let magnitude = token.strip_prefix(['-', '+']).unwrap_or(token);
+    let significant = magnitude.trim_start_matches('0');
+    let digits = significant
+        .bytes()
+        .take(20)
+        .take_while(u8::is_ascii_digit)
+        .count();
+    Ok(
+        (digits == 20 || (digits == 19 && significant.len() == 19)).then_some({
+            if token.starts_with('-') {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        }),
+    )
+}
+
 fn compare(
     left: PhpKind<'_>,
     right: PhpKind<'_>,
@@ -145,6 +223,7 @@ fn compare(
         |a: &str, b: &str| text_work::compare(a.as_bytes(), b.as_bytes(), limits).map(Some);
     let truth = |kind| php::boolval(&super::super::php_values::PhpView::Scalar(kind));
     match (left, right) {
+        (String(a), String(b)) => return compare_strings(a, b, limits).map(Some),
         (Bool(_), _) | (_, Bool(_)) => return Ok(Some(truth(left).cmp(&truth(right)))),
         (Null, String(b)) => return text_order("", b),
         (String(a), Null) => return text_order(a, ""),
@@ -155,28 +234,16 @@ fn compare(
     let a = number(left, limits)?;
     let b = number(right, limits)?;
     match (a, b) {
-        (Some(a), Some(b)) => {
-            if let (String(left), String(right)) = (left, right) {
-                // When both operands are strings, PHP avoids false equality from
-                // rounding over-wide integer strings to the same double.
-                return compare_numeric_strings(left, a, right, b, limits);
-            }
-            Ok(compare_numbers(a, b))
-        }
-        (Some(a), None) => match (left, right) {
-            (String(a), String(b)) => text_order(a, b),
-            (_, String(b)) => text_order(&php::echo(a), b),
+        (Some(a), Some(b)) => Ok(compare_numbers(a, b)),
+        (Some(a), None) => match right {
+            String(b) => text_order(&php::echo(a), b),
             _ => Ok(None),
         },
-        (None, Some(b)) => match (left, right) {
-            (String(a), String(b)) => text_order(a, b),
-            (String(a), _) => text_order(a, &php::echo(b)),
+        (None, Some(b)) => match left {
+            String(a) => text_order(a, &php::echo(b)),
             _ => Ok(None),
         },
-        (None, None) => match (left, right) {
-            (String(a), String(b)) => text_order(a, b),
-            _ => Ok(None),
-        },
+        (None, None) => Ok(None),
     }
 }
 
@@ -184,40 +251,6 @@ fn compare_numbers(left: PhpNumber, right: PhpNumber) -> Option<Ordering> {
     match (left, right) {
         (PhpNumber::Int(a), PhpNumber::Int(b)) => Some(a.cmp(&b)),
         _ => left.as_f64().partial_cmp(&right.as_f64()),
-    }
-}
-
-fn compare_numeric_strings(
-    left: &str,
-    a: PhpNumber,
-    right: &str,
-    b: PhpNumber,
-    limits: CallLimits<'_>,
-) -> Result<Option<Ordering>> {
-    use PhpNumber::{Float, Int};
-
-    let overwide_integer = |text: &str| -> Result<bool> {
-        limits.charge_work(text.len())?;
-        Ok(!text.contains(['.', 'e', 'E']))
-    };
-    match (a, b) {
-        (Int(_), Float(b)) if overwide_integer(right)? => Ok(Some(if b.is_sign_negative() {
-            Ordering::Greater
-        } else {
-            Ordering::Less
-        })),
-        (Float(a), Int(_)) if overwide_integer(left)? => Ok(Some(if a.is_sign_negative() {
-            Ordering::Less
-        } else {
-            Ordering::Greater
-        })),
-        (Float(a), Float(b))
-            if a == b
-                && (!a.is_finite() || (overwide_integer(left)? && overwide_integer(right)?)) =>
-        {
-            text_work::compare(left.as_bytes(), right.as_bytes(), limits).map(Some)
-        }
-        _ => Ok(compare_numbers(a, b)),
     }
 }
 

@@ -21,10 +21,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
-- Migrated Blade arithmetic keeps integer numeric strings as integers, promotes integer
-  overflow to float, and compares mixed numbers and numeric strings with PHP 8 semantics.
-  This fixes row labels in components passed a literal `rows="2"` attribute (#31).
-  Native Rust Blade operators are unchanged.
+- Fix row labels in migrated Blade components passed a literal `rows="2"` attribute (#31).
+  Helpers for untyped or string arithmetic preserve integer numeric strings and promote
+  integer overflow to float. Typed arithmetic keeps its previous conversion. Converted
+  scalar comparisons, including `<=>`, distinguish large numeric strings when PHP
+  compares their original bytes. Native Rust Blade operators are unchanged.
 
 ## [0.3.3] - 2026-12-06
 

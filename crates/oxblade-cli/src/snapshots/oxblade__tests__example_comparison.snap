@@ -231,7 +231,7 @@ GENERATED (0 TODOs)
 EXPECTED
 <p>{{ if a == b { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ x.cmp(y) as i8 }}</p>
 GENERATED (0 TODOs)
-<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ x.cmp(y) as i8 }}</p>
+<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ php::spaceship(x, y) }}</p>
 
 21.0 Casts
 EXPECTED

@@ -121,7 +121,7 @@ expression: snapshot
 <p>{{ format('Hello {}!', php::strval(name)) }} · {{ format('Welcome to {}', php::strval(city)) }} · {{ php::sprintf('%s has %d coworkings', city, count) }} · {{ format('{} ({})', php::strval(city), php::strval(count)) }}</p>
 
 === 20.0 Comparisons, strict and loose ===
-<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ x.cmp(y) as i8 }}</p>
+<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ php::spaceship(x, y) }}</p>
 
 === 21.0 Casts ===
 <p>{{ php::intval(size) }} · {{ php::intval('12abc') }} · {{ php::echo(php::floatval(price)) }} · {{ if php::boolval(zero) { 'yes' } else { 'no' } }} · {{ php::strval(count) }}</p>

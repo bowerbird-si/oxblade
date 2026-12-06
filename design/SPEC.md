@@ -998,10 +998,12 @@ What a migrated template needs from PHP, it gets explicitly, and the CLI decides
 
 | PHP | Migrated Rust Blade |
 | --- | --- |
-| `$a / $b` (PHP gives a float for `7 / 2` and an integer for `6 / 2`) | `php::div(a, b)` |
+| `$a / $b` with an untyped or string operand | `php::div(a, b)` |
+| `$a / $b` on declared integers | `a as f64 / b as f64` |
 | `echo` of a computed float (`0.1 + 0.2` prints `0.3`) | `php::echo(0.1 + 0.2)` |
 | `'12.50' + 1` | `php::add('12.50', 1)` |
 | `$a < $b` on strings or mixed scalar types | `php::rel('<', a, b)` |
+| `$a <=> $b` on scalars | `php::spaceship(a, b)` |
 | `$a == $b` across types, `"01" == "1"` | `php::loose_eq(a, b)` (or `==` when the CLI proves the types match and the values compare alike) |
 | `(int) '12abc'`, `(bool) '0'`, `(string) true` | `php::intval('12abc')`, `php::boolval('0')`, `php::strval(true)` |
 
