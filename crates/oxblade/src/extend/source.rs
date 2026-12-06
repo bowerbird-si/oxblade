@@ -22,7 +22,20 @@ pub(crate) fn compile(
     table: &DirectiveTable,
     extensions: &Extensions,
     budget: Option<&RenderBudget>,
+    plan_markers: bool,
 ) -> Result<Arc<Program>> {
+    let markers = table.compile_config.markers().is_some();
+    let track_origins = table.has_regions() || markers;
+    // Keep transformed diagnostic mapping, but never populate the rendering
+    // cache with a program compiled without its configured marker plan.
+    let mut uninstrumented;
+    let table = if markers && !plan_markers {
+        uninstrumented = table.clone();
+        uninstrumented.compile_config.clear_markers();
+        &uninstrumented
+    } else {
+        table
+    };
     let mut text = Cow::Borrowed(source.text.as_ref());
     for prepare in &extensions.prepare {
         let prepared = prepare(&text);
@@ -37,7 +50,7 @@ pub(crate) fn compile(
         budget,
     };
     if table.compile_config.templates().is_empty() {
-        return compile_plain(loader, source, sources, &text, table, echo);
+        return compile_plain(loader, source, sources, &text, table, echo, track_origins);
     }
     let file = sources.next_file_id().ok_or_else(source_limit)?;
     let tokens = match checked_lex(file, &text, table) {
@@ -51,7 +64,7 @@ pub(crate) fn compile(
         matches!(&token.kind, TokenKind::Directive(DirectiveName::Custom(name), _)
             if table.compile_config.templates().contains_key(name))
     }) {
-        return compile_plain(loader, source, sources, &text, table, echo);
+        return compile_plain(loader, source, sources, &text, table, echo, track_origins);
     }
     let authored_end = authored_end(source, &text);
     let mut expansion = Expansion {
@@ -64,7 +77,7 @@ pub(crate) fn compile(
         Ok(tokens) => tokens,
         Err(error) => {
             let file = add_source(sources, source, expansion.text)?;
-            if table.has_regions() || table.compile_config.markers().is_some() {
+            if track_origins {
                 sources.map_generated(file, expansion.mapping);
             }
             return Err(error);
@@ -73,7 +86,7 @@ pub(crate) fn compile(
     let prepared = Source::new(&source.name, expansion.text);
     let input = compile_input(source, &prepared.text, Some((&tokens, &expansion.mapping)));
     let file = add_source(sources, source, prepared.text.as_ref())?;
-    if table.has_regions() || table.compile_config.markers().is_some() {
+    if track_origins {
         sources.map_generated(file, expansion.mapping);
     }
     let program = compile_prepared(loader, &prepared, file, table, Some(input), || {
@@ -90,9 +103,9 @@ fn compile_plain(
     text: &str,
     table: &DirectiveTable,
     echo: EchoOptions<'_>,
+    track_origins: bool,
 ) -> Result<Arc<Program>> {
-    let input = (table.has_regions() || table.compile_config.markers().is_some())
-        .then(|| compile_input(source, text, None));
+    let input = track_origins.then(|| compile_input(source, text, None));
     let file = add_source(sources, source, text)?;
     let transformed;
     let prepared = if text == source.text.as_ref() {

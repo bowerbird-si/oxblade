@@ -157,6 +157,10 @@ impl CompileConfig {
         Arc::make_mut(&mut self.0).markers = Some(markers);
     }
 
+    pub(crate) fn clear_markers(&mut self) {
+        Arc::make_mut(&mut self.0).markers = None;
+    }
+
     pub(crate) fn inline_directives(&self) -> &BTreeMap<String, bool> {
         &self.0.inline_directives
     }

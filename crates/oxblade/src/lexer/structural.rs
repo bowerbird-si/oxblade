@@ -1,4 +1,4 @@
-use super::{Token, TokenKind, echo_delimiters, word};
+use super::{Token, TokenKind, echo_delimiters};
 
 /// Precompiler input order can differ from storage order after expansion.
 /// Preserve positions in the token stream while masking stored raw blocks and
@@ -23,7 +23,18 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Vec<bool
             // an authored '<script>' escape the protected block.
             text.push(b' ');
         } else {
+            let start = text.len();
             text.extend_from_slice(bytes);
+            // Keep the Blade delimiters for tag nesting and dynamic tag names,
+            // but do not interpret Rust expression contents as HTML.
+            if let TokenKind::Echo(_, body) | TokenKind::Directive(_, Some(body)) = token.kind
+                && let Some(expression) = text.get_mut(
+                    start + body.start.saturating_sub(token.span.start) as usize
+                        ..start + body.end.saturating_sub(token.span.start) as usize,
+                )
+            {
+                expression.fill(b' ');
+            }
         }
     }
 
@@ -45,11 +56,6 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Vec<bool
             matches!(token.kind, TokenKind::Directive(..))
                 && !tag.open
                 && !ranges.peek().is_some_and(|(start, _)| *start <= at)
-                // Each generated chunk was lexed independently. Do not join
-                // the trailing word of one chunk to a directive in another.
-                && !source.as_bytes()
-                    .get((token.span.start as usize).wrapping_sub(1))
-                    .is_some_and(|&byte| word(byte))
         })
         .collect()
 }

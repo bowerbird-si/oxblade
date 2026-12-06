@@ -3,14 +3,17 @@
 #[cfg(feature = "render")]
 mod adapter;
 #[cfg(feature = "render")]
-pub use adapter::{EnvironmentRenderer, fixture_check_errors};
+pub use adapter::{EnvironmentRenderer, fixture_check_errors, render_at_work_limit};
 
-/// Renders the corpus with the structural compiler installed and marker writes disabled.
+/// Renders the corpus with the structural compiler installed.
 #[cfg(feature = "render")]
-pub struct DisabledMarkersRenderer;
+pub struct MarkersRenderer {
+    /// Leave the fixture request untouched, or explicitly attach marker flags.
+    pub enabled: Option<bool>,
+}
 
 #[cfg(feature = "render")]
-impl Renderer for DisabledMarkersRenderer {
+impl Renderer for MarkersRenderer {
     fn render(&self, case: &Case) -> Result<Expected, String> {
         use oxblade::{
             engine::{Limits, RenderBudget},
@@ -18,23 +21,41 @@ impl Renderer for DisabledMarkersRenderer {
             region::Registration,
         };
 
-        adapter::render_with_fixture_config(
+        let result = adapter::render_with_fixture_config(
             case,
             None,
             |builder| {
                 builder
                     .structural_instrumentation(
                         StructuralInstrumentation::new(Registration::new("fixture.markers", "1"))
-                            .markers("<!--open-->", "<!--close-->"),
+                            .markers("<!--fixture-open-->", "<!--fixture-close-->"),
                     )
                     .map_err(|error| error.to_string())
             },
             |request| {
-                request.budget = Some(
-                    RenderBudget::new(Limits::default()).with_extension(StructuralRender::new()),
-                );
+                if let Some(enabled) = self.enabled {
+                    request.budget = Some(
+                        request
+                            .budget
+                            .take()
+                            .unwrap_or_else(|| RenderBudget::new(Limits::default()))
+                            .with_extension(StructuralRender::new().markers(enabled)),
+                    );
+                }
             },
-        )
+        )?;
+        if self.enabled == Some(true)
+            && let Expected::Html(html) = result
+        {
+            let html = String::from_utf8(html).map_err(|error| error.to_string())?;
+            Ok(Expected::Html(
+                html.replace("<!--fixture-open-->", "")
+                    .replace("<!--fixture-close-->", "")
+                    .into_bytes(),
+            ))
+        } else {
+            Ok(result)
+        }
     }
 }
 

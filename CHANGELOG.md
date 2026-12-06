@@ -6,6 +6,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Register optional structural HTML comments with `StructuralInstrumentation`
+  and enable them per render with `StructuralRender`. Renders leave marker
+  writes off by default.
+
 ## [0.3.5] - 2026-12-07
 
 ### Added

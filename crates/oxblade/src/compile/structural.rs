@@ -3,7 +3,7 @@ use std::{collections::HashMap, fmt};
 use crate::{
     ast::{DirectiveName as D, Node},
     lexer::{Token, TokenKind},
-    parser::{StructuralSites, node_identity},
+    parser::StructuralSites,
     span::Span,
 };
 
@@ -11,7 +11,12 @@ pub(crate) fn site(name: &D, args: bool) -> bool {
     opens(name, args)
         || matches!(
             name,
-            D::HasSection | D::SectionMissing | D::HasStack | D::Break | D::Continue
+            D::UnlessCondition(_)
+                | D::HasSection
+                | D::SectionMissing
+                | D::HasStack
+                | D::Break
+                | D::Continue
         )
 }
 
@@ -19,7 +24,17 @@ fn opens(name: &D, args: bool) -> bool {
     use D::*;
     matches!(
         name,
-        If | Unless | Error | Isset | Auth | Guest | Switch | Foreach | Forelse | While | For
+        If | Unless
+            | Error
+            | Isset
+            | Auth
+            | Guest
+            | Switch
+            | Foreach
+            | Forelse
+            | While
+            | For
+            | Condition(_)
     ) || (*name == Empty && args)
 }
 
@@ -39,6 +54,7 @@ pub(crate) fn closer(name: &D) -> bool {
             | Endforelse
             | Endwhile
             | Endfor
+            | EndCondition(_)
     )
 }
 
@@ -49,11 +65,10 @@ pub(crate) struct Placement {
     pub(crate) exit: Option<Span>,
 }
 
-// Addresses identify owned node occurrences, not diagnostic spans. Program owns
-// the allocations for its lifetime. Region entries share their body's Arc with
-// the defining program. We never dereference an address or convert it to a pointer.
+// Coordinates in the prepared source identify occurrences. Expansion appends
+// each generated chunk at its own offset, even when diagnostic origins match.
 #[derive(Default)]
-pub(crate) struct StructuralPlan(HashMap<usize, Placement>);
+pub(crate) struct StructuralPlan(HashMap<Span, Placement>);
 
 impl fmt::Debug for StructuralPlan {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -65,11 +80,12 @@ impl fmt::Debug for StructuralPlan {
 }
 
 impl StructuralPlan {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) fn placement(&self, node: &Node) -> Placement {
-        self.0
-            .get(&node_identity(node))
-            .copied()
-            .unwrap_or_default()
+        self.0.get(&node.span).copied().unwrap_or_default()
     }
 }
 
@@ -96,16 +112,11 @@ impl<'a> Planner<'a> {
     }
 
     pub(super) fn visit(&mut self, node: &Node) {
-        let identity = node_identity(node);
+        let identity = node.span;
         let Some(site) = self.sites.remove(&identity) else {
             return;
         };
         let opener = &self.tokens[site.opener];
-        // An unsuccessful parse can discard a subtree. Never plan against a
-        // recovered node that happens to reuse one of that subtree's allocations.
-        if node.span.cover(opener.span) != node.span {
-            return;
-        }
         let eligible = |index: usize| self.eligible[index].then_some(self.tokens[index].span);
         let placement = match opener.kind {
             TokenKind::Directive(D::Break | D::Continue, _) => Placement {
@@ -129,6 +140,11 @@ impl<'a> Planner<'a> {
     }
 
     pub(super) fn finish(self) -> StructuralPlan {
+        debug_assert!(
+            self.sites.is_empty(),
+            "unvisited structural sites: {:?}",
+            self.sites
+        );
         self.plan
     }
 }
@@ -139,10 +155,12 @@ mod tests {
 
     use crate::{
         compile::Program,
-        engine::Environment,
+        engine::{Environment, Limits, RenderBudget, RequestContext},
         error::Result,
+        extend::{StructuralInstrumentation, StructuralRender},
         lexer::{DirectiveTable, Mode, lex},
-        loader::{Loader, Source},
+        loader::{CompileConfig, Loader, Source},
+        region::Registration,
         span::FileId,
     };
 
@@ -157,13 +175,15 @@ mod tests {
                 Ok(Source::new(name, PREPARED))
             }
 
-            fn compile(
+            fn compile_with_config(
                 &self,
                 _: &Source,
                 file: FileId,
+                config: &CompileConfig,
                 _: &mut dyn FnMut() -> Result<Program>,
             ) -> Result<Arc<Program>> {
-                let directives = DirectiveTable::new();
+                let mut directives = DirectiveTable::new();
+                directives.compile_config = config.clone();
                 let mut tokens = lex(file, "@if(true)X @endif", &directives, Mode::Template).tokens;
                 tokens[1].span.end -= 1;
                 tokens[2].span.start -= 1;
@@ -172,11 +192,23 @@ mod tests {
             }
         }
 
+        let env = Environment::builder(Prepared)
+            .structural_instrumentation(
+                StructuralInstrumentation::new(Registration::new("prepared.markers", "1"))
+                    .markers("<!--open-->", "<!--close-->"),
+            )?
+            .build();
+        assert_eq!(env.render("prepared", Default::default())?, "X");
+        let request = RequestContext {
+            budget: Some(
+                RenderBudget::new(Limits::default())
+                    .with_extension(StructuralRender::new().markers(true)),
+            ),
+            ..RequestContext::default()
+        };
         assert_eq!(
-            Environment::builder(Prepared)
-                .build()
-                .render("prepared", Default::default())?,
-            "X"
+            env.render_layers("prepared", [Default::default()], &request, None)?,
+            "<!--open-->X<!--close-->"
         );
         Ok(())
     }

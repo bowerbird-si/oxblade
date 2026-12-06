@@ -200,7 +200,8 @@ impl Renderer for EnvironmentRenderer {
     }
 }
 
-fn render_at_work_limit(case: &Case, work_limit: Option<usize>) -> Result<Expected, String> {
+/// Renders a fixture with an optional environment work ceiling.
+pub fn render_at_work_limit(case: &Case, work_limit: Option<usize>) -> Result<Expected, String> {
     render_with_fixture_config(case, work_limit, Ok, |_| {})
 }
 

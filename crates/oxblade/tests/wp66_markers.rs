@@ -46,6 +46,8 @@ fn native_marker_bytes_and_lexical_placement() -> Result<()> {
         .build();
         let data = ValueMap::from([
             ("rows".into(), Value::List(vec![Value::Int(1)])),
+            ("a".into(), Value::Int(1)),
+            ("b".into(), Value::Int(2)),
             ("html".into(), Value::html("<textarea>")),
             ("closer".into(), Value::html("</li>")),
         ]);
@@ -61,6 +63,78 @@ fn native_marker_bytes_and_lexical_placement() -> Result<()> {
             "{name}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn registered_conditions_follow_native_opener_and_closer_rules() -> Result<()> {
+    for (source, expected) in [
+        ("@disk(true)X @enddisk", format!("{OPEN}X {CLOSE}")),
+        ("@unlessdisk(false)X @enddisk", format!("X {CLOSE}")),
+        (
+            "@disk(false)Y @else X @enddisk",
+            format!("{OPEN} X {CLOSE}"),
+        ),
+        (
+            "@disk(false)Y @elsedisk(true)X @enddisk",
+            format!("{OPEN}X {CLOSE}"),
+        ),
+        ("@legacy()X @endlegacy", format!("{OPEN}X {CLOSE}")),
+    ] {
+        let env = Environment::builder(MemoryLoader::new().view("page", source))
+            .structural_instrumentation(registration())?
+            .condition("disk", |value: bool| value)?
+            .helper("legacy", std::sync::Arc::new(|_| Ok(Value::Bool(true))))
+            .condition_helper("legacy")?
+            .build();
+        assert_eq!(
+            render(
+                &env,
+                &request(RenderBudget::new(Limits::default())),
+                ValueMap::new()
+            )?,
+            expected,
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_region_uses_the_body_marker_plan() -> Result<()> {
+    use oxblade::region::RegionState;
+    use std::sync::{Arc, Mutex};
+
+    let selection = Arc::new(Mutex::new(None));
+    let saved = Arc::clone(&selection);
+    let env = Environment::builder(
+        MemoryLoader::new().view("page", "<main>@part()@if(true)X @endif @endpart</main>"),
+    )
+    .region_view("page")
+    .structural_instrumentation(registration())?
+    .region_fn(
+        "part",
+        "endpart",
+        Registration::new("test.part", "1"),
+        move |region| {
+            if let Some(selected) = region.selection() {
+                *saved.lock().unwrap() = Some(selected.clone());
+            }
+            let body = region.render_body_plain(ValueMap::new())?;
+            region.out().write_body(body)
+        },
+    )?
+    .build();
+    let request = request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        render(&env, &request, ValueMap::new())?,
+        format!("<main>{OPEN}X {CLOSE} </main>")
+    );
+    let selected = selection.lock().unwrap().take().unwrap();
+    assert_eq!(
+        env.render_region(&selected, &RegionState::default(), &request)?,
+        format!("{OPEN}X {CLOSE} ")
+    );
     Ok(())
 }
 

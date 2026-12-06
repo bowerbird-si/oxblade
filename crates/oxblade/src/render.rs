@@ -256,7 +256,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             {
                 return Ok(text.trim_start_matches(php_space).to_owned());
             }
-            if self.marker_config.is_none()
+            if (self.marker_config.is_none() || program.structural.is_empty())
                 && (program.read_only || program.read_only_layout.is_some())
             {
                 return self.render_read_only(source, program, layers);
@@ -610,7 +610,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 empty,
             } => {
                 let value = eval.eval(iterable)?;
-                if self.marker_config.is_none()
+                if (self.marker_config.is_none()
+                    || state
+                        .program
+                        .is_none_or(|program| program.structural.is_empty()))
                     && let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
                     && !eval.has_shared_budget()
                     && !eval.has_alias(&row.name)

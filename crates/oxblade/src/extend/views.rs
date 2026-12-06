@@ -54,6 +54,7 @@ impl<L: Loader> Environment<L> {
             &self.directives,
             &self.extensions,
             None,
+            true,
         )
     }
 
@@ -70,6 +71,7 @@ impl<L: Loader> Environment<L> {
             &self.directives,
             &self.extensions,
             Some(budget),
+            true,
         )
     }
 
@@ -83,12 +85,18 @@ impl<L: Loader> Environment<L> {
         sources: &mut SourceMap,
     ) -> Result<crate::parser::Parsed> {
         if self.has_source_transforms() {
-            return self
-                .compile_source(source, sources)
-                .map(|program| crate::parser::Parsed {
-                    template: program.template().clone(),
-                    errors: Vec::new(),
-                });
+            return super::compile(
+                &self.loader,
+                source,
+                sources,
+                &self.directives,
+                &self.extensions,
+                false,
+            )
+            .map(|program| crate::parser::Parsed {
+                template: program.template().clone(),
+                errors: Vec::new(),
+            });
         }
         let file = sources
             .add(&source.name, source.text.as_ref())

@@ -170,3 +170,48 @@ different output contexts and [Troubleshooting](troubleshooting.md) for common e
 - [Layouts, stacks and components](layouts-and-components.md): inheritance, stacks, anonymous and class components.
 - [Cookbook](cookbook.md): complete recipes for forms, pagination, mail, components, custom directives and policies.
 - [Extending oxblade](extending.md): custom directives, component prefixes, replay recipes, shared budgets and regions.
+
+## Opt in to structural markers
+
+Hosts that use morph boundaries can register a pair of HTML comments during
+environment setup and enable their writes on individual requests. Registration
+alone does not change rendering. Plain-text views never write markers.
+
+```rust
+use oxblade::{
+    engine::{Environment, Limits, RenderBudget, RequestContext},
+    extend::{StructuralInstrumentation, StructuralRender},
+    loader::MemoryLoader,
+    region::Registration,
+};
+
+let env = Environment::builder(
+    MemoryLoader::new().view("page", "@if(true){{ 'Hello' }}@endif"),
+)
+.structural_instrumentation(
+    StructuralInstrumentation::new(Registration::new("example.morph", "1"))
+        .markers("<!--[if BLOCK]><![endif]-->", "<!--[if ENDBLOCK]><![endif]-->"),
+)?
+.build();
+
+let request = RequestContext {
+    budget: Some(RenderBudget::new(Limits::default())
+        .with_extension(StructuralRender::new().markers(true))),
+    ..RequestContext::default()
+};
+let html = env.render_layers("page", [Default::default()], &request, None)?;
+assert_eq!(html, "<!--[if BLOCK]><![endif]-->Hello<!--[if ENDBLOCK]><![endif]-->");
+```
+
+If the request already has a budget, attach the flags to that budget with
+`with_extension` to preserve its limits. Writes use the regular output and work
+allowances. They follow execution order, so an early exit can skip a closing
+write. Marker settings are part of the compilation cache key. The request flag
+does not change that key.
+
+Each marker must be exactly one complete HTML comment delimited by `<!--` and
+`-->`, with no bytes outside those delimiters. The payload cannot contain `--`,
+start with `>` or `->`, or end with `<!-`. An empty comment is valid.
+`structural_instrumentation` returns a compile error if either marker is invalid,
+if the identity or version is empty or whitespace-only, if no marker capability
+was configured, or if an instrumentation registration already exists.
