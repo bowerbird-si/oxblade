@@ -105,6 +105,13 @@ assert_eq!(html, "<head><script src='/child.js'></script></head>");
 
 A stack yields only what has already been pushed or prepended. It does not go back and fill in earlier output. With `@extends`, Oxblade renders the page's section bodies before it renders the layout, so pushes from those sections are visible even to a stack in the layout's head.
 
+Use `RenderState::with_shared_sections()` in place of `RenderState::new()` if the same renders
+should also share completed `@section` captures. A later `@yield` sees what has been captured
+so far, including sections defined by an independently rendered child. A layout's own section
+can fill the child's `@parent`, as it would within one render. The handle still shares stacks and
+once keys, but not fragments. HTML and plain-text captures stay separate. Use a fresh handle per
+response and run captures in order if the result depends on that order.
+
 Explicit `@once` keys also apply across these renders, including keys used by `@pushOnce` and `@prependOnce`. An unkeyed `@once` runs once per directive site in the same source revision. Standalone region renders only share this state when given the handle. Fragment selection does not change when pushes happen.
 
 Use a new handle for each response. For parallel renders, each worker creates its own request context and budget, attaching a clone of the same handle. Each budget limits only its worker's work, not the combined captures or once keys retained on the handle. Run producers in order if stack order matters, and finish them before rendering the consumer.

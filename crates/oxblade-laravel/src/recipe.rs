@@ -955,23 +955,28 @@ mod tests {
                         RenderedView::Html(Html::raw(EXPECTED))
                     );
 
-                    let request = RequestContext {
-                        budget: Some(
-                            RenderBudget::new(Limits::default())
-                                .with_render_state(RenderState::new()),
-                        ),
-                        ..request
-                    };
-                    assert_eq!(
-                        crate::render_view_with_request(&view("stack-push", ()), &request).unwrap(),
-                        RenderedView::Html(Html::raw(""))
-                    );
-                    assert_eq!(
-                        recipe.render(&request).unwrap(),
-                        RenderedView::Html(Html::raw(format!(
-                            "{EXPECTED}<script src='child.js'></script>"
-                        )))
-                    );
+                    for (state, section) in [
+                        (RenderState::new(), ""),
+                        (RenderState::with_shared_sections(), "<aside>child</aside>"),
+                    ] {
+                        let replay = RequestContext {
+                            budget: Some(
+                                RenderBudget::new(Limits::default()).with_render_state(state),
+                            ),
+                            ..request.clone()
+                        };
+                        assert_eq!(
+                            crate::render_view_with_request(&view("stack-push", ()), &replay)
+                                .unwrap(),
+                            RenderedView::Html(Html::raw(""))
+                        );
+                        assert_eq!(
+                            recipe.render(&replay).unwrap(),
+                            RenderedView::Html(Html::raw(format!(
+                                "{EXPECTED}<script src='child.js'></script>{section}"
+                            )))
+                        );
+                    }
                     let tight = RequestContext {
                         budget: Some(RenderBudget::new(Limits {
                             output: 1,
@@ -1053,7 +1058,7 @@ mod tests {
         fs::create_dir_all(&views).unwrap();
         fs::write(
             views.join("page.blade.html"),
-            "before\n@fragment('main'){{ app_shared }}|{{ request_value }}|{{ title }}|{{ winner }}|{!! raw !!}|{{ plain }}|{!! typed !!}|{{ created }}|{{ composed }}@stack('scripts')@endfragment\nafter",
+            "before\n@fragment('main'){{ app_shared }}|{{ request_value }}|{{ title }}|{{ winner }}|{!! raw !!}|{{ plain }}|{!! typed !!}|{{ created }}|{{ composed }}@stack('scripts')@yield('aside')@endfragment\nafter",
         ).unwrap();
         fs::write(
             views.join("partial.blade.html"),
@@ -1062,7 +1067,7 @@ mod tests {
         .unwrap();
         fs::write(
             views.join("stack-push.blade.html"),
-            "@push('scripts')<script src='child.js'></script>@endpush",
+            "@push('scripts')<script src='child.js'></script>@endpush\n@section('aside')<aside>child</aside>@stop",
         )
         .unwrap();
         let creators = Arc::new(AtomicUsize::new(0));
@@ -1157,9 +1162,9 @@ mod tests {
         app.get("/partial-only")
             .await
             .assert_see_html("<p>standalone partial</p>");
-        // Five responses, the same-name partial, two replays and a budget-limited replay.
-        assert_eq!(creators.load(Ordering::SeqCst), 9);
-        assert_eq!(composers.load(Ordering::SeqCst), 9);
+        // Five responses, the same-name partial, three replays and a budget-limited replay.
+        assert_eq!(creators.load(Ordering::SeqCst), 10);
+        assert_eq!(composers.load(Ordering::SeqCst), 10);
     }
 
     #[derive(Clone)]

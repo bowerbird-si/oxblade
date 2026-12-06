@@ -256,11 +256,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let name = self.read_literal(Some(name), node.span)?;
                 let mut capture = Buffer::default();
                 self.read_nodes(body, lookup, &mut capture, depth + 1)?;
-                self.section(name, capture, end)?;
-                if *end == SectionEnd::Show {
-                    self.write_section(out, name)?;
-                }
-                Ok(())
+                self.finish_section(out, name, capture, end)
             }
             NodeKind::Inline {
                 kind: InlineKind::Yield,

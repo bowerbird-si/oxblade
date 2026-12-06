@@ -1,0 +1,1 @@
+<early>@yield('title', 'missing')@sectionMissing('body')<missing/>@endif</early>

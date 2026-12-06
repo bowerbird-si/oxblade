@@ -12,6 +12,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   budgets from authoring limits with `LimitKind::is_budget()` (#97).
 - The default-enabled `oxblade/markdown` Cargo feature preserves the Markdown helpers.
   Standalone builds using `default-features = false` can now omit `comrak` and `finl_unicode` (#99).
+- Opt in to sharing completed Blade sections across renders in one response with
+  `RenderState::with_shared_sections()`. Sections remain render-local by default (#86).
 
 ## [0.3.4] - 2026-12-06
 

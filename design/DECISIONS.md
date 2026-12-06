@@ -225,6 +225,8 @@ reason.
   a sealed restricted environment, JSON-only input, an allow-listed language admitted before any
   of it runs, and bounded compile, preparation, evaluation and diagnostics. See
   [Restricted policy](decisions/restricted-policy.md).
+- **2026-12-06, WP73.** Let a response opt in to sharing completed sections across renders using
+  `RenderState`. See [WP73](decisions/wp73.md).
 
 - **2026-12-06, WP67.** Keep PHP arithmetic and scalar ordering in explicit migration helpers.
   See [WP67](decisions/wp67.md).

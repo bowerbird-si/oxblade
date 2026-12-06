@@ -152,7 +152,20 @@ try {
             : Blade::render('<x-'.$argv[4].' />');
     } else {
         $view = View::file("$case/template.blade.php", $data);
-        if ($setup->sections ?? false) {
+        if (isset($setup->shared_section_views)) {
+            $factory = View::getFacadeRoot();
+            // Hold the factory open as a surrounding view would, so that
+            // Laravel does not flush after each individual render.
+            $factory->incrementRender();
+            try {
+                foreach ($setup->shared_section_views as $name) {
+                    $html .= $factory->make($name, $data)->render();
+                }
+                $html .= $view->render();
+            } finally {
+                $factory->flushState();
+            }
+        } elseif ($setup->sections ?? false) {
             $sections = $view->renderSections();
             $html = json_encode(array_map(null, array_keys($sections), array_values($sections)), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         } elseif (property_exists($setup, 'fragments')) {
