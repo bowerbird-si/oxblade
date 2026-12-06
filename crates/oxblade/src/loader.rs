@@ -285,6 +285,12 @@ pub trait Loader {
     /// those keys must return current source bytes so the engine can reject stale selections.
     fn load(&self, name: &str) -> Result<Source>;
 
+    /// Loads the entry view when the host selects it independently of nested lookups.
+    #[doc(hidden)]
+    fn load_entry(&self, name: &str) -> Result<Source> {
+        self.load(name)
+    }
+
     /// Records whether a bound selection used the loader's separate root lookup.
     #[doc(hidden)]
     fn region_root_lookup(&self, _name: &str) -> bool {

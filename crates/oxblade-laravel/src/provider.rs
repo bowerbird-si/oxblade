@@ -105,6 +105,13 @@ where
                 app.views()
                     .namespace(&crate::finder::location_namespace(index), directory.clone());
             }
+            // These aliases let blade:cache dispatch views that have no framework entry point.
+            for (index, directory) in blade.prepended_locations.iter().enumerate() {
+                app.views().namespace(
+                    &crate::finder::prepended_namespace(index),
+                    directory.clone(),
+                );
+            }
             app.commands().add::<crate::commands::CheckCommand>();
             app.commands().add::<crate::commands::CacheCommand>();
             let registered = Arc::new(RegisteredBlade::new(Arc::clone(&blade)));

@@ -2,8 +2,9 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
+    fs,
     hash::{DefaultHasher, Hash, Hasher},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, PoisonError, RwLock, Weak},
 };
@@ -107,7 +108,7 @@ struct Compiled {
 /// Resolves sources for one render using Laravel's registered view finder.
 pub struct FinderLoader<'a> {
     finder: Option<Arc<ViewFinder>>,
-    locations: usize,
+    locations: Locations<'a>,
     debug: bool,
     root_name: Option<&'a str>,
     root: Option<LocatedSource>,
@@ -132,6 +133,19 @@ pub(crate) enum MailFormat {
     Text,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Locations<'a> {
+    pub(crate) base: &'a Path,
+    pub(crate) prepended: &'a [PathBuf],
+    pub(crate) appended: usize,
+}
+
+impl Locations<'_> {
+    fn search_prepended(&self, name: &str) -> bool {
+        !self.prepended.is_empty() && !name.contains("::")
+    }
+}
+
 pub(crate) struct RootView<'a> {
     pub(crate) name: &'a str,
     pub(crate) path: &'a Path,
@@ -149,7 +163,7 @@ impl<'a> FinderLoader<'a> {
         input: RootView<'a>,
         cache: &Cache,
         mail: MailFormat,
-        locations: usize,
+        locations: Locations<'a>,
     ) -> laravel::Result<Self> {
         let RootView {
             name,
@@ -159,7 +173,14 @@ impl<'a> FinderLoader<'a> {
             source,
         } = input;
         let programs = cache.for_finder(finder);
-        let root = programs.source(name, debug, || {
+        // A framework-selected root and a nested lookup can use the same name but
+        // resolve to different files when a theme is active.
+        let key = if locations.search_prepended(name) {
+            Cow::Owned(format!("root:{name}"))
+        } else {
+            Cow::Borrowed(name)
+        };
+        let root = programs.source(&key, debug, || {
             source()
                 .map(|text| {
                     Some(LocatedSource {
@@ -191,7 +212,7 @@ impl<'a> FinderLoader<'a> {
         debug: bool,
         root: LocatedSource,
         cache: &Cache,
-        locations: usize,
+        locations: Locations<'a>,
     ) -> Self {
         Self {
             finder: Some(Arc::clone(finder)),
@@ -213,12 +234,12 @@ impl<'a> FinderLoader<'a> {
 
     // A selection must be checked against the current source, not a root snapshot
     // or the production byte cache. Exact compiled programs can still be reused.
-    pub(crate) fn for_region(
+    pub(crate) fn without_root(
         finder: &Arc<ViewFinder>,
         debug: bool,
         cache: &Cache,
-        locations: usize,
-    ) -> FinderLoader<'static> {
+        locations: Locations<'a>,
+    ) -> Self {
         FinderLoader {
             finder: Some(Arc::clone(finder)),
             locations,
@@ -236,7 +257,11 @@ impl<'a> FinderLoader<'a> {
     pub(crate) fn for_check() -> Self {
         Self {
             finder: None,
-            locations: 0,
+            locations: Locations {
+                base: Path::new(""),
+                prepended: &[],
+                appended: 0,
+            },
             debug: true,
             root_name: None,
             root: None,
@@ -248,22 +273,24 @@ impl<'a> FinderLoader<'a> {
         }
     }
 
-    fn find_file(&self, name: &str) -> Result<Option<ViewFile>> {
+    fn find_file(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<ViewFile>> {
         let Some(finder) = &self.finder else {
             return Ok(None);
         };
         match finder.find_with(name, EXTENSIONS) {
             Ok(file) => Ok(Some(file)),
-            Err(ViewError::NotFound { .. } | ViewError::UnknownNamespace { .. }) => Ok(None),
-            Err(_) => Err(Error::new(
-                ErrorKind::Load,
-                "invalid view name or location",
-                None,
-            )),
+            Err(ViewError::NotFound { tried: paths, .. }) => {
+                if !self.locations.prepended.is_empty() {
+                    tried.extend(paths);
+                }
+                Ok(None)
+            }
+            Err(ViewError::UnknownNamespace { .. }) => Ok(None),
+            Err(_) => Err(invalid_view()),
         }
     }
 
-    fn locate(&self, name: &str) -> Result<Option<ViewFile>> {
+    fn locate(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<ViewFile>> {
         #[cfg(feature = "mail")]
         if let Some(component) = name.strip_prefix("mail::") {
             let directory = match self.mail {
@@ -276,32 +303,43 @@ impl<'a> FinderLoader<'a> {
                 "."
             };
             if let Some(file) =
-                self.find_file(&format!("mail::{directory}{separator}{component}"))?
+                self.find_file(&format!("mail::{directory}{separator}{component}"), tried)?
             {
                 return Ok(Some(file));
             }
         }
-        let direct = self.find_file(name)?;
+        let direct = self.find_file(name, tried)?;
         if direct.is_some() || name.contains("::") {
             return Ok(direct);
         }
-        for index in 0..self.locations {
-            if let Some(file) = self.find_file(&format!("{}::{name}", location_namespace(index)))? {
+        for index in 0..self.locations.appended {
+            if let Some(file) =
+                self.find_file(&format!("{}::{name}", location_namespace(index)), tried)?
+            {
                 return Ok(Some(file));
             }
         }
         Ok(None)
     }
 
-    fn resolve(&self, name: &str) -> Result<Option<Source>> {
-        if let Some(file) = self.locate(name)? {
-            let source = file.contents().map_err(|error| {
-                Error::new(
-                    ErrorKind::Load,
-                    format!("{}: {error}", file.path.display()),
-                    None,
-                )
-            })?;
+    fn resolve(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
+        if self.locations.search_prepended(name) {
+            let relative = relative_view_path(name)?;
+            for directory in self.locations.prepended.iter().rev() {
+                let path = self.locations.base.join(directory).join(&relative);
+                // Like the framework finder, follow symlinks but only join validated names.
+                if path.is_file() {
+                    let source =
+                        fs::read_to_string(&path).map_err(|error| source_error(&path, error))?;
+                    return Ok(Some(Source::new(path.to_string_lossy(), source)));
+                }
+                tried.push(path);
+            }
+        }
+        if let Some(file) = self.locate(name, tried)? {
+            let source = file
+                .contents()
+                .map_err(|error| source_error(&file.path, error))?;
             return Ok(Some(Source::new(
                 file.path.to_string_lossy(),
                 source.as_ref(),
@@ -341,6 +379,76 @@ impl<'a> FinderLoader<'a> {
         }
         Ok(None)
     }
+    fn find_source(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
+        if !self.locations.search_prepended(name) {
+            if Some(name) == self.root_name {
+                return Ok(self.root.as_ref().map(|root| root.source.clone()));
+            }
+            if let Some((key, source)) = self.selected_root.borrow().as_ref()
+                && key == name
+            {
+                return Ok(Some(source.clone()));
+            }
+        }
+        let text_mail = match self.mail {
+            MailFormat::Html => false,
+            #[cfg(feature = "mail")]
+            MailFormat::Text => name.starts_with("mail::"),
+        };
+        let key = if text_mail {
+            format!("text:{name}")
+        } else {
+            name.to_owned()
+        };
+        let source = self
+            .programs
+            .source(&key, self.debug || self.root_name.is_none(), || {
+                self.resolve(name, tried).map(|source| {
+                    source.map(|source| LocatedSource {
+                        source,
+                        root_lookup: false,
+                    })
+                })
+            })?;
+        Ok(source.map(|loaded| {
+            if name == "mail::layout" {
+                self.status.used_mail_layout.set(true);
+            }
+            if loaded.root_lookup {
+                self.root_cache_hits
+                    .borrow_mut()
+                    .insert(name.to_owned(), Arc::downgrade(&loaded.source.text));
+            }
+            loaded.source
+        }))
+    }
+}
+
+// Match the framework finder's dotted and explicit .blade.html name rules.
+pub(crate) fn relative_view_path(name: &str) -> Result<String> {
+    let (stem, separator) = name
+        .strip_suffix(".blade.html")
+        .map_or((name, '.'), |stem| (stem, '/'));
+    let parts: Vec<_> = stem.split(separator).collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || part.starts_with('.') || part.contains(['/', '\\', ':']))
+    {
+        return Err(invalid_view());
+    }
+    Ok(format!("{}.blade.html", parts.join("/")))
+}
+
+fn invalid_view() -> Error {
+    Error::new(ErrorKind::Load, "invalid view name or location", None)
+}
+
+fn source_error(path: &Path, error: std::io::Error) -> Error {
+    Error::new(
+        ErrorKind::Load,
+        format!("{}: {error}", path.display()),
+        None,
+    )
 }
 
 fn embedded_source(name: String, text: &str, budget: Option<&RenderBudget>) -> Result<Source> {
@@ -353,6 +461,10 @@ fn embedded_source(name: String, text: &str, budget: Option<&RenderBudget>) -> R
 
 pub(crate) fn location_namespace(index: usize) -> String {
     format!("oxblade-location-{index}")
+}
+
+pub(crate) fn prepended_namespace(index: usize) -> String {
+    format!("oxblade-prepend-{index}")
 }
 
 impl Programs {
@@ -385,7 +497,29 @@ impl Programs {
 
 impl Loader for FinderLoader<'_> {
     fn load(&self, name: &str) -> Result<Source> {
-        self.find(name)?.ok_or_else(|| missing_view(name))
+        let mut tried = Vec::new();
+        self.find_source(name, &mut tried)?.ok_or_else(|| {
+            if tried.is_empty() || !self.locations.search_prepended(name) {
+                missing_view(name)
+            } else {
+                let error = ViewError::NotFound {
+                    name: name.to_owned(),
+                    tried,
+                };
+                Error::new(ErrorKind::Load, error.to_string(), None)
+            }
+        })
+    }
+
+    fn load_entry(&self, name: &str) -> Result<Source> {
+        if Some(name) == self.root_name {
+            self.root
+                .as_ref()
+                .map(|root| root.source.clone())
+                .ok_or_else(|| missing_view(name))
+        } else {
+            self.load(name)
+        }
     }
 
     fn region_source_uses_root_lookup(&self, name: &str, source: &Source) -> bool {
@@ -467,45 +601,7 @@ impl Loader for FinderLoader<'_> {
     }
 
     fn find(&self, name: &str) -> Result<Option<Source>> {
-        if Some(name) == self.root_name {
-            return Ok(self.root.as_ref().map(|root| root.source.clone()));
-        }
-        if let Some((key, source)) = self.selected_root.borrow().as_ref()
-            && key == name
-        {
-            return Ok(Some(source.clone()));
-        }
-        let text_mail = match self.mail {
-            MailFormat::Html => false,
-            #[cfg(feature = "mail")]
-            MailFormat::Text => name.starts_with("mail::"),
-        };
-        let key = if text_mail {
-            format!("text:{name}")
-        } else {
-            name.to_owned()
-        };
-        let source = self
-            .programs
-            .source(&key, self.debug || self.root_name.is_none(), || {
-                self.resolve(name).map(|source| {
-                    source.map(|source| LocatedSource {
-                        source,
-                        root_lookup: false,
-                    })
-                })
-            })?;
-        Ok(source.map(|loaded| {
-            if name == "mail::layout" {
-                self.status.used_mail_layout.set(true);
-            }
-            if loaded.root_lookup {
-                self.root_cache_hits
-                    .borrow_mut()
-                    .insert(name.to_owned(), Arc::downgrade(&loaded.source.text));
-            }
-            loaded.source
-        }))
+        self.find_source(name, &mut Vec::new())
     }
 
     fn compile(

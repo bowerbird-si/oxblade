@@ -110,15 +110,21 @@ fn migrate_case(case: &mut Case) -> usize {
     };
     let (template, mut todos) = migrate_view(&case.path.join("template.blade.php"));
     case.template = template;
-    for view in &mut case.views {
-        let (template, count) = migrate_view(
-            &case
-                .path
-                .join("views")
-                .join(view.path.with_extension("php")),
-        );
-        view.template = template;
-        todos += count;
+    for (directory, views) in std::iter::once((Path::new("views"), &mut case.views)).chain(
+        case.prepended_views
+            .iter_mut()
+            .map(|(directory, views)| (directory.as_path(), views)),
+    ) {
+        for view in views {
+            let (template, count) = migrate_view(
+                &case
+                    .path
+                    .join(directory)
+                    .join(view.path.with_extension("php")),
+            );
+            view.template = template;
+            todos += count;
+        }
     }
     todos
 }

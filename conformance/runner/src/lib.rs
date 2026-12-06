@@ -38,6 +38,8 @@ pub struct Case {
     pub template: String,
     /// Additional Rust Blade views local to this case.
     pub views: Vec<View>,
+    /// Prepended views in lookup order, with paths relative to their own roots.
+    pub prepended_views: Vec<(PathBuf, Vec<View>)>,
     /// View data with tagged values intact for conversion by the adapter.
     pub data: Map<String, Value>,
     /// Request and fixture setup supplied to the adapter.
@@ -166,11 +168,36 @@ fn load_case(path: &Path, id: String) -> Result<Case, String> {
         load_views(&views_dir, Path::new(""), &mut views)?;
     }
 
+    let mut prepended_views = Vec::new();
+    if let Some(locations) = setup.get("prepend_locations") {
+        let locations = locations
+            .as_array()
+            .ok_or_else(|| format!("{id}: prepend_locations must be an array"))?;
+        for location in locations.iter().rev() {
+            let directory = location
+                .as_str()
+                .map(Path::new)
+                .filter(|path| {
+                    !path.as_os_str().is_empty()
+                        && path
+                            .components()
+                            .all(|part| matches!(part, std::path::Component::Normal(_)))
+                })
+                .ok_or_else(|| {
+                    format!("{id}: prepend_locations requires case-relative directories")
+                })?;
+            let mut views = Vec::new();
+            load_views(&path.join(directory), Path::new(""), &mut views)?;
+            prepended_views.push((directory.to_owned(), views));
+        }
+    }
+
     Ok(Case {
         id,
         path: path.to_owned(),
         template,
         views,
+        prepended_views,
         data,
         setup,
         expected,
@@ -322,6 +349,7 @@ mod tests {
             id: id.to_owned(),
             template: String::new(),
             views: Vec::new(),
+            prepended_views: Vec::new(),
             data: Default::default(),
             setup: Default::default(),
             expected,

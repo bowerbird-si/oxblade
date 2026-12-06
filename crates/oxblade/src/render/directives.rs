@@ -747,7 +747,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
             }
         } else {
-            let source = self.env.loader.load(view)?;
+            let source = if span.is_none() {
+                self.env.loader.load_entry(view)?
+            } else {
+                self.env.loader.load(view)?
+            };
             for (key, value) in entries {
                 if span.is_none() {
                     self.sections.clear_local();

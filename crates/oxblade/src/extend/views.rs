@@ -93,7 +93,7 @@ impl<L: Loader> Environment<L> {
             .filter_map(|name| {
                 let mut sources = SourceMap::new();
                 self.loader
-                    .load(name)
+                    .load_entry(name)
                     .and_then(|source| self.compile_source(&source, &mut sources))
                     .err()
                     .map(|error| {

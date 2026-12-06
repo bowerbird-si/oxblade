@@ -218,7 +218,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         fragment: Option<&str>,
     ) -> Result<String> {
-        let source = self.env.loader.load(name)?;
+        let source = self.env.loader.load_entry(name)?;
         if self.implicit_budget
             && !self.env.has_source_transforms()
             && self.env.extensions.creators.is_empty()

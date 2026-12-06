@@ -108,6 +108,7 @@ fn wp67_generated_numeric_regression_matches_php_84() {
                 path: PathBuf::from(format!("components/{name}.blade.html")),
                 template: component,
             }],
+            prepended_views: Vec::new(),
             data: Default::default(),
             setup: Default::default(),
             expected: Expected::Html(generated.expected.into_bytes()),

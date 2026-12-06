@@ -126,6 +126,14 @@ pub fn fixture_diagnostics(case: &Case) -> Result<Vec<Diagnostic>, String> {
                 path.replace('/', ".")
             })
         });
+        let prepended_paths = case
+            .prepended_views
+            .iter()
+            .flat_map(|(_, views)| views)
+            .filter_map(|view| {
+                let path = view.path.to_str()?.strip_suffix(".blade.html")?;
+                Some(path.replace('/', "."))
+            });
         let views: BTreeMap<_, _> = [
             "template",
             "pagination::bootstrap-4",
@@ -143,6 +151,7 @@ pub fn fixture_diagnostics(case: &Case) -> Result<Vec<Diagnostic>, String> {
         .into_iter()
         .map(str::to_owned)
         .chain(paths)
+        .chain(prepended_paths)
         .map(|name| {
             let source = loader.load(&name).map_err(|error| error.to_string())?;
             let parsed = env

@@ -48,6 +48,7 @@ Use `v` for a float's text representation, including `NAN`, `INF`, `-INF`, and `
 | `fragment`, `fragment_if` | Request a fragment by name, optionally gated by a boolean defaulting to true. |
 | `shared_section_views` | Render these named views before the entry template, concatenating their outputs. PHP keeps one factory alive as if inside a surrounding render. Rust attaches a section-sharing `RenderState` to each render. |
 | `fragments`, `fragment_if` | Select an ordered list of fragment names, or pass JSON null to select every capture. An optional boolean defaults to true. |
+| `prepend_locations` | Register case-relative directories with Laravel's `View::prependLocation`. Pair their views just like those in `views/`. |
 | `double_encode` | Set false to disable double encoding of escaped echoes. |
 | `vite` | Load the fixture manifest with `"manifest"`, or enable the fixed development URL with `"hot"`. |
 | `register` | Use `"methods"` for the spec's example receivers. |

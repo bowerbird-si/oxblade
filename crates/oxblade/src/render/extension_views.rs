@@ -46,7 +46,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if fragments.is_some_and(|names| names.len() > self.budget.remaining_expansion()) {
             return Err(LimitDiagnostic::FragmentSelection.error(None));
         }
-        let source = self.env.loader.load(name)?;
+        let source = self.env.loader.load_entry(name)?;
         let mut eval = self
             .env
             .evaluator(layers, self.request, self.budget.clone());
@@ -89,7 +89,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<IndexMap<String, String>> {
-        let source = self.env.loader.load(name)?;
+        let source = self.env.loader.load_entry(name)?;
         let mut eval = self
             .env
             .evaluator(layers, self.request, self.budget.clone());

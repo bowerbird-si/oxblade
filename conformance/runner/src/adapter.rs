@@ -159,6 +159,19 @@ impl Loader for CaseLoader<'_> {
             |name| format!("packages/{}", name.replace('.', "/")),
         );
         let path = format!("{view}.blade.html");
+        if !name.contains("::") {
+            for (root, views) in &self.0.prepended_views {
+                if let Some(view) = views
+                    .iter()
+                    .find(|view| view.path == std::path::Path::new(&path))
+                {
+                    return Ok(Source::new(
+                        format!("{}/{}/{path}", self.0.id, root.display()),
+                        view.template.as_str(),
+                    ));
+                }
+            }
+        }
         self.0
             .views
             .iter()

@@ -1,0 +1,1 @@
+second-article:@include('partials.heading')

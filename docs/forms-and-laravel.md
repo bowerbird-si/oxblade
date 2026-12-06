@@ -40,7 +40,16 @@ let app = Application::configure()
 - `asset_resolver` customizes `asset(path)` (for example hashed build assets or a CDN prefix).
 - `BladeServiceProvider::inject::<T>(name)` resolves a container service at boot, and `BladeEngine::inject(services, name, project)` exposes a serializable projection to templates using `@inject(version: AppVersion)`. Register the service in the container first, for example with `with_services(|services| { services.instance(...); })`; boot fails if it cannot be resolved.
 - Core `EnvironmentBuilder` registrations (`component`, `directive*`, `helper_with_signature`, `work_limit`, `stringable`) go inside `BladeEngine::extend(|builder| ...)`.
-- `namespace("admin", dir)` and `location(dir)` register extra Blade view paths.
+- `namespace("admin", dir)` registers a package's Blade views. `location(dir)` adds an
+  unnamespaced fallback after the app's view directory.
+- `prepend_location(dir)` adds an unnamespaced override directory, like Laravel's
+  `View::prependLocation`. The last directory prepended wins, followed by earlier prepends,
+  the app's view directory and then any fallbacks.
+
+Prepended locations apply to nested Blade lookups, including `@include`, `@extends` and
+anonymous components, and to console discovery. Namespaced views keep their normal search
+paths. The framework's top-level `view(...)` entry point uses its own finder and is not
+affected. See the [theme override recipe](cookbook.md#override-nested-views-with-a-theme).
 
 ## Forms, CSRF, method spoofing and validation errors
 

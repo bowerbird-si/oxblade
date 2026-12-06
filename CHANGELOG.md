@@ -8,6 +8,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Add `BladeEngine::prepend_location(dir)` for nested view, layout and anonymous component
+  overrides. The last prepended directory is searched first, before the app and fallback
+  directories. Namespaced views and the framework's top-level view entry point are unchanged (#102).
 - Classify engine limit diagnostics with `Error::limit_kind()` and distinguish request
   budgets from authoring limits with `LimitKind::is_budget()` (#97).
 - The default-enabled `oxblade/markdown` Cargo feature preserves the Markdown helpers.

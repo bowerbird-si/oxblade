@@ -62,7 +62,7 @@ crate root.
 | `error` | `Error` (kind, message, span, help, chain of views and components), `LimitKind` (classification from the canonical diagnostic table without changing the public struct), `Result<T>` |
 | `ast` | `Template`, `Node`, `Expr`, `Stmt`, `Pattern`, `ComponentAttr`, `DirectiveName` |
 | `value` | `Value<'a>`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Html` (trusted), borrowed `Json(&'a serde_json::Value)`, `List`, `Map` (ordered), `Object(Rc<dyn Object<'a>>)` for engine objects (loop, slot, attribute bag, date, paginator, errors, closure) |
-| `loader` | `Loader` resolves sources, including anonymous components. Standalone region entry calls `load` with a registered catalogue key and checks the returned source revision. The defaulted `compile_with_config` hook scopes shared caches by opaque `CompileConfig`. |
+| `loader` | `Loader` resolves sources, including anonymous components. The defaulted `load_entry` hook lets an adapter keep a host-selected entry view separate from nested lookups. Standalone region entry calls `load` with a registered catalogue key and checks the returned source revision. The defaulted `compile_with_config` hook scopes shared caches by opaque `CompileConfig`. |
 | `region` | Package registration, opaque loader-key selections, invocation scope and state, charged captures |
 | `engine` | `Environment` builder and `render(name, data) -> Result<String>` |
 

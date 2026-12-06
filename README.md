@@ -4,8 +4,8 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/oxblade/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/oxblade/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![crates.io](https://img.shields.io/crates/v/oxblade?style=flat&logo=rust&label=crates.io)](https://crates.io/crates/oxblade) [![docs.rs](https://img.shields.io/docsrs/oxblade?style=flat&logo=docsdotrs&label=docs.rs)](https://docs.rs/oxblade) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
-Oxblade matches Laravel 13's HTML byte for byte on all 1014 paired conformance cases in CI. The
-expected output comes from Laravel 13.39.0 itself. Separate suites check 181 pagination fixtures,
+CI checks 1025 paired conformance cases against Laravel 13.39.0. Successful renders are compared
+byte for byte, and error cases are checked against their declared outcomes. Separate suites check 181 pagination fixtures,
 six Markdown emails in HTML and text, and 4,523 translation records. See the
 [parity matrix](design/SPEC.md#blade-parity) for documented differences. Templates use Rust-style
 expressions such as `user.name`, `items.len()` and `|c| c.score >= 80`.

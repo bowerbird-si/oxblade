@@ -1,0 +1,1 @@
+app-article:@include('partials.heading')

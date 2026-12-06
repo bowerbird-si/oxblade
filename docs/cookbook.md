@@ -74,6 +74,24 @@ assert!(html.contains("<footer>1 total</footer>"));
 
 Because `@extends` renders child sections before the layout body, `@push('head')` populates `@stack('head')` inside `<head>` on the same pass.
 
+## Override nested views with a theme
+
+Register theme directories on the Blade engine built by your service provider:
+
+```rust
+use oxblade_laravel::BladeEngine;
+
+let engine = BladeEngine::new()
+    .prepend_location("themes/base")
+    .prepend_location("themes/active");
+```
+
+With `@include('account.summary')` in an app view, Blade first looks for
+`themes/active/account/summary.blade.html`, then the same file under `themes/base`, then
+under `resources/views`. A theme can override layouts and anonymous components the same way.
+Keep the top-level page in `resources/views` and put the overridable pieces in nested templates.
+A direct call to the framework's `view("account.summary", ...)` still uses its own finder.
+
 ## Form with CSRF, method spoofing, validation errors and `old()`
 
 Render an edit form in Laravel for Rust that emits a session CSRF token, spoofs `PATCH`, displays the first validation error per field and repopulates submitted values after a failed submission.

@@ -98,6 +98,9 @@ try {
         View::addLocation($argv[2]);
     } else {
         View::addLocation("$case/views");
+        foreach ($setup->prepend_locations ?? [] as $directory) {
+            View::prependLocation("$case/$directory");
+        }
         Blade::anonymousComponentPath("$case/views/components");
         Blade::directive('money', static fn ($expression) => "<?php echo number_format($expression, 2).' €'; ?>");
         Blade::if('weekend', static fn ($day): bool => in_array($day, ['Sat', 'Sun'], true));

@@ -29,7 +29,7 @@ use serde_json::{Map, Value as Json};
 use crate::{
     BladeExtensions, InjectedServices, RouteAliases, TRUST_KEY, TrustedNodes,
     commands::COMPILE_ONLY,
-    finder::{Cache, FinderLoader, MailFormat, RootView, message},
+    finder::{Cache, FinderLoader, Locations, MailFormat, RootView, message},
     helpers::{self, HelperFacts, fault, owned_json},
     input,
     nested::{RegionOrigins, RenderedView, take_pending_render},
@@ -72,6 +72,7 @@ pub struct BladeEngine {
     package_extensions: Arc<OnceLock<BladeExtensions>>,
     pub(crate) namespaces: BTreeMap<String, PathBuf>,
     pub(crate) locations: Vec<PathBuf>,
+    pub(crate) prepended_locations: Vec<PathBuf>,
     pub(crate) catalogue: BTreeMap<String, &'static str>,
 }
 
@@ -100,6 +101,7 @@ impl BladeEngine {
             package_extensions: Arc::default(),
             namespaces: BTreeMap::new(),
             locations: Vec::new(),
+            prepended_locations: Vec::new(),
             catalogue: BTreeMap::new(),
         }
         .allow_config("app.name", |config| config.app.name.clone().into())
@@ -173,11 +175,40 @@ impl BladeEngine {
 
     /// Adds an unnamespaced fallback directory for nested Blade views and console discovery.
     ///
-    /// The provider searches the app's view directory first, then fallback locations in order.
+    /// Fallback locations are searched in registration order after any prepended directories
+    /// and the app's view directory.
     /// The framework's top-level view entry point uses its own registered locations.
     pub fn location(mut self, directory: impl Into<PathBuf>) -> Self {
         self.locations.push(directory.into());
         self
+    }
+
+    /// Adds an unnamespaced directory before the app's view directory, like Laravel's
+    /// `View::prependLocation`. The last prepended directory is searched first.
+    ///
+    /// Applies to nested Blade lookups and console discovery. Named namespaces and the
+    /// framework's top-level view entry point keep their own search paths.
+    /// Relative directories resolve against the application's base path.
+    ///
+    /// ```
+    /// use oxblade_laravel::BladeEngine;
+    ///
+    /// let engine = BladeEngine::new()
+    ///     .prepend_location("themes/default")
+    ///     .prepend_location("themes/active")
+    ///     .location("resources/shared-views");
+    /// ```
+    pub fn prepend_location(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.prepended_locations.push(directory.into());
+        self
+    }
+
+    fn search_locations<'a>(&'a self, config: &'a Config) -> Locations<'a> {
+        Locations {
+            base: &config.app.base_path,
+            prepended: &self.prepended_locations,
+            appended: self.locations.len(),
+        }
     }
 
     /// Lists a Blade view from an externally registered namespace for console discovery.
@@ -437,8 +468,12 @@ impl BladeEngine {
         request: &RequestContext<'_>,
         entry: RegionEntry,
     ) -> laravel::Result<RenderedView> {
-        let loader =
-            FinderLoader::for_region(finder, config.app.debug, &self.cache, self.locations.len());
+        let loader = FinderLoader::without_root(
+            finder,
+            config.app.debug,
+            &self.cache,
+            self.search_locations(config),
+        );
         let empty = Map::new();
         self.render_template(RenderInput {
             loader,
@@ -513,19 +548,32 @@ impl BladeEngine {
         #[cfg(not(feature = "mail"))]
         let mail = MailFormat::Html;
         let layers: Layers<'_> = template.data_layers().into();
+        let compile_override = layers.markup.iter().find_map(|(name, markup)| {
+            (name == COMPILE_ONLY && !markup.as_str().is_empty()).then(|| markup.as_str())
+        });
         let read_source = || template.source();
-        let loader = FinderLoader::root(
-            RootView {
-                name: template.name(),
-                path: template.path(),
-                finder: template.finder(),
-                debug: template.debug(),
-                source: &read_source,
-            },
-            &self.cache,
-            mail,
-            self.locations.len(),
-        )?;
+        // The finder alias dispatches the engine. Compile the actual unnamespaced winner.
+        let loader = if compile_override.is_some() {
+            FinderLoader::without_root(
+                template.finder(),
+                template.debug(),
+                &self.cache,
+                self.search_locations(template.config()),
+            )
+        } else {
+            FinderLoader::root(
+                RootView {
+                    name: template.name(),
+                    path: template.path(),
+                    finder: template.finder(),
+                    debug: template.debug(),
+                    source: &read_source,
+                },
+                &self.cache,
+                mail,
+                self.search_locations(template.config()),
+            )?
+        };
         let identity = loader.region_identity();
         let bind_region_selections = if explicit_response
             && mail == MailFormat::Html
@@ -545,7 +593,7 @@ impl BladeEngine {
         let capture = crate::recipe::claim(template.name());
         self.render_template(RenderInput {
             loader,
-            name: template.name(),
+            name: compile_override.unwrap_or(template.name()),
             path: template.path(),
             block: template.block(),
             plain_text: template.is_plain_text(),
@@ -608,6 +656,7 @@ impl BladeEngine {
             package_extensions: Arc::clone(&self.package_extensions),
             namespaces: self.namespaces.clone(),
             locations: self.locations.clone(),
+            prepended_locations: self.prepended_locations.clone(),
             catalogue: self.catalogue.clone(),
         }
     }
@@ -623,7 +672,7 @@ impl BladeEngine {
             data.config.app.debug,
             data.source.clone(),
             &self.cache,
-            self.locations.len(),
+            self.search_locations(&data.config),
         );
         self.render_template(RenderInput {
             loader,

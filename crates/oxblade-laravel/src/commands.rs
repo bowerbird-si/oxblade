@@ -25,7 +25,7 @@ use oxblade::{
 
 use crate::{
     BladeEngine, RouteAliases, fail,
-    finder::{FinderLoader, location_namespace},
+    finder::{FinderLoader, location_namespace, prepended_namespace, relative_view_path},
 };
 
 pub(crate) const COMPILE_ONLY: &str = "__oxblade_compile_only";
@@ -81,13 +81,16 @@ impl<'a> BladeCheck<'a> {
             .aliases
             .or_else(|| engine.map(|engine| engine.routes.as_ref()));
         let locations = engine
-            .map(|engine| resolve_locations(base, engine))
+            .map(|engine| resolve_paths(base, &engine.locations))
             .unwrap_or_default();
         let mut namespaces = engine
             .map(|engine| resolve_namespaces(base, engine))
             .unwrap_or_default();
         namespaces.extend(self.namespaces);
-        let files = discover(&root, &namespaces, &locations)?;
+        let prepended = engine
+            .map(|engine| resolve_paths(base, &engine.prepended_locations))
+            .unwrap_or_default();
+        let files = discover(&root, &namespaces, &locations, &prepended)?;
         let mut inputs = BTreeMap::new();
         if let Some(engine) = engine {
             for (name, text) in &engine.catalogue {
@@ -431,27 +434,27 @@ fn resolve_namespaces(base: &Path, engine: &BladeEngine) -> BTreeMap<String, Pat
         .collect()
 }
 
-fn resolve_locations(base: &Path, engine: &BladeEngine) -> Vec<PathBuf> {
-    engine
-        .locations
-        .iter()
-        .map(|path| base.join(path))
-        .collect()
+fn resolve_paths(base: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths.iter().map(|path| base.join(path)).collect()
 }
 
 fn discover(
     root: &Path,
     namespaces: &BTreeMap<String, PathBuf>,
     locations: &[PathBuf],
+    prepended: &[PathBuf],
 ) -> laravel::Result<BTreeMap<String, PathBuf>> {
     let mut files = BTreeMap::new();
     for path in locations.iter().rev() {
-        scan(path, path, None, &mut files)?;
+        scan(path, path, None, true, &mut files)?;
     }
     for (name, path) in namespaces {
-        scan(path, path, Some(name), &mut files)?;
+        scan(path, path, Some(name), false, &mut files)?;
     }
-    scan(root, root, None, &mut files)?;
+    scan(root, root, None, true, &mut files)?;
+    for path in prepended {
+        scan(path, path, None, false, &mut files)?;
+    }
     Ok(files)
 }
 
@@ -459,6 +462,7 @@ fn scan(
     root: &Path,
     directory: &Path,
     namespace: Option<&str>,
+    vendor_overrides: bool,
     files: &mut BTreeMap<String, PathBuf>,
 ) -> laravel::Result<()> {
     let entries = match fs::read_dir(directory) {
@@ -473,7 +477,7 @@ fn scan(
         let path = entry.path();
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            scan(root, &path, namespace, files)?;
+            scan(root, &path, namespace, vendor_overrides, files)?;
         } else if path.is_file()
             && let Ok(relative) = path.strip_prefix(root)
             && let Some(relative) = relative
@@ -482,9 +486,10 @@ fn scan(
         {
             let name = if let Some(namespace) = namespace {
                 format!("{namespace}::{relative}")
-            } else if let Some((package, view)) = relative
-                .strip_prefix("vendor/")
-                .and_then(|path| path.split_once('/'))
+            } else if vendor_overrides
+                && let Some((package, view)) = relative
+                    .strip_prefix("vendor/")
+                    .and_then(|path| path.split_once('/'))
             {
                 format!("{package}::{view}")
             } else {
@@ -546,9 +551,10 @@ impl CacheCommand {
 pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::Result<usize> {
     let root = app.config().app.resource_path("views");
     let base = &app.config().app.base_path;
-    let locations = resolve_locations(base, engine);
+    let locations = resolve_paths(base, &engine.locations);
+    let prepended = resolve_paths(base, &engine.prepended_locations);
     let namespaces = resolve_namespaces(base, engine);
-    let mut names: BTreeSet<_> = discover(&root, &namespaces, &locations)?
+    let mut names: BTreeSet<_> = discover(&root, &namespaces, &locations, &prepended)?
         .into_keys()
         .collect();
     names.extend(engine.catalogue.keys().map(|name| logical_name(name)));
@@ -556,7 +562,18 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
     for name in &names {
         let view = name.replace('.', "/");
         let explicit = format!("{view}.blade.html");
-        let lookup = if name.contains("::") || laravel::view::exists(&explicit) {
+        let override_index = if name.contains("::") || prepended.is_empty() {
+            None
+        } else {
+            relative_view_path(&explicit).ok().and_then(|relative| {
+                prepended
+                    .iter()
+                    .rposition(|path| path.join(&relative).is_file())
+            })
+        };
+        let lookup = if let Some(index) = override_index {
+            format!("{}::{explicit}", prepended_namespace(index))
+        } else if name.contains("::") || laravel::view::exists(&explicit) {
             explicit.clone()
         } else {
             (0..locations.len())
@@ -564,8 +581,9 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
                 .find(|name| laravel::view::exists(name))
                 .unwrap_or_else(|| explicit.clone())
         };
+        let compile = override_index.map_or("", |_| explicit.as_str());
         let rendered = laravel::view::view(&lookup, ())
-            .with_html(COMPILE_ONLY, Html::raw(""))
+            .with_html(COMPILE_ONLY, Html::raw(compile))
             .render()?;
         if !rendered.as_str().is_empty() {
             return Err(TemplateError::new(

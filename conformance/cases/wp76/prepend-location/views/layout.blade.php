@@ -1,0 +1,1 @@
+app-layout:@yield('content')
