@@ -253,7 +253,8 @@ fn the_registration_partitions_a_shared_cache_by_identity_and_version() {
     assert_eq!(calls[1].1, calls[2].1);
     assert_ne!(calls[1].1, calls[before].1);
     assert!(calls[before].1.is_default());
-    assert_eq!(loader.cache.borrow().len(), calls.len());
+    // The third environment reused the second one's program; the plain one compiled its own.
+    assert_eq!(loader.cache.borrow().len(), 3);
 }
 
 #[test]
