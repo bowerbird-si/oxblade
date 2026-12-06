@@ -13,6 +13,12 @@ Create `cases/<group>/<name>/` and add:
 
 Run the generator to write `expected.html`. Keep the emitted bytes, including any leading spaces, newline variants, or lack of a final newline.
 
+For a documented difference in rendered bytes, capture oxblade's output in `expected.html` and add a case-local
+`README.md` quoting the Laravel output and explaining the difference. Create `expected.laravel.html` to mark the
+adjustment, then run the PHP generator to fill it. The generator writes and checks the Laravel snapshot without
+touching `expected.html`. The Rust runner still compares its render with `expected.html`. If both outputs match,
+use a normal case without `expected.laravel.html`.
+
 ### Data
 
 Plain JSON arrays are lists and plain JSON objects represent associative arrays. Tagged values can nest.

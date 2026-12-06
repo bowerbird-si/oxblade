@@ -1,0 +1,1 @@
+<stored>@yield('stored')</stored><fallback>@yield('missing', '--parent--holder--')</fallback>

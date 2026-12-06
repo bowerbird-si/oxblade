@@ -108,7 +108,7 @@ loads. See [Migrating from PHP](migrating-from-php.md) for a worked walkthrough 
 
 ## When something renders differently
 
-The conformance suite compares oxblade output with Laravel 13.39.0 for the checked-in cases.
+The conformance suite checks both engines' output against the checked-in cases for Laravel 13.39.0.
 Rust-style expressions use strict comparisons and Boolean conditions. A literal attribute echo
 such as `<x-card title="{{ name }}" />` escapes `Salt & Pepper` to `Salt &amp; Pepper` when the
 component forwards the title in its attribute bag. Both engines match on that path. If the
@@ -123,6 +123,15 @@ Collections in the 0.1 to 0.3 lines differ from Laravel's in these cases:
   the way PHP's `array_merge` does.
 - On a list, `group_by(selector, true)` indexes each group's items from zero instead of keeping
   their original positions.
+
+### Deliberate deviations
+
+- An escaped echo or a raw echo of trusted HTML immediately after `@endverbatim` renders normally.
+  Laravel 13.39.0 prints its internal raw-block placeholder and the echo source instead.
+  With a space before an escaped echo, both engines render it.
+- Literal `--parent--holder--` in a section or a `@yield` fallback stays literal, including
+  when sections are shared across renders. Laravel 13.39.0 converts its internal escape
+  placeholder to `@parent`.
 
 To report a difference, [open an issue](https://github.com/bowerbird-si/oxblade/issues) with the
 `.blade.php` file, its data and both outputs. See [Template safety](template-safety.md) for

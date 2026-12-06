@@ -140,13 +140,14 @@ pub(crate) fn field_macro(input: &DeriveInput, engine: &TokenStream) -> syn::Res
         }
     }
     let projection = field_macro_name(&input.ident);
+    let mutability = (!expose.is_empty()).then(|| quote!(mut));
     Ok(quote! {
         #[allow(unused_macros)]
         macro_rules! #projection {
             (inject $instance:ident, $services:ident) => {{ #(#inject)* Ok(()) }};
             (projected) => { &[#(#projected),*] };
             (fields $instance:ident, $except:ident) => {{
-                let mut output = #engine::value::ValueMap::new();
+                let #mutability output = #engine::value::ValueMap::new();
                 #(#expose)*
                 Ok(output)
             }};

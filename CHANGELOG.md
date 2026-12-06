@@ -15,6 +15,17 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Opt in to sharing completed Blade sections across renders in one response with
   `RenderState::with_shared_sections()`. Sections remain render-local by default (#86).
 
+### Fixed
+
+- `#[oxblade::component]` no longer generates an unnecessary mutable binding for components with
+  no exposed fields (#114).
+
+### Documentation
+
+- Document and test two deliberate differences from Laravel 13.39.0 involving internal Blade
+  placeholders after `@endverbatim` and in section content or `@yield` fallbacks. Rendering and
+  migration behavior are unchanged (#112).
+
 ## [0.3.4] - 2026-12-06
 
 ### Added

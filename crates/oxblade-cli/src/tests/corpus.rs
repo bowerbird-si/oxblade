@@ -64,14 +64,17 @@ fn migrated_corpus_checks_clean() {
         }
         count += 1;
         let actual = fixture_check_errors(&case);
-        // These are deliberate failing PHP fixtures, not working views with a
-        // checker regression. Require the exact corresponding failure.
+        // Some migrated fixtures intentionally retain an error. Require the
+        // exact corresponding diagnostic.
         let expected = match (case.id.as_str(), &case.expected) {
             ("compiler-whitespace/switch-no-break-space", Expected::Error(class))
                 if class == "ParseError" =>
             {
                 Err("non-ASCII whitespace before the first switch arm".to_owned())
             }
+            ("placeholder-tokens/verbatim-raw-echo", Expected::Error(_)) => Ok(vec![
+                "[untrusted-html] raw echo requires trusted HTML, found String".to_owned(),
+            ]),
             ("directives/expected-missing-view", Expected::Error(class))
                 if class == "InvalidArgumentException" =>
             {
@@ -118,6 +121,41 @@ fn migrate_case(case: &mut Case) -> usize {
         todos += count;
     }
     todos
+}
+
+#[test]
+fn placeholder_templates_migrate_byte_for_byte() {
+    let ids = [
+        "placeholder-tokens/verbatim-escaped-echo",
+        "placeholder-tokens/verbatim-raw-echo",
+        "placeholder-tokens/verbatim-comment",
+        "placeholder-tokens/verbatim-spaced-echo",
+        "placeholder-tokens/parent-render-local",
+        "placeholder-tokens/parent-shared",
+    ];
+    let mut count = 0;
+    for case in load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .filter(|case| ids.contains(&case.id.as_str()))
+    {
+        count += 1;
+        let sources = std::iter::once(case.path.join("template.blade.php")).chain(
+            case.views.iter().map(|view| {
+                case.path
+                    .join("views")
+                    .join(view.path.with_extension("php"))
+            }),
+        );
+        for path in sources {
+            let input = fs::read_to_string(&path).unwrap();
+            let (output, report, _) =
+                migration::migrate(&input, path.to_str().unwrap(), &Config::default());
+            assert_eq!(report.pending, 0, "{}: {output}", path.display());
+            assert_eq!(output, input, "{}", path.display());
+        }
+    }
+    assert_eq!(count, ids.len());
 }
 
 #[test]

@@ -115,11 +115,11 @@ collection, string, number and date helpers are available under their Laravel na
 ## How output is checked
 
 Each case in [`conformance/cases`](conformance/cases) pairs a PHP Blade template with an oxblade
-template and shared input data. CI reruns the PHP oracle to check the stored output, then compares
-oxblade's render with that output. Case notes explain any deliberate adjustments to the pair.
+template and shared input data. CI checks both renders against their expected output. Where the
+engines deliberately differ, the case note explains why.
 
 <!-- kit:counts -->
-802 tests · 6 fuzz targets (counted by `kit readme`)
+804 tests · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Installation and configuration
