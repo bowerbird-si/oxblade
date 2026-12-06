@@ -7,31 +7,37 @@ Wire oxblade into a Laravel for Rust app with named routes, CSRF forms, validati
 Register `BladeServiceProvider` inside `Application::configure().with_providers(...)` after MiniJinja so `.blade.html` views take precedence when an extensionless view name has both files:
 
 ```rust
+use laravel::Application;
 use oxblade_laravel::{BladeEngine, BladeServiceProvider, routes};
 
 struct AppVersion(&'static str);
 
-providers.add(
-    BladeServiceProvider::new(|services| {
-        BladeEngine::new()
-            .routes(routes! {
-                "posts.index" => posts_index,
-                "posts.store" => posts_store,
-            })
-            .asset_resolver(|path| format!("/assets/{path}"))
-            .allow_config("app.timezone", |config| {
-                serde_json::Value::String(config.app.timezone.clone())
-            })
-            .inject(services, "AppVersion", |v: &AppVersion| v.0)
+let app = Application::configure()
+    .with_services(|services| {
+        services.instance(AppVersion("1.4.0"));
     })
-    .inject::<AppVersion>("AppVersion"),
-);
+    .with_providers(|providers| {
+        providers.add(
+            BladeServiceProvider::new(|services| {
+                BladeEngine::new()
+                    .routes(routes! {
+                        "posts.index" => posts_index,
+                        "posts.store" => posts_store,
+                    })
+                    .asset_resolver(|path| format!("/assets/{path}"))
+                    .allow_config("app.laravel_cloud", |config| config.app.laravel_cloud.into())
+                    .inject(services, "AppVersion", |version: &AppVersion| version.0)
+            })
+            .inject::<AppVersion>("AppVersion"),
+        );
+    })
+    .create();
 ```
 
 - `routes(routes! { "name" => handler, ... })` registers named routes for `route('name', params, absolute)` in templates. Call `share_route_alias("posts.index")` in a handler or middleware when templates test `route_is('posts.*')`.
 - `allow_config(key, closure)` exposes additional public config values to `config(key)`. Only `app.name`, `app.env`, `app.url` and `app.debug` are exposed by default; unknown keys return a render error.
 - `asset_resolver` customizes `asset(path)` (for example hashed build assets or a CDN prefix).
-- `BladeServiceProvider::inject::<T>(name)` resolves a container service at boot, and `BladeEngine::inject(services, name, project)` exposes a serializable projection to templates using `@inject(version: AppVersion)`.
+- `BladeServiceProvider::inject::<T>(name)` resolves a container service at boot, and `BladeEngine::inject(services, name, project)` exposes a serializable projection to templates using `@inject(version: AppVersion)`. Register the service in the container first, for example with `with_services(|services| { services.instance(...); })`; boot fails if it cannot be resolved.
 - Core `EnvironmentBuilder` registrations (`component`, `directive*`, `helper_with_signature`, `work_limit`, `stringable`) go inside `BladeEngine::extend(|builder| ...)`.
 - `namespace("admin", dir)` and `location(dir)` register extra Blade view paths.
 
@@ -57,7 +63,7 @@ In Laravel web routes, oxblade reads the session's CSRF token, flashed `_old_inp
     @enderror
 
     <label>
-        <input type="checkbox" name="published" @checked(old('published', post.published))>
+        <input type="checkbox" name="published" @checked(php::boolval(old('published', post.published)))>
         Published
     </label>
 
@@ -65,9 +71,11 @@ In Laravel web routes, oxblade reads the session's CSRF token, flashed `_old_inp
 </form>
 ```
 
+A submitted checkbox comes back from `old()` as the string `"on"`, not a Boolean, and `@checked` requires a `bool`. `php::boolval(...)` converts either form the way PHP does.
+
 | Directive or helper | Output / behaviour |
 | --- | --- |
-| `@csrf` | Emits `<input type="hidden" name="_token" value="...">`; fails if no CSRF token exists in the request/session |
+| `@csrf` | Emits `<input type="hidden" name="_token" value="..." autocomplete="off">`; fails if no CSRF token exists in the request/session |
 | `@method('DELETE')` | Emits `<input type="hidden" name="_method" value="DELETE">` |
 | `old('email', fallback)` | Checks attached request input (`with_input(&request)`) first, then flashed `_old_input`, resolving exact keys before dotted paths and array indexes (`old('cart.items.0')`) |
 | `@error('email'[, 'login']) … @enderror` | Renders when the default (or named `'login'`) error bag has an error for `'email'`, binding `message` to the first message |
@@ -94,7 +102,7 @@ let abilities = Abilities::for_user(&current_user)
     .finish();
 ```
 
-Include `abilities` in your view model or view data, and share guard snapshots with `laravel::view::share("auth_user", ...)` (or configure `BladeEngine::auth_user`). Pass the model's route key (`post.id`), or pass a model object whose `id` field matches the key checked in `Abilities`:
+Include `abilities` in your view model or view data, and share guard snapshots with `laravel::view::share("auth_user", ...)` (or configure `BladeEngine::auth_user`). Pass the model's route key (`post.id`), or pass the model itself: oxblade then reads its `id` field, or the field chosen for that ability with `BladeEngine::ability_key(ability, field)`. Either way, the value must match the key recorded in `Abilities`:
 
 ```blade
 @auth

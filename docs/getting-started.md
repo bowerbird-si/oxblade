@@ -42,7 +42,7 @@ use serde_json::json;
 
 fn main() -> oxblade::error::Result<()> {
     let env = Environment::builder(FilesystemLoader::new("resources/views")).build();
-    let html = env.render_json("welcome", &json!({ "name": "Ada", "unread": 3 }))?;
+    let html = env.render_json("welcome", &json!({ "name": "Reader", "unread": 3 }))?;
     println!("{html}");
     Ok(())
 }
@@ -104,10 +104,10 @@ loads. See [Migrating from PHP](migrating-from-php.md) for a worked walkthrough 
 
 The conformance suite compares oxblade output with Laravel 13.39.0 for the checked-in cases.
 Rust-style expressions use strict comparisons and Boolean conditions. A literal attribute echo
-such as `<x-card title="{{ name }}" />` escapes `Tom & Jerry` to `Tom &amp; Jerry` when the
+such as `<x-card title="{{ name }}" />` escapes `Salt & Pepper` to `Salt &amp; Pepper` when the
 component forwards the title in its attribute bag. Both engines match on that path. If the
 component declares the title as a prop and echoes it into the body, Laravel emits
-`Tom &amp;amp; Jerry` and oxblade emits `Tom &amp; Jerry`.
+`Salt &amp;amp; Pepper` and oxblade emits `Salt &amp; Pepper`.
 
 Collections in the 0.1 to 0.3 lines differ from Laravel's in these cases:
 

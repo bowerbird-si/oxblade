@@ -6,9 +6,9 @@ Learn oxblade's template syntax, control-flow directives, Rust-style expression 
 
 | Syntax | Behaviour |
 | --- | --- |
-| `{{ expr }}` | HTML-escapes ordinary text (double-encoding controlled by `Options::double_encode`, on by default). Passes trusted `oxblade::Html` through unescaped. `None` prints nothing; booleans print `true` or `false`. |
-| `{{{ expr }}}` | Legacy escaped echo; always double-encodes ordinary text even when `double_encode` is disabled. |
-| `{!! expr !!}` | Raw echo. Accepts **only trusted `Html` or `None`** — passing an ordinary `String` fails at render time. |
+| `{{ expr }}` | HTML-escapes ordinary text (double-encoding controlled by `Options::double_encode`, on by default). Passes trusted `oxblade::Html` through unescaped. `None` prints nothing; booleans print `true` or `false`. In a plain-text render, such as a mail text body, ordinary text is written without HTML escaping. |
+| `{{{ expr }}}` | Legacy escaped echo; always double-encodes ordinary text even when `double_encode` is disabled. Like `{{ }}`, it skips HTML escaping in a plain-text render. |
+| `{!! expr !!}` | Raw echo. Accepts **only trusted values or `None`**: `Html`, and markup the engine itself produced, such as rendered slots and attribute bags. Passing an ordinary `String` fails at render time. |
 | `{{-- comment --}}` | Stripped from rendered output and never sent to the browser. |
 | `@verbatim … @endverbatim` | Emits the body untouched (useful for Vue, Mustache or client-side template braces). |
 | `@{{ expr }}` / `@@if` | Escapes a single echo or directive so Blade leaves it literal. |
@@ -74,10 +74,14 @@ Conditions in `@if`, `@elseif` and `@unless` require a strict `bool`; integers, 
     <span>{{ i }}</span>
 @endfor
 
+@let(mut remaining = count)
 @while (remaining > 0)
+    <span>{{ remaining }}</span>
     @code(remaining -= 1)
 @endwhile
 ```
+
+View data is read-only, so copy a value into a mutable local with `@let(mut ...)` before a loop changes it.
 
 In `@foreach` and `@forelse`, a two-element tuple `(key, item)` binds the map key or list index and the item value. Both loops bind `loop` with ten properties (`@for` and `@while` do not create a new `loop`):
 
@@ -125,7 +129,7 @@ Every value supports `.is_some()`, `.is_none()`, `.unwrap_or(default)` and `.to_
 
 - **JSON and JavaScript:** Use `@js(data)` inside `<script>` or double-quoted JS attributes (for example Alpine `x-data`) and `@json(data)` inside `<script>` or `<script type="application/json">`. See [Template safety](template-safety.md#choose-the-output-form-for-the-context) for flag rules and 53-bit JS integer precision.
 - **Translations:** `{{ __('messages.welcome', { name: user.name }) }}` and `{{ trans_choice('messages.items', count) }}` return plain strings escaped by `{{ }}`. `@lang(...)` and `@choice(...)` emit raw output for Laravel compatibility; prefer escaped `{{ __(...) }}` whenever keys or replacements include user data.
-- **Fragments:** Wrap a section in `@fragment('cart') … @endfragment` to render it in full pages and also select just that fragment in HTMX or partial responses (`view.fragment("cart")` in Laravel or `env.render_fragments(...)` in core). Selecting a fragment still executes the whole template and returns only the captured fragment bytes; see [Template safety](template-safety.md#validate-view-and-fragment-selections) for allowlisting fragment names.
+- **Fragments:** Wrap a section in `@fragment('cart') … @endfragment` to render it in full pages and also select just that fragment in HTMX or partial responses (`view.fragment("cart")` in Laravel or `env.render_fragments(...)` in core). Selecting a fragment still executes the whole template and returns only the captured fragment bytes. A name that matches no fragment returns the entire rendered view instead, so check request-selected names against an allowlist (see [Template safety](template-safety.md#validate-view-and-fragment-selections)).
 - **Debug directives:** `@dump(val)` and `@dd(val)` run only when debug directives are enabled (`EnvironmentBuilder::debug_directives(true)`, tied to `app.debug` in Laravel). `@dd` stops rendering with `ErrorKind::DebugAbort`.
 
 ## Next steps

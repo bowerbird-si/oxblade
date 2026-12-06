@@ -89,30 +89,38 @@ cargo run -- blade:check
 
 ### Run the checker from an integration test
 
-For a fast, synchronous check inside `cargo test`, boot your test application (passing its root path to `for_testing(...)`) and call `oxblade_laravel::check(&app)`:
+For a fast check inside `cargo test`, boot your test application (passing its root path to `for_testing(...)`) and run the registered `blade:check` command, or call `oxblade_laravel::check(&app)` with the engine your provider builds:
 
 ```rust
-use laravel::Application;
+use laravel::{Application, testing::MakesConsoleRequests};
 use oxblade_laravel::{BladeEngine, BladeServiceProvider};
+
+fn blade_engine() -> BladeEngine {
+    BladeEngine::new()
+}
 
 let app = Application::configure()
     .for_testing(env!("CARGO_MANIFEST_DIR"))
     .with_providers(|providers| {
-        providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        providers.add(BladeServiceProvider::new(|_| blade_engine()));
     })
     .create();
 
-oxblade_laravel::check(&app).run()?.assert_clean();
+app.command("blade:check").await.assert_successful();
+oxblade_laravel::check(&app)
+    .engine(&blade_engine())
+    .run()?
+    .assert_clean();
 ```
 
-`oxblade_laravel::check(&app)` returns a `BladeCheck` builder with optional overrides:
+`oxblade_laravel::check(&app)` starts without an engine, so on its own it does not see the provider's routes, extensions or catalogued views. The `blade:check` command always uses the engine registered by `BladeServiceProvider`, including package registrations made at boot. `check(&app)` returns a `BladeCheck` builder with optional overrides:
 
-- `.engine(&engine)` — check against an explicit `BladeEngine` instance
+- `.engine(&engine)` — use that engine's routes, extensions and `catalogue_view` sources. Package registrations apply only to the registered engine after boot, so use the command when packages extend Blade
 - `.routes(&aliases)` — supply route aliases explicitly when checking outside a full router boot
 - `.namespace(name, dir)` — add extra view directories to discover
 - `.run()` — returns `laravel::Result<CheckResult>` with `.report`, `.sources`, `.is_clean()`, `.assert_clean()` and formatted `Display` output
 
-Boot the application before checking when packages register Blade extensions at boot time. For embedded Blade views that the finder cannot enumerate on disk, register their sources with `BladeEngine::catalogue_view(name, source)` so `blade:check` inspects them too.
+For embedded Blade views that the finder cannot enumerate on disk, register their sources with `BladeEngine::catalogue_view(name, source)` so `blade:check` inspects them too.
 
 ## What `blade:check` checks
 
@@ -179,6 +187,7 @@ struct Greeting {
 let env = Environment::builder(MemoryLoader::new()).build();
 let mut sources = SourceMap::new();
 let parsed = env.parse_source(&Source::new("greeting", "Hello, {{ name }}!"), &mut sources)?;
+assert!(parsed.errors.is_empty(), "parse errors: {:?}", parsed.errors);
 let mut registry = TypeRegistry::default();
 let shape = Greeting::describe(&mut registry, Direction::Serialize);
 let checker = Checker::new(&registry, &sources, &());
@@ -186,6 +195,8 @@ let scope = checker.scope(shape);
 let report = checker.check(&parsed.template, &scope);
 report.assert_clean(&sources);
 ```
+
+`parse_source` returns `Ok` even when the parser recovers from a syntax error. It lists those diagnostics in `parsed.errors`, and `parsed.template` holds only the parts that parsed, so fail on `parsed.errors` before running the checker.
 
 ## Next steps
 

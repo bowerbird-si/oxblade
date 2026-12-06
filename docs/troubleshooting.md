@@ -31,14 +31,14 @@ Every engine failure returns `oxblade::error::Error`, which carries an `ErrorKin
 - **Fix:**
   - Replace `$user->name` with `user.name`.
   - Replace `$ok ? 'yes' : 'no'` with `if ok { 'yes' } else { 'no' }`.
-  - Replace `$name | upper` with `str::upper(name)` or `name.pipe(|s| str::upper(s))`.
+  - Replace `$name | upper` with `str::upper(name)`. (`.pipe(...)` is a collection method, not a string filter.)
   - Replace `@php ... @endphp` with `@code ... @endcode` or `@let(x = ...)`.
   - Use the `str::`, `number::`, `arr::`, `collection::` and `php::` namespaces (there is no `num::` or `date::` namespace).
 
 ### Condition fails with a non-Boolean error
 
 - **Cause:** `@if`, `@elseif`, `@unless`, `@while` and `if` expressions require a real `bool`. Strings, integers, lists and maps are not implicitly truthy.
-- **Fix:** Write explicit checks such as `@if (!items.is_empty())`, `@if (count > 0)`, `@if (isset(user))` or `@if (php::empty(val))` when porting PHP truthiness.
+- **Fix:** Write explicit checks such as `@if (!items.is_empty())`, `@if (count > 0)` or `@if (isset(user))`. To port PHP's `empty($val)`, use the `@empty(val) … @endempty` block, or `!php::boolval(val ?? None)` inside a condition such as `@if (!php::boolval(val ?? None))`. There is no `php::empty` function.
 
 ### `config('...')` returns a render error in Laravel
 
@@ -67,8 +67,8 @@ Every engine failure returns `oxblade::error::Error`, which carries an `ErrorKin
 
 ### Component prop double-escaping looks different from PHP Laravel
 
-- **Cause:** In PHP Laravel, `<x-card title="{{ $name }}" />` followed by echoing `{{ $title }}` inside a `@props(['title'])` component double-escapes `Tom & Jerry` into `Tom &amp;amp; Jerry`. Oxblade avoids double-escaping props while matching Laravel on forwarded attribute bags.
-- **Fix:** Expect single escaping (`Tom &amp; Jerry`) for declared props. See [Getting started](getting-started.md#when-something-renders-differently) for all documented conformance differences.
+- **Cause:** In PHP Laravel, `<x-card title="{{ $name }}" />` followed by echoing `{{ $title }}` inside a `@props(['title'])` component double-escapes `Salt & Pepper` into `Salt &amp;amp; Pepper`. Oxblade avoids double-escaping props while matching Laravel on forwarded attribute bags.
+- **Fix:** Expect single escaping (`Salt &amp; Pepper`) for declared props. See [Getting started](getting-started.md#when-something-renders-differently) for all documented conformance differences.
 
 ### `ErrorKind::Limit` during rendering
 

@@ -2,16 +2,16 @@
 
 Understand how oxblade caches compiled templates in memory, what `blade:cache` and `BladeEngine::warm` actually do, and how to configure per-render and shared limits.
 
-Oxblade compiles each Blade template to bytecode once per source revision and reuses that compiled program across renders. Understanding where each cache lives avoids surprises between debug mode, production servers and one-shot CLI runs.
+Oxblade parses each Blade template into a `Program` (the parsed template tree with its compile-time decisions applied) and keeps the last `Program` for each view name in memory. Understanding where each cache lives avoids surprises between debug mode, production servers and one-shot CLI runs.
 
 ## Core compilation cache (`oxblade`)
 
-An `Environment` holds an in-memory cache keyed by view name, exact source bytes, file ID and compile configuration.
+An `Environment` holds one cached `Program` per view name. The compile configuration is fixed when the environment is built, so it is not part of the lookup.
 
-- **Hit condition:** calling `render*` with the same view name and unchanged source bytes reuses the compiled bytecode without re-lexing or re-parsing.
-- **Invalidation:** changing source bytes (or a template's compile configuration) misses the cache and recompiles automatically.
+- **Hit condition:** a render reuses the cached `Program` without re-lexing or re-parsing when the view name, the exact source bytes and the source's file ID within that render all match.
+- **Recompilation:** a miss compiles again and replaces the entry. Besides edited sources, this happens when the same view gets a different file ID in another render (for example, when it is loaded after a different set of includes), when two renders miss the same view at the same time (each compiles independently), and on every render once a `prepare_source` or `precompiler` hook is registered without a `Registration` (the `_with_registration` variants keep the cache).
 - **Filesystem loader:** `FilesystemLoader` reads `.blade.html` files directly from disk on each `load` call. It has no mtime cache and writes no compiled files to disk.
-- **Standalone `compile_views`:** `oxblade::compile_views` compiles and validates templates ahead of time, but it does **not** populate the `Environment` render cache.
+- **Validating ahead of time:** `env.compile_views(names)` compiles each named view and returns every load or compile error, but it does **not** populate the render cache.
 
 To amortize compilation in a standalone binary or web server, construct one `Environment` at startup, wrap it in `Arc` (or application state) and reuse it across requests.
 
@@ -19,9 +19,9 @@ To amortize compilation in a standalone binary or web server, construct one `Env
 
 `BladeEngine` maintains an in-memory cache keyed to each live `ViewFinder` identity:
 
-- **Production (`app.debug = false`):** resolved view source bytes are retained in memory so repeated requests avoid hitting the filesystem on every render. Compiled bytecode hits still require exact bytes, span file ID and compile configuration.
+- **Production (`app.debug = false`):** resolved view source bytes are retained in memory so repeated requests avoid hitting the filesystem on every render. Cached `Program` hits still require the exact bytes and file ID described above.
 - **Debug (`app.debug = true`):** source lookup bypasses the source byte cache and reads from disk on every request so edits take effect immediately.
-- **Selected regions:** `render_region_with_request` reopens current sources rather than serving stale cached bytes.
+- **Selected regions (since 0.3.4):** `render_region_with_request` reopens current sources rather than serving stale cached bytes.
 - **Translations:** JSON translation dictionaries under `lang/` are cached per directory and locale configuration.
 
 ### Warming the cache with `BladeEngine::warm` and `blade:cache`

@@ -31,7 +31,7 @@ Use `directive_fn_with_signature` to declare argument types for `blade:check` (s
 
 ### Custom conditional blocks
 
-`condition(name, predicate)` creates `@name(...)`, `@elsename(...)`, `@unlessname(...)` and `@endname` in one step:
+`condition(name, predicate)` creates `@name(...)`, `@elsename(...)`, `@unlessname(...)` and `@endname` in one step. Plain `@else` also works inside the block. Directive names run to the end of the identifier, so separate the branch body from `@else` with markup or whitespace (`@elseDisabled` would be read as one unknown directive):
 
 ```rust
 use oxblade::{engine::Environment, loader::MemoryLoader};
@@ -41,17 +41,17 @@ let env = Environment::builder(MemoryLoader::new())
     .build();
 
 let html = env.render_str(
-    "@feature('billing')Enabled@elseDisabled@endfeature",
+    "@feature('billing')<b>Enabled</b>@else<i>Disabled</i>@endfeature",
     Default::default(),
 )?;
-assert_eq!(html, "Enabled");
+assert_eq!(html, "<b>Enabled</b>");
 ```
 
 ### Helpers, stringables and aliases
 
 - **`helper(name, closure)` / `helper_with_signature(name, closure, signature)`:** expose a Rust function to expressions as `name(...)`. In Laravel, `BladeEngine::helper` registers untyped helpers directly; use `BladeEngine::extend` for `helper_with_signature`.
 - **`stringable(name, formatter)`:** register a named formatter used by `#[shape(display = "name")]` and custom value display.
-- **`tag_namespace(prefix, view_namespace)`:** map `<x-prefix::button />` to views under a namespace (returns `Result<Self>`).
+- **`tag_namespace(namespace, prefix)`:** map colon tags onto the hyphenated component family, so `tag_namespace("ui", "widgets")?` makes `<ui:button />` render the same component as `<x-widgets-button />` (a `widgets` prefix handler, a class component or an anonymous view). It returns `Result<Self>`. For Blade's double-colon form `<x-ui::button />`, register the namespace instead with `component_namespace("ui", [...])` for class components or `anonymous_component_namespace(directory, "ui")` for anonymous views.
 - **`alias_component(view, alias)` and `alias_include(view, alias)`:** map shorter component tags or `@alias(...)` include directives onto existing view names (`alias_include` returns `Result<Self>`).
 
 ## Register component families
@@ -268,7 +268,7 @@ An invalid request returns a render error at the directive. The checker still ch
 
 ### Render a saved region in Laravel
 
-When you mount a region, save `region.selection().cloned()` in trusted host state. On an update, pass it to the registered Blade engine without rendering its surrounding view. The defining source can be an include or a component with an explicit alias, as long as its loader key was registered with `region_view`.
+`render_region_with_request` is available since 0.3.4. When you mount a region, save `region.selection().cloned()` in trusted host state. On an update, pass it to the registered Blade engine without rendering its surrounding view. The defining source can be an include or a component with an explicit alias, as long as its loader key was registered with `region_view`.
 
 ```rust
 use oxblade::{engine::RequestContext, region::{RegionSelection, RegionState}};

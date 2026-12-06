@@ -64,6 +64,6 @@ let views = MemoryLoader::new()
     .view("hello", "@extends('layouts.app')\\n@section('content')Hello, {{ name }}!@endsection");
 
 let env = Environment::builder(views).build();
-let html = env.render_json("hello", &json!({ "name": "<Ada>" }))?;
-assert_eq!(html, "<main>Hello, &lt;Ada&gt;!</main>");
+let html = env.render_json("hello", &json!({ "name": "<Reader>" }))?;
+assert_eq!(html, "<main>Hello, &lt;Reader&gt;!</main>");
 """

@@ -2,7 +2,7 @@
 
 Complete, tested recipes for layouts and components, CSRF forms with validation errors, pagination, Markdown email, class components, custom directives, typed views and policies.
 
-Complete runnable versions of these recipes are compiled and verified in `crates/oxblade/tests/cookbook.rs` and `crates/oxblade-laravel/tests/cookbook.rs`.
+Complete runnable versions of these recipes are compiled and verified in `crates/oxblade/tests/cookbook.rs` and `crates/oxblade-laravel/tests/cookbook.rs` (the mail recipe runs with the `mail` feature).
 
 ## Layout, anonymous components and a head stack
 
@@ -108,7 +108,7 @@ struct EditProfile {
 
 async fn edit(request: Request) -> laravel::Result<View> {
     let page = oxblade_laravel::view(EditProfile {
-        display_name: "Ada".into(),
+        display_name: "Reader".into(),
     })?;
     Ok(page.with_input(&request))
 }
@@ -348,6 +348,12 @@ async fn dashboard() -> laravel::Result<View> {
     })
 }
 
+fn blade_engine() -> BladeEngine {
+    BladeEngine::new().routes(routes! {
+        "dashboard" => dashboard,
+    })
+}
+
 async fn check_templates(app_root: &std::path::Path) -> laravel::Result<()> {
     let app = Application::configure()
         .for_testing(app_root)
@@ -355,19 +361,20 @@ async fn check_templates(app_root: &std::path::Path) -> laravel::Result<()> {
             config.app.debug = false;
         })
         .with_providers(|providers| {
-            providers.add(BladeServiceProvider::new(|_| {
-                BladeEngine::new().routes(routes! {
-                    "dashboard" => dashboard,
-                })
-            }));
+            providers.add(BladeServiceProvider::new(|_| blade_engine()));
         })
         .create();
 
-    oxblade_laravel::check(&app).run()?.assert_clean();
     app.command("blade:check").await.assert_successful();
+    oxblade_laravel::check(&app)
+        .engine(&blade_engine())
+        .run()?
+        .assert_clean();
     Ok(())
 }
 ```
+
+The `blade:check` command uses the engine registered by `BladeServiceProvider`. The `check(&app)` builder starts without one, so pass the same engine with `.engine(...)` to check `route()` calls and extensions.
 
 Setting `config.app.debug = false` in your CI check test makes `@dump` and `@dd` fail the build rather than emit warnings.
 
@@ -417,16 +424,25 @@ impl InvoicePolicy {
     }
 }
 
+#[derive(Serialize, oxblade::Shape, oxblade::View)]
+#[view("invoices.index")]
+struct InvoicesPage {
+    invoices: Vec<Invoice>,
+    abilities: Abilities,
+}
+
 // In the async handler:
-let snapshot = Abilities::for_user(&member)
+laravel::view::share("auth_user", serde_json::json!({ "id": member.id }));
+let abilities = Abilities::for_user(&member)
     .check("refund", InvoicePolicy::refund, &invoices)
     .await?
     .check("view", InvoicePolicy::view, &invoices)
     .await?
     .finish();
+let page = oxblade_laravel::view(InvoicesPage { invoices, abilities })?;
 ```
 
-Pass the `Abilities` snapshot in the configured `ability_key` (default `"abilities"`) or as a field of your view model, and check it in Blade:
+Templates read the snapshot from a data field named `abilities`, here a field of the view model. `@auth` reads the user snapshot shared as `auth_user` (rename that field with `BladeEngine::auth_user(field)`); without it, `@auth` renders its `@else` branch. `@can` takes a route key such as `invoice.id`, or the model itself, in which case oxblade reads its `id` field. Choose a different field for one ability with `BladeEngine::ability_key(ability, field)`.
 
 ```blade
 @auth

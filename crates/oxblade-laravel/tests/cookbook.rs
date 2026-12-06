@@ -73,7 +73,7 @@ async fn recipe_form_csrf_method_old_and_validation_errors() {
                 routes.get("/profile/edit", |request: Request| async move {
                     request
                         .session()?
-                        .flash("_old_input", json!({ "display_name": "Grace" }));
+                        .flash("_old_input", json!({ "display_name": "Updated reader" }));
                     request.session()?.flash(
                         "errors",
                         json!({
@@ -81,7 +81,7 @@ async fn recipe_form_csrf_method_old_and_validation_errors() {
                         }),
                     );
                     let page = oxblade_laravel::view(EditProfile {
-                        display_name: "Ada".into(),
+                        display_name: "Reader".into(),
                     })?;
                     Ok::<_, laravel::Error>(page.with_input(&request))
                 });
@@ -94,7 +94,7 @@ async fn recipe_form_csrf_method_old_and_validation_errors() {
         .assert_ok()
         .assert_see_html(r#"name="_token""#)
         .assert_see_html(r#"name="_method" value="PATCH""#)
-        .assert_see_html(r#"value="Grace""#)
+        .assert_see_html(r#"value="Updated reader""#)
         .assert_see_html(r#"<p class="error">Display name is already taken.</p>"#);
 }
 
@@ -249,6 +249,12 @@ async fn dashboard() -> laravel::Result<View> {
     })
 }
 
+fn blade_engine() -> BladeEngine {
+    BladeEngine::new().routes(routes! {
+        "dashboard" => dashboard,
+    })
+}
+
 #[tokio::test]
 async fn recipe_typed_view_and_blade_check() {
     let root = tempfile::tempdir().unwrap();
@@ -281,11 +287,7 @@ async fn recipe_typed_view_and_blade_check() {
             config.app.debug = false;
         })
         .with_providers(|providers| {
-            providers.add(BladeServiceProvider::new(|_| {
-                BladeEngine::new().routes(routes! {
-                    "dashboard" => dashboard,
-                })
-            }));
+            providers.add(BladeServiceProvider::new(|_| blade_engine()));
         })
         .with_routing(|routing, _| {
             routing.routes(|routes| {
@@ -294,8 +296,12 @@ async fn recipe_typed_view_and_blade_check() {
         })
         .create();
 
-    oxblade_laravel::check(&app).run().unwrap().assert_clean();
     app.command("blade:check").await.assert_successful();
+    oxblade_laravel::check(&app)
+        .engine(&blade_engine())
+        .run()
+        .unwrap()
+        .assert_clean();
     app.get("/dashboard")
         .await
         .assert_ok()
@@ -403,4 +409,161 @@ async fn recipe_auth_and_abilities_policy_snapshot() {
         .assert_ok()
         .assert_see_html("<button>Refund inv-1</button>")
         .assert_see_html("<span>View only inv-2</span>");
+}
+
+#[tokio::test]
+async fn ability_subject_model_and_auth_without_user_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/invoices/summary.blade.html",
+        r#"@auth<p>Signed in</p>@else<p>Sign in</p>@endauth
+@foreach (invoice in invoices)
+@can('view', invoice)<i>{{ invoice.id }}</i>@endcan
+@endforeach"#,
+    );
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/summary", || async {
+                    let member = Member {
+                        id: 7,
+                        admin: false,
+                    };
+                    let invoices = vec![Invoice {
+                        id: "inv-1".into(),
+                        owner_id: 99,
+                    }];
+                    let abilities = Abilities::for_user(&member)
+                        .check("view", InvoicePolicy::view, &invoices)
+                        .await?
+                        .finish();
+                    Ok::<_, laravel::Error>(view(
+                        "invoices.summary",
+                        json!({ "invoices": invoices, "abilities": abilities }),
+                    ))
+                });
+            });
+        })
+        .create();
+
+    app.get("/summary")
+        .await
+        .assert_ok()
+        .assert_see_html("<p>Sign in</p>")
+        .assert_see_html("<i>inv-1</i>");
+}
+
+struct AppVersion(&'static str);
+
+async fn posts_index() -> &'static str {
+    "index"
+}
+
+async fn posts_store() -> &'static str {
+    "stored"
+}
+
+async fn posts_update() -> &'static str {
+    "updated"
+}
+
+#[tokio::test]
+async fn forms_guide_provider_checkbox_csrf_and_inject() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/posts/edit.blade.html",
+        r#"@inject(version: AppVersion)
+<footer>{{ version }}|{{ config('app.laravel_cloud') }}</footer>
+<form method="POST" action="{{ route('posts.update', { id: post.id }, false) }}">
+    @csrf
+    @method('PATCH')
+
+    <label for="title">Title</label>
+    <input
+        id="title"
+        name="title"
+        value="{{ old('title', post.title) }}"
+        @class(['input', 'input-error' => error('title').is_some()])
+        @required(true)
+    >
+    @error('title')
+        <p class="error">{{ message }}</p>
+    @enderror
+
+    <label>
+        <input type="checkbox" name="published" @checked(php::boolval(old('published', post.published)))>
+        Published
+    </label>
+
+    <button type="submit">Save</button>
+</form>"#,
+    );
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_services(|services| {
+            services.instance(AppVersion("1.4.0"));
+        })
+        .with_providers(|providers| {
+            providers.add(
+                BladeServiceProvider::new(|services| {
+                    BladeEngine::new()
+                        .routes(routes! {
+                            "posts.index" => posts_index,
+                            "posts.store" => posts_store,
+                            "posts.update" => posts_update,
+                        })
+                        .asset_resolver(|path| format!("/assets/{path}"))
+                        .allow_config("app.laravel_cloud", |config| {
+                            config.app.laravel_cloud.into()
+                        })
+                        .inject(services, "AppVersion", |version: &AppVersion| version.0)
+                })
+                .inject::<AppVersion>("AppVersion"),
+            );
+        })
+        .with_routing(|routing, _| {
+            routing.web(|routes| {
+                routes.get("/posts", posts_index);
+                routes.post("/posts", posts_store);
+                routes.patch("/posts/{id}", posts_update);
+                routes.get("/posts/{id}/edit", |request: Request| async move {
+                    request.session()?.flash(
+                        "_old_input",
+                        json!({ "title": "Edited title", "published": "on" }),
+                    );
+                    request.session()?.flash(
+                        "errors",
+                        json!({ "default": { "title": ["The title is too short."] } }),
+                    );
+                    let page = view(
+                        "posts.edit",
+                        json!({ "post": { "id": 1, "title": "Draft", "published": false } }),
+                    );
+                    Ok::<_, laravel::Error>(page.with_input(&request))
+                });
+            });
+        })
+        .create();
+
+    app.get("/posts/1/edit")
+        .await
+        .assert_ok()
+        .assert_see_html("<footer>1.4.0|false</footer>")
+        .assert_see_html(r#"action="/posts/1""#)
+        .assert_see_html(r#"autocomplete="off""#)
+        .assert_see_html(r#"value="Edited title""#)
+        .assert_see_html(r#"class="input input-error""#)
+        .assert_see_html(r#"name="published" checked"#)
+        .assert_see_html(r#"<p class="error">The title is too short.</p>"#);
 }

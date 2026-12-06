@@ -116,6 +116,16 @@ operands are integers, including on the runtime path of an untyped component pro
 comparisons keep PHP's distinction between integers and floats. Check the report for numeric
 coercion warnings, especially where callers pass numeric strings.
 
+Since 0.3.4, converted arithmetic follows PHP's numeric-string rules. When an operand is a
+string or its numeric type is unknown, the converter routes the operation through a `php::`
+helper such as `php::add` or `php::div` instead of a native operator. The helpers accept
+integer and floating numeric strings, keep integer numeric strings as integers and promote an
+integer overflow to a float. A string that is not numeric, or has a non-numeric suffix such as
+`'12px'`, is a render error, where Laravel would also fail. Compound updates such as `$n /= 2`
+convert through the same helpers instead of leaving a pending marker. Converted scalar
+comparisons, including `<=>`, compare numeric strings as numbers and keep PHP's byte comparison
+for large numeric strings. Operators you write yourself in Rust Blade keep their strict rules.
+
 An untyped component prop can be a loop bound without declaring its type in each view.
 `@for($i = 0; $i < $rows; $i++)` becomes `@for(i in 0..php::numeric_bound(rows))`
 when `rows` is untyped. The attribute `rows="2"` works directly and through an

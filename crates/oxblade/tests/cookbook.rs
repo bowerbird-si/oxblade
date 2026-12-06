@@ -195,6 +195,11 @@ fn standalone_checker_and_options_snippets() {
     let parsed = env
         .parse_source(&Source::new("greeting", "Hello, {{ name }}!"), &mut sources)
         .unwrap();
+    assert!(
+        parsed.errors.is_empty(),
+        "parse errors: {:?}",
+        parsed.errors
+    );
     let mut registry = TypeRegistry::default();
     let shape = Greeting::describe(&mut registry, Direction::Serialize);
     let checker = Checker::new(&registry, &sources, &());
@@ -206,4 +211,191 @@ fn standalone_checker_and_options_snippets() {
         .render_str("@copyright(2026) · @badge_label('ok')", Default::default())
         .unwrap();
     assert_eq!(copy, "&copy; 2026 · ok");
+}
+
+#[test]
+fn parse_source_reports_recovered_errors_in_parsed_errors() {
+    let env = Environment::builder(MemoryLoader::new()).build();
+    let mut sources = SourceMap::new();
+    let parsed = env
+        .parse_source(
+            &Source::new("broken", "@if (ready)<p>{{ name }}</p>"),
+            &mut sources,
+        )
+        .unwrap();
+    assert!(!parsed.errors.is_empty());
+}
+
+#[test]
+fn custom_condition_with_else_branch() {
+    let env = Environment::builder(MemoryLoader::new())
+        .condition("feature", |name: &str| name == "billing")
+        .unwrap()
+        .build();
+
+    let html = env
+        .render_str(
+            "@feature('billing')<b>Enabled</b>@else<i>Disabled</i>@endfeature",
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(html, "<b>Enabled</b>");
+
+    let html = env
+        .render_str(
+            "@feature('reports')<b>Enabled</b>@else<i>Disabled</i>@endfeature",
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(html, "<i>Disabled</i>");
+}
+
+#[test]
+fn tag_namespace_and_anonymous_component_namespace() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("components.widgets-button", "<button>{{ slot }}</button>")
+            .view("widgets.button", "<a>{{ slot }}</a>"),
+    )
+    .tag_namespace("ui", "widgets")
+    .unwrap()
+    .anonymous_component_namespace("widgets", "kit")
+    .build();
+
+    let html = env
+        .render_str("<ui:button>Save</ui:button>", Default::default())
+        .unwrap();
+    assert_eq!(html, "<button>Save</button>");
+
+    let html = env
+        .render_str("<x-kit::button>Open</x-kit::button>", Default::default())
+        .unwrap();
+    assert_eq!(html, "<a>Open</a>");
+}
+
+#[test]
+fn troubleshooting_replacements_for_php_filters_and_truthiness() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("upper", "{{ str::upper(name) }}")
+            .view(
+                "truthy",
+                "@if (!php::boolval(val ?? None))<i>empty</i>@else<b>filled</b>@endif|@empty(val)<u>blank</u>@endempty",
+            ),
+    )
+    .build();
+
+    let html = env
+        .render_json("upper", &json!({ "name": "reader" }))
+        .unwrap();
+    assert_eq!(html, "READER");
+
+    for (val, expected) in [
+        (json!("0"), "<i>empty</i>|<u>blank</u>"),
+        (json!(""), "<i>empty</i>|<u>blank</u>"),
+        (json!(null), "<i>empty</i>|<u>blank</u>"),
+        (json!("on"), "<b>filled</b>|"),
+    ] {
+        let html = env.render_json("truthy", &json!({ "val": val })).unwrap();
+        assert_eq!(html, expected, "{val}");
+    }
+}
+
+#[test]
+fn while_loop_mutates_a_local_copy_of_view_data() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "countdown",
+                "@let(mut remaining = count)\n@while (remaining > 0)\n    <span>{{ remaining }}</span>\n    @code(remaining -= 1)\n@endwhile\n",
+            )
+            .view(
+                "mutate_input",
+                "@while (count > 0)@code(count -= 1)@endwhile",
+            ),
+    )
+    .build();
+
+    let html = env
+        .render_json("countdown", &json!({ "count": 3 }))
+        .unwrap();
+    let spans: Vec<_> = html.split_whitespace().collect();
+    assert_eq!(
+        spans,
+        ["<span>3</span>", "<span>2</span>", "<span>1</span>"]
+    );
+
+    assert!(
+        env.render_json("mutate_input", &json!({ "count": 3 }))
+            .is_err()
+    );
+}
+
+#[test]
+fn unknown_fragment_returns_the_whole_view() {
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "<h1>Title</h1>@fragment('cart')<p>Cart</p>@endfragment",
+    ))
+    .build();
+
+    let cart = env
+        .render_fragments("page", Default::default(), Some(&["cart"]))
+        .unwrap();
+    assert_eq!(cart, "<p>Cart</p>");
+
+    let unknown = env
+        .render_fragments("page", Default::default(), Some(&["missing"]))
+        .unwrap();
+    assert_eq!(unknown, "<h1>Title</h1><p>Cart</p>");
+}
+
+#[test]
+fn plain_text_render_skips_html_escaping_for_ordinary_echoes() {
+    let env = Environment::builder(MemoryLoader::new())
+        .plain_text(true)
+        .build();
+    let text = env
+        .render_str("{{ '<b>' }} {{{ '&' }}}", Default::default())
+        .unwrap();
+    assert_eq!(text, "<b> &");
+}
+
+#[test]
+fn raw_echo_accepts_engine_produced_slots_but_not_strings() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("components.card", "<div>{!! slot !!}</div>")
+            .view("raw_string", "{!! text !!}"),
+    )
+    .build();
+    let html = env
+        .render_str("<x-card><b>Bold</b></x-card>", Default::default())
+        .unwrap();
+    assert_eq!(html, "<div><b>Bold</b></div>");
+    assert!(
+        env.render_json("raw_string", &json!({ "text": "<b>" }))
+            .is_err()
+    );
+}
+
+#[test]
+fn migrated_arithmetic_helpers_follow_php_numeric_strings() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("sum", "{{ php::add(qty, 1) }}")
+            .view("ratio", "{{ php::div(total, 2) }}"),
+    )
+    .build();
+
+    assert_eq!(env.render_json("sum", &json!({ "qty": "2" })).unwrap(), "3");
+    assert_eq!(
+        env.render_json("sum", &json!({ "qty": " 1.5 " })).unwrap(),
+        "2.5"
+    );
+    assert!(env.render_json("sum", &json!({ "qty": "12px" })).is_err());
+    assert_eq!(
+        env.render_json("ratio", &json!({ "total": "9" })).unwrap(),
+        "4.5"
+    );
 }
