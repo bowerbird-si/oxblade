@@ -26,6 +26,25 @@ pub fn parse(file: FileId, source: &str, directives: &DirectiveTable) -> Parsed 
 
 /// Parses template-mode lexer tokens for the given source, keeping lexer diagnostics.
 pub fn parse_tokens(file: FileId, source: &str, tokens: &[Token], errors: Vec<Error>) -> Parsed {
+    parse_prepared(file, source, tokens, errors, false).0
+}
+
+pub(crate) type StructuralSites = std::collections::HashMap<Span, Boundaries>;
+
+#[derive(Debug)]
+pub(crate) struct Boundaries {
+    pub opener: usize,
+    pub closer: Option<usize>,
+    pub transition: Option<usize>,
+}
+
+pub(crate) fn parse_prepared(
+    file: FileId,
+    source: &str,
+    tokens: &[Token],
+    errors: Vec<Error>,
+    structural: bool,
+) -> (Parsed, StructuralSites) {
     let eof = u32::try_from(source.len()).unwrap_or(u32::MAX);
     let span = Span::new(file, 0, eof);
     let lex_error_offsets = errors
@@ -42,15 +61,21 @@ pub fn parse_tokens(file: FileId, source: &str, tokens: &[Token], errors: Vec<Er
         errors,
         lex_error_offsets,
         eof: Span::new(file, eof, eof),
+        structural,
+        boundaries: None,
+        sites: StructuralSites::new(),
     };
     let nodes = parser.nodes(Vec::new());
     parser
         .errors
         .sort_by_key(|error| error.span.map(|span| span.start));
-    Parsed {
-        template: Template { span, nodes },
-        errors: parser.errors,
-    }
+    (
+        Parsed {
+            template: Template { span, nodes },
+            errors: parser.errors,
+        },
+        parser.sites,
+    )
 }
 
 #[derive(Clone)]
@@ -105,6 +130,9 @@ struct Parser<'a> {
     errors: Vec<Error>,
     lex_error_offsets: HashSet<(FileId, u32)>,
     eof: Span,
+    structural: bool,
+    boundaries: Option<Boundaries>,
+    sites: StructuralSites,
 }
 
 const MAX_TEMPLATE_DEPTH: usize = 96;
@@ -147,7 +175,11 @@ impl Parser<'_> {
     }
 
     fn nodes(&mut self, stops: Vec<Stop>) -> Vec<Node> {
-        let mut nodes = Vec::new();
+        self.nodes_with_prefix(stops, None)
+    }
+
+    fn nodes_with_prefix(&mut self, stops: Vec<Stop>, prefix: Option<Node>) -> Vec<Node> {
+        let mut nodes: Vec<_> = prefix.into_iter().collect();
         self.stops.push(stops);
         while let Some(token) = self.current() {
             if self.at_stop(token) {
@@ -164,7 +196,19 @@ impl Parser<'_> {
             if pad_slot {
                 nodes.push(space(token.span.file, token.span.start));
             }
+            let previous = self.boundaries.take();
+            if self.structural {
+                self.boundaries = Some(Boundaries {
+                    opener: self.at - 1,
+                    closer: None,
+                    transition: None,
+                });
+            }
             if let Some(node) = self.node(token) {
+                if let Some(boundaries) = self.boundaries.take() {
+                    let prior = self.sites.insert(node.span, boundaries);
+                    debug_assert!(prior.is_none(), "duplicate prepared structural site");
+                }
                 let trailing = matches!(
                     &node.kind,
                     NodeKind::Slot(Slot {
@@ -176,6 +220,7 @@ impl Parser<'_> {
                 nodes.push(node);
                 nodes.extend(trailing);
             }
+            self.boundaries = previous;
         }
         self.stops.pop();
         nodes
@@ -196,7 +241,21 @@ impl Parser<'_> {
 
     fn end(&mut self, stops: &[Stop], opening: Span) -> Option<Token> {
         if stops.iter().any(|stop| self.matches(stop)) {
-            return self.advance();
+            let at = self.at;
+            let token = self.advance();
+            if let Some(site) = &mut self.boundaries
+                && let Some(Token {
+                    kind: TokenKind::Directive(name, raw),
+                    ..
+                }) = &token
+            {
+                if crate::compile::structural::closer(name) {
+                    site.closer = Some(at);
+                } else if *name == D::Empty && raw.is_none() {
+                    site.transition = Some(at);
+                }
+            }
+            return token;
         }
         let expected = stops
             .iter()
@@ -717,10 +776,8 @@ impl Parser<'_> {
                 |name| Stop::NamespaceTag(name.to_owned()),
             );
             let stops = vec![stop];
-            if slot {
-                body.push(space(span.file, span.end));
-            }
-            body.extend(self.nodes(stops.clone()));
+            let prefix = slot.then(|| space(span.file, span.end));
+            body = self.nodes_with_prefix(stops.clone(), prefix);
             if let Some(close) = self.end(&stops, span) {
                 if !self
                     .text(match close.kind {

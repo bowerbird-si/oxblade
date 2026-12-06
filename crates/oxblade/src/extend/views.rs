@@ -41,6 +41,7 @@ impl<L: Loader> Environment<L> {
             sources,
             &self.directives,
             &self.extensions,
+            true,
         )
     }
 
@@ -54,12 +55,18 @@ impl<L: Loader> Environment<L> {
         sources: &mut SourceMap,
     ) -> Result<crate::parser::Parsed> {
         if self.has_source_transforms() {
-            return self
-                .compile_source(source, sources)
-                .map(|program| crate::parser::Parsed {
-                    template: program.template().clone(),
-                    errors: Vec::new(),
-                });
+            return super::compile(
+                &self.loader,
+                source,
+                sources,
+                &self.directives,
+                &self.extensions,
+                false,
+            )
+            .map(|program| crate::parser::Parsed {
+                template: program.template().clone(),
+                errors: Vec::new(),
+            });
         }
         let file = sources
             .add(&source.name, source.text.as_ref())
@@ -114,7 +121,7 @@ impl<L: Loader> Environment<L> {
         for &name in names {
             if let Some(source) = self.loader.find(name)? {
                 let request = RequestContext::default();
-                let renderer = Renderer::new(self, &request);
+                let renderer = Renderer::new(self, &request)?;
                 let eval = self.evaluator([data], &request, renderer.budget.clone());
                 return renderer.render_source(name, source, eval, None);
             }
@@ -223,7 +230,7 @@ impl<L: Loader> Environment<L> {
     /// Renders a Blade string using the environment's full extension configuration.
     pub fn render_str<'a>(&self, template: &str, data: ValueMap<'a>) -> Result<String> {
         let request = RequestContext::default();
-        let renderer = Renderer::new(self, &request);
+        let renderer = Renderer::new(self, &request)?;
         let eval = self.evaluator([data], &request, renderer.budget.clone());
         renderer.render_inline_source(Source::new("<inline>", template), eval)
     }
@@ -232,7 +239,7 @@ impl<L: Loader> Environment<L> {
     pub fn render_component<'a>(&self, name: &str, props: ValueMap<'a>) -> Result<String> {
         let props = check_owned_layer(props)?;
         let request = RequestContext::default();
-        let renderer = Renderer::new(self, &request);
+        let renderer = Renderer::new(self, &request)?;
         let mut eval = self.evaluator([], &request, renderer.budget.clone());
         renderer.render_component(name, props, &mut eval)
     }

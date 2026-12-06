@@ -1,6 +1,6 @@
 # WP66 — Structural instrumentation and attribute-bag methods
 
-2026-12-05. GIN-3088. Design only, targeting oxblade **0.3.4**. Start implementation
+2026-12-05. GIN-3088. The initial design targeted oxblade 0.3.4. PR 1 targets 0.3.5. Start implementation
 after 0.3.3 ships. [WP63][work] is a prerequisite for the runtime work below, regardless
 of which release first ships it.
 
@@ -575,3 +575,61 @@ migration-preset changes ship from it.
 
 [client-discovery]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10460
 [client-append]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10624
+
+## PR 1 implementation boundaries
+
+The shared compile walk consumes the parser's actual matching tokens. The runtime
+plan is keyed by occurrence spans in the prepared template, including region
+nodes shared with standalone entries. Generated expansions have distinct
+prepared coordinates even when they share one diagnostic origin. A renderer
+entering a shared body uses the defining program to resolve placements.
+Marker settings partition the loader cache. The request flag does not. Static
+checking does not compile marker placements.
+
+Placement follows Livewire's paired script/style ranges and its lexical tag
+boundary check. Oxblade applies those rules to real parsed Blade sites, not to
+directive-like substrings inside a Rust expression or another directive name.
+Echo and directive argument payloads are masked for lexical matching, so
+Rust comparisons such as `a<b` never start a tag. Their outer delimiters are
+retained for tag nesting and dynamic tag names. Rust code and other protected
+lexer tokens are masked, and oxblade retains its
+own condition and exit-depth semantics. Neither the destination of a capture
+nor the bytes produced by an echo affect this plan.
+
+The v0.3.3 differential harness runs the same fixture application against the
+published release and this checkout. It compares all conformance cases and the
+marker fixture seeds without registration and with registration under default,
+explicitly disabled and enabled requests. The enabled comparison strips only
+the fixture marker bytes and pins the exact spaces retained when an initial
+comment prevents Blade from trimming a view. Successful stock renders also
+compare their minimum work ceiling.
+
+## PR 2 implementation boundaries
+
+Smart keys share the marker plan and parser's matching tokens. Runtime flags,
+frame handles and observers do not partition the cache. Prefix resolution uses
+the finalized registry names, with exact component and alias registrations
+winning before the longest prefix. The plan records mount sites after slot
+bodies and does not change the existing site key. Prepared-source spans identify
+occurrences within the active program, including generated chunks that share a
+diagnostic origin. The differential pins byte and minimum-work parity with
+v0.3.3 on key seeds when unregistered or disabled. With frames enabled, the
+same seeds retain their bytes and charge additional work.
+
+The lexical hook operates on prepared lexer input and uses oxblade's echo
+expressions and formatting. Component tag tokens are already lowered into
+attributes and slots, so their authored spelling isn't an ordinary lexical
+assignment. Non-mount components observe their effective caller bag, including
+an authored null entry. Selected prefix handlers receive the key through
+their normal arguments or attributes. Oxblade doesn't rename those arguments
+or compose the consumer's final key. Literal bytes in a recipe are Rust
+template text, not PHP string source. No PHP source rewriting, reparsing
+rendered HTML, or PHP coercion is performed. As with markers, hooks in
+protected or non-executable Rust syntax do not become template operations.
+
+Invocation attachments are local to the conversion and the originating
+request. The existing active-budget callback path forwards the same frame
+handle on synchronous entry. Snapshots shallow-copy the frame metadata before
+dispatch, and an observer temporarily borrows the live post-hook facts without
+allowing a nested render to mutate them. Sections remain owned by each
+renderer, independently of the shared request handle.

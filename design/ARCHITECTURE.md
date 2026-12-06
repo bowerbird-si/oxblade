@@ -28,8 +28,12 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
    data, expands template directives, specializes per input type when a `Shape` is known.
    A region is a source-spanned call site and an immutable body table entry. The compiler tracks
    the source order, imports and view-level whitespace of each entry independently.
+   The same walk records structural placements and mount ordinals by node occurrence.
+   Region entries share the defining program's structural plan.
 5. **Renderer** (`oxblade::render`): runs a program against data layers and writes one output `String`.
    Owns scopes, the `loop` variable, sections, stacks, `@once`, fragments, components and slots, limits.
+   Opted-in structural hooks publish request-local frame facts through the effective budget.
+   Forwarding the frame handle across synchronous renderers does not share their sections.
 6. **Evaluator** (`oxblade::eval`) and **library** (`oxblade::library`): values, operators with Rust's
    semantics, built-in methods and functions, collection methods, the `php::` bridge to
    `laravel-rust-format-core`, `format`, `filled`/`blank`/`isset`.
@@ -93,6 +97,10 @@ crate root.
   opener/closer pairs and lazy registrations, tag namespaces, the component tag setting, template
   directive text, and ordered stable identities for identified source hooks. Shared loaders
   partition their program cache by the full configuration, prepared source and file ID.
+  The same compiler walk lowers opt-in structural marker placements from parser
+  token boundaries into a private occurrence-indexed plan. The public AST and
+  checker scopes do not acquire marker nodes. The renderer executes the plan at
+  the original write sites using the active budget and ordinary capture writer.
   Template expansions go through the same loader hook, passing the prepared text and a compiler
   callback over the generated token stream. Render-local cache keys use the exact source name
   and text so different views with the same diagnostic name retain distinct spans. The environment

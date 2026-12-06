@@ -3,7 +3,89 @@
 #[cfg(feature = "render")]
 mod adapter;
 #[cfg(feature = "render")]
-pub use adapter::{EnvironmentRenderer, fixture_check_errors};
+pub use adapter::{EnvironmentRenderer, fixture_check_errors, render_at_work_limit};
+
+/// Renders the corpus with the structural compiler installed.
+#[cfg(feature = "render")]
+pub struct MarkersRenderer {
+    /// Leave the marker flag at its default, or set it explicitly.
+    pub enabled: Option<bool>,
+    /// Enable request-local smart-key frames.
+    pub keys: bool,
+}
+
+#[cfg(feature = "render")]
+impl Renderer for MarkersRenderer {
+    fn render(&self, case: &Case) -> Result<Expected, String> {
+        self.render_at_work_limit(case, None)
+    }
+}
+
+#[cfg(feature = "render")]
+impl MarkersRenderer {
+    /// Render with a work ceiling and the configured instrumentation flags.
+    pub fn render_at_work_limit(
+        &self,
+        case: &Case,
+        work_limit: Option<usize>,
+    ) -> Result<Expected, String> {
+        use oxblade::{
+            engine::{Limits, RenderBudget},
+            extend::{
+                MountSelection, StructuralFrameState, StructuralInstrumentation, StructuralRender,
+            },
+            region::Registration,
+        };
+
+        let result = adapter::render_with_fixture_config(
+            case,
+            work_limit,
+            |builder| {
+                builder
+                    .structural_instrumentation(
+                        StructuralInstrumentation::new(Registration::new("fixture.markers", "1"))
+                            .markers("<!--fixture-open-->", "<!--fixture-close-->")
+                            .smart_keys(
+                                MountSelection::default()
+                                    .directive("mount")
+                                    .observe_attribute("wire:key"),
+                            ),
+                    )
+                    .map_err(|error| error.to_string())
+            },
+            |request| {
+                if self.enabled.is_some() || self.keys {
+                    let mut flags = StructuralRender::new();
+                    if let Some(enabled) = self.enabled {
+                        flags = flags.markers(enabled);
+                    }
+                    if self.keys {
+                        flags = flags.frames(true).frame_state(StructuralFrameState::new());
+                    }
+                    request.budget = Some(
+                        request
+                            .budget
+                            .take()
+                            .unwrap_or_else(|| RenderBudget::new(Limits::default()))
+                            .with_extension(flags),
+                    );
+                }
+            },
+        )?;
+        if self.enabled == Some(true)
+            && let Expected::Html(html) = result
+        {
+            let html = String::from_utf8(html).map_err(|error| error.to_string())?;
+            Ok(Expected::Html(
+                html.replace("<!--fixture-open-->", "")
+                    .replace("<!--fixture-close-->", "")
+                    .into_bytes(),
+            ))
+        } else {
+            Ok(result)
+        }
+    }
+}
 
 use serde_json::{Map, Value};
 use std::fs;

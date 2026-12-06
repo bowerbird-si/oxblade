@@ -41,5 +41,9 @@ jobs:
         env:
           OXBLADE_CONFORMANCE_UNUSED_REGION: "1"
         run: cargo run --locked -p oxblade-conformance --features render -- --check
+      - name: Compare uninstrumented bytes against oxblade v0.3.3
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo test --locked --manifest-path conformance/differential/Cargo.toml
       - name: Check fuzz targets
         run: cargo check --manifest-path fuzz/Cargo.toml --locked --bins

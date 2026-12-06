@@ -1,0 +1,27 @@
+[workspace]
+
+[package]
+name = "oxblade-differential"
+description = "Compatibility tests against published oxblade releases"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[dev-dependencies]
+oxblade_v033 = { package = "oxblade", version = "=0.3.3" }
+oxblade-laravel = "=0.3.3"
+oxblade-conformance = { path = "../runner", features = ["render"] }
+jiff = "1"
+serde = "1"
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"

@@ -8,6 +8,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Register optional structural HTML comments with `StructuralInstrumentation`
+  and enable them per render with `StructuralRender`. Renders leave marker
+  writes off by default.
+
 - Render a saved Blade region through the registered Laravel engine with
   `oxblade_laravel::render_region_with_request`, without running its surrounding view.
   Selections are minted only by explicit Blade response renders, including Oxwire's

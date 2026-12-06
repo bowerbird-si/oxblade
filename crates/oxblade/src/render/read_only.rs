@@ -70,7 +70,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 });
 
                 let parent = self.layout_program(&layout_source, node.span)?;
-                let layout = if parent.read_only {
+                let layout = if parent.read_only && !self.structural_effects(Some(parent.as_ref()))
+                {
                     self.read_child(&layout_source, &parent.template.nodes, &lookup, node.span)
                 } else {
                     let mut eval = self.env.evaluator(
@@ -141,7 +142,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let program = self
             .programs
             .get(source)
-            .filter(|program| program.read_only)?
+            .filter(|program| {
+                program.read_only && !self.structural_effects(Some(program.as_ref()))
+            })?
             .clone();
         Some(self.read_child(
             source,

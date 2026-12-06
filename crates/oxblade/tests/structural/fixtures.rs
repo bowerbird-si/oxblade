@@ -1,0 +1,186 @@
+// Both suites run the same authored seeds. « and » stand for complete marker bytes.
+pub const FIXTURES: &[(&str, &str, &str)] = &[
+    ("if", "@if(true){{ \"X\" }}@endif", "«X»"),
+    ("untaken", "@if(false){{ html }}@endif", "«»"),
+    ("empty-branch", "@if(true)@else {{ missing }}@endif", "«»"),
+    (
+        "nested",
+        "@if(true)@unless(false)Y @endunless @endif",
+        "««Y » »",
+    ),
+    ("unless", "@unless(false)X @endunless", "«X »"),
+    ("isset", "@isset(rows)X @endisset", "«X »"),
+    (
+        "if-comparison",
+        "@if(a<b)X @endif @if(true)Y @endif",
+        "«X » «Y »",
+    ),
+    (
+        "echo-comparison",
+        "{{ a<b }} @if(true)X @endif",
+        "true «X »",
+    ),
+    (
+        "raw-echo-comparison",
+        "{!! if a<b { closer } else { html } !!} @if(true)X @endif",
+        "</li> «X »",
+    ),
+    (
+        "has-section",
+        "@section('name', 'value')@hasSection('name')X @endif",
+        "X »",
+    ),
+    ("empty-spaced", "@empty ([])X @endempty", "«X »"),
+    (
+        "tag-quoted-directive",
+        "<b title=\"@if(true)X @endif\">Y</b>",
+        "<b title=\"X \">Y</b>",
+    ),
+    (
+        "tag-split",
+        "<b
+@if(true)title='X' @endif>Y</b>",
+        "<b
+title='X' >Y</b>",
+    ),
+    (
+        "switch-default",
+        "@switch(0)@case(1)A @break @default B @break @endswitch",
+        "« B »»",
+    ),
+    ("empty", "@empty([])X @endempty", "«X »"),
+    ("error", "@error('email')X @enderror", "«»"),
+    ("auth", "@auth X @elseauth Y @endauth", "«»"),
+    ("guest", "@guest X @endguest", "« X »"),
+    ("foreach", "@foreach(n in rows){{ n }}@endforeach", "«1»"),
+    ("zero", "@foreach(n in []){{ n }}@endforeach", "«»"),
+    (
+        "forelse-filled",
+        "@forelse(n in rows){{ n }}@empty E @endforelse",
+        "«1»",
+    ),
+    (
+        "forelse-empty",
+        "@forelse(n in []){{ n }}@empty E @endforelse",
+        "« E »",
+    ),
+    ("for", "@for(n in 1..3){{ n }}@endfor", "«12»"),
+    (
+        "while",
+        "@let(mut n = 0)@while(n < 1){{ n }}@code(n += 1;)@endwhile",
+        "«0»",
+    ),
+    (
+        "switch-break",
+        "@switch(1)@case(1)A @break @case(2)B @endswitch",
+        "«A »»",
+    ),
+    (
+        "switch-fallthrough",
+        "@switch(1)@case(1)A @case(2)B @endswitch",
+        "«A B »",
+    ),
+    (
+        "continue-bool",
+        "@foreach(n in [1, 2])@if(true)@continue(false)X @continue(true)Y @endif @endforeach",
+        "««X »«X »»",
+    ),
+    (
+        "break-depth",
+        "@foreach(n in rows)@foreach(m in rows)@if(true)@break(2)Y @endif @endforeach @endforeach",
+        "«««»»",
+    ),
+    (
+        "continue-depth",
+        "@foreach(n in [1, 2])@foreach(m in rows)@continue(2)X @endforeach @endforeach",
+        "««»«»»",
+    ),
+    ("crlf", "@if(true)\r\nX \r\n@endif\r\n  Y", "«X \r\n»  Y"),
+    (
+        "iframe",
+        "<iframe>@if(true)X @endif</iframe>",
+        "<iframe>«X »</iframe>",
+    ),
+    (
+        "textarea",
+        "<textarea>@if(true)X @endif</textarea>",
+        "<textarea>«X »</textarea>",
+    ),
+    (
+        "script",
+        "<script>@if(true)X @endif</script>",
+        "<script>X </script>",
+    ),
+    (
+        "style",
+        "<style>@if(true)X @endif</style>",
+        "<style>X </style>",
+    ),
+    (
+        "protected",
+        "@verbatim<script>@if(true)X @endif@endverbatim|@if(true)Y @endif",
+        "<script>@if(true)X @endif|«Y »",
+    ),
+    (
+        "blade-comment",
+        "{{-- <script> --}}@if(true)Y @endif",
+        "«Y »",
+    ),
+    (
+        "tag-double",
+        "<b title=\">\" @if(true)hidden @endif>Y</b>",
+        "<b title=\">\" hidden >Y</b>",
+    ),
+    (
+        "tag-single",
+        "<b title='>' @if(true)hidden @endif>Y</b>",
+        "<b title='>' hidden >Y</b>",
+    ),
+    (
+        "tag-unquoted",
+        "<b title=word @if(true)hidden @endif>Y</b>",
+        "<b title=word hidden >Y</b>",
+    ),
+    (
+        "tag-arguments",
+        "<b @if(2 > 1)title={{ 2 > 1 }} @endif>Y</b>",
+        "<b title=true >Y</b>",
+    ),
+    ("escaped", "@@if(true)X @@endif", "@if(true)X @endif"),
+    (
+        "literal-exit",
+        "<ul>@foreach(n in rows)<li>A@break </li>@endforeach</ul>",
+        "<ul>«<li>A@break </li>»</ul>",
+    ),
+    (
+        "taken-exit",
+        "<ul>@foreach(n in rows)<li>A @break </li>@endforeach</ul>",
+        "<ul>«<li>A »»</ul>",
+    ),
+    (
+        "echo-before-exit",
+        "<ul>@foreach(n in rows)<li>A {{ closer }}@break </li>@endforeach</ul>",
+        "<ul>«<li>A </li>»»</ul>",
+    ),
+    (
+        "excluded-close",
+        "@foreach(n in rows)<script>@endforeach</script>",
+        "«<script></script>",
+    ),
+    (
+        "excluded-open",
+        "<div @foreach(n in rows)>@if(true)@break @endif @endforeach<span>A</span></div>",
+        "<div >«»»<span>A</span></div>",
+    ),
+    (
+        "attribute-capture",
+        "@section('title')@if(true)X @endif\n@endsection<div title=\"@yield('title')\"></div>",
+        "<div title=\"«X »\"></div>",
+    ),
+    (
+        "callee-isolated",
+        "@include('child')@if(true)X @endif",
+        "<textarea>«X »",
+    ),
+    ("text", "Hello", "Hello"),
+];

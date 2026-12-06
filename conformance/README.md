@@ -89,3 +89,15 @@ paths. Only `$html` tagged fixture data is used for trusted Rust echoes.
 Both groups were derived from the pinned Laravel 13 compiler and its view
 factory. See [WP02b](../design/decisions/wp02b.md) for oracle decisions and remaining
 render differences.
+
+## Oxblade release differential
+
+Run `cargo test --locked --manifest-path conformance/differential/Cargo.toml` to
+compare the published v0.3.3 release with this checkout. The harness shares the
+fixture adapter and checks every conformance case and the WP66 marker seeds
+without registration and with registration under default, explicitly disabled,
+and enabled requests. The enabled comparison removes only the fixture marker
+comments and pins the exact spaces preserved when an initial comment prevents
+Blade from trimming the start of a view. Successful unregistered corpus cases also compare the minimum work
+ceiling. The separate workspace keeps the registry copy out of the main workspace's package
+selection. Both copies can share one Cargo target directory.

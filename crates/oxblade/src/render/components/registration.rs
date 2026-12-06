@@ -104,12 +104,16 @@ pub struct ComponentContext<'cx, 'a> {
     request: &'cx crate::engine::RequestContext<'a>,
     opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
     plain_text: bool,
+    mount: Option<crate::extend::MountSite<'cx>>,
+    structural: Option<&'cx crate::extend::FrameFacts>,
 }
 
 /// Where a component was invoked from and how its render escapes echoes.
 pub(crate) struct ComponentOrigin<'cx> {
     pub(crate) opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
     pub(crate) plain_text: bool,
+    pub(crate) mount: Option<crate::extend::MountSite<'cx>>,
+    pub(crate) structural: Option<&'cx crate::extend::FrameFacts>,
 }
 
 impl<'cx, 'a> ComponentContext<'cx, 'a> {
@@ -131,7 +135,19 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
             request,
             opener: origin.opener,
             plain_text: origin.plain_text,
+            mount: origin.mount,
+            structural: origin.structural,
         }
+    }
+
+    /// Identifies this component when selected as a compiled mount site.
+    pub fn mount_site(&self) -> Option<crate::extend::MountSite<'_>> {
+        self.mount
+    }
+
+    /// Returns the read-only frames from before dispatch, when tracking is enabled.
+    pub fn structural_frames(&self) -> Option<crate::extend::StructuralFrames<'_>> {
+        self.structural.map(crate::extend::StructuralFrames)
     }
 
     /// Extra attributes from a class component tag, or all attributes from a prefix component tag.

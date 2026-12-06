@@ -1,0 +1,602 @@
+#![allow(missing_docs, clippy::unwrap_used)]
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use oxblade::{
+    attributes::AttributeValue,
+    compile::Program,
+    engine::{Environment, Limits, RenderBudget, RenderState, RequestContext},
+    error::{ErrorKind, Result},
+    extend::{
+        AttributeQuote, LoopLeave, LoopPhase, MountSelection, ObservedAttribute, StructuralEvent,
+        StructuralFrameState, StructuralFrames, StructuralInstrumentation, StructuralRender,
+    },
+    loader::{CompileConfig, Loader, MemoryLoader, Source},
+    region::Registration,
+    render::components::PrefixComponentRender,
+    span::FileId,
+    value::{Value, ValueMap},
+};
+
+fn registration() -> StructuralInstrumentation {
+    StructuralInstrumentation::new(Registration::new("test.keys", "1")).smart_keys(
+        MountSelection::default()
+            .directive("mount")
+            .prefix("wire")
+            .observe_attribute("wire:key"),
+    )
+}
+
+fn flags() -> StructuralRender {
+    StructuralRender::new()
+        .frames(true)
+        .frame_state(StructuralFrameState::new())
+}
+
+fn request(flags: StructuralRender) -> RequestContext<'static> {
+    RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_extension(flags)),
+        ..Default::default()
+    }
+}
+
+fn describe(frames: StructuralFrames<'_>) -> String {
+    if frames.current_is_null() {
+        return "null".into();
+    }
+    frames
+        .root_to_current()
+        .iter()
+        .map(|frame| {
+            let key = match frame.attribute() {
+                Some(ObservedAttribute::Text {
+                    value,
+                    quote: AttributeQuote::Double,
+                    ..
+                }) => format!("D:{value}"),
+                Some(ObservedAttribute::Text {
+                    value,
+                    quote: AttributeQuote::Single,
+                    ..
+                }) => format!("S:{value}"),
+                Some(ObservedAttribute::Bag(AttributeValue::Text(text))) => format!("B:{text}"),
+                None => "-".into(),
+                _ => "?".into(),
+            };
+            format!(
+                "{:?}:{:?}:{key}",
+                frame.nested_loop_ordinal(),
+                frame.iteration_index()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+type Cache = HashMap<(Source, FileId, CompileConfig), Arc<Program>>;
+
+#[derive(Clone, Default)]
+struct Cached(MemoryLoader, Rc<RefCell<Cache>>);
+
+impl Loader for Cached {
+    fn load(&self, name: &str) -> Result<Source> {
+        self.0
+            .load(name)
+            .map(|source| Source::new("diagnostic", source.text))
+    }
+
+    fn compile_with_config(
+        &self,
+        source: &Source,
+        file: FileId,
+        config: &CompileConfig,
+        compile: &mut dyn FnMut() -> Result<Program>,
+    ) -> Result<Arc<Program>> {
+        let key = (source.clone(), file, config.clone());
+        if let Some(program) = self.1.borrow().get(&key) {
+            return Ok(program.clone());
+        }
+        let program = Arc::new(compile()?);
+        self.1.borrow_mut().insert(key, program.clone());
+        Ok(program)
+    }
+}
+
+#[test]
+fn recorded_loop_and_key_order_with_cached_sites() -> Result<()> {
+    let source = concat!(
+        "<main>@foreach(row in rows)<div wire:key=\"row-{{ row }}\">",
+        "@mount('row')</div>@endforeach ",
+        "wire:key='{{ probe() }}' @mount('single') ",
+        "<x-wire-mount wire:key=\"{{ probe() }}\">@mount('slot')</x-wire-mount>",
+        "@include('child')",
+    );
+    let loader = Cached(
+        MemoryLoader::new()
+            .view("page", source)
+            .view("child", "@mount('child')"),
+        Default::default(),
+    );
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let record = |label: &str, ordinal: u32, name: &str, frames: Option<StructuralFrames<'_>>| {
+        format!(
+            "{label} {name}#{ordinal} {}",
+            frames.map_or_else(|| "off".into(), describe)
+        )
+    };
+    let env = Environment::builder(loader.clone())
+        .structural_instrumentation(registration())?
+        .helper("probe", Arc::new(|_| Ok(Value::string("P"))))
+        .directive_fn("mount", {
+            let log = log.clone();
+            move |args, _, cx| {
+                let mount = cx.mount_site().unwrap();
+                let label = args.string(0)?;
+                log.lock().unwrap().push(record(
+                    label,
+                    mount.ordinal(),
+                    mount.source_identity(),
+                    cx.structural_frames(),
+                ));
+                Ok(())
+            }
+        })?
+        .component_prefix("wire", {
+            let log = log.clone();
+            move |_, _, cx, _| {
+                let mount = cx.mount_site().unwrap();
+                log.lock().unwrap().push(record(
+                    "prefix",
+                    mount.ordinal(),
+                    mount.source_identity(),
+                    cx.structural_frames(),
+                ));
+                Ok(PrefixComponentRender::Direct)
+            }
+        })
+        .build();
+    let data = || {
+        ValueMap::from([(
+            "rows".into(),
+            Value::List(vec![Value::string("a&b"), Value::string("c")]),
+        )])
+    };
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    let frames = flags().observe({
+        let phases = phases.clone();
+        move |event| {
+            let phase = match event {
+                StructuralEvent::Loop {
+                    phase,
+                    source_identity,
+                    ..
+                } => {
+                    assert_eq!(source_identity, "page");
+                    format!("{phase:?}")
+                }
+                StructuralEvent::Attribute {
+                    value: ObservedAttribute::Text { value, .. },
+                    ..
+                } => value.into(),
+                _ => panic!("a selected prefix's own key must not reach the observer"),
+            };
+            phases.lock().unwrap().push(phase);
+        }
+    });
+    let enabled = env.render_layers("page", [data()], &request(frames), None)?;
+    assert_eq!(
+        *phases.lock().unwrap(),
+        [
+            "Enter",
+            "IterationStart",
+            "row-a&amp;b",
+            "NormalTail",
+            "IterationStart",
+            "row-c",
+            "NormalTail",
+            "Leave(Exhausted)",
+            "",
+        ]
+    );
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "row page#0 Some(0):None:-/None:Some(0):D:row-a&amp;b",
+            "row page#0 Some(0):None:-/None:Some(1):D:row-c",
+            "single page#1 Some(0):None:S:",
+            "slot page#2 Some(0):None:S:",
+            "prefix page#3 Some(0):None:S:",
+            "child child#0 Some(0):None:S:",
+        ]
+    );
+    log.lock().unwrap().clear();
+    let disabled = request(StructuralRender::new().observe(|_| panic!("disabled sink")));
+    assert_eq!(
+        env.render_layers("page", [data()], &disabled, None)?,
+        enabled
+    );
+    assert_eq!(loader.1.borrow().len(), 2);
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "row page#0 off",
+            "row page#0 off",
+            "single page#1 off",
+            "slot page#2 off",
+            "prefix page#3 off",
+            "child child#0 off",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_spelling_and_component_bag_before_slots() -> Result<()> {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                concat!(
+                    "<script> wire:key=\"{{ probe() }}\" wire:key=\"{{ probe() }}\"</script>",
+                    "<x-shell :wire:key=\"'bag text'\">@mount</x-shell>",
+                ),
+            )
+            .view("components.shell", "discarded"),
+    )
+    .structural_instrumentation(registration())?
+    .helper("probe", {
+        let calls = Arc::new(AtomicUsize::new(0));
+        Arc::new(move |_| Ok(Value::Int(calls.fetch_add(1, Ordering::Relaxed) as i64)))
+    })
+    .directive_fn("mount", |_, _, cx| {
+        assert_eq!(
+            describe(cx.structural_frames().unwrap()),
+            "None:None:B:bag text"
+        );
+        Ok(())
+    })?
+    .build();
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let instrumented = flags().observe({
+        let trace = trace.clone();
+        move |event| {
+            if let StructuralEvent::Attribute { frames, .. } = event {
+                trace.lock().unwrap().push(describe(frames));
+            }
+        }
+    });
+    assert_eq!(
+        env.render_layers("page", [], &request(instrumented), None)?,
+        "<script> wire:key=\"2\" wire:key=\"5\"</script>discarded"
+    );
+    assert_eq!(
+        *trace.lock().unwrap(),
+        [
+            "None:None:D:0",
+            "None:None:D:1",
+            "None:None:D:3",
+            "None:None:D:4",
+            "None:None:B:bag text",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn native_flow_skips_tails_and_preserves_a_populated_forelse_frame() -> Result<()> {
+    let source = concat!(
+        "@foreach(n in [1,2]) @continue(n == 1) @break @endforeach ",
+        "@forelse(n in []) body @empty empty @endforelse ",
+        "@forelse(n in [1]) body @empty empty @endforelse @mount",
+    );
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .structural_instrumentation(registration())?
+        .directive_fn("mount", |_, _, cx| {
+            assert_eq!(
+                describe(cx.structural_frames().unwrap()),
+                "Some(2):None:-/None:Some(0):-"
+            );
+            Ok(())
+        })?
+        .build();
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    let trace = flags().observe({
+        let phases = phases.clone();
+        move |event| {
+            if let StructuralEvent::Loop { phase, .. } = event {
+                phases.lock().unwrap().push(phase);
+            }
+        }
+    });
+    env.render_layers("page", [], &request(trace), None)?;
+    assert_eq!(
+        *phases.lock().unwrap(),
+        [
+            LoopPhase::Enter,
+            LoopPhase::IterationStart,
+            LoopPhase::IterationStart,
+            LoopPhase::Leave(LoopLeave::Break),
+            LoopPhase::Enter,
+            LoopPhase::Leave(LoopLeave::ForelseTransition),
+            LoopPhase::Enter,
+            LoopPhase::IterationStart,
+            LoopPhase::NormalTail,
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_synchronous_render_shares_live_facts_but_not_sections_or_snapshots() -> Result<()> {
+    let child = Environment::builder(MemoryLoader::new().view(
+        "child",
+        concat!(
+            "@yield('letter', 'missing')@section('letter', 'child')",
+            " wire:key=\"child\" @yield('letter')",
+        ),
+    ))
+    .structural_instrumentation(registration())?
+    .build();
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        concat!(
+            "@section('letter', 'parent') wire:key=\"parent\" ",
+            "@mount @after @yield('letter')",
+        ),
+    ))
+    .structural_instrumentation(registration())?
+    .directive_fn("mount", move |_, _, cx| {
+        let original = cx.structural_frames().unwrap();
+        assert_eq!(
+            describe(cx.structural_frames().unwrap()),
+            "None:None:D:parent"
+        );
+        assert_eq!(
+            child.render_layers("child", [], cx.request(), None)?,
+            "missing wire:key=\"child\" child"
+        );
+        assert_eq!(describe(original), "None:None:D:parent");
+        Ok(())
+    })?
+    .directive_fn("after", |_, _, cx| {
+        assert!(cx.mount_site().is_none());
+        assert_eq!(
+            describe(cx.structural_frames().unwrap()),
+            "None:None:D:child"
+        );
+        Ok(())
+    })?
+    .build();
+    let context = RequestContext {
+        budget: Some(
+            RenderBudget::new(Limits::default())
+                .with_render_state(RenderState::new())
+                .with_extension(flags()),
+        ),
+        ..Default::default()
+    };
+    let output = env.render_layers("page", [], &context, None)?;
+    assert!(output.ends_with("parent"));
+    assert!(!output.contains("child"));
+    Ok(())
+}
+
+#[test]
+fn hook_failure_stops_before_observer_and_missing_handle_is_an_error() -> Result<()> {
+    let env = Environment::builder(MemoryLoader::new().view("page", "@while(false) @endwhile"))
+        .structural_instrumentation(registration())?
+        .build();
+    let budget = RenderBudget::new(Limits::default())
+        .with_work_limit(1)
+        .with_extension(flags().observe(|_| panic!("an unaffordable hook executed")));
+    let context = RequestContext {
+        budget: Some(budget),
+        ..Default::default()
+    };
+    let error = env.render_layers("page", [], &context, None).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(error.span.unwrap().start, 0);
+    let no_handle = request(StructuralRender::new().frames(true));
+    assert!(
+        env.render_layers("page", [], &no_handle, None)
+            .unwrap_err()
+            .to_string()
+            .contains("frame state")
+    );
+    Ok(())
+}
+
+#[test]
+fn meter_probes_a_missing_bag_entry_at_the_same_boundary_as_a_hit() -> Result<()> {
+    use oxblade::engine::SharedBudget;
+
+    let selector = "wire:very-long-observed-key";
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("miss", "<x-shell />")
+            .view("hit", "<x-shell wire:very-long-observed-key=\"x\" />")
+            .view("components.shell", ""),
+    )
+    .structural_instrumentation(
+        StructuralInstrumentation::new(Registration::new("probe", "1")).smart_keys(
+            MountSelection::default()
+                .directive("mount")
+                .observe_attribute(selector),
+        ),
+    )?
+    .build();
+    let budget = |work, flag| {
+        RenderBudget::from_shared(&SharedBudget::new(Limits::default()).with_work_limit(work))
+            .with_extension(flag)
+    };
+    let context = |budget| RequestContext {
+        budget: Some(budget),
+        ..Default::default()
+    };
+    for name in ["miss", "hit"] {
+        let baseline = budget(1000, StructuralRender::new());
+        env.render_layers(name, [], &context(baseline.clone()), None)?;
+        let base_work = 1000 - baseline.remaining_work();
+        // Empty component body. Immediately below the probe cost, both sites
+        // fail at the opener and have not delivered an event or spent the probe.
+        let threshold = base_work + selector.len();
+        let short = budget(
+            threshold,
+            flags().observe(|_| panic!("lookup succeeded before its debit")),
+        );
+        let error = env
+            .render_layers(name, [], &context(short.clone()), None)
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit);
+        assert_eq!(error.span.unwrap().start, 0);
+        // The miss path needs no further charge beyond probing the selector.
+        if name == "miss" {
+            let exact = budget(threshold + 1, flags());
+            assert_eq!(
+                env.render_layers(name, [], &context(exact.clone()), None)?,
+                ""
+            );
+            assert_eq!(exact.remaining_work(), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn observing_a_hook_cannot_mutate_the_same_frames_in_a_reentrant_render() -> Result<()> {
+    thread_local! {
+        static PENDING: RefCell<Option<RequestContext<'static>>> = const { RefCell::new(None) };
+    }
+    let child = || {
+        Environment::builder(MemoryLoader::new().view("child", " wire:key=\"nested\""))
+            .structural_instrumentation(registration())
+            .unwrap()
+            .build()
+    };
+    let env = Environment::builder(MemoryLoader::new().view("page", " wire:key=\"parent\""))
+        .structural_instrumentation(registration())?
+        .build();
+    let handle = StructuralFrameState::new();
+    let instrumented = StructuralRender::new()
+        .frames(true)
+        .frame_state(handle.clone())
+        .observe(move |event| {
+            let StructuralEvent::Attribute { frames, .. } = event else {
+                panic!("expected attribute");
+            };
+            assert_eq!(describe(frames), "None:None:D:parent");
+            PENDING.with(|slot| {
+                let context = slot.borrow_mut().take().unwrap();
+                let error = child()
+                    .render_layers("child", [], &context, None)
+                    .unwrap_err();
+                assert!(error.to_string().contains("during observer delivery"));
+            });
+        });
+    let parent = request(instrumented);
+    PENDING.with(|slot| {
+        slot.replace(Some(request(
+            StructuralRender::new().frames(true).frame_state(handle),
+        )));
+    });
+    env.render_layers("page", [], &parent, None)?;
+    PENDING.with(|slot| assert!(slot.borrow().is_none()));
+    Ok(())
+}
+
+#[test]
+fn independently_eligible_closer_pops_to_null() -> Result<()> {
+    let source = "<div @foreach(n in [])> @endforeach @mount wire:key=\"restore\" @mount";
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .structural_instrumentation(registration())?
+        .directive_fn("mount", |_, _, cx| {
+            let mount = cx.mount_site().unwrap();
+            let frames = cx.structural_frames().unwrap();
+            if mount.ordinal() == 0 {
+                assert!(frames.current_is_null());
+                assert!(frames.root_to_current().is_empty());
+            } else {
+                assert_eq!(describe(frames), "None:None:D:restore");
+            }
+            Ok(())
+        })?
+        .build();
+    let trace = flags().observe(|event| {
+        if let StructuralEvent::Loop { phase, frames, .. } = event {
+            assert_eq!(phase, LoopPhase::Leave(LoopLeave::Exhausted));
+            assert!(frames.current_is_null());
+        }
+    });
+    env.render_layers("page", [], &request(trace), None)?;
+    Ok(())
+}
+
+#[test]
+fn a_present_null_bag_fact_replaces_the_key_but_a_miss_does_not() -> Result<()> {
+    let source = concat!(
+        " wire:key=\"before\" ",
+        "<x-shell>@mount('missing')</x-shell>",
+        "<x-shell :wire:key=\"None\">@mount('null')</x-shell>",
+    );
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", source)
+            .view("components.shell", ""),
+    )
+    .structural_instrumentation(registration())?
+    .directive_fn("mount", |args, _, cx| {
+        let frames = cx.structural_frames().unwrap();
+        let fact = frames.root_to_current().last().unwrap().attribute();
+        match args.string(0)? {
+            "missing" => assert!(matches!(
+                fact,
+                Some(ObservedAttribute::Text {
+                    value: "before",
+                    ..
+                })
+            )),
+            "null" => assert!(matches!(
+                fact,
+                Some(ObservedAttribute::Bag(AttributeValue::Null))
+            )),
+            label => panic!("unexpected mount {label}"),
+        }
+        Ok(())
+    })?
+    .build();
+    env.render_layers("page", [], &request(flags()), None)?;
+    Ok(())
+}
+
+#[test]
+fn blade_comments_do_not_interrupt_a_key_recipe() -> Result<()> {
+    let source = "<b wire:key=\"a{{-- not a key byte --}}b\"></b>@mount";
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .structural_instrumentation(registration())?
+        .directive_fn("mount", |_, _, cx| {
+            assert_eq!(describe(cx.structural_frames().unwrap()), "None:None:D:ab");
+            Ok(())
+        })?
+        .build();
+    let trace = flags().observe(move |event| {
+        if let StructuralEvent::Attribute { span, .. } = event {
+            assert_eq!(
+                span.slice(source),
+                Some("wire:key=\"a{{-- not a key byte --}}b\"")
+            );
+        }
+    });
+    assert_eq!(
+        env.render_layers("page", [], &request(trace), None)?,
+        "<b wire:key=\"ab\"></b>"
+    );
+    Ok(())
+}
