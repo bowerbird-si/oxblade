@@ -572,6 +572,17 @@ async fn booted_warmup_never_dispatches_a_decoy_and_is_idempotent() {
     .await;
 }
 
+fn warmup_namespace(views: &laravel::view::ViewConfig) -> String {
+    let config = format!("{views:?}");
+    let (_, after_prefix) = config.split_once("oxblade-warm-").unwrap();
+    let nonce: String = after_prefix
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+    assert_eq!(nonce.len(), 32);
+    format!("oxblade-warm-{nonce}\0")
+}
+
 #[tokio::test]
 async fn warmup_reports_the_actual_namespace_being_replaced_by_another_engine() {
     struct OtherEngine(Arc<AtomicUsize>);
@@ -603,15 +614,8 @@ async fn warmup_reports_the_actual_namespace_being_replaced_by_another_engine() 
         .with_views({
             let invocations = invocations.clone();
             move |views, _| {
-                let config = format!("{views:?}");
-                let (_, after_prefix) = config.split_once("oxblade-warm-").unwrap();
-                let nonce: String = after_prefix
-                    .chars()
-                    .take_while(char::is_ascii_alphanumeric)
-                    .collect();
-                assert_eq!(nonce.len(), 32);
                 views
-                    .namespace(&format!("oxblade-warm-{nonce}\0"), REPLACEMENT)
+                    .namespace(&warmup_namespace(views), REPLACEMENT)
                     .engine("review", OtherEngine(invocations));
             }
         })
@@ -627,6 +631,43 @@ async fn warmup_reports_the_actual_namespace_being_replaced_by_another_engine() 
             assert_eq!(invocations.load(Ordering::Relaxed), 1);
             stale(remint_region_selection(&descriptor).unwrap_err());
             assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn warmup_rejects_nonempty_contents_at_the_same_embedded_path() {
+    const REPLACEMENT: laravel_core::embed::Embedded = laravel_core::embed::Embedded::__new(
+        "\0oxblade-embedded-warmup",
+        &[("empty\0.blade.html", b"replacement")],
+    );
+    let root = tempfile::tempdir().unwrap();
+    views(root.path());
+    let fixture = Fixture::default();
+    let original = fixture
+        .save(root.path(), "panel", Settings::default())
+        .await;
+    let descriptor = original.descriptor().unwrap();
+    Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let fixture = fixture.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                fixture.engine(Settings::default())
+            }));
+        })
+        .with_views(|views, _| {
+            views.namespace(&warmup_namespace(views), REPLACEMENT);
+        })
+        .booted(|_| async {
+            let error = warm().unwrap_err().to_string();
+            assert!(error.contains("Blade warm-up view was not rendered by the oxblade engine"));
+            assert!(error.contains("Blade warm-up view was replaced"));
+        })
+        .create()
+        .scope(async || {
+            stale(remint_region_selection(&descriptor).unwrap_err());
+            assert_eq!(fixture.preparations.load(Ordering::Relaxed), 1);
         })
         .await;
 }

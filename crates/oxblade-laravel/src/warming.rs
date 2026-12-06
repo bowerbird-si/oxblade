@@ -47,6 +47,7 @@ pub(crate) fn namespace() -> Option<&'static str> {
     Some(warmup_view()?.namespace.as_str())
 }
 
+const REPLACED: &str = "Blade warm-up view was replaced";
 const NOT_RENDERED: &str = "Blade warm-up view was not rendered by the oxblade engine";
 
 struct Attempt {
@@ -75,9 +76,9 @@ pub(crate) fn claim(
         return Ok(None);
     }
     if template.path() != Path::new(DIRECTORY).join(FILE) {
-        return Err(fail("the internal Blade warm-up view was replaced"));
+        return Err(fail(REPLACED));
     }
-    ATTEMPT.with(|slot| {
+    let captured = ATTEMPT.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.as_ref().is_some_and(|attempt| {
             std::ptr::eq(attempt.registration, registration)
@@ -87,7 +88,14 @@ pub(crate) fn claim(
         } else {
             Err(fail(NOT_RENDERED))
         }
-    })
+    })?;
+    // The path is not a content identity for a synthetic embedded view.
+    // Check the raw empty source without running application preparation hooks.
+    let source = template.source().map_err(|error| error.context(REPLACED))?;
+    if !source.is_empty() {
+        return Err(fail(REPLACED));
+    }
+    Ok(captured)
 }
 
 /// Attaches the current application's Laravel finder before the first Blade render.
