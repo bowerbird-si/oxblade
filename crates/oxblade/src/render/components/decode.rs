@@ -9,7 +9,7 @@ use serde::{
 
 use crate::{
     data_json::{MAX_DEPTH, depth_within as json_depth_within},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
     library::fault,
     shape::TypeDesc,
     value::{Value, ValueMap},
@@ -43,11 +43,7 @@ impl serde::de::Error for InputError {
 }
 
 fn depth_error() -> InputError {
-    InputError(Error::new(
-        ErrorKind::Limit,
-        "component or method input depth limit exceeded",
-        None,
-    ))
+    InputError(LimitDiagnostic::ComponentInputDepth.error(None))
 }
 
 struct Input<'a, 'v>(&'a Value<'v>, usize);

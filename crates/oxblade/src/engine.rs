@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    error::Result,
+    error::{LimitDiagnostic, Result},
     eval::{Evaluator, Helper, Services},
     lexer::{DirectiveTable, TagNamespace},
     loader::Loader,
@@ -283,13 +283,7 @@ impl WorkMeter {
         if amount == 0 {
             return Ok(());
         }
-        let error = || {
-            crate::error::Error::new(
-                crate::error::ErrorKind::Limit,
-                "render work limit exceeded",
-                None,
-            )
-        };
+        let error = || LimitDiagnostic::Work.error(None);
         if let [counter] = self.0.as_ref()
             && counter.shared.is_none()
         {
@@ -596,7 +590,7 @@ impl RenderBudget {
                 .map(|shared| (&shared.0.output, 0)),
             self.output_floor(),
             bytes,
-            "render output limit exceeded",
+            LimitDiagnostic::Output,
         )
     }
 
@@ -605,13 +599,7 @@ impl RenderBudget {
             .len()
             .checked_mul(size_of::<usize>())
             .and_then(|markers| text.len().checked_add(markers))
-            .ok_or_else(|| {
-                crate::error::Error::new(
-                    crate::error::ErrorKind::Limit,
-                    "render output limit exceeded",
-                    None,
-                )
-            })?;
+            .ok_or_else(|| LimitDiagnostic::Output.error(None))?;
         self.charge_output(bytes)
     }
 
@@ -640,7 +628,7 @@ impl RenderBudget {
                 .map(|shared| (&shared.0.expansion, 0)),
             self.expansion_floor(),
             entries,
-            "collection expansion limit exceeded",
+            LimitDiagnostic::Expansion,
         )
     }
 
@@ -659,18 +647,14 @@ impl RenderBudget {
                 .map(|shared| (&shared.0.iterations, 0)),
             self.iteration_floor(),
             1,
-            "loop iteration limit exceeded",
+            LimitDiagnostic::Iterations,
         )
     }
 
     pub(crate) fn enter_view(&self, span: Option<crate::span::Span>) -> Result<ViewDepth> {
         let depth = self.counters.depth.get();
         if depth >= self.limits().depth.min(128) {
-            return Err(crate::error::Error::new(
-                crate::error::ErrorKind::Limit,
-                "view render depth limit exceeded",
-                span,
-            ));
+            return Err(LimitDiagnostic::ViewDepth.error(span));
         }
         self.counters.depth.set(depth + 1);
         Ok(ViewDepth(self.clone()))
@@ -686,7 +670,7 @@ fn consume(
     shared: Option<(&AtomicUsize, usize)>,
     floor: usize,
     amount: usize,
-    message: &'static str,
+    diagnostic: LimitDiagnostic,
 ) -> Result<()> {
     let remaining = counter.get();
     // Check the thread-local ceiling first. Commit locally only after any
@@ -701,11 +685,7 @@ fn consume(
                 .is_err()
         })
     {
-        return Err(crate::error::Error::new(
-            crate::error::ErrorKind::Limit,
-            message,
-            None,
-        ));
+        return Err(diagnostic.error(None));
     }
     counter.set(remaining - amount);
     Ok(())

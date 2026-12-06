@@ -5,7 +5,7 @@
 
 use crate::{
     ast::{DirectiveName, EchoKind},
-    error::{Error, ErrorKind},
+    error::{Error, ErrorKind, LimitDiagnostic},
     loader::CompileConfig,
     span::{FileId, Span},
 };
@@ -286,13 +286,9 @@ pub struct Lexed {
 }
 
 fn check_source_size(bytes: usize) -> crate::error::Result<()> {
-    u32::try_from(bytes).map(|_| ()).map_err(|_| {
-        Error::new(
-            ErrorKind::Limit,
-            "template exceeds the span size limit",
-            None,
-        )
-    })
+    u32::try_from(bytes)
+        .map(|_| ())
+        .map_err(|_| LimitDiagnostic::TemplateSourceSize.error(None))
 }
 
 #[cfg(all(test, target_pointer_width = "64"))]

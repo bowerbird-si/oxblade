@@ -3,6 +3,11 @@
 use crate::span::Span;
 use std::{cell::Cell, fmt};
 
+mod limits;
+
+#[doc(hidden)]
+pub use limits::LimitDiagnostic;
+
 /// The operation that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -32,8 +37,10 @@ pub enum ErrorKind {
 #[non_exhaustive]
 pub enum LimitKind {
     /// Output or intermediate text exceeded its byte allowance.
-    /// Also used for the combined debug-dump and mail-finalization limits.
+    /// Also used for the combined mail-finalization limit.
     Output,
+    /// A debug dump exhausted its value or byte allowance.
+    Dump,
     /// A loop exceeded its iteration allowance.
     Iterations,
     /// Collection entries or selections exceeded their expansion allowance.
@@ -55,7 +62,12 @@ impl LimitKind {
     pub const fn is_budget(self) -> bool {
         matches!(
             self,
-            Self::Output | Self::Iterations | Self::Expansion | Self::Work | Self::Depth
+            Self::Output
+                | Self::Dump
+                | Self::Iterations
+                | Self::Expansion
+                | Self::Work
+                | Self::Depth
         )
     }
 }
@@ -104,7 +116,7 @@ impl Error {
         if self.kind != ErrorKind::Limit {
             return None;
         }
-        classify_limit(&self.message)
+        limits::classify(&self.message)
     }
 
     /// Attaches help text to this diagnostic.
@@ -118,61 +130,6 @@ impl Error {
         self.chain.push(frame);
         self
     }
-}
-
-// Error has public fields and can be constructed with a struct literal. Classify
-// the existing diagnostics instead of changing its layout or adding hidden state.
-fn classify_limit(message: &str) -> Option<LimitKind> {
-    use LimitKind::*;
-
-    const JSON_DEPTH: &str = "view JSON data depth limit exceeded";
-    if message.strip_prefix("invalid view data: ") == Some(JSON_DEPTH)
-        || (message.starts_with("view '")
-            && message
-                .rsplit_once(": ")
-                .is_some_and(|(_, cause)| cause == JSON_DEPTH))
-    {
-        return Some(NestingDepth);
-    }
-    // Some entry points append the source location (" at path:line:column").
-    let diagnostic = message.split_once(" at ").map_or(message, |(text, _)| text);
-    Some(match diagnostic {
-        "render output limit exceeded"
-        | "render output limit exceeded during JSON encoding"
-        | "render output limit exceeded while evaluating text"
-        | "render output limit exceeded while evaluating a translation"
-        | "render output limit exceeded while building CSS attributes"
-        | "render output limit exceeded while converting attributes"
-        | "render output limit exceeded while writing attributes"
-        | "translation replacement key byte limit exceeded"
-        | "debug dump limit exceeded"
-        | "mail finalization limit exceeded" => Output,
-        "loop iteration limit exceeded" => Iterations,
-        "collection expansion limit exceeded"
-        | "collection expansion limit exceeded during JSON encoding"
-        | "fragment selection limit exceeded"
-        | "translation matcher state limit exceeded" => Expansion,
-        "render work limit exceeded"
-        | "PCRE pattern bytes limit exceeded"
-        | "PCRE subject bytes limit exceeded"
-        | "PCRE match count limit exceeded" => Work,
-        "view render depth limit exceeded" | "component render depth limit exceeded" => Depth,
-        "view source exceeds span limits" | "template exceeds the span size limit" => SourceSize,
-        "template directive expansion depth exceeded"
-        | "template directive expansion exceeds 8 MiB" => DirectiveExpansion,
-        "render block nesting limit exceeded"
-        | "expression depth limit exceeded"
-        | "owned render data depth limit exceeded"
-        | "adapter JSON data depth limit exceeded"
-        | "component or method input depth limit exceeded"
-        | "value comparison depth limit exceeded"
-        | "collection data depth limit exceeded"
-        | "Maximum stack depth exceeded"
-        | JSON_DEPTH => NestingDepth,
-        // The format crate forwards native PCRE2 limit diagnostics for preg_match.
-        text if text.starts_with("PCRE2: ") => Work,
-        _ => return None,
-    })
 }
 
 impl fmt::Display for Error {

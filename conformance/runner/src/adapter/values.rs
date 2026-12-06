@@ -1,6 +1,6 @@
 use oxblade::{
     encode::{ArrayKey, JsonKind, JsonValue},
-    error::{Error, ErrorKind, Result},
+    error::{LimitDiagnostic, Result},
     formatting,
     value::{Arg, Object, Value, ValueMap},
 };
@@ -153,11 +153,7 @@ impl<'a> Object<'a> for Ordered<'a> {
 
     fn entries(&self, limit: usize) -> Result<Vec<(Value<'a>, Value<'a>)>> {
         if self.entries.len() > limit {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "collection expansion limit exceeded",
-                None,
-            ));
+            return Err(LimitDiagnostic::Expansion.error(None));
         }
         Ok(self.entries.clone())
     }

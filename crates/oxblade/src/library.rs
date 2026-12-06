@@ -7,7 +7,7 @@ pub(crate) mod translations;
 pub use crate::value::{Arg, Callable};
 use crate::{
     encode::{EncodeError, EncodingLimits, JsonFlags, e, encode_js, encode_json},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
     value::{Value, expansion_error},
 };
 
@@ -70,11 +70,7 @@ impl CallLimits<'_> {
 
     pub(crate) fn check_bytes(self, bytes: Option<usize>) -> Result<()> {
         if bytes.is_none_or(|bytes| bytes > self.output) {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "render output limit exceeded while evaluating text",
-                None,
-            ));
+            return Err(LimitDiagnostic::TextOutput.error(None));
         }
         Ok(())
     }
@@ -95,11 +91,7 @@ impl CallLimits<'_> {
 }
 
 pub(crate) fn data_depth_error() -> Error {
-    Error::new(
-        ErrorKind::Limit,
-        "collection data depth limit exceeded",
-        None,
-    )
+    LimitDiagnostic::CollectionDataDepth.error(None)
 }
 
 pub(crate) fn fault(message: impl Into<String>) -> Error {
@@ -197,18 +189,19 @@ pub(crate) fn encode(
     };
     match encoded {
         Ok(encoded) => Ok(encoded),
-        Err(
-            error @ (EncodeError::OutputLimit
-            | EncodeError::ExpansionLimit
-            | EncodeError::WorkLimit),
-        ) => Err(Error::new(ErrorKind::Limit, error.to_string(), None)),
-        Err(error)
-            if name == "js"
-                || flags.is_some_and(|flags| flags.contains(JsonFlags::THROW_ON_ERROR)) =>
-        {
-            Err(fault(error.to_string()))
+        Err(error) => {
+            if let Some(diagnostic) = error.limit_diagnostic()
+                && error != EncodeError::Depth
+            {
+                Err(diagnostic.error(None))
+            } else if name == "js"
+                || flags.is_some_and(|flags| flags.contains(JsonFlags::THROW_ON_ERROR))
+            {
+                Err(fault(error.to_string()))
+            } else {
+                Ok((String::new(), 0))
+            }
         }
-        Err(_) => Ok((String::new(), 0)),
     }
 }
 

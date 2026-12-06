@@ -2,8 +2,10 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
+    fs,
     mem::MaybeUninit,
     panic::{RefUnwindSafe, UnwindSafe},
+    path::Path,
 };
 
 use oxblade::{
@@ -138,10 +140,198 @@ fn nesting_depth_limit_kind() {
     );
 }
 
+fn dump_error(limits: Limits) -> Error {
+    Environment::builder(MemoryLoader::new())
+        .debug_directives(true)
+        .options(Options {
+            limits,
+            ..Options::default()
+        })
+        .build()
+        .render_str("@dump(123)", ValueMap::new())
+        .unwrap_err()
+}
+
+#[test]
+fn dump_value_allowance_limit_kind() {
+    assert_limit(
+        dump_error(Limits {
+            expansion: 0,
+            ..Limits::default()
+        }),
+        LimitKind::Dump,
+        "debug dump limit exceeded at <inline>:1:1",
+        Some(Span::new(FileId(0), 0, 10)),
+    );
+}
+
+#[test]
+fn dump_byte_allowance_limit_kind() {
+    assert_limit(
+        dump_error(Limits {
+            output: 2,
+            ..Limits::default()
+        }),
+        LimitKind::Dump,
+        "debug dump limit exceeded at <inline>:1:1",
+        Some(Span::new(FileId(0), 0, 10)),
+    );
+}
+
+#[test]
+fn pcre_limits_keep_their_forwarded_diagnostics() {
+    let source = "@let(a = php::preg_match(pattern, subject))";
+    let pcre_error = |pattern: &str, subject: &str, limits| {
+        render(
+            source,
+            limits,
+            ValueMap::from([
+                ("pattern".into(), Value::string(pattern)),
+                ("subject".into(), Value::string(subject)),
+            ]),
+        )
+    };
+    let subject = "a".repeat(32);
+    let error = pcre_error(
+        "/a/",
+        &subject,
+        Limits {
+            output: 16,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(error.limit_kind(), Some(LimitKind::Work), "{error:?}");
+    assert!(
+        error
+            .message
+            .starts_with("PCRE subject bytes limit exceeded at ")
+    );
+
+    let error = pcre_error(
+        "/(*NO_JIT)(*NO_START_OPT)(*LIMIT_MATCH=1)(a+)+$/",
+        "aaaaaaaaaaaa!",
+        Limits::default(),
+    );
+    assert_eq!(error.limit_kind(), Some(LimitKind::Work), "{error:?}");
+    assert!(
+        error
+            .message
+            .starts_with("PCRE2: error matching: match limit exceeded at ")
+    );
+}
+
+#[test]
+fn unrelated_pcre_messages_are_not_limit_diagnostics() {
+    for message in [
+        "PCRE2: application policy",
+        "PCRE2: error matching: match limit exceeded by application policy",
+        "PCRE2: error matching: match limit exceeded at application policy",
+    ] {
+        assert_eq!(
+            Error::new(ErrorKind::Limit, message, None).limit_kind(),
+            None
+        );
+    }
+}
+
+fn bypasses_limit_table(source: &str) -> bool {
+    let separator = |ch: char| !ch.is_alphanumeric() && ch != '_';
+    let tokens: Vec<_> = source
+        .split_inclusive(separator)
+        .flat_map(|chunk| {
+            let (word, punctuation) = chunk.split_at(chunk.trim_end_matches(separator).len());
+            [word, punctuation.trim()]
+        })
+        .filter(|token| !token.is_empty())
+        .collect();
+    tokens
+        .windows(4)
+        .enumerate()
+        .any(|(index, path)| match path {
+            ["ErrorKind", ":", ":", "*" | "{"] => true,
+            ["ErrorKind", ":", ":", "Limit"] => {
+                let prefix = &tokens[..index];
+                let context = prefix
+                    .strip_suffix(&["crate", ":", ":", "error", ":", ":"])
+                    .or_else(|| prefix.strip_suffix(&["oxblade", ":", ":", "error", ":", ":"]))
+                    .unwrap_or(prefix);
+                !matches!(
+                    context,
+                    [.., "=" | "!", "="] | [.., "assert_eq", "!", "(", _, ".", "kind", ","]
+                )
+            }
+            _ => false,
+        })
+}
+
+#[test]
+fn production_limits_are_constructed_only_by_the_table() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("crates/oxblade").is_dir() {
+        // The published crate does not include its sibling workspace packages.
+        return;
+    }
+    let table = root.join("crates/oxblade/src/error/limits.rs");
+    let mut pending = [
+        "crates",
+        "conformance/runner",
+        "benches",
+        "examples",
+        "fuzz/fuzz_targets",
+    ]
+    .map(|name| root.join(name))
+    .to_vec();
+    let mut violations = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                if !["target", "tests", "vendor"]
+                    .iter()
+                    .any(|name| entry.file_name() == *name)
+                {
+                    pending.push(path);
+                }
+            } else if kind.is_file()
+                && path != table
+                && path.extension().is_some_and(|ext| ext == "rs")
+                && bypasses_limit_table(&fs::read_to_string(&path).unwrap())
+            {
+                violations.push(path);
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "use LimitDiagnostic::error instead: {violations:?}"
+    );
+}
+
+#[test]
+fn limit_source_guard_detects_raw_constructors_and_imports() {
+    for source in [
+        "Error::new(crate::error::ErrorKind :: Limit, message, span)",
+        "Error { kind: ErrorKind::Limit, message, span, help, chain }",
+        "let kind = ErrorKind::Limit;",
+        "use crate::error::ErrorKind::Limit as Exhausted;",
+        "use crate::error::ErrorKind::{Limit};",
+        "use crate::error::ErrorKind::*;",
+    ] {
+        assert!(bypasses_limit_table(source), "{source}");
+    }
+    assert!(!bypasses_limit_table(
+        "if error.kind == crate :: error :: ErrorKind :: Limit {}"
+    ));
+    assert!(!bypasses_limit_table("LimitDiagnostic::Output.error(None)"));
+}
+
 #[test]
 fn budget_kinds() {
     for (kind, expected) in [
         (LimitKind::Output, true),
+        (LimitKind::Dump, true),
         (LimitKind::Iterations, true),
         (LimitKind::Expansion, true),
         (LimitKind::Work, true),

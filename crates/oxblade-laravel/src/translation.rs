@@ -8,7 +8,7 @@ use laravel::{
 };
 use oxblade::{
     engine::EnvironmentBuilder,
-    error::{Error, ErrorKind, Result},
+    error::{LimitDiagnostic, Result},
     loader::Loader,
     translate::{JsonTranslator, Number, TranslationLine, Translator},
 };
@@ -155,11 +155,7 @@ impl Translator for ApplicationTranslator {
     ) -> Result<TranslationLine> {
         if let Some(default) = self.pagination_default(key, locale) {
             if default.len() > max_bytes {
-                return Err(Error::new(
-                    ErrorKind::Limit,
-                    "render output limit exceeded while evaluating a translation",
-                    None,
-                ));
+                return Err(LimitDiagnostic::TranslationOutput.error(None));
             }
             if replace.is_empty() {
                 return Ok(TranslationLine::Trusted(default));

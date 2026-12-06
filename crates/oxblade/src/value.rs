@@ -1,5 +1,6 @@
 //! Runtime value representations. Evaluation lives in the evaluator.
 
+use crate::error::LimitDiagnostic;
 use indexmap::IndexMap;
 use std::{borrow::Cow, fmt::Debug, rc::Rc};
 
@@ -135,11 +136,7 @@ impl<'a> Value<'a> {
 }
 
 pub(crate) fn owned_data_depth_error() -> crate::error::Error {
-    crate::error::Error::new(
-        crate::error::ErrorKind::Limit,
-        "owned render data depth limit exceeded",
-        None,
-    )
+    LimitDiagnostic::OwnedDataDepth.error(None)
 }
 
 impl Value<'_> {
@@ -463,11 +460,7 @@ impl<'a> Value<'a> {
 }
 
 pub(crate) fn expansion_error() -> crate::error::Error {
-    crate::error::Error::new(
-        crate::error::ErrorKind::Limit,
-        "collection expansion limit exceeded",
-        None,
-    )
+    LimitDiagnostic::Expansion.error(None)
 }
 
 impl crate::encode::JsonValue for Value<'_> {

@@ -3,6 +3,7 @@
 //! The merge and rendering rules follow Laravel's MIT-licensed
 //! `Illuminate\View\ComponentAttributeBag` and `AppendableAttributeValue`.
 
+use crate::error::LimitDiagnostic;
 use std::{borrow::Cow, fmt, ops::Index};
 
 use indexmap::IndexMap;
@@ -124,7 +125,7 @@ impl fmt::Display for AttributeError {
         formatter.write_str(match self {
             Self::ArrayAsText => "an array cannot be printed as an HTML attribute",
             Self::InvalidName => "invalid attribute name",
-            Self::OutputLimit => "render output limit exceeded while writing attributes",
+            Self::OutputLimit => LimitDiagnostic::AttributeOutput.message(),
         })
     }
 }

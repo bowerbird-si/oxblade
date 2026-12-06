@@ -71,6 +71,7 @@ fn translation_replacement_expansion_is_bounded_even_inside_expressions() {
     .build();
     let error = env.render("test", ValueMap::new()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(error.limit_kind(), Some(oxblade::error::LimitKind::Output));
     assert!(error.message.contains("translation"));
     assert!(error.span.is_some());
 }
@@ -120,6 +121,10 @@ fn matcher_construction_is_bounded_even_when_most_keys_are_unused() {
         .build();
     let error = env.render("test", ValueMap::new()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(
+        error.limit_kind(),
+        Some(oxblade::error::LimitKind::Expansion)
+    );
     assert!(error.message.contains("translation matcher"));
     assert!(error.span.is_some());
 }

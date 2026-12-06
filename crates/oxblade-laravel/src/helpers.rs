@@ -6,7 +6,7 @@ use std::{
 use laravel::{config::Config, context::Context};
 use oxblade::{
     engine::{EnvironmentBuilder, RenderBudget, RequestContext},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
     value::{Arg, Object, Value},
 };
 use serde_json::{Map, Value as Json};
@@ -276,9 +276,7 @@ fn request_json(value: &Value<'_>, budget: &RenderBudget) -> Result<Json> {
         return Ok((*value).clone());
     }
     let text = oxblade::encode::json_with_work(value, budget).map_err(|error| match error {
-        oxblade::encode::EncodeError::WorkLimit => {
-            Error::new(ErrorKind::Limit, error.to_string(), None)
-        }
+        oxblade::encode::EncodeError::WorkLimit => LimitDiagnostic::Work.error(None),
         _ => fault(error.to_string()),
     })?;
     budget.charge_work(text.len())?;

@@ -15,7 +15,7 @@ use crate::{
     ast::{
         BinaryOp, Block, CallArgs, Expr, ExprKind, Literal, MapKey, Pattern, PatternKind, UnaryOp,
     },
-    error::{Error, ErrorKind, Result},
+    error::{Error, LimitDiagnostic, Result},
     extend::EvaluatedDirectiveArgs,
     library::{self, boolean, fault, integer, key},
     span::Span,
@@ -567,10 +567,7 @@ impl<'a> Evaluator<'a> {
     fn evaluate(&mut self, expr: &Expr, missing: bool) -> Result<Value<'a>> {
         let depth = self.depth.get();
         if depth >= 48 {
-            return Err(at(
-                Error::new(ErrorKind::Limit, "expression depth limit exceeded", None),
-                expr.span,
-            ));
+            return Err(at(LimitDiagnostic::ExpressionDepth.error(None), expr.span));
         }
         self.budget
             .charge_work(1)
@@ -592,11 +589,7 @@ impl<'a> Evaluator<'a> {
 
     fn check_borrowed_receiver(&self, receiver: &Expr, value: &Value<'a>) -> Result<()> {
         if self.depth.get() >= 48 {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "expression depth limit exceeded",
-                receiver.span,
-            ));
+            return Err(LimitDiagnostic::ExpressionDepth.error(receiver.span));
         }
         self.budget
             .charge_work(1)
@@ -1104,11 +1097,7 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn check_value_bytes(&self, bytes: Option<usize>) -> Result<()> {
         if bytes.is_none_or(|bytes| bytes > self.value_bytes) {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "render output limit exceeded while evaluating text",
-                None,
-            ));
+            return Err(LimitDiagnostic::TextOutput.error(None));
         }
         Ok(())
     }
@@ -1395,11 +1384,7 @@ pub(crate) fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usiz
         value
         && text.len() > value_bytes
     {
-        return Err(Error::new(
-            ErrorKind::Limit,
-            "render output limit exceeded while evaluating text",
-            None,
-        ));
+        return Err(LimitDiagnostic::TextOutput.error(None));
     }
     Ok(())
 }
@@ -1436,8 +1421,7 @@ impl<'a> Object<'a> for FieldClosure {
                 .first()
                 .ok_or_else(|| fault("too few arguments for closure"))?;
             let depth = self.depth.get();
-            let limit =
-                |span| Error::new(ErrorKind::Limit, "expression depth limit exceeded", span);
+            let limit = |span| LimitDiagnostic::ExpressionDepth.error(span);
             if depth >= 47 {
                 return Err(limit(if depth == 47 {
                     self.receiver

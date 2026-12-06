@@ -14,7 +14,7 @@ use crate::{
         Node, NodeKind, Slot,
     },
     attributes::{AttributeBag, AttributeValue},
-    error::{Error, ErrorKind, Frame, Result},
+    error::{Frame, LimitDiagnostic, Result},
     eval::Evaluator,
     library::{fault, key, php_space, string},
     loader::{Loader, Source, component_views, missing_view},
@@ -273,11 +273,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         span: Span,
     ) -> Result<(Buffer, Flow)> {
         if self.component_data.len() >= self.budget.limits().depth.min(128) {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "component render depth limit exceeded",
-                span,
-            ));
+            return Err(LimitDiagnostic::ComponentDepth.error(span));
         }
         let class = if let Target::Class(registration, _) = &target {
             let input = markup.take_props(registration);

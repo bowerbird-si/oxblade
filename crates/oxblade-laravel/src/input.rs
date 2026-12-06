@@ -1,6 +1,6 @@
 use oxblade::{
     engine::RenderBudget,
-    error::{Error, ErrorKind, Result},
+    error::{LimitDiagnostic, Result},
 };
 use serde_json::{Map, Value};
 
@@ -62,11 +62,7 @@ fn walk(value: &Value, budget: Option<&RenderBudget>) -> Result<()> {
             };
             if let Some(children) = children {
                 if path.len() == MAX_JSON_DEPTH {
-                    return Err(Error::new(
-                        ErrorKind::Limit,
-                        "adapter JSON data depth limit exceeded",
-                        None,
-                    ));
+                    return Err(LimitDiagnostic::AdapterJsonDepth.error(None));
                 }
                 path.push(children);
             }

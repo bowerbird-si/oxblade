@@ -3,7 +3,7 @@ use std::fmt;
 use crate::{
     ast::Expr,
     encode::{ArrayKey, JsonKind, JsonValue},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
     value::Value,
 };
 
@@ -111,5 +111,5 @@ impl fmt::Write for Dump {
 }
 
 fn limit() -> Error {
-    Error::new(ErrorKind::Limit, "debug dump limit exceeded", None)
+    LimitDiagnostic::Dump.error(None)
 }

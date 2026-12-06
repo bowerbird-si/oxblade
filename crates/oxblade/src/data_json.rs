@@ -12,7 +12,7 @@ use serde::{Serialize, ser::Error as _};
 use serde_json::{Map, Value};
 
 use crate::{
-    error::{Error, ErrorKind},
+    error::{Error, LimitDiagnostic},
     library::fault,
     value::MAX_OWNED_DATA_DEPTH,
 };
@@ -21,11 +21,7 @@ use crate::{
 pub const MAX_DEPTH: usize = MAX_OWNED_DATA_DEPTH;
 
 fn depth_error() -> Error {
-    Error::new(
-        ErrorKind::Limit,
-        "view JSON data depth limit exceeded",
-        None,
-    )
+    LimitDiagnostic::ViewJsonDepth.error(None)
 }
 
 /// Serializes model data into a bounded JSON tree, optionally recording trusted HTML.

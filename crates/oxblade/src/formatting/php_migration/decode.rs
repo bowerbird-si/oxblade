@@ -100,13 +100,10 @@ pub(in crate::formatting) fn encode_decoded<'a>(
     )
     .map(|(text, _)| Value::string(text))
     .map_err(|error| {
-        use crate::encode::EncodeError::*;
-        let kind = if matches!(error, Depth | OutputLimit | ExpansionLimit | WorkLimit) {
-            ErrorKind::Limit
-        } else {
-            ErrorKind::Render
-        };
-        Error::new(kind, error.to_string(), None)
+        error.limit_diagnostic().map_or_else(
+            || render_error(error.to_string()),
+            |diagnostic| diagnostic.error(None),
+        )
     })
 }
 

@@ -15,7 +15,7 @@ use crate::{
     Html,
     ast::Expr,
     engine::{BudgetIdentity, Environment, EnvironmentBuilder, RenderBudget, RequestContext},
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
     eval::Evaluator,
     extend::{DirectiveArgs, DirectiveOutput, EvaluatedDirectiveArgs},
     loader::{CompileConfig, Loader, Source},
@@ -596,13 +596,10 @@ impl<L: Loader> Environment<L> {
         budget: RenderBudget,
     ) -> Result<String> {
         let mut limits = self.limits();
-        limits.expansion = limits.expansion.checked_sub(1).ok_or_else(|| {
-            Error::new(
-                ErrorKind::Limit,
-                "collection expansion limit exceeded",
-                None,
-            )
-        })?;
+        limits.expansion = limits
+            .expansion
+            .checked_sub(1)
+            .ok_or_else(|| LimitDiagnostic::Expansion.error(None))?;
         let budget = self.render_budget(Some(&budget.with_ceiling(limits)), limits);
         let request = RegionEntry::copy_request(request, budget)?;
         Renderer::new(self, &request).render_region(selection, state, true)

@@ -1,3 +1,4 @@
+use crate::error::LimitDiagnostic;
 use crate::{
     ast::BinaryOp,
     error::Result,
@@ -100,11 +101,7 @@ fn equal_at(
 ) -> Result<bool> {
     limits.charge_work(1)?;
     if depth >= 128 {
-        return Err(crate::error::Error::new(
-            crate::error::ErrorKind::Limit,
-            "value comparison depth limit exceeded",
-            None,
-        ));
+        return Err(LimitDiagnostic::ComparisonDepth.error(None));
     }
     if left.type_name() != right.type_name() {
         return Err(incompatible(left, right));

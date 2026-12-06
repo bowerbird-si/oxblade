@@ -1,3 +1,4 @@
+use crate::error::LimitDiagnostic;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -908,11 +909,7 @@ pub(super) fn css_value<'a>(
             .saturating_add(usize::from(!first) + usize::from(!class))
             > max_bytes
         {
-            return Err(crate::error::Error::new(
-                crate::error::ErrorKind::Limit,
-                "render output limit exceeded while building CSS attributes",
-                None,
-            ));
+            return Err(LimitDiagnostic::CssOutput.error(None));
         }
         if !first {
             css.push(' ');

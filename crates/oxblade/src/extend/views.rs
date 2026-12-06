@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::{
     compile::Program,
     engine::{Environment, RequestContext},
-    error::{Error, Frame, Result},
+    error::{Error, Frame, LimitDiagnostic, Result},
     library::{boolean, fault},
     loader::{Loader, Source, missing_view},
     render::Renderer,
@@ -63,13 +63,7 @@ impl<L: Loader> Environment<L> {
         }
         let file = sources
             .add(&source.name, source.text.as_ref())
-            .ok_or_else(|| {
-                Error::new(
-                    crate::error::ErrorKind::Limit,
-                    "view source exceeds span limits",
-                    None,
-                )
-            })?;
+            .ok_or_else(|| LimitDiagnostic::ViewSourceSize.error(None))?;
         Ok(crate::parser::parse(file, &source.text, &self.directives))
     }
 

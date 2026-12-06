@@ -1,6 +1,6 @@
 use super::arguments::{Args, formatted, string, text_list};
 use super::{dispatch, render_error, upstream};
-use crate::error::Result;
+use crate::error::{LimitDiagnostic, Result};
 use crate::value::{Arg, Value};
 use jiff::ZonedDateTime;
 use laravel_rust_format_core::str as laravel;
@@ -523,15 +523,10 @@ fn replace_bytes<'a>(
             let result = compiled.split_bytes(&current, SplitOptions::new(split_limit, 6));
             let parts = match result {
                 Err(error)
-                    if error
-                        .to_string()
-                        .contains("PCRE split item count limit exceeded") =>
+                    if error.kind() == laravel_rust_format_core::ErrorKind::LimitExceeded
+                        && error.message() == "PCRE split item count limit exceeded" =>
                 {
-                    return Err(crate::error::Error::new(
-                        crate::error::ErrorKind::Limit,
-                        "render work limit exceeded",
-                        None,
-                    ));
+                    return Err(LimitDiagnostic::Work.error(None));
                 }
                 result => upstream(result)?,
             };

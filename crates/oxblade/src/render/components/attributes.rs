@@ -5,7 +5,7 @@ use crate::{
     },
     encode::{JsonKind, JsonValue},
     engine::RenderBudget,
-    error::{Error, ErrorKind, Result},
+    error::{LimitDiagnostic, Result},
     eval::Evaluator,
     library::{boolean, fault, key, string},
     value::{Arg, Object, Value, expansion_error},
@@ -20,7 +20,7 @@ impl Bag {
     fn html(&self, bag: &AttributeBag) -> Result<String> {
         bag.to_html_bounded(self.1.output_limit()).map_err(|error| {
             if error == AttributeError::OutputLimit {
-                Error::new(ErrorKind::Limit, error.to_string(), None)
+                LimitDiagnostic::AttributeOutput.error(None)
             } else {
                 fault(error.to_string())
             }
@@ -441,13 +441,10 @@ impl AttributeConverter<'_> {
     }
 
     fn charge_bytes(&mut self, bytes: usize) -> Result<()> {
-        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(|| {
-            crate::error::Error::new(
-                crate::error::ErrorKind::Limit,
-                "render output limit exceeded while converting attributes",
-                None,
-            )
-        })?;
+        self.bytes = self
+            .bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| LimitDiagnostic::AttributeConversion.error(None))?;
         Ok(())
     }
 

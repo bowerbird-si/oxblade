@@ -10,7 +10,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     attributes::AttributeBag,
-    error::{Error, ErrorKind, Result},
+    error::{Error, LimitDiagnostic, Result},
     library::fault,
     shape::{Direction, Shape, TypeDesc, TypeRegistry},
     value::{Arg, Object, Value, ValueMap},
@@ -236,7 +236,7 @@ impl Output {
     }
 
     fn limit_error() -> Error {
-        Error::new(ErrorKind::Limit, "render output limit exceeded", None)
+        LimitDiagnostic::Output.error(None)
     }
 }
 

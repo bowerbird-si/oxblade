@@ -1,3 +1,4 @@
+use oxblade::error::LimitDiagnostic;
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -840,13 +841,7 @@ impl BladeEngine {
             };
             let finished = format
                 .finish_bounded(&rendered, theme, budget.remaining_output())
-                .map_err(|error| {
-                    diagnose(oxblade::error::Error::new(
-                        oxblade::error::ErrorKind::Limit,
-                        error.to_string(),
-                        None,
-                    ))
-                })?;
+                .map_err(|_| diagnose(LimitDiagnostic::MailFinalization.error(None)))?;
             budget.charge_output(finished.len()).map_err(diagnose)?;
             finished
         } else {

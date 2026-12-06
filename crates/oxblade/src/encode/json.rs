@@ -1,6 +1,7 @@
 use std::{collections::HashSet, fmt, fmt::Write as _, ops};
 
 use super::html::decode_utf8;
+use crate::error::LimitDiagnostic;
 
 /// Options accepted by PHP's `json_encode`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,17 +179,30 @@ pub enum EncodeError {
     WorkLimit,
 }
 
+impl EncodeError {
+    fn diagnostic(&self) -> Result<LimitDiagnostic, &'static str> {
+        match self {
+            Self::Depth => Ok(LimitDiagnostic::JsonEncodingDepth),
+            Self::OutputLimit => Ok(LimitDiagnostic::JsonOutput),
+            Self::WorkLimit => Ok(LimitDiagnostic::Work),
+            Self::ExpansionLimit => Ok(LimitDiagnostic::JsonExpansion),
+            Self::InvalidUtf8 => Err("Malformed UTF-8 characters, possibly incorrectly encoded"),
+            Self::NonFiniteFloat => Err("Inf and NaN cannot be JSON encoded"),
+            Self::Recursion => Err("Recursion detected"),
+        }
+    }
+
+    pub(crate) fn limit_diagnostic(&self) -> Option<LimitDiagnostic> {
+        self.diagnostic().ok()
+    }
+}
+
 impl fmt::Display for EncodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Depth => "Maximum stack depth exceeded",
-            Self::InvalidUtf8 => "Malformed UTF-8 characters, possibly incorrectly encoded",
-            Self::NonFiniteFloat => "Inf and NaN cannot be JSON encoded",
-            Self::Recursion => "Recursion detected",
-            Self::OutputLimit => "render output limit exceeded during JSON encoding",
-            Self::WorkLimit => "render work limit exceeded",
-            Self::ExpansionLimit => "collection expansion limit exceeded during JSON encoding",
-        })
+        formatter.write_str(
+            self.diagnostic()
+                .map_or_else(|message| message, LimitDiagnostic::message),
+        )
     }
 }
 

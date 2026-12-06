@@ -23,7 +23,7 @@ use crate::{
     ast::{BlockKind, EchoKind, LoopKind, Node, NodeKind, SectionEnd},
     compile::{Program, RowOp},
     engine::{Environment, RequestContext},
-    error::{Error, ErrorKind, Frame, Result},
+    error::{Error, ErrorKind, Frame, LimitDiagnostic, Result},
     eval::{Evaluator, at, equal},
     extend::DirectiveSource,
     library::{boolean, fault, php_space},
@@ -295,11 +295,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             if !self.env.directives.has_regions()
                 && self.frames.len() > self.budget.limits().depth.min(128)
             {
-                return Err(Error::new(
-                    ErrorKind::Limit,
-                    "view render depth limit exceeded",
-                    call,
-                ));
+                return Err(LimitDiagnostic::ViewDepth.error(call));
             }
             let _depth = self.budget.enter_view(call)?;
             self.apply_view_events(name, eval)?;
@@ -378,9 +374,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.env
                 .cached_transformed_program(source, &mut self.sources)?
         } else {
-            let id = u32::try_from(self.plain_sources.len()).map_err(|_| {
-                Error::new(ErrorKind::Limit, "view source exceeds span limits", None)
-            })?;
+            let id = u32::try_from(self.plain_sources.len())
+                .map_err(|_| LimitDiagnostic::ViewSourceSize.error(None))?;
             let result = self.env.cached_program(source, FileId(id));
             self.plain_sources.push(source.clone());
             result?
@@ -410,11 +405,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         out: &mut Buffer,
     ) -> Result<Flow> {
         if self.nesting >= 128 {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "render block nesting limit exceeded",
-                nodes.first().map(|node| node.span),
-            ));
+            return Err(LimitDiagnostic::BlockNesting.error(nodes.first().map(|node| node.span)));
         }
         self.nesting += 1;
         let result = self.run_nodes(nodes, eval, state, out);

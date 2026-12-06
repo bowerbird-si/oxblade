@@ -195,6 +195,10 @@ async fn css_inlining_spends_the_remaining_mail_render_budget() {
             Some(oxblade::error::LimitKind::Output)
         );
         assert_eq!(engine_error.message, "mail finalization limit exceeded");
+        assert_eq!(
+            engine_error.message,
+            oxblade_mail::LimitExceeded.to_string()
+        );
         assert_eq!(engine_error.span, None);
     })
     .await;

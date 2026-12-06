@@ -3,7 +3,7 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 use crate::{
     ast::DirectiveName,
     compile::Program,
-    error::{Error, ErrorKind, Result},
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
     lexer::{self, DirectiveTable, Lexed, Mode, Token, TokenKind},
     loader::{Loader, Source},
     region::{hash_field, source_revision},
@@ -183,7 +183,7 @@ fn add_source(sources: &mut SourceMap, source: &Source, text: impl Into<String>)
 }
 
 fn source_limit() -> Error {
-    Error::new(ErrorKind::Limit, "view source exceeds span limits", None)
+    LimitDiagnostic::ViewSourceSize.error(None)
 }
 
 fn checked_lex(file: FileId, text: &str, table: &DirectiveTable) -> Result<Vec<Token>> {
@@ -272,11 +272,7 @@ impl Expansion<'_> {
                 continue;
             };
             if depth >= 32 {
-                return Err(Error::new(
-                    ErrorKind::Limit,
-                    "template directive expansion depth exceeded",
-                    token.span,
-                ));
+                return Err(LimitDiagnostic::DirectiveDepth.error(token.span));
             }
             let expanded = substitute(template, *raw_args, token.span, &self.text)?;
             let offset = u32::try_from(self.text.len().checked_add(1).ok_or_else(source_limit)?)
@@ -288,11 +284,7 @@ impl Expansion<'_> {
                 .saturating_add(expanded.len())
                 > 8 * 1024 * 1024
             {
-                return Err(Error::new(
-                    ErrorKind::Limit,
-                    "template directive expansion exceeds 8 MiB",
-                    token.span,
-                ));
+                return Err(LimitDiagnostic::DirectiveSize.error(token.span));
             }
             self.text.push('\n');
             self.text.push_str(&expanded);

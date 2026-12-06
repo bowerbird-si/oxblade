@@ -10,18 +10,14 @@ use laravel_rust_format_core::str;
 use super::check_bytes;
 use crate::{
     engine::RenderBudget,
-    error::{Error, ErrorKind, Result},
+    error::{Error, LimitDiagnostic, Result},
 };
 
 pub(crate) const MIN_MATCHER_STATES: usize = 64;
 const MAX_MATCHER_STATES: usize = 32_768;
 
 fn matcher_limit() -> Error {
-    Error::new(
-        ErrorKind::Limit,
-        "translation matcher state limit exceeded",
-        None,
-    )
+    LimitDiagnostic::TranslationMatcher.error(None)
 }
 
 /// Laravel's `Translator::makeReplacements`: each `:name` in `line` becomes the value, `:Name` the
@@ -330,7 +326,7 @@ mod tests {
         let error = matcher
             .insert("y", Replacement::Plain("unused"), 3)
             .unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Limit);
+        assert_eq!(error.kind, crate::error::ErrorKind::Limit);
         assert_eq!(matcher.states.len(), 3);
         assert!(!matcher.states[0].next.contains_key(&b'y'));
         assert_eq!(matcher.replace(":x", 6, None).unwrap(), "second");

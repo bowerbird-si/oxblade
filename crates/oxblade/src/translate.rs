@@ -26,7 +26,7 @@ use std::{
 use laravel_rust_format_core::{PhpNumber, php};
 use serde_json::Value;
 
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::{Error, ErrorKind, LimitDiagnostic, Result};
 use table::{Line, Table};
 
 pub use selector::MessageSelector;
@@ -267,11 +267,7 @@ pub(crate) static EMPTY: LazyLock<JsonTranslator> = LazyLock::new(|| JsonTransla
 
 fn check_bytes(size: usize, max_bytes: usize) -> Result<()> {
     if size > max_bytes {
-        return Err(Error::new(
-            ErrorKind::Limit,
-            "render output limit exceeded while evaluating a translation",
-            None,
-        ));
+        return Err(LimitDiagnostic::TranslationOutput.error(None));
     }
     Ok(())
 }

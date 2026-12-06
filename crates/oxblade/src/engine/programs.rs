@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     compile::Program,
-    error::{Error, ErrorKind, Result},
+    error::{Error, LimitDiagnostic, Result},
     loader::{Loader, Source},
     span::{File, FileId, SourceMap},
 };
@@ -94,5 +94,5 @@ impl<L: Loader> Environment<L> {
 }
 
 fn source_limit() -> Error {
-    Error::new(ErrorKind::Limit, "view source exceeds span limits", None)
+    LimitDiagnostic::ViewSourceSize.error(None)
 }

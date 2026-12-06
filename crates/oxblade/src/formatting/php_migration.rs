@@ -1,6 +1,6 @@
 use super::{arguments::Args, dispatch, render_error};
 use crate::{
-    error::{Error, ErrorKind, Result},
+    error::{LimitDiagnostic, Result},
     library::{CallLimits, data_depth_error},
     value::{Value, ValueMap, expansion_error},
 };
@@ -115,9 +115,12 @@ fn preg_match<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     )?;
     match Pattern::with_limits(&pattern, limits).and_then(|pattern| pattern.is_match(&subject)) {
         Ok(matched) => Ok(Value::Int(i64::from(matched))),
-        Err(error) if error.kind() == FormatErrorKind::LimitExceeded => {
-            Err(Error::new(ErrorKind::Limit, error.to_string(), None))
-        }
+        Err(error) if error.kind() == FormatErrorKind::LimitExceeded => Err(
+            LimitDiagnostic::from_pcre_message(error.message()).map_or_else(
+                || render_error(error.message()),
+                |diagnostic| diagnostic.error(None),
+            ),
+        ),
         Err(error) if error.kind() == FormatErrorKind::Unsupported => {
             Err(render_error(error.to_string()))
         }

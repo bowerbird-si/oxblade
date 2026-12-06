@@ -1,6 +1,6 @@
 use crate::{
     ast::{Component, ComponentAttr, ComponentAttrKind, Expr, ExprKind},
-    error::{ErrorKind, Result},
+    error::{LimitDiagnostic, Result},
     extend::{matching, normalize},
     loader::{Loader, Source},
     span::Span,
@@ -44,11 +44,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         fragments: Option<&[&str]>,
     ) -> Result<String> {
         if fragments.is_some_and(|names| names.len() > self.budget.remaining_expansion()) {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "fragment selection limit exceeded",
-                None,
-            ));
+            return Err(LimitDiagnostic::FragmentSelection.error(None));
         }
         let source = self.env.loader.load(name)?;
         let mut eval = self

@@ -1,3 +1,4 @@
+use crate::error::LimitDiagnostic;
 use std::borrow::Cow;
 
 use crate::{
@@ -105,11 +106,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 
     fn layout_program(&mut self, source: &Source, span: Span) -> Result<Arc<Program>> {
         let result = if self.frames.len() >= self.env.options.limits.depth.min(128) {
-            Err(Error::new(
-                ErrorKind::Limit,
-                "view render depth limit exceeded",
-                span,
-            ))
+            Err(LimitDiagnostic::ViewDepth.error(span))
         } else {
             self.program(source)
         };
@@ -188,11 +185,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         'a: 'l,
     {
         if depth >= 128 {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "render block nesting limit exceeded",
-                nodes.first().map(|node| node.span),
-            ));
+            return Err(LimitDiagnostic::BlockNesting.error(nodes.first().map(|node| node.span)));
         }
         for node in nodes {
             if !matches!(node.kind, NodeKind::Text(_) | NodeKind::Comment) {
@@ -319,11 +312,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let name = read_only::literal_string(expr)
             .ok_or_else(|| at(fault("invalid read-only name"), span))?;
         if name.len() > self.env.options.limits.output {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "render output limit exceeded while evaluating text",
-                expr.span,
-            ));
+            return Err(LimitDiagnostic::TextOutput.error(expr.span));
         }
         Ok(name)
     }
