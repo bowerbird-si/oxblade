@@ -532,14 +532,6 @@ impl BladeEngine {
         self.configure(self.translations.configure(builder, config)?)
     }
 
-    pub(crate) fn warm_file(&self, config: &Config, path: &Path) -> laravel::Result<()> {
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            TemplateError::new("could not read Blade template", path).caused_by(error)
-        })?;
-        let source = oxblade::loader::Source::new(path.to_string_lossy(), text);
-        self.warm_source(config, &source)
-    }
-
     pub(crate) fn warm_source(
         &self,
         config: &Config,
@@ -570,7 +562,7 @@ impl BladeEngine {
         Ok(())
     }
 
-    pub(crate) fn live_cache_loader<'a>(
+    pub(crate) fn live_view_loader<'a>(
         &'a self,
         config: &'a Config,
         finder: &Arc<ViewFinder>,

@@ -1,6 +1,7 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 use std::{
+    collections::BTreeSet,
     error::Error as _,
     fs,
     path::{Path, PathBuf},
@@ -8,7 +9,7 @@ use std::{
 
 use laravel::{
     Application,
-    testing::MakesConsoleRequests,
+    testing::{MakesConsoleRequests, TestCommandResult},
     view::{TemplateError, view},
 };
 use oxblade::error::{Error, ErrorKind};
@@ -79,6 +80,7 @@ async fn adapter_matches_laravel_for_prepended_layouts_includes_and_components()
         assert_eq!(view("template", ()).render().unwrap().as_str(), expected);
     })
     .await;
+    assert_console_agreement(&app, &[]).await;
 }
 
 #[tokio::test]
@@ -143,6 +145,7 @@ async fn entry_points_and_nested_sources_stay_separate_in_the_production_cache()
         }
     })
     .await;
+    assert_console_agreement(&app, &[]).await;
 }
 
 #[tokio::test]
@@ -192,6 +195,7 @@ async fn missing_views_report_the_search_order_and_traversal_is_rejected() {
         }
     })
     .await;
+    assert_console_agreement(&app, &[]).await;
 }
 
 #[cfg(unix)]
@@ -232,6 +236,7 @@ async fn prepended_files_follow_the_same_symlink_policy_as_app_files() {
         );
     })
     .await;
+    assert_console_agreement(&app, &[]).await;
 }
 
 #[tokio::test]
@@ -266,14 +271,7 @@ async fn console_reports_an_invalid_app_entry_even_when_the_nested_override_is_v
     write(root.path(), "resources/views/panel.blade.html", "{{");
     write(root.path(), "theme/panel.blade.html", "override");
     let app = app(root.path(), || BladeEngine::new().prepend_location("theme"));
-    app.command("blade:check")
-        .await
-        .assert_failed()
-        .assert_output_contains("resources/views/panel.blade.html");
-    app.command("blade:cache")
-        .await
-        .assert_failed()
-        .assert_error_output_contains("resources/views/panel.blade.html");
+    assert_console_agreement(&app, &["resources/views/panel.blade.html"]).await;
 }
 
 #[tokio::test]
@@ -297,6 +295,11 @@ async fn cached_framework_root_cannot_satisfy_an_invalid_nested_name() {
         );
     })
     .await;
+    // This is a semantic include error, not a syntax failure in either file.
+    let checked = app.command("blade:check").await;
+    checked.assert_failed().assert_output_contains("root:a");
+    assert!(!checked.output().contains("error[parse-"));
+    app.command("blade:cache").await.assert_successful();
 }
 
 #[tokio::test]
@@ -318,6 +321,7 @@ async fn prepends_do_not_claim_an_application_namespace() {
         assert_eq!(view("page", ()).render().unwrap().as_str(), "package|theme");
     })
     .await;
+    assert_console_agreement(&app, &[]).await;
 }
 
 #[tokio::test]
@@ -360,6 +364,12 @@ async fn adding_a_prepend_invalidates_cached_nested_sources_for_the_same_finder(
         assert_eq!(view("page", ()).render().unwrap().as_str(), "theme");
     })
     .await;
+    let console_app = self::app(root.path(), || {
+        BladeEngine::new()
+            .prepend_location("first")
+            .prepend_location("theme")
+    });
+    assert_console_agreement(&console_app, &[]).await;
 }
 
 #[tokio::test]
@@ -373,14 +383,7 @@ async fn console_checks_literal_dotted_app_filenames_separately_from_nested_view
     );
     write(root.path(), "theme/card/compact.blade.html", "theme");
     let app = app(root.path(), || BladeEngine::new().prepend_location("theme"));
-    app.command("blade:check")
-        .await
-        .assert_failed()
-        .assert_output_contains("resources/views/card.compact.blade.html");
-    app.command("blade:cache")
-        .await
-        .assert_failed()
-        .assert_error_output_contains("resources/views/card.compact.blade.html");
+    assert_console_agreement(&app, &["resources/views/card.compact.blade.html"]).await;
 }
 
 #[tokio::test]
@@ -398,14 +401,7 @@ async fn console_checks_a_literal_dotted_theme_file_even_when_a_slashed_file_is_
         "valid theme-slash",
     );
     let app = app(root.path(), || BladeEngine::new().prepend_location("theme"));
-    app.command("blade:check")
-        .await
-        .assert_failed()
-        .assert_output_contains("theme/card.compact.blade.html");
-    app.command("blade:cache")
-        .await
-        .assert_failed()
-        .assert_error_output_contains("theme/card.compact.blade.html");
+    assert_console_agreement(&app, &["theme/card.compact.blade.html"]).await;
     app.scope(async || {
         assert!(view("page", ()).render().is_err());
     })
@@ -525,6 +521,16 @@ async fn the_console_follows_directory_links_and_the_checker_resolves_includes()
         let app = app(root.path(), BladeEngine::new);
         let checked = app.command("blade:check").await;
         let cached = app.command("blade:cache").await;
+        assert_same_failures(
+            &app,
+            &checked,
+            &cached,
+            if valid {
+                &[]
+            } else {
+                &["resources/views/linked/widget.blade.html"]
+            },
+        );
         if valid {
             checked
                 .assert_successful()
@@ -532,13 +538,6 @@ async fn the_console_follows_directory_links_and_the_checker_resolves_includes()
             cached
                 .assert_successful()
                 .assert_output_contains("Compiled 2 Blade templates");
-        } else {
-            checked
-                .assert_failed()
-                .assert_output_contains("resources/views/linked/widget.blade.html");
-            cached
-                .assert_failed()
-                .assert_error_output_contains("resources/views/linked/widget.blade.html");
         }
         app.scope(async || {
             let rendered = view("page", ()).render();
@@ -688,6 +687,9 @@ async fn rendering_and_discovery_follow_links_outside_the_view_root() {
             .await;
             let checked = app.command("blade:check").await;
             let cached = app.command("blade:cache").await;
+            let failed_path = format!("{view_root}/{diagnostic_path}");
+            let expected = [failed_path.as_str()];
+            assert_same_failures(&app, &checked, &cached, if valid { &[] } else { &expected });
             if valid {
                 checked
                     .assert_successful()
@@ -695,13 +697,6 @@ async fn rendering_and_discovery_follow_links_outside_the_view_root() {
                 cached
                     .assert_successful()
                     .assert_output_contains("Compiled 2 Blade templates");
-            } else {
-                checked
-                    .assert_failed()
-                    .assert_output_contains(diagnostic_path);
-                cached
-                    .assert_failed()
-                    .assert_error_output_contains(diagnostic_path);
             }
         }
     }
@@ -729,6 +724,16 @@ async fn a_self_link_include_resolves_a_shadowed_source_in_the_lower_theme() {
         });
         let checked = app.command("blade:check").await;
         let cached = app.command("blade:cache").await;
+        assert_same_failures(
+            &app,
+            &checked,
+            &cached,
+            if valid {
+                &[]
+            } else {
+                &["lower/item.blade.html"]
+            },
+        );
         if valid {
             checked
                 .assert_successful()
@@ -743,13 +748,6 @@ async fn a_self_link_include_resolves_a_shadowed_source_in_the_lower_theme() {
                 );
             })
             .await;
-        } else {
-            checked
-                .assert_failed()
-                .assert_output_contains("lower/item.blade.html");
-            cached
-                .assert_failed()
-                .assert_error_output_contains("lower/item.blade.html");
         }
     }
 }
@@ -773,14 +771,7 @@ async fn a_broken_shadowed_theme_file_is_checked_and_compiled() {
         assert_eq!(view("page", ()).render().unwrap().as_str(), "upper");
     })
     .await;
-    app.command("blade:check")
-        .await
-        .assert_failed()
-        .assert_output_contains("lower/item.blade.html");
-    app.command("blade:cache")
-        .await
-        .assert_failed()
-        .assert_error_output_contains("lower/item.blade.html");
+    assert_console_agreement(&app, &["lower/item.blade.html"]).await;
 }
 
 #[cfg(unix)]
@@ -822,33 +813,73 @@ async fn hard_links_are_checked_once_and_warmed_under_both_paths() {
     assert_eq!(prepares.load(Ordering::Relaxed), 2);
 }
 
-async fn assert_console_agreement(app: &Application, failure: Option<&str>) {
-    let checked = app.command("blade:check").await;
-    let cached = app.command("blade:cache").await;
+// The checker can additionally reject well-formed templates for semantic errors.
+fn failed_files<'a>(app: &Application, output: &'a str) -> BTreeSet<&'a str> {
+    let root = format!("{}/", app.config().app.base_path.display());
+    output
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(&root)?;
+            let end = rest.find(".blade.html")? + ".blade.html".len();
+            Some(&rest[..end])
+        })
+        .collect()
+}
+
+fn assert_same_failures(
+    app: &Application,
+    checked: &TestCommandResult,
+    cached: &TestCommandResult,
+    expected: &[&str],
+) {
+    let expected = expected.iter().copied().collect::<BTreeSet<_>>();
     assert_eq!(checked.exit_code() == 0, cached.exit_code() == 0);
-    if let Some(path) = failure {
-        checked.assert_failed();
-        cached.assert_failed();
-        for output in [checked, cached] {
-            assert!(
-                output.output().contains(path) || output.error_output().contains(path),
-                "expected {path}: {}{}",
-                output.output(),
-                output.error_output()
-            );
-        }
-    } else {
+    if expected.is_empty() {
         checked.assert_successful();
         cached.assert_successful();
+    } else {
+        checked.assert_failed();
+        cached.assert_failed();
+        let check_errors = format!("{}\n{}", checked.output(), checked.error_output());
+        // A checker error has one primary path. Ignore warnings and caller notes.
+        let check_paths = if checked.error_output().is_empty() {
+            let mut in_error = false;
+            check_errors
+                .lines()
+                .filter(|line| {
+                    if !line.starts_with(' ') {
+                        in_error = line.starts_with("error[");
+                    }
+                    in_error && line.starts_with("  -->")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            check_errors.clone()
+        };
+        let cache_errors = format!("{}\n{}", cached.output(), cached.error_output());
+        assert_eq!(failed_files(app, &check_paths), expected, "{check_errors}");
+        assert_eq!(failed_files(app, &cache_errors), expected, "{cache_errors}");
     }
+}
+
+async fn assert_console_agreement(app: &Application, expected: &[&str]) {
+    let checked = app.command("blade:check").await;
+    let cached = app.command("blade:cache").await;
+    assert_same_failures(app, &checked, &cached, expected);
 }
 
 #[tokio::test]
 async fn a_reregistered_namespace_does_not_redirect_discovered_file_validation() {
-    for (contents, failure) in [("original", None), ("{{", Some("a/item.blade.html"))] {
+    for (original, live, failures) in [
+        ("original", "live", &[][..]),
+        ("{{", "live", &["a/item.blade.html"][..]),
+        ("original", "{{", &["b/item.blade.html"][..]),
+        ("{{", "{{", &["a/item.blade.html", "b/item.blade.html"][..]),
+    ] {
         let root = tempfile::tempdir().unwrap();
-        write(root.path(), "a/item.blade.html", contents);
-        write(root.path(), "b/item.blade.html", "live");
+        write(root.path(), "a/item.blade.html", original);
+        write(root.path(), "b/item.blade.html", live);
         let app = Application::configure()
             .for_testing(root.path())
             .with_providers(|providers| {
@@ -861,10 +892,20 @@ async fn a_reregistered_namespace_does_not_redirect_discovered_file_validation()
             })
             .create();
         app.scope(async || {
-            assert_eq!(view("pkg::item", ()).render().unwrap().as_str(), "live");
+            let rendered = view("pkg::item", ()).render();
+            if live == "{{" {
+                assert!(
+                    rendered
+                        .unwrap_err()
+                        .to_string()
+                        .contains("b/item.blade.html")
+                );
+            } else {
+                assert_eq!(rendered.unwrap().as_str(), "live");
+            }
         })
         .await;
-        assert_console_agreement(&app, failure).await;
+        assert_console_agreement(&app, failures).await;
     }
 }
 
@@ -884,7 +925,7 @@ async fn fallbacks_do_not_claim_an_application_namespace() {
                 .namespace("oxblade-location-0", "package")
                 .location("fallback")
         });
-        assert_console_agreement(&app, failure).await;
+        assert_console_agreement(&app, failure.as_slice()).await;
         app.scope(async || {
             let rendered = view("page", ()).render();
             if let Some(path) = failure {
@@ -932,7 +973,7 @@ async fn cache_warms_the_live_winner_for_a_name_discovered_in_another_root() {
     cached
         .assert_successful()
         .assert_output_contains("Compiled 2 Blade templates");
-    assert_eq!(checked.exit_code(), cached.exit_code());
+    assert_same_failures(&app, &checked, &cached, &[]);
     assert_eq!(
         seen.lock()
             .unwrap()
@@ -966,6 +1007,40 @@ async fn non_utf8_template_filenames_are_diagnosed_in_both_commands() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "otherwise valid").unwrap();
         let app = app(root.path(), BladeEngine::new);
-        assert_console_agreement(&app, Some(lossy)).await;
+        let expected = format!("resources/views/{lossy}");
+        assert_console_agreement(&app, &[&expected]).await;
+    }
+}
+
+#[tokio::test]
+async fn fallback_locations_ignore_the_old_synthetic_vendor_override() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('item')",
+    );
+    write(
+        root.path(),
+        "resources/views/vendor/oxblade-location-0/item.blade.html",
+        "old override",
+    );
+    write(root.path(), "fallback/item.blade.html", "fallback");
+    write(root.path(), "theme/item.blade.html", "explicit override");
+
+    for (prepend, expected) in [(false, "fallback"), (true, "explicit override")] {
+        let app = app(root.path(), move || {
+            let engine = BladeEngine::new().location("fallback");
+            if prepend {
+                engine.prepend_location("theme")
+            } else {
+                engine
+            }
+        });
+        app.scope(async || {
+            assert_eq!(view("page", ()).render().unwrap().as_str(), expected);
+        })
+        .await;
+        assert_console_agreement(&app, &[]).await;
     }
 }

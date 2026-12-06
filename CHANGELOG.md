@@ -26,6 +26,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Blade fallback locations are no longer accidentally overridable through
+  `resources/views/vendor/oxblade-location-N`, which was an internal namespace name.
+  Use `BladeEngine::prepend_location` to configure overrides.
+
 - `#[oxblade::component]` no longer generates an unnecessary mutable binding for components with
   no exposed fields (#114).
 

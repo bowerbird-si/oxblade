@@ -62,12 +62,12 @@ ancestors. Includes still use the renderer’s search order, so a finite lookup 
 a cycle can resolve normally. Paths that cannot be represented in UTF-8 are diagnosed
 instead of being silently dropped.
 
-Both commands count physical files by device and inode on Unix and by canonical path
-elsewhere. `blade:check` checks each file once and reports a discovered view path.
-`blade:cache` first compiles each physical file by its discovered path. It then
-resolves the discovered names through the live finder and warms any additional path
-keys. Names not discovered by the walk, such as deeper cycle aliases, can still be
-compiled on demand.
+Both commands use the same targets: physical files found by the walk and the live
+finder's winners for the discovered names. They count files by device and inode on
+Unix and by canonical path elsewhere. `blade:check` checks each file once.
+`blade:cache` compiles the same files and warms additional finder-selected path
+aliases. Names not discovered by the walk, such as deeper cycle aliases, can still
+be compiled on demand.
 
 ## Forms, CSRF, method spoofing and validation errors
 

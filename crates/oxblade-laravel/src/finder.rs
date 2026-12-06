@@ -122,9 +122,29 @@ struct Compiled {
     program: Arc<Program>,
 }
 
-enum LocatedFile {
+pub(crate) enum LocatedFile {
     Directory(PathBuf),
     Framework(ViewFile),
+}
+
+impl LocatedFile {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Directory(path) => path,
+            Self::Framework(file) => &file.path,
+        }
+    }
+
+    pub(crate) fn is_embedded(&self) -> bool {
+        matches!(self, Self::Framework(file) if file.is_embedded())
+    }
+
+    pub(crate) fn contents(&self) -> std::io::Result<std::borrow::Cow<'static, str>> {
+        match self {
+            Self::Directory(path) => fs::read_to_string(path).map(std::borrow::Cow::Owned),
+            Self::Framework(file) => file.contents(),
+        }
+    }
 }
 
 /// Resolves sources for one render using Laravel's registered view finder.
@@ -324,7 +344,11 @@ impl<'a> FinderLoader<'a> {
         }
     }
 
-    fn locate(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<LocatedFile>> {
+    pub(crate) fn locate(
+        &self,
+        name: &str,
+        tried: &mut Vec<PathBuf>,
+    ) -> Result<Option<LocatedFile>> {
         search_view(
             self.locations,
             self.mail,
@@ -344,26 +368,22 @@ impl<'a> FinderLoader<'a> {
         )
     }
 
-    pub(crate) fn resolve(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
+    fn resolve(&self, name: &str, tried: &mut Vec<PathBuf>) -> Result<Option<Source>> {
         match self.locate(name, tried)? {
-            Some(LocatedFile::Directory(path)) => {
-                let text = fs::read_to_string(&path).map_err(|error| source_error(&path, error))?;
-                Ok(Some(Source::new(path.to_string_lossy(), text)))
-            }
-            Some(LocatedFile::Framework(file)) => {
-                let text = file
-                    .contents()
-                    .map_err(|error| source_error(&file.path, error))?;
-                Ok(Some(Source::new(
-                    file.path.to_string_lossy(),
-                    text.as_ref(),
-                )))
+            Some(file) => {
+                let path = file.path();
+                let text = file.contents().map_err(|error| source_error(path, error))?;
+                Ok(Some(Source::new(path.to_string_lossy(), text.as_ref())))
             }
             None => self.builtin_source(name, None),
         }
     }
 
-    fn builtin_source(&self, name: &str, budget: Option<&RenderBudget>) -> Result<Option<Source>> {
+    pub(crate) fn builtin_source(
+        &self,
+        name: &str,
+        budget: Option<&RenderBudget>,
+    ) -> Result<Option<Source>> {
         if let Some(name) = name.strip_prefix("pagination::") {
             return crate::pagination::builtin_view(name)
                 .map(|text| {
