@@ -12,6 +12,8 @@
 mod analysis;
 #[path = "../../crates/oxblade-cli/src/calls.rs"]
 mod calls;
+#[path = "../../crates/oxblade-cli/src/flow.rs"]
+mod flow;
 #[path = "../../crates/oxblade-cli/src/lang_parser.rs"]
 mod lang_parser;
 #[path = "../../crates/oxblade-cli/src/migration.rs"]
