@@ -183,8 +183,12 @@ fn compare_registered(case: &Case, baseline: &Result<Expected, String>) {
     .render(case);
     if let Ok(Expected::Html(stock)) = baseline {
         let mut expected = stock.clone();
-        for &(offset, count) in spaces_preserved_by_markers(&case.id).iter().rev() {
-            expected.splice(offset..offset, std::iter::repeat_n(b' ', count));
+        if let Some(native) = marker_sensitive_fixture(&case.id) {
+            expected = native.replace(['«', '»'], "").into_bytes();
+        } else {
+            for &(offset, count) in spaces_preserved_by_markers(&case.id).iter().rev() {
+                expected.splice(offset..offset, std::iter::repeat_n(b' ', count));
+            }
         }
         assert_eq!(
             actual,
@@ -195,6 +199,35 @@ fn compare_registered(case: &Case, baseline: &Result<Expected, String>) {
     } else {
         assert_eq!(&actual, baseline, "{} with markers enabled", case.id);
     }
+}
+
+// These precompiler placements affect non-marker bytes as well. The same
+// fixtures still compare against stock bytes with registration disabled.
+#[cfg(test)]
+fn marker_sensitive_fixture(id: &str) -> Option<&'static str> {
+    let name = if id == "compiler/literal-at-ascii-word-boundaries" {
+        "relocated-if-open-after-word-adjacent-escape"
+    } else {
+        id.strip_prefix("markers/")?
+    };
+    if !matches!(
+        name,
+        "relocated-if-open-empty-skipped-branch"
+            | "relocated-if-open-with-skipped-literal-and-comment"
+            | "relocated-if-open-with-taken-literal"
+            | "relocated-if-open-after-word-adjacent-escape"
+            | "relocated-closer-lf"
+            | "relocated-closer-crlf"
+            | "relocated-closer-comment-lf"
+            | "relocated-closer-comment-crlf-skipped"
+            | "relocated-closer-comment-escape"
+            | "escape-after-closer"
+    ) {
+        return None;
+    }
+    structural_fixtures::FIXTURES
+        .iter()
+        .find_map(|&(fixture, _, expected)| (fixture == name).then_some(expected))
 }
 
 // Markers remain in the output when Blade trims the start of each view.

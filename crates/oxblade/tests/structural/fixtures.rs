@@ -336,5 +336,66 @@ title='X' >Y</b>",
         "@if(false && a<Some(x))Y @endif @if(true)X @endif",
         "« X ",
     ),
+    (
+        "relocated-if-open-empty-skipped-branch",
+        "X@if(false)@if(false)@endif",
+        "X@if(false)«»",
+    ),
+    (
+        "relocated-if-open-with-skipped-literal-and-comment",
+        "X@if(false)Y{{--ignore--}}|@if(false)Z @endif",
+        "X@if(false)Y|«»",
+    ),
+    (
+        "relocated-if-open-with-taken-literal",
+        "X@if(true)Y|@if(true)\nZ @endif",
+        "X@if(true)Y|«Z »",
+    ),
+    (
+        "relocated-if-open-within-skipped-branch",
+        "@unless(true)X@if(false)Y|@if(false)Z @endif @endunless",
+        "«»",
+    ),
+    (
+        "comment-exposed-escaped-closer",
+        "@if(true)@endif{{--c--}}@@endif",
+        "«»@endif»",
+    ),
+    (
+        "comment-exposed-escaped-closer-with-arguments",
+        "@if(true)@endif{{--c--}}@@endif (foo)",
+        "«»@endif(foo)»",
+    ),
+    (
+        "relocated-closer-lf",
+        "@if(true)X@endif| @endif\nZ",
+        "«X| @endif»Z",
+    ),
+    (
+        "relocated-closer-crlf",
+        "@if(true)X@endif| @endif\r\nZ",
+        "«X| @endif»Z",
+    ),
+    (
+        "relocated-closer-comment-lf",
+        "@if(true)X@endif| @endif{{--c--}}\nZ",
+        "«X| @endif»Z",
+    ),
+    (
+        "relocated-closer-comment-crlf-skipped",
+        "@unless(true)X@endunless| @endunless{{--c--}}\r\nZ",
+        "«| @endunless»Z",
+    ),
+    (
+        "relocated-closer-comment-escape",
+        "@if(true)X@endif| @endif{{--c--}}@@Z|",
+        "«X| @endif»@Z|",
+    ),
+    ("escape-after-closer", "@if(true)@endif@@Z", "«»@Z"),
+    (
+        "relocated-if-open-after-word-adjacent-escape",
+        "a@if (true)|z_@csrf|1@method('GET')|a@@if (true)|@endif|foo@example.com",
+        "a@if (true)|z_@csrf|1@method('GET')|a@«|»|foo@example.com",
+    ),
     ("text", "Hello", "Hello"),
 ];

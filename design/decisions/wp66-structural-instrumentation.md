@@ -594,13 +594,42 @@ Blade comments are deleted before matching, both for raw-text closing tags and
 for the ASCII word boundary before a directive. An extra `@` escapes a spelling
 only when the first `@` can start the match. If Blade compiles an earlier
 spelling than the one the precompiler discovers, the marker stays with the
-discovered occurrence. A relocated opener emits the repeated literal spelling
-before its marker, matching the native prefix at the discovered spelling.
-When a marker sits between two spellings, Livewire-enabled Blade does not
-relocate the closer across it. That change in which spelling executes is
-outside the same-execution-order contract. Oxblade keeps its parsed execution
-order with markers on or off. Generated chunks keep their independently
-lexed directive boundaries.
+discovered occurrence. A relocated opener with only literal text or comments
+between the occurrences emits the original opener and the intervening text
+before its marker, even when the branch is not taken.
+A closer's marker suffix can change which spelling Blade compiles by
+interrupting the match before trailing spaces. Oxblade can move a literal
+suffix to the marker site without moving any executable nodes. Generated
+chunks keep their independently lexed directive boundaries.
+
+The single excluded class occurs when Livewire's precompiler selects a
+different opener or closer occurrence than Blade's parser and executable code
+(an echo, directive or condition) sits between the two occurrences. The
+differential identifies the class structurally from source, not from rendered
+bytes. Livewire with markers on runs a different program in this class,
+changing which expressions run or their order. That is outside the
+same-execution-order contract. Oxblade keeps Blade's execution and places
+markers consistently with it.
+
+- Skipped branch. For `X@if(false){{ 'Y' }}|@if(false)Z @endif`, native with
+  markers off gives `X`, native with markers on gives `X@if(false)Y|«»`, and
+  oxblade with markers on gives `X»`. Replacing the literal with
+  `{{ $probe() }}` invokes the callback once natively with markers on and zero
+  times in oxblade.
+- Taken branch. For `X@if($test()){{ $probe() }}|@if($test())Z @endif`, the
+  condition always returns true and the probe echoes the call order so far.
+  Oxblade's probe sees `TP` (test, then probe), as in native with markers off.
+  Livewire with markers on echoes `P`: it runs the probe first and calls the
+  test afterward (final order `PT`).
+- Relocated closer. For `@if(false)X@endif|{{ $probe() }} @endif Z`, native
+  with markers off gives ` Z` and calls the probe zero times. Native with
+  markers on gives `«|outside @endif» Z` and calls the probe once, because
+  the suffix interrupts the later closer's trailing space and Blade compiles
+  the earlier closer. Oxblade with markers on gives `«» Z` and calls the
+  probe zero times.
+
+Here `«` and `»` stand for the full native marker comments. Relocations with
+only literal text and comments remain part of the byte differential.
 
 PHP-equivalent expression literals remain visible to the tag scan. Outside
 strings and comments, the scan masks `<` in `<name` or `<!name` when `name`

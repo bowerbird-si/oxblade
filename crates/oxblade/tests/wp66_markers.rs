@@ -67,12 +67,143 @@ fn native_marker_bytes_and_lexical_placement() -> Result<()> {
 }
 
 #[test]
+fn deviation_relocated_opener_does_not_execute_a_skipped_branch() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let probe_calls = Arc::clone(&calls);
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", "X@if(false){{ probe() }}|@if(false)Z @endif")
+            .view("literal", "X@if(false){{ 'Y' }}|@if(false)Z @endif"),
+    )
+    .helper(
+        "probe",
+        Arc::new(move |_| {
+            probe_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Value::string("outside"))
+        }),
+    )
+    .structural_instrumentation(registration())?
+    .build();
+
+    // Recorded in a mounted Livewire 4.4.11 component: markers off gives X
+    // and 0 calls. Markers on gives X@if(false)outside|«» and 1 call.
+    let enabled = request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        render(&env, &enabled, ValueMap::new())?,
+        format!("X{CLOSE}")
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        env.render_layers("literal", [ValueMap::new()], &enabled, None)?,
+        format!("X{CLOSE}")
+    );
+    assert_eq!(
+        render(&env, &RequestContext::default(), ValueMap::new())?,
+        "X"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
+fn deviation_relocated_opener_keeps_taken_branch_callback_order() -> Result<()> {
+    use std::sync::{Arc, Mutex};
+
+    let order = Arc::new(Mutex::new(String::new()));
+    let test_order = Arc::clone(&order);
+    let probe_order = Arc::clone(&order);
+    let env = Environment::builder(
+        MemoryLoader::new().view("page", "X@if(test()){{ probe() }}|@if(test())Z @endif"),
+    )
+    .helper(
+        "test",
+        Arc::new(move |_| {
+            test_order.lock().unwrap().push('T');
+            Ok(Value::Bool(true))
+        }),
+    )
+    .helper(
+        "probe",
+        Arc::new(move |_| {
+            let mut observed = probe_order.lock().unwrap();
+            observed.push('P');
+            Ok(Value::string(observed.clone()))
+        }),
+    )
+    .structural_instrumentation(registration())?
+    .build();
+    // Livewire 4.4.11 emits X@if($test())P|«Z » and calls the test after the probe.
+    let enabled = request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        render(&env, &enabled, ValueMap::new())?,
+        format!("XTP|@if(test()){OPEN}Z {CLOSE}")
+    );
+    assert_eq!(&*order.lock().unwrap(), "TP");
+    order.lock().unwrap().clear();
+    assert_eq!(
+        render(&env, &RequestContext::default(), ValueMap::new())?,
+        "XTP|@if(test())Z "
+    );
+    assert_eq!(&*order.lock().unwrap(), "TP");
+    Ok(())
+}
+
+#[test]
+fn deviation_relocated_closer_does_not_execute_a_skipped_branch() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let probe_calls = Arc::clone(&calls);
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "<main>@if(false)X@endif|{{ probe() }} @endif Z</main>",
+    ))
+    .helper(
+        "probe",
+        Arc::new(move |_| {
+            probe_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Value::string("outside"))
+        }),
+    )
+    .structural_instrumentation(registration())?
+    .build();
+
+    // Livewire 4.4.11 emits «|outside @endif» Z and calls the probe once.
+    assert_eq!(
+        render(
+            &env,
+            &request(RenderBudget::new(Limits::default())),
+            ValueMap::new()
+        )?,
+        format!("<main>{OPEN}{CLOSE} Z</main>")
+    );
+    assert_eq!(
+        render(&env, &RequestContext::default(), ValueMap::new())?,
+        "<main> Z</main>"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
 fn registered_conditions_follow_native_opener_and_closer_rules() -> Result<()> {
     for (source, expected) in [
         ("@disk(true)X @enddisk", format!("{OPEN}X {CLOSE}")),
         (
             "@disk(true)X@enddisk| @enddisk",
             format!("{OPEN}X| @enddisk{CLOSE}"),
+        ),
+        (
+            "@disk(false)X@enddisk| @enddisk{{--c--}}\nZ",
+            format!("{OPEN}| @enddisk{CLOSE}Z"),
         ),
         ("@unlessdisk(false)X @enddisk", format!("X {CLOSE}")),
         (

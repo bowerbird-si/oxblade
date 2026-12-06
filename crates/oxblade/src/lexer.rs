@@ -15,6 +15,8 @@ mod ends;
 mod structural;
 mod tag_shape;
 use ends::{Ends, Scan};
+#[cfg(test)]
+pub(crate) use structural::StructuralEligibility;
 pub(crate) use structural::structural_eligibility;
 
 /// Registered names that extend the built-in directive inventory.
@@ -596,14 +598,9 @@ impl Lexer<'_> {
     ) -> (usize, usize) {
         let escaped = self.masked.get(candidate + 1) == Some(&b'@');
         let name_at = candidate + 1 + usize::from(escaped);
-        let mut name_end = take_while(&self.masked, name_at, word);
+        let name_end = statement_name_end(&self.masked, name_at);
         if name_end == name_at {
             return (candidate + 1, candidate + 1);
-        }
-        if self.masked[name_end..].starts_with(b"::")
-            && self.masked.get(name_end + 2).is_some_and(|b| word(*b))
-        {
-            name_end = take_while(&self.masked, name_end + 2, word);
         }
 
         let name = self.table.resolve(&self.source[name_at..name_end]);
@@ -750,6 +747,18 @@ fn take_while(source: &[u8], mut at: usize, test: impl Fn(u8) -> bool) -> usize 
         at += 1;
     }
     at
+}
+
+fn statement_name_end(source: &[u8], start: usize) -> usize {
+    let end = take_while(source, start, word);
+    if end > start
+        && source[end..].starts_with(b"::")
+        && source.get(end + 2).copied().is_some_and(word)
+    {
+        take_while(source, end + 2, word)
+    } else {
+        end
+    }
 }
 
 fn skip_horizontal(source: &[u8], at: usize) -> usize {

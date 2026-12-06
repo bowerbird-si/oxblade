@@ -479,25 +479,24 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         };
         if let NodeKind::Text(text) = &node.kind
             && let Some(program) = state.program
-            && let markers = program.structural.literal_markers(node)
-            && !markers.is_empty()
+            && let edits = program.structural.text_edits(node)
+            && !edits.is_empty()
         {
-            // The parser and compile walk only trim the front of a text node.
             let start = node.span.end as usize - text.len();
             let mut cursor = 0;
-            for &marker in markers {
-                // For a relocated opener, Blade emits the earlier spelling as
-                // text before the marker and compiles the discovered one after
-                // it. Our text node carries that same spelling at the later
-                // occurrence, so write it before the marker.
-                let at = marker.span.end as usize - start;
-                self.write(out, &text[cursor..at])?;
-                let bytes = match marker.kind {
-                    MarkerKind::Open => &config.open,
-                    MarkerKind::Close => &config.close,
-                };
-                self.marker(out, bytes, marker.span)?;
-                cursor = at;
+            for edit in edits {
+                let before = (edit.span.start as usize).saturating_sub(start);
+                if before > cursor {
+                    self.write(out, &text[cursor..before])?;
+                }
+                if let Some((kind, span)) = edit.marker {
+                    let bytes = match kind {
+                        MarkerKind::Open => &config.open,
+                        MarkerKind::Close => &config.close,
+                    };
+                    self.marker(out, bytes, span)?;
+                }
+                cursor = cursor.max(edit.span.end as usize - start);
             }
             self.write(out, &text[cursor..])?;
             return Ok(Flow::Normal);
@@ -506,6 +505,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             program.structural.placement(node)
         });
         if let Some(span) = placement.open {
+            if let Some(prefix) = state
+                .program
+                .and_then(|program| program.structural.open_prefix(node))
+            {
+                self.write(out, prefix)?;
+            }
             self.marker(out, &config.open, span)?;
         }
         let flow = self.node(node, eval, state, out)?;
@@ -515,6 +520,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             _ => None,
         };
         if let Some(span) = close {
+            if flow == Flow::Normal
+                && let Some(prefix) = state
+                    .program
+                    .and_then(|program| program.structural.close_prefix(node))
+            {
+                self.write(out, prefix)?;
+            }
             self.marker(out, &config.close, span)?;
         }
         Ok(flow)
