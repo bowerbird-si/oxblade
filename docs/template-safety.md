@@ -62,6 +62,12 @@ environment. In Laravel, configure the builder with
 `BladeEngine::extend(|builder| builder.work_limit(RECOMMENDED_WORK_LIMIT))`.
 The shape of `Limits` is unchanged.
 
+To keep a set of limits as an upper bound, call `EnvironmentBuilder::limit_ceiling(ceiling)`
+after everything else that configures the builder, including extensions and `options`. It
+lowers the configured depth, output, iteration and expansion limits to the ceiling where they
+are higher, and keeps any limit that is already tighter. A later `options` call replaces the
+limits again. The ceiling doesn't cover evaluation work: `work_limit` sets that value directly.
+
 Use `RenderBudget::with_work_limit(units)` to narrow an explicit request budget, or
 `SharedBudget::with_work_limit(units)` to narrow a shared allowance across synchronous
 roots. Both return handles to the original counters. They do not reset, increase, or
