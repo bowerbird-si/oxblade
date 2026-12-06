@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mago_span::HasSpan;
 use mago_syntax::cst::*;
 
 use crate::php::{
@@ -227,13 +228,67 @@ impl Translator<'_> {
         Ok(self.typed(format!("{}[{}]", base.wrap(90), key.code), Ty::Unknown))
     }
 
+    fn assign_type(&mut self, var: &str, ty: Ty) {
+        let before = self
+            .variables
+            .insert(var.to_owned(), ty)
+            .unwrap_or(Ty::Unknown);
+        if self.declared.contains(var) && before != ty && (before.is_numeric() || ty.is_numeric()) {
+            self.widening.borrow_mut().flexible.insert(var.to_owned());
+        }
+    }
+
+    pub(crate) fn widen_loop_types(&mut self, offset: usize) {
+        let widening = self.widening.borrow();
+        let Some(carried) = widening.loops.get(&offset) else {
+            return;
+        };
+        for var in carried {
+            if let Some(ty) = self.variables.get_mut(var)
+                && ty.is_numeric()
+            {
+                *ty = branch(*ty, Ty::Number);
+            }
+        }
+    }
+
+    pub(crate) fn record_loop_types(&self, offset: usize, exit: &BTreeMap<String, Ty>) {
+        for (var, entered) in &self.variables {
+            if self.declared.contains(var)
+                && entered.is_numeric()
+                && let Some(&next) = exit.get(var)
+                && next.is_numeric()
+                && next != *entered
+            {
+                self.widening
+                    .borrow_mut()
+                    .loops
+                    .entry(offset)
+                    .or_default()
+                    .insert(var.clone());
+            }
+        }
+    }
+
+    pub(crate) fn carry_numeric_types(&mut self, exit: &BTreeMap<String, Ty>) {
+        for (var, entered) in &mut self.variables {
+            if self.declared.contains(var)
+                && entered.is_numeric()
+                && let Some(&next) = exit.get(var)
+                && next.is_numeric()
+            {
+                *entered = branch(*entered, next);
+            }
+        }
+    }
+
     pub(crate) fn assignment(&mut self, a: &Assignment<'_>) -> Result<String> {
         let value = self.expr(a.rhs)?;
         if let Some(raw) = direct(a.lhs) {
             let var = name(raw);
             let assign = a.operator.is_assign();
             if assign {
-                self.variables.insert(var.clone(), value.ty);
+                self.assign_type(&var, value.ty);
             }
             if assign && self.declared.insert(var.clone()) {
                 let mutability = if self.mutable.contains(&var) {
@@ -241,7 +296,15 @@ impl Translator<'_> {
                 } else {
                     ""
                 };
-                return Ok(format!("let {mutability}{var} = {}", value.code));
+                let annotation = if self.widening.borrow().flexible.contains(&var) {
+                    ": Any"
+                } else {
+                    ""
+                };
+                return Ok(format!(
+                    "let {mutability}{var}{annotation} = {}",
+                    value.code
+                ));
             }
             if !self.declared.contains(&var) {
                 self.warn(format!(
@@ -249,16 +312,34 @@ impl Translator<'_> {
                 ));
             }
             let operator = assignment_operator(&a.operator)?;
-            if self.variables.get(&var) == Some(&Ty::Number)
+            let left = self.variables.get(&var).copied().unwrap_or(Ty::Unknown);
+            let right = value.ty;
+            if (((left.needs_php_number() || right.needs_php_number())
+                && !left.is_collection()
+                && !right.is_collection())
+                || operator == "/="
+                || (left.is_numeric() && right.is_numeric() && left != right)
+                || (operator == "%=" && (left == Ty::Float || right == Ty::Float)))
                 && let Some(helper) = match operator {
                     "+=" => Some("add"),
                     "-=" => Some("sub"),
                     "*=" => Some("mul"),
+                    "/=" => Some("div"),
                     "%=" => Some("rem"),
                     _ => None,
                 }
             {
-                return Ok(format!("{var} = php::{helper}({var}, {})", value.code));
+                let code = format!("php::{helper}({var}, {})", value.code);
+                if operator == "%=" {
+                    self.assign_type(&var, Ty::Int);
+                    return Ok(format!("{var} = {code}"));
+                }
+                if left == Ty::Float || right == Ty::Float {
+                    self.assign_type(&var, Ty::Float);
+                    return Ok(format!("{var} = php::floatval({code})"));
+                }
+                self.assign_type(&var, Ty::Number);
+                return Ok(format!("{var} = {code}"));
             }
             return Ok(format!("{var} {operator} {}", value.code));
         }
@@ -301,7 +382,8 @@ impl Translator<'_> {
             return Ok(format!("{0} = php::{helper}({0}, 1)", target.code));
         }
         let operator = if increment { "+=" } else { "-=" };
-        Ok(format!("{} {operator} 1", target.code))
+        let one = if target.ty == Ty::Float { "1.0" } else { "1" };
+        Ok(format!("{} {operator} {one}", target.code))
     }
 
     pub(crate) fn statement(&mut self, stmt: &Statement<'_>, depth: usize) -> Result<String> {
@@ -331,21 +413,35 @@ impl Translator<'_> {
             }
             Statement::Foreach(node) => {
                 let state = self.scope();
+                let offset = self.origin + (node.span().start.offset as usize).saturating_sub(6);
                 let header = self.foreach(node, LoopBody::Php(self.raw(&node.body)))?;
-                let body = self.scoped_body(node.body.statements(), depth)?;
+                self.widen_loop_types(offset);
+                let (body, exit) = self.translated_body(node.body.statements(), depth)?;
                 self.restore(state);
+                self.record_loop_types(offset, &exit.0);
+                self.carry_numeric_types(&exit.0);
                 format!("for {header} {body}")
             }
             Statement::For(node) => {
                 let state = self.scope();
+                let offset = self.origin + (node.span().start.offset as usize).saturating_sub(6);
                 let header = self.for_range(node)?;
-                let body = self.scoped_body(node.body.statements(), depth)?;
+                self.widen_loop_types(offset);
+                let (body, exit) = self.translated_body(node.body.statements(), depth)?;
                 self.restore(state);
+                self.record_loop_types(offset, &exit.0);
+                self.carry_numeric_types(&exit.0);
                 format!("for {header} {body}")
             }
             Statement::While(node) => {
+                let state = self.scope();
+                let offset = self.origin + (node.span().start.offset as usize).saturating_sub(6);
+                self.widen_loop_types(offset);
                 let condition = self.loop_condition(node.condition)?;
-                let body = self.scoped_body(node.body.statements(), depth)?;
+                let (body, exit) = self.translated_body(node.body.statements(), depth)?;
+                self.restore(state);
+                self.record_loop_types(offset, &exit.0);
+                self.carry_numeric_types(&exit.0);
                 format!("while {condition} {body}")
             }
             Statement::If(node) => self.if_statement(node, depth)?,
@@ -518,6 +614,7 @@ fn assignment_operator(operator: &AssignmentOperator) -> Result<&'static str> {
         AssignmentOperator::Addition(_) => Ok("+="),
         AssignmentOperator::Subtraction(_) => Ok("-="),
         AssignmentOperator::Multiplication(_) => Ok("*="),
+        AssignmentOperator::Division(_) => Ok("/="),
         AssignmentOperator::Modulo(_) => Ok("%="),
         _ => Err(UNSUPPORTED),
     }

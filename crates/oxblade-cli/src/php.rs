@@ -166,7 +166,7 @@ impl Ty {
         matches!(self, Self::Int | Self::Float | Self::Number)
     }
 
-    fn needs_php_number(self) -> bool {
+    pub(crate) fn needs_php_number(self) -> bool {
         matches!(
             self,
             Self::Unknown | Self::PhpValue | Self::Number | Self::String
@@ -390,6 +390,12 @@ impl Value {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct BindingWidening {
+    pub(crate) flexible: BTreeSet<String>,
+    pub(crate) loops: BTreeMap<usize, BTreeSet<String>>,
+}
+
 pub(crate) struct Translator<'a> {
     pub(crate) config: &'a Config,
     pub(crate) variables: BTreeMap<String, Ty>,
@@ -397,9 +403,11 @@ pub(crate) struct Translator<'a> {
     pub(crate) findings: crate::analysis::Findings,
     pub(crate) line: usize,
     pub(crate) mutable: BTreeSet<String>,
+    pub(crate) widening: std::rc::Rc<std::cell::RefCell<BindingWidening>>,
     pub(crate) aliases: BTreeMap<String, String>,
     pub(crate) declared: BTreeSet<String>,
     pub(crate) source: &'a str,
+    pub(crate) origin: usize,
 }
 
 pub(crate) fn parse<T>(source: &str, run: impl FnOnce(&[Statement<'_>]) -> Result<T>) -> Result<T> {
@@ -512,9 +520,11 @@ impl<'a> Translator<'a> {
             findings: crate::analysis::Findings::default(),
             line: 1,
             mutable: BTreeSet::new(),
+            widening: Default::default(),
             aliases: BTreeMap::new(),
             declared: BTreeSet::new(),
             source: "",
+            origin: 0,
         }
     }
 
@@ -973,6 +983,14 @@ impl<'a> Translator<'a> {
         Ok(self.typed(format!("{}{arrow}{member}", value.wrap(90)), ty))
     }
 
+    fn widen_numeric_arm(value: &Value, joined: Ty) -> String {
+        if joined == Ty::Number && matches!(value.ty, Ty::Int | Ty::Float) {
+            format!("php::pos({})", value.code)
+        } else {
+            value.code.clone()
+        }
+    }
+
     fn ternary(&mut self, c: &Conditional<'_>) -> Result<Value> {
         let condition = self.expr(c.condition)?;
         let otherwise = self.expr(c.r#else)?;
@@ -986,27 +1004,28 @@ impl<'a> Translator<'a> {
                     otherwise.branch_echo(false)
                 )
             });
-            let then_code = &then.code;
+            let ty = branch(then.ty, otherwise.ty);
+            let then_code = Self::widen_numeric_arm(&then, ty);
             let code = if otherwise.ty == Ty::None {
                 format!("if {truth} {{ {then_code} }}")
             } else {
                 let otherwise_code = if otherwise.code.starts_with("if ") {
                     otherwise.code.clone()
                 } else {
-                    format!("{{ {} }}", otherwise.code)
+                    format!("{{ {} }}", Self::widen_numeric_arm(&otherwise, ty))
                 };
                 format!("if {truth} {{ {then_code} }} else {otherwise_code}")
             };
-            let mut value = Value::new(code, branch(then.ty, otherwise.ty)).at(10);
+            let mut value = Value::new(code, ty).at(10);
             value.collection_echo = echo;
             return Ok(value);
         }
 
         let ty = branch(condition.ty, otherwise.ty);
         let echoes_collection = condition.echoes_collection() || otherwise.echoes_collection();
-        let other_code = &otherwise.code;
+        let other_code = Self::widen_numeric_arm(&otherwise, ty);
         let value = if is_read(c.condition) {
-            let then_code = condition.code.clone();
+            let then_code = Self::widen_numeric_arm(&condition, ty);
             let then_echo = echoes_collection.then(|| condition.branch_echo(false));
             let truth = self.truth(condition);
             let mut value = Value::new(
@@ -1030,7 +1049,8 @@ impl<'a> Translator<'a> {
                     condition.code
                 )
             };
-            let mut value = Value::new(code(binding, other_code), ty);
+            let then_code = Self::widen_numeric_arm(&Value::new(binding, condition.ty), ty);
+            let mut value = Value::new(code(&then_code, &other_code), ty);
             if echoes_collection {
                 value.collection_echo = Some(code(
                     &Value::new(binding, condition.ty).branch_echo(false),
@@ -1564,21 +1584,28 @@ impl<'a> Translator<'a> {
                     .collect::<Result<Vec<_>>>()?
                     .join(" | "),
             };
-            let value = if v.code.starts_with('{') {
-                // In an arm, a leading brace starts a statement block, not a map.
-                format!("({})", v.code)
-            } else {
-                v.code
-            };
-            arms.push(format!("{pattern} => {value}"));
+            arms.push((pattern, v));
         }
+        let ty = ty.unwrap_or(Ty::Unknown);
+        let arms = arms
+            .into_iter()
+            .map(|(pattern, value)| {
+                let value = Self::widen_numeric_arm(&value, ty);
+                if value.starts_with('{') {
+                    // In an arm, a leading brace starts a statement block, not a map.
+                    format!("{pattern} => ({value})")
+                } else {
+                    format!("{pattern} => {value}")
+                }
+            })
+            .collect::<Vec<_>>();
         Ok(Value::new(
             format!(
                 "match {} {{ {} }}",
                 if guarded { "()" } else { &subject.code },
                 arms.join(", ")
             ),
-            ty.unwrap_or(Ty::Unknown),
+            ty,
         )
         .at(10))
     }
@@ -1646,6 +1673,8 @@ fn strict_comparison(left: &str, right: &str, negate: bool) -> String {
 fn common(a: Ty, b: Ty) -> Ty {
     if a == b {
         a
+    } else if a.is_numeric() && b.is_numeric() {
+        Ty::Number
     } else if a.group_depth() > 0
         || b.group_depth() > 0
         || matches!(a, Ty::UnprovenGroupedCollection)
@@ -1667,12 +1696,8 @@ pub(crate) fn branch(a: Ty, b: Ty) -> Ty {
             Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat | Ty::PhpValue | Ty::Number
         )
     };
-    if a == b {
-        a
-    } else if a == Ty::Number && matches!(b, Ty::Int | Ty::Float)
-        || b == Ty::Number && matches!(a, Ty::Int | Ty::Float)
-    {
-        Ty::Number
+    if common.is_numeric() || a == b {
+        common
     } else if a.is_php_collection()
         && (b == Ty::None || a.required_collection() == b.required_collection())
     {

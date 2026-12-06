@@ -12,9 +12,9 @@ use crate::{
     analysis::{CallSite, Fragment},
     calls::{fallback_expr, join, translation_arguments},
     php::{
-        Config, Extensions, Issue, Result, Translator, Ty, UNSUPPORTED, Value, check_php_calls,
-        closure_arity, direct, has_offset_receiver, identifier, literal_string, name, parse,
-        ungroup,
+        BindingWidening, Config, Extensions, Issue, Result, Translator, Ty, UNSUPPORTED, Value,
+        check_php_calls, closure_arity, direct, has_offset_receiver, identifier, literal_string,
+        name, parse, ungroup,
     },
     reader::{self, Kind, Token},
     renames::DirectiveRename,
@@ -26,6 +26,25 @@ pub(crate) fn migrate(
     source: &str,
     path: &str,
     config: &Config,
+) -> (String, FileReport, Vec<CallSite>) {
+    let widening = std::rc::Rc::new(std::cell::RefCell::new(BindingWidening::default()));
+    loop {
+        let size = |state: &BindingWidening| {
+            state.flexible.len() + state.loops.values().map(BTreeSet::len).sum::<usize>()
+        };
+        let before = size(&widening.borrow());
+        let result = migrate_pass(source, path, config, widening.clone());
+        if size(&widening.borrow()) == before {
+            return result;
+        }
+    }
+}
+
+fn migrate_pass(
+    source: &str,
+    path: &str,
+    config: &Config,
+    widening: std::rc::Rc<std::cell::RefCell<BindingWidening>>,
 ) -> (String, FileReport, Vec<CallSite>) {
     let mut migration = Migration {
         source,
@@ -42,6 +61,7 @@ pub(crate) fn migrate(
         case_numbers: BTreeMap::new(),
     };
     migration.translator.mutable = mutable_bindings(source);
+    migration.translator.widening = widening;
     let mut output = migration.fragment(source, 0, true);
     // A previous TODO may have replaced a structural token. Diagnose a
     // missing closer only after the remaining migration is clean.
@@ -79,6 +99,7 @@ struct Migration<'a> {
 struct TemplateScope {
     closer: String,
     conditional: bool,
+    numeric_exits: Vec<BTreeMap<String, Ty>>,
     state: Scope,
     start: usize,
     end: usize,
@@ -256,6 +277,7 @@ impl Migration<'_> {
                         ExtensionDirective::Open(condition) => self.scopes.push(TemplateScope {
                             closer: format!("end{condition}"),
                             conditional: true,
+                            numeric_exits: Vec::new(),
                             state: self.translator.scope(),
                             start: offset,
                             end: offset + raw.len(),
@@ -264,7 +286,7 @@ impl Migration<'_> {
                             if let Some(scope) = self.scopes.last()
                                 && scope.closer.strip_prefix("end") == Some(condition)
                             {
-                                self.translator.restore(scope.state.clone());
+                                self.scope_boundary("else");
                             }
                         }
                         ExtensionDirective::Close => {
@@ -314,6 +336,9 @@ impl Migration<'_> {
                         self.scope_boundary(&lower);
                     }
                     let previous = self.translator.scope();
+                    if lower == "while" {
+                        self.translator.widen_loop_types(offset);
+                    }
                     self.translator.line = self.line(offset + args.start);
                     let result = directive_with_body(
                         &mut self.translator,
@@ -322,6 +347,9 @@ impl Migration<'_> {
                         loop_body,
                         extension,
                     );
+                    if matches!(lower.as_str(), "for" | "foreach" | "forelse") {
+                        self.translator.widen_loop_types(offset);
+                    }
                     if extension.is_none() && lower == "error" {
                         self.translator.declared.insert("message".into());
                     }
@@ -331,6 +359,7 @@ impl Migration<'_> {
                         self.scopes.push(TemplateScope {
                             closer: closer.into(),
                             conditional: conditional_closer(closer),
+                            numeric_exits: Vec::new(),
                             state: previous,
                             start: offset,
                             end: offset + raw.len(),
@@ -598,7 +627,7 @@ impl Migration<'_> {
     }
 
     fn scope_boundary(&mut self, name: &str) -> Option<String> {
-        let scope = self.scopes.last()?;
+        let scope = self.scopes.last_mut()?;
         let closes =
             scope.closer == name || conditional_closer(name) && conditional_closer(&scope.closer);
         let branches = match name {
@@ -606,11 +635,24 @@ impl Migration<'_> {
             "empty" => scope.closer == "endforelse",
             _ => false,
         };
-        if closes || branches {
-            self.translator.restore(scope.state.clone());
+        if !closes && !branches {
+            return None;
         }
+        scope.numeric_exits.push(self.translator.variables.clone());
+        self.translator.restore(scope.state.clone());
         if closes {
-            self.scopes.pop().map(|scope| scope.closer)
+            let scope = self.scopes.pop()?;
+            if matches!(
+                scope.closer.as_str(),
+                "endwhile" | "endfor" | "endforeach" | "endforelse"
+            ) && let Some(exit) = scope.numeric_exits.first()
+            {
+                self.translator.record_loop_types(scope.start, exit);
+            }
+            for exit in &scope.numeric_exits {
+                self.translator.carry_numeric_types(exit);
+            }
+            Some(scope.closer)
         } else {
             None
         }
@@ -635,10 +677,12 @@ impl Migration<'_> {
             );
             let mut translator = Translator {
                 source: &wrapped,
+                origin: offset + body_start,
                 ..Translator::new(self.translator.config)
             };
             translator.restore(state.clone());
             translator.mutable = self.translator.mutable.clone();
+            translator.widening = self.translator.widening.clone();
             translator.aliases = self.translator.aliases.clone();
             let statements = statements
                 .iter()
@@ -911,6 +955,7 @@ fn with_php<T>(
     };
     local.restore(translator.scope());
     local.mutable = translator.mutable.clone();
+    local.widening = translator.widening.clone();
     local.aliases = translator.aliases.clone();
     let result = parse(source, |stmts| {
         Fragment {

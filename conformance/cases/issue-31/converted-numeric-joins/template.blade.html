@@ -1,0 +1,5 @@
+@code
+    let mut n = 0.5;
+    n = php::floatval(php::add(n, php::pos(amount)));
+@endcode
+{{ php::echo(n) }}|{{ php::echo(php::floatval(match flag { true => php::pos(amount), _ => php::pos(1.5) }).floor()) }}

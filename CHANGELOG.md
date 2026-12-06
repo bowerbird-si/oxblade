@@ -28,6 +28,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   compares their original bytes. Native Rust Blade operators are unchanged.
 - Preserve numeric results in migrated `abs`, `floor`, `ceil`, collection `reject`,
   and numeric `@while` bounds when arithmetic can return either an integer or a float.
+- Keep int-or-float results through migrated branches and loop updates, and lower
+  compound arithmetic through PHP helpers when either operand needs numeric coercion.
 
 ## [0.3.3] - 2026-12-06
 

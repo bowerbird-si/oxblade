@@ -889,6 +889,7 @@ fn computed_css_key_with_unknown_role_is_pending() {
 }
 
 mod corpus;
+mod numeric_differential;
 
 #[test]
 fn migrated_collection_methods_match_laravel() {

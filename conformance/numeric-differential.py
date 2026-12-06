@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Compare bounded WP67 numeric Blade templates with Laravel and oxblade v0.3.3."""
+
+import argparse
+import concurrent.futures
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+import tempfile
+
+SEED = 0x67CDA2C
+PROFILES = {
+    "int": (["-3", "-2", "-1", "0", "1", "2", "3", "5"], ["1", "2", "3", "4"]),
+    "float": (["-3.5", "-2.0", "-1.25", "0.0", "1.0", "2.5", "3.25", "5.0"],
+              ["1.0", "1.5", "2.0", "2.5"]),
+    "string": (["-3", "-2.5", "-1", "0", "1", "2.0", " 3", "5e0"], ["1", "1.5", "2", "3e0"]),
+    "untyped": (["-3", "-2.5", "-1", "0", "1", "2", "3.25", "5e0"], ["1", "1.5", "2", "3e0"]),
+}
+BODIES = {
+    "unary": '{{ abs(-$x) }}|{{ +(-$x) }}|{{ abs(+($x - $y)) }}',
+    "arithmetic": '{{ $x + $y }}|{{ $x - $y }}|{{ $x * $y }}',
+    "division": '{{ $x / $y }}|{{ X_MOD % Y_MOD }}',
+    "rounding": '{{ floor($x / $y) }}|{{ ceil($x / $y) }}|{{ round($x + $y, 1) }}',
+    "comparison": '{{ $x <=> $y }}|{{ $x < $y }}|{{ $x <= $y }}|{{ $x > $y }}|{{ $x >= $y }}|{{ $x == $y }}|{{ $x != $y }}|{{ $x === $y }}',
+    "match": '{{ floor(match($flag) {true => +$x, default => 1.5}) }}',
+    "ternary": '{{ ceil($flag ? +$x : 1.5) }}|{{ abs($flag ? 2 : 1.5) }}',
+    "coalesce": '{{ floor((+$x) ?? 1.5) }}|{{ ($flag ? +$x : null) ?? 1.5 }}',
+    "compound-float": '@php $n = 0.5; $n += +$x; $n -= +$y; @endphp\n{{ $n }}',
+    "compound-int": '@php $n = 2; $n += +$x; $n -= +$y; @endphp\n{{ $n }}',
+    "compound-number": '@php $n = +$x; $n *= $y; $n /= $y; TRUNCATE_N$n %= Y_MOD; @endphp\n{{ $n }}',
+    "compound-string": '@php $n = "2.5"; $n -= $x; @endphp\n{{ $n }}',
+    "for": '@for($i = 0; $i < $y; $i++)<i>{{ $i }}</i>@endfor',
+    "while": '@php($n = +$x)@while($n < $y)<i>{{ $n }}</i>@php($n++)@endwhile',
+    "while-carried": '@php($n = 0)@while($n < 2)@php($n += 1.5 + +$y)@endwhile{{ floor($n) }}',
+    "php-branch": '@php $n = 2; if ($flag) { $n = +$x; } else { $n = 1.5; } @endphp\n{{ floor($n) }}',
+    "blade-branch": '@php($n = 2)@if($flag)@php($n = +$x)@else@php($n = 1.5)@endif{{ floor($n) }}',
+    "reject": '{{ collect([1, 2])->reject(+$x)->count() }}|{{ collect([0, 1, 2])->reject(+$y)->count() }}',
+    "intdiv": '{{ intdiv((int)(+$x), (int)(+$y)) }}|{{ round((+$x) / $y, 2) }}',
+    "php-for-carried": '@php $n = 1; for ($i = 0; $i < 2; $i++) { $n += +$y; } @endphp\n{{ floor($n) }}',
+}
+
+
+def cases():
+    variation = [(x, y, flag) for x in range(8) for y in range(4) for flag in (False, True)]
+    random.Random(SEED).shuffle(variation)
+    for x, y, flag in variation:
+        for family, body in BODIES.items():
+            for profile, (xs, ys) in PROFILES.items():
+                # PHP 8.4 diagnoses implicit fractional-to-integer modulo.
+                # Explicitly truncate fractional values rather than discarding
+                # their diagnostics or silently dropping any generated case.
+                x_value, y_value = Decimal(xs[x]), Decimal(ys[y])
+                x_whole, y_whole = x_value == int(x_value), y_value == int(y_value)
+                snippet = (body.replace("X_MOD", "$x" if x_whole else "(int)$x")
+                           .replace("Y_MOD", "$y" if y_whole else "(int)$y")
+                           .replace("TRUNCATE_N", "" if x_whole else "$n = (int)$n; "))
+                yield {
+                    "profile": profile,
+                    "family": family,
+                    "x": xs[x],
+                    "y": ys[y],
+                    "flag": flag,
+                    "body": snippet,
+                }
+
+
+def component(name, case):
+    def attr(key):
+        value = case[key]
+        bound = case["profile"] in ("int", "float")
+        if case["profile"] == "untyped" and key == "x":
+            # Untyped props see numeric strings as well as native numeric values.
+            bound = re.fullmatch(r"-?\d+", value) is not None
+        return f'{":" if bound else ""}{key}="{value}"'
+
+    flag = "true" if case["flag"] else "false"
+    defaults = {"string": ("'1'", "'2'"), "float": ("1.0", "2.0")}
+    x_default, y_default = defaults.get(case["profile"], ("1", "2"))
+    return (
+        f'<x-{name} {attr("x")} {attr("y")} :flag="{flag}" />',
+        f"@props(['x' => {x_default}, 'y' => {y_default}, 'flag' => false])\n" + case["body"],
+    )
+
+
+def run(command, *, timeout=180):
+    return subprocess.run(command, capture_output=True, timeout=timeout, check=False)
+
+
+def successful(result):
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode(errors="replace"))
+    return result.stdout
+
+
+def migrate(binary, tree, config, output, report):
+    successful(run([binary, "migrate", tree, "--config", config, "--out", output, "--report", report]))
+    return {entry["file"]: entry["pending"]
+            for entry in json.loads(report.read_bytes())["files"]}
+
+
+def php_shard(repo, php, source, indexes, label):
+    # Every snippet has its own included view and anonymous component scope.
+    # Split an unsuccessful batch so no fixture is silently dropped.
+    entry = source / f"shard-{label}.blade.php"
+    entry.write_text("".join(
+        f'<!--wp67:{i:04}-->@include(\'entries.p{i:04}\')' for i in indexes
+    ))
+    result = run([php, repo / "conformance/php/render.php", "--corpus", source, entry, ""])
+    if result.returncode:
+        if len(indexes) == 1:
+            return {indexes[0]: (None, result.stderr.decode(errors="replace"))}
+        mid = len(indexes) // 2
+        return (php_shard(repo, php, source, indexes[:mid], label + "a")
+                | php_shard(repo, php, source, indexes[mid:], label + "b"))
+    prefix = b"OXBLADE CORPUS\n"
+    if not result.stdout.startswith(prefix):
+        raise RuntimeError("PHP oracle did not reach the end of the render")
+    fields = re.split(rb"<!--wp67:(\d{4})-->", result.stdout[len(prefix):])
+    if fields[0] or [int(i) for i in fields[1::2]] != indexes:
+        raise RuntimeError("PHP oracle returned invalid snippet boundaries")
+    return {
+        int(i): (None, "Laravel leaked an uncompiled raw PHP block")
+        if b"@__raw_block_" in data else (data, "")
+        for i, data in zip(fields[1::2], fields[2::2], strict=True)
+    }
+
+
+def verify(args, work):
+    repo = Path(__file__).resolve().parents[1]
+    suite = list(cases())
+    assert len(suite) == 5120
+    suite = suite[:args.limit]
+    php = args.php
+    version = successful(run([php, "-r", 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;']))
+    if version != b"8.4":
+        raise RuntimeError("the numeric oracle must use PHP 8.4")
+
+    source = work / "php"
+    by_profile = {name: [] for name in PROFILES}
+    for i, case in enumerate(suite):
+        name = f"p{i:04}"
+        label, component_blade = component(name, case)
+        case["id"] = name
+        case["entry"] = label
+        case["component"] = component_blade
+        for tree in (source, work / case["profile"] / "input"):
+            for folder, text in (("entries", label), ("components", component_blade)):
+                target = tree / folder / f"{name}.blade.php"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+        by_profile[case["profile"]].append(i)
+
+    changes = []
+    regressions = []
+    for profile, indexes in by_profile.items():
+        group = work / profile
+        config = group / "oxblade.toml"
+        decl = f'x = "{profile}"\ny = "{profile}"\n' if profile != "untyped" else ""
+        config.write_text('[types]\nflag = "bool"\n' + decl)
+        before, after = [
+            migrate(binary, group / "input", config, group / label, group / f"{label}.json")
+            for binary, label in ((args.baseline, "baseline"), (args.current, "current"))
+        ]
+        for i in indexes:
+            case = suite[i]
+            name = case["id"]
+            paths = [f"{folder}/{name}.blade.php" for folder in ("entries", "components")]
+            case["baseline"] = [before[path] for path in paths]
+            case["pending"] = [after[path] for path in paths]
+            for path in paths:
+                if before[path] != after[path]:
+                    delta = (i, path, before[path], after[path])
+                    changes.append(delta)
+                    if before[path] < after[path]:
+                        regressions.append(delta)
+    rendered = [i for i, case in enumerate(suite) if not any(case["pending"])]
+    # Generate a PHP reference for the fixed 300 cases, even if a case is pending today.
+    references = sorted(set(rendered) | set(range(300)))
+    shards = [references[i:i+48] for i in range(0, len(references), 48)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(
+            lambda entry: php_shard(repo, php, source, entry[1], str(entry[0])),
+            enumerate(shards),
+        ))
+        expected = {i: value for shard in results for i, value in shard.items()}
+
+        def render(i):
+            case = suite[i]
+            tree = work / case["profile"] / "current"
+            expected_bytes, php_error = expected[i]
+            if php_error:
+                return i, "PHP oracle failed", php_error
+            result = run([args.renderer, "render", tree / "entries" / f'{case["id"]}.blade.html',
+                          tree, ""])
+            if result.returncode:
+                return i, "Rust render failed", result.stderr.decode(errors="replace")
+            if expected_bytes != result.stdout:
+                return i, f"expected {expected_bytes!r}", f"got {result.stdout!r}"
+            return None
+
+        mismatches = [failure for failure in pool.map(render, rendered) if failure is not None]
+    for i in range(300):
+        if i not in rendered and expected[i][1]:
+            mismatches.append((i, "PHP oracle failed for fixed subset", expected[i][1]))
+    for i, path, old, new in changes:
+        print(f"pending {path} {suite[i]['family']} {suite[i]['profile']}: {old} -> {new}")
+    for i, problem, detail in mismatches:
+        case = suite[i]
+        print(f'{case["id"]} {case["family"]} {case["profile"]}'
+              f' x={case["x"]!r} y={case["y"]!r} flag={case["flag"]}: {problem}: {detail.strip()}')
+    before_total = sum(sum(case["baseline"]) for case in suite)
+    after_total = sum(sum(case["pending"]) for case in suite)
+    print(f"{len(suite)} snippets, {len(suite)*2} files, pending {before_total} -> {after_total}, "
+          f"{len(changes)} file deltas, {len(regressions)} increases, "
+          f"{len(rendered)} converted/rendered, {len(mismatches)} mismatches")
+    if regressions or mismatches:
+        return 1
+    if args.write_regression:
+        fields = ("id", "profile", "family", "entry", "component", "baseline")
+        cases_300 = [
+            {**{field: suite[i][field] for field in fields}, "expected": expected[i][0].decode()}
+            for i in range(300)
+        ]
+        lines = [json.dumps(case, ensure_ascii=False) for case in cases_300]
+        args.write_regression.write_text(
+            f'{{"seed": {SEED}, "cases": [\n' + ",\n".join(lines) + '\n]}\n'
+        )
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--current", type=Path, required=True)
+    parser.add_argument("--renderer", type=Path, required=True)
+    parser.add_argument("--php", default=os.environ.get("PHP_BIN", "php8.4"))
+    parser.add_argument("--work-dir", type=Path, required=True,
+                        help="Directory for generated source, reports and oracle shards")
+    parser.add_argument("--write-regression", type=Path)
+    parser.add_argument("--limit", type=int, default=5120, help="Local smoke-run size (default: all 5120)")
+    args = parser.parse_args()
+    if not 300 <= args.limit <= 5120:
+        parser.error("--limit must be between 300 and 5120")
+    args.work_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("baseline", "current", "renderer"):
+        setattr(args, name, getattr(args, name).resolve())
+    with tempfile.TemporaryDirectory(dir=args.work_dir.resolve(), prefix="numeric-") as work:
+        return verify(args, Path(work))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
