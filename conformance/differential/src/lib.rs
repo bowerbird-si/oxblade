@@ -11,7 +11,7 @@ use oxblade_conformance::{Case, Expected, Renderer, check, default_cases_dir, lo
 mod adapter;
 
 #[test]
-fn renders_and_unregistered_work_match_the_published_corpus() -> Result<(), String> {
+fn renders_work_and_checker_errors_match_the_published_corpus() -> Result<(), String> {
     let cases = load_cases(&default_cases_dir())?;
     for case in &cases {
         let baseline = adapter::EnvironmentRenderer.render(case);
@@ -24,18 +24,52 @@ fn renders_and_unregistered_work_match_the_published_corpus() -> Result<(), Stri
         );
         compare_registered(case, &baseline);
         if let Ok(expected @ Expected::Html(_)) = &baseline {
+            let minimum = minimum_work(case, expected, adapter::render_at_work_limit)?;
             assert_eq!(
-                minimum_work(case, expected, adapter::render_at_work_limit)?,
                 minimum_work(case, expected, oxblade_conformance::render_at_work_limit)?,
-                "{} minimum work ceiling",
+                minimum,
+                "{} unregistered minimum work ceiling",
                 case.id,
             );
+            // Match the stock request shape. An explicit flag requires an inherited
+            // budget, which can select a different render path even without markers.
+            // Two probes at the known boundary suffice instead of another search.
+            let renderer = oxblade_conformance::MarkersRenderer { enabled: None };
             assert_eq!(
-                adapter::fixture_check_errors(case)?,
-                oxblade_conformance::fixture_check_errors(case)?,
-                "{} checker diagnostics",
+                renderer.render_at_work_limit(case, Some(minimum)).as_ref(),
+                Ok(expected),
+                "{} registered at work ceiling {minimum}",
                 case.id,
             );
+            if let Some(below) = minimum.checked_sub(1) {
+                let result = renderer.render_at_work_limit(case, Some(below));
+                assert!(
+                    matches!(&result, Err(error) if is_work_limit(error)),
+                    "{} registered at work ceiling {below}: {result:?}",
+                    case.id,
+                );
+            }
+
+            // Compare multisets rather than relying on diagnostic traversal order.
+            let mut checker_errors = adapter::fixture_check_errors(case)?;
+            checker_errors.sort_unstable();
+            for (registration, mut actual) in [
+                (
+                    "without registration",
+                    oxblade_conformance::fixture_check_errors(case)?,
+                ),
+                (
+                    "with registration",
+                    oxblade_conformance::registered_fixture_check_errors(case)?,
+                ),
+            ] {
+                actual.sort_unstable();
+                assert_eq!(
+                    actual, checker_errors,
+                    "{} checker diagnostics {registration}",
+                    case.id
+                );
+            }
         }
     }
     Ok(())
@@ -125,6 +159,7 @@ fn spaces_preserved_by_markers(id: &str) -> &'static [(usize, usize)] {
         | "directives/isset-multiple"
         | "directives/switch-default"
         | "directives/switch-fallthrough"
+        | "markers/directive-tag-literal"
         | "markers/forelse-empty"
         | "markers/guest"
         | "markers/switch-default" => &[(0, 1)],
@@ -152,11 +187,16 @@ fn minimum_work(
         let middle = low + (high - low) / 2;
         match render(case, Some(middle)) {
             Ok(actual) if &actual == expected => high = middle,
-            Err(error) if error.starts_with("Limit:") && error.contains("work") => {
+            Err(error) if is_work_limit(&error) => {
                 low = middle + 1;
             }
             outcome => return Err(format!("{} at work ceiling {middle}: {outcome:?}", case.id)),
         }
     }
     Ok(low)
+}
+
+#[cfg(test)]
+fn is_work_limit(error: &str) -> bool {
+    error.starts_with("Limit:") && error.contains("work")
 }
