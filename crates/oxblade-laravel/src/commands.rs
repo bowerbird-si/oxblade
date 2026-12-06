@@ -102,10 +102,21 @@ impl<'a> BladeCheck<'a> {
             }
         }
         let (targets, names) = inventory.reachable();
+        let mut physical = BTreeMap::new();
         for (path, target) in targets {
-            let text = fs::read_to_string(&path)?;
+            let identity = fs::canonicalize(&path)?;
+            let use_direct_path = path == identity;
+            let source = physical
+                .entry(identity)
+                .or_insert_with(|| (path.clone(), target.name.clone()));
+            if use_direct_path {
+                *source = (path, target.name);
+            }
+        }
+        for (identity, (path, name)) in physical {
+            let text = fs::read_to_string(&identity)?;
             let source = Source::new(path.to_string_lossy(), text);
-            inputs.push((Some(path), target.name, source));
+            inputs.push((Some(identity), name, source));
         }
         let mut sources = SourceMap::new();
         let mut parse_failures = Vec::new();
@@ -344,14 +355,19 @@ struct Templates<'a> {
 impl Templates<'_> {
     fn entry(&self, name: &str) -> Option<&Template> {
         let path = self.inventory.framework(name).ok()??;
-        self.files.get(&path).map(|(_, template)| template)
+        self.file_template(&path)
+    }
+
+    fn file_template(&self, path: &Path) -> Option<&Template> {
+        let identity = fs::canonicalize(path).ok()?;
+        self.files.get(&identity).map(|(_, template)| template)
     }
 }
 
 impl Resolver for Templates<'_> {
     fn include(&self, name: &str) -> Option<&Template> {
         match self.inventory.nested(name).ok()? {
-            Some((path, _)) => self.files.get(&path).map(|(_, template)| template),
+            Some((path, _)) => self.file_template(&path),
             None => self.catalogue.get(&explicit_view_name(name)?),
         }
     }
@@ -519,7 +535,7 @@ impl Inventory {
         {
             if !files.contains_key(root) {
                 let mut entries = BTreeSet::new();
-                scan(root, root, &mut entries)?;
+                scan(root, root, &mut BTreeSet::new(), &mut entries)?;
                 files.insert(root.clone(), entries);
             }
         }
@@ -534,10 +550,15 @@ impl Inventory {
     }
 
     fn file(&self, root: &Path, relative: &str) -> Option<PathBuf> {
-        self.files
-            .get(root)?
-            .contains(relative)
-            .then(|| root.join(relative))
+        let path = root.join(relative);
+        // Cycles are pruned from enumeration, but a finite explicit path through
+        // a cycle can still resolve to a file already parsed under another path.
+        (self
+            .files
+            .get(root)
+            .is_some_and(|files| files.contains(relative))
+            || path.is_file())
+        .then_some(path)
     }
 
     fn framework(&self, name: &str) -> oxblade::error::Result<Option<PathBuf>> {
@@ -637,28 +658,39 @@ impl Inventory {
     }
 }
 
-fn scan(root: &Path, directory: &Path, files: &mut BTreeSet<String>) -> laravel::Result<()> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
+fn scan(
+    root: &Path,
+    directory: &Path,
+    ancestors: &mut BTreeSet<PathBuf>,
+    files: &mut BTreeSet<String>,
+) -> laravel::Result<()> {
+    let identity = match fs::canonicalize(directory) {
+        Ok(identity) => identity,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && root == directory => {
             return Ok(());
         }
         Err(error) => return Err(error.into()),
     };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            scan(root, &path, files)?;
+    if !ancestors.insert(identity.clone()) {
+        return Ok(());
+    }
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+            continue;
+        };
+        if path.is_dir() {
+            if relative_view_path(&format!("{relative}/probe.blade.html")).is_ok() {
+                scan(root, &path, ancestors, files)?;
+            }
         } else if path.is_file()
-            && let Ok(relative) = path.strip_prefix(root)
-            && let Some(relative) = relative
-                .to_str()
-                .filter(|name| name.ends_with(".blade.html"))
+            && relative.ends_with(".blade.html")
+            && relative_view_path(relative).is_ok()
         {
             files.insert(relative.to_owned());
         }
     }
+    ancestors.remove(&identity);
     Ok(())
 }
 
@@ -704,7 +736,9 @@ impl CacheCommand {
         console: &mut Console,
     ) -> laravel::Result<()> {
         let count = compile_all(app, &engine.0)?;
-        console.line(format!("Compiled {count} Blade templates"));
+        console.line(format!(
+            "Compiled {count} Blade templates (unique files, with reachable path aliases warmed separately)"
+        ));
         Ok(())
     }
 }
@@ -720,7 +754,10 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
     )?;
     let (targets, _) = inventory.reachable();
     let mut dispatched = BTreeSet::new();
+    let mut physical = BTreeSet::new();
     for (path, target) in &targets {
+        physical.insert(fs::canonicalize(path)?);
+
         if target.framework {
             compile_entry(&target.name)?;
             dispatched.insert(target.name.clone());
@@ -737,7 +774,7 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
         .chain(view_models().map(|view| view.name))
         .map(|name| explicit_view_name(name).unwrap_or_else(|| name.to_owned()))
         .collect();
-    let mut count = targets.len();
+    let mut untracked_count = 0;
     for name in entries {
         if dispatched.contains(&name) || inventory.framework(&name).ok().flatten().is_some() {
             continue;
@@ -746,9 +783,21 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
             continue;
         }
         compile_entry(&name)?;
-        count += 1;
+        if let Some(file) = crate::nested::RegisteredBlade::current(&laravel::config())
+            .and_then(|registration| registration.finder())
+            .and_then(|finder| finder.find(&name).ok())
+        {
+            let path = if file.is_embedded() {
+                file.path.clone()
+            } else {
+                fs::canonicalize(&file.path)?
+            };
+            physical.insert(path);
+        } else {
+            untracked_count += 1;
+        }
     }
-    Ok(count)
+    Ok(physical.len() + untracked_count)
 }
 
 fn compile_entry(name: &str) -> laravel::Result<()> {

@@ -51,6 +51,16 @@ anonymous components, and to console discovery. Namespaced views keep their norm
 paths. The framework's top-level `view(...)` entry point uses its own finder and is not
 affected. See the [theme override recipe](cookbook.md#override-nested-views-with-a-theme).
 
+View directories are trusted application configuration. Blade and the console commands
+follow file and directory symlinks just as Laravel does, including links to shared
+templates outside the configured view directories.
+
+Both console commands report unique files by canonical path. `blade:check` checks each
+file once and shows a discovered view path in its diagnostics. `blade:cache` warms each
+discovered reachable path separately, since Blade's compile cache keys use those paths
+rather than the physical file identity. Discovery stops a directory walk when it revisits
+an ancestor. A finite lookup through a cycle can still be resolved and compiled on demand.
+
 ## Forms, CSRF, method spoofing and validation errors
 
 In Laravel web routes, oxblade reads the session's CSRF token, flashed `_old_input`, attached request input (`page.with_input(&request)`), and flashed `errors` bags automatically:

@@ -200,22 +200,29 @@ async fn prepended_files_follow_the_same_symlink_policy_as_app_files() {
     use std::os::unix::fs::symlink;
 
     let root = tempfile::tempdir().unwrap();
-    write(root.path(), "target.blade.html", "symlink target");
+    write(
+        root.path(),
+        "resources/views/target.blade.html",
+        "symlink target",
+    );
+    write(root.path(), "theme/target.blade.html", "symlink target");
     write(
         root.path(),
         "resources/views/page.blade.html",
         "@include('app-link')|@include('nested/theme-link.blade.html')",
     );
     fs::create_dir_all(root.path().join("theme/nested")).unwrap();
-    for name in [
-        "resources/views/app-link.blade.html",
-        "theme/nested/theme-link.blade.html",
+    for (target, name) in [
+        (
+            "resources/views/target.blade.html",
+            "resources/views/app-link.blade.html",
+        ),
+        (
+            "theme/target.blade.html",
+            "theme/nested/theme-link.blade.html",
+        ),
     ] {
-        symlink(
-            root.path().join("target.blade.html"),
-            root.path().join(name),
-        )
-        .unwrap();
+        symlink(root.path().join(target), root.path().join(name)).unwrap();
     }
     let app = app(root.path(), || BladeEngine::new().prepend_location("theme"));
     app.scope(async || {
@@ -494,5 +501,208 @@ async fn dotted_and_slashed_sources_resolve_independently_in_the_app_and_theme()
             );
         })
         .await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_console_follows_directory_links_and_the_checker_resolves_includes() {
+    use std::os::unix::fs::symlink;
+
+    for (source, valid) in [("<b>linked</b>", true), ("{{", false)] {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "resources/views/.shared/widget.blade.html",
+            source,
+        );
+        write(
+            root.path(),
+            "resources/views/page.blade.html",
+            "@include('linked.widget')",
+        );
+        symlink(".shared", root.path().join("resources/views/linked")).unwrap();
+        let app = app(root.path(), BladeEngine::new);
+        let checked = app.command("blade:check").await;
+        let cached = app.command("blade:cache").await;
+        if valid {
+            checked
+                .assert_successful()
+                .assert_output_contains("Checked 2 Blade templates");
+            cached
+                .assert_successful()
+                .assert_output_contains("Compiled 2 Blade templates");
+        } else {
+            checked
+                .assert_failed()
+                .assert_output_contains("resources/views/linked/widget.blade.html");
+            cached
+                .assert_failed()
+                .assert_error_output_contains("resources/views/linked/widget.blade.html");
+        }
+        app.scope(async || {
+            let rendered = view("page", ()).render();
+            if valid {
+                assert_eq!(rendered.unwrap().as_str(), "<b>linked</b>");
+            } else {
+                assert!(
+                    blade_error(&rendered.unwrap_err())
+                        .message
+                        .contains("linked/widget.blade.html")
+                );
+            }
+        })
+        .await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn view_discovery_prunes_directory_cycles_but_accepts_finite_include_paths() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/widget.blade.html", "widget");
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('loop.loop.widget')",
+    );
+    symlink(".", root.path().join("resources/views/loop")).unwrap();
+    let app = app(root.path(), BladeEngine::new);
+    app.command("blade:check")
+        .await
+        .assert_successful()
+        .assert_output_contains("Checked 2 Blade templates");
+    app.command("blade:cache")
+        .await
+        .assert_successful()
+        .assert_output_contains("Compiled 2 Blade templates");
+    app.scope(async || {
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "widget");
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_prepended_link_warms_lexical_aliases_but_counts_physical_files() {
+    use std::{
+        os::unix::fs::symlink,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/widget.blade.html", "widget");
+    symlink("resources/views", root.path().join("theme")).unwrap();
+    let prepares = Arc::new(AtomicUsize::new(0));
+    let prepare_count = Arc::clone(&prepares);
+    let app = app(root.path(), move || {
+        let count = Arc::clone(&prepare_count);
+        BladeEngine::new()
+            .prepend_location("theme")
+            .extend(move |builder| {
+                let count = Arc::clone(&count);
+                builder.prepare_source(move |source| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    source.to_owned()
+                })
+            })
+    });
+    app.command("blade:check")
+        .await
+        .assert_successful()
+        .assert_output_contains("Checked 1 Blade templates");
+    assert_eq!(prepares.swap(0, Ordering::Relaxed), 1);
+    app.command("blade:cache")
+        .await
+        .assert_successful()
+        .assert_output_contains("Compiled 1 Blade templates (unique files");
+    assert_eq!(prepares.load(Ordering::Relaxed), 2);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rendering_and_discovery_follow_links_outside_the_view_root() {
+    use std::os::unix::fs::symlink;
+
+    // Captured from v0.3.4 with the same direct file and directory symlinks.
+    const V034: &[u8] = b"<b>outside</b>\n";
+    for (directory_link, prepend) in [(false, false), (true, false), (true, true)] {
+        for (contents, valid) in [("<b>{{ 'outside' }}</b>\n", true), ("{{", false)] {
+            let root = tempfile::tempdir().unwrap();
+            write(root.path(), "outside/widget.blade.html", contents);
+            let view_root = if prepend { "theme" } else { "resources/views" };
+            let (target, link, name, diagnostic_path) = if directory_link {
+                (
+                    "outside",
+                    "linked",
+                    "linked.widget",
+                    "linked/widget.blade.html",
+                )
+            } else {
+                (
+                    "outside/widget.blade.html",
+                    "linked.blade.html",
+                    "linked",
+                    "linked.blade.html",
+                )
+            };
+            write(
+                root.path(),
+                "resources/views/page.blade.html",
+                &format!("@include('{name}')"),
+            );
+            fs::create_dir_all(root.path().join(view_root)).unwrap();
+            symlink(
+                root.path().join(target),
+                root.path().join(view_root).join(link),
+            )
+            .unwrap();
+            let app = app(root.path(), move || {
+                let engine = BladeEngine::new();
+                if prepend {
+                    engine.prepend_location("theme")
+                } else {
+                    engine
+                }
+            });
+            app.scope(async || {
+                let output = view("page", ()).render();
+                if valid {
+                    assert_eq!(output.unwrap().as_str().as_bytes(), V034);
+                    if !prepend {
+                        assert_eq!(view(name, ()).render().unwrap().as_str().as_bytes(), V034);
+                    }
+                } else {
+                    assert!(
+                        blade_error(&output.unwrap_err())
+                            .message
+                            .contains(diagnostic_path)
+                    );
+                }
+            })
+            .await;
+            let checked = app.command("blade:check").await;
+            let cached = app.command("blade:cache").await;
+            if valid {
+                checked
+                    .assert_successful()
+                    .assert_output_contains("Checked 2 Blade templates");
+                cached
+                    .assert_successful()
+                    .assert_output_contains("Compiled 2 Blade templates");
+            } else {
+                checked
+                    .assert_failed()
+                    .assert_output_contains(diagnostic_path);
+                cached
+                    .assert_failed()
+                    .assert_error_output_contains(diagnostic_path);
+            }
+        }
     }
 }
