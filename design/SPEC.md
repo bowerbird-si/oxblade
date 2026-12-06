@@ -1916,6 +1916,7 @@ views today.
 | Package service provider Blade extensions | `oxblade_laravel::register_blade_extensions` | Adjusted | Provider config hooks collect registrations. The Blade service provider builds them once at boot, in provider order, before application registrations. |
 | `prepareStringsForCompilationUsing` | `.prepare_source(..)` | Same | Sees the original source, as in Laravel |
 | `Blade::precompiler`, `Blade::extend` | `.precompiler(..)` | Adjusted | Laravel runs these after raw blocks are set aside and component tags compiled to PHP; here they see the source with `@verbatim`, `@php`/`@code` and comments masked. Extensions that rewrite PHP output have no equivalent |
+| none: a package rewrites template text with `Blade::extend` | `.echo_source(..)` | Added | A transform for the source of an escaped echo, in template text and in component attribute values, runs before the expression is parsed and is keyed by its `Registration` in the compile configuration. Raw echoes, legacy echoes and `@{{ … }}` are not transformed. See [Echo source transforms](#echo-source-transforms) |
 | `view:cache` | `blade:cache` | Adjusted | Compiles every view and fails on an error; compiled programs live in each process's memory, so there is nothing on disk to warm |
 | `view:clear` | none | Not applicable | No compiled files; a deploy or a restart starts clean |
 | Pagination views (`->links()`, 56) | `paginator.links()` | Adjusted | The adapter rebuilds the paginator methods and numbered link window from the framework's serialized paginator. Numbered paginators support `appends(map)`, `appends(key, value)`, `fragment()` and `fragment(text)`. Query and fragment setters return a paginator value to chain or rebind. A custom links view can count its `elements` with `elements.len()`. Adapter tests compare every stock pagination view with Laravel, including Bootstrap 3/4/5, Semantic UI, Tailwind and all simple variants, and exercise an app's published overrides under `resources/views/vendor/pagination`. |
@@ -1960,11 +1961,40 @@ The adapter's `BladeEngine::helper` registers the runtime callback.
 - **Composers and creators** match view names with Blade's wildcards and run before the render, creators
   first. They are synchronous and return a `Shape` type, so `check` knows what they add.
 - **Precompilers** run on the source before lexing, as Blade's do.
+- **Echo source transforms** rewrite the source of an escaped echo before the expression is parsed.
 
 A Laravel for Rust package calls `register_blade_extensions` from its provider's `config` hook. The
 adapter runs those callbacks at boot with the final configuration and reuses the registrations for
 renders. Later packages can replace named directives, components and helpers. The application's
 `BladeEngine` registrations and `.extend(..)` callbacks apply after package registrations.
+
+### Echo source transforms
+
+Register an echo source transform to add syntax inside `{{ … }}` without re-lexing templates. The
+callback receives what stands between the braces of each escaped echo, in template text and in component
+attribute values, with Blade comments removed. Transforms run in registration order and each one receives
+the previous result. `None` keeps the source and its exact positions; `Some(text)` is parsed in its place
+and the positions reported for it lie inside the echo; an error fails the compilation at the echo. Raw
+echoes, legacy echoes, `@{{ … }}`, comments and verbatim blocks are not transformed. A transform may
+return at most 8 MiB, the limit of a template directive expansion.
+
+The `Registration` identifies the transform in the compile configuration, so a shared loader cache
+does not serve a program compiled under another transform or version. The callback must be
+deterministic for its input and registration. The renderer and `blade:check` share the parser, so a
+rewritten echo is checked the way it renders.
+
+```rust
+use oxblade::{engine::Environment, loader::MemoryLoader, region::Registration};
+
+let views = MemoryLoader::new().view("page", "Hello, {{ GREETING }}!");
+let env = Environment::builder(views)
+    .echo_source(Registration::new("example.greeting", "1"), |source| {
+        Ok(source.trim().eq("GREETING").then(|| "'ADA'".to_owned()))
+    })
+    .build();
+
+assert_eq!(env.render("page", Default::default())?, "Hello, ADA!");
+```
 
 ### Component tag namespaces and request facts
 

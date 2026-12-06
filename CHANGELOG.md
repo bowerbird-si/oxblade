@@ -8,6 +8,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Register a transform for the source of escaped echoes with `EnvironmentBuilder::echo_source`. It
+  runs on each `{{ … }}` in template text and component attribute values before the expression is
+  parsed, and its `Registration` keys loader caches.
 - Classify engine limit diagnostics with `Error::limit_kind()` and distinguish request
   budgets from authoring limits with `LimitKind::is_budget()` (#97).
 - The default-enabled `oxblade/markdown` Cargo feature preserves the Markdown helpers.

@@ -49,6 +49,10 @@ Use `v` for a float's text representation, including `NAN`, `INF`, `-INF`, and `
 
 The oracle registers `@money`, `@weekend`, the `@fixtureRow` include alias, a `fixture` anonymous component namespace pointing at `views/packages/`, the fixture `<x-alert>` class component, and the routes in `php/registrations.php`. The WP09 adapter can mirror these registrations.
 
+With `"register": "extensions"`, the oracle also rewrites `{{ $ECHO_SOURCE }}` through `Blade::extend`
+and the runner mirrors it with `EnvironmentBuilder::echo_source`. That case pairs the two only where
+they agree: Blade's extension is textual and also sees `{{{ … }}}` and `@{{ … }}`.
+
 ## Regenerate and check
 
 From the repository root:
