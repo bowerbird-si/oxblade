@@ -8,6 +8,14 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Opt in to smart keys with `StructuralInstrumentation::smart_keys` and
+  `MountSelection`. Selected mounts expose compiled identities and request-local
+  loop and key facts without adding HTML. Hosts can observe those hooks with
+  `StructuralRender::observe`.
+- Attach a render budget extension to one Laravel Blade response invocation
+  with `RecordedView::into_response_with_extension`. Recipe replay does not
+  reuse the attachment.
+
 - Register optional structural HTML comments with `StructuralInstrumentation`
   and request them with `StructuralRender` at explicit adapter response boundaries.
   Value renders and nested captures remain marker-free.

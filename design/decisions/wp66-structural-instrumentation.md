@@ -390,9 +390,10 @@ oxblade's model.
   non-mount Blade component observe the effective caller-side bag at the authored
   opener, after evaluating its supplied attributes and forwarding, **before**
   executing default or named slots. For classes, use the bag after prop extraction
-  and the existing pre-slot `with_attributes` step. For anonymous/legacy views,
+  and the existing pre-slot `with_attributes` step. For anonymous component tags,
   use the installed caller bag at the opener, without evaluating callee `@props`
-  or a callee view ahead of the slot. Callee prop extraction, defaults and later
+  or a callee view ahead of the slot. Legacy component directives do not probe
+  a bag. Callee prop extraction, defaults and later
   bag assignments do not republish a caller attribute. The event uses the caller
   source/span and affects subsequent slot children even if the component then
   discards the rendered slot. The effective caller bag of an actual selected
@@ -963,6 +964,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade-laravel/src/nested.rs render_region_response_with_request` | Explicit response boundary |
 | `crates/oxblade-laravel/src/nested.rs render_region_with_request` | Clean value |
 | `crates/oxblade-laravel/src/nested.rs render_view_with_request` | Clean value |
+| `crates/oxblade-laravel/src/recipe.rs into_response_with_extension` | Explicit response with an invocation-local attachment |
 | `crates/oxblade-laravel/src/recipe.rs <IntoResponse for RecordedView>::into_response` | Explicit response boundary |
 | `crates/oxblade-laravel/src/recipe.rs render` | Clean value |
 | `crates/oxblade-laravel/src/views.rs fragments_if` | Clean value |
@@ -1047,3 +1049,54 @@ fixture covers the framework and adapter conversions.
 [php-close-tag]: https://github.com/php/php-src/blob/php-8.4.27/Zend/zend_language_scanner.l#L2323-L2332
 
 [stock-lexer]: https://github.com/bowerbird-si/oxblade/issues/119
+## PR 2 implementation boundaries
+
+Smart keys share the marker plan and parser's matching tokens. Runtime flags,
+frame handles and observers do not partition the cache. Prefix resolution uses
+the finalized registry names, with exact component and alias registrations
+winning before the longest prefix. The plan records mount sites after slot
+bodies and does not change the existing site key. Prepared-source spans identify
+occurrences within the active program, including generated chunks that share a
+diagnostic origin. The differential pins byte and minimum-work parity with
+v0.3.3 on key seeds when unregistered or disabled. With frames enabled, recipes do not rewrite ordinary HTML. The relocated
+loop fixtures separately pin the native execution change above and its work.
+
+Loop hooks use the same Blade preparation, reverse statement walk and edit
+ledger as morph markers. With frames on, a native hook can keep Blade's
+replacement cursor from taking an earlier identical loop spelling. Where
+that changes the loop boundary, use a second cached AST for that response
+only. Markers alone never select it. Captures retain stock execution.
+
+The lexical hook sees the prepared subject after the loop edits. It uses
+the ledger to map native selector matches and echo diagnostics back to
+authored text. Its selector discovery masks self-closing host tags, while
+exact-spelling replacement sees the unmasked subject. It uses oxblade's
+expression language and escaping. An LF or CRLF immediately after a compiled echo
+is doubled in the key value. Blade emits two copies because PHP normally
+consumes one after the close tag, and Livewire rewrites that tag into string
+concatenation before evaluation. Authored HTML bytes are unaffected. Component
+tag tokens are already lowered into attributes and slots, so their authored
+spelling isn't an ordinary lexical assignment. Non-mount component tags observe
+their effective caller bag, including an authored null entry. Legacy
+`@component` and `@componentFirst` never probe the bag, because Blade
+compiles them without `withAttributes`. Selected prefix handlers receive the key through
+their normal arguments or attributes. Oxblade doesn't rename those arguments
+or compose the consumer's final key. The key recipe follows Blade's comment
+stripping before echo discovery.
+A verbatim block inside a matched value contributes literal bytes rather than
+an echo. Text parts follow the native generated single-quoted string
+semantics, so two authored backslashes stay two in HTML and become one in
+the key. Key echoes use PHP's scalar string conversion at the default
+`precision=14`, including `true` as `"1"` and false or null as `""`. This
+does not change Oxblade's ordinary echo formatting. No PHP source is
+executed, and rendered HTML is never reparsed. As with markers, hooks in
+protected or non-executable Rust syntax do not become template operations.
+
+Frames and mount facts are available only in the explicit response paths,
+not in value renders. Captured sections, stacks, slots, fragments and
+custom block bodies have no key side effects. Invocation attachments are local to the conversion and the originating
+request. The existing active-budget callback path forwards the same frame
+handle on synchronous entry. Snapshots shallow-copy the frame metadata before
+dispatch, and an observer temporarily borrows the live post-hook facts without
+allowing a nested render to mutate them. Sections remain owned by each
+renderer, independently of the shared request handle.

@@ -9,6 +9,7 @@ mod read_only;
 mod regions;
 mod sections;
 pub(crate) mod stacks;
+mod structural;
 
 use std::{
     cell::{Cell, OnceCell},
@@ -22,7 +23,10 @@ use indexmap::IndexMap;
 
 use crate::{
     ast::{BlockKind, EchoKind, LoopKind, Node, NodeKind, SectionEnd},
-    compile::{Program, RowOp, structural::MarkerKind},
+    compile::{
+        Program, RowOp,
+        structural::{MarkerKind, Placement},
+    },
     engine::{Environment, RequestContext},
     error::{Error, ErrorKind, Frame, LimitDiagnostic, Result},
     eval::{Evaluator, at, equal},
@@ -32,6 +36,45 @@ use crate::{
     span::{FileId, SourceMap, Span},
     value::{Value, ValueMap},
 };
+
+enum EchoPart<'a> {
+    Text(&'a str),
+    Number(std::fmt::Arguments<'a>),
+}
+
+fn echo_value(
+    kind: EchoKind,
+    value: &Value<'_>,
+    plain_text: bool,
+    double_encode: bool,
+    mut emit: impl FnMut(EchoPart<'_>) -> Result<()>,
+) -> Result<()> {
+    let trusted = value.is_trusted_html();
+    if kind == EchoKind::Raw && !trusted && !value.is_null() {
+        return Err(fault("raw echo requires trusted HTML"));
+    }
+    match value {
+        Value::Null | Value::Json(serde_json::Value::Null) => Ok(()),
+        Value::Bool(value) | Value::Json(serde_json::Value::Bool(value)) => {
+            emit(EchoPart::Text(if *value { "true" } else { "false" }))
+        }
+        Value::Int(value) => emit(EchoPart::Number(format_args!("{value}"))),
+        Value::Float(value) => emit(EchoPart::Number(format_args!("{value}"))),
+        Value::Json(serde_json::Value::Number(number)) => {
+            if let Some(value) = number.as_i64() {
+                emit(EchoPart::Number(format_args!("{value}")))
+            } else {
+                let value = number.as_f64().unwrap_or(f64::INFINITY);
+                emit(EchoPart::Number(format_args!("{value}")))
+            }
+        }
+        _ => {
+            let escape = (!trusted && !value.is_null() && !plain_text)
+                .then_some(kind == EchoKind::Legacy || double_encode);
+            value.write_text(escape, |part| emit(EchoPart::Text(part)))
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flow {
@@ -342,6 +385,8 @@ pub(crate) struct Renderer<'e, 'a, L> {
     _work_scope: crate::engine::WorkScope,
     implicit_budget: bool,
     marker_config: Option<&'e crate::extend::MarkerConfig>,
+    structural_response: bool,
+    structural_render: Option<&'e crate::extend::StructuralRender>,
     constrained_budget: bool,
     sources: SourceMap,
     plain_sources: Vec<Source>,
@@ -380,6 +425,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             _work_scope: work_scope,
             implicit_budget,
             marker_config: None,
+            structural_render: None,
+            structural_response: false,
             constrained_budget,
             sources: SourceMap::new(),
             plain_sources: Vec::new(),
@@ -438,7 +485,21 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             .map_or(self.request, Rc::as_ref))
     }
 
-    pub(crate) fn response_mode(mut self) -> Self {
+    pub(crate) fn response_mode(mut self) -> Result<Self> {
+        self.structural_response =
+            !self.env.plain_text && self.env.directives.compile_config.keys().is_some();
+        self.structural_render = self
+            .structural_response
+            .then(|| self.request.extension::<crate::extend::StructuralRender>())
+            .flatten()
+            .filter(|flags| flags.frames);
+        if self
+            .structural_render
+            .as_ref()
+            .is_some_and(|flags| flags.state.is_none())
+        {
+            return Err(structural::missing_state());
+        }
         self.marker_config = self.env.directives.compile_config.markers().filter(|_| {
             !self.env.plain_text
                 && self
@@ -446,7 +507,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     .extension::<crate::extend::StructuralRender>()
                     .is_some_and(|flags| flags.writes_markers())
         });
-        self
+        Ok(self)
     }
 
     pub(crate) fn render(
@@ -491,7 +552,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     ..
                 },
             ] = program.template.nodes.as_slice()
-                && (self.marker_config.is_none() || program.structural.is_empty())
+                && !self.structural_effects(Some(&program))
                 && text.len() <= self.budget.remaining_output()
             {
                 return Ok(PreparedResponse {
@@ -499,7 +560,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     sites: Vec::new(),
                 });
             }
-            if (self.marker_config.is_none() || program.structural.is_empty())
+            if !self.structural_effects(Some(&program))
                 && (program.read_only || program.read_only_layout.is_some())
             {
                 return self.render_read_only(source, program, layers);
@@ -576,12 +637,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         eval: &mut Evaluator<'a>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
-        let program = self.program(source)?;
+        let compiled = self.program(source)?;
+        let program = compiled.for_render(self.structural_render.is_some())?;
         let directive_source = DirectiveSource::new(source, loader_key);
         let mut output = self.buffers.pop().unwrap_or_default();
         let mut state = ViewState {
             layouts: Vec::new(),
-            program: Some(&program),
+            program: Some(program),
             rows: Some(&program.row_programs),
             directive_source: Some(&directive_source),
             props,
@@ -681,13 +743,31 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         if self.region_completed() {
             return Ok(Flow::CompleteRegion);
         }
+        let structural_plan = if self.marker_config.is_some() || self.structural_render.is_some() {
+            state
+                .program
+                .map(|program| &program.structural)
+                .filter(|plan| !plan.is_empty())
+        } else {
+            None
+        };
         for node in nodes {
-            let flow = if let Some(config) = self.marker_config {
-                self.instrumented_node(node, eval, state, out, config)
+            let replaced = if let Some(plan) = structural_plan {
+                self.before_node(node, eval, state, out, plan)
+                    .map_err(|error| at(error, node.span))?
+            } else {
+                false
+            };
+            // Do not keep an instrumentation stack frame across recursive rendering.
+            let flow = if replaced {
+                Flow::Normal
             } else {
                 self.node(node, eval, state, out)
+                    .map_err(|error| at(error, node.span))?
+            };
+            if let (Some(config), Some(plan)) = (self.marker_config, structural_plan) {
+                self.after_node(node, flow, out, config, plan)?;
             }
-            .map_err(|error| at(error, node.span))?;
             // A successful node handled any rejection raised while it ran.
             if let Some(rejection) = &self.completion_rejection {
                 rejection.clear();
@@ -712,27 +792,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         eval.scoped(|eval| self.nodes(nodes, eval, state, out))
     }
 
-    fn instrumented_node<'p>(
+    #[inline(never)]
+    fn after_node(
         &mut self,
-        node: &'p Node,
-        eval: &mut Evaluator<'a>,
-        state: &mut ViewState<'a, 'p>,
+        node: &Node,
+        flow: Flow,
         out: &mut Buffer,
         config: &crate::extend::MarkerConfig,
-    ) -> Result<Flow> {
-        if let NodeKind::Text(text) = &node.kind
-            && let Some(program) = state.program
-            && let Some(edits) = program.structural.text_edits(node)
-        {
-            return self.instrumented_text(out, config, text, edits);
-        }
-        let placement = state.program.map_or_else(Default::default, |program| {
-            program.structural.placement(node)
-        });
-        if let Some(span) = placement.open {
-            self.marker(out, &config.open, span)?;
-        }
-        let flow = self.node(node, eval, state, out)?;
+        plan: &crate::compile::structural::StructuralPlan,
+    ) -> Result<()> {
+        let placement = plan.placement(node);
         let close = match flow {
             Flow::Normal if !self.region_completed() => placement.close,
             Flow::Break(_) | Flow::Continue(_) => placement.exit,
@@ -741,48 +810,91 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         if let Some(span) = close {
             self.marker(out, &config.close, span)?;
         }
-        Ok(flow)
+        Ok(())
     }
 
+    fn before_node<'p>(
+        &mut self,
+        node: &'p Node,
+        eval: &mut Evaluator<'a>,
+        state: &ViewState<'a, 'p>,
+        out: &mut Buffer,
+        plan: &crate::compile::structural::StructuralPlan,
+    ) -> Result<bool> {
+        if let (Some(config), Some(span)) = (self.marker_config, plan.placement(node).open) {
+            self.marker(out, &config.open, span)?;
+        }
+        if let NodeKind::Text(text) = &node.kind {
+            let recipes = if self.structural_render.is_some() {
+                plan.text(node)
+            } else {
+                &[]
+            };
+            let edits = self
+                .marker_config
+                .and_then(|config| plan.text_edits(node).map(|edits| (config, edits)));
+            if !recipes.is_empty() || edits.is_some() {
+                self.instrumented_text(out, text, node.span, edits, recipes, eval, state)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn instrumented_text(
         &mut self,
         out: &mut Buffer,
-        config: &crate::extend::MarkerConfig,
         text: &str,
-        plan: &crate::compile::structural::TextPlan,
-    ) -> Result<Flow> {
-        let start = plan.start;
+        span: Span,
+        edits: Option<(
+            &crate::extend::MarkerConfig,
+            &crate::compile::structural::TextPlan,
+        )>,
+        recipes: &[crate::compile::structural::KeyRecipe],
+        eval: &mut Evaluator<'a>,
+        state: &ViewState<'a, '_>,
+    ) -> Result<()> {
+        let start = edits.map_or(span.end as usize - text.len(), |(_, plan)| plan.start);
+        let mut recipes = recipes.iter().peekable();
         let mut cursor = 0;
-        for (span, marker) in plan.edits() {
-            let before = (span.start as usize).saturating_sub(start);
-            if before > cursor {
-                self.write(out, &text[cursor..before])?;
-            }
-            if let Some(marker) = marker {
-                let bytes = match marker.kind {
-                    MarkerKind::Open => &config.open,
-                    MarkerKind::Close => &config.close,
-                };
-                self.marker(out, bytes, marker.span)?;
-            } else {
-                #[cfg(any(test, feature = "conformance-markers"))]
-                {
-                    let after = span.end as usize - start;
-                    if before.max(cursor) < after {
-                        let at = out.text.len();
-                        // The lexer records each consumed line-ending byte
-                        // separately so a source comment can split CRLF.
+        if let Some((config, plan)) = edits {
+            for (edit, marker) in plan.edits() {
+                let at = (edit.start as usize).saturating_sub(start);
+                if at > text.len() || !text.is_char_boundary(at) {
+                    continue;
+                }
+                self.key_text_until(text, start, at, &mut cursor, &mut recipes, eval, state, out)?;
+                if let Some(marker) = marker {
+                    let bytes = match marker.kind {
+                        MarkerKind::Open => &config.open,
+                        MarkerKind::Close => &config.close,
+                    };
+                    self.marker(out, bytes, marker.span)?;
+                } else {
+                    let end = (edit.end as usize).saturating_sub(start).min(text.len());
+                    #[cfg(any(test, feature = "conformance-markers"))]
+                    if cursor < end {
+                        let at_out = out.text.len();
                         out.marker_ledger().strip_edits.push(StripEdit {
-                            range: at..at,
-                            restore: Some(char::from(text.as_bytes()[before])),
+                            range: at_out..at_out,
+                            restore: Some(char::from(text.as_bytes()[at])),
                         });
                     }
+                    cursor = cursor.max(end);
                 }
             }
-            cursor = cursor.max(span.end as usize - start);
         }
-        self.write(out, &text[cursor..])?;
-        Ok(Flow::Normal)
+        self.key_text_until(
+            text,
+            start,
+            text.len(),
+            &mut cursor,
+            &mut recipes,
+            eval,
+            state,
+            out,
+        )
     }
 
     fn marker(&mut self, out: &mut Buffer, text: &Arc<str>, span: Span) -> Result<()> {
@@ -817,17 +929,26 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.budget.charge_work(1)?;
         }
         match &node.kind {
-            NodeKind::Inline { kind, args, .. } => {
-                self.inline(kind, args, eval, state, out, node.span)
-            }
+            NodeKind::Inline { kind, args, .. } => self.inline(
+                kind,
+                args,
+                eval,
+                state,
+                out,
+                (node.span, self.mount_ordinal(state, node)),
+            ),
             NodeKind::Region(region) => {
                 self.inline_region(region, eval, state, out)?;
                 Ok(Flow::Normal)
             }
             NodeKind::Conditional(branches) => self.branches(branches, eval, state, out),
-            NodeKind::Component(component) => {
-                self.component(component, eval, state, out, node.span)
-            }
+            NodeKind::Component(component) => self.component(
+                component,
+                eval,
+                state,
+                out,
+                (node.span, self.mount_ordinal(state, node)),
+            ),
             NodeKind::Slot(slot) => self.slot(slot, eval, state, out),
             NodeKind::While { .. } | NodeKind::Loop { .. } | NodeKind::Switch { .. } => {
                 self.iteration_node(node, eval, state, out)
@@ -935,6 +1056,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
+        let placement = if self.structural_render.is_some() {
+            state.program.map_or_else(Placement::default, |program| {
+                program.structural.placement(node)
+            })
+        } else {
+            Placement::default()
+        };
         match &node.kind {
             NodeKind::Loop {
                 kind,
@@ -943,11 +1071,15 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 body,
                 empty,
             } => {
+                use crate::extend::{LoopLeave, LoopPhase, StructuralLoop};
+                let kind_fact = match kind {
+                    LoopKind::Foreach => StructuralLoop::Foreach,
+                    LoopKind::Forelse => StructuralLoop::Forelse,
+                    LoopKind::For => StructuralLoop::For,
+                };
+                self.loop_event(state, kind_fact, LoopPhase::Enter, placement.loop_open)?;
                 let value = eval.eval(iterable)?;
-                if (self.marker_config.is_none()
-                    || state
-                        .program
-                        .is_none_or(|program| program.structural.is_empty()))
+                if !self.structural_effects(state.program)
                     && let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
                     && !eval.has_shared_budget()
                     && !eval.has_alias(&row.name)
@@ -983,6 +1115,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 if count == 0
                     && let Some(empty) = empty
                 {
+                    self.loop_event(
+                        state,
+                        kind_fact,
+                        LoopPhase::Leave(LoopLeave::ForelseTransition),
+                        placement.loop_tail,
+                    )?;
                     let flow = self.scoped_nodes(empty, eval, state, out)?;
                     return self.after_body(flow, node.span, state, out);
                 }
@@ -994,6 +1132,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                             eval.bind_loop(parent.iteration(index, count));
                         }
                         eval.loop_binding(pattern, key, value, *kind != LoopKind::For)?;
+                        self.loop_event(
+                            state,
+                            kind_fact,
+                            LoopPhase::IterationStart,
+                            placement.loop_open,
+                        )?;
                         self.nodes(body, eval, state, out)
                     })?;
                     let flow = if empty.is_some() {
@@ -1001,19 +1145,65 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     } else {
                         self.after_body(flow, node.span, state, out)?
                     };
-                    if let Some(flow) = flow.leave_loop() {
-                        return Ok(flow);
+                    if flow == Flow::Normal {
+                        self.loop_event(
+                            state,
+                            kind_fact,
+                            LoopPhase::NormalTail,
+                            placement.loop_tail,
+                        )?;
                     }
+                    if let Some(leave) = flow.leave_loop() {
+                        if *kind != LoopKind::Forelse && flow == Flow::Break(1) {
+                            self.loop_event(
+                                state,
+                                kind_fact,
+                                LoopPhase::Leave(LoopLeave::Break),
+                                placement.loop_tail,
+                            )?;
+                        }
+                        return Ok(leave);
+                    }
+                }
+                if *kind != LoopKind::Forelse {
+                    self.loop_event(
+                        state,
+                        kind_fact,
+                        LoopPhase::Leave(LoopLeave::Exhausted),
+                        placement.loop_tail,
+                    )?;
                 }
             }
             NodeKind::While { test, body } => {
+                use crate::extend::{LoopLeave, LoopPhase, StructuralLoop};
+                let kind = StructuralLoop::While;
+                self.loop_event(state, kind, LoopPhase::Enter, placement.loop_open)?;
                 while boolean(&eval.eval(test)?)? {
                     eval.charge_iteration()?;
+                    self.loop_event(state, kind, LoopPhase::IterationStart, placement.loop_open)?;
                     let flow = self.scoped_nodes(body, eval, state, out)?;
-                    if let Some(flow) = self.after_body(flow, node.span, state, out)?.leave_loop() {
-                        return Ok(flow);
+                    let flow = self.after_body(flow, node.span, state, out)?;
+                    if flow == Flow::Normal {
+                        self.loop_event(state, kind, LoopPhase::NormalTail, placement.loop_tail)?;
+                    }
+                    if let Some(leave) = flow.leave_loop() {
+                        if flow == Flow::Break(1) {
+                            self.loop_event(
+                                state,
+                                kind,
+                                LoopPhase::Leave(LoopLeave::Break),
+                                placement.loop_tail,
+                            )?;
+                        }
+                        return Ok(leave);
                     }
                 }
+                self.loop_event(
+                    state,
+                    kind,
+                    LoopPhase::Leave(LoopLeave::Exhausted),
+                    placement.loop_tail,
+                )?;
             }
             NodeKind::Switch { value, arms } => {
                 let value = eval.eval(value)?;
@@ -1220,12 +1410,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(Flow::Normal)
     }
 
-    // PR 1 emits markers only into response output. Captures used as data
-    // must keep stock bytes until they can carry marker sites separately.
-    pub(crate) fn without_markers<T>(&mut self, render: impl FnOnce(&mut Self) -> T) -> T {
+    // A body captured as a value does not emit response sites or mutate
+    // request-local keys. Captures of included views also use the stock AST.
+    pub(crate) fn without_structural<T>(&mut self, render: impl FnOnce(&mut Self) -> T) -> T {
         let marker_config = self.marker_config.take();
+        let structural_render = self.structural_render.take();
+        let structural_response = std::mem::replace(&mut self.structural_response, false);
         let result = render(self);
         self.marker_config = marker_config;
+        self.structural_render = structural_render;
+        self.structural_response = structural_response;
         result
     }
 
@@ -1236,8 +1430,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         state: &mut ViewState<'a, 'p>,
     ) -> Result<(Buffer, Flow)> {
         let mut captured = Buffer::default();
-        let flow = self
-            .without_markers(|renderer| renderer.scoped_nodes(nodes, eval, state, &mut captured))?;
+        let flow = self.without_structural(|renderer| {
+            renderer.scoped_nodes(nodes, eval, state, &mut captured)
+        })?;
         Ok((captured, flow))
     }
 
@@ -1288,30 +1483,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn echo(&mut self, out: &mut Buffer, kind: EchoKind, value: &Value<'a>) -> Result<()> {
-        let trusted = value.is_trusted_html();
-        if kind == EchoKind::Raw && !trusted && !value.is_null() {
-            return Err(fault("raw echo requires trusted HTML"));
-        }
-        match value {
-            Value::Null | Value::Json(serde_json::Value::Null) => Ok(()),
-            Value::Bool(value) | Value::Json(serde_json::Value::Bool(value)) => {
-                self.write(out, if *value { "true" } else { "false" })
-            }
-            Value::Int(value) => self.write_number(out, *value),
-            Value::Float(value) => self.write_number(out, *value),
-            Value::Json(serde_json::Value::Number(number)) => {
-                if let Some(value) = number.as_i64() {
-                    self.write_number(out, value)
-                } else {
-                    self.write_number(out, number.as_f64().unwrap_or(f64::INFINITY))
-                }
-            }
-            _ => {
-                let escape = (!trusted && !value.is_null() && !self.env.plain_text)
-                    .then_some(kind == EchoKind::Legacy || self.env.options.double_encode);
-                value.write_text(escape, |part| self.write(out, part))
-            }
-        }
+        echo_value(
+            kind,
+            value,
+            self.env.plain_text,
+            self.env.options.double_encode,
+            |part| match part {
+                EchoPart::Text(text) => self.write(out, text),
+                EchoPart::Number(number) => self.write_number(out, number),
+            },
+        )
     }
 
     fn write_number(&mut self, out: &mut Buffer, value: impl std::fmt::Display) -> Result<()> {

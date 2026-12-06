@@ -1,11 +1,131 @@
 use std::{collections::HashMap, fmt};
 
 use crate::{
-    ast::{DirectiveName as D, Node, NodeKind},
-    lexer::{DirectiveTable, Token, TokenKind},
+    ast::{AttributePart, DirectiveName as D, InlineKind, Node, NodeKind},
+    error::{Result, mount_ordinal_limit},
+    extend::{AttributeQuote, KeyConfig},
+    lexer::{StructuralEligibility, Token, TokenKind},
+    loader::CompileConfig,
     parser::StructuralSites,
     span::Span,
 };
+
+// A native loop hook inserts PHP immediately before the discovered directive.
+// That separates it from any earlier word-adjacent spelling during Blade's
+// statement pass. Use the planner's same matches to compile the active
+// boundaries, leaving the stock program available for frames-off requests.
+pub(super) fn framed_tokens(
+    eligibility: &StructuralEligibility,
+    tokens: &[Token],
+    nodes: &[Node],
+) -> Option<Vec<Token>> {
+    if eligibility.loop_moves.is_empty() {
+        return None;
+    }
+    let mut captures = Vec::new();
+    capture_spans(nodes, &mut captures);
+    captures.sort_unstable_by_key(|span| span.start);
+    let mut end = 0;
+    for span in &mut captures {
+        end = end.max(span.end);
+        span.end = end;
+    }
+    let inside = |at| {
+        let next = captures.partition_point(|span| span.start <= at);
+        next > 0 && at < captures[next - 1].end
+    };
+    let mut originals = std::collections::HashSet::with_capacity(eligibility.loop_moves.len());
+    let mut destinations = HashMap::<usize, Vec<Token>>::new();
+    for moved in &eligibility.loop_moves {
+        if inside(tokens[moved.original].span.start) || inside(moved.destination.start) {
+            continue;
+        }
+        originals.insert(moved.original);
+        let mut token = tokens[moved.original].clone();
+        if let TokenKind::Directive(_, Some(body)) = &mut token.kind {
+            body.start = moved.destination.start + (body.start - token.span.start);
+            body.end = moved.destination.start + (body.end - token.span.start);
+        }
+        token.span = moved.destination;
+        token.consumes_newline = true;
+        destinations.entry(moved.text).or_default().push(token);
+    }
+    if originals.is_empty() {
+        return None;
+    }
+    let mut framed = Vec::with_capacity(tokens.len());
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some(mut inserts) = destinations.remove(&index) {
+            inserts.sort_unstable_by_key(|token| token.span.start);
+            let mut start = token.span.start;
+            for insert in inserts {
+                if start < insert.span.start {
+                    framed.push(text_token(token.span.file, start, insert.span.start));
+                }
+                start = insert.span.end;
+                framed.push(insert);
+            }
+            if start < token.span.end {
+                framed.push(text_token(token.span.file, start, token.span.end));
+            }
+        } else if originals.contains(&index) {
+            framed.push(text_token(
+                token.span.file,
+                token.span.start,
+                token.span.end,
+            ));
+        } else {
+            framed.push(token.clone());
+        }
+    }
+    Some(framed)
+}
+
+// A relocated directive can move stock bytes into a loop. A capture
+// remains a value render, so never select that alternate AST inside one.
+fn capture_spans(nodes: &[Node], captures: &mut Vec<Span>) {
+    for node in nodes {
+        match &node.kind {
+            NodeKind::Component(_)
+            | NodeKind::Slot(_)
+            | NodeKind::Section { .. }
+            | NodeKind::PushIf(_)
+            | NodeKind::Region(_) => captures.push(node.span),
+            NodeKind::Block {
+                kind: crate::ast::BlockKind::Once,
+                body,
+                ..
+            }
+            | NodeKind::While { body, .. } => capture_spans(body, captures),
+            NodeKind::Block { .. } => captures.push(node.span),
+            NodeKind::Loop { body, empty, .. } => {
+                capture_spans(body, captures);
+                if let Some(empty) = empty {
+                    capture_spans(empty, captures);
+                }
+            }
+            NodeKind::Conditional(branches) => {
+                for branch in branches {
+                    capture_spans(&branch.body, captures);
+                }
+            }
+            NodeKind::Switch { arms, .. } => {
+                for arm in arms {
+                    capture_spans(&arm.body, captures);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn text_token(file: crate::span::FileId, start: u32, end: u32) -> Token {
+    Token {
+        span: Span::new(file, start, end),
+        kind: TokenKind::Text,
+        consumes_newline: false,
+    }
+}
 
 pub(crate) fn opens(name: &D, args: bool) -> bool {
     use D::*;
@@ -50,6 +170,9 @@ pub(crate) struct Placement {
     pub(crate) open: Option<Span>,
     pub(crate) close: Option<Span>,
     pub(crate) exit: Option<Span>,
+    pub(crate) loop_open: Option<Span>,
+    pub(crate) loop_tail: Option<Span>,
+    pub(crate) mount: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,9 +209,17 @@ impl TextPlan {
 #[derive(Default)]
 pub(crate) struct StructuralPlan {
     sites: HashMap<Span, Placement>,
+    text: HashMap<Span, Vec<KeyRecipe>>,
     text_edits: HashMap<Span, TextPlan>,
     tail_opens: HashMap<Span, Span>,
     body_closes: HashMap<Span, Span>,
+}
+
+pub(crate) struct KeyRecipe {
+    pub(crate) span: Span,
+    pub(crate) quote: AttributeQuote,
+    pub(crate) parts: Vec<AttributePart>,
+    pub(crate) repeats: usize,
 }
 
 impl fmt::Debug for StructuralPlan {
@@ -103,9 +234,24 @@ impl fmt::Debug for StructuralPlan {
 impl StructuralPlan {
     pub(crate) fn is_empty(&self) -> bool {
         self.sites.is_empty()
+            && self.text.is_empty()
             && self.text_edits.is_empty()
             && self.tail_opens.is_empty()
             && self.body_closes.is_empty()
+    }
+
+    pub(crate) fn has_markers(&self) -> bool {
+        !self.text_edits.is_empty()
+            || !self.tail_opens.is_empty()
+            || !self.body_closes.is_empty()
+            || self
+                .sites
+                .values()
+                .any(|site| site.open.is_some() || site.close.is_some() || site.exit.is_some())
+    }
+
+    pub(crate) fn text(&self, node: &Node) -> &[KeyRecipe] {
+        self.text.get(&node.span).map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn text_edits(&self, node: &Node) -> Option<&TextPlan> {
@@ -133,16 +279,19 @@ pub(super) struct Planner<'a> {
     suffixes: std::collections::HashSet<Span>,
     edits: Vec<TextEdit>,
     plan: StructuralPlan,
+    keys: Option<&'a KeyConfig>,
+    ordinal: u32,
+    recipes: HashMap<u32, Vec<KeyRecipe>>,
+    loop_hooks: Vec<bool>,
 }
 
 impl<'a> Planner<'a> {
     pub(super) fn new(
-        source: &str,
         tokens: &'a [Token],
         sites: StructuralSites,
-        directives: &DirectiveTable,
+        config: &'a CompileConfig,
+        eligibility: StructuralEligibility,
     ) -> Self {
-        let eligibility = crate::lexer::structural_eligibility(source, tokens, directives);
         let mut edits: Vec<_> = eligibility
             .literal_markers
             .into_iter()
@@ -176,11 +325,20 @@ impl<'a> Planner<'a> {
                 .collect(),
             edits,
             plan: StructuralPlan::default(),
+            keys: config.keys(),
+            ordinal: 0,
+            recipes: eligibility.recipes,
+            loop_hooks: eligibility.loop_hooks,
         }
     }
 
     pub(super) fn visit(&mut self, node: &Node) {
         let identity = node.span;
+        if matches!(node.kind, NodeKind::Text(_))
+            && let Some(recipes) = self.recipes.remove(&identity.end)
+        {
+            self.plan.text.insert(identity, recipes);
+        }
         if let NodeKind::Text(text) = &node.kind
             && text.len() <= (identity.end - identity.start) as usize
         {
@@ -243,10 +401,22 @@ impl<'a> Planner<'a> {
                     None
                 },
                 close: None,
-                exit: None,
+                ..Placement::default()
             },
             _ => Placement::default(),
         };
+        if let TokenKind::Directive(D::For | D::Foreach | D::Forelse | D::While, _) = opener.kind {
+            let tail = if matches!(opener.kind, TokenKind::Directive(D::Forelse, _)) {
+                site.transition
+            } else {
+                site.closer
+            };
+            [placement.loop_open, placement.loop_tail] = [Some(site.opener), tail].map(|index| {
+                index
+                    .filter(|&index| self.loop_hooks.get(index).copied().unwrap_or(false))
+                    .map(|index| self.tokens[index].span)
+            });
+        }
         if self.prefixes.contains(&opener.span) {
             placement.open = Some(opener.span);
         }
@@ -297,9 +467,38 @@ impl<'a> Planner<'a> {
             // marker-free until the capture can preserve out-of-band sites.
             _ => {}
         }
-        if placement.open.is_some() || placement.close.is_some() || placement.exit.is_some() {
+        if placement.open.is_some()
+            || placement.close.is_some()
+            || placement.exit.is_some()
+            || placement.loop_open.is_some()
+            || placement.loop_tail.is_some()
+        {
             self.plan.sites.insert(identity, placement);
         }
+    }
+
+    pub(super) fn after(&mut self, node: &Node) -> Result<()> {
+        let Some(keys) = self.keys else {
+            return Ok(());
+        };
+        let selected = match &node.kind {
+            NodeKind::Inline {
+                kind: InlineKind::Custom(name),
+                ..
+            } => keys.selection.directives.contains(name) && keys.functions.contains(name),
+            NodeKind::Component(component) => {
+                component.name != "dynamic-component" && keys.selected_prefix(&component.name)
+            }
+            _ => false,
+        };
+        if selected {
+            let ordinal = self.ordinal;
+            self.ordinal = ordinal
+                .checked_add(1)
+                .ok_or_else(|| mount_ordinal_limit(node.span))?;
+            self.plan.sites.entry(node.span).or_default().mount = Some(ordinal);
+        }
+        Ok(())
     }
 
     pub(super) fn finish(self) -> StructuralPlan {

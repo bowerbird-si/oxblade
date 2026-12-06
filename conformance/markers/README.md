@@ -167,3 +167,21 @@ anonymous paths. The trace and mounted oracle use the actual registered
 Blade view names. The named `php-halt-compiler-inline-html` deviation
 is checked against both projected spellings and the native edit ledger,
 but is not part of input-byte equality.
+
+## Smart keys
+
+Regenerate the focused native recording and the seeded batch with the same
+Composer install. The batch independently checks the bytes entering Livewire's
+registered key precompiler, its composed keys, and equivalent rendered HTML.
+It also renders each Rust view with both switches off, then with keys off
+and markers stripped using the recorded edits. Both must match the unregistered
+view.
+
+```sh
+php8.4 conformance/wp66/record-keys.php /path/to/app /path/to/vendor
+python3 -B conformance/wp66/generate-keys.py 66 105000 |
+  php8.4 conformance/wp66/record-keys.php /path/to/app /path/to/vendor --batch \
+  > target/wp66-native/keys-66-105000.jsonl
+OXBLADE_NATIVE_KEY_BATCH="$PWD"/target/wp66-native/keys-66-105000.jsonl \
+  cargo test --locked -p oxblade --lib native_key_batch -- --ignored --nocapture
+```

@@ -22,17 +22,17 @@ pub(crate) fn compile(
     table: &DirectiveTable,
     extensions: &Extensions,
     budget: Option<&RenderBudget>,
-    plan_markers: bool,
+    plan_structural: bool,
 ) -> Result<Arc<Program>> {
-    let markers = table.compile_config.markers().is_some();
+    let structural = table.compile_config.has_structural();
     let track_origins = table.has_regions();
-    let track_revision = track_origins || markers;
-    // Marker registration affects cache identity, not diagnostic locations.
+    let track_revision = track_origins || structural;
+    // Structural registration affects cache identity, not diagnostic locations.
     // Do not cache an unplanned checker program under the rendering config.
     let mut uninstrumented;
-    let table = if markers && !plan_markers {
+    let table = if structural && !plan_structural {
         uninstrumented = table.clone();
-        uninstrumented.compile_config.clear_markers();
+        uninstrumented.compile_config.clear_structural();
         &uninstrumented
     } else {
         table
@@ -47,6 +47,7 @@ pub(crate) fn compile(
         text = Cow::Owned(precompile(&text, table, extensions, budget)?);
     }
     let echo = EchoOptions {
+        memo: None,
         callbacks: &extensions.echo_sources,
         budget,
     };
@@ -143,7 +144,7 @@ pub(crate) fn compile_program(
     table: &DirectiveTable,
     echo: EchoOptions<'_>,
 ) -> Result<Arc<Program>> {
-    let input = (table.has_regions() || table.compile_config.markers().is_some())
+    let input = (table.has_regions() || table.compile_config.has_structural())
         .then(|| compile_input(source, &source.text, None));
     compile_prepared(loader, source, file, table, input, None, |table| {
         Program::compile_with_echo_sources(file, &source.text, table, echo)
@@ -207,7 +208,7 @@ fn compile_prepared(
         return loader.compile_with_config(prepared, file, config, &mut || compile(table));
     };
     let mut resolved;
-    let table = if config.markers().is_some() {
+    let table = if config.has_structural() {
         let resolve = |text| lexer::resolved_marker_views(text, config, loader);
         let views = if let Some(tokens) = tokens {
             // Generated chunks were lexed independently, just as in the
@@ -244,7 +245,7 @@ fn compile_prepared(
     loader.compile_with_config(prepared, file, config, &mut || {
         let mut program = compile(table)?;
         if table.has_regions() {
-            program.revision = Some((input.raw, input.revision));
+            program.set_revision((input.raw, input.revision));
         }
         Ok(program)
     })

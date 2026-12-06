@@ -54,6 +54,7 @@ struct CompileSettings {
     echo_source_hooks: Vec<(&'static str, &'static str)>,
     input_revision: Option<[u8; 32]>,
     markers: Option<crate::extend::MarkerConfig>,
+    keys: Option<crate::extend::KeyConfig>,
 }
 
 // Blade needs a class name and a constructor parameter set before lowering a
@@ -99,6 +100,7 @@ impl CompileConfig {
             echo_source_hooks,
             input_revision,
             markers,
+            keys,
         } = self.0.as_ref();
         let mut hash = blake3::Hasher::new_derive_key("oxblade region compile configuration v1");
         let pair = |hash: &mut blake3::Hasher, (key, value): (&String, &String)| {
@@ -158,12 +160,27 @@ impl CompileConfig {
         if let Some(markers) = markers {
             markers.hash_selection(&mut hash);
         }
+        if let Some(keys) = keys {
+            keys.hash_selection(&mut hash);
+        }
         *hash.finalize().as_bytes()
     }
 
     /// Returns whether this configuration uses the default compilation settings.
     pub fn is_default(&self) -> bool {
         *self.0 == CompileSettings::default()
+    }
+
+    pub(crate) fn has_structural(&self) -> bool {
+        self.0.markers.is_some() || self.0.keys.is_some()
+    }
+
+    pub(crate) fn keys(&self) -> Option<&crate::extend::KeyConfig> {
+        self.0.keys.as_ref()
+    }
+
+    pub(crate) fn set_keys(&mut self, keys: crate::extend::KeyConfig) {
+        Arc::make_mut(&mut self.0).keys = Some(keys);
     }
 
     pub(crate) fn markers(&self) -> Option<&crate::extend::MarkerConfig> {
@@ -175,16 +192,38 @@ impl CompileConfig {
         components: MarkerComponents,
         namespaces: BTreeMap<String, String>,
     ) {
-        if let Some(markers) = &mut Arc::make_mut(&mut self.0).markers {
-            markers.components = Arc::new(components);
-            markers.namespaces = Arc::new(namespaces);
+        let data = Arc::make_mut(&mut self.0);
+        let components = Arc::new(components);
+        let namespaces = Arc::new(namespaces);
+        if let Some(markers) = &mut data.markers {
+            markers.components = components.clone();
+            markers.namespaces = namespaces.clone();
+        }
+        if let Some(keys) = &mut data.keys {
+            keys.components = components;
+            keys.namespaces = namespaces;
+        }
+    }
+
+    pub(crate) fn structural_components(
+        &self,
+    ) -> Option<(&MarkerComponents, &BTreeMap<String, String>)> {
+        if let Some(markers) = self.markers() {
+            Some((&markers.components, &markers.namespaces))
+        } else {
+            self.keys()
+                .map(|keys| (keys.components.as_ref(), keys.namespaces.as_ref()))
         }
     }
 
     pub(crate) fn with_marker_views(&self, views: MarkerComponents) -> Self {
         let mut config = self.clone();
-        if let Some(markers) = &mut Arc::make_mut(&mut config.0).markers {
-            Arc::make_mut(&mut markers.components).extend(views);
+        let data = Arc::make_mut(&mut config.0);
+        if let Some(markers) = &mut data.markers {
+            Arc::make_mut(&mut markers.components).extend(views.clone());
+        }
+        if let Some(keys) = &mut data.keys {
+            Arc::make_mut(&mut keys.components).extend(views);
         }
         config
     }
@@ -193,8 +232,10 @@ impl CompileConfig {
         Arc::make_mut(&mut self.0).markers = Some(markers);
     }
 
-    pub(crate) fn clear_markers(&mut self) {
-        Arc::make_mut(&mut self.0).markers = None;
+    pub(crate) fn clear_structural(&mut self) {
+        let data = Arc::make_mut(&mut self.0);
+        data.markers = None;
+        data.keys = None;
     }
 
     pub(crate) fn inline_directives(&self) -> &BTreeMap<String, bool> {

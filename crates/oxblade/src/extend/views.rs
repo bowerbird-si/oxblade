@@ -107,6 +107,7 @@ impl<L: Loader> Environment<L> {
             &source.text,
             &self.directives,
             EchoOptions {
+                memo: None,
                 callbacks: &self.extensions.echo_sources,
                 budget: None,
             },

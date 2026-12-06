@@ -119,7 +119,7 @@ template and shared input data. CI checks both renders against their expected ou
 engines deliberately differ, the case note explains why.
 
 <!-- kit:counts -->
-952 tests · 6 fuzz targets (counted by `kit readme`)
+980 tests · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Installation and configuration

@@ -9,6 +9,7 @@ use crate::{
 
 #[cfg(test)]
 pub(crate) mod component_fixtures;
+mod keys;
 mod precompiler;
 mod projection;
 use precompiler::{Kind, Statement};
@@ -29,18 +30,27 @@ pub(crate) fn resolved_marker_views(
     config: &crate::loader::CompileConfig,
     loader: &impl crate::loader::Loader,
 ) -> crate::loader::MarkerComponents {
-    let Some(markers) = config
-        .markers()
+    let Some((components, namespaces)) = config
+        .structural_components()
         .filter(|_| config.component_tags_enabled() && may_project_component_tags(source))
     else {
         return Default::default();
     };
-    Projection::resolve_components(source, true, &markers.components, |tag| {
-        projection::marker_anonymous_view(tag, &markers.namespaces, loader)
+    Projection::resolve_components(source, true, components, |tag| {
+        projection::marker_anonymous_view(tag, namespaces, loader)
     })
 }
 
+pub(crate) struct LoopMove {
+    pub(crate) original: usize,
+    pub(crate) text: usize,
+    pub(crate) destination: Span,
+}
+
 pub(crate) struct StructuralEligibility {
+    pub(crate) loop_hooks: Vec<bool>,
+    pub(crate) loop_moves: Vec<LoopMove>,
+    pub(crate) recipes: HashMap<u32, Vec<crate::compile::structural::KeyRecipe>>,
     pub(crate) directives: Vec<bool>,
     pub(crate) prefixes: Vec<bool>,
     pub(crate) suffixes: Vec<bool>,
@@ -54,8 +64,12 @@ pub(crate) fn structural_eligibility(
     source: &str,
     tokens: &[Token],
     table: &DirectiveTable,
+    echo: Option<&crate::parser::EchoMemo>,
 ) -> StructuralEligibility {
     let mut result = StructuralEligibility {
+        loop_hooks: vec![false; tokens.len()],
+        loop_moves: Vec::new(),
+        recipes: HashMap::new(),
         directives: vec![false; tokens.len()],
         prefixes: vec![false; tokens.len()],
         suffixes: vec![false; tokens.len()],
@@ -69,7 +83,7 @@ pub(crate) fn structural_eligibility(
             .is_none_or(|next| next.span.start != tokens[end - 1].span.end)
         {
             // Generated chunks were lexed independently.
-            project_segment(source, &tokens[first..end], table, first, &mut result);
+            project_segment(source, &tokens[first..end], table, first, echo, &mut result);
             first = end;
         }
     }
@@ -81,6 +95,7 @@ fn project_segment(
     tokens: &[Token],
     table: &DirectiveTable,
     base: usize,
+    echo: Option<&crate::parser::EchoMemo>,
     result: &mut StructuralEligibility,
 ) {
     let origin = tokens[0].span.start as usize;
@@ -91,8 +106,8 @@ fn project_segment(
         table.compile_config.component_tags_enabled(),
         table
             .compile_config
-            .markers()
-            .map(|markers| markers.components.as_ref()),
+            .structural_components()
+            .map(|(components, _)| components),
     );
     let text = projection.text.as_ref();
     let offsets: Vec<_> = tokens
@@ -104,9 +119,6 @@ fn project_segment(
         Some(Span::new(tokens[0].span.file, start, start + 1))
     };
     let statements = precompiler::discover(text);
-    if statements.is_empty() {
-        return;
-    }
     let mut tag_text = text.to_vec();
     for token in tokens {
         if let TokenKind::Echo(_, body) | TokenKind::Directive(_, Some(body)) = token.kind
@@ -193,6 +205,23 @@ fn project_segment(
     }
 
     let sites = statement_sites(&tag_text, &statements);
+    if let Some(config) = table.compile_config.keys() {
+        let edits = precompiler::edits_with_mode(text, &statements, &sites, table, true);
+        keys::project(
+            &projection,
+            origin,
+            tokens,
+            &offsets,
+            base,
+            &edits,
+            config,
+            echo,
+            result,
+        );
+    }
+    if table.compile_config.markers().is_none() {
+        return;
+    }
     let edits = precompiler::edits(text, &statements, &sites, table);
     let mut last_close = None;
     for edit in edits.sites() {
@@ -244,7 +273,7 @@ fn project_segment(
         let marker_kind = match kind {
             Kind::Open => MarkerKind::Open,
             Kind::Close => MarkerKind::Close,
-            Kind::Exit => continue, // An exit is only replayed on an executable AST exit.
+            Kind::Empty | Kind::Exit => continue, // An exit is only replayed on an executable AST exit.
         };
         let name = std::str::from_utf8(&text[head + 1..statement.name_end]).ok();
         let unknown = name.is_some_and(|name| table.resolve(name).is_none());
@@ -302,7 +331,9 @@ fn ast_kind(name: &DirectiveName, has_args: bool) -> Option<Kind> {
 }
 
 fn token_at(offsets: &[usize], at: usize) -> usize {
-    offsets.partition_point(|&offset| offset <= at) - 1
+    offsets
+        .partition_point(|&offset| offset <= at)
+        .saturating_sub(1)
 }
 
 fn statement_sites(text: &[u8], statements: &[Statement]) -> Vec<precompiler::Site> {
@@ -609,6 +640,7 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
                     Kind::Open => "open",
                     Kind::Close => "close",
                     Kind::Exit => "exit",
+                    Kind::Empty => unreachable!("bare empty only has key hooks"),
                 };
                 let pair = |range: &std::ops::Range<usize>| [range.start, range.end];
                 serde_json::json!({

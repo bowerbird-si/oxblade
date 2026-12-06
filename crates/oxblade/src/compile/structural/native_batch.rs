@@ -10,7 +10,7 @@ use serde_json::Value as Json;
 
 use crate::{
     engine::{Environment, Limits, Options, RenderBudget, RequestContext},
-    extend::{StructuralInstrumentation, StructuralRender},
+    extend::{MountSelection, StructuralInstrumentation, StructuralRender},
     lexer::ComponentFixtures,
     loader::MemoryLoader,
     region::Registration,
@@ -95,7 +95,13 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
         .authentication(Arc::new(|_| Ok(Value::Bool(false))))
         .authorization(Arc::new(|_| Ok(Value::Bool(false))))
         .structural_instrumentation(
-            StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
+            StructuralInstrumentation::new(Registration::new("probe", "1"))
+                .markers(OPEN, CLOSE)
+                .smart_keys(
+                    MountSelection::default()
+                        .directive("mount")
+                        .observe_attribute("wire:key"),
+                ),
         )?
         .build();
     let run = |markers, strip_for_conformance| {

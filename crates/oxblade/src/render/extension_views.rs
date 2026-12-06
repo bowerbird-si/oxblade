@@ -48,7 +48,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         source: Source,
         mut eval: Evaluator<'a>,
     ) -> Result<String> {
-        self.without_markers(|renderer| renderer.view(&source, &mut eval, None, None))
+        self.without_structural(|renderer| renderer.view(&source, &mut eval, None, None))
             .map(|buffer| buffer.text)
             .map_err(|error| self.diagnostic(error))
     }
@@ -111,8 +111,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let mut eval = self
             .env
             .evaluator(layers, self.request, self.budget.clone());
-        self.without_markers(|renderer| renderer.named_view(name, &source, &mut eval, None, None))
-            .map_err(|error| self.diagnostic(error))?;
+        self.without_structural(|renderer| {
+            renderer.named_view(name, &source, &mut eval, None, None)
+        })
+        .map_err(|error| self.diagnostic(error))?;
         self.sections
             .take_output(&self.budget)
             .map_err(|error| self.diagnostic(error))
@@ -157,7 +159,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         };
         let mut out = Buffer::default();
         let flow = self
-            .component(&component, eval, &mut ViewState::default(), &mut out, span)
+            .component(
+                &component,
+                eval,
+                &mut ViewState::default(),
+                &mut out,
+                (span, None),
+            )
             .map_err(|error| self.diagnostic(at(error, span)))?;
         if flow != Flow::Normal {
             return Err(fault("component flow exceeds enclosing loop depth"));
@@ -178,7 +186,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .env
             .evaluator(layers, self.request, self.budget.clone());
         let entries = eval.entries(items)?;
-        self.without_markers(|renderer| {
+        self.without_structural(|renderer| {
             renderer.each_values((name, binding), entries, empty, &mut eval, &mut out, None)
         })
         .map_err(|error| self.diagnostic(error))?;

@@ -3,8 +3,12 @@
 mod data;
 mod source;
 mod structural;
-pub(crate) use structural::MarkerConfig;
-pub use structural::{StructuralInstrumentation, StructuralRender};
+pub use structural::{
+    AttributeQuote, LoopLeave, LoopPhase, MountSelection, MountSite, ObservedAttribute,
+    StructuralEvent, StructuralFrame, StructuralFrameState, StructuralFrames,
+    StructuralInstrumentation, StructuralLoop, StructuralRender,
+};
+pub(crate) use structural::{FrameFacts, KeyConfig, MarkerConfig, OwnedAttribute};
 mod views;
 
 pub(crate) use source::{compile, compile_program};
@@ -405,11 +409,23 @@ pub struct DirectiveContext<'r, 'a> {
     pub(crate) stacks: StackContext<'r>,
     pub(crate) plain_text: bool,
     pub(crate) body_has_deferred_parent: bool,
+    pub(crate) mount: Option<MountSite<'r>>,
+    pub(crate) structural: Option<&'r FrameFacts>,
 }
 
 type DirectiveHelperCall<'r, 'a> = dyn Fn(&str, Vec<Value<'a>>) -> Result<Value<'a>> + 'r;
 
 impl<'r, 'a> DirectiveContext<'r, 'a> {
+    /// Identifies this directive when selected as a compiled mount site.
+    pub fn mount_site(&self) -> Option<MountSite<'_>> {
+        self.mount
+    }
+
+    /// Returns the read-only frames from before dispatch, when tracking is enabled.
+    pub fn structural_frames(&self) -> Option<StructuralFrames<'_>> {
+        self.structural.map(StructuralFrames)
+    }
+
     /// Identifies the opener of this inline, eager block, or lazy block directive.
     ///
     /// This describes where the directive was compiled, not where its view was called.

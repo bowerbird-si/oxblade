@@ -233,6 +233,7 @@ pub(super) enum Kind {
     Open,
     Close,
     Exit,
+    Empty,
 }
 
 const OPEN: &[&[u8]] = &[
@@ -288,7 +289,7 @@ pub(super) fn classify(spelling: &[u8], table: &DirectiveTable) -> Option<Kind> 
             && !tail[take_while(tail, 5, |b| b.is_ascii_whitespace() || b == 11)..]
                 .starts_with(b"(")
     }) {
-        return None;
+        return Some(Kind::Empty);
     }
     mentions()
         .any(|tail| {
@@ -317,6 +318,8 @@ pub(super) struct Edit {
     pub(super) output: Range<usize>,
     pub(super) bytes: Cow<'static, [u8]>,
     pub(super) close_tag_after: bool,
+    pub(super) loop_hook: bool,
+    at_end: bool,
 }
 
 #[derive(Default)]
@@ -330,6 +333,12 @@ impl EditList {
     pub(super) fn sites(&self) -> impl Iterator<Item = &Edit> {
         self.surviving.iter().map(|&index| &self.applied[index])
     }
+}
+
+fn loop_guard(method: &str) -> String {
+    format!(
+        r"<?php if(\Livewire\Mechanisms\ExtendBlade\ExtendBlade::isRenderingLivewireComponent()): ?><?php \Livewire\Features\SupportCompiledWireKeys\SupportCompiledWireKeys::{method}(); ?><?php endif; ?>"
+    )
 }
 
 struct Rewrite {
@@ -352,6 +361,16 @@ pub(super) fn edits(
     statements: &[Statement],
     sites: &[Site],
     table: &DirectiveTable,
+) -> EditList {
+    edits_with_mode(text, statements, sites, table, false)
+}
+
+pub(super) fn edits_with_mode(
+    text: &[u8],
+    statements: &[Statement],
+    sites: &[Site],
+    table: &DirectiveTable,
+    keys: bool,
 ) -> EditList {
     let mut rewritten = BTreeMap::<usize, Rewrite>::new();
     let mut output = EditList::default();
@@ -452,7 +471,24 @@ pub(super) fn edits(
         let Some(kind) = classify(spelling, table) else {
             continue;
         };
-        let end = if kind == Kind::Close {
+        let names: &[&[u8]] = match kind {
+            Kind::Open => &[b"foreach", b"forelse", b"for", b"while"],
+            Kind::Close => &[b"endforeach", b"endfor", b"endwhile"],
+            Kind::Empty | Kind::Exit => &[],
+        };
+        let loop_hook = keys
+            && (kind == Kind::Empty
+                || spelling.split(|&byte| byte == b'@').skip(1).any(|tail| {
+                    names.iter().any(|name| {
+                        tail.get(..name.len())
+                            .is_some_and(|head| head.eq_ignore_ascii_case(name))
+                            && !tail.get(name.len()).is_some_and(u8::is_ascii_alphabetic)
+                    })
+                }));
+        if (keys && !loop_hook) || (!keys && kind == Kind::Empty) {
+            continue;
+        }
+        let end = if matches!(kind, Kind::Close | Kind::Empty) {
             // PHP's rtrim excludes form feed but includes NUL.
             let size = spelling
                 .iter()
@@ -466,7 +502,9 @@ pub(super) fn edits(
             } else {
                 &subject[end..]
             };
-            if after.first().copied().is_some_and(word) || after.starts_with(CLOSE_GUARD) {
+            if kind == Kind::Close
+                && (after.first().copied().is_some_and(word) || after.starts_with(CLOSE_GUARD))
+            {
                 continue;
             }
             end
@@ -478,6 +516,37 @@ pub(super) fn edits(
             |(window, _)| window.boundary(end),
         );
         let absolute_end = end + overlapping.as_ref().map_or(0, |_| raw.head);
+        if loop_hook {
+            let (before, after) = if kind == Kind::Open {
+                ("openLoop", "startLoopIteration")
+            } else {
+                ("endLoop", "closeLoop")
+            };
+            // Apply the suffix first. The prefix is left of it, so its
+            // input coordinate is unchanged. The two insertions keep the
+            // intervening spelling and any nested writes in the ledger.
+            for (method, at, at_end, boundary) in [
+                (after, absolute_end, true, anchor),
+                (before, raw.head, false, Boundary::authored(raw.head)),
+            ] {
+                let bytes: Cow<'static, [u8]> = Cow::Owned(loop_guard(method).into_bytes());
+                let edit = Edit {
+                    index,
+                    kind,
+                    loop_hook: !at_end,
+                    at_end,
+                    matched: raw.head..anchor.at,
+                    source: boundary.at..boundary.at,
+                    input: at..at,
+                    output: at..at + bytes.len(),
+                    bytes,
+                    close_tag_after: true,
+                };
+                apply(&mut rewritten, &edit, boundary, output.applied.len());
+                output.applied.push(edit);
+            }
+            continue;
+        }
         let (source, input, bytes) = match kind {
             Kind::Open => (
                 raw.head..raw.head,
@@ -498,10 +567,13 @@ pub(super) fn edits(
                     Cow::Owned(exit_replacement(name, args)),
                 )
             }
+            Kind::Empty => continue,
         };
         let edit = Edit {
             index,
             kind,
+            loop_hook: false,
+            at_end: kind == Kind::Close,
             matched: raw.head..anchor.at,
             output: input.start..input.start + bytes.len(),
             input,
@@ -556,7 +628,7 @@ fn apply(rewritten: &mut BTreeMap<usize, Rewrite>, edit: &Edit, anchor: Boundary
         }
         rewritten.insert(start, Rewrite { end, bytes, writes });
     } else {
-        let (at, offset) = if edit.kind == Kind::Close {
+        let (at, offset) = if edit.at_end {
             anchor.rewrite.unwrap_or((start, 0))
         } else {
             (start, 0)

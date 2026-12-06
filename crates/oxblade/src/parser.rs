@@ -10,7 +10,11 @@ use crate::{
     span::{EchoSpans, FileId, Span},
     syntax,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /// A partial syntax tree and all diagnostics encountered while parsing it.
 #[derive(Debug)]
@@ -33,9 +37,12 @@ pub fn parse_tokens(file: FileId, source: &str, tokens: &[Token], errors: Vec<Er
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct EchoOptions<'a> {
+    pub(crate) memo: Option<&'a EchoMemo>,
     pub(crate) callbacks: &'a [EchoSource],
     pub(crate) budget: Option<&'a RenderBudget>,
 }
+
+pub(crate) type EchoMemo = RefCell<HashMap<Span, Expr>>;
 
 pub(crate) fn parse_with_echo_sources(
     file: FileId,
@@ -64,6 +71,7 @@ pub(crate) type StructuralSites = std::collections::HashMap<Span, Boundaries>;
 pub(crate) struct Boundaries {
     pub opener: usize,
     pub closer: Option<usize>,
+    pub transition: Option<usize>,
 }
 
 pub(crate) fn parse_prepared(
@@ -237,6 +245,7 @@ impl Parser<'_> {
                 self.boundaries = Some(Boundaries {
                     opener: self.at - 1,
                     closer: None,
+                    transition: None,
                 });
             }
             if let Some(node) = self.node(token) {
@@ -630,6 +639,9 @@ impl Parser<'_> {
                 kind: TokenKind::Directive(D::Empty, None),
                 ..
             }) => {
+                if let Some(site) = &mut self.boundaries {
+                    site.transition = Some(self.at - 1);
+                }
                 let empty = self.nodes(vec![close.clone()]);
                 self.end(&[close], span);
                 Some(empty)
@@ -1037,6 +1049,11 @@ impl EchoTransforms<'_> {
         if kind != EchoKind::Escaped || self.options.callbacks.is_empty() {
             return syntax::parse_echo_expression(source, body);
         }
+        if let Some(memo) = self.options.memo
+            && let Some(expr) = memo.borrow().get(&body)
+        {
+            return Ok(expr.clone());
+        }
         if self.bytes > MAX_GENERATED_SOURCE_BYTES {
             return Err(echo_source_limit(body));
         }
@@ -1069,13 +1086,17 @@ impl EchoTransforms<'_> {
                 }
             }
         }
-        match rewritten {
+        let expression = match rewritten {
             None => syntax::parse_echo_expression(source, body),
             Some(text) => {
                 self.spans.rewritten.push(body.start..body.end);
                 syntax::parse_echo_source(&text, source, body, &mut self.spans)
             }
+        }?;
+        if let Some(memo) = self.options.memo {
+            memo.borrow_mut().insert(body, expression.clone());
         }
+        Ok(expression)
     }
 }
 

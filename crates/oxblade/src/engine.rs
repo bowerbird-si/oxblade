@@ -1078,7 +1078,7 @@ impl<L: Loader> Environment<L> {
     ) -> Result<PreparedResponse> {
         self.with_view_layers(name, layers, request, |renderer, layers| {
             renderer
-                .response_mode()
+                .response_mode()?
                 .render_prepared(name, layers, fragment)
         })
     }
@@ -1518,7 +1518,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
     fn install_marker_components(&mut self) {
         use crate::loader::{MarkerComponent, MarkerComponents};
 
-        if self.0.directives.compile_config.markers().is_none() {
+        if !self.0.directives.compile_config.has_structural() {
             return;
         }
         let mut components: MarkerComponents = self
@@ -1562,6 +1562,30 @@ impl<L: Loader> EnvironmentBuilder<L> {
 
     /// Builds the environment.
     pub fn build(mut self) -> Environment<L> {
+        if let Some(mut keys) = self.0.directives.compile_config.keys().cloned() {
+            keys.prefixes = self
+                .0
+                .extensions
+                .component_prefixes
+                .keys()
+                .cloned()
+                .collect();
+            keys.exact = self
+                .0
+                .components
+                .keys()
+                .chain(self.0.component_aliases.keys())
+                .cloned()
+                .collect();
+            keys.functions = self
+                .0
+                .extensions
+                .function_directives
+                .keys()
+                .cloned()
+                .collect();
+            self.0.directives.compile_config.set_keys(keys);
+        }
         self.install_condition_check();
         self.install_marker_components();
         self.0

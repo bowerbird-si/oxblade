@@ -97,6 +97,22 @@ fn without_comments(text: &str) -> Option<(String, Vec<(u32, u32)>)> {
     Some((compact, removed))
 }
 
+// Parse logical text assembled from prepared tokens while keeping diagnostic
+// spans in prepared coordinates, even across a deleted comment or expansion.
+pub(crate) fn parse_mapped_expression(
+    source: &str,
+    span: Span,
+    map: impl Fn(Span) -> Span,
+) -> Result<Expr> {
+    let mut parser = Parser::new(source, span, None);
+    for token in &mut parser.tokens {
+        token.span = map(token.span);
+    }
+    let expression = parser.expr(0)?;
+    parser.expect("")?;
+    Ok(expression)
+}
+
 /// Parses a comma-separated directive operand list.
 pub fn parse_arguments(source: &str, span: Span) -> Result<Vec<Expr>> {
     parse_with(source, span, |parser| parser.sequence("", |p| p.expr(0)))

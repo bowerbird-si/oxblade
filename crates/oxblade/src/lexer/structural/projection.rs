@@ -18,13 +18,15 @@ pub(super) enum GeneratedTag {
     SlotEnd,
 }
 
+#[derive(Clone)]
 struct Splice {
     input: Range<usize>,
     output: Range<usize>,
     generated: Option<(usize, GeneratedTag)>,
+    verbatim: Option<Vec<u8>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Pass(Vec<Splice>);
 
 impl Pass {
@@ -64,6 +66,7 @@ impl Splices {
             input: range.clone(),
             output: start..self.text.len(),
             generated: None,
+            verbatim: None,
         });
         self.copied = range.end;
     }
@@ -174,8 +177,28 @@ impl<'a> Projection<'a> {
             } else {
                 edits.replace(&self.text, start..cursor, |out| placeholder(out, raw));
             }
+            if open == b"@verbatim"
+                && let Some(edit) = edits.pass.0.last_mut()
+            {
+                edit.verbatim = Some(self.text[body..end].to_vec());
+            }
         }
         self.apply(edits);
+    }
+
+    pub(super) fn verbatim_at(&self, mut at: usize) -> Option<(&[u8], usize)> {
+        let projected = at;
+        for pass in self.ledger.iter().rev() {
+            let i = pass.0.partition_point(|edit| edit.output.start <= at);
+            if let Some(edit) = i.checked_sub(1).map(|i| &pass.0[i])
+                && at == edit.output.start
+                && let Some(literal) = &edit.verbatim
+            {
+                return Some((literal, projected + edit.output.len()));
+            }
+            at = pass.original_byte(at)?;
+        }
+        None
     }
 
     // @code is an Oxblade extension, not a Blade spelling. Keep Rust code
@@ -215,6 +238,24 @@ impl<'a> Projection<'a> {
         self.apply(edits);
     }
 
+    pub(super) fn after_loop_hooks<'b>(
+        &'b self,
+        edits: &super::precompiler::EditList,
+    ) -> Projection<'b> {
+        let mut projected = Projection {
+            text: Cow::Borrowed(self.text.as_ref()),
+            ledger: self.ledger.clone(),
+        };
+        let mut splices = Splices::default();
+        for edit in edits.sites() {
+            splices.replace(&self.text, edit.source.clone(), |out| {
+                out.extend_from_slice(&edit.bytes)
+            });
+        }
+        projected.apply(splices);
+        projected
+    }
+
     pub(super) fn offset(&self, authored: usize) -> usize {
         self.ledger
             .iter()
@@ -250,7 +291,7 @@ impl<'a> Projection<'a> {
     }
 }
 
-fn php_space(byte: u8) -> bool {
+pub(super) fn php_space(byte: u8) -> bool {
     byte.is_ascii_whitespace() || byte == 11
 }
 

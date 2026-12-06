@@ -18,8 +18,8 @@ use ends::{Ends, Scan};
 #[cfg(test)]
 pub(crate) use structural::component_fixtures::ComponentFixtures;
 pub(crate) use structural::{
-    class_identity, component_parameter, may_project_component_tags, resolved_marker_views,
-    structural_eligibility,
+    StructuralEligibility, class_identity, component_parameter, may_project_component_tags,
+    resolved_marker_views, structural_eligibility,
 };
 
 /// Registered names that extend the built-in directive inventory.

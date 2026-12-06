@@ -27,6 +27,7 @@ fn render_entry(signature: &Signature) -> bool {
                 | "__adapter_prepare_response"
                 | "__adapter_finalize_response"
                 | "into_response"
+                | "into_response_with_extension"
                 | "into_response_bytes"
         )
 }

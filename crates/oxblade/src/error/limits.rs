@@ -105,6 +105,18 @@ limit_diagnostics! {
 const ECHO_SOURCE_LIMIT: (&str, LimitKind) =
     ("echo source transform exceeds 8 MiB", LimitKind::SourceSize);
 
+const MOUNT_ORDINAL_LIMIT: (&str, LimitKind) = ("mount ordinal overflow", LimitKind::SourceSize);
+const STRUCTURAL_LOOP_LIMIT: (&str, LimitKind) =
+    ("structural loop counter overflow", LimitKind::Iterations);
+
+pub(crate) fn mount_ordinal_limit(span: Span) -> Error {
+    Error::new(ErrorKind::Limit, MOUNT_ORDINAL_LIMIT.0, span)
+}
+
+pub(crate) fn structural_loop_limit(span: Span) -> Error {
+    Error::new(ErrorKind::Limit, STRUCTURAL_LOOP_LIMIT.0, span)
+}
+
 pub(crate) fn echo_source_limit(span: Span) -> Error {
     Error::new(ErrorKind::Limit, ECHO_SOURCE_LIMIT.0, span)
 }
@@ -129,8 +141,14 @@ pub(super) fn classify(message: &str) -> Option<LimitKind> {
 }
 
 fn lookup(message: &str) -> Option<LimitKind> {
-    if message == ECHO_SOURCE_LIMIT.0 {
-        return Some(ECHO_SOURCE_LIMIT.1);
+    for (diagnostic, kind) in [
+        ECHO_SOURCE_LIMIT,
+        MOUNT_ORDINAL_LIMIT,
+        STRUCTURAL_LOOP_LIMIT,
+    ] {
+        if message == diagnostic {
+            return Some(kind);
+        }
     }
     if let Some(context) = message
         .strip_prefix("view '")

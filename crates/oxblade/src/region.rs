@@ -788,7 +788,7 @@ impl<L: Loader> Environment<L> {
         let request = RegionEntry::copy_request(request, budget)?;
         let renderer = Renderer::new(self, &request);
         let renderer = if response {
-            renderer.response_mode()
+            renderer.response_mode()?
         } else {
             renderer
         };

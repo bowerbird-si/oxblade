@@ -83,6 +83,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     error
                 }
             })?;
+            let program = program.for_render(self.structural_render.is_some())?;
             if program.revision != Some((selection.source_revision, selection.revision)) {
                 return Err(invalid_selection());
             }
@@ -99,7 +100,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let mut out = Buffer::default();
             self.invoke_region(
                 Call {
-                    owner: &program,
+                    owner: program,
                     body,
                     selection: Some(selection),
                     state: state.clone(),
@@ -200,7 +201,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let double_encode = self.env.options.double_encode;
             let mut render = |scope, prologue: Option<&mut Prologue<'_, 'a>>| {
                 self.region_body(
-                    call.owner,
+                    (call.owner, mode),
                     call.body,
                     call.directive_source,
                     call.state.clone(),
@@ -240,7 +241,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 
     fn region_body(
         &mut self,
-        owner: &Program,
+        (owner, mode): (&Program, RegionMode),
         body: &RegionProgram,
         directive_source: &DirectiveSource<'_>,
         mut state: RegionState,
@@ -284,7 +285,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let slots = mem::take(&mut self.slots);
         let component_data = mem::take(&mut self.component_data);
         let translation_replacements = self.translation_replacements.take();
-        let result = self.without_markers(|renderer| {
+        let mut run = |renderer: &mut Self| {
             let mut out = renderer.buffers.pop().unwrap_or_default();
             out.region_output = true;
             let mut view = ViewState {
@@ -305,7 +306,17 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     parents: buffer.parents,
                     budget: renderer.budget.identity(),
                 })
-        });
+        };
+        let result = if mode == RegionMode::Standalone {
+            // A selected response may observe facts from its owning program,
+            // but region callbacks still receive a clean RenderedBody.
+            let marker_config = self.marker_config.take();
+            let result = run(self);
+            self.marker_config = marker_config;
+            result
+        } else {
+            self.without_structural(run)
+        };
         self.translation_replacements = translation_replacements;
         self.component_data = component_data;
         self.slots = slots;
@@ -326,7 +337,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 mod tests {
     use super::*;
     use crate::{
-        engine::{Environment, RequestContext},
+        engine::{Environment, Limits, RenderBudget, RequestContext},
         loader::MemoryLoader,
         region::Registration,
     };
@@ -371,6 +382,77 @@ mod tests {
             TokenKind::Directive(DirectiveName::RegionOpen(..), Some(args))
                 if args.slice(source) == Some("'x'")
         ));
+    }
+
+    #[test]
+    fn selected_response_uses_the_owning_programs_mount_sequence() -> Result<()> {
+        use crate::extend::{
+            MountSelection, StructuralFrameState, StructuralInstrumentation, StructuralRender,
+        };
+        use std::sync::Mutex;
+
+        let selected = Arc::new(Mutex::new(None));
+        let env = Environment::builder(MemoryLoader::new().view(
+            "page",
+            "@mount|@part() wire:key=\"selected\" @mount @endpart",
+        ))
+        .region_view("page")
+        .region_fn("part", "endpart", Registration::new("test.regions", "1"), {
+            let selected = selected.clone();
+            move |region| {
+                let mut saved = selected.lock().unwrap();
+                *saved = region.selection().cloned();
+                drop(saved);
+                let body = region.render_body_plain(Default::default())?;
+                region.out().write_body(body)
+            }
+        })?
+        .structural_instrumentation(
+            StructuralInstrumentation::new(Registration::new("test.keys", "1")).smart_keys(
+                MountSelection::default()
+                    .directive("mount")
+                    .observe_attribute("wire:key"),
+            ),
+        )?
+        .directive_fn("mount", |_, out, cx| {
+            if let Some(site) = cx.mount_site() {
+                assert_eq!(site.source_identity(), "page");
+                assert_eq!(site.ordinal(), 1);
+                assert!(cx.structural_frames().is_some_and(|frames| {
+                    frames
+                        .root_to_current()
+                        .last()
+                        .is_some_and(|frame| frame.attribute().is_some())
+                }));
+                out.raw("observed")
+            } else {
+                Ok(())
+            }
+        })?
+        .build();
+
+        env.render("page", Default::default())?;
+        let selection = selected.lock().unwrap().take().unwrap();
+        let request = RequestContext {
+            budget: Some(
+                RenderBudget::new(Limits::default()).with_extension(
+                    StructuralRender::new()
+                        .frames(true)
+                        .frame_state(StructuralFrameState::new()),
+                ),
+            ),
+            ..RequestContext::default()
+        };
+        let state = RegionState::default();
+        let clean = env.render_region(&selection, &state, &request)?;
+        assert!(!clean.contains("observed"));
+        let response = Renderer::new(&env, &request)
+            .response_mode()?
+            .prepare_region(&selection, &state, false)?;
+        let response = response.into_clean_text();
+        assert!(response.contains("observed"));
+        assert_eq!(response.replace("observed", ""), clean);
+        Ok(())
     }
 
     #[test]

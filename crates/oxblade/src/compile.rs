@@ -20,7 +20,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     eval::{FormatPiece, format_pieces},
     lexer::{self, DirectiveTable, Mode, Token, TokenKind},
-    parser::{self, EchoOptions, Parsed, StructuralSites},
+    parser::{self, EchoMemo, EchoOptions, Parsed, StructuralSites},
     span::{EchoSpans, FileId},
 };
 
@@ -38,6 +38,7 @@ pub struct Program {
     pub(crate) read_only: bool,
     pub(crate) read_only_layout: Option<usize>,
     pub(crate) projected_component: bool,
+    framed: Option<Box<Result<Program>>>,
     pub(crate) row_programs: std::collections::HashMap<crate::span::Span, RowProgram>,
 }
 
@@ -54,10 +55,7 @@ impl Program {
         echo: EchoOptions<'_>,
     ) -> Result<Self> {
         let lexed = lexer::lex(file, source, directives, Mode::Template);
-        let enabled = directives.compile_config.markers().is_some();
-        let parsed =
-            parser::parse_prepared(file, source, &lexed.tokens, lexed.errors, echo, enabled);
-        Self::from_parsed(source, directives, &lexed.tokens, parsed)
+        Self::build(file, source, directives, &lexed.tokens, echo, lexed.errors)
     }
 
     /// Returns the parsed template after compilation, including generated directive bodies.
@@ -72,9 +70,59 @@ impl Program {
         tokens: &[Token],
         echo: EchoOptions<'_>,
     ) -> Result<Self> {
-        let enabled = directives.compile_config.markers().is_some();
-        let parsed = parser::parse_prepared(file, source, tokens, Vec::new(), echo, enabled);
-        Self::from_parsed(source, directives, tokens, parsed)
+        Self::build(file, source, directives, tokens, echo, Vec::new())
+    }
+
+    fn build(
+        file: FileId,
+        source: &str,
+        directives: &DirectiveTable,
+        tokens: &[Token],
+        echo: EchoOptions<'_>,
+        errors: Vec<Error>,
+    ) -> Result<Self> {
+        let structural = directives.compile_config.has_structural();
+        let memo = EchoMemo::default();
+        let echo = EchoOptions {
+            memo: (directives.compile_config.keys().is_some() && !echo.callbacks.is_empty())
+                .then_some(&memo),
+            ..echo
+        };
+        let parsed = parser::parse_prepared(file, source, tokens, errors, echo, structural);
+        let eligibility = structural
+            .then(|| lexer::structural_eligibility(source, tokens, directives, echo.memo));
+        let framed = eligibility
+            .as_ref()
+            .and_then(|sites| structural::framed_tokens(sites, tokens, &parsed.0.template.nodes));
+        let mut program = Self::from_parsed(source, directives, tokens, parsed, eligibility)?;
+        if let Some(tokens) = framed {
+            let mut parsed = parser::parse_prepared(file, source, &tokens, Vec::new(), echo, true);
+            parsed.1 = program.echo_spans.clone();
+            let sites = lexer::structural_eligibility(source, &tokens, directives, echo.memo);
+            program.framed = Some(Box::new(Self::from_parsed(
+                source,
+                directives,
+                &tokens,
+                parsed,
+                Some(sites),
+            )));
+        }
+        Ok(program)
+    }
+
+    pub(crate) fn for_render(&self, frames: bool) -> Result<&Self> {
+        if let (true, Some(framed)) = (frames, &self.framed) {
+            framed.as_ref().as_ref().map_err(Clone::clone)
+        } else {
+            Ok(self)
+        }
+    }
+
+    pub(crate) fn set_revision(&mut self, revision: ([u8; 32], [u8; 32])) {
+        self.revision = Some(revision);
+        if let Some(Ok(framed)) = self.framed.as_deref_mut() {
+            framed.revision = Some(revision);
+        }
     }
 
     fn from_parsed(
@@ -82,13 +130,15 @@ impl Program {
         directives: &DirectiveTable,
         tokens: &[Token],
         (mut parsed, echo_spans, sites): (Parsed, Option<Arc<EchoSpans>>, StructuralSites),
+        eligibility: Option<lexer::StructuralEligibility>,
     ) -> Result<Self> {
-        let enabled = directives.compile_config.markers().is_some();
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
         let mut walk = Walk {
-            planner: enabled.then(|| structural::Planner::new(source, tokens, sites, directives)),
+            planner: eligibility.map(|eligibility| {
+                structural::Planner::new(tokens, sites, &directives.compile_config, eligibility)
+            }),
             loops: None,
         };
         walk.nodes(&mut parsed.template.nodes)?;
@@ -108,6 +158,7 @@ impl Program {
             },
             echo_spans,
             revision: None,
+            framed: None,
             read_only: read_only::nodes(&parsed.template.nodes),
             read_only_layout: read_only::layout(&parsed.template.nodes),
             projected_component: read_only::projected_component(&parsed.template.nodes),
@@ -178,6 +229,9 @@ impl Walk<'_> {
             }
             previous_echo = matches!(item.kind, NodeKind::Echo(..)).then_some(item.span.end);
             self.node(item)?;
+            if let Some(planner) = &mut self.planner {
+                planner.after(item)?;
+            }
         }
         Ok(())
     }

@@ -14,3 +14,4 @@
   statement matching and Blade precompiler preparation (MIT). [Native precompiler](https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportMorphAwareBladeCompilation/SupportMorphAwareBladeCompilation.php)
   [Blade compiler](https://github.com/laravel/framework/blob/v13.39.0/src/Illuminate/View/Compilers/BladeCompiler.php)
   [Component and slot compiler](https://github.com/laravel/framework/blob/v13.39.0/src/Illuminate/View/Compilers/ComponentTagCompiler.php)
+  [Smart-key precompiler](https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportCompiledWireKeys/SupportCompiledWireKeys.php)
