@@ -437,7 +437,7 @@ impl RenderBudget {
         self.region_facts.as_deref()?.downcast_ref()
     }
 
-    /// Attaches a stack and once store to the request that receives this budget.
+    /// Attaches a stack and once store, with optional sections, to this request budget.
     ///
     /// Clones of the supplied [`RenderState`] share that store. This does not reset
     /// the budget counters. Put the result in [`RequestContext::budget`].
@@ -818,7 +818,7 @@ impl<'a> RequestContext<'a> {
             .and_then(|value| value.downcast_ref()))
     }
 
-    /// Returns the attached stack and once store, or `None` for render-local state.
+    /// Returns the attached render state, or `None` to keep all captures render-local.
     ///
     /// See [`RenderBudget::with_render_state`] and the [`RenderState`] example.
     pub fn render_state(&self) -> Option<&RenderState> {

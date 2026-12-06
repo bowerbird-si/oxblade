@@ -1,4 +1,4 @@
-//! Executes view programs with per-render layout, stack and component state.
+//! Executes view programs with per-render state and optional request-owned captures.
 
 pub mod components;
 mod debug;
@@ -7,6 +7,7 @@ pub(crate) mod errors;
 mod extension_views;
 mod read_only;
 mod regions;
+mod sections;
 pub(crate) mod stacks;
 
 use std::{
@@ -110,6 +111,7 @@ struct Layout<'p> {
     span: Span,
 }
 
+use sections::SectionStore;
 use stacks::{OnceSite, StackContext, StackStore};
 
 pub(crate) struct Renderer<'e, 'a, L> {
@@ -126,7 +128,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     included: HashMap<String, Rc<Source>>,
     component_targets: HashMap<String, components::Target>,
     frames: Vec<Frame>,
-    sections: IndexMap<String, Buffer>,
+    sections: SectionStore<'e>,
     stacks: StackStore,
     stack_sources: HashMap<FileId, [u8; 32]>,
     fragments: IndexMap<String, String>,
@@ -148,6 +150,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let (budget, constrained_budget) =
             env.prepare_budget(request.budget.as_ref(), env.options.limits);
         let work_scope = budget.enter_work_scope();
+        let render_state = request.render_state();
         Self {
             env,
             request,
@@ -162,8 +165,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             included: HashMap::new(),
             component_targets: HashMap::new(),
             frames: Vec::new(),
-            sections: IndexMap::new(),
-            stacks: StackStore::new(request.render_state(), env.plain_text),
+            sections: SectionStore::new(
+                render_state.and_then(|state| state.sections(env.plain_text)),
+            ),
+            stacks: StackStore::new(render_state, env.plain_text),
             stack_sources: HashMap::new(),
             fragments: IndexMap::new(),
             slots: Vec::new(),
@@ -735,10 +740,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 if flow == Flow::CompleteRegion {
                     return Ok(flow);
                 }
-                self.section(&name, captured, end)?;
-                if *end == SectionEnd::Show {
-                    self.write_section(out, &name)?;
-                }
+                self.finish_section(out, &name, captured, end)?;
                 return Ok(flow);
             }
             NodeKind::Block { kind, args, body } => match kind {
@@ -1007,47 +1009,24 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(first)
     }
 
-    fn write_section(&mut self, out: &mut Buffer, name: &str) -> Result<bool> {
-        let Some(section) = self.sections.get(name) else {
-            return Ok(false);
-        };
-        self.budget.charge_output(section.text.len())?;
-        out.text.push_str(&section.text);
-        Ok(true)
+    fn write_section(&self, out: &mut Buffer, name: &str) -> Result<bool> {
+        self.sections
+            .read(|sections| sections.write(out, name, &self.budget))
     }
 
-    fn section(&mut self, name: &str, capture: Buffer, end: &SectionEnd) -> Result<()> {
-        let Some(existing) = self.sections.get_mut(name) else {
-            self.sections.insert(name.to_owned(), capture);
-            return Ok(());
-        };
-        match end {
-            SectionEnd::Append => {
-                self.budget.charge_output(capture.text.len())?;
-                existing.append_reusing(capture, &mut self.buffers);
+    fn finish_section(
+        &mut self,
+        out: &mut Buffer,
+        name: &str,
+        captured: Buffer,
+        end: &SectionEnd,
+    ) -> Result<()> {
+        self.sections.update(|sections| {
+            sections.define(name, captured, end, &self.budget, &mut self.buffers)?;
+            if *end == SectionEnd::Show {
+                sections.write(out, name, &self.budget)?;
             }
-            SectionEnd::Overwrite => *existing = capture,
-            _ if existing.parents.is_empty() => {}
-            _ => {
-                // Keep the original section until all charges and substitutions succeed.
-                // Charges for any completed writes still belong to this render.
-                let mut merged = Buffer::default();
-                let mut start = 0;
-                for &position in &existing.parents {
-                    let prefix = &existing.text[start..position];
-                    self.budget.charge_output(prefix.len())?;
-                    merged.text.push_str(prefix);
-                    self.budget
-                        .charge_buffer_copy(&capture.text, &capture.parents)?;
-                    merged.append_reusing(capture.clone(), &mut self.buffers);
-                    start = position;
-                }
-                let suffix = &existing.text[start..];
-                self.budget.charge_output(suffix.len())?;
-                merged.text.push_str(suffix);
-                *existing = merged;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }

@@ -209,6 +209,9 @@ impl<L: Loader> Environment<L> {
     }
 
     /// Captures every section using the supplied layers and request facts.
+    ///
+    /// With an opted-in [`crate::engine::RenderState`], returns a metered snapshot
+    /// of all completed sections in the active trust mode without clearing them.
     pub fn render_section_layers<'a>(
         &self,
         name: &str,

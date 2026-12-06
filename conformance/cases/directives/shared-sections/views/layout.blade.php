@@ -1,0 +1,1 @@
+<layout>@section('body')<base/>@show<again>@yield('body')</again><footer>@yield('footer')</footer></layout>

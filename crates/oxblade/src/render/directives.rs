@@ -146,12 +146,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
             }
             HasSection | SectionMissing => {
-                let exists =
-                    self.sections
-                        .get(&self.name_arg(first, eval)?)
-                        .is_some_and(|content| {
-                            !matches!(content.text.trim_matches(library::php_space), "" | "0")
-                        });
+                let name = self.name_arg(first, eval)?;
+                let exists = self.sections.read(|sections| sections.has_content(&name));
                 exists == (condition.kind == HasSection)
             }
             HasStack => {
@@ -751,7 +747,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let source = self.env.loader.load(view)?;
             for (key, value) in entries {
                 if span.is_none() {
-                    self.sections.clear();
+                    self.sections.clear_local();
                     self.stacks.clear_local();
                     self.fragments.clear();
                 }

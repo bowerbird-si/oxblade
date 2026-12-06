@@ -1,0 +1,282 @@
+#![allow(missing_docs, clippy::unwrap_used)]
+
+use std::sync::{Arc, Mutex};
+
+use oxblade::{
+    engine::{Environment, Limits, RenderBudget, RenderState, RequestContext},
+    error::{ErrorKind, Result},
+    loader::{Loader, MemoryLoader},
+    region::{RegionMode, RegionState, Registration},
+    value::{Value, ValueMap},
+};
+
+fn request(state: &RenderState) -> RequestContext<'static> {
+    RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state.clone())),
+        ..Default::default()
+    }
+}
+
+fn render(
+    env: &Environment<impl Loader>,
+    name: &str,
+    request: &RequestContext<'_>,
+) -> Result<String> {
+    env.render_layers(name, [ValueMap::new()], request, None)
+}
+
+#[test]
+fn nested_render_publishes_only_completed_sections_after_opt_in() {
+    let child = Environment::builder(MemoryLoader::new().view(
+        "child",
+        "<child>@yield('x','missing')</child>@section('x')<child-section/>@stop",
+    ))
+    .build();
+    let env = Environment::builder(MemoryLoader::new().view(
+        "parent",
+        "@section('x')@child()@stop<parent>@yield('x')</parent>",
+    ))
+    .directive_fn("child", move |_, out, cx| {
+        out.raw(&render(&child, "child", cx.request())?)
+    })
+    .unwrap()
+    .build();
+
+    for local in [RequestContext::default(), request(&RenderState::new())] {
+        assert_eq!(
+            render(&env, "parent", &local).unwrap(),
+            "<parent><child>missing</child></parent>"
+        );
+    }
+    let shared = request(&RenderState::with_shared_sections());
+    assert_eq!(
+        render(&env, "parent", &shared).unwrap(),
+        "<parent><child-section/></parent>"
+    );
+}
+
+#[test]
+fn plain_text_and_html_publish_independently_on_the_same_handle() {
+    fn assert_traits<
+        T: Send + Sync + Unpin + std::panic::RefUnwindSafe + std::panic::UnwindSafe,
+    >() {
+    }
+    assert_traits::<RenderState>();
+
+    let loader = MemoryLoader::new()
+        .view("producer", "@section('x', unsafe_text)")
+        .view("reader", "@yield('x','missing')");
+    let plain = Environment::builder(loader.clone())
+        .plain_text(true)
+        .build();
+    let html = Environment::builder(loader).build();
+    let state = RenderState::with_shared_sections();
+    let producer = std::thread::spawn({
+        let state = state.clone();
+        move || {
+            let data = [("unsafe_text".into(), Value::string("<script/>"))]
+                .into_iter()
+                .collect();
+            plain
+                .render_layers("producer", [data], &request(&state), None)
+                .unwrap()
+        }
+    });
+    assert_eq!(producer.join().unwrap(), "");
+    let shared = request(&state);
+    assert_eq!(render(&html, "reader", &shared).unwrap(), "missing");
+    let data = [("unsafe_text".into(), Value::string("<em/>"))]
+        .into_iter()
+        .collect();
+    html.render_layers("producer", [data], &shared, None)
+        .unwrap();
+    assert_eq!(render(&html, "reader", &shared).unwrap(), "&lt;em/&gt;");
+    let reader = Environment::builder(MemoryLoader::new().view("reader", "@yield('x')"))
+        .plain_text(true)
+        .build();
+    assert_eq!(render(&reader, "reader", &shared).unwrap(), "<script/>");
+}
+
+#[test]
+fn fragment_and_standalone_region_use_sections_but_not_shared_fragment_output() {
+    let selection = Arc::new(Mutex::new(None));
+    let saved = Arc::clone(&selection);
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "seed",
+                "@fragment('f')<picked/>@endfragment\n@section('x','seed')",
+            )
+            .view(
+                "page",
+                "@part()@yield('x','missing')@section('x')<region/>@overwrite\n@endpart",
+            )
+            .view("consumer", "@yield('x','missing')"),
+    )
+    .region_view("page")
+    .region_fn(
+        "part",
+        "endpart",
+        Registration::new("test.sections", "1"),
+        move |region| {
+            if region.mode() == RegionMode::Inline {
+                *saved.lock().unwrap() = region.selection().cloned();
+            }
+            let body = region.render_body(ValueMap::new(), |_| Ok(()))?;
+            region.out().write_body(body)
+        },
+    )
+    .unwrap()
+    .build();
+
+    let shared = request(&RenderState::with_shared_sections());
+    assert_eq!(
+        env.render_layers("seed", [ValueMap::new()], &shared, Some("f"))
+            .unwrap(),
+        "<picked/>"
+    );
+    assert_eq!(render(&env, "page", &shared).unwrap(), "seed");
+    assert_eq!(render(&env, "consumer", &shared).unwrap(), "<region/>");
+    assert_eq!(
+        env.render_fragment_layers("consumer", [ValueMap::new()], &shared, None)
+            .unwrap(),
+        ""
+    );
+
+    let selection = selection.lock().unwrap().take().unwrap();
+    let region_state = RegionState::default();
+    let ordinary = request(&RenderState::new());
+    assert_eq!(
+        env.render_region(&selection, &region_state, &ordinary)
+            .unwrap(),
+        "missing"
+    );
+    assert_eq!(render(&env, "consumer", &ordinary).unwrap(), "missing");
+    let update = request(&RenderState::with_shared_sections());
+    render(&env, "seed", &update).unwrap();
+    assert_eq!(
+        env.render_region(&selection, &region_state, &update)
+            .unwrap(),
+        "seed"
+    );
+    assert_eq!(render(&env, "consumer", &update).unwrap(), "<region/>");
+}
+
+#[test]
+fn shared_snapshot_is_ordered_metered_and_does_not_drain_the_store() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("first", "@section('x','first')")
+            .view("second", "@section('y')<second/>@stop")
+            .view("empty", "")
+            .view("reader", "@yield('x')@yield('y')"),
+    )
+    .build();
+    let state = RenderState::with_shared_sections();
+    let shared = request(&state);
+    assert_eq!(render(&env, "first", &shared).unwrap(), "");
+    let output = env
+        .render_section_layers("second", [ValueMap::new()], &shared)
+        .unwrap();
+    assert_eq!(
+        output.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["x", "y"]
+    );
+    assert_eq!(output["x"], "first");
+    assert_eq!(output["y"], "<second/>");
+    let limited = RequestContext {
+        budget: Some(
+            RenderBudget::new(Limits {
+                output: 5,
+                ..Limits::default()
+            })
+            .with_render_state(state),
+        ),
+        ..Default::default()
+    };
+    let error = env
+        .render_section_layers("empty", [ValueMap::new()], &limited)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(render(&env, "reader", &shared).unwrap(), "first<second/>");
+}
+
+#[test]
+fn failed_capture_or_parent_merge_does_not_replace_a_completed_section() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("first", "@section('x')<L>@parent</L>@stop")
+            .view("failed", "@section('x'){{ missing }}@overwrite")
+            .view("merge", "@section('x')<P/>@stop")
+            .view("reader", "@yield('x')")
+            .view(
+                "combined",
+                "@include('first')@include('merge')@include('reader')",
+            ),
+    )
+    .build();
+    let state = RenderState::with_shared_sections();
+    let shared = request(&state);
+    render(&env, "first", &shared).unwrap();
+    let limited = RequestContext {
+        budget: Some(
+            RenderBudget::new(Limits {
+                output: 7,
+                ..Limits::default()
+            })
+            .with_render_state(state),
+        ),
+        ..Default::default()
+    };
+    assert!(render(&env, "failed", &shared).is_err());
+    let error = render(&env, "merge", &limited).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(limited.budget.as_ref().unwrap().remaining_output(), 0);
+    assert_eq!(render(&env, "reader", &shared).unwrap(), "<L></L>");
+    render(&env, "merge", &shared).unwrap();
+    assert_eq!(render(&env, "reader", &shared).unwrap(), "<L><P/></L>");
+
+    let remaining = |state| {
+        let budget = RenderBudget::new(Limits::default())
+            .with_work_limit(256)
+            .with_render_state(state);
+        let request = RequestContext {
+            budget: Some(budget.clone()),
+            ..Default::default()
+        };
+        assert_eq!(render(&env, "combined", &request).unwrap(), "<L><P/></L>");
+        (budget.remaining_output(), budget.remaining_work())
+    };
+    assert_eq!(
+        remaining(RenderState::new()),
+        remaining(RenderState::with_shared_sections())
+    );
+}
+
+#[test]
+fn host_render_each_resets_only_local_sections() {
+    let env = Environment::builder(
+        MemoryLoader::new().view("row", "<row>@yield('x','missing')</row>@section('x', item)"),
+    )
+    .build();
+    for (state, expected) in [
+        (RenderState::new(), "<row>missing</row><row>missing</row>"),
+        (
+            RenderState::with_shared_sections(),
+            "<row>missing</row><row>one</row>",
+        ),
+    ] {
+        assert_eq!(
+            env.render_each_layers(
+                "row",
+                Value::List(vec![Value::string("one"), Value::string("two")]),
+                "item",
+                None,
+                [ValueMap::new()],
+                &request(&state),
+            )
+            .unwrap(),
+            expected
+        );
+    }
+}

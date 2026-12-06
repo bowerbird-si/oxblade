@@ -6,7 +6,7 @@ mod values;
 use std::sync::Arc;
 
 use oxblade::{
-    engine::{Environment, Options, RequestContext},
+    engine::{Environment, Limits, Options, RenderBudget, RenderState, RequestContext},
     error::{Error, ErrorKind},
     formatting,
     loader::{Loader, Source, missing_view},
@@ -471,6 +471,35 @@ fn render_case_view<'a>(
     request: &RequestContext<'a>,
     fragment: Option<&str>,
 ) -> oxblade::error::Result<String> {
+    if let Some(views) = case.setup.get("shared_section_views") {
+        let names = views.as_array().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Render,
+                "expected shared section view names",
+                None,
+            )
+        })?;
+        let request = RequestContext {
+            budget: Some(
+                RenderBudget::new(Limits::default())
+                    .with_render_state(RenderState::with_shared_sections()),
+            ),
+            ..request.clone()
+        };
+        let mut output = String::new();
+        for name in names {
+            let name = name.as_str().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Render,
+                    "expected a shared section view name",
+                    None,
+                )
+            })?;
+            output.push_str(&environment.render_layers(name, [data.clone()], &request, None)?);
+        }
+        output.push_str(&environment.render_layers("template", [data], &request, None)?);
+        return Ok(output);
+    }
     if case.setup.get("sections").and_then(Json::as_bool) == Some(true) {
         let sections = environment.render_section_layers("template", [data], request)?;
         return serde_json::to_string(&sections.into_iter().collect::<Vec<_>>())

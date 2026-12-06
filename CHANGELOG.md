@@ -6,6 +6,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Opt in to sharing completed Blade sections across renders in one response with
+  `RenderState::with_shared_sections()`. Sections remain render-local by default (#86).
+
 ## [0.3.4] - 2026-12-06
 
 ### Added
