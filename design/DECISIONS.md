@@ -221,3 +221,7 @@ reason.
 - **2026-12-05, WP63.** [Meter evaluation work](decisions/wp63.md) without adding a field to `Limits`.
 - **2026-12-05, WP65.** Dispatch selected-region renders through the registered Laravel engine
   without executing the caller. See [WP65](decisions/wp65.md).
+- **2026-12-06, restricted policy.** Plan an engine-owned policy for untrusted templates in 0.4:
+  a sealed restricted environment, JSON-only input, an allow-listed language admitted before any
+  of it runs, and bounded compile, preparation, evaluation and diagnostics. See
+  [Restricted policy](decisions/restricted-policy.md).

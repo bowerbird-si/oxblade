@@ -178,6 +178,16 @@ chain. A panic is a bug; report it.
 - **Resource limits are approximate.** They bound output, iterations, depth, expansion and metered engine work, not wall-clock
   time or every intermediate value.
 
+## Untrusted templates (planned for 0.4)
+
+Ordinary environments trust their templates. Rendering templates written by
+untrusted users needs the restricted policy planned for 0.4: a separate sealed
+environment with JSON-only input, an allow-listed language checked before any of
+it runs, and bounds on compilation, preparation, evaluation and diagnostics. It
+protects the server and the data the template was not given; it does not
+sanitise output for browsers. See
+[the restricted policy design](decisions/restricted-policy.md).
+
 ## Testing
 
 - `cargo test -p oxblade --all-features --test wp17_output_safety --test wp17_limits`
