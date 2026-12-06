@@ -13,6 +13,7 @@ use serde_json::Value as Json;
 
 mod array_search;
 mod decode;
+mod numeric;
 pub(super) use decode::{contains_decoded_object, encode_decoded};
 
 pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
@@ -23,6 +24,9 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "numeric_bound" => 1..=1, numeric_bound(args);
         "descending_range" => 2..=2, descending_range(args);
         "numeric_cmp" => 2..=2, numeric_cmp(args);
+        "pos" | "neg" => 1..=1, numeric::arithmetic(name, args);
+        "add" | "sub" | "mul" | "div" | "rem" => 2..=2, numeric::arithmetic(name, args);
+        "rel" => 3..=3, numeric::relation(args);
         "array_search" => 2..=3, array_search::array_search(args);
         "is_numeric" => 1..=1, is_numeric(args.value(0)?, args.limits).map(Value::Bool);
         "array_key_exists" => 2..=2, array_key_exists(args);

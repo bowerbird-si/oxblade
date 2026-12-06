@@ -344,9 +344,65 @@ fn wp49_strict_arithmetic_preserves_runtime_numeric_types() {
         &Config::default(),
     );
     assert_eq!(report.pending, 0, "{output}");
-    assert!(output.contains("{ ![php::intval(__blade_lhs) + php::intval(__blade_rhs)].contains_strict(__blade_other) }"), "{output}");
-    assert!(output.contains("{ ![php::floatval(__blade_lhs) + php::floatval(__blade_rhs)].contains_strict(__blade_other) }"), "{output}");
-    assert!(output.contains("})(first, second, third)"), "{output}");
+    assert_eq!(
+        output,
+        "{{ php::echo(![php::add(first, second)].contains_strict(third)) }}"
+    );
+}
+
+#[test]
+fn wp67_migrated_row_arithmetic_matches_laravel() {
+    check_migrated_fixtures([
+        "issue-31/converted-row-arithmetic",
+        "issue-31/converted-row-non-numeric",
+    ]);
+
+    let input = include_str!(
+        "../../../../conformance/cases/issue-31/converted-row-arithmetic/views/components/zz/rows.blade.php"
+    );
+    let (output, report, _) = migration::migrate(input, "rows.blade.php", &Config::default());
+    assert_eq!(report.pending, 0, "{output}");
+    assert_eq!(
+        output,
+        include_str!(
+            "../../../../conformance/cases/issue-31/converted-row-arithmetic/views/components/zz/rows.blade.html"
+        )
+    );
+}
+
+#[test]
+fn wp67_emits_explicit_php_arithmetic_and_comparisons() {
+    let (output, report, _) = migration::migrate(
+        "{{ $a + $b }} {{ $a - $b }} {{ $a * $b }} {{ $a / $b }} {{ $a % $b }} {{ -$a }} {{ +$b }} \
+         @if($a < $b || $a <= 2 || 1.0 > 2 || '3' >= '2' || $a == 2 || $b != '2.5') yes @endif",
+        "operators.blade.php",
+        &Config {
+            types: [
+                ("a".into(), crate::php::Ty::Int),
+                ("b".into(), crate::php::Ty::String),
+            ]
+            .into(),
+            ..Config::default()
+        },
+    );
+    assert_eq!(report.pending, 0, "{output}");
+    for expected in [
+        "php::add(a, b)",
+        "php::sub(a, b)",
+        "php::mul(a, b)",
+        "php::div(a, b)",
+        "php::rem(a, b)",
+        "php::neg(a)",
+        "php::pos(b)",
+        "php::rel('<', a, b)",
+        "a <= 2",
+        "php::rel('>', 1.0, 2)",
+        "php::rel('>=', '3', '2')",
+        "a == 2",
+        "!php::loose_eq(b, '2.5')",
+    ] {
+        assert!(output.contains(expected), "missing {expected} in {output}");
+    }
 }
 
 #[test]

@@ -571,6 +571,8 @@ fn tiny_output_does_not_hide_traversal_cost() {
         ("full numeric predicate", "php::is_numeric(numeric)", 400),
         ("PHP numeric prefix cast", "php::intval(numeric)", 400),
         ("PHP floating prefix cast", "php::floatval(numeric)", 400),
+        ("PHP numeric arithmetic", "php::add(numeric, 1)", 400),
+        ("PHP numeric ordering", "php::rel('<', numeric, 1)", 400),
         (
             "native range bound",
             "@for(i in numeric..2){{ i }}@endfor",

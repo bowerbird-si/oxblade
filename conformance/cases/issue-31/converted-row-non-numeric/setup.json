@@ -1,0 +1,1 @@
+{"expected_render_error": "expected integer or numeric string range bound, got non-numeric string at issue-31/converted-row-non-numeric/views/components/zz/rows.blade.html:2:14"}

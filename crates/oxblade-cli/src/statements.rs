@@ -134,7 +134,7 @@ impl Translator<'_> {
         }
         let end = match end.ty {
             Ty::Int | Ty::String => end,
-            Ty::Unknown | Ty::PhpValue => {
+            Ty::Unknown | Ty::PhpValue | Ty::Number => {
                 self.warn(format!(
                     "Verify that {} is numeric and does not change during the for-loop.",
                     end.code

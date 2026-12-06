@@ -151,11 +151,12 @@ must not bend Rust towards PHP's oddities. So the plan separates three layers:
 | **The expression language** | Rust | Conditions are `bool`; `7 / 2` is `3`; floats print with Rust's `Display`; `==` is strict; lists are lists; no implicit conversions |
 
 **PHP's language oddities are opt-in and visible.** Truthiness, `7 / 2 == 3.5`, loose `==`, `(int) '12abc'`,
-`echo 0.1 + 0.2` printing `0.3`: none of them are in the language. Each has a function in the `php` module of
-`laravel-rust-format` (our package for PHP's behaviour, tested byte for byte against PHP itself), available
-in templates under PHP's own names: `php::echo(x)`, `php::boolval(x)`, `php::intval(x)`, `php::loose_eq(a, b)`, `php::array_filter(xs)` and so on. The
-migration CLI inserts them only where the types show that Rust's answer would differ from PHP's, so every
-PHP-ism in a migrated template is greppable, and can be removed later by hand once nobody compares bytes.
+`echo 0.1 + 0.2` printing `0.3`: none of them are in the language. Templates use explicit helpers such as
+`php::echo(x)`, `php::boolval(x)`, `php::intval(x)`, `php::loose_eq(a, b)`, and `php::array_filter(xs)`
+from the `laravel-rust-format` bridge. Migrated operators such as `php::sub(a, b)` and
+`php::rel('<', a, b)` use the bridge's PHP numeric types and rules. The migration CLI inserts these
+calls where it cannot prove the native form gives the same answer, so PHP semantics are visible in
+the migrated template.
 
 That keeps both promises: a new template reads like Rust, and a migrated one renders PHP's bytes.
 
@@ -997,9 +998,10 @@ What a migrated template needs from PHP, it gets explicitly, and the CLI decides
 
 | PHP | Migrated Rust Blade |
 | --- | --- |
-| `$a / $b` on integers (PHP gives `3.5` for `7 / 2`) | `a as f64 / b as f64` |
+| `$a / $b` (PHP gives a float for `7 / 2` and an integer for `6 / 2`) | `php::div(a, b)` |
 | `echo` of a computed float (`0.1 + 0.2` prints `0.3`) | `php::echo(0.1 + 0.2)` |
-| `'12.50' + 1` | `php::floatval('12.50') + 1.0` |
+| `'12.50' + 1` | `php::add('12.50', 1)` |
+| `$a < $b` on strings or mixed scalar types | `php::rel('<', a, b)` |
 | `$a == $b` across types, `"01" == "1"` | `php::loose_eq(a, b)` (or `==` when the CLI proves the types match and the values compare alike) |
 | `(int) '12abc'`, `(bool) '0'`, `(string) true` | `php::intval('12abc')`, `php::boolval('0')`, `php::strval(true)` |
 

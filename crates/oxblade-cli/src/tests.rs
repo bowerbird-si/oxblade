@@ -153,7 +153,7 @@ fn mappings_and_types_control_conversion() {
     );
     assert!(output.contains("@if(is_ready && total != 0)"), "{output}");
     assert!(output.contains("icon_tint(camel_name)"), "{output}");
-    assert!(output.contains("php::echo(fee / 10.0)"), "{output}");
+    assert!(output.contains("php::echo(php::div(fee, 10))"), "{output}");
     assert!(output.contains("user.name"), "{output}");
     assert!(output.contains("'alert-danger' => is_error()"), "{output}");
     assert!(

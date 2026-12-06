@@ -81,6 +81,9 @@ pub(crate) enum Ty {
     UnprovenGroupedCollection,
     #[serde(skip)]
     PhpValue,
+    /// A PHP number whose runtime representation may be int or float.
+    #[serde(skip)]
+    Number,
 }
 
 impl Ty {
@@ -236,37 +239,6 @@ pub(crate) const CLOSURE: Issue = Issue(
     "rewrite the callback as a single expression without references or port it to a helper. Oxblade closures cannot preserve these PHP bindings",
 );
 
-struct DynamicArithmetic {
-    lhs: String,
-    rhs: String,
-    operands: String,
-    test: String,
-    integer: String,
-    float: String,
-}
-
-impl DynamicArithmetic {
-    fn lower(&self, operand: impl Fn(&str) -> String, extra: Option<(&str, &str, bool)>) -> String {
-        let (parameters, arguments) = match extra {
-            Some((name, value, true)) => (
-                format!("{name}, {}, {}", self.lhs, self.rhs),
-                format!("{value}, {}", self.operands),
-            ),
-            Some((name, value, false)) => (
-                format!("{}, {}, {name}", self.lhs, self.rhs),
-                format!("{}, {value}", self.operands),
-            ),
-            None => (format!("{}, {}", self.lhs, self.rhs), self.operands.clone()),
-        };
-        format!(
-            "(|{parameters}| if {} {{ {} }} else {{ {} }})({arguments})",
-            self.test,
-            operand(&self.integer),
-            operand(&self.float),
-        )
-    }
-}
-
 pub(crate) struct Value {
     pub(crate) code: String,
     pub(crate) ty: Ty,
@@ -274,7 +246,6 @@ pub(crate) struct Value {
     collection_echo: Option<String>,
     collection_input: Option<String>,
     pub(crate) collection_items: Ty,
-    arithmetic: Option<Box<DynamicArithmetic>>,
 }
 
 impl Value {
@@ -286,7 +257,6 @@ impl Value {
             collection_echo: None,
             collection_input: None,
             collection_items: Ty::Unknown,
-            arithmetic: None,
         }
     }
 
@@ -347,15 +317,13 @@ impl Value {
         if let Some(echo) = self.collection_echo {
             return echo;
         }
-        if let Some(arithmetic) = self.arithmetic {
-            return arithmetic.lower(|value| format!("php::echo({value})"), None);
-        }
         match self.ty {
             Ty::Bool
             | Ty::Float
             | Ty::OptionalBool
             | Ty::OptionalFloat
             | Ty::PhpValue
+            | Ty::Number
             | Ty::Unknown => {
                 format!("php::echo({})", self.code)
             }
@@ -380,6 +348,7 @@ impl Value {
             | Ty::OptionalBool
             | Ty::OptionalFloat
             | Ty::PhpValue
+            | Ty::Number
             | Ty::List
             | Ty::Map
             | Ty::Unknown => "php::echo",
@@ -1078,14 +1047,14 @@ impl<'a> Translator<'a> {
                     Value::new(format!("!({condition})"), Ty::Bool).at(80)
                 }
             }
-            Plus(_) | Negation(_) => {
-                let v = self.numeric(value, None);
-                if matches!(u.operator, Plus(_)) {
-                    v
-                } else {
-                    Value::new(format!("-{}", v.wrap(81)), v.ty).at(80)
-                }
+            Plus(_) if matches!(value.ty, Ty::Int | Ty::Float | Ty::Number) => value,
+            Plus(_) => Value::new(format!("php::pos({})", value.code), Ty::Number),
+            Negation(_)
+                if value.ty == Ty::Float || literal_int(&value).is_some_and(|n| n != i64::MIN) =>
+            {
+                Value::new(format!("-{}", value.wrap(81)), value.ty).at(80)
             }
+            Negation(_) => Value::new(format!("php::neg({})", value.code), Ty::Number),
             IntCast(..) | IntegerCast(..) => self.cast(value, Ty::Int),
             FloatCast(..) | DoubleCast(..) | RealCast(..) => self.cast(value, Ty::Float),
             BoolCast(..) | BooleanCast(..) => Value::new(self.truth(value), Ty::Bool).at(30),
@@ -1119,13 +1088,6 @@ impl<'a> Translator<'a> {
         }
         let function = if ty == Ty::Int { "intval" } else { "floatval" };
         Value::new(format!("php::{function}({})", value.code), ty)
-    }
-
-    fn numeric(&mut self, value: Value, preferred: Option<Ty>) -> Value {
-        if matches!(value.ty, Ty::Int | Ty::Float) && preferred.is_none() {
-            return value;
-        }
-        self.cast(value, preferred.unwrap_or(Ty::Float))
     }
 
     fn php_string(&mut self, value: Value) -> String {
@@ -1187,24 +1149,6 @@ impl<'a> Translator<'a> {
                     return Err(COLLECTION_OBJECT);
                 }
                 let negate = matches!(b.operator, NotIdentical(_));
-                let comparison = match (&left.arithmetic, &right.arithmetic) {
-                    (None, Some(arithmetic)) => Some((arithmetic, &left.code, true)),
-                    (Some(arithmetic), None) => Some((arithmetic, &right.code, false)),
-                    _ => None,
-                };
-                if let Some((arithmetic, other, other_first)) = comparison {
-                    // Keeping the comparison in each branch gives both arms type Bool.
-                    let binding = self.fresh_binding("__blade_other");
-                    let compare = |value: &str| {
-                        if other_first {
-                            strict_comparison(&binding, value, negate)
-                        } else {
-                            strict_comparison(value, &binding, negate)
-                        }
-                    };
-                    let code = arithmetic.lower(compare, Some((&binding, other, other_first)));
-                    return Ok(Value::new(code, Ty::Bool).at(90));
-                }
                 if left.ty != right.ty
                     && matches!(ungroup(b.lhs), Expression::Literal(_))
                     && matches!(ungroup(b.rhs), Expression::Literal(_))
@@ -1251,24 +1195,28 @@ impl<'a> Translator<'a> {
                     )
                     .at(40));
                 }
-                if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
-                    self.warn(format!("Declare operand types for {} in [types]. Rust ordering needs compatible types.", self.raw(b)));
-                }
-                if matches!(left.ty, Ty::Int | Ty::Float)
-                    && matches!(right.ty, Ty::Int | Ty::Float)
-                    && left.ty != right.ty
-                {
-                    left = self.cast(left, Ty::Float);
-                    right = self.cast(right, Ty::Float);
-                }
                 if matches!(b.operator, Spaceship(_)) {
+                    if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
+                        self.warn(format!("Declare operand types for {} in [types]. Rust ordering needs compatible types.", self.raw(b)));
+                    }
+                    if numeric(left.ty) && numeric(right.ty) && left.ty != right.ty {
+                        left = self.cast(left, Ty::Float);
+                        right = self.cast(right, Ty::Float);
+                    }
                     return Ok(Value::new(
                         format!("{}.cmp({}) as i8", left.wrap(90), right.code),
                         Ty::Int,
                     )
                     .at(75));
                 }
-                (self.raw(&b.operator), Ty::Bool, 40)
+                let op = self.raw(&b.operator);
+                if left.ty != right.ty || !numeric(left.ty) {
+                    return Ok(Value::new(
+                        format!("php::rel('{op}', {}, {})", left.code, right.code),
+                        Ty::Bool,
+                    ));
+                }
+                (op, Ty::Bool, 40)
             }
             Equal(_) | NotEqual(_) | AngledNotEqual(_) => {
                 let negated = !matches!(b.operator, Equal(_));
@@ -1315,39 +1263,57 @@ impl<'a> Translator<'a> {
                         "compute the array operation in the view model. Rust numeric operators do not implement PHP array union",
                     ));
                 }
-                if matches!(b.operator, Addition(_) | Subtraction(_) | Multiplication(_))
-                    && matches!(left.ty, Ty::Int | Ty::Unknown | Ty::PhpValue)
-                    && matches!(right.ty, Ty::Int | Ty::Unknown | Ty::PhpValue)
-                    && (left.ty != Ty::Int || right.ty != Ty::Int)
-                {
-                    return Ok(self.dynamic_arithmetic(self.raw(&b.operator), &left, &right));
-                }
-                let ty = if matches!(b.operator, Modulo(_))
-                    || (!matches!(b.operator, Division(_))
-                        && left.ty == Ty::Int
-                        && right.ty == Ty::Int)
-                {
-                    Ty::Int
-                } else {
-                    Ty::Float
+                let op = self.raw(&b.operator);
+                let helper = match b.operator {
+                    Addition(_) => "add",
+                    Subtraction(_) => "sub",
+                    Multiplication(_) => "mul",
+                    Division(_) => "div",
+                    Modulo(_) => "rem",
+                    Exponentiation(_) => {
+                        let ty = if left.ty == Ty::Int && right.ty == Ty::Int {
+                            Ty::Int
+                        } else {
+                            Ty::Float
+                        };
+                        if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
+                            self.warn(format!(
+                                "Declare operand types for {} in [types]. Review how float coercion affects integer precision and numeric strings.",
+                                self.raw(b)
+                            ));
+                        }
+                        left = self.cast(left, ty);
+                        right = self.cast(right, ty);
+                        return Ok(Value::new(
+                            format!("{}.pow({})", left.wrap(90), right.code),
+                            ty,
+                        ));
+                    }
+                    _ => return Err(UNSUPPORTED),
                 };
-                if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
-                    self.warn(format!(
-                        "Declare operand types for {} in [types]. Review how float coercion affects integer precision and numeric strings.",
-                        self.raw(b)
-                    ));
-                }
-                left = self.numeric(left, Some(ty));
-                right = self.numeric(right, Some(ty));
-                if matches!(b.operator, Exponentiation(_)) {
+                let literal_result =
+                    literal_int(&left)
+                        .zip(literal_int(&right))
+                        .and_then(|(left, right)| match b.operator {
+                            Addition(_) => left.checked_add(right),
+                            Subtraction(_) => left.checked_sub(right),
+                            Multiplication(_) => left.checked_mul(right),
+                            _ => None,
+                        });
+                if literal_result.is_none() {
+                    let ty = if matches!(b.operator, Modulo(_)) {
+                        Ty::Int
+                    } else {
+                        Ty::Number
+                    };
                     return Ok(Value::new(
-                        format!("{}.pow({})", left.wrap(90), right.code),
+                        format!("php::{helper}({}, {})", left.code, right.code),
                         ty,
                     ));
                 }
                 (
-                    self.raw(&b.operator),
-                    ty,
+                    op,
+                    Ty::Int,
                     if matches!(b.operator, Addition(_) | Subtraction(_)) {
                         50
                     } else {
@@ -1367,36 +1333,6 @@ impl<'a> Translator<'a> {
             ty,
         )
         .at(precedence))
-    }
-
-    fn dynamic_arithmetic(&mut self, op: &str, left: &Value, right: &Value) -> Value {
-        let lhs = self.fresh_binding("__blade_lhs");
-        let rhs = self.fresh_binding("__blade_rhs");
-        let test = [(&lhs, left.ty), (&rhs, right.ty)]
-            .into_iter()
-            .filter(|(_, ty)| *ty != Ty::Int)
-            .map(|(binding, _)| format!("[{binding}].contains_strict(php::intval({binding}))"))
-            .collect::<Vec<_>>()
-            .join(" && ");
-        self.warn(format!(
-            "Declare numeric operand types in [types] if known. Review numeric string coercion for {} {op} {}.",
-            left.code, right.code,
-        ));
-        let arithmetic = DynamicArithmetic {
-            integer: format!("php::intval({lhs}) {op} php::intval({rhs})"),
-            float: format!("php::floatval({lhs}) {op} php::floatval({rhs})"),
-            lhs,
-            rhs,
-            operands: format!("{}, {}", left.code, right.code),
-            test,
-        };
-        // A prop, binding or helper argument still needs the actual number.
-        // Look up each arm's one value through the dynamic array helper so
-        // both arms type-check without casting the integer to a float.
-        let code = arithmetic.lower(|value| format!("arr::get([{value}], 0)"), None);
-        let mut result = Value::new(code, Ty::PhpValue).at(90);
-        result.arithmetic = Some(Box::new(arithmetic));
-        result
     }
 
     fn concat(&mut self, root: &Binary<'_>) -> Result<Value> {
@@ -1687,6 +1623,14 @@ pub(crate) fn member_name<'a>(member: &ClassLikeMemberSelector<'a>) -> Result<&'
     }
 }
 
+fn literal_int(value: &Value) -> Option<i64> {
+    if value.ty == Ty::Int {
+        value.code.parse().ok()
+    } else {
+        None
+    }
+}
+
 fn strict_comparison(left: &str, right: &str, negate: bool) -> String {
     format!(
         "{}[{left}].contains_strict({right})",
@@ -1715,11 +1659,15 @@ pub(crate) fn branch(a: Ty, b: Ty) -> Ty {
     let php_echo = |ty: Ty| {
         matches!(
             ty,
-            Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat | Ty::PhpValue
+            Ty::Bool | Ty::Float | Ty::OptionalBool | Ty::OptionalFloat | Ty::PhpValue | Ty::Number
         )
     };
     if a == b {
         a
+    } else if a == Ty::Number && matches!(b, Ty::Int | Ty::Float)
+        || b == Ty::Number && matches!(a, Ty::Int | Ty::Float)
+    {
+        Ty::Number
     } else if a.is_php_collection()
         && (b == Ty::None || a.required_collection() == b.required_collection())
     {

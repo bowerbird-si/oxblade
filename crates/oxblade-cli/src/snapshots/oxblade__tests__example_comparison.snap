@@ -96,7 +96,7 @@ EXPECTED
 @endif
 GENERATED (0 TODOs)
 @if (php::boolval(count))
-<p>{{ php::echo(count) }} {{ if count > 1 { 'cities' } else { 'city' } }}</p>
+<p>{{ php::echo(count) }} {{ if php::rel('>', count, 1) { 'cities' } else { 'city' } }}</p>
 @else
 <p>No cities</p>
 @endif
@@ -108,7 +108,7 @@ EXPECTED
 @endforeach
 GENERATED (0 TODOs)
 @foreach (score in scores)
-<li>{{ php::echo(score) }}: {{ if score >= 80 { 'great' } else if score >= 60 { 'good' } else { 'needs work' } }}</li>
+<li>{{ php::echo(score) }}: {{ if php::rel('>=', score, 80) { 'great' } else if php::rel('>=', score, 60) { 'good' } else { 'needs work' } }}</li>
 @endforeach
 
 11.0 The loop variable
@@ -183,7 +183,7 @@ GENERATED (0 TODOs)
 @while (n < 100)<i>{{ n }}</i>@code(n *= 3)@endwhile
 @foreach (id in ids)
 @continue([id].contains_strict(2))
-@break(id > 4)
+@break(php::rel('>', id, 4))
 <u>{{ php::echo(id) }}</u>
 @endforeach
 
@@ -218,7 +218,7 @@ EXPECTED
 @endforeach
 GENERATED (1 TODOs)
 @foreach ((label, votes) in answers)
-<li>{{ php::echo(label) }}: {{ php::echo(round(php::floatval(votes) / php::floatval(total) * 100.0)) }}% ({{ todo('php-function: declare both intdiv operands as int in [types] or precompute the division. Oxblade integer division requires integer operands\nintdiv($votes, 10)') }} tens, {{ php::intval(votes) % 10 }} left)</li>
+<li>{{ php::echo(label) }}: {{ php::echo(round(php::mul(php::div(votes, total), 100))) }}% ({{ todo('php-function: declare both intdiv operands as int in [types] or precompute the division. Oxblade integer division requires integer operands\nintdiv($votes, 10)') }} tens, {{ php::rem(votes, 10) }} left)</li>
 @endforeach
 
 19.0 Building strings
@@ -269,7 +269,7 @@ EXPECTED
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
 GENERATED (1 TODOs)
 <p>{{ todo('collection-method: compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload\n$cities->where(\'country\', \'Portugal\')->sortByDesc(\'score\')->pluck(\'name\')->join(\', \', \' and \')') }}</p>
-<p>{{ php::array_filter(cities, |c| php::boolval(c.score >= 80)).len() }} of {{ cities.len() }} score 80+</p>
+<p>{{ php::array_filter(cities, |c| php::boolval(php::rel('>=', c.score, 80))).len() }} of {{ cities.len() }} score 80+</p>
 
 26.0 Group, key and map with keys
 EXPECTED
@@ -289,7 +289,7 @@ GENERATED (3 TODOs)
 EXPECTED
 <p>Total {{ costs.sum('amount') }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ costs.max('amount') }} · min {{ costs.min('amount') }} · {{ costs.sum(|c| c.amount * 12) }}/year</p>
 GENERATED (0 TODOs)
-<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { arr::get([php::intval(__blade_lhs) * php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) * php::floatval(__blade_rhs)], 0) })(c.amount, 12))) }}/year</p>
+<p>Total {{ php::echo(costs.sum('amount')) }} · average {{ number_format(costs.avg('amount'), 1) }} · max {{ php::echo(costs.max('amount')) }} · min {{ php::echo(costs.min('amount')) }} · {{ php::echo(costs.sum(|c| php::mul(c.amount, 12))) }}/year</p>
 
 28.0 Chunks for a grid
 EXPECTED
@@ -306,8 +306,8 @@ EXPECTED
 <script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
 <script>window.list = @json(nums.filter(|n| n > 1));</script>
 GENERATED (0 TODOs)
-<script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
-<script>window.list = @json(php::array_filter(nums, |n| php::boolval(n > 1)).values());</script>
+<script>window.big = @json(php::array_filter(nums, |n| php::rel('>', n, 1)));</script>
+<script>window.list = @json(php::array_filter(nums, |n| php::boolval(php::rel('>', n, 1))).values());</script>
 
 30.0 first, firstWhere, contains, isEmpty
 EXPECTED
@@ -371,7 +371,7 @@ EXPECTED
 <b class="{{ classes.join(' ') }}">{{ score }}</b>
 GENERATED (0 TODOs)
 @code
-    let tone = match () { _ if score >= 80 => 'ok', _ if score >= 50 => 'warn', _ => 'bad' };
+    let tone = match () { _ if php::rel('>=', score, 80) => 'ok', _ if php::rel('>=', score, 50) => 'warn', _ => 'bad' };
     let mut classes = ['score', 'score-' + tone];
     if php::boolval(highlight) {
         classes.push('is-highlighted');
@@ -443,7 +443,7 @@ EXPECTED
 <x-demo-badge :count="count * 2" />
 GENERATED (0 TODOs)
 <x-demo-badge :$count pill x-show="open" ::class="{ 'is-new': fresh }" />
-<x-demo-badge :count="(|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) { arr::get([php::intval(__blade_lhs) * php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) * php::floatval(__blade_rhs)], 0) })(count, 2)" />
+<x-demo-badge :count="php::mul(count, 2)" />
 
 43.1 Shorthand, Alpine and bare attributes
 EXPECTED
@@ -659,9 +659,9 @@ GENERATED (0 TODOs)
 <section class="cards">
 @forelse (city in cities)
     @code
-        let score = round(php::floatval(city.score) / 10.0, 1);
-        let tone = if score >= 8.0 { 'ok' } else if score >= 6.0 { 'warn' } else { 'bad' };
-        let monthly = (|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { arr::get([php::intval(__blade_lhs) + php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) + php::floatval(__blade_rhs)], 0) })((|__blade_lhs, __blade_rhs| if [__blade_lhs].contains_strict(php::intval(__blade_lhs)) && [__blade_rhs].contains_strict(php::intval(__blade_rhs)) { arr::get([php::intval(__blade_lhs) + php::intval(__blade_rhs)], 0) } else { arr::get([php::floatval(__blade_lhs) + php::floatval(__blade_rhs)], 0) })(php::offset_get(city.costs, 'rent'), php::offset_get(city.costs, 'food')), php::offset_get(city.costs, 'coworking'));
+        let score = round(php::div(city.score, 10), 1);
+        let tone = if php::rel('>=', score, 8) { 'ok' } else if php::rel('>=', score, 6) { 'warn' } else { 'bad' };
+        let monthly = php::add(php::add(php::offset_get(city.costs, 'rent'), php::offset_get(city.costs, 'food')), php::offset_get(city.costs, 'coworking'));
     @endcode
     <article @class(['card', 'card-' + tone, 'is-first' => loop.first]) data-slug="{{ php::echo(city.slug) }}">
         <header>
@@ -674,7 +674,7 @@ GENERATED (0 TODOs)
                 <li>{{ str::headline(item) }} <b>€{{ number_format(price) }}</b></li>
             @endforeach
         </ul>
-        <p class="total">About €{{ number_format(monthly) }} a month ({{ php::echo(round(php::floatval(monthly) / php::floatval(budget) * 100.0)) }}% of your budget)</p>
+        <p class="total">About €{{ number_format(monthly) }} a month ({{ php::echo(round(php::mul(php::div(monthly, budget), 100))) }}% of your budget)</p>
         @if (city.tags.len() != 0)
             <p class="tags">{{ city.tags.map(|_oxblade_item| php::ucfirst(_oxblade_item)).join(' · ') }}</p>
         @endif

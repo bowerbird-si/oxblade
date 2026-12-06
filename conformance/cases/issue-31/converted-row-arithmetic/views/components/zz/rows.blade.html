@@ -1,0 +1,4 @@
+@props(rows = 5)
+@for(i in 0..php::numeric_bound(rows))
+    <i>{{ if php::rel('<', i, php::sub(rows, 1)) { 'more' } else { 'last' } }}</i>
+@endfor
