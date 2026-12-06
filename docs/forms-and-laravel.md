@@ -23,6 +23,7 @@ let app = Application::configure()
                     .routes(routes! {
                         "posts.index" => posts_index,
                         "posts.store" => posts_store,
+                        "posts.update" => posts_update,
                     })
                     .asset_resolver(|path| format!("/assets/{path}"))
                     .allow_config("app.laravel_cloud", |config| config.app.laravel_cloud.into())
