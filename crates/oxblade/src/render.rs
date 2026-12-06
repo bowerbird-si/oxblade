@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 
 use crate::{
     ast::{BlockKind, EchoKind, LoopKind, Node, NodeKind, SectionEnd},
-    compile::{Program, RowOp},
+    compile::{Program, RowOp, structural::MarkerKind},
     engine::{Environment, RequestContext},
     error::{Error, ErrorKind, Frame, LimitDiagnostic, Result},
     eval::{Evaluator, at, equal},
@@ -479,16 +479,24 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         };
         if let NodeKind::Text(text) = &node.kind
             && let Some(program) = state.program
-            && let closers = program.structural.literal_closers(node)
-            && !closers.is_empty()
+            && let markers = program.structural.literal_markers(node)
+            && !markers.is_empty()
         {
             // The parser and compile walk only trim the front of a text node.
             let start = node.span.end as usize - text.len();
             let mut cursor = 0;
-            for &span in closers {
-                let at = span.end as usize - start;
+            for &marker in markers {
+                // For a relocated opener, Blade emits the earlier spelling as
+                // text before the marker and compiles the discovered one after
+                // it. Our text node carries that same spelling at the later
+                // occurrence, so write it before the marker.
+                let at = marker.span.end as usize - start;
                 self.write(out, &text[cursor..at])?;
-                self.marker(out, &config.close, span)?;
+                let bytes = match marker.kind {
+                    MarkerKind::Open => &config.open,
+                    MarkerKind::Close => &config.close,
+                };
+                self.marker(out, bytes, marker.span)?;
                 cursor = at;
             }
             self.write(out, &text[cursor..])?;

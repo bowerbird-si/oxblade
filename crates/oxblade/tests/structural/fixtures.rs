@@ -284,5 +284,57 @@ title='X' >Y</b>",
         "<script>@if(true)X @endif</scr{{-- note --}}ipt>",
         "<script>X </script>",
     ),
+    (
+        "comment-adjacent-opener",
+        "@if(true)@endif{{-- c --}}@if(true)@endif",
+        "«»»",
+    ),
+    (
+        "comment-adjacent-utf8",
+        "é{{-- c --}}@if(true){{ 'X' }}@endif",
+        "é«X»",
+    ),
+    (
+        "relocated-if-open",
+        "X@if(true)@if(true)@endif",
+        "X@if(true)«»",
+    ),
+    (
+        "relocated-if-open-with-body",
+        "X@if(true)@if(true)Y @endif",
+        "X@if(true)«Y »",
+    ),
+    (
+        "relocated-if-open-tag",
+        r#"X@if(true)<i title="@if(true)">Y @endif</i>"#,
+        r#"X<i title="@if(true)">Y »</i>"#,
+    ),
+    (
+        "relocated-close-after-at",
+        "@if(true)X@endif@@endif",
+        "«X@@endif»",
+    ),
+    (
+        "relocated-close-after-at-escaped",
+        "@if(true)X@endif @@endif| @endif",
+        "«X@endif @endif| »",
+    ),
+    // PHP equivalents use variables ($a<!$b), a length call
+    // ($a<\count($rows)), and a call without a leading sigil ($a<Some($x)).
+    (
+        "directive-negated-comparison",
+        "@if(false && a<!b)Y @endif @if(true)X @endif",
+        "«» «X »",
+    ),
+    (
+        "directive-method-comparison",
+        "@if(a<rows.len())Y @endif @if(true)X @endif",
+        "«» «X »",
+    ),
+    (
+        "directive-constructor-comparison",
+        "@if(false && a<Some(x))Y @endif @if(true)X @endif",
+        "« X ",
+    ),
     ("text", "Hello", "Hello"),
 ];

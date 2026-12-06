@@ -590,14 +590,26 @@ checking does not compile marker placements.
 Placement follows Livewire's paired script/style ranges and its lexical tag
 boundary check. Oxblade applies those rules to real parsed Blade sites, not to
 directive-like substrings inside a Rust expression or another directive name.
-Blade comments are deleted before matching, including within raw-text closing
-tags. For a closer whose discovered occurrence differs from the directive
-Blade compiles, the marker stays with the discovered occurrence, even if it
-is literal text in the rendered program. PHP-equivalent expression literals
-remain visible to the tag scan. Only adjacent less-than operators before bare
-Rust identifiers (such as `a<b`, whose PHP variable spelling is `$a<$b`)
-are masked outside strings and comments. Rust code and other
-protected lexer tokens are masked, and oxblade retains its own condition and
+Blade comments are deleted before matching, both for raw-text closing tags and
+for the ASCII word boundary before a directive. An extra `@` escapes a spelling
+only when the first `@` can start the match. If Blade compiles an earlier
+spelling than the one the precompiler discovers, the marker stays with the
+discovered occurrence. A relocated opener emits the repeated literal spelling
+before its marker, matching the native prefix at the discovered spelling.
+When a marker sits between two spellings, Livewire-enabled Blade does not
+relocate the closer across it. That change in which spelling executes is
+outside the same-execution-order contract. Oxblade keeps its parsed execution
+order with markers on or off. Generated chunks keep their independently
+lexed directive boundaries.
+
+PHP-equivalent expression literals remain visible to the tag scan. Outside
+strings and comments, the scan masks `<` in `<name` or `<!name` when `name`
+starts with an ASCII letter, is not `true`, `false` or `None`, and is not
+followed by `(` or `::` after optional whitespace. This covers Rust variables
+and member chains whose PHP spelling starts with `$`, such as `a<b`, `a<!b`
+and `a<rows.len()`. Calls like `a<Some(x)` are left visible because their
+PHP spelling can also look like a tag. Rust code and other protected lexer
+tokens are masked, and oxblade retains its own condition and
 exit-depth semantics. Neither the destination of a capture nor the bytes
 produced by an echo affect this plan.
 
