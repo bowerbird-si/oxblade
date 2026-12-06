@@ -1,6 +1,6 @@
 # WP66 — Structural instrumentation and attribute-bag methods
 
-2026-12-05. GIN-3088. Design only, targeting oxblade **0.3.4**. Start implementation
+2026-12-05. GIN-3088. The initial design targeted oxblade 0.3.4. PR 1 targets 0.3.5. Start implementation
 after 0.3.3 ships. [WP63][work] is a prerequisite for the runtime work below, regardless
 of which release first ships it.
 
@@ -204,7 +204,8 @@ with the eligibility and execution position of the corresponding compiler hook.
 Reuse the lexer/parser's protected ranges, quote/echo/argument and tag-end
 machinery, extending it to expose the required boundary facts for ordinary tag
 interiors and the native script/style exclusion ranges. Where native lexical
-matching differs from HTML interpretation, the pinned precompiler decides.
+matching differs from HTML interpretation, the pinned precompiler decides
+except for the expression masking described under PR 1 implementation boundaries.
 Do not pair sites by requiring both boundaries to qualify, infer DOM parents,
 scan rendered bytes or relocate operations on append or capture forwarding.
 
@@ -575,3 +576,36 @@ migration-preset changes ship from it.
 
 [client-discovery]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10460
 [client-append]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10624
+
+## PR 1 implementation boundaries
+
+The shared compile walk consumes the parser's actual matching tokens. The runtime
+plan is keyed by occurrence spans in the prepared template, including region
+nodes shared with standalone entries. Generated expansions have distinct
+prepared coordinates even when they share one diagnostic origin. A renderer
+entering a shared body uses the defining program to resolve placements.
+Marker settings partition the loader cache. The request flag does not. Static
+checking does not compile marker placements.
+
+Placement follows Livewire's paired script/style ranges and its lexical tag
+boundary check. Oxblade applies those rules to real parsed Blade sites, not to
+directive-like substrings inside a Rust expression or another directive name.
+Echo and directive argument payloads are masked for lexical matching, so
+Rust comparisons such as `a<b` never start a tag. Their outer delimiters are
+retained for tag nesting and dynamic tag names. Unlike Livewire 4.4.11, oxblade
+keeps markers balanced in these cases because masking prevents a string literal
+such as `"<b"` or an apostrophe in an expression inside a tag from changing the
+lexical tag state and suppressing one or both markers. Rust code and other
+protected lexer tokens are masked, and oxblade retains its own condition and
+exit-depth semantics. Neither the destination of a capture nor the bytes
+produced by an echo affect this plan.
+
+The v0.3.3 differential harness runs the same fixture application against the
+published release and this checkout. It compares all conformance cases and the
+marker fixture seeds without registration and with registration under default,
+explicitly disabled and enabled requests. The enabled comparison strips only
+the fixture marker bytes and pins the exact spaces retained when an initial
+comment prevents Blade from trimming a view. Successful corpus renders also
+compare minimum work ceilings with and without registration under the default
+request, which leaves markers off. The checker comparison compares error codes
+and messages independent of order.

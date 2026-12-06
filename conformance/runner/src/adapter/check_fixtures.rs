@@ -109,8 +109,18 @@ fn common_type<'a, 'v: 'a>(values: impl Iterator<Item = &'a Value<'v>>) -> TypeD
 }
 
 /// Checks imported fixture sources with the same application registrations and shape data as rendering.
+#[cfg(test)]
 pub fn fixture_diagnostics(case: &Case) -> Result<Vec<Diagnostic>, String> {
-    with_fixture(case, None, |env, data, _, _| {
+    diagnostics_with_fixture_config(case, Ok)
+}
+
+pub(super) fn diagnostics_with_fixture_config<'case>(
+    case: &'case Case,
+    configure: impl FnOnce(
+        EnvironmentBuilder<CaseLoader<'case>>,
+    ) -> Result<EnvironmentBuilder<CaseLoader<'case>>, String>,
+) -> Result<Vec<Diagnostic>, String> {
+    with_fixture(case, configure, |env, data, _, _| {
         let scope = Scope::from(
             data.iter()
                 .map(|(name, value)| (name.clone(), fixture_type(value)))

@@ -121,6 +121,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
         }
         if !program.projected_component
+            || (self.marker_config.is_some() && !program.structural.is_empty())
             || props.len() != component.attributes.len()
             || !props.iter().all(|prop| {
                 component

@@ -1,6 +1,5 @@
 use oxblade::check::{Diagnostic, DiagnosticKind};
 
-#[cfg(test)]
 use super::*;
 
 #[test]
@@ -64,7 +63,16 @@ fn error_pairs(diagnostics: &[Diagnostic]) -> Vec<(&'static str, &str)> {
 ///
 /// Each expected difference removes one matching error, so repeated or new errors remain.
 pub fn fixture_check_errors(case: &crate::Case) -> Result<Vec<String>, String> {
-    let diagnostics = super::check_fixtures::fixture_diagnostics(case)?;
+    check_errors_with_fixture_config(case, Ok)
+}
+
+pub(crate) fn check_errors_with_fixture_config<'case>(
+    case: &'case Case,
+    configure: impl FnOnce(
+        EnvironmentBuilder<CaseLoader<'case>>,
+    ) -> Result<EnvironmentBuilder<CaseLoader<'case>>, String>,
+) -> Result<Vec<String>, String> {
+    let diagnostics = super::check_fixtures::diagnostics_with_fixture_config(case, configure)?;
     let mut expected = expected_checker_errors(&case.id).to_vec();
     Ok(error_pairs(&diagnostics)
         .into_iter()

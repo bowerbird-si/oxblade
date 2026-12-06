@@ -1,12 +1,14 @@
 //! Configures an oxblade environment equivalent to the fixture application.
 
+#[path = "adapter/helpers.rs"]
 mod helpers;
+#[path = "adapter/values.rs"]
 mod values;
 
 use std::sync::Arc;
 
 use oxblade::{
-    engine::{Environment, Options, RequestContext},
+    engine::{Environment, EnvironmentBuilder, Options, RequestContext},
     error::{Error, ErrorKind},
     formatting,
     loader::{Loader, Source, missing_view},
@@ -139,7 +141,7 @@ impl FixtureDestination {
     }
 }
 
-struct CaseLoader<'a>(&'a Case);
+pub(super) struct CaseLoader<'a>(&'a Case);
 
 impl Loader for CaseLoader<'_> {
     fn load(&self, name: &str) -> oxblade::error::Result<Source> {
@@ -185,10 +187,24 @@ impl Renderer for EnvironmentRenderer {
     }
 }
 
-fn render_at_work_limit(case: &Case, work_limit: Option<usize>) -> Result<Expected, String> {
-    with_fixture(
+/// Renders a fixture with an optional environment work ceiling.
+pub fn render_at_work_limit(case: &Case, work_limit: Option<usize>) -> Result<Expected, String> {
+    render_with_fixture_config(case, work_limit, Ok, |_| {})
+}
+
+pub(super) fn render_with_fixture_config<'case>(
+    case: &'case Case,
+    work_limit: Option<usize>,
+    configure: impl FnOnce(
+        EnvironmentBuilder<CaseLoader<'case>>,
+    ) -> Result<EnvironmentBuilder<CaseLoader<'case>>, String>,
+    request: impl FnOnce(&mut RequestContext<'_>),
+) -> Result<Expected, String> {
+    with_configured_fixture(
         case,
         work_limit,
+        configure,
+        request,
         |environment, data, settings, fragment| match render_case_view(
             environment,
             case,
@@ -223,9 +239,28 @@ fn render_at_work_limit(case: &Case, work_limit: Option<usize>) -> Result<Expect
 }
 
 // Share the actual configured environment and data conversion with the checker test.
-fn with_fixture<T>(
-    case: &Case,
+fn with_fixture<'case, T>(
+    case: &'case Case,
+    configure: impl FnOnce(
+        EnvironmentBuilder<CaseLoader<'case>>,
+    ) -> Result<EnvironmentBuilder<CaseLoader<'case>>, String>,
+    run: impl for<'data> FnOnce(
+        &Environment<CaseLoader<'_>>,
+        ValueMap<'data>,
+        &RequestContext<'data>,
+        Option<&str>,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
+    with_configured_fixture(case, None, configure, |_| {}, run)
+}
+
+fn with_configured_fixture<'case, T>(
+    case: &'case Case,
     work_limit: Option<usize>,
+    configure: impl FnOnce(
+        EnvironmentBuilder<CaseLoader<'case>>,
+    ) -> Result<EnvironmentBuilder<CaseLoader<'case>>, String>,
+    request: impl FnOnce(&mut RequestContext<'_>),
     run: impl for<'data> FnOnce(
         &Environment<CaseLoader<'_>>,
         ValueMap<'data>,
@@ -293,14 +328,14 @@ fn with_fixture<T>(
     if let Some(work_limit) = work_limit {
         builder = builder.work_limit(work_limit);
     }
-    let environment = builder.build();
+    let environment = configure(builder)?.build();
     let request_path = helpers::request_url(setup)
         .split('?')
         .next()
         .unwrap_or_default();
     let fixture = fixture_paginators(&Json::Object(case.data.clone()), request_path)?;
     let runtime = FixturePagination(&environment);
-    let settings = RequestContext {
+    let mut settings = RequestContext {
         locale: locale.map(str::to_owned),
         environment: setup
             .get("environment")
@@ -326,6 +361,7 @@ fn with_fixture<T>(
             .collect(),
         ..Default::default()
     };
+    request(&mut settings);
     let mut data = values::fields_with(fixture.as_object(), Some(&runtime))?;
     for key in case.data.keys() {
         if let Some(Ok(Value::Str(alias))) =
@@ -349,8 +385,10 @@ fn with_fixture<T>(
     run(&environment, data, &settings, fragment)
 }
 
+#[path = "adapter/check_fixtures.rs"]
 mod check_fixtures;
-mod checker;
+#[path = "adapter/checker.rs"]
+pub(super) mod checker;
 pub use checker::fixture_check_errors;
 
 struct FixturePagination<'e, 'case>(&'e Environment<CaseLoader<'case>>);

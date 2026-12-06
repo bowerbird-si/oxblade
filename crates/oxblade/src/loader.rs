@@ -47,12 +47,25 @@ struct CompileSettings {
     prepare_hooks: Vec<(&'static str, &'static str)>,
     precompiler_hooks: Vec<(&'static str, &'static str)>,
     input_revision: Option<[u8; 32]>,
+    markers: Option<crate::extend::MarkerConfig>,
 }
 
 impl CompileConfig {
     /// Returns whether this configuration uses the default compilation settings.
     pub fn is_default(&self) -> bool {
         *self.0 == CompileSettings::default()
+    }
+
+    pub(crate) fn markers(&self) -> Option<&crate::extend::MarkerConfig> {
+        self.0.markers.as_ref()
+    }
+
+    pub(crate) fn set_markers(&mut self, markers: crate::extend::MarkerConfig) {
+        Arc::make_mut(&mut self.0).markers = Some(markers);
+    }
+
+    pub(crate) fn clear_markers(&mut self) {
+        Arc::make_mut(&mut self.0).markers = None;
     }
 
     pub(crate) fn inline_directives(&self) -> &BTreeMap<String, bool> {
