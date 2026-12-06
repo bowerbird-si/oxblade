@@ -55,11 +55,17 @@ View directories are trusted application configuration. Blade and the console co
 follow file and directory symlinks just as Laravel does, including links to shared
 templates outside the configured view directories.
 
-Both console commands report unique files by canonical path. `blade:check` checks each
-file once and shows a discovered view path in its diagnostics. `blade:cache` warms each
-discovered reachable path separately, since Blade's compile cache keys use those paths
-rather than the physical file identity. Discovery stops a directory walk when it revisits
-an ancestor. A finite lookup through a cycle can still be resolved and compiled on demand.
+Like Laravel’s `view:cache`, both console commands walk every configured view root,
+including namespace roots and directories registered with `location` and
+`prepend_location`. They report a broken template even if a higher-priority file
+normally shadows it. Discovery follows directory links and stops only when a branch
+revisits one of its ancestors. Includes still use the renderer’s search order, so a
+finite lookup through a cycle can resolve normally.
+
+Both commands count physical files by device and inode on Unix and by canonical path
+elsewhere. `blade:check` checks each file once and reports a discovered view path.
+`blade:cache` warms discovered path aliases separately because Blade’s compile cache
+is keyed by view path. Paths through a pruned cycle can still be compiled on demand.
 
 ## Forms, CSRF, method spoofing and validation errors
 

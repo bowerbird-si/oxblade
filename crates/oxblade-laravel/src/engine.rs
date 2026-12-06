@@ -532,8 +532,8 @@ impl BladeEngine {
         self.configure(self.translations.configure(builder, config)?)
     }
 
-    // Prepended templates need no framework namespace or entry point to be warmed.
-    pub(crate) fn warm_prepended(&self, config: &Config, path: &Path) -> laravel::Result<()> {
+    // Compile a discovered lexical path without dispatching a framework entry point.
+    pub(crate) fn warm_file(&self, config: &Config, path: &Path) -> laravel::Result<()> {
         let diagnostic = |error| TemplateError::new(message(&error), path).caused_by(error);
         let facts = Arc::new(OnceLock::new());
         let env = self

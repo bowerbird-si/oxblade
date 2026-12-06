@@ -235,10 +235,10 @@ async fn prepended_files_follow_the_same_symlink_policy_as_app_files() {
 }
 
 #[tokio::test]
-async fn console_discovers_theme_only_views_and_checks_the_winning_source() {
+async fn console_discovers_theme_only_views_and_both_override_sources() {
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "resources/views/panel.blade.html", "app");
-    write(root.path(), "first/panel.blade.html", "{{");
+    write(root.path(), "first/panel.blade.html", "lower theme");
     write(root.path(), "second/panel.blade.html", "override");
     write(root.path(), "second/only.blade.html", "@include('panel')");
     let app = app(root.path(), || {
@@ -249,11 +249,11 @@ async fn console_discovers_theme_only_views_and_checks_the_winning_source() {
     app.command("blade:check")
         .await
         .assert_successful()
-        .assert_output_contains("Checked 3 Blade templates");
+        .assert_output_contains("Checked 4 Blade templates");
     app.command("blade:cache")
         .await
         .assert_successful()
-        .assert_output_contains("Compiled 3 Blade templates");
+        .assert_output_contains("Compiled 4 Blade templates");
     app.scope(async || {
         assert!(!laravel::view::exists("only"));
     })
@@ -705,4 +705,119 @@ async fn rendering_and_discovery_follow_links_outside_the_view_root() {
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_self_link_include_resolves_a_shadowed_source_in_the_lower_theme() {
+    use std::os::unix::fs::symlink;
+
+    for (lower, valid) in [("<b>lower</b>", true), ("{{", false)] {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "resources/views/page.blade.html",
+            "@include('item')|@include('again.item')",
+        );
+        write(root.path(), "upper/item.blade.html", "<b>upper</b>");
+        write(root.path(), "lower/item.blade.html", lower);
+        symlink(".", root.path().join("lower/again")).unwrap();
+        let app = app(root.path(), || {
+            BladeEngine::new()
+                .prepend_location("lower")
+                .prepend_location("upper")
+        });
+        let checked = app.command("blade:check").await;
+        let cached = app.command("blade:cache").await;
+        if valid {
+            checked
+                .assert_successful()
+                .assert_output_contains("Checked 3 Blade templates");
+            cached
+                .assert_successful()
+                .assert_output_contains("Compiled 3 Blade templates");
+            app.scope(async || {
+                assert_eq!(
+                    view("page", ()).render().unwrap().as_str(),
+                    "<b>upper</b>|<b>lower</b>"
+                );
+            })
+            .await;
+        } else {
+            checked
+                .assert_failed()
+                .assert_output_contains("lower/item.blade.html");
+            cached
+                .assert_failed()
+                .assert_error_output_contains("lower/item.blade.html");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_broken_shadowed_theme_file_is_checked_and_compiled() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "lower/item.blade.html", "{{");
+    write(root.path(), "upper/item.blade.html", "upper");
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('item')",
+    );
+    let app = app(root.path(), || {
+        BladeEngine::new()
+            .prepend_location("lower")
+            .prepend_location("upper")
+    });
+    app.scope(async || {
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "upper");
+    })
+    .await;
+    app.command("blade:check")
+        .await
+        .assert_failed()
+        .assert_output_contains("lower/item.blade.html");
+    app.command("blade:cache")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("lower/item.blade.html");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hard_links_are_checked_once_and_warmed_under_both_paths() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/card.blade.html", "card");
+    fs::hard_link(
+        root.path().join("resources/views/card.blade.html"),
+        root.path().join("resources/views/tile.blade.html"),
+    )
+    .unwrap();
+    let prepares = Arc::new(AtomicUsize::new(0));
+    let prepare_count = Arc::clone(&prepares);
+    let app = app(root.path(), move || {
+        let count = Arc::clone(&prepare_count);
+        BladeEngine::new().extend(move |builder| {
+            let count = Arc::clone(&count);
+            builder.prepare_source(move |source| {
+                count.fetch_add(1, Ordering::Relaxed);
+                source.to_owned()
+            })
+        })
+    });
+    app.command("blade:check")
+        .await
+        .assert_successful()
+        .assert_output_contains("Checked 1 Blade templates");
+    assert_eq!(prepares.swap(0, Ordering::Relaxed), 1);
+    app.command("blade:cache")
+        .await
+        .assert_successful()
+        .assert_output_contains("Compiled 1 Blade templates");
+    assert_eq!(prepares.load(Ordering::Relaxed), 2);
 }
