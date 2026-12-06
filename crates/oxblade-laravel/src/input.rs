@@ -1,20 +1,25 @@
-use oxblade::error::{Error, ErrorKind, Result};
+use oxblade::{
+    engine::RenderBudget,
+    error::{Error, ErrorKind, Result},
+};
 use serde_json::{Map, Value};
 
 use oxblade::data_json::MAX_DEPTH as MAX_JSON_DEPTH;
 
 enum Children<'a> {
     List(std::slice::Iter<'a, Value>),
-    Map(serde_json::map::Values<'a>),
+    Map(serde_json::map::Iter<'a>),
 }
 
 impl<'a> Iterator for Children<'a> {
-    type Item = &'a Value;
+    type Item = (Option<&'a str>, &'a Value);
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::List(items) => items.next(),
-            Self::Map(fields) => fields.next(),
+            Self::List(items) => items.next().map(|value| (None, value)),
+            Self::Map(fields) => fields
+                .next()
+                .map(|(key, value)| (Some(key.as_str()), value)),
         }
     }
 }
@@ -27,13 +32,32 @@ pub(crate) fn validate_map(fields: &Map<String, Value>) -> Result<()> {
 }
 
 pub(crate) fn validate(value: &Value) -> Result<()> {
+    walk(value, None)
+}
+
+pub(crate) fn charge_json_copy(value: &Value, budget: &RenderBudget) -> Result<()> {
+    walk(value, Some(budget))
+}
+
+// Walk one child at a time so both depth validation and metering can reject
+// an input before cloning it or allocating a work stack as wide as the input.
+fn walk(value: &Value, budget: Option<&RenderBudget>) -> Result<()> {
     let mut path: Vec<Children<'_>> = Vec::new();
-    let mut next = Some(value);
+    let mut next = Some((None::<&str>, value));
     loop {
-        if let Some(value) = next {
+        if let Some((key, value)) = next {
+            if let Some(budget) = budget {
+                budget.charge_work(1)?;
+                if let Some(key) = key {
+                    budget.charge_work(key.len())?;
+                }
+                if let Some(text) = value.as_str() {
+                    budget.charge_work(text.len())?;
+                }
+            }
             let children = match value {
                 Value::Array(values) => Some(Children::List(values.iter())),
-                Value::Object(fields) => Some(Children::Map(fields.values())),
+                Value::Object(fields) => Some(Children::Map(fields.iter())),
                 _ => None,
             };
             if let Some(children) = children {

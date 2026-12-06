@@ -1,8 +1,11 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 use laravel::{config::Config, context::Context};
 use oxblade::{
-    engine::{EnvironmentBuilder, RequestContext},
+    engine::{EnvironmentBuilder, RenderBudget, RequestContext},
     error::{Error, ErrorKind, Result},
     value::{Arg, Object, Value},
 };
@@ -129,7 +132,11 @@ impl HelperFacts {
         }
     }
 
-    pub(crate) fn from_request(request: &RequestContext<'_>) -> Result<Self> {
+    pub(crate) fn from_request(
+        request: &RequestContext<'_>,
+        budget: &RenderBudget,
+    ) -> Result<Self> {
+        let request_json = |value: &Value<'_>| request_json(value, budget);
         let view = request
             .context_attachment::<ForwardedViewFacts>()?
             .or_else(|| {
@@ -142,7 +149,8 @@ impl HelperFacts {
             .session
             .get("_token")
             .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(|token| copy_str(token, budget))
+            .transpose()?;
         let saved_input = match request
             .session
             .get("_old_input")
@@ -155,13 +163,14 @@ impl HelperFacts {
         let current_input = if request.old_input.is_empty() {
             view.and_then(|view| view.current_input.clone())
         } else {
-            Some(Arc::new(facts_map(&request.old_input)?))
+            Some(Arc::new(facts_map(&request.old_input, budget)?))
         };
         let abilities = match request.context_attachment::<crate::Abilities>()? {
             Some(abilities) => {
+                abilities.charge_snapshot(budget)?;
                 Some(serde_json::to_value(abilities).map_err(|error| fault(error.to_string()))?)
             }
-            None => view.and_then(|view| view.abilities.clone()),
+            None => copy_fact(view.and_then(|view| view.abilities.as_ref()), budget)?,
         };
         let features = request
             .context
@@ -169,7 +178,9 @@ impl HelperFacts {
             .map(request_json)
             .transpose()?;
         let features = match view {
-            Some(view) if view.context_features == features => view.features.clone(),
+            Some(view) if view.context_features == features => {
+                copy_fact(view.features.as_ref(), budget)?
+            }
             _ => features,
         };
         let route_alias = request
@@ -178,26 +189,25 @@ impl HelperFacts {
             .map(request_json)
             .transpose()?;
         let route_alias = match view {
-            Some(view) if view.context_route_alias == route_alias => view.route_alias.clone(),
-            _ => route_alias
-                .as_ref()
-                .and_then(Json::as_str)
-                .map(str::to_owned),
-        };
+            Some(view) if view.context_route_alias == route_alias => view.route_alias.as_deref(),
+            _ => route_alias.as_ref().and_then(Json::as_str),
+        }
+        .map(|alias| copy_str(alias, budget))
+        .transpose()?;
 
         // The public bag map projects the unnamed and named default onto one
         // key. Recover their distinct view values only if that key is unchanged.
-        let mut bags = facts_map(&request.errors)?;
+        let mut bags = facts_map(&request.errors, budget)?;
         let errors = match view {
             Some(view) if view.projected_default.as_ref() == bags.get("default") => {
-                if let Some(named) = &view.named_default {
-                    bags.insert("default".into(), named.clone());
+                if let Some(named) = copy_fact(view.named_default.as_ref(), budget)? {
+                    bags.insert("default".into(), named);
                 } else {
                     bags.remove("default");
                 }
-                view.errors.clone()
+                copy_fact(view.errors.as_ref(), budget)?
             }
-            _ => bags.get("default").cloned(),
+            _ => copy_fact(bags.get("default"), budget)?,
         };
         Ok(Self {
             user: request.user.as_ref().map(request_json).transpose()?,
@@ -205,8 +215,11 @@ impl HelperFacts {
             global_abilities: request
                 .abilities
                 .iter()
-                .map(|(name, allowed)| (name.clone(), *allowed))
-                .collect(),
+                .map(|(name, allowed)| {
+                    budget.charge_work(1)?;
+                    Ok((copy_str(name, budget)?, *allowed))
+                })
+                .collect::<Result<_>>()?,
             reject_empty_subject: true,
             features,
             route_alias,
@@ -233,34 +246,68 @@ pub(crate) struct ForwardedViewFacts {
     projected_default: Option<Json>,
 }
 
-fn facts_map(fields: &oxblade::value::ValueMap<'_>) -> Result<Map<String, Json>> {
+fn copy_str(text: &str, budget: &RenderBudget) -> Result<String> {
+    budget.charge_work(text.len())?;
+    Ok(text.to_owned())
+}
+
+fn copy_fact(value: Option<&Json>, budget: &RenderBudget) -> Result<Option<Json>> {
+    value
+        .map(|value| {
+            crate::input::charge_json_copy(value, budget)?;
+            Ok(value.clone())
+        })
+        .transpose()
+}
+
+fn facts_map(
+    fields: &oxblade::value::ValueMap<'_>,
+    budget: &RenderBudget,
+) -> Result<Map<String, Json>> {
     fields
         .iter()
-        .map(|(key, value)| Ok((key.clone(), request_json(value)?)))
+        .map(|(key, value)| Ok((copy_str(key, budget)?, request_json(value, budget)?)))
         .collect()
 }
 
-fn request_json(value: &Value<'_>) -> Result<Json> {
-    encode_json(value).and_then(crate::input::check_owned)
+fn request_json(value: &Value<'_>, budget: &RenderBudget) -> Result<Json> {
+    if let Value::Json(value) = value {
+        crate::input::charge_json_copy(value, budget)?;
+        return Ok((*value).clone());
+    }
+    let text = oxblade::encode::json_with_work(value, budget).map_err(|error| match error {
+        oxblade::encode::EncodeError::WorkLimit => {
+            Error::new(ErrorKind::Limit, error.to_string(), None)
+        }
+        _ => fault(error.to_string()),
+    })?;
+    budget.charge_work(text.len())?;
+    serde_json::from_str(&text)
+        .map_err(|error| fault(error.to_string()))
+        .and_then(crate::input::check_owned)
+}
+
+pub(crate) fn prepared_facts(facts: &OnceLock<HelperFacts>) -> Result<&HelperFacts> {
+    facts
+        .get()
+        .ok_or_else(|| fault("Blade helper facts are not prepared"))
 }
 
 pub(crate) fn register<'a>(
     mut builder: EnvironmentBuilder<FinderLoader<'a>>,
     engine: &BladeEngine,
     config: &Config,
-    facts: &HelperFacts,
+    facts: &Arc<OnceLock<HelperFacts>>,
     #[cfg(feature = "mail")] mail: crate::finder::MailFormat,
 ) -> EnvironmentBuilder<FinderLoader<'a>> {
-    let auth_user = facts.user.clone().map(Arc::new);
-    let guard_snapshot = auth_user.clone();
-    let features = facts.features.clone().unwrap_or_default();
-    let snapshot = facts.abilities.clone().unwrap_or_default();
-    let global_abilities = facts.global_abilities.clone();
-    let reject_empty_subject = facts.reject_empty_subject;
-    let alias = facts.route_alias.clone();
-    let current_input = facts.current_input.clone();
-    let saved_input = facts.saved_input.clone();
-    let token = facts.token.clone();
+    let auth_user = Arc::clone(facts);
+    let guard_snapshot = Arc::clone(facts);
+    let feature_facts = Arc::clone(facts);
+    let policy_facts = Arc::clone(facts);
+    let route_facts = Arc::clone(facts);
+    let input_facts = Arc::clone(facts);
+    let token_facts = Arc::clone(facts);
+    let error_facts = Arc::clone(facts);
     let ability_keys = Arc::clone(&engine.ability_keys);
     let config: Arc<BTreeMap<String, Result<Json>>> = Arc::new(
         engine
@@ -271,22 +318,22 @@ pub(crate) fn register<'a>(
     );
     let routes = Arc::clone(&engine.routes);
     let assets = engine.assets.clone();
-    let errors = facts.errors.clone();
-    let form_errors = facts.form_errors.clone();
 
     builder = builder
         .authentication(Arc::new(move |args| {
-            let user = guard_user(auth_user.as_deref(), args)?;
+            let user = guard_user(prepared_facts(&auth_user)?.user.as_ref(), args)?;
             Ok(Value::Bool(user.is_some()))
         }))
         .helper(
             "auth",
             Arc::new(move |args| {
-                let user = guard_user(guard_snapshot.as_deref(), args)?;
+                let user = guard_user(prepared_facts(&guard_snapshot)?.user.as_ref(), args)?;
                 Ok(Value::object(Auth(user.cloned())))
             }),
         )
         .authorization(Arc::new(move |args| {
+            let facts = prepared_facts(&policy_facts)?;
+            let snapshot = facts.abilities.as_ref().unwrap_or(&Json::Null);
             let (name, subject) = match args {
                 [name] => (string(name)?, None),
                 [name, subject] => (string(name)?, Some(subject)),
@@ -307,22 +354,24 @@ pub(crate) fn register<'a>(
             } else {
                 // Global facts never enter the subject map, even for an
                 // application whose model uses an empty route key.
-                if let Some(allowed) = global_abilities.get(name) {
+                if let Some(allowed) = facts.global_abilities.get(name) {
                     return Ok(Value::Bool(*allowed));
                 }
-                return framework(crate::ability(&snapshot, name, "")).map(Value::Bool);
+                return framework(crate::ability(snapshot, name, "")).map(Value::Bool);
             };
-            if reject_empty_subject && key.is_empty() {
+            if facts.reject_empty_subject && key.is_empty() {
                 return Ok(Value::Bool(false));
             }
-            framework(crate::ability(&snapshot, name, &key)).map(Value::Bool)
+            framework(crate::ability(snapshot, name, &key)).map(Value::Bool)
         }))
         .helper(
             "feature",
             unary("feature", move |name| {
                 Ok(Value::Bool(
-                    features
-                        .get(name)
+                    prepared_facts(&feature_facts)?
+                        .features
+                        .as_ref()
+                        .and_then(|features| features.get(name))
                         .and_then(Json::as_bool)
                         .unwrap_or_default(),
                 ))
@@ -346,10 +395,17 @@ pub(crate) fn register<'a>(
                     [path, default] => (string(path)?, default.clone()),
                     _ => return Err(fault("old expects a field and optional default")),
                 };
-                let value = current_input
+                let facts = prepared_facts(&input_facts)?;
+                let value = facts
+                    .current_input
                     .as_ref()
                     .and_then(|input| input_at(input, path))
-                    .or_else(|| saved_input.as_ref().and_then(|input| input_at(input, path)));
+                    .or_else(|| {
+                        facts
+                            .saved_input
+                            .as_ref()
+                            .and_then(|input| input_at(input, path))
+                    });
                 if let Some(value) = value {
                     crate::input::validate(value)?;
                     Ok(owned_json(value.clone()))
@@ -361,11 +417,13 @@ pub(crate) fn register<'a>(
         .helper(
             "error",
             Arc::new(move |args| {
+                let facts = prepared_facts(&error_facts)?;
                 let (field, errors) = match args {
-                    [field] => (string(field)?, errors.as_ref()),
+                    [field] => (string(field)?, facts.errors.as_ref()),
                     [field, bag] => (
                         string(field)?,
-                        form_errors
+                        facts
+                            .form_errors
                             .as_ref()
                             .and_then(|bags| bag.as_str().and_then(|bag| bags.get(bag))),
                     ),
@@ -385,7 +443,8 @@ pub(crate) fn register<'a>(
         .helper(
             "csrf_token",
             zero("csrf_token", move || {
-                token
+                prepared_facts(&token_facts)?
+                    .token
                     .clone()
                     .map(Value::string)
                     .ok_or_else(|| fault("CSRF requires a session token"))
@@ -394,7 +453,10 @@ pub(crate) fn register<'a>(
         .helper(
             "route_is",
             unary("route_is", move |pattern| {
-                Ok(Value::Bool(crate::route_is(alias.as_deref(), pattern)))
+                Ok(Value::Bool(crate::route_is(
+                    prepared_facts(&route_facts)?.route_alias.as_deref(),
+                    pattern,
+                )))
             }),
         )
         .helper(

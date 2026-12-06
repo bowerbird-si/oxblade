@@ -130,7 +130,30 @@ impl RegionEntry {
     /// the charged response counters or the request is rejected.
     #[doc(hidden)]
     pub fn bind_request<'a>(&self, request: &RequestContext<'a>) -> Result<RequestContext<'a>> {
+        Self::copy_request(request, self.request_budget(request)?)
+    }
+
+    /// Binds and meters the request under the configured adapter environment.
+    #[doc(hidden)]
+    pub fn bind_request_for_render<'a, L: Loader>(
+        &self,
+        environment: &Environment<L>,
+        request: &RequestContext<'a>,
+        defaults: crate::engine::Limits,
+    ) -> Result<RequestContext<'a>> {
         let budget = self.request_budget(request)?;
+        Self::copy_request(request, environment.render_budget(Some(&budget), defaults))
+    }
+
+    fn copy_request<'a>(
+        request: &RequestContext<'a>,
+        budget: RenderBudget,
+    ) -> Result<RequestContext<'a>> {
+        request.charge_copy(&budget)?;
+        budget.charge_work(request.environment.len())?;
+        if let Some(locale) = &request.locale {
+            budget.charge_work(locale.len())?;
+        }
         let mut request = request.bound_owned_inputs().into_owned();
         request.budget = Some(budget);
         Ok(request)
@@ -547,8 +570,8 @@ impl<L: Loader> Environment<L> {
                 None,
             )
         })?;
-        let mut request = request.bound_owned_inputs().into_owned();
-        request.budget = Some(budget.with_ceiling(limits));
+        let budget = self.render_budget(Some(&budget.with_ceiling(limits)), limits);
+        let request = RegionEntry::copy_request(request, budget)?;
         Renderer::new(self, &request).render_region(selection, state, true)
     }
 }

@@ -521,7 +521,9 @@ impl RenderBudget {
         self.work.remaining()
     }
 
-    pub(crate) fn charge_work(&self, amount: usize) -> Result<()> {
+    /// Charges work done by an adapter while preparing a render.
+    #[doc(hidden)]
+    pub fn charge_work(&self, amount: usize) -> Result<()> {
         self.work.charge(amount)
     }
 
@@ -529,6 +531,7 @@ impl RenderBudget {
     // without restarting either ceiling at today's remaining allowance.
     pub(crate) fn inherit_ceiling(&self, charged: &Self) -> Self {
         let mut budget = self.clone();
+        budget.work = self.work.combine(&charged.work);
         let Some(charged) = &charged.ceiling else {
             return budget;
         };

@@ -21,6 +21,21 @@ impl Abilities {
         }
     }
 
+    pub(crate) fn charge_snapshot(
+        &self,
+        budget: &oxblade::engine::RenderBudget,
+    ) -> oxblade::error::Result<()> {
+        for (ability, subjects) in &self.0 {
+            budget.charge_work(1)?;
+            budget.charge_work(ability.len())?;
+            for subject in subjects.keys() {
+                budget.charge_work(1)?;
+                budget.charge_work(subject.len())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Returns a previously checked decision. A missing decision is a render error.
     pub fn allows(&self, name: &str, route_key: &str) -> laravel::Result<bool> {
         self.0

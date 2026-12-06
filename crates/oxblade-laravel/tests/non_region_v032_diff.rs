@@ -264,3 +264,94 @@ async fn markdown_mail_html_wrapper_sees_only_application_markup() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn trusted_fallback_keeps_the_legacy_adapter_output_ceiling() {
+    use laravel::view::Html;
+    use oxblade_laravel::{EachFallback, render_each};
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "row.blade.html", "{{ item }}");
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| {
+                    builder.options(Options {
+                        limits: Limits {
+                            output: 3,
+                            ..Limits::default()
+                        },
+                        ..Options::default()
+                    })
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let html = render_each(
+            "row",
+            json!([]),
+            "item",
+            Some(EachFallback::Html(Html::raw("12345"))),
+        )
+        .unwrap();
+        assert_eq!(html.as_str(), "12345");
+        let error = render_each("row", json!(["12345"]), "item", None).unwrap_err();
+        assert!(
+            error.to_string().contains("output limit exceeded"),
+            "{error}"
+        );
+        println!(
+            "DIFF: repeated HTML fallback {:?}; ordinary row rejected at extension ceiling",
+            html.as_str()
+        );
+    })
+    .await;
+}
+
+#[cfg(feature = "mail")]
+#[tokio::test]
+async fn ordinary_mail_keeps_legacy_output_with_extension_ceiling() {
+    use laravel::view::Html;
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "message.blade.html", "<x-mail::layout />");
+    write(
+        root.path(),
+        "vendor/mail/html/layout.blade.html",
+        &"<p>x</p>".repeat(32),
+    );
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| {
+                    builder.options(Options {
+                        limits: Limits {
+                            output: 1_000,
+                            ..Limits::default()
+                        },
+                        ..Options::default()
+                    })
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let family = "test".repeat(50);
+        let css = format!("p {{ font-family: {family}; }}");
+        let html = view("message", ())
+            .with_html("__oxblade_mail_theme", Html::raw(css))
+            .render()
+            .unwrap();
+        let paragraph = format!("<p style=\"font-family: {family};\">x</p>");
+        let expected = format!(
+            "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.0 Transitional//EN\" \"http://www.w3.org/TR/REC-html40/loose.dtd\">\n<html><body>\n{}\n</body></html>",
+            [paragraph.as_str(); 32].join("\n"),
+        );
+        assert_eq!(html.as_str().len(), 7_558);
+        assert_eq!(html.as_str(), expected);
+        println!("DIFF: ordinary mail with extension ceiling {:?}", html.as_str());
+    }).await;
+}

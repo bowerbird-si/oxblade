@@ -1087,6 +1087,82 @@ async fn selected_preparation_failure_still_spends_the_entry_unit() {
     .await;
 }
 
+#[tokio::test]
+async fn selected_request_copy_and_fact_conversion_spend_inherited_work() {
+    check_selected_preparation_limit(false).await;
+}
+
+#[tokio::test]
+async fn selected_preparation_obeys_the_configured_environment_work_ceiling() {
+    check_selected_preparation_limit(true).await;
+}
+
+async fn check_selected_preparation_limit(limit_environment: bool) {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "@piece()@endpiece");
+    let saved = Saved::default();
+    let updates = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            let updates = updates.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                let updates = updates.clone();
+                let engine = BladeEngine::new();
+                let engine = if limit_environment {
+                    engine.extend(|builder| builder.work_limit(2_000))
+                } else {
+                    engine
+                };
+                entry(engine, saved.clone(), "page", "1", move |region| {
+                    if region.mode() == RegionMode::Standalone {
+                        updates.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(())
+                })
+            }));
+        })
+        .create();
+    app.scope(async || {
+        assert_eq!(mount(&view("page", ())), html(""));
+        let selection = saved.lock().unwrap().take().unwrap();
+        let state = RegionState::default();
+        assert_eq!(
+            render_region_with_request(&selection, &state, &RequestContext::default()).unwrap(),
+            html(""),
+        );
+        let large = json!({"compact": "x".repeat(4_000)});
+        for (key, value) in [
+            // An unconverted context field still costs work to copy.
+            ("unrelated", Value::string("x".repeat(4_000))),
+            // Borrowed JSON is cheap to copy, but converting the feature fact is not.
+            ("features", Value::Json(&large)),
+        ] {
+            let base = RenderBudget::new(Limits::default());
+            let budget = if limit_environment {
+                base
+            } else {
+                base.with_work_limit(2_000)
+            };
+            let request = RequestContext {
+                budget: Some(budget.clone()),
+                context: ValueMap::from([(key.into(), value)]),
+                ..Default::default()
+            };
+            let error = render_region_with_request(&selection, &state, &request).unwrap_err();
+            let error = blade_error(&error);
+            assert_eq!(error.kind, ErrorKind::Limit);
+            assert_eq!(error.message, "render work limit exceeded");
+            if !limit_environment {
+                assert!(budget.remaining_work() < 2_000);
+            }
+            assert_eq!(updates.load(Ordering::Relaxed), 1, "{key}");
+        }
+    })
+    .await;
+}
+
 #[cfg(feature = "mail")]
 #[tokio::test]
 async fn selected_mail_namespace_root_uses_its_original_lookup() {

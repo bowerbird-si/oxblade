@@ -206,6 +206,24 @@ pub fn json(
     encode_json(value, flags, depth, EncodingLimits::UNBOUNDED).map(|(text, _)| text)
 }
 
+/// Encodes an adapter fact while charging the selected render's work allowance.
+#[doc(hidden)]
+pub fn json_with_work(
+    value: &dyn JsonValue,
+    budget: &crate::engine::RenderBudget,
+) -> Result<String, EncodeError> {
+    encode_json(
+        value,
+        None,
+        None,
+        EncodingLimits {
+            work: Some(budget),
+            ..EncodingLimits::UNBOUNDED
+        },
+    )
+    .map(|(text, _)| text)
+}
+
 /// Encode a value as Laravel's `Js::from` (Blade's `@js`).
 ///
 /// Caller flags augment Laravel's required flags. Strings use single quotes, and

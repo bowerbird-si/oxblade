@@ -2739,3 +2739,45 @@ fn precharged_entry_inherits_state_extensions_and_both_ceilings() {
     );
     assert_eq!(bound_budget.remaining_output(), 1);
 }
+
+#[test]
+fn precharged_entry_and_request_keep_the_tighter_work_ceiling_in_both_orders() {
+    for (entry_limit, request_limit) in [(13, 30), (30, 13)] {
+        let budget = RenderBudget::new(Limits::default());
+        let entry = RegionEntry::charge(budget.with_work_limit(entry_limit).with_ceiling(Limits {
+            output: 100,
+            ..Limits::default()
+        }))
+        .unwrap();
+        let request = RequestContext {
+            budget: Some(budget.with_work_limit(request_limit).with_ceiling(Limits {
+                output: 50,
+                ..Limits::default()
+            })),
+            ..Default::default()
+        };
+        let bound = entry.bind_request(&request).unwrap();
+        let bound = bound.budget.unwrap();
+        assert_eq!(bound.remaining_output(), 50);
+        // Copying the default environment consumes 10 units of the tighter allowance.
+        assert_eq!(bound.remaining_work(), 3);
+        assert!(bound.charge_work(4).is_err());
+        bound.charge_work(3).unwrap();
+        assert_eq!(bound.remaining_work(), 0);
+    }
+}
+
+#[test]
+fn precharged_entry_with_zero_work_does_not_regain_it_from_wider_request() {
+    let budget = RenderBudget::new(Limits::default());
+    let entry = RegionEntry::charge(budget.with_work_limit(0)).unwrap();
+    let request = RequestContext {
+        budget: Some(budget),
+        environment: String::new(),
+        ..Default::default()
+    };
+    let bound = entry.bind_request(&request).unwrap();
+    let bound = bound.budget.unwrap();
+    assert_eq!(bound.remaining_work(), 0);
+    assert!(bound.charge_work(1).is_err());
+}

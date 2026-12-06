@@ -410,7 +410,7 @@ impl BladeEngine {
         &self,
         loader: FinderLoader<'a>,
         config: &Config,
-        facts: &HelperFacts,
+        facts: &Arc<OnceLock<HelperFacts>>,
         plain_text: bool,
         mail: MailFormat,
     ) -> oxblade::error::Result<EnvironmentBuilder<FinderLoader<'a>>> {
@@ -629,21 +629,19 @@ impl BladeEngine {
         });
         let saved_snapshot = capture.and_then(|_| saved_input.as_deref().cloned());
         let token_snapshot = capture.and_then(|_| token.clone());
-        let selected_request = selected
-            .as_ref()
-            .map(|selected| selected.entry.bind_request(selected.request))
-            .transpose()?;
-        let facts = if let Some(request) = &selected_request {
-            HelperFacts::from_request(request)?
+        // Configure the builder once, preserving application helper overrides.
+        // Selected facts are installed only after the final work ceiling is known.
+        let facts = Arc::new(if selected.is_some() {
+            OnceLock::new()
         } else {
-            HelperFacts::from_view(
+            OnceLock::from(HelperFacts::from_view(
                 source_layers,
                 &self.auth_user,
                 old_input,
                 saved_input,
                 token,
-            )
-        };
+            ))
+        });
         let builder = self
             .environment_builder(loader, config, &facts, plain_text, mail)
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
@@ -677,13 +675,26 @@ impl BladeEngine {
                 .take()
                 .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
         };
-        if let Some((selected, request)) = selected.zip(selected_request.as_ref()) {
+        if let Some(selected) = selected {
+            let request = selected
+                .entry
+                .bind_request_for_render(&env, selected.request, self.options.limits)
+                .map_err(diagnose)?;
+            let budget = request
+                .budget
+                .as_ref()
+                .ok_or_else(|| fault("missing region budget"))?;
+            let prepared = HelperFacts::from_request(&request, budget).map_err(diagnose)?;
+            facts
+                .set(prepared)
+                .map_err(|_| fault("Blade helper facts are already prepared"))?;
             let rendered = selected
                 .entry
-                .render(&env, selected.selection, selected.state, request)
+                .render(&env, selected.selection, selected.state, &request)
                 .map_err(diagnose)?;
             return Ok(output(Html::raw(rendered)));
         }
+        let facts = helpers::prepared_facts(&facts)?;
 
         if source_layers
             .markup
@@ -742,7 +753,7 @@ impl BladeEngine {
             context: &context,
             environment: config.app.env.as_str(),
             auth_user: &self.auth_user,
-            facts: &facts,
+            facts,
             budget: &budget,
             limits: self.options.limits,
             recorded_locale: replay.map(|data| data.locale.as_deref()),
