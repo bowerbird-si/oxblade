@@ -10,13 +10,13 @@ use std::{
 use laravel::{
     config::Config,
     context::Context,
-    view::{Html, TemplateError, View, ViewFinder},
+    view::{Engine, Html, Template, TemplateError, View, ViewFinder, view},
 };
 use oxblade::{
     engine::{RenderBudget, RequestContext},
     error::{Error, ErrorKind},
     extend::Output,
-    region::{RegionEntry, RegionIdentity, RegionSelection, RegionState},
+    region::{RegionEntry, RegionIdentity, RegionSelection, RegionState, SelectionDescriptor},
 };
 
 /// The result of rendering a Blade view or region with an explicit request.
@@ -102,7 +102,8 @@ pub fn render_view_with_request(
 /// supplied state, request facts and effective budget, including any shared
 /// allowance or attached render state. Both engine and environment limits apply.
 /// Use the same application and engine that minted the selection. Remount after
-/// replacing the engine. A plain-text mount stays plain text on update.
+/// replacing the engine, or re-mint from a [trusted descriptor](remint_region_selection).
+/// A plain-text mount stays plain text on update.
 /// Use [`RequestContext::with_context_attachment`] with a [`crate::Abilities`]
 /// snapshot for subject-specific policy checks. A flat request ability can only answer a global check.
 ///
@@ -141,22 +142,216 @@ pub fn render_region_with_request(
                 .clone()
                 .unwrap_or_else(|| RenderBudget::new(Default::default()))
         },
-        |(engine, _)| engine.region_budget(request),
+        |(engine, _)| engine.region_budget(request.budget.as_ref()),
     );
     let entry = RegionEntry::charge(budget)
         .map_err(|error| TemplateError::new(&error.message, "<Blade region>").caused_by(error))?;
     let Some((engine, finder)) = origin else {
-        return Err(
-            TemplateError::new("missing or stale region selection", "<Blade region>")
-                .caused_by(Error::new(
-                    ErrorKind::Load,
-                    "missing or stale region selection",
-                    None,
-                ))
-                .into(),
-        );
+        return Err(stale_region());
     };
     engine.render_selected(&finder, &config, selection, state, request, entry)
+}
+
+/// Checks that a live selection can still enter its region in this application.
+///
+/// Run this compile-only preflight before dispatching actions for a saved mount.
+/// It runs neither the caller nor the region and evaluates no expressions. A
+/// successful check is not a reservation: rendering rechecks the current source
+/// and can still fail if it changed after the check.
+///
+/// # Errors
+///
+/// Returns the stale-selection load error for an unbound, foreign, missing or
+/// changed selection. Preparation and compilation remain subject to limits.
+pub fn check_region_selection(selection: &RegionSelection) -> laravel::Result<()> {
+    check_selection(selection, None)
+}
+
+/// Checks a live selection while drawing from an existing render allowance.
+///
+/// See [`check_region_selection`] for the preflight and its freshness guarantee.
+pub fn check_region_selection_with_budget(
+    selection: &RegionSelection,
+    budget: &RenderBudget,
+) -> laravel::Result<()> {
+    check_selection(selection, Some(budget))
+}
+
+fn check_selection(
+    selection: &RegionSelection,
+    budget: Option<&RenderBudget>,
+) -> laravel::Result<()> {
+    let config = Context::current().map(|_| laravel::config());
+    let origin = config
+        .as_ref()
+        .and_then(|config| RegionOrigins::current(config, selection));
+    let entry = charge_preflight(origin.as_ref().map(|(engine, _)| engine.as_ref()), budget)?;
+    let (engine, finder) = origin.ok_or_else(stale_region)?;
+    let config = config.ok_or_else(stale_region)?;
+    engine.check_selection(&finder, &config, selection, entry)
+}
+
+/// Re-mints a bound selection using the current application's registered Blade engine.
+///
+/// The trusted descriptor must come from server-side mount state or from a
+/// snapshot authenticated by the host. This only reopens and compiles the
+/// defining source. It does not evaluate expressions, run the region callback,
+/// or render any view. No prior render in the current application is needed.
+///
+/// # Errors
+///
+/// Returns the existing stale-selection load error outside a Laravel application,
+/// without a directly registered Blade engine, or if the catalogue, revisions,
+/// configuration or entry no longer match. Resource limit errors are preserved.
+pub fn remint_region_selection(
+    descriptor: &SelectionDescriptor,
+) -> laravel::Result<RegionSelection> {
+    remint(descriptor, None)
+}
+
+/// Re-mints a trusted descriptor while drawing from an existing render allowance.
+///
+/// As with [`remint_region_selection`], the current engine and environment also
+/// apply their limits. An attempt charges one expansion unit and meters work
+/// before hashing or compiling the source.
+pub fn remint_region_selection_with_budget(
+    descriptor: &SelectionDescriptor,
+    budget: &RenderBudget,
+) -> laravel::Result<RegionSelection> {
+    remint(descriptor, Some(budget))
+}
+
+fn remint(
+    descriptor: &SelectionDescriptor,
+    budget: Option<&RenderBudget>,
+) -> laravel::Result<RegionSelection> {
+    let config = Context::current().map(|_| laravel::config());
+    let registered = config.as_ref().and_then(RegisteredBlade::current);
+    let entry = charge_preflight(
+        registered.as_ref().map(|registered| registered.0.as_ref()),
+        budget,
+    )?;
+    let registered = registered.ok_or_else(stale_region)?;
+    let config = config.ok_or_else(stale_region)?;
+    let finder = registered.finder().ok_or_else(stale_region)?;
+    let engine = &registered.0;
+    let (selection, identity) = engine.remint(&finder, &config, descriptor, entry)?;
+    RegionOrigins::record(&config, &finder, identity, &Arc::downgrade(engine));
+    Ok(selection)
+}
+
+fn charge_preflight(
+    engine: Option<&crate::BladeEngine>,
+    budget: Option<&RenderBudget>,
+) -> laravel::Result<RegionEntry> {
+    let budget = engine.map_or_else(
+        || {
+            budget
+                .cloned()
+                .unwrap_or_else(|| RenderBudget::new(Default::default()))
+        },
+        |engine| engine.region_budget(budget),
+    );
+    RegionEntry::charge(budget).map_err(|error| {
+        TemplateError::new(&error.message, "<Blade region>")
+            .caused_by(error)
+            .into()
+    })
+}
+
+fn stale_region() -> laravel::Error {
+    let message = "missing or stale region selection";
+    TemplateError::new(message, "<Blade region>")
+        .caused_by(Error::new(ErrorKind::Load, message, None))
+        .into()
+}
+
+// Only the framework's `blade.html` slot holds a strong reference to this
+// wrapper. A provider or command may keep the underlying engine alive after
+// an override, but that cannot authorize the probe.
+pub(crate) struct RegisteredBlade(pub(crate) Arc<crate::BladeEngine>);
+
+type RegisteredApp = (Weak<Config>, Weak<RegisteredBlade>);
+static REGISTRATIONS: Mutex<Vec<RegisteredApp>> = Mutex::new(Vec::new());
+
+impl RegisteredBlade {
+    pub(crate) const PROBE_NAMESPACE: &str = "oxblade-internal-finder";
+    const PROBE_VIEW: &str = "oxblade-internal-finder::borrow";
+
+    pub(crate) fn record(app: &Arc<Config>, slot: &Weak<Self>) {
+        if slot.strong_count() == 0 {
+            return;
+        }
+        let mut registrations = REGISTRATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        registrations.retain(|(app, slot)| app.strong_count() > 0 && slot.strong_count() > 0);
+        registrations.push((Arc::downgrade(app), slot.clone()));
+    }
+
+    fn current(app: &Arc<Config>) -> Option<Arc<Self>> {
+        let app = Arc::downgrade(app);
+        let registrations = REGISTRATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        registrations.iter().find_map(|(registered_app, slot)| {
+            registered_app
+                .ptr_eq(&app)
+                .then(|| slot.upgrade())
+                .flatten()
+        })
+    }
+
+    // Laravel 0.2 only lends out its finder during dispatch. This fixed-name
+    // probe borrows it without opening a source or entering Blade. Only call
+    // it after proving that this wrapper still owns the framework's Blade slot.
+    fn finder(&self) -> Option<Arc<ViewFinder>> {
+        let probe = view(Self::PROBE_VIEW, ());
+        let result = Rc::new(Cell::new(None));
+        let pending = PendingFinder {
+            target: LiveViewIdentity::of(&probe),
+            engine: std::ptr::from_ref(self),
+            result: Rc::clone(&result),
+        };
+        let _restore = RestoreFinder(PENDING_FINDER.with(|slot| slot.replace(Some(pending))));
+        let _ = probe.render().ok()?;
+        result.take()
+    }
+}
+
+impl Engine for RegisteredBlade {
+    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        if template.name() != Self::PROBE_VIEW {
+            return self.0.render(template);
+        }
+        let pending = PENDING_FINDER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|pending| {
+                std::ptr::eq(pending.engine, self) && pending.target.matches(template.name())
+            }) {
+                slot.take()
+            } else {
+                None
+            }
+        });
+        let pending = pending.ok_or_else(stale_region)?;
+        pending.result.set(Some(Arc::clone(template.finder())));
+        Ok(Html::raw(""))
+    }
+}
+
+struct PendingFinder {
+    target: LiveViewIdentity,
+    engine: *const RegisteredBlade,
+    result: Rc<Cell<Option<Arc<ViewFinder>>>>,
+}
+
+thread_local! {
+    static PENDING_FINDER: RefCell<Option<PendingFinder>> = const { RefCell::new(None) };
+}
+
+struct RestoreFinder(Option<PendingFinder>);
+
+impl Drop for RestoreFinder {
+    fn drop(&mut self) {
+        PENDING_FINDER.with(|slot| slot.replace(self.0.take()));
+    }
 }
 
 // Only a directly registered BladeEngine can record a mount. This registry is
