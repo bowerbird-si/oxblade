@@ -2380,16 +2380,16 @@ region pair may reuse names from an earlier region registration.
   its package bindings nor the application’s shared view layers. Without a definite
   binding of the same name, the checker treats the request user as possibly absent.
   Use `user ?? "guest"` or guard the read with `isset(user)`.
-- `Region::selection` yields a storable selector only for a trusted catalogue key registered
-  at boot with `region_view`. Keep that value in trusted mount state, distinct from
-  application tokens received over the wire. `Environment::render_region` checks the mode,
-  then reopens the key and checks its revision, kind and entry. Equivalent core environments
-  can reopen a selection by default. Hosts can opt in to origin binding with
-  `EnvironmentBuilder::bind_region_selections`, which requires a remount after an environment
-  is rebuilt. The Laravel adapter binds selections during explicit responses only.
-  Ordinary Laravel renders keep the unbound selectors from v0.3.3, which the
-  adapter's update path rejects. Missing, stale or foreign bound selections are
-  load errors. The diagnostic filename, including `<inline>` on
+- `Region::selection` yields the legacy unbound selector only for a trusted catalogue key
+  registered at boot with `region_view`. Keep selectors in trusted mount state, distinct
+  from application tokens received over the wire. `Environment::render_region` reopens
+  the key and checks its revision, kind and entry. Equivalent unbound core environments
+  can reopen a legacy selector. Hosts can opt in to `Region::bound_selection` with
+  `EnvironmentBuilder::bind_region_selections`; this checks the origin and output mode
+  and requires a remount after the environment is rebuilt. The Laravel adapter supplies
+  bound selections during eligible explicit renders only and accepts only those on its
+  update path. Missing, stale or foreign selections are load errors. The diagnostic
+  filename, including `<inline>` on
   raw strings, is never used as a loader key. Catalogue keys must resolve to current source bytes. An opaque
   anonymous component lookup cannot issue a selector. An explicit component alias can
   supply a known key. In Laravel, `render_region_with_request` uses the application's

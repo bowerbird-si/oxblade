@@ -15,8 +15,7 @@ fi
 fixture=crates/oxblade-laravel/tests/non_region_v032_diff.rs
 export CARGO_INCREMENTAL=0 PCRE2_SYS_STATIC=1
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-mkdir -p "$root/target"
-scratch=$(mktemp -d "$root/target/laravel-diff.XXXXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oxblade-laravel-diff.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/released"
 git -C "$root" archive "$release" | tar -xf - -C "$scratch/released"
@@ -29,7 +28,7 @@ run() {
     local source=$1 name=$2 target=$3
     if ! (cd "$source" && CARGO_TARGET_DIR="$target" \
         nice -n 10 flock "$HOME/.cache/oxblade-build.lock" \
-        cargo test --locked -j 2 -p oxblade-laravel --all-features \
+        timeout "${OXBLADE_DIFF_TIMEOUT:-600}" cargo test --locked -j 2 -p oxblade-laravel --all-features \
         --test non_region_v032_diff --test wp11_abilities -- --nocapture --test-threads=1) \
         > "$scratch/$name.log" 2>&1; then
         cat "$scratch/$name.log"
@@ -40,6 +39,7 @@ run() {
 }
 
 run "$scratch/released" released "$scratch/released-target"
-run "$root" head "$root/target"
+rm -rf -- "$scratch/released-target"
+run "$root" head "${CARGO_TARGET_DIR:-$HOME/.cache/oxwire-target}"
 diff -u "$scratch/released.out" "$scratch/head.out"
 printf '%s and head match for all %s adapter probes.\n' "$release" "$(wc -l < "$scratch/head.out")"

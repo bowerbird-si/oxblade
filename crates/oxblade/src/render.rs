@@ -113,7 +113,7 @@ struct Layout<'p> {
 use stacks::{OnceSite, StackContext, StackStore};
 
 pub(crate) struct Renderer<'e, 'a, L> {
-    pub(crate) mint_region_selections: bool,
+    pub(crate) mint_bound_region_selections: bool,
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
     effective_request: OnceCell<Rc<RequestContext<'a>>>,
@@ -151,7 +151,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Self {
             env,
             request,
-            mint_region_selections: env.mint_region_selections,
+            mint_bound_region_selections: true,
             effective_request: OnceCell::new(),
             _work_scope: work_scope,
             implicit_budget,

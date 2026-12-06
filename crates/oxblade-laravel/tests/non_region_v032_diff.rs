@@ -29,10 +29,90 @@ fn write(root: &Path, file: &str, body: &str) {
     fs::write(path, body).unwrap();
 }
 
+type Selections = Arc<Mutex<Vec<Option<RegionSelection>>>>;
+
+fn region_probe(saved: Selections) -> BladeEngine {
+    BladeEngine::new()
+        .extend(|builder| {
+            builder
+                .region_view("region")
+                .directive_fn("repeat", |_, out, _| {
+                    let repeated = oxblade_laravel::render_each("region", json!([1]), "item", None)
+                        .map_err(|error| {
+                            oxblade::error::Error::new(
+                                oxblade::error::ErrorKind::Render,
+                                error.to_string(),
+                                None,
+                            )
+                        })?;
+                    out.raw(repeated.as_str())
+                })
+                .unwrap()
+        })
+        .region_fn(
+            "probe",
+            "endprobe",
+            Registration::new("probe.selection", "1"),
+            move |region| {
+                saved.lock().unwrap().push(region.selection().cloned());
+                region.out().raw("x")
+            },
+        )
+}
+
+struct Wrapper(BladeEngine);
+
+impl laravel::view::Engine for Wrapper {
+    fn render(
+        &self,
+        template: &laravel::view::Template<'_>,
+    ) -> laravel::Result<laravel::view::Html> {
+        self.0.render(template)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RegionReplay;
+
+impl Middleware for RegionReplay {
+    async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+        let marker = CaptureRenderRecipe::install(&mut request)?;
+        let mut response = next.run(request).await;
+        let recipe = marker.take(&mut response).await?.unwrap();
+        recipe.with_request_context(|facts| {
+            assert!(
+                matches!(recipe.render(&facts)?, RenderedView::Html(html) if html.as_str() == "xx")
+            );
+            Ok::<_, laravel::Error>(())
+        })??;
+        Ok(response)
+    }
+}
+
+fn report_selections(name: &str, selections: &[Option<RegionSelection>]) {
+    assert_eq!(selections.len(), 2);
+    let presence: Vec<_> = selections.iter().map(Option::is_some).collect();
+    let hashes: Vec<_> = selections
+        .iter()
+        .flatten()
+        .map(|selection| {
+            let mut hasher = DefaultHasher::new();
+            selection.hash(&mut hasher);
+            hasher.finish()
+        })
+        .collect();
+    println!(
+        "DIFF: {name} selectors {presence:?}, equal: {}, hashes: {hashes:?}, debug: {selections:?}",
+        selections[0] == selections[1],
+    );
+}
+
 #[tokio::test]
-async fn ordinary_region_selections_match_the_released_adapter() {
+async fn region_selections_match_the_released_adapter() {
     use laravel::mail::{self, Message};
-    use oxblade_laravel::render_each;
+    use laravel::view::Html;
+    use oxblade::engine::RequestContext;
+    use oxblade_laravel::{render_each, render_view_with_request};
 
     // Both versions must load the same path, since it is part of the revision.
     let temp = tempfile::tempdir().unwrap();
@@ -43,6 +123,7 @@ async fn ordinary_region_selections_match_the_released_adapter() {
     write(&root, "region.blade.html", template);
     write(&root, "uncatalogued.blade.html", template);
     write(&root, "links.blade.html", "{{ p.links('region') }}");
+    write(&root, "each.blade.html", "@repeat()");
 
     let saved = Arc::new(Mutex::new(Vec::new()));
     let app = Application::configure()
@@ -50,45 +131,32 @@ async fn ordinary_region_selections_match_the_released_adapter() {
         .with_providers(|providers| {
             let saved = saved.clone();
             providers.add(BladeServiceProvider::new(move |_| {
-                let saved = saved.clone();
-                BladeEngine::new()
-                    .extend(|builder| builder.region_view("region"))
-                    .region_fn(
-                        "probe",
-                        "endprobe",
-                        Registration::new("probe.selection", "1"),
-                        move |region| {
-                            saved.lock().unwrap().push(region.selection().cloned());
-                            region.out().raw("x")
-                        },
-                    )
+                region_probe(saved.clone())
             }));
         })
+        .with_middleware(|global, _| {
+            global.append(RegionReplay);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/recorded", |request: Request| async move {
+                    RecordedView::new(view("region", ()), &request)
+                });
+            });
+        })
         .create();
-    app.scope(async || {
-        let take = || std::mem::take(&mut *saved.lock().unwrap());
-        let report = |name, selections: &[Option<RegionSelection>]| {
-            let presence: Vec<_> = selections.iter().map(Option::is_some).collect();
-            let hashes: Vec<_> = selections.iter().flatten().map(|selection| {
-                let mut hasher = DefaultHasher::new();
-                selection.hash(&mut hasher);
-                hasher.finish()
-            }).collect();
-            println!(
-                "DIFF: ordinary {name} selectors {presence:?}, equal: {}, hashes: {hashes:?}",
-                selections[0] == selections[1],
-            );
-        };
+    let take = || std::mem::take(&mut *saved.lock().unwrap());
+    let (page, detached) = app.scope(async || {
         assert_eq!(view("region", ()).render().unwrap().as_str(), "xx");
         let page = take();
-        report("page", &page);
+        report_selections("page", &page);
         assert!(page.iter().all(Option::is_some));
         assert_ne!(page[0], page[1]);
-        println!("DIFF: ordinary selector debug {:?}", page[0]);
+
 
         assert_eq!(view("uncatalogued", ()).render().unwrap().as_str(), "xx");
         let uncatalogued = take();
-        report("uncatalogued", &uncatalogued);
+        report_selections("uncatalogued", &uncatalogued);
         assert_eq!(uncatalogued, [None, None]);
 
         for (name, message) in [
@@ -97,13 +165,13 @@ async fn ordinary_region_selections_match_the_released_adapter() {
         ] {
             mail::render(message).unwrap();
             let selections = take();
-            report(name, &selections);
+            report_selections(name, &selections);
             assert_eq!(selections, page);
         }
 
         assert_eq!(render_each("region", json!([1]), "item", None).unwrap().as_str(), "xx");
         let repeated = take();
-        report("render_each", &repeated);
+        report_selections("render_each", &repeated);
         assert_eq!(repeated, page);
 
         let wire = json!({
@@ -114,9 +182,62 @@ async fn ordinary_region_selections_match_the_released_adapter() {
         });
         assert_eq!(view("links", json!({"p": wire})).render().unwrap().as_str(), "xx");
         let links = take();
-        report("pagination", &links);
+        report_selections("pagination", &links);
         assert_eq!(links, page);
+
+        for (case, target) in [
+            ("explicit view", view("region", ())),
+            ("explicit pagination", view("links", json!({"p": wire}))),
+            ("explicit render_each", view("each", ())),
+            ("explicit markup operation", view("region", ())
+                .with_html("__oxblade_view_operation", Html::raw(r#""Sections""#))),
+        ] {
+            render_view_with_request(&target, &RequestContext::default()).unwrap();
+            let selections = take();
+            report_selections(case, &selections);
+            assert_eq!(selections, page);
+        }
+        let compile_only = view("region", ()).with_html("__oxblade_compile_only", Html::raw(""));
+        render_view_with_request(&compile_only, &RequestContext::default()).unwrap();
+        assert!(take().is_empty());
+        println!("DIFF: explicit compile-only markup does not call regions");
+        (page, view("region", ()))
     }).await;
+
+    app.get("/recorded").await.assert_ok();
+    let pair = take();
+    assert_eq!(pair.len(), 4);
+    for (name, selections) in [("RecordedView", &pair[..2]), ("replay", &pair[2..])] {
+        report_selections(name, selections);
+        assert_eq!(selections, page);
+    }
+
+    let wrapped = Application::configure()
+        .for_testing(&root)
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                Wrapper(region_probe(saved.clone()))
+            }));
+        })
+        .create();
+    wrapped
+        .scope(async || {
+            render_view_with_request(&view("region", ()), &RequestContext::default()).unwrap();
+            let selections = take();
+            report_selections("explicit wrapper", &selections);
+            assert_eq!(selections, page);
+        })
+        .await;
+
+    let error = render_view_with_request(&detached, &RequestContext::default()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("requires a Laravel application context")
+    );
+    assert!(take().is_empty());
+    println!("DIFF: explicit without context rejects before calling regions");
 }
 
 #[derive(Clone, Copy)]

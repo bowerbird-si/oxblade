@@ -94,8 +94,9 @@ pub fn render_view_with_request(
 
 /// Renders only the selected region through the application's registered Blade engine.
 ///
-/// Keep the bound selection from an explicit response's mount-time callback in
-/// trusted host state. Unbound selections from ordinary renders are not accepted. The
+/// Keep the value from [`oxblade::region::Region::bound_selection`] in trusted host
+/// state at an explicit response mount. Unbound selections from
+/// [`oxblade::region::Region::selection`] are never accepted here. The
 /// defining source can be an include or component. Its surrounding template is
 /// not executed and supplies no view locals. The region callback receives the
 /// supplied state, request facts and effective budget, including any shared

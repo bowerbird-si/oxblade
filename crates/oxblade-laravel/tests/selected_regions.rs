@@ -87,7 +87,7 @@ fn entry(
             Registration::new("test.piece", version),
             move |region| {
                 if region.mode() == RegionMode::Inline {
-                    *saved.lock().unwrap() = region.selection().cloned();
+                    *saved.lock().unwrap() = region.bound_selection().cloned();
                 }
                 render(region)
             },
@@ -464,20 +464,35 @@ async fn mail_and_plain_views_keep_unbound_selections_but_only_responses_bind_th
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "page.blade.html", "@piece()@endpiece");
     let saved = Saved::default();
+    let legacy = Saved::default();
     let app = Application::configure()
         .for_testing(root.path())
         .with_providers(|providers| {
             let saved = saved.clone();
+            let capture = legacy.clone();
             providers.add(BladeServiceProvider::new(move |_| {
-                entry(BladeEngine::new(), saved.clone(), "page", "1", |region| {
-                    region.out().raw("portable")
-                })
+                let capture = capture.clone();
+                entry(
+                    BladeEngine::new().extend(|builder| builder.bind_region_selections()),
+                    saved.clone(),
+                    "page",
+                    "1",
+                    move |region| {
+                        *capture.lock().unwrap() = region.selection().cloned();
+                        if region.mode() == RegionMode::Standalone {
+                            assert!(region.bound_selection().is_some());
+                            assert!(!region.selection().unwrap().is_plain_text());
+                        }
+                        region.out().raw("portable")
+                    },
+                )
             }));
         })
         .create();
     app.scope(async || {
         assert_eq!(view("page", ()).render().unwrap().as_str(), "portable");
-        let ordinary = take_unbound(&saved);
+        let ordinary = take_unbound(&legacy);
+        assert!(saved.lock().unwrap().is_none());
         for message in [
             Message::new().text(view("page", ())),
             Message::new().html(view("page", ())),
@@ -485,10 +500,12 @@ async fn mail_and_plain_views_keep_unbound_selections_but_only_responses_bind_th
             oxblade_laravel::markdown_mail(Message::new(), view("page", ())),
         ] {
             mail::render(message).unwrap();
-            assert_eq!(take_unbound(&saved), ordinary);
+            assert_eq!(take_unbound(&legacy), ordinary);
+            assert!(saved.lock().unwrap().is_none());
         }
 
         assert_eq!(mount(&view("page", ())), html("portable"));
+        assert_eq!(take_unbound(&legacy), ordinary);
         let selection = saved.lock().unwrap().take().unwrap();
         assert_ne!(selection, ordinary);
         assert_eq!(
@@ -501,11 +518,18 @@ async fn mail_and_plain_views_keep_unbound_selections_but_only_responses_bind_th
             html("portable"),
         );
 
+        let operation =
+            view("page", ()).with_html("__oxblade_view_operation", Html::raw(r#""Sections""#));
+        mount(&operation);
+        assert_eq!(take_unbound(&legacy), ordinary);
+        assert!(saved.lock().unwrap().is_none());
+
         // An explicit mount must not grant a later plain render or mail permission.
         assert_eq!(view("page", ()).render().unwrap().as_str(), "portable");
-        assert_eq!(take_unbound(&saved), ordinary);
+        assert_eq!(take_unbound(&legacy), ordinary);
         mail::render(Message::new().html(view("page", ()))).unwrap();
-        assert_eq!(take_unbound(&saved), ordinary);
+        assert_eq!(take_unbound(&legacy), ordinary);
+        assert!(saved.lock().unwrap().is_none());
     })
     .await;
 }
@@ -560,18 +584,40 @@ async fn repeated_views_and_ordinary_pagination_keep_unbound_selections() {
         "@piece()<b>partial</b>@endpiece",
     );
     write(root.path(), "page.blade.html", "{{ p.links('partial') }}");
+    write(root.path(), "each.blade.html", "@repeat()");
     let saved = Saved::default();
+    let legacy = Saved::default();
     let app = Application::configure()
         .for_testing(root.path())
         .with_providers(|providers| {
             let saved = saved.clone();
+            let capture = legacy.clone();
             providers.add(BladeServiceProvider::new(move |_| {
+                let capture = capture.clone();
                 entry(
-                    BladeEngine::new(),
+                    BladeEngine::new().extend(|builder| {
+                        builder
+                            .directive_fn("repeat", |_, out, _| {
+                                let rendered = oxblade_laravel::render_each(
+                                    "partial",
+                                    json!([1]),
+                                    "item",
+                                    None,
+                                )
+                                .map_err(|error| {
+                                    Error::new(ErrorKind::Render, error.to_string(), None)
+                                })?;
+                                out.raw(rendered.as_str())
+                            })
+                            .unwrap()
+                    }),
                     saved.clone(),
                     "partial",
                     "1",
-                    render_body,
+                    move |region| {
+                        *capture.lock().unwrap() = region.selection().cloned();
+                        render_body(region)
+                    },
                 )
             }));
         })
@@ -581,7 +627,7 @@ async fn repeated_views_and_ordinary_pagination_keep_unbound_selections() {
             oxblade_laravel::render_each("partial", json!([1]), "item", None).unwrap().as_str(),
             "<b>partial</b>",
         );
-        let repeated = take_unbound(&saved);
+        let repeated = take_unbound(&legacy);
 
         let wire = json!({
             "path": "https://example.test/places", "first_page_url": "https://example.test/places?page=1",
@@ -591,9 +637,14 @@ async fn repeated_views_and_ordinary_pagination_keep_unbound_selections() {
         });
         let page = view("page", json!({"p": wire}));
         assert_eq!(page.render().unwrap().as_str(), "<b>partial</b>");
-        assert_eq!(take_unbound(&saved), repeated);
+        assert_eq!(take_unbound(&legacy), repeated);
 
         assert_eq!(mount(&page), html("<b>partial</b>"));
+        assert_eq!(take_unbound(&legacy), repeated);
+        assert!(saved.lock().unwrap().is_none());
+
+        assert_eq!(mount(&view("each", ())), html("<b>partial</b>"));
+        assert_eq!(take_unbound(&legacy), repeated);
         assert!(saved.lock().unwrap().is_none());
 
         assert_eq!(mount(&view("partial", ())), html("<b>partial</b>"));
@@ -764,6 +815,8 @@ async fn custom_engine_wrappers_keep_ordinary_selectors_but_cannot_bind_them() {
                     "1",
                     |region| {
                         assert_eq!(region.mode(), RegionMode::Inline);
+                        assert!(region.selection().is_some());
+                        assert!(region.bound_selection().is_none());
                         Ok(())
                     },
                 ))
@@ -772,7 +825,7 @@ async fn custom_engine_wrappers_keep_ordinary_selectors_but_cannot_bind_them() {
         .create();
     app.scope(async || {
         let _ = view("page", ()).render().unwrap();
-        take_unbound(&saved);
+        assert!(saved.lock().unwrap().is_none());
         assert_eq!(mount(&view("page", ())), html(""));
         assert!(saved.lock().unwrap().is_none());
     })
@@ -1449,6 +1502,8 @@ async fn check_replayed_region(plain: bool) {
                     "page",
                     "1",
                     move |region| {
+                        assert!(!region.selection().unwrap().is_plain_text());
+                        assert_eq!(region.bound_selection().unwrap().is_plain_text(), plain);
                         if plain {
                             region.out().raw("<plain>")
                         } else {

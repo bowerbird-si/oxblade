@@ -235,7 +235,7 @@ Ordinary `View::render()` calls still start an independent render.
 ### Render a saved region in Laravel
 
 When you mount a region in an explicit response, save
-`region.selection().cloned()` in trusted host state. On an update, pass the
+`region.bound_selection().cloned()` in trusted host state. On an update, pass the
 bound selection to the registered Blade engine without rendering
 its surrounding view. The defining source can be an include or a component
 with an explicit alias, as long as its loader key was registered with
@@ -254,16 +254,22 @@ fn update(
 }
 ```
 
-Register `BladeEngine` directly with `BladeServiceProvider`. Only explicit response
-renders mint bound selections, such as Oxwire's render entry points,
+Register `BladeEngine` directly with `BladeServiceProvider`.
+`region.bound_selection()` is available for trusted catalogue sources during
 `render_view_with_request`, a `RecordedView` response or its replay, and
-`render_region_with_request`. Plain views, mail, custom engine wrappers,
-`render_each`, and ordinary pagination still return the unbound selectors they
-returned for trusted catalogue sources in v0.3.3. The core
-`Environment::render_region` can still use unbound selectors, but the Laravel
-update function rejects them with a load error. Explicit responses through a
-custom engine wrapper do not yield a selection because oxblade can't verify
-that the wrapper preserved the template identity.
+`render_region_with_request`. Oxwire and other islands integrations should
+save this selector at mount time. The bound accessor returns `None` in
+ordinary views, mail, custom engine wrappers, `render_each`, and pagination,
+even when those renders run inside an explicit response.
+
+`region.selection()` keeps its v0.3.3 behavior on every path. It returns an
+unbound selector for trusted catalogue sources, including in an explicit
+response. An equivalent unbound core environment can reopen it, but the
+Laravel update function rejects it with a load error. An application's
+`EnvironmentBuilder::bind_region_selections()` setting applies to standalone
+core environments. The Laravel adapter controls binding itself, so that
+setting does not enable bound selections in ordinary adapter renders.
+
 Call updates in the same application and remount if the engine
 is replaced. The selected callback receives
 the supplied request facts and host state instead of the original view's locals. Put the update's guard snapshot

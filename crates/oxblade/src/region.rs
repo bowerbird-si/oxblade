@@ -341,6 +341,7 @@ pub struct Region<'r, 'a> {
     pub(crate) kind: &'r str,
     pub(crate) mode: RegionMode,
     pub(crate) selection: Option<&'r RegionSelection>,
+    pub(crate) bound_selection: Option<&'r RegionSelection>,
     pub(crate) state: &'r RegionState,
     pub(crate) request: &'r RequestContext<'a>,
     pub(crate) span: Span,
@@ -361,10 +362,22 @@ impl<'r, 'a> Region<'r, 'a> {
         self.span
     }
 
-    /// Returns a reusable selector if the defining source has a trusted catalogue key
-    /// and the current render permits minting.
+    /// Returns the unbound selector for a trusted catalogue source.
+    ///
+    /// This is the same selector in both ordinary and explicit renders. The
+    /// Laravel update API requires [Self::bound_selection] instead.
     pub fn selection(&self) -> Option<&RegionSelection> {
         self.selection
+    }
+
+    /// Returns the origin-bound selector, if this render can issue one.
+    ///
+    /// Use this accessor for Laravel selected updates. The directly registered
+    /// Blade engine issues bound selectors during explicit response renders,
+    /// eligible replays and selected updates, not ordinary views or pagination.
+    /// Core environments can opt in with [EnvironmentBuilder::bind_region_selections].
+    pub fn bound_selection(&self) -> Option<&RegionSelection> {
+        self.bound_selection
     }
 
     /// Identifies inline and standalone entry.

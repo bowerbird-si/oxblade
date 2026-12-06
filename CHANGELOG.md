@@ -10,12 +10,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Render a saved Blade region through the registered Laravel engine with
   `oxblade_laravel::render_region_with_request`, without running its surrounding view.
-  Only explicit Blade response renders mint bound selections usable with this function,
-  including Oxwire's entry points, `render_view_with_request`, `RecordedView` and replay,
-  and selected updates. Plain views, mail, engine wrappers, `render_each`, and ordinary
-  pagination keep the unbound selectors they returned for trusted catalogue sources in
-  v0.3.3.
-- `EnvironmentBuilder::bind_region_selections` ties saved core selections to their originating environment.
+  Use `Region::bound_selection` to obtain the selector for an update. Eligible
+  explicit responses, including Oxwire mounts, `render_view_with_request`,
+  `RecordedView` and its replay, and selected updates can supply one.
+- `Region::bound_selection` exposes the origin-bound selector separately.
+  `Region::selection` keeps its v0.3.3 behavior in every render.
+- `EnvironmentBuilder::bind_region_selections` enables the bound accessor in a core environment.
 - `EnvironmentBuilder::limit_ceiling` caps render limits without widening any tighter configured limit.
 - Selected Laravel updates reserve the NUL-prefixed `"\0oxblade:context-attachments"`
   key and reject collisions without overwriting application data. Ordinary renders

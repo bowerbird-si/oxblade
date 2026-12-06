@@ -2525,7 +2525,7 @@ fn rejects_both_region_mode_mismatches() {
             .region_view("page")
             .region_fn("part", "endpart", REG, move |region| {
                 if region.mode() == RegionMode::Inline {
-                    *saved.lock().unwrap() = region.selection().cloned();
+                    *saved.lock().unwrap() = region.bound_selection().cloned();
                 }
                 region.out().raw("<literal>")
             })
@@ -2571,7 +2571,11 @@ fn bound_selections_reject_equivalent_rebuilds_and_unbound_environments() {
             .region_view("page")
             .region_fn("part", "endpart", REG, move |region| {
                 if region.mode() == RegionMode::Inline {
-                    *saved.lock().unwrap() = region.selection().cloned();
+                    assert_eq!(region.bound_selection().is_some(), bind);
+                    *saved.lock().unwrap() = region
+                        .bound_selection()
+                        .or_else(|| region.selection())
+                        .cloned();
                 }
                 region.out().raw("same")
             })

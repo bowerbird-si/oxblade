@@ -17,10 +17,7 @@ use oxblade::engine::{RenderBudget, RequestContext, SharedBudget};
 use serde_json::{Map, Value};
 
 use crate::{
-    BladeEngine, RenderedView,
-    engine::{RegionSelections, request_context},
-    fail,
-    nested::LiveViewIdentity,
+    BladeEngine, RenderedView, engine::request_context, fail, nested::LiveViewIdentity,
     trust::Layers,
 };
 
@@ -482,7 +479,7 @@ pub(crate) struct RecipeData {
     pub(crate) config: Arc<Config>,
     pub(crate) block: Option<String>,
     pub(crate) plain_text: bool,
-    pub(crate) region_selections: RegionSelections,
+    pub(crate) bind_region_selections: bool,
     pub(crate) shared: Map<String, Value>,
     pub(crate) request: Map<String, Value>,
     pub(crate) view: Map<String, Value>,

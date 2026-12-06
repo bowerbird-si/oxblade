@@ -908,7 +908,6 @@ impl Default for RequestContext<'_> {
 /// An environment with its own view loader, registry and rendering options.
 pub struct Environment<L> {
     pub(crate) region_identity: Option<crate::region::RegionIdentity>,
-    pub(crate) mint_region_selections: bool,
     pub(crate) loader: L,
     programs: programs::Programs,
     pub(crate) options: Options,
@@ -936,7 +935,6 @@ impl<L: Loader> Environment<L> {
         EnvironmentBuilder(Self {
             loader,
             region_identity: Default::default(),
-            mint_region_selections: true,
             programs: Default::default(),
             options: Options::default(),
             work_limit: DEFAULT_WORK_LIMIT,
@@ -1083,16 +1081,16 @@ impl<L: Loader> Environment<L> {
         })
     }
 
-    /// Renders a nested adapter view without minting region selections.
+    /// Renders a nested adapter view without minting bound region selections.
     #[doc(hidden)]
-    pub fn render_layers_without_region_selections<'a>(
+    pub fn render_layers_without_bound_region_selections<'a>(
         &self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         request: &RequestContext<'a>,
     ) -> Result<String> {
         self.with_view_layers(name, layers, request, |mut renderer, layers| {
-            renderer.mint_region_selections = false;
+            renderer.mint_bound_region_selections = false;
             renderer.render(name, layers, None)
         })
     }
@@ -1214,9 +1212,10 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self
     }
 
-    /// Binds saved region selections to this environment.
+    /// Enables [`crate::region::Region::bound_selection`] for this environment.
     ///
-    /// By default an equivalent environment can reopen a saved selection.
+    /// [`crate::region::Region::selection`] remains unbound. Without opting in, an
+    /// equivalent environment can reopen an unbound selection.
     /// Binding makes selections process-local and requires a remount after the
     /// environment is rebuilt. A bound selection is also rejected by an
     /// environment that has not opted in.
@@ -1228,13 +1227,6 @@ impl<L: Loader> EnvironmentBuilder<L> {
     #[doc(hidden)]
     pub fn unbound_region_selections(mut self) -> Self {
         self.0.region_identity = None;
-        self
-    }
-
-    /// Keeps region callbacks active but prevents minting standalone selections.
-    #[doc(hidden)]
-    pub fn without_region_selections(mut self) -> Self {
-        self.0.mint_region_selections = false;
         self
     }
 
