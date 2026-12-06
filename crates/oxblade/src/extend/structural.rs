@@ -24,6 +24,10 @@ impl StructuralInstrumentation {
     }
 
     /// Configures the opening and closing HTML comments written by enabled renders.
+    ///
+    /// Each marker must be exactly one comment delimited by `<!--` and `-->`,
+    /// without surrounding bytes. The payload cannot contain `--`, begin with
+    /// `>` or `->`, or end with `<!-`. The builder validates both markers.
     pub fn markers(mut self, open: impl Into<Arc<str>>, close: impl Into<Arc<str>>) -> Self {
         self.markers = Some((open.into(), close.into()));
         self
@@ -60,7 +64,13 @@ pub(crate) struct MarkerConfig {
 }
 
 impl<L: Loader> EnvironmentBuilder<L> {
-    /// Installs the structural compiler extension. Only one registration is allowed.
+    /// Installs the structural compiler extension.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::Compile`] error for a second registration, an empty
+    /// or whitespace-only identity or version, a registration without a marker
+    /// capability, or an invalid opening or closing comment.
     pub fn structural_instrumentation(
         mut self,
         registration: StructuralInstrumentation,

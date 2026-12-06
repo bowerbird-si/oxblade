@@ -21,12 +21,7 @@ pub struct Parsed {
 /// Lexes and parses a Rust Blade source.
 pub fn parse(file: FileId, source: &str, directives: &DirectiveTable) -> Parsed {
     let lexed = lexer::lex(file, source, directives, Mode::Template);
-    let structural = directives.compile_config.markers().is_some();
-    let (mut parsed, sites) = parse_prepared(file, source, &lexed.tokens, lexed.errors, structural);
-    if structural {
-        crate::compile::plan_recovered(source, &lexed.tokens, &mut parsed.template.nodes, sites);
-    }
-    parsed
+    parse_tokens(file, source, &lexed.tokens, lexed.errors)
 }
 
 /// Parses template-mode lexer tokens for the given source, keeping lexer diagnostics.
@@ -34,17 +29,13 @@ pub fn parse_tokens(file: FileId, source: &str, tokens: &[Token], errors: Vec<Er
     parse_prepared(file, source, tokens, errors, false).0
 }
 
-pub(crate) type StructuralSites = std::collections::HashMap<usize, Boundaries>;
+pub(crate) type StructuralSites = std::collections::HashMap<Span, Boundaries>;
 
 #[derive(Debug)]
 pub(crate) struct Boundaries {
     pub opener: usize,
     pub closer: Option<usize>,
     pub transition: Option<usize>,
-}
-
-pub(crate) fn node_identity(node: &Node) -> usize {
-    std::ptr::from_ref(node).addr()
 }
 
 pub(crate) fn parse_prepared(
@@ -188,9 +179,7 @@ impl Parser<'_> {
     }
 
     fn nodes_with_prefix(&mut self, stops: Vec<Stop>, prefix: Option<Node>) -> Vec<Node> {
-        let padded = prefix.is_some();
         let mut nodes: Vec<_> = prefix.into_iter().collect();
-        let mut sites = Vec::new();
         self.stops.push(stops);
         while let Some(token) = self.current() {
             if self.at_stop(token) {
@@ -220,7 +209,8 @@ impl Parser<'_> {
             }
             if let Some(node) = self.node(token) {
                 if let Some(boundaries) = self.boundaries.take() {
-                    sites.push((nodes.len(), boundaries));
+                    let prior = self.sites.insert(node.span, boundaries);
+                    debug_assert!(prior.is_none(), "duplicate prepared structural site");
                 }
                 let trailing = matches!(
                     &node.kind,
@@ -236,16 +226,6 @@ impl Parser<'_> {
             self.boundaries = previous;
         }
         self.stops.pop();
-        // A paired slot adds one synthetic trailing space after consuming the
-        // close tag. Leave room before recording its children's addresses.
-        if padded {
-            nodes.reserve(1);
-        }
-        self.sites.extend(
-            sites
-                .into_iter()
-                .map(|(index, site)| (node_identity(&nodes[index]), site)),
-        );
         nodes
     }
 
@@ -348,28 +328,6 @@ impl Parser<'_> {
         Some(Node { span, kind })
     }
 
-    fn share_region_body(&mut self, body: Vec<Node>) -> std::sync::Arc<[Node]> {
-        if self.sites.is_empty() {
-            return body.into();
-        }
-        let sites: Vec<_> = body
-            .iter()
-            .enumerate()
-            .filter_map(|(index, node)| {
-                self.sites
-                    .remove(&node_identity(node))
-                    .map(|site| (index, site))
-            })
-            .collect();
-        let body: std::sync::Arc<[Node]> = body.into();
-        self.sites.extend(
-            sites
-                .into_iter()
-                .map(|(index, site)| (node_identity(&body[index]), site)),
-        );
-        body
-    }
-
     fn php_error(&mut self, span: Span) {
         self.errors.push(
             Error::new(ErrorKind::Parse, "PHP is not supported in Rust Blade", span)
@@ -462,7 +420,7 @@ impl Parser<'_> {
                     opener: span,
                     closer: end.span,
                     args: args.into(),
-                    body: self.share_region_body(body),
+                    body: body.into(),
                 }))
             }
             D::Switch => self.switch(span, raw),

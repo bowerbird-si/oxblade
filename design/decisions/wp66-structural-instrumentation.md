@@ -579,18 +579,27 @@ migration-preset changes ship from it.
 ## PR 1 implementation boundaries
 
 The shared compile walk consumes the parser's actual matching tokens. The runtime
-plan is keyed by owned node occurrence, including region nodes shared with their
-standalone entries. Source coordinates serve diagnostics, not lookup. Marker
-settings partition the loader cache. The request flag does not.
+plan is keyed by occurrence spans in the prepared template, including region
+nodes shared with standalone entries. Generated expansions have distinct
+prepared coordinates even when they share one diagnostic origin. A renderer
+entering a shared body uses the defining program to resolve placements.
+Marker settings partition the loader cache. The request flag does not. Static
+checking does not compile marker placements.
 
 Placement follows Livewire's paired script/style ranges and its lexical tag
 boundary check. Oxblade applies those rules to real parsed Blade sites, not to
 directive-like substrings inside a Rust expression or another directive name.
-Rust code and other protected lexer tokens are masked, and oxblade retains its
+Echo and directive argument payloads are masked for lexical matching, so
+Rust comparisons such as `a<b` never start a tag. Their outer delimiters are
+retained for tag nesting and dynamic tag names. Rust code and other protected
+lexer tokens are masked, and oxblade retains its
 own condition and exit-depth semantics. Neither the destination of a capture
 nor the bytes produced by an echo affect this plan.
 
 The v0.3.3 differential harness runs the same fixture application against the
 published release and this checkout. It compares all conformance cases and the
-marker fixture seeds with no registration and with markers registered but
-disabled.
+marker fixture seeds without registration and with registration under default,
+explicitly disabled and enabled requests. The enabled comparison strips only
+the fixture marker bytes and pins the exact spaces retained when an initial
+comment prevents Blade from trimming a view. Successful stock renders also
+compare their minimum work ceiling.

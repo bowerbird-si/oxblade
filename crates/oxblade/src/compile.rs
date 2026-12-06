@@ -69,8 +69,11 @@ impl Program {
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
-        let mut planner = enabled.then(|| structural::Planner::new(source, tokens, sites));
-        nodes(&mut parsed.template.nodes, None, &mut planner, true)?;
+        let mut walk = Walk {
+            planner: enabled.then(|| structural::Planner::new(source, tokens, sites)),
+            loops: None,
+        };
+        walk.nodes(&mut parsed.template.nodes)?;
         let mut row_programs = std::collections::HashMap::new();
         slots::compile(&parsed.template.nodes, &mut row_programs);
         Ok(Self {
@@ -90,7 +93,9 @@ impl Program {
             read_only_layout: read_only::layout(&parsed.template.nodes),
             projected_component: read_only::projected_component(&parsed.template.nodes),
             template: parsed.template,
-            structural: planner.map_or_else(Default::default, structural::Planner::finish),
+            structural: walk
+                .planner
+                .map_or_else(Default::default, structural::Planner::finish),
             row_programs,
             layout_separator: layout_separator(source, directives, tokens),
         })
@@ -121,43 +126,6 @@ fn layout_separator(source: &str, directives: &DirectiveTable, tokens: &[Token])
     })
 }
 
-// None keeps code-transfer validation unchanged outside regions.
-pub(crate) fn plan_recovered(
-    source: &str,
-    tokens: &[Token],
-    nodes_: &mut [Node],
-    sites: parser::StructuralSites,
-) {
-    let mut planner = Some(structural::Planner::new(source, tokens, sites));
-    let _ = nodes(nodes_, None, &mut planner, false);
-}
-
-// The checker already owns expression validation and must retain parser recovery.
-fn nodes(
-    nodes: &mut [Node],
-    loops: Option<usize>,
-    planner: &mut Option<structural::Planner<'_>>,
-    validate: bool,
-) -> Result<()> {
-    let mut previous_echo = None;
-    for item in nodes {
-        if let Some(planner) = planner.as_mut() {
-            planner.visit(item);
-        }
-        if validate
-            && let NodeKind::Text(text) = &mut item.kind
-            && previous_echo == Some(item.span.start)
-            && text.starts_with('\r')
-            && !text.starts_with("\r\n")
-        {
-            text.remove(0);
-        }
-        previous_echo = matches!(item.kind, NodeKind::Echo(..)).then_some(item.span.end);
-        node(item, loops, planner, validate)?;
-    }
-    Ok(())
-}
-
 fn expressions(exprs: &[Expr], loops: Option<usize>) -> Result<()> {
     exprs.iter().try_for_each(|expr| expression(expr, loops))
 }
@@ -169,103 +137,117 @@ fn fields(fields: &[crate::ast::FieldDecl], loops: Option<usize>) -> Result<()> 
         .try_for_each(|expr| expression(expr, loops))
 }
 
-fn node(
-    node: &mut Node,
+struct Walk<'a> {
+    // None keeps code-transfer validation unchanged outside regions.
     loops: Option<usize>,
-    planner: &mut Option<structural::Planner<'_>>,
-    validate: bool,
-) -> Result<()> {
-    macro_rules! validate {
-        ($check:expr) => {
-            if validate {
-                $check?;
+    planner: Option<structural::Planner<'a>>,
+}
+
+impl Walk<'_> {
+    fn nodes(&mut self, nodes: &mut [Node]) -> Result<()> {
+        let mut previous_echo = None;
+        for item in nodes {
+            if let Some(planner) = &mut self.planner {
+                planner.visit(item);
             }
-        };
+            if let NodeKind::Text(text) = &mut item.kind
+                && previous_echo == Some(item.span.start)
+                && text.starts_with('\r')
+                && !text.starts_with("\r\n")
+            {
+                text.remove(0);
+            }
+            previous_echo = matches!(item.kind, NodeKind::Echo(..)).then_some(item.span.end);
+            self.node(item)?;
+        }
+        Ok(())
     }
-    match &mut node.kind {
-        NodeKind::Text(_) | NodeKind::Comment | NodeKind::Use(_) => {}
-        NodeKind::Echo(_, expr) => validate!(expression(expr, loops)),
-        NodeKind::Inline { args, .. } => validate!(expressions(args, loops)),
-        NodeKind::Code(stmts) => validate!(statements(stmts, loops)),
-        NodeKind::Conditional(branches) => {
-            for branch in branches {
-                if let Some(test) = &branch.test {
-                    validate!(expressions(&test.args, loops));
+
+    fn node(&mut self, node: &mut Node) -> Result<()> {
+        let loops = self.loops;
+        match &mut node.kind {
+            NodeKind::Text(_) | NodeKind::Comment | NodeKind::Use(_) => {}
+            NodeKind::Echo(_, expr) => expression(expr, loops)?,
+            NodeKind::Inline { args, .. } => expressions(args, loops)?,
+            NodeKind::Code(stmts) => statements(stmts, loops)?,
+            NodeKind::Conditional(branches) => {
+                for branch in branches {
+                    if let Some(test) = &branch.test {
+                        expressions(&test.args, loops)?;
+                    }
+                    self.nodes(&mut branch.body)?;
                 }
-                nodes(&mut branch.body, loops, planner, validate)?;
             }
-        }
-        NodeKind::While { test, body } => {
-            validate!(expression(test, loops));
-            nodes(body, loops, planner, validate)?;
-        }
-        NodeKind::Loop {
-            iterable,
-            body,
-            empty,
-            ..
-        } => {
-            validate!(expression(iterable, loops));
-            nodes(body, loops, planner, validate)?;
-            if let Some(empty) = empty {
-                nodes(empty, loops, planner, validate)?;
+            NodeKind::While { test, body } => {
+                expression(test, loops)?;
+                self.nodes(body)?;
             }
-        }
-        NodeKind::Switch { value, arms } => {
-            validate!(expression(value, loops));
-            for arm in arms {
-                if let Some(test) = &arm.test {
-                    validate!(expression(test, loops));
+            NodeKind::Loop {
+                iterable,
+                body,
+                empty,
+                ..
+            } => {
+                expression(iterable, loops)?;
+                self.nodes(body)?;
+                if let Some(empty) = empty {
+                    self.nodes(empty)?;
                 }
-                nodes(&mut arm.body, loops, planner, validate)?;
             }
-        }
-        NodeKind::Region(region) => {
-            validate!(expressions(&region.args, Some(0)));
-            nodes(
-                std::sync::Arc::make_mut(&mut region.body),
-                Some(0),
-                planner,
-                validate,
-            )?;
-        }
-        NodeKind::Block { args, body, .. } => {
-            validate!(expressions(args, loops));
-            nodes(body, loops, planner, validate)?;
-        }
-        NodeKind::Section {
-            name,
-            content,
-            body,
-            ..
-        } => {
-            validate!(expression(name, loops));
-            if let Some(content) = content {
-                validate!(expression(content, loops));
-            }
-            nodes(body, loops, planner, validate)?;
-        }
-        NodeKind::PushIf(branches) => {
-            for branch in branches {
-                if let Some(test) = &branch.condition {
-                    validate!(expression(test, loops));
+            NodeKind::Switch { value, arms } => {
+                expression(value, loops)?;
+                for arm in arms {
+                    if let Some(test) = &arm.test {
+                        expression(test, loops)?;
+                    }
+                    self.nodes(&mut arm.body)?;
                 }
-                validate!(expression(&branch.stack, loops));
-                nodes(&mut branch.body, loops, planner, validate)?;
+            }
+            NodeKind::Region(region) => {
+                expressions(&region.args, Some(0))?;
+                let loops = self.loops.replace(0);
+                let result = self.nodes(std::sync::Arc::make_mut(&mut region.body));
+                self.loops = loops;
+                result?;
+            }
+            NodeKind::Block { args, body, .. } => {
+                expressions(args, loops)?;
+                self.nodes(body)?;
+            }
+            NodeKind::Section {
+                name,
+                content,
+                body,
+                ..
+            } => {
+                expression(name, loops)?;
+                if let Some(content) = content {
+                    expression(content, loops)?;
+                }
+                self.nodes(body)?;
+            }
+            NodeKind::PushIf(branches) => {
+                for branch in branches {
+                    if let Some(test) = &branch.condition {
+                        expression(test, loops)?;
+                    }
+                    expression(&branch.stack, loops)?;
+                    self.nodes(&mut branch.body)?;
+                }
+            }
+            NodeKind::Props(props) | NodeKind::Aware(props) => fields(props, loops)?,
+            NodeKind::Inject(field) => fields(std::slice::from_ref(field), loops)?,
+            NodeKind::Component(component) => {
+                attrs(&component.attributes, loops)?;
+                self.nodes(&mut component.body)?;
+            }
+            NodeKind::Slot(slot) => {
+                attrs(&slot.attributes, loops)?;
+                self.nodes(&mut slot.body)?;
             }
         }
-        NodeKind::Props(props) | NodeKind::Aware(props) => validate!(fields(props, loops)),
-        NodeKind::Inject(field) => validate!(fields(std::slice::from_ref(field), loops)),
-        NodeKind::Component(component) => {
-            validate!(attrs(&component.attributes, loops));
-            nodes(&mut component.body, loops, planner, validate)?;
-        }
-        NodeKind::Slot(slot) => {
-            validate!(attrs(&slot.attributes, loops));
-            nodes(&mut slot.body, loops, planner, validate)?;
-        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn attrs(attrs: &[ComponentAttr], loops: Option<usize>) -> Result<()> {

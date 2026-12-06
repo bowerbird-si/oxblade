@@ -10,6 +10,44 @@ pub const FIXTURES: &[(&str, &str, &str)] = &[
     ),
     ("unless", "@unless(false)X @endunless", "«X »"),
     ("isset", "@isset(rows)X @endisset", "«X »"),
+    (
+        "if-comparison",
+        "@if(a<b)X @endif @if(true)Y @endif",
+        "«X » «Y »",
+    ),
+    (
+        "echo-comparison",
+        "{{ a<b }} @if(true)X @endif",
+        "true «X »",
+    ),
+    (
+        "raw-echo-comparison",
+        "{!! if a<b { closer } else { html } !!} @if(true)X @endif",
+        "</li> «X »",
+    ),
+    (
+        "has-section",
+        "@section('name', 'value')@hasSection('name')X @endif",
+        "X »",
+    ),
+    ("empty-spaced", "@empty ([])X @endempty", "«X »"),
+    (
+        "tag-quoted-directive",
+        "<b title=\"@if(true)X @endif\">Y</b>",
+        "<b title=\"X \">Y</b>",
+    ),
+    (
+        "tag-split",
+        "<b
+@if(true)title='X' @endif>Y</b>",
+        "<b
+title='X' >Y</b>",
+    ),
+    (
+        "switch-default",
+        "@switch(0)@case(1)A @break @default B @break @endswitch",
+        "« B »»",
+    ),
     ("empty", "@empty([])X @endempty", "«X »"),
     ("error", "@error('email')X @enderror", "«»"),
     ("auth", "@auth X @elseauth Y @endauth", "«»"),
