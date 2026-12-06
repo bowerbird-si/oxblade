@@ -174,10 +174,9 @@ fn register_extensions<L: Loader>(builder: EnvironmentBuilder<L>) -> Result<Envi
         .prepare_source(|source| source.replace("WP14_ORIGINAL", "WP14_PREPARED"))
         .precompiler(|source| source.replace("WP14_PREPARED", "WP14_COMPILED"))
         .echo_source(Registration::new("fixture.echo", "1"), |source| {
-            Ok(source
-                .trim()
-                .eq("ECHO_SOURCE")
-                .then(|| "'ECHO_SOURCE_REWRITTEN'".to_owned()))
+            // The migration CLI wraps the untyped variable in `php::echo`.
+            let rewritten = matches!(source.trim(), "echo_source" | "php::echo(echo_source)");
+            Ok(rewritten.then(|| "'ECHO_SOURCE_REWRITTEN'".to_owned()))
         })
         .stringable("amount", |value| {
             format!("<{}>", value.display().unwrap_or_default())
