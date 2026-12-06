@@ -6,6 +6,7 @@ use crate::{
     lexer::{comment_end, quoted_end},
     span::Span,
 };
+use std::borrow::Cow;
 
 /// Parses an entire expression at an absolute source range.
 pub fn parse_expression(source: &str, span: Span) -> Result<Expr> {
@@ -14,30 +15,13 @@ pub fn parse_expression(source: &str, span: Span) -> Result<Expr> {
 
 /// Parse a Blade echo after removing the comments that Blade compiles away first.
 pub(crate) fn parse_echo_expression(source: &str, span: Span) -> Result<Expr> {
-    let source_text = span
-        .slice(source)
-        .ok_or_else(|| Error::new(ErrorKind::Syntax, "invalid expression range", span))?;
-    let Some(mut comment) = source_text.find("{{--") else {
+    let source_text = echo_text(source, span)?;
+    let Some((compact, mut removed)) = without_comments(source_text) else {
         return parse_expression(source, span);
     };
-
-    let mut compact = String::new();
-    let mut removed = Vec::new();
-    let mut copied = 0;
-    while let Some(close) = source_text[comment + 4..].find("--}}") {
-        let end = comment + 4 + close + 4;
-        compact.push_str(&source_text[copied..comment]);
-        removed.push((
-            span.start + compact.len() as u32,
-            (end - compact.len()) as u32,
-        ));
-        copied = end;
-        let Some(next) = source_text[copied..].find("{{--") else {
-            break;
-        };
-        comment = copied + next;
+    for (position, _) in &mut removed {
+        *position += span.start;
     }
-    compact.push_str(&source_text[copied..]);
 
     let mut parser = Parser::new(&compact, span, None);
     let account_for_comments = |offset, inclusive| {
@@ -55,6 +39,50 @@ pub(crate) fn parse_echo_expression(source: &str, span: Span) -> Result<Expr> {
     let expression = parser.expr(0)?;
     parser.expect("")?;
     Ok(expression)
+}
+
+/// The source of an echo as its expression sees it: the Blade comments compiled away first are left out.
+pub(crate) fn echo_source_text(source: &str, span: Span) -> Result<Cow<'_, str>> {
+    let text = echo_text(source, span)?;
+    Ok(without_comments(text).map_or(Cow::Borrowed(text), |(compact, _)| Cow::Owned(compact)))
+}
+
+/// Parses the source an echo transform returned. Every position it reports lies inside the echo.
+pub(crate) fn parse_echo_source(text: &str, span: Span) -> Result<Expr> {
+    let mut parser = Parser::new(text, span, None);
+    for token in &mut parser.tokens {
+        token.span.start = token.span.start.min(span.end);
+        token.span.end = token.span.end.min(span.end);
+    }
+    let expression = parser.expr(0)?;
+    parser.expect("")?;
+    Ok(expression)
+}
+
+fn echo_text<'a>(source: &'a str, span: Span) -> Result<&'a str> {
+    span.slice(source)
+        .ok_or_else(|| Error::new(ErrorKind::Syntax, "invalid expression range", span))
+}
+
+/// Removes the Blade comments from an echo. Each entry of the second value is where a comment
+/// started in the compact text and how many bytes it took.
+fn without_comments(text: &str) -> Option<(String, Vec<(u32, u32)>)> {
+    let mut comment = text.find("{{--")?;
+    let mut compact = String::new();
+    let mut removed = Vec::new();
+    let mut copied = 0;
+    while let Some(close) = text[comment + 4..].find("--}}") {
+        let end = comment + 4 + close + 4;
+        compact.push_str(&text[copied..comment]);
+        removed.push((compact.len() as u32, (end - compact.len()) as u32));
+        copied = end;
+        let Some(next) = text[copied..].find("{{--") else {
+            break;
+        };
+        comment = copied + next;
+    }
+    compact.push_str(&text[copied..]);
+    Some((compact, removed))
 }
 
 /// Parses a comma-separated directive operand list.

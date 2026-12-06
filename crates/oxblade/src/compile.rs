@@ -62,7 +62,8 @@ impl Program {
         tokens: &[Token],
         errors: Vec<Error>,
     ) -> Result<Self> {
-        let mut parsed = parser::parse_tokens(file, source, tokens, errors);
+        let mut parsed =
+            parser::parse_tokens(file, source, tokens, errors, directives.echo_sources());
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
