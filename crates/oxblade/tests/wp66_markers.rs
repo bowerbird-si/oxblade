@@ -70,6 +70,10 @@ fn native_marker_bytes_and_lexical_placement() -> Result<()> {
 fn registered_conditions_follow_native_opener_and_closer_rules() -> Result<()> {
     for (source, expected) in [
         ("@disk(true)X @enddisk", format!("{OPEN}X {CLOSE}")),
+        (
+            "@disk(true)X@enddisk| @enddisk",
+            format!("{OPEN}X| @enddisk{CLOSE}"),
+        ),
         ("@unlessdisk(false)X @enddisk", format!("X {CLOSE}")),
         (
             "@disk(false)Y @else X @enddisk",

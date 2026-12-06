@@ -238,6 +238,31 @@ pub(super) fn render_with_fixture_config<'case>(
     )
 }
 
+/// Returns the complete render diagnostic, including its source location.
+pub fn fixture_render_diagnostic(case: &Case) -> Result<Option<String>, String> {
+    fixture_render_diagnostic_with_config(case, Ok, |_| {})
+}
+
+pub(super) fn fixture_render_diagnostic_with_config<'case>(
+    case: &'case Case,
+    configure: impl FnOnce(
+        EnvironmentBuilder<CaseLoader<'case>>,
+    ) -> Result<EnvironmentBuilder<CaseLoader<'case>>, String>,
+    request: impl FnOnce(&mut RequestContext<'_>),
+) -> Result<Option<String>, String> {
+    with_configured_fixture(
+        case,
+        None,
+        configure,
+        request,
+        |env, data, settings, fragment| {
+            Ok(render_case_view(env, case, data, settings, fragment)
+                .err()
+                .map(|error| error.message))
+        },
+    )
+}
+
 // Share the actual configured environment and data conversion with the checker test.
 fn with_fixture<'case, T>(
     case: &'case Case,
@@ -297,6 +322,13 @@ fn with_configured_fixture<'case, T>(
             builder.methods([FixtureDestination::OXBLADE_METHODS])
         }
         _ => builder,
+    };
+    let builder = if setup.get("register").and_then(Json::as_str) == Some("differential-demo") {
+        builder
+            .directive("demo", "@if(true){{ missing }}@endif")
+            .map_err(|error| error.to_string())?
+    } else {
+        builder
     };
     let translation = setup.get("translation");
     let locale = translation

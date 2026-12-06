@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fmt};
 
 use crate::{
-    ast::{DirectiveName as D, Node},
+    ast::{DirectiveName as D, Node, NodeKind},
     lexer::{Token, TokenKind},
     parser::StructuralSites,
     span::Span,
@@ -68,24 +68,33 @@ pub(crate) struct Placement {
 // Coordinates in the prepared source identify occurrences. Expansion appends
 // each generated chunk at its own offset, even when diagnostic origins match.
 #[derive(Default)]
-pub(crate) struct StructuralPlan(HashMap<Span, Placement>);
+pub(crate) struct StructuralPlan {
+    sites: HashMap<Span, Placement>,
+    literal_closers: HashMap<Span, Vec<Span>>,
+}
 
 impl fmt::Debug for StructuralPlan {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("StructuralPlan")
-            .field("sites", &self.0.len())
+            .field("sites", &self.sites.len())
             .finish()
     }
 }
 
 impl StructuralPlan {
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.sites.is_empty() && self.literal_closers.is_empty()
+    }
+
+    pub(crate) fn literal_closers(&self, node: &Node) -> &[Span] {
+        self.literal_closers
+            .get(&node.span)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn placement(&self, node: &Node) -> Placement {
-        self.0.get(&node.span).copied().unwrap_or_default()
+        self.sites.get(&node.span).copied().unwrap_or_default()
     }
 }
 
@@ -93,26 +102,46 @@ pub(super) struct Planner<'a> {
     sites: StructuralSites,
     tokens: &'a [Token],
     eligible: Vec<bool>,
+    literal_closers: Vec<Span>,
     plan: StructuralPlan,
 }
 
 impl<'a> Planner<'a> {
     pub(super) fn new(source: &str, tokens: &'a [Token], sites: StructuralSites) -> Self {
-        let eligible = if sites.is_empty() {
-            Vec::new()
+        let (eligible, literal_closers) = if sites.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
-            crate::lexer::structural_eligibility(source, tokens)
+            let eligibility = crate::lexer::structural_eligibility(source, tokens);
+            (eligibility.directives, eligibility.literal_closers)
         };
+        let mut literal_closers = literal_closers;
+        literal_closers.sort_unstable_by_key(|span| span.start);
         Self {
             sites,
             tokens,
             eligible,
+            literal_closers,
             plan: StructuralPlan::default(),
         }
     }
 
     pub(super) fn visit(&mut self, node: &Node) {
         let identity = node.span;
+        if let NodeKind::Text(text) = &node.kind {
+            // Escapes, raw blocks and synthetic separators cannot own literal
+            // matches. Those matches were discovered only in lexer text.
+            let first = self
+                .literal_closers
+                .partition_point(|span| span.start < identity.start);
+            let last = self
+                .literal_closers
+                .partition_point(|span| span.start < identity.end);
+            if first < last && text.len() <= (identity.end - identity.start) as usize {
+                self.plan
+                    .literal_closers
+                    .insert(identity, self.literal_closers[first..last].to_vec());
+            }
+        }
         let Some(site) = self.sites.remove(&identity) else {
             return;
         };
@@ -135,7 +164,7 @@ impl<'a> Planner<'a> {
             _ => return,
         };
         if placement.open.is_some() || placement.close.is_some() || placement.exit.is_some() {
-            self.plan.0.insert(identity, placement);
+            self.plan.sites.insert(identity, placement);
         }
     }
 

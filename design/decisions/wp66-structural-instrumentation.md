@@ -590,12 +590,13 @@ checking does not compile marker placements.
 Placement follows Livewire's paired script/style ranges and its lexical tag
 boundary check. Oxblade applies those rules to real parsed Blade sites, not to
 directive-like substrings inside a Rust expression or another directive name.
-Echo and directive argument payloads are masked for lexical matching, so
-Rust comparisons such as `a<b` never start a tag. Their outer delimiters are
-retained for tag nesting and dynamic tag names. Unlike Livewire 4.4.11, oxblade
-keeps markers balanced in these cases because masking prevents a string literal
-such as `"<b"` or an apostrophe in an expression inside a tag from changing the
-lexical tag state and suppressing one or both markers. Rust code and other
+Blade comments are deleted before matching, including within raw-text closing
+tags. For a closer whose discovered occurrence differs from the directive
+Blade compiles, the marker stays with the discovered occurrence, even if it
+is literal text in the rendered program. PHP-equivalent expression literals
+remain visible to the tag scan. Only adjacent less-than operators before bare
+Rust identifiers (such as `a<b`, whose PHP variable spelling is `$a<$b`)
+are masked outside strings and comments. Rust code and other
 protected lexer tokens are masked, and oxblade retains its own condition and
 exit-depth semantics. Neither the destination of a capture nor the bytes
 produced by an echo affect this plan.
@@ -608,4 +609,6 @@ the fixture marker bytes and pins the exact spaces retained when an initial
 comment prevents Blade from trimming a view. Successful corpus renders also
 compare minimum work ceilings with and without registration under the default
 request, which leaves markers off. The checker comparison compares error codes
-and messages independent of order.
+and messages independent of order. Render failures also compare full source
+locations with and without registration, including an error in a generated
+directive body. Marker registration does not change diagnostic remapping.
