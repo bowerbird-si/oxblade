@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare bounded WP67 numeric Blade templates with Laravel and oxblade v0.3.3."""
+"""Compare bounded numeric and variable-flow Blade templates with Laravel and oxblade v0.3.3."""
 
 import argparse
 import concurrent.futures
@@ -76,7 +76,24 @@ BODIES = {
 }
 
 
-TOTAL = 64 * len(BODIES) * len(PROFILES)
+FLOW_BODIES = {
+    "conditional-index-write": '@if($flag)@php($n = [5])@endif @php($n[0] = 4){{ $n[0] }}',
+    "conditional-nested-index-write": '@if($flag)@php($n = [[5]])@else @php($n = [[6]])@endif @php($n[0][0] = 4){{ $n[0][0] }}',
+    "conditional-append": '@if($flag)@php($n = [5])@endif @php($n[] = 4){{ count($n) }}',
+    "nullable-loop-carried": '@php($n = null)@foreach([1, 2] as $i){{ $n === null ? 1 : 0 }}@php($n = $i)@endforeach',
+    "nullable-guarded-back-edge": '@php($n = null)@foreach([1, 2, 3] as $i){{ $n !== null ? 1 : 0 }}@if($flag)@php($n = "2")@continue @endif @php($n = null)@endforeach',
+    "foreach-key-value-alias": '@php($i = 5)@foreach([6, 7] as $i => $i){{ $i }}|@endforeach{{ $i }}',
+    "foreach-new-key-value-alias": '@foreach(["a" => 6, "b" => 7] as $i => $i){{ $i }}|@endforeach{{ $i }}',
+    "foreach-destructured-key-alias": '@php($i = "old")@foreach([[6, 7], [8, 9]] as $i => [$i, $v]){{ $i }}:{{ $v }}|@endforeach{{ $i }}',
+    "foreach-key-alias-existing": '@php($i = 5)@foreach(array_slice([6, 7], 0, (int)$flag) as $i => $v){{ $i }}:{{ $v }}|@endforeach{{ $i }}',
+    "foreach-value-alias-existing": '@php($i = 5)@foreach(array_slice([6, 7], 0, (int)$flag) as $k => $i){{ $k }}:{{ $i }}|@endforeach{{ $i }}',
+    "for-counter-reused": '@php($i = 8)@for($i = 0; $i < 2; $i++)@endfor{{ $i }}',
+    "for-new-counter-zero-or-more": '@for($i = (int)!$flag; $i < 1; $i++)<i>{{ $i }}</i>@endfor{{ $i }}',
+    "for-counter-break-continue": '@php($i = 8)@for($i = 6; $i > 0; $i -= 2)@if($flag)@break @endif @continue @endfor{{ $i }}',
+    "php-for-counter-reused": '@php $i = 8; for ($i = 1; $i <= 5; $i += 2) { if ($flag) { break; } continue; } @endphp\n{{ $i }}',
+}
+
+TOTAL = 64 * (len(BODIES) + len(FLOW_BODIES)) * len(PROFILES)
 
 
 def cases(seed):
@@ -86,25 +103,26 @@ def cases(seed):
     # of each conditional there regardless of the seed's initial shuffle.
     opposite = next(i for i, (_, _, flag) in enumerate(variation) if flag != variation[0][2])
     variation[1], variation[opposite] = variation[opposite], variation[1]
-    for x, y, flag in variation:
-        for family, body in BODIES.items():
-            for profile, (xs, ys) in PROFILES.items():
-                # PHP 8.4 diagnoses implicit fractional-to-integer modulo.
-                # Explicitly truncate fractional values rather than discarding
-                # their diagnostics or silently dropping any generated case.
-                x_value, y_value = Decimal(xs[x]), Decimal(ys[y])
-                x_whole, y_whole = x_value == int(x_value), y_value == int(y_value)
-                snippet = (body.replace("X_MOD", "$x" if x_whole else "(int)$x")
-                           .replace("Y_MOD", "$y" if y_whole else "(int)$y")
-                           .replace("TRUNCATE_N", "" if x_whole else "$n = (int)$n; "))
-                yield {
-                    "profile": profile,
-                    "family": family,
-                    "x": xs[x],
-                    "y": ys[y],
-                    "flag": flag,
-                    "body": snippet,
-                }
+    for families in (BODIES, FLOW_BODIES):
+        for x, y, flag in variation:
+            for family, body in families.items():
+                for profile, (xs, ys) in PROFILES.items():
+                    # PHP 8.4 diagnoses implicit fractional-to-integer modulo.
+                    # Explicitly truncate fractional values rather than discarding
+                    # their diagnostics or silently dropping any generated case.
+                    x_value, y_value = Decimal(xs[x]), Decimal(ys[y])
+                    x_whole, y_whole = x_value == int(x_value), y_value == int(y_value)
+                    snippet = (body.replace("X_MOD", "$x" if x_whole else "(int)$x")
+                               .replace("Y_MOD", "$y" if y_whole else "(int)$y")
+                               .replace("TRUNCATE_N", "" if x_whole else "$n = (int)$n; "))
+                    yield {
+                        "profile": profile,
+                        "family": family,
+                        "x": xs[x],
+                        "y": ys[y],
+                        "flag": flag,
+                        "body": snippet,
+                    }
 
 
 def component(name, case):

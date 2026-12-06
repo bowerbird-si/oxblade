@@ -1,0 +1,1 @@
+@let(mut _oxblade_local_n: Any = [])@if(true)@code(_oxblade_local_n = [[5]])@endif @code(if true { if _oxblade_local_n.is_empty() { _oxblade_local_n = [n ?? {}]; } _oxblade_local_n[0][0] = 4; }){{ php::echo(php::offset_get(_oxblade_local_n[0], 0)) }}

@@ -18,6 +18,7 @@ pub(crate) struct LoopHeader {
     pub(crate) fresh: BTreeSet<String>,
     pub(crate) nonempty: Option<bool>,
     bindings: Vec<String>,
+    pub(crate) for_init: Option<String>,
 }
 
 impl LoopHeader {
@@ -80,7 +81,8 @@ impl Translator<'_> {
                 self.variables.insert(value.clone(), ty);
             }
         }
-        let value = self.foreach_pattern(&value, &declared, source);
+        let key_name = node.target.key().and_then(direct).map(name);
+        let value = self.foreach_pattern(&value, &declared, source, key_name.as_deref());
         let pattern = match node.target.key() {
             Some(key) => {
                 let key_pattern = self.pattern(key)?;
@@ -90,9 +92,10 @@ impl Translator<'_> {
                         self.variables.insert(key_pattern.clone(), Ty::Int);
                     }
                 }
-                let key_pattern = self.foreach_pattern(&key_pattern, &declared, source);
+                let key_pattern = self.foreach_pattern(&key_pattern, &declared, source, None);
                 if collection.ty.is_php_collection()
-                    && direct(key).is_some_and(|key| body.observes_key(key))
+                    && direct(key)
+                        .is_some_and(|key| declared.contains(&name(key)) || body.observes_key(key))
                 {
                     return Ok(format!(
                         "[{key_pattern}, {value}] in php::collection_entries({})",
@@ -111,7 +114,17 @@ impl Translator<'_> {
         pattern: &str,
         declared: &BTreeSet<String>,
         source: &str,
+        overwritten_by_key: Option<&str>,
     ) -> String {
+        // PHP binds the value (including destructuring) before the key. If
+        // both write the same local, only the key is visible to the body.
+        let mut bind = |var: &str| {
+            if overwritten_by_key == Some(var) {
+                "_".into()
+            } else {
+                self.foreach_binding(var, declared, source)
+            }
+        };
         let mut rewritten = String::new();
         let mut start = 0;
         for (i, ch) in pattern
@@ -119,13 +132,13 @@ impl Translator<'_> {
             .filter(|(_, ch)| matches!(ch, '[' | ']' | ',' | ' '))
         {
             if i > start {
-                rewritten.push_str(&self.foreach_binding(&pattern[start..i], declared, source));
+                rewritten.push_str(&bind(&pattern[start..i]));
             }
             rewritten.push(ch);
             start = i + ch.len_utf8();
         }
         if start < pattern.len() {
-            rewritten.push_str(&self.foreach_binding(&pattern[start..], declared, source));
+            rewritten.push_str(&bind(&pattern[start..]));
         }
         rewritten
     }
@@ -161,7 +174,7 @@ impl Translator<'_> {
         captured
     }
 
-    pub(crate) fn for_range(&mut self, node: &For<'_>) -> Result<String> {
+    pub(crate) fn for_loop(&mut self, node: &For<'_>, offset: usize) -> Result<String> {
         let invalid = || {
             Issue(
                 "php-raw",
@@ -170,7 +183,7 @@ impl Translator<'_> {
         };
         let (
             Some(Expression::Assignment(init)),
-            Some(Expression::Binary(condition)),
+            Some(test @ Expression::Binary(condition)),
             Some(increment),
         ) = (
             node.initializations.first().copied(),
@@ -236,6 +249,7 @@ impl Translator<'_> {
             }
             _ => return Err(invalid()),
         };
+        let variable = name(variable);
         let range = match (&condition.operator, step) {
             (BinaryOperator::LessThan(_), 1..) => format!("{}..{}", start.wrap(16), end.wrap(16)),
             (BinaryOperator::LessThanOrEqual(_), 1..) => {
@@ -253,13 +267,42 @@ impl Translator<'_> {
             }
             _ => return Err(invalid()),
         };
+        if self.declared.contains(&variable) {
+            {
+                let mut widening = self.widening.borrow_mut();
+                if widening.flexible.insert(variable.clone()) {
+                    widening.revision += 1;
+                }
+                // A nested for can write an enclosing range's fixed binding.
+                // Re-lower that range with real counter storage on the next pass.
+                if self.shadowed.contains(&variable) && widening.hoisted.insert(variable.clone()) {
+                    widening.revision += 1;
+                }
+            }
+            let init = self.assignment(init)?;
+            let first = self.fresh_binding(&format!("_oxblade_for_first_{offset}"));
+            let entry = self.scope();
+            self.widen_loop_types(offset);
+            let counter = self.expr(condition.lhs)?;
+            let advance =
+                self.store_local(&variable, &format!("php::add({}, {step})", counter.code));
+            let condition = self.loop_condition(test);
+            self.restore(entry);
+            let condition = condition?;
+            self.loop_header.for_init = Some(format!("{init}; let mut {first} = true;"));
+            // Advance on retest, not at the bottom of the body: continue
+            // advances the counter, while break leaves it at its current value.
+            return Ok(format!(
+                "if true {{ if {first} {{ {first} = false; }} else {{ {advance}; }} {condition} }} else {{ false }}"
+            ));
+        }
         let step = step.unsigned_abs();
         let range = if step == 1 {
             range
         } else {
             format!("({range}).step_by({step})")
         };
-        let variable = name(variable);
+        self.locals.insert(variable.clone());
         self.loop_header.fresh.insert(variable.clone());
         self.shadowed.insert(variable.clone());
         self.variables.insert(variable.clone(), Ty::Int);
@@ -303,13 +346,34 @@ impl Translator<'_> {
         Ok(format!("[{}]", patterns.join(", ")))
     }
 
-    fn write_target(&mut self, expr: &Expression<'_>) -> Result<Value> {
+    fn write_target(
+        &mut self,
+        expr: &Expression<'_>,
+        setup: &mut String,
+        empty_array: &str,
+    ) -> Result<Value> {
         if let Expression::ArrayAccess(a) = ungroup(expr) {
-            let base = self.write_target(a.array)?;
+            let base = self.write_target(a.array, setup, "{}")?;
             let key = self.expr(a.index)?;
             return self.write_index(&base, &key);
         }
-        self.expr(expr)
+        let value = self.expr(expr)?;
+        if let Some(raw) = direct(expr) {
+            let var = name(raw);
+            if self.uses_local_slot(&var) {
+                let slot = Self::local_slot(&var);
+                if self.unset.remove(&var) {
+                    // Materialize the fallback where it can be written. A
+                    // conditional expression is a read, not a mutable place.
+                    *setup =
+                        format!("if {slot}.is_empty() {{ {slot} = [{var} ?? {empty_array}]; }} ");
+                }
+                self.locals.insert(var.clone());
+                let ty = self.variables.get(&var).copied().unwrap_or(Ty::Unknown);
+                return Ok(Value::new(format!("{slot}[0]"), ty));
+            }
+        }
+        Ok(value)
     }
 
     fn write_index(&self, base: &Value, key: &Value) -> Result<Value> {
@@ -329,7 +393,10 @@ impl Translator<'_> {
             .variables
             .insert(var.to_owned(), ty)
             .unwrap_or(Ty::Unknown);
-        if self.declared.contains(var) && before != ty && (before.is_numeric() || ty.is_numeric()) {
+        if self.declared.contains(var)
+            && before != ty
+            && (before.is_numeric() || ty.is_numeric() || before == Ty::None || ty == Ty::None)
+        {
             let mut widening = self.widening.borrow_mut();
             if widening.flexible.insert(var.to_owned()) {
                 widening.revision += 1;
@@ -417,52 +484,55 @@ impl Translator<'_> {
         if !a.operator.is_assign() {
             return Err(UNSUPPORTED);
         }
-        match a.lhs {
+        let mut setup = String::new();
+        let write = match a.lhs {
             Expression::ArrayAppend(append) => {
-                let list = self.write_target(append.array)?;
-                Ok(format!("{}.push({})", list.wrap(90), value.code))
+                let list = self.write_target(append.array, &mut setup, "[]")?;
+                format!("{}.push({})", list.wrap(90), value.code)
             }
             Expression::ArrayAccess(access) => {
-                let base = self.write_target(access.array)?;
+                let base = self.write_target(access.array, &mut setup, "{}")?;
                 let key = self.expr(access.index)?;
                 if base.ty == Ty::Map && key.ty == Ty::String {
                     // A PHP associative assignment may insert a field not
                     // present in the record inferred from the map literal.
-                    return Ok(format!(
-                        "{}.insert({}, {})",
-                        base.wrap(90),
-                        key.code,
-                        value.code
-                    ));
+                    format!("{}.insert({}, {})", base.wrap(90), key.code, value.code)
+                } else {
+                    let target = self.write_index(&base, &key)?;
+                    format!("{} = {}", target.code, value.code)
                 }
-                let target = self.write_index(&base, &key)?;
-                Ok(format!("{} = {}", target.code, value.code))
             }
             Expression::List(_) | Expression::Array(_) => {
                 let binding = self.pattern(a.lhs)?;
-                Ok(format!("let {binding} = {}", value.code))
+                format!("let {binding} = {}", value.code)
             }
-            _ => Err(UNSUPPORTED),
-        }
+            _ => return Err(UNSUPPORTED),
+        };
+        Ok(with_write_setup(&setup, write))
     }
 
     fn increment(&mut self, operand: &Expression<'_>, increment: bool) -> Result<String> {
-        let target = self.write_target(operand)?;
         if let Some(raw) = direct(operand) {
+            let target = self.expr(operand)?;
             let var = name(raw);
             if self.uses_local_slot(&var) {
                 let helper = if increment { "add" } else { "sub" };
                 self.assign_type(&var, target.ty);
                 return Ok(self.store_local(&var, &format!("php::{helper}({}, 1)", target.code)));
             }
+            if target.ty == Ty::Number {
+                let helper = if increment { "add" } else { "sub" };
+                return Ok(format!("{0} = php::{helper}({0}, 1)", target.code));
+            }
         }
-        if target.ty == Ty::Number && direct(operand).is_some() {
-            let helper = if increment { "add" } else { "sub" };
-            return Ok(format!("{0} = php::{helper}({0}, 1)", target.code));
-        }
+        let mut setup = String::new();
+        let target = self.write_target(operand, &mut setup, "{}")?;
         let operator = if increment { "+=" } else { "-=" };
         let one = if target.ty == Ty::Float { "1.0" } else { "1" };
-        Ok(format!("{} {operator} {one}", target.code))
+        Ok(with_write_setup(
+            &setup,
+            format!("{} {operator} {one}", target.code),
+        ))
     }
 
     pub(crate) fn statement(&mut self, stmt: &Statement<'_>, depth: usize) -> Result<String> {
@@ -502,14 +572,19 @@ impl Translator<'_> {
                 )?
             }
             Statement::For(node) => {
-                let state = self.scope();
-                let header = self.for_range(node)?;
+                let before = self.scope();
+                let header = self.for_loop(node, self.statement_offset(node))?;
+                let (state, keyword) = if self.loop_header.for_init.is_some() {
+                    (self.scope(), "while")
+                } else {
+                    (before, "for")
+                };
                 self.php_loop(
                     state,
                     node,
                     node.body.statements(),
                     depth,
-                    format!("for {header}"),
+                    format!("{keyword} {header}"),
                 )?
             }
             Statement::While(node) => {
@@ -634,6 +709,9 @@ impl Translator<'_> {
         let (body, bottom) = result?;
         let indent = "    ".repeat(depth);
         let mut code = String::new();
+        if let Some(init) = loop_header.for_init {
+            code.push_str(&format!("{init}\n{indent}"));
+        }
         if control.numbered {
             let flag = self.jump_flag(offset, false);
             code.push_str(&format!("let mut {flag} = 0;\n{indent}"));
@@ -744,6 +822,14 @@ impl Translator<'_> {
             format!("{{\n{}\n{}}}", lines.join("\n"), "    ".repeat(depth)),
             exit,
         ))
+    }
+}
+
+fn with_write_setup(setup: &str, write: String) -> String {
+    if setup.is_empty() {
+        write
+    } else {
+        format!("if true {{ {setup}{write}; }}")
     }
 }
 

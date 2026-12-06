@@ -1,0 +1,1 @@
+@php($i = 5)@foreach([6, 7] as $i => $i){{ $i }}|@endforeach{{ $i }}

@@ -560,3 +560,13 @@ fn wp49_unclosed_if_is_pending() {
     assert_eq!(report.pending, 1);
     assert_eq!(report.todos[0].original, "@if(true)");
 }
+
+#[test]
+fn wp72_variable_flow_matches_laravel() {
+    check_migrated_fixtures([
+        "issue-93/conditional-index-write",
+        "issue-93/nullable-loop-carried",
+        "issue-93/foreach-key-value-alias",
+        "issue-93/for-counter-reused",
+    ]);
+}
