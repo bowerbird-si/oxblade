@@ -148,7 +148,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             HasSection | SectionMissing => {
                 let name = self.name_arg(first, eval)?;
-                let exists = self.sections.read(|sections| sections.has_content(&name));
+                let exists = self
+                    .sections
+                    .read(|sections| sections.has_content(&name, &self.budget))?;
                 exists == (condition.kind == HasSection)
             }
             HasStack => {

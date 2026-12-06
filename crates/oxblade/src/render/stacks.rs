@@ -64,7 +64,9 @@ impl RenderState {
     /// section order matters.
     pub fn with_shared_sections() -> Self {
         Self(Arc::new(SharedState {
-            sections: Some(Box::default()),
+            sections: Some(Box::new(std::array::from_fn(|_| {
+                Mutex::new(Sections::shared())
+            }))),
             ..SharedState::default()
         }))
     }

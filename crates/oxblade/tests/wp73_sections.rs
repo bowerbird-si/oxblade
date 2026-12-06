@@ -247,9 +247,136 @@ fn failed_capture_or_parent_merge_does_not_replace_a_completed_section() {
         assert_eq!(render(&env, "combined", &request).unwrap(), "<L><P/></L>");
         (budget.remaining_output(), budget.remaining_work())
     };
+    let (output, work) = remaining(RenderState::new());
     assert_eq!(
-        remaining(RenderState::new()),
-        remaining(RenderState::with_shared_sections())
+        remaining(RenderState::with_shared_sections()),
+        (output - "x".len(), work - "<L><P/></L>".len())
+    );
+}
+
+#[test]
+fn shared_section_names_are_charged_before_insertion() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("producer", "@section('ab','')@section('cd','')")
+            .view("reader", "[@yield('ab','absent')|@yield('cd','absent')]"),
+    )
+    .build();
+    for (limits, expected, remaining, failure) in [
+        (
+            Limits {
+                expansion: 0,
+                output: 32,
+                ..Limits::default()
+            },
+            "[absent|absent]",
+            32,
+            "collection expansion limit exceeded",
+        ),
+        (
+            Limits {
+                output: 3,
+                ..Limits::default()
+            },
+            "[|absent]",
+            1,
+            "render output limit exceeded",
+        ),
+    ] {
+        let state = RenderState::with_shared_sections();
+        let budget = RenderBudget::new(limits).with_render_state(state.clone());
+        let producer = RequestContext {
+            budget: Some(budget.clone()),
+            ..Default::default()
+        };
+        let error = render(&env, "producer", &producer).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit);
+        assert!(error.message.starts_with(failure), "{error}");
+        assert!(!error.message.contains("while evaluating text"), "{error}");
+        assert_eq!(budget.remaining_output(), remaining);
+        assert_eq!(render(&env, "reader", &request(&state)).unwrap(), expected);
+    }
+
+    let budget = RenderBudget::new(Limits {
+        expansion: 0,
+        output: 3,
+        ..Limits::default()
+    })
+    .with_render_state(RenderState::new());
+    let local = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    assert_eq!(render(&env, "producer", &local).unwrap(), "");
+    assert_eq!(budget.remaining_output(), 3);
+}
+
+#[test]
+fn section_conditions_meter_the_shared_reader_before_trimming() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("producer", "@section('x', content)")
+            .view("present", "@hasSection('x')<yes/>@endif")
+            .view("missing", "@sectionMissing('x')<yes/>@endif"),
+    )
+    .build();
+    let state = RenderState::with_shared_sections();
+    let shared = request(&state);
+    let data = [("content".into(), Value::string(" \t\r\n".repeat(1024)))]
+        .into_iter()
+        .collect();
+    env.render_layers("producer", [data], &shared, None)
+        .unwrap();
+    for (view, expected) in [("present", ""), ("missing", "<yes/>")] {
+        let reader = RequestContext {
+            budget: Some(
+                RenderBudget::new(Limits::default())
+                    .with_work_limit(256)
+                    .with_render_state(state.clone()),
+            ),
+            ..Default::default()
+        };
+        let error = render(&env, view, &reader).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit);
+        assert!(error.message.contains("work limit"));
+        assert_eq!(render(&env, view, &shared).unwrap(), expected);
+    }
+}
+
+#[test]
+fn shared_parent_escapes_resolve_only_when_written_and_charge_emitted_bytes() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("producer", "@section('x', '@@@parent')")
+            .view("reader", "@yield('x')")
+            .view("local", "@include('producer')@yield('x')")
+            .view("show", "@section('x')<unused/>@show")
+            .view("empty", ""),
+    )
+    .build();
+    let state = RenderState::with_shared_sections();
+    let shared = request(&state);
+    assert_eq!(
+        render(&env, "local", &request(&RenderState::new())).unwrap(),
+        "@@@parent"
+    );
+    render(&env, "producer", &shared).unwrap();
+    let budget = RenderBudget::new(Limits {
+        output: "@@parent".len(),
+        ..Limits::default()
+    })
+    .with_render_state(state);
+    let reader = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    assert_eq!(render(&env, "reader", &reader).unwrap(), "@@parent");
+    assert_eq!(budget.remaining_output(), 0);
+    assert_eq!(render(&env, "show", &shared).unwrap(), "@@parent");
+    assert_eq!(
+        env.render_section_layers("empty", [ValueMap::new()], &shared)
+            .unwrap()["x"],
+        "@@@parent"
     );
 }
 

@@ -1,0 +1,1 @@
+@yield('escaped')|@section('escaped')<ignored/>@show

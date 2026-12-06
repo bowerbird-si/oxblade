@@ -36,7 +36,7 @@ impl<'r> SectionStore<'r> {
 
     pub(super) fn clear_local(&mut self) {
         if let Self::Local(sections) = self {
-            sections.0.clear();
+            sections.entries.clear();
         }
     }
 
@@ -45,14 +45,14 @@ impl<'r> SectionStore<'r> {
         budget: &RenderBudget,
     ) -> Result<IndexMap<String, String>> {
         match self {
-            Self::Local(sections) => Ok(std::mem::take(&mut sections.0)
+            Self::Local(sections) => Ok(std::mem::take(&mut sections.entries)
                 .into_iter()
                 .map(|(key, buffer)| (key, buffer.text))
                 .collect()),
             Self::Shared(sections) => {
                 let sections = sections.lock().unwrap_or_else(PoisonError::into_inner);
                 let mut output = IndexMap::new();
-                for (key, buffer) in &sections.0 {
+                for (key, buffer) in &sections.entries {
                     budget.charge_work(1 + key.len() + buffer.text.len())?;
                     budget.charge_expansion(1)?;
                     budget.charge_output(key.len())?;
@@ -66,13 +66,27 @@ impl<'r> SectionStore<'r> {
 }
 
 #[derive(Default)]
-pub(super) struct Sections(IndexMap<String, Buffer>);
+pub(super) struct Sections {
+    entries: IndexMap<String, Buffer>,
+    shared: bool,
+}
 
 impl Sections {
-    pub(super) fn has_content(&self, name: &str) -> bool {
-        self.0
-            .get(name)
-            .is_some_and(|content| !matches!(content.text.trim_matches(php_space), "" | "0"))
+    pub(super) fn shared() -> Self {
+        Self {
+            shared: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn has_content(&self, name: &str, budget: &RenderBudget) -> Result<bool> {
+        let Some(section) = self.entries.get(name) else {
+            return Ok(false);
+        };
+        if self.shared {
+            budget.charge_work(section.text.len())?;
+        }
+        Ok(!matches!(section.text.trim_matches(php_space), "" | "0"))
     }
 
     pub(super) fn write(
@@ -81,12 +95,40 @@ impl Sections {
         name: &str,
         budget: &RenderBudget,
     ) -> Result<bool> {
-        let Some(section) = self.0.get(name) else {
+        let Some(section) = self.entries.get(name) else {
             return Ok(false);
         };
-        budget.charge_output(section.text.len())?;
-        out.text.push_str(&section.text);
+        if self.shared {
+            Self::write_shared(out, &section.text, budget)?;
+        } else {
+            budget.charge_output(section.text.len())?;
+            out.text.push_str(&section.text);
+        }
         Ok(true)
+    }
+
+    fn write_shared(out: &mut Buffer, text: &str, budget: &RenderBudget) -> Result<()> {
+        const ESCAPED_PARENT: &str = "@@parent";
+        budget.charge_work(text.len())?;
+        let matches = text.match_indices(ESCAPED_PARENT);
+        let escaped_count = matches.clone().count();
+        if escaped_count != 0 {
+            budget.charge_work(text.len())?;
+        }
+        budget.charge_output(text.len() - escaped_count)?;
+        if escaped_count == 0 {
+            out.text.push_str(text);
+        } else {
+            // Resolve escapes on read, without changing stored text or parent offsets.
+            let mut start = 0;
+            for (position, _) in matches {
+                out.text.push_str(&text[start..position]);
+                out.text.push_str("@parent");
+                start = position + ESCAPED_PARENT.len();
+            }
+            out.text.push_str(&text[start..]);
+        }
+        Ok(())
     }
 
     pub(super) fn define(
@@ -97,8 +139,12 @@ impl Sections {
         budget: &RenderBudget,
         buffers: &mut Vec<Buffer>,
     ) -> Result<()> {
-        let Some(existing) = self.0.get_mut(name) else {
-            self.0.insert(name.to_owned(), capture);
+        let Some(existing) = self.entries.get_mut(name) else {
+            if self.shared {
+                budget.charge_expansion(1)?;
+                budget.charge_output(name.len())?;
+            }
+            self.entries.insert(name.to_owned(), capture);
             return Ok(());
         };
         match end {
