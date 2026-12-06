@@ -637,7 +637,37 @@ fn wp72_variable_flow_matches_laravel() {
         "issue-93/sparse-nested-keys",
         "issue-93/destructure-loop-mutable",
         "issue-93/false-nested-autovivify",
+        "issue-93/coolify-indexed-tuple",
+        "issue-93/coolify-match-pair",
+        "issue-93/coolify-match-triple",
+        "issue-93/coolify-method-fallback",
+        "issue-93/coolify-offset-fallback",
+        "issue-93/coolify-collection-append",
+        "issue-93/computed-destructure-slot",
+        "issue-93/computed-destructure-scalar",
+        "issue-93/computed-destructure-keyed-nested",
+        "issue-93/computed-destructure-loop-pair",
     ]);
+}
+
+#[test]
+fn wp72_opaque_write_receivers_stay_pending_through_helpers_and_patterns() {
+    for source in [
+        "@php $c = collect(['x' => 1]); $a = array_values([$c]); $a[0]['x'] = 7; @endphp",
+        "@php $c = collect(['x' => 1]); $a = array_slice([$c], 0); $a[0]['x'] = 7; @endphp",
+        "@php $c = collect(['x' => 1]); $a = collect([$c])->all(); $a[0]['x'] = 7; @endphp",
+        "@php $c = collect(['x' => 1]); $rows = [[$c]]; foreach ($rows as [$item]) { $item['x'] = 7; } @endphp",
+        "@php $c = collect(['x' => 1]); $rows = [[$c]]; [[$item]] = $rows; $item['x'] = 7; @endphp",
+        "@php $a = array_values(['é']); $a[0][0] = 'x'; @endphp",
+    ] {
+        let (_, report, _) = migration::migrate(source, "page.blade.php", &Config::default());
+        assert_eq!(
+            report.by_kind.get("collection-method"),
+            Some(&1),
+            "{source}: {:?}",
+            report.by_kind
+        );
+    }
 }
 
 #[test]

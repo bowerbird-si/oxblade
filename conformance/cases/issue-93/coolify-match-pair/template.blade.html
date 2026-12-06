@@ -1,0 +1,4 @@
+@let(mut _oxblade_local_label: Any = [])@let(mut _oxblade_local_tone: Any = [])@foreach(latest in ['running', 'success', 'failed', 'waiting'])
+    @code if true { let _oxblade_destructure = match latest { 'running' => ['In progress', 'warning'], 'success' => ['Success', 'success'], 'failed' => ['Failed', 'error'], _ => [if latest == 'waiting' { 'Waiting' } else { 'Disabled' }, 'neutral'] }; _oxblade_local_label = [php::destructure_get(_oxblade_destructure, 0)]; _oxblade_local_tone = [php::destructure_get(_oxblade_destructure, 1)]; }; @endcode
+    {{ php::echo(_oxblade_local_label[0]) }}:{{ php::echo(_oxblade_local_tone[0]) }}|
+@endforeach

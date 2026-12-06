@@ -56,11 +56,12 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             let entries = array_entries(args)?;
             php_array(entries.into_iter().filter(|(_, value)| php_truth(value)))
         };
-        "offset_get" | "offset_coalesce" | "offset_isset" | "offset_empty" => 2..=2, {
+        "offset_get" | "offset_coalesce" | "offset_isset" | "offset_empty" | "destructure_get" => 2..=2, {
             let mode = match name {
                 "offset_get" => Offset::Read,
                 "offset_coalesce" => Offset::Coalesce,
                 "offset_isset" => Offset::Isset,
+                "destructure_get" => Offset::Destructure,
                 _ => Offset::Empty,
             };
             offset(args.value(0)?, args.value(1)?, mode, args.limits)
@@ -215,6 +216,7 @@ fn php_truth(value: &Value<'_>) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Offset {
     Read,
+    Destructure,
     Coalesce,
     Isset,
     Empty,
@@ -229,8 +231,11 @@ impl Offset {
         Ok(match self {
             Self::Isset => Value::Bool(found.is_some_and(|v| !v.is_null())),
             Self::Empty => Value::Bool(!found.is_some_and(php_truth)),
-            Self::Read | Self::Coalesce => {
+            Self::Read | Self::Coalesce | Self::Destructure => {
                 let Some(value) = found else {
+                    if self == Self::Destructure {
+                        return Err(render_error("missing PHP destructuring key"));
+                    }
                     return Ok(Value::Null);
                 };
                 let mut bytes = 0;
@@ -290,7 +295,9 @@ fn offset<'a>(
 ) -> Result<Value<'a>> {
     let mut remaining = limits.data_depth();
     while let Value::Object(object) = receiver {
-        if let Some(value) = object.underlying() {
+        if mode != Offset::Destructure
+            && let Some(value) = object.underlying()
+        {
             remaining = remaining.checked_sub(1).ok_or_else(data_depth_error)?;
             receiver = value;
             continue;
@@ -298,7 +305,7 @@ fn offset<'a>(
         let mut key_limits = limits;
         bound_owned(index, &mut key_limits, &mut 0, limits.data_depth())?;
         let argument = || vec![Arg::Value(index.clone())];
-        if mode != Offset::Read
+        if matches!(mode, Offset::Coalesce | Offset::Isset | Offset::Empty)
             && let Some(exists) = object.method("offset_exists", argument())
         {
             let exists = php_truth(&exists?);
@@ -312,8 +319,23 @@ fn offset<'a>(
         if let Some(value) = object.method("offset_get", argument()) {
             return mode.result(Some(&value?), limits);
         }
+        if mode == Offset::Destructure {
+            return Err(render_error(
+                "PHP destructuring requires an array or ArrayAccess",
+            ));
+        }
         let value = object.field(&offset_array_key(index, limits)?);
         return mode.result(value.as_ref(), limits);
+    }
+    // PHP assigns null when destructuring a scalar, including a string.
+    // The string byte-read behavior belongs only to ordinary offsets.
+    if mode == Offset::Destructure
+        && !matches!(
+            receiver,
+            Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
+        )
+    {
+        return Ok(Value::Null);
     }
     let text = match receiver {
         Value::Html(text) => Some(text.as_ref()),

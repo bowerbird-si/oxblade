@@ -207,7 +207,9 @@ fn helper(name: &str) -> Option<Builtin> {
         "php::is_array" | "php::is_string" | "php::is_null" | "php::is_numeric" => {
             a(1, vec![Any], Bool)
         }
-        "php::offset_get" | "php::offset_coalesce" => a(2, vec![Any, Any], Any),
+        "php::offset_get" | "php::offset_coalesce" | "php::destructure_get" => {
+            a(2, vec![Any, Any], Any)
+        }
         "php::array_set" | "php::array_append" => a(3, vec![Any, Any, Any], Any),
         "php::inc" | "php::dec" => a(1, vec![Any], Any),
         "php::offset_isset" | "php::offset_empty" => a(2, vec![Any, Any], Bool),

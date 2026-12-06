@@ -6,8 +6,8 @@ use mago_syntax::cst::*;
 
 use crate::php::{
     COLLECTION_OBJECT, IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value,
-    closure_arity, direct, identifier, literal_items, literal_string, member_name, name, string,
-    ungroup,
+    WriteShape, closure_arity, direct, identifier, literal_items, literal_string, member_name,
+    name, string, ungroup,
 };
 
 impl Translator<'_> {
@@ -803,6 +803,11 @@ impl Translator<'_> {
             self.typed(result.code, ty)
         };
         Ok(match method {
+            // A packed collection returns a PHP list by value. Appending to
+            // the list is safe, but its items can still be handles.
+            "all" if self.packed_collection(object) => {
+                result.with_write_shape(WriteShape::array_with_unknown_items())
+            }
             "collect" | "to_base" | "values" | "filter" | "reject" | "where" | "where_null"
             | "where_not_null" | "skip" | "slice" | "take" | "reverse" | "only" | "except"
             | "sort" | "sort_desc" | "sort_by" | "sort_by_desc" | "unique" | "unique_strict" => {
@@ -1132,16 +1137,15 @@ impl Translator<'_> {
                 return Ok(Value::new(format!("{}..={}", start.code, end.code), Ty::List).at(15));
             }
             ("array_reverse", [list]) if list.ty == Ty::List => {
-                return Ok(method_value(list, "rev", &[], Ty::List)
-                    .with_write_shape(list.write_shape.reordered()));
+                return Ok(method_value(list, "rev", &[], Ty::List));
             }
             ("array_reverse", [array])
                 if matches!(array.ty, Ty::Array | Ty::Map) || array.write_shape.from_offset =>
             {
-                return Ok(
-                    Value::new(format!("php::array_reverse({})", array.code), Ty::Array)
-                        .with_write_shape(array.write_shape.reordered()),
-                );
+                return Ok(Value::new(
+                    format!("php::array_reverse({})", array.code),
+                    Ty::Array,
+                ));
             }
             ("intdiv", [left, right]) if left.ty == Ty::Int && right.ty == Ty::Int => {
                 return Ok(
@@ -1277,7 +1281,23 @@ impl Translator<'_> {
                 (path, ty)
             }
         };
-        Ok(call_value(&helper, &args, ty))
+        // Only give calls a proof when PHP's return is a scalar, or when
+        // the operation only selects from already proven plain values.
+        // Opaque calls and object factories (collect, optional, now,
+        // Stringable, model methods, etc.) do not get a proof by default.
+        let plain = helper
+            .strip_prefix("php::")
+            .and_then(php_function_type)
+            .is_some_and(|ty| matches!(ty, Ty::String | Ty::Int | Ty::Float | Ty::Bool))
+            || matches!(
+                helper.as_str(),
+                "asset" | "vendor_asset" | "secure_asset" | "route" | "url" | "secure_url"
+            ) && !args.is_empty()
+            || helper == "data_get"
+                && args.first().is_some_and(|v| v.write_shape.is_plain())
+                && args.get(2).is_none_or(|v| v.write_shape.is_plain());
+        let result = call_value(&helper, &args, ty);
+        Ok(if plain { result.prove_plain() } else { result })
     }
 }
 

@@ -1,0 +1,7 @@
+@let(mut _oxblade_local_a: Any = [])@code
+    let rhs = { slot: [{ [3]: 4 }] };
+    if true { let _oxblade_destructure = rhs; let _oxblade_destructure_0_42 = php::destructure_get(_oxblade_destructure, 'slot'); _oxblade_local_a = [php::destructure_get(_oxblade_destructure_0_42, 0)]; };
+@endcode
+@foreach([k, v] in php::collection_entries(_oxblade_local_a[0]))
+    {{ if [k].contains_strict(3) { 'Y' } else { 'N' } }}:{{ php::echo(v) }}
+@endforeach

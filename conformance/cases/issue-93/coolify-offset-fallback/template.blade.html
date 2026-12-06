@@ -1,0 +1,5 @@
+@let(mut _oxblade_local_label: Any = [])@let(mut _oxblade_local_tone: Any = [])@let(badges = { action: ['Needs action', 'warning'] })
+@foreach(step in ['action', 'missing'])
+    @code(if true { let _oxblade_destructure = php::offset_coalesce(badges ?? None, step) ?? ['Not checked yet', 'neutral']; _oxblade_local_label = [php::destructure_get(_oxblade_destructure, 0)]; _oxblade_local_tone = [php::destructure_get(_oxblade_destructure, 1)]; })
+    {{ php::echo(_oxblade_local_label[0]) }}:{{ php::echo(_oxblade_local_tone[0]) }}|
+@endforeach

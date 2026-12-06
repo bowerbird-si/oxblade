@@ -151,9 +151,64 @@ def regressions():
         yield f"round5/{family}", block(code) + observation, False
 
 
+def handle_flows():
+    setup = "$c = collect(['x'=>1]); "
+    for helper, expression in (
+        ("array-values", "array_values([$c])"),
+        ("array-slice", "array_slice([$c], 0)"),
+        ("array-merge", "array_merge([], [$c])"),
+        ("collection-all", "collect([$c])->all()"),
+        ("collection-to-array", "collect([$c])->toArray()"),
+        ("array-map", "array_map(fn ($entry) => $entry, [$c])"),
+    ):
+        prefix = setup + f"$rows = {expression}; "
+        for binding, mutation in (
+            ("offset", "$rows[0]['x'] = 7;"),
+            ("destructured", "[$item] = $rows; $item['x'] = 7;"),
+            ("foreach", "foreach ($rows as $item) { $item['x'] = 7; }"),
+        ):
+            yield (f"handles/{helper}/{binding}", block(prefix + mutation) + "{{ $c['x'] }}", False)
+    yield ("handles/foreach-pattern", block(setup + "$rows = [[$c]]; foreach ($rows as [$item]) { $item['x'] = 7; }")
+           + "{{ $c['x'] }}", False)
+    yield ("handles/destructured-nested", block(setup + "$rows = [[$c]]; [[$item]] = $rows; $item['x'] = 7;")
+           + "{{ $c['x'] }}", False)
+    for helper, expr in (("array-values", "array_values(['é'])"), ("array-slice", "array_slice(['é'], 0)")):
+        yield (f"write/{helper}/multibyte", block(f"$a = {expr}; $a[0][0] = 'x'; $a[0][1] = 'y';")
+               + "{{ base64_encode($a[0]) }}", False)
+
+
+def computed_destructures():
+    loop = "@foreach([0,1] as $i)"
+    end = "@endforeach"
+    pair = "{{ $a ?? '-' }}:{{ $b ?? '-' }}|"
+    yield "round6/indexed-tuple", block("$rows = [[1,2], [3,4]];") + loop + block("[$a,$b] = $rows[$i];") + pair + end, False
+    yield ("round6/collection-append-after-values", block(
+        "$groups=collect(['a'=>1,'b'=>2]); $items=collect(['a','skip'])->filter(fn($item)=>$item!=='skip')->values()->all(); "
+        "foreach($groups->keys() as $key){if(!in_array($key,$items,true)){$items[]=$key;}}") + "@json($items)", False)
+    yield "round6/match-pair", loop + block("[$a,$b] = match($i) {0=>[1,2], default=>[3,4]};") + pair + end, False
+    yield ("round6/match-triple", loop
+           + block("[$a,$b,$c] = match($i) {0=>[1,2,'a'], default=>[3,4,'b']};")
+           + "{{ $a }}:{{ $b }}:{{ $c }}|" + end, False)
+    yield ("round6/method-fallback", block("$links=collect([['/docs','docs']]);")
+           + loop + block("[$a,$b]=$links->get($i) ?? [null,null];") + pair + end, False)
+    yield ("round6/offset-fallback", block("$badges=[[1,2]];")
+           + loop + block("[$a,$b]=$badges[$i] ?? [3,4];") + pair + end, False)
+    yield ("round6/loop-pair", block("$rhs=[1,2];") + "@foreach([0] as $i)"
+           + block("[$a,$b]=$rhs;") + "{{ $a }}{{ $b }}" + end, False)
+    yield ("round6/variable-keyed-nested", block("$rhs=['item'=>[[3=>4]]]; ['item'=>[$a]]=$rhs;")
+           + "@foreach($a as $k => $v){{ $k === 3 ? 'Y' : 'N' }}:{{ $v }}@endforeach", False)
+    yield ("round6/variable-reassign", block("$rhs=[4]; [$a]=$rhs; $a=7;") + "{{ $a }}", False)
+    yield ("round6/variable-loop-escape", block("$rhs=[1,2];") + loop
+           + block("[$a,$b]=$rhs; $a=7;") + end + "{{ $a }}:{{ $b }}", False)
+    yield ("round6/indexed-scalar", block("$rows=[false,'a'];") + loop
+           + block("[$a,$b]=$rows[$i];") + pair + end, False)
+
+
 def matrix():
     yield from array_cases()
     yield from string_cases()
     yield from object_cases()
     yield from destructure_cases()
     yield from regressions()
+    yield from handle_flows()
+    yield from computed_destructures()

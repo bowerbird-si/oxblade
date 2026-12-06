@@ -254,12 +254,13 @@ pub(crate) const CLOSURE: Issue = Issue(
     "rewrite the callback as a single expression without references or port it to a helper. Oxblade closures cannot preserve these PHP bindings",
 );
 
-/// Facts used only for PHP offset writes. Unknown view inputs stay untyped;
-/// locally lowered collections must never be treated as value arrays.
+/// Positive provenance for PHP writes. An opaque expression has no proof,
+/// even if its lowered Rust representation is a list, map, or string.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WriteShape {
     pub(crate) array_or_empty: bool,
-    pub(crate) handle: bool,
+    pub(crate) plain_value: bool,
+    plain_children: bool,
     pub(crate) non_ascii: bool,
     pub(crate) from_offset: bool,
     fields: BTreeMap<Option<String>, Self>,
@@ -267,16 +268,56 @@ pub(crate) struct WriteShape {
 
 impl WriteShape {
     fn new(ty: Ty) -> Self {
+        let scalar = matches!(
+            ty,
+            Ty::Bool
+                | Ty::Int
+                | Ty::Float
+                | Ty::Number
+                | Ty::OptionalBool
+                | Ty::OptionalFloat
+                | Ty::None
+        );
         Self {
             array_or_empty: matches!(ty, Ty::List | Ty::Map | Ty::Array | Ty::None),
-            handle: ty.is_php_collection(),
+            plain_value: scalar,
+            plain_children: scalar,
             non_ascii: ty == Ty::String,
             ..Self::default()
         }
     }
 
+    pub(crate) fn plain() -> Self {
+        Self {
+            plain_value: true,
+            plain_children: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn array_with_unknown_items() -> Self {
+        Self {
+            array_or_empty: true,
+            plain_value: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn is_plain(&self) -> bool {
+        self.plain_value && self.plain_children && self.fields.values().all(Self::is_plain)
+    }
+
+    fn implicit_child(&self) -> Self {
+        if self.plain_children {
+            Self::plain()
+        } else {
+            Self::default()
+        }
+    }
+
     pub(crate) fn join(&self, other: &Self) -> Self {
-        let missing = Self::default();
+        let left_missing = self.implicit_child();
+        let right_missing = other.implicit_child();
         let fields = self
             .fields
             .keys()
@@ -288,14 +329,15 @@ impl WriteShape {
                     key.clone(),
                     self.fields
                         .get(key)
-                        .unwrap_or(&missing)
-                        .join(other.fields.get(key).unwrap_or(&missing)),
+                        .unwrap_or(&left_missing)
+                        .join(other.fields.get(key).unwrap_or(&right_missing)),
                 )
             })
             .collect();
         Self {
             array_or_empty: self.array_or_empty && other.array_or_empty,
-            handle: self.handle || other.handle,
+            plain_value: self.plain_value && other.plain_value,
+            plain_children: self.plain_children && other.plain_children,
             non_ascii: self.non_ascii || other.non_ascii,
             from_offset: self.from_offset || other.from_offset,
             fields,
@@ -303,28 +345,38 @@ impl WriteShape {
     }
 
     pub(crate) fn member(&self, key: Option<&str>) -> Self {
-        let mut members = self
-            .fields
-            .iter()
-            .filter(|(candidate, _)| {
-                key.is_none() || candidate.is_none() || candidate.as_deref() == key
-            })
-            .map(|(_, shape)| shape.clone());
-        let Some(first) = members.next() else {
-            return Self::default();
-        };
-        let mut found = members.fold(first, |a, b| a.join(&b));
-        if key.is_none() || self.fields.contains_key(&None) {
-            found.array_or_empty = false;
+        if let Some(key) = key {
+            let exact = self
+                .fields
+                .get(&Some(key.to_owned()))
+                .cloned()
+                .unwrap_or_else(|| self.implicit_child());
+            return self
+                .fields
+                .get(&None)
+                .map_or_else(|| exact.clone(), |wild| exact.join(wild));
         }
+        let mut found = self
+            .fields
+            .values()
+            .fold(self.implicit_child(), |a, b| a.join(b));
+        found.array_or_empty = false;
         found
+    }
+
+    pub(crate) fn project(&self, keys: &[String]) -> Self {
+        let mut shape = keys
+            .iter()
+            .fold(self.clone(), |shape, key| shape.member(Some(key)));
+        shape.from_offset = true;
+        shape
     }
 
     fn bounded(mut self, depth: usize) -> Self {
         // Loop-carried arrays can embed themselves indefinitely. At the
         // depth limit retain hazards, never a proof for a discarded child.
         if depth == 0 {
-            self.handle |= self.has_hazard(|shape| shape.handle);
+            self.plain_children &= self.fields.values().all(Self::is_plain);
             self.non_ascii |= self.has_hazard(|shape| shape.non_ascii);
             self.fields.clear();
         } else {
@@ -359,14 +411,6 @@ impl WriteShape {
                 key.as_deref()
                     .is_none_or(|key| canonical_integer_key(key).is_some())
             })
-    }
-
-    pub(crate) fn reordered(&self) -> Self {
-        let mut reordered = Self::new(Ty::Array);
-        if !self.fields.is_empty() {
-            reordered.set_member(None, self.member(None));
-        }
-        reordered
     }
 
     pub(crate) fn write(&mut self, path: &[Option<String>], value: Self) {
@@ -418,6 +462,12 @@ impl Value {
         self
     }
 
+    pub(crate) fn prove_plain(mut self) -> Self {
+        self.write_shape.plain_value = true;
+        self.write_shape.plain_children = true;
+        self
+    }
+
     /// Construct a Laravel collection without dropping item type and helper mappings.
     pub(crate) fn collect(input: &Self) -> Self {
         let code = if input.ty.is_collection() {
@@ -432,7 +482,6 @@ impl Value {
         };
         let mut collection = Self::new(code, ty);
         collection.collection_input = Some(input.collection_path().to_owned());
-        collection.write_shape.fields = input.write_shape.fields.clone();
         collection
     }
 
@@ -816,11 +865,18 @@ impl<'a> Translator<'a> {
                 "slot" => Ty::Html,
                 _ => Ty::Unknown,
             });
-        let shape = self
-            .write_shapes
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| WriteShape::new(ty));
+        let shape = self.write_shapes.get(&key).cloned().unwrap_or_else(|| {
+            let mut shape = WriteShape::new(ty);
+            if !ty.is_php_collection()
+                && !self.shadowed.contains(&key)
+                && (!self.declared.contains(&key)
+                    || self.unset.contains(&key) && !self.locals.contains(&key))
+            {
+                shape.plain_value = true;
+                shape.plain_children = true;
+            }
+            shape
+        });
         if self.uses_local_slot(&key) && self.locals.contains(&key) {
             let slot = Self::local_slot(&key);
             if self.unset.contains(&key) {
@@ -831,7 +887,7 @@ impl<'a> Translator<'a> {
                     format!("(if {slot}.is_empty() {{ {fallback} }} else {{ {slot}[0] }})"),
                     Ty::PhpValue,
                 )
-                .with_write_shape(shape.join(&WriteShape::default())));
+                .with_write_shape(shape.join(&WriteShape::plain())));
             }
             return Ok(Value::new(format!("{slot}[0]"), ty).with_write_shape(shape));
         }
@@ -1029,7 +1085,7 @@ impl<'a> Translator<'a> {
             }),
             Literal::Null(_) => Value::new("None", Ty::None),
         };
-        Ok(value)
+        Ok(value.prove_plain())
     }
 
     fn interpolate(&mut self, composite: &CompositeString<'_>) -> Result<Value> {
@@ -1141,7 +1197,10 @@ impl<'a> Translator<'a> {
             .map(Ty::nullable)
             .or_else(|| self.variables.get(&path).copied())
             .unwrap_or(Ty::Unknown);
-        shape.handle |= ty.is_php_collection();
+        if ty.is_php_collection() {
+            shape.plain_value = false;
+            shape.plain_children = false;
+        }
         shape.non_ascii |= ty == Ty::String;
         Ok(Value::new(code, ty)
             .with_collection_path(&Value::new(path, Ty::Unknown))
@@ -1211,7 +1270,10 @@ impl<'a> Translator<'a> {
         } else {
             Ty::Unknown
         };
-        Ok(self.typed(format!("{}{arrow}{member}", value.wrap(90)), ty))
+        let shape = value.write_shape.member(Some(original));
+        Ok(self
+            .typed(format!("{}{arrow}{member}", value.wrap(90)), ty)
+            .with_write_shape(shape))
     }
 
     fn widen_numeric_arm(value: &Value, joined: Ty) -> String {
@@ -1344,7 +1406,7 @@ impl<'a> Translator<'a> {
             }
             _ => return Err(UNSUPPORTED),
         };
-        Ok(result)
+        Ok(result.prove_plain())
     }
 
     fn cast(&mut self, value: Value, ty: Ty) -> Value {
@@ -1676,7 +1738,10 @@ impl<'a> Translator<'a> {
                 _ => false,
             });
         let mut automatic_key = NextArrayIndex::First;
-        let mut shape = WriteShape::new(Ty::List);
+        let mut shape = WriteShape {
+            array_or_empty: true,
+            ..WriteShape::plain()
+        };
         let entries = entries
             .enumerate()
             .map(|(index, e)| match e {
@@ -1769,13 +1834,16 @@ impl<'a> Translator<'a> {
             names.push(name(bytes(p.variable.name)?));
         }
         let saved = self.variables.clone();
+        let saved_shapes = self.write_shapes.clone();
         let shadowed = self.shadowed.clone();
         for parameter in &names {
             self.variables.remove(parameter);
+            self.write_shapes.remove(parameter);
             self.shadowed.insert(parameter.clone());
         }
         let body = self.expr(e);
         self.variables = saved;
+        self.write_shapes = saved_shapes;
         self.shadowed = shadowed;
         let body = body?;
         let expression = if body.ty == Ty::Map && body.code.starts_with('{') {
@@ -1828,6 +1896,11 @@ impl<'a> Translator<'a> {
             };
             arms.push((pattern, v));
         }
+        let shape = arms
+            .iter()
+            .map(|(_, v)| v.write_shape.clone())
+            .reduce(|a, b| a.join(&b))
+            .unwrap_or_default();
         let ty = ty.unwrap_or(Ty::Unknown);
         let arms = arms
             .into_iter()
@@ -1849,7 +1922,8 @@ impl<'a> Translator<'a> {
             ),
             ty,
         )
-        .at(10))
+        .at(10)
+        .with_write_shape(shape))
     }
 }
 
@@ -2049,7 +2123,7 @@ fn format_value(pattern: &str, args: Vec<String>) -> Value {
     } else {
         format!(", {}", args.join(", "))
     };
-    Value::new(format!("format({pattern}{suffix})"), Ty::String)
+    Value::new(format!("format({pattern}{suffix})"), Ty::String).prove_plain()
 }
 
 fn is_builtin_class(raw: &str) -> bool {

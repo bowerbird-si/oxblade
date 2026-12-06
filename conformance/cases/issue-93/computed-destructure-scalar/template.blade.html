@@ -1,0 +1,5 @@
+@let(mut _oxblade_local_a: Any = [])@let(mut _oxblade_local_b: Any = [])@let(rows = [['A', 'B'], 'not an array', false, None])
+@foreach(index in [0, 1, 2, 3])
+    @code(if true { let _oxblade_destructure = php::offset_get(rows, index); _oxblade_local_a = [php::destructure_get(_oxblade_destructure, 0)]; _oxblade_local_b = [php::destructure_get(_oxblade_destructure, 1)]; })
+    {{ php::echo(_oxblade_local_a[0] ?? '-') }}:{{ php::echo(_oxblade_local_b[0] ?? '-') }}|
+@endforeach

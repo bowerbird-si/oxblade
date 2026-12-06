@@ -1,6 +1,6 @@
 //! Translate PHP control flow and assignments using the same CST as expressions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mago_span::HasSpan;
 use mago_syntax::cst::*;
@@ -8,8 +8,8 @@ use mago_syntax::cst::*;
 use crate::{
     flow::{Control, Jump, Scope},
     php::{
-        IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value, bytes, direct,
-        literal_items, literal_string, name, ungroup, write_key,
+        IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value, WriteShape, bytes,
+        direct, literal_items, literal_string, name, ungroup, write_key,
     },
 };
 
@@ -80,13 +80,19 @@ impl Translator<'_> {
                 "bind one whole collection per iteration before reading its items",
             ));
         }
+        let mut element = collection.write_shape.member(None);
+        element.from_offset = true;
         if direct(node.target.value()).is_some() {
             self.bind_path(&value, &format!("{}[]", collection.code));
-            self.write_shapes
-                .insert(value.clone(), collection.write_shape.member(None));
+            self.write_shapes.insert(value.clone(), element);
             let ty = group.unwrap_or_else(|| literal_items(node.expression));
             if ty != Ty::Unknown {
                 self.variables.insert(value.clone(), ty);
+            }
+        } else {
+            for target in computed_targets(self, node.target.value(), &[])? {
+                self.write_shapes
+                    .insert(target.var, element.project(&target.keys));
             }
         }
         let key_name = node.target.key().and_then(direct).map(name);
@@ -525,7 +531,12 @@ impl Translator<'_> {
             Expression::ArrayAppend(append) => {
                 if direct(append.array).is_some_and(|raw| {
                     let var = name(raw);
-                    self.declared.contains(&var) && self.variables.get(&var) == Some(&Ty::List)
+                    self.declared.contains(&var)
+                        && self.variables.get(&var) == Some(&Ty::List)
+                        && self
+                            .write_shapes
+                            .get(&var)
+                            .is_some_and(|shape| shape.plain_value)
                 }) {
                     let mut setup = String::new();
                     let list = self.write_target(append.array, &mut setup, "[]")?;
@@ -548,18 +559,70 @@ impl Translator<'_> {
     }
 
     fn destructure(&mut self, a: &Assignment<'_>, value: &Value) -> Result<String> {
-        let issue = Issue(
-            "php-raw",
-            "destructure distinct positional locals from a matching array literal or expand the PHP assignment manually",
-        );
-        let mut targets = Vec::new();
-        if positional_targets(a.lhs, a.rhs, &[], &mut targets).is_err() {
+        let issue = || {
+            Issue(
+                "php-raw",
+                "destructure distinct locals from a proven array source or expand the PHP assignment manually",
+            )
+        };
+        let captured = self.fresh_binding("_oxblade_destructure");
+        let mut code = format!("if true {{ let {captured} = {}; ", value.code);
+        let mut literal = Vec::new();
+        if positional_targets(a.lhs, a.rhs, &[], &mut literal).is_ok() {
+            if !distinct_targets(literal.iter().map(|(var, _, _)| var)) {
+                return Err(issue());
+            }
+            // Capture and translate the whole RHS before updating any target.
+            let sources = literal
+                .iter()
+                .map(|(_, _, source)| self.expr(source))
+                .collect::<Result<Vec<_>>>()?;
+            for ((var, path, _), source) in literal.into_iter().zip(sources) {
+                self.store_destructured(
+                    &mut code,
+                    &var,
+                    source.ty,
+                    source.write_shape,
+                    &format!("{captured}{path}"),
+                );
+            }
+        } else if computed_destructure_source(a.lhs, a.rhs, value) {
+            let targets = computed_targets(self, a.lhs, &[])?;
+            if !distinct_targets(targets.iter().map(|target| &target.var)) {
+                return Err(issue());
+            }
+            let mut prefixes = BTreeMap::<Vec<String>, String>::new();
+            for target in targets {
+                let mut receiver = captured.clone();
+                for (i, key) in target.codes.iter().enumerate() {
+                    let expression = format!("php::destructure_get({receiver}, {key})");
+                    if i + 1 == target.codes.len() {
+                        self.store_destructured(
+                            &mut code,
+                            &target.var,
+                            Ty::Unknown,
+                            value.write_shape.project(&target.keys),
+                            &expression,
+                        );
+                    } else {
+                        let prefix = target.codes[..=i].to_vec();
+                        let next = prefixes.entry(prefix).or_insert_with(|| {
+                            let name =
+                                self.fresh_binding(&format!("{captured}_{i}_{}", code.len()));
+                            code.push_str(&format!("let {name} = {expression}; "));
+                            name
+                        });
+                        receiver.clone_from(next);
+                    }
+                }
+            }
+        } else {
             if destructuring_reuses_local(a.lhs, &self.declared)
                 || positional_array(a.rhs).is_some()
                 || !self.controls.is_empty()
                 || self.blade_jumps.is_some()
             {
-                return Err(issue);
+                return Err(issue());
             }
             return Ok(format!(
                 "let {} = {}",
@@ -567,37 +630,30 @@ impl Translator<'_> {
                 value.code
             ));
         }
-        let mut distinct = BTreeSet::new();
-        if !targets
-            .iter()
-            .all(|(var, _, _)| distinct.insert(var.clone()))
-        {
-            return Err(issue);
-        }
-        // Capture every RHS value before writing any target (e.g. swapping
-        // existing locals). The PHP names survive the generated Rust block.
-        let values = targets
-            .iter()
-            .map(|(_, _, source)| self.expr(source))
-            .collect::<Result<Vec<_>>>()?;
-        let captured = self.fresh_binding("_oxblade_destructure");
-        let mut code = format!("if true {{ let {captured} = {}; ", value.code);
-        for ((var, path, _), source) in targets.into_iter().zip(values) {
-            self.write_counter(&var);
-            if !self.declared.contains(&var) {
-                let mut widening = self.widening.borrow_mut();
-                if widening.hoisted.insert(var.clone()) {
-                    widening.revision += 1;
-                }
-            }
-            self.assign_type(&var, source.ty);
-            self.write_shapes.insert(var.clone(), source.write_shape);
-            self.flexible_binding(&var);
-            code.push_str(&self.store_local(&var, &format!("{captured}{path}")));
-            code.push_str("; ");
-        }
         code.push('}');
         Ok(code)
+    }
+
+    fn store_destructured(
+        &mut self,
+        code: &mut String,
+        var: &str,
+        ty: Ty,
+        shape: WriteShape,
+        expression: &str,
+    ) {
+        self.write_counter(var);
+        if !self.declared.contains(var) {
+            let mut widening = self.widening.borrow_mut();
+            if widening.hoisted.insert(var.to_owned()) {
+                widening.revision += 1;
+            }
+        }
+        self.assign_type(var, ty);
+        self.write_shapes.insert(var.to_owned(), shape);
+        self.flexible_binding(var);
+        code.push_str(&self.store_local(var, expression));
+        code.push_str("; ");
     }
 
     fn flexible_binding(&self, var: &str) {
@@ -638,16 +694,18 @@ impl Translator<'_> {
         let object_write = || {
             Issue(
                 "collection-method",
-                "perform the offset write in the view model. Oxblade cannot preserve PHP object handle mutation",
+                "prove the offset receiver is a plain value or perform the mutation in the view model. Oxblade cannot preserve PHP object handle mutation",
             )
         };
         for key in &path[..receiver_depth] {
-            if receiver.handle {
+            if !receiver.plain_value {
                 return Err(object_write());
             }
             receiver = receiver.member(key.as_deref());
         }
-        if receiver.handle {
+        if !receiver.plain_value
+            || (receiver_depth != 0 || receiver.from_offset) && !receiver.is_plain()
+        {
             return Err(object_write());
         }
         if array.ty == Ty::String || receiver.non_ascii {
@@ -1084,6 +1142,83 @@ fn positional_targets<'a, 'php>(
         }
     }
     Ok(())
+}
+
+fn distinct_targets<'a>(mut targets: impl Iterator<Item = &'a String>) -> bool {
+    let mut distinct = BTreeSet::new();
+    targets.all(|var| distinct.insert(var))
+}
+
+fn computed_destructure_source(
+    target: &Expression<'_>,
+    source: &Expression<'_>,
+    value: &Value,
+) -> bool {
+    match ungroup(source) {
+        Expression::Variable(Variable::Direct(_)) => value.write_shape.array_or_empty,
+        Expression::ArrayAccess(_) => true,
+        Expression::Binary(binary)
+            if matches!(binary.operator, BinaryOperator::NullCoalesce(_)) =>
+        {
+            positional_targets(target, binary.rhs, &[], &mut Vec::new()).is_ok()
+        }
+        Expression::Match(branch) => branch
+            .arms
+            .iter()
+            .all(|arm| positional_targets(target, arm.expression(), &[], &mut Vec::new()).is_ok()),
+        _ => false,
+    }
+}
+
+struct ComputedTarget {
+    var: String,
+    keys: Vec<String>,
+    codes: Vec<String>,
+}
+
+fn computed_targets(
+    translator: &mut Translator<'_>,
+    target: &Expression<'_>,
+    path: &[(String, String)],
+) -> Result<Vec<ComputedTarget>> {
+    if let Some(raw) = direct(target) {
+        return Ok(vec![ComputedTarget {
+            var: name(raw),
+            keys: path.iter().map(|(key, _)| key.clone()).collect(),
+            codes: path.iter().map(|(_, code)| code.clone()).collect(),
+        }]);
+    }
+    let entries = match ungroup(target) {
+        Expression::List(list) => list.elements.nodes,
+        Expression::Array(array) => array.elements.nodes,
+        _ => return Err(UNSUPPORTED),
+    };
+    let keyed = entries
+        .iter()
+        .any(|entry| matches!(entry, ArrayElement::KeyValue(_)));
+    let mut distinct_keys = BTreeSet::new();
+    let mut targets = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let (target, key, key_code) = match entry {
+            ArrayElement::Value(entry) if !keyed => {
+                (entry.value, index.to_string(), index.to_string())
+            }
+            ArrayElement::Missing(_) if !keyed => continue,
+            ArrayElement::KeyValue(entry) if keyed => {
+                let key = translator.expr(entry.key)?;
+                let label = write_key(entry.key, &key).ok_or(UNSUPPORTED)?;
+                (entry.value, label, key.code)
+            }
+            _ => return Err(UNSUPPORTED),
+        };
+        if !distinct_keys.insert(key.clone()) {
+            return Err(UNSUPPORTED);
+        }
+        let mut path = path.to_vec();
+        path.push((key, key_code));
+        targets.extend(computed_targets(translator, target, &path)?);
+    }
+    Ok(targets)
 }
 
 fn destructuring_reuses_local(target: &Expression<'_>, declared: &BTreeSet<String>) -> bool {

@@ -1,0 +1,4 @@
+@let(mut _oxblade_local_group: Any = [])@let(mut _oxblade_local_href: Any = [])@let(mut _oxblade_local_provider: Any = [])@foreach(kind in ['gh', 'tea', 'lab'])
+    @code if true { let _oxblade_destructure = match kind { 'gh' => ['GitHub', 'team-a', '/github'], 'tea' => ['Gitea', 'team-b', '/gitea'], _ => ['GitLab', 'team-c', '/gitlab'] }; _oxblade_local_provider = [php::destructure_get(_oxblade_destructure, 0)]; _oxblade_local_group = [php::destructure_get(_oxblade_destructure, 1)]; _oxblade_local_href = [php::destructure_get(_oxblade_destructure, 2)]; }; @endcode
+    {{ php::echo(_oxblade_local_provider[0]) }}:{{ php::echo(_oxblade_local_group[0]) }}:{{ php::echo(_oxblade_local_href[0]) }}|
+@endforeach

@@ -22,6 +22,22 @@ impl Scope {
     pub(crate) fn edge(&self) -> Option<Self> {
         self.reachable.then(|| self.clone())
     }
+
+    fn write_shape(&self, var: &str) -> WriteShape {
+        self.write_shapes.get(var).cloned().unwrap_or_else(|| {
+            if !self.locals.contains(var)
+                && self.unset.contains(var)
+                && self
+                    .variables
+                    .get(var)
+                    .is_none_or(|ty| !ty.is_php_collection())
+            {
+                WriteShape::plain()
+            } else {
+                WriteShape::default()
+            }
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -134,7 +150,7 @@ impl Translator<'_> {
         for var in &self.declared {
             if let Some(shape) = paths
                 .iter()
-                .map(|path| path.write_shapes.get(var).unwrap_or(&missing).clone())
+                .map(|path| path.write_shape(var))
                 .reduce(|a, b| a.join(&b))
             {
                 if shape != missing {
@@ -212,15 +228,14 @@ impl Translator<'_> {
     ) -> Vec<Scope> {
         control.continues.extend(bottom);
         if entry.reachable {
-            let missing = WriteShape::default();
             for var in &entry.declared {
                 if !control.fresh.contains(var) && !control.continues.is_empty() {
-                    let first = entry.write_shapes.get(var).unwrap_or(&missing);
+                    let first = entry.write_shape(var);
                     let mut widening = self.widening.borrow_mut();
                     let carried = widening.loop_shapes.entry(control.offset).or_default();
-                    let prior = carried.get(var).unwrap_or(first);
+                    let prior = carried.get(var).unwrap_or(&first);
                     let shape = control.continues.iter().fold(prior.clone(), |shape, edge| {
-                        shape.join(edge.write_shapes.get(var).unwrap_or(&missing))
+                        shape.join(&edge.write_shape(var))
                     });
                     if &shape != prior {
                         carried.insert(var.clone(), shape);

@@ -1,0 +1,10 @@
+@code
+    let grouped = { a: 1, b: 2 };
+    let mut services = php::array_filter(['a', 'skip'], |name| php::boolval(![name].contains_strict('skip'))).values().all();
+    for name in php::array_keys(grouped) {
+        if !(services.contains_strict(name)) {
+            services.push(name);
+        }
+    }
+@endcode
+@json(services)

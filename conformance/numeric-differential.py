@@ -306,7 +306,7 @@ def verify(args, work):
     for i in sorted(oracle_only):
         if i not in rendered and expected[i][1]:
             mismatches.append((i, "PHP oracle failed for a required reference", expected[i][1]))
-        elif i not in rendered and suite[i]["family"].startswith("round5/"):
+        elif i not in rendered and suite[i]["family"].startswith(("round5/", "round6/")):
             mismatches.append((i, "expected a clean migration", str(suite[i]["pending"])))
     for i, path, old, new in changes:
         print(f"pending {path} {suite[i]['family']} {suite[i]['profile']}: {old} -> {new}")

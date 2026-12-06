@@ -1,0 +1,9 @@
+@let(mut _oxblade_local_status: Any = [])@let(mut _oxblade_local_type: Any = [])@let(statuses = { [10]: ['Ready', 'success'], [20]: ['Down', 'error'] })
+@foreach(id in [10, 20])
+    @code(if true { let _oxblade_destructure = php::offset_get(statuses, id); _oxblade_local_status = [php::destructure_get(_oxblade_destructure, 0)]; _oxblade_local_type = [php::destructure_get(_oxblade_destructure, 1)]; })
+    {{ php::echo(_oxblade_local_status[0]) }}:{{ php::echo(_oxblade_local_type[0]) }}|
+@endforeach
+@foreach(id in [20, 10])
+    @code(if true { let _oxblade_destructure = php::offset_get(statuses, id); _oxblade_local_status = [php::destructure_get(_oxblade_destructure, 0)]; _oxblade_local_type = [php::destructure_get(_oxblade_destructure, 1)]; })
+    @if([_oxblade_local_type[0]].contains_strict('error')){{ php::echo(_oxblade_local_status[0]) }}@else{{ php::echo(_oxblade_local_type[0]) }}@endif|
+@endforeach
