@@ -1,9 +1,15 @@
 use super::{Token, TokenKind, echo_delimiters};
 
-/// Precompiler input order can differ from storage order after expansion.
-/// Preserve positions in the token stream while masking stored raw blocks and
-/// Blade comments, just as Blade does before the native precompiler.
-pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Vec<bool> {
+use crate::{compile::structural::closer, span::Span};
+
+pub(crate) struct StructuralEligibility {
+    pub(crate) directives: Vec<bool>,
+    pub(crate) literal_closers: Vec<Span>,
+}
+
+/// Work in precompiler order, not storage order after expansion. Blade deletes
+/// its comments entirely and replaces stored raw blocks with opaque placeholders.
+pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> StructuralEligibility {
     let mut text = Vec::new();
     let mut offsets = Vec::with_capacity(tokens.len());
     for token in tokens {
@@ -11,29 +17,25 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Vec<bool
         let Some(bytes) = token.span.slice(source).map(str::as_bytes) else {
             continue;
         };
-        if matches!(
-            token.kind,
+        match &token.kind {
+            TokenKind::Comment => {}
             TokenKind::Verbatim(_)
-                | TokenKind::Php(_)
-                | TokenKind::RawPhp(_)
-                | TokenKind::Code(_)
-                | TokenKind::Comment
-        ) {
-            // A non-word placeholder retains source separation without letting
-            // an authored '<script>' escape the protected block.
-            text.push(b' ');
-        } else {
-            let start = text.len();
-            text.extend_from_slice(bytes);
-            // Keep the Blade delimiters for tag nesting and dynamic tag names,
-            // but do not interpret Rust expression contents as HTML.
-            if let TokenKind::Echo(_, body) | TokenKind::Directive(_, Some(body)) = token.kind
-                && let Some(expression) = text.get_mut(
-                    start + body.start.saturating_sub(token.span.start) as usize
-                        ..start + body.end.saturating_sub(token.span.start) as usize,
-                )
-            {
-                expression.fill(b' ');
+            | TokenKind::Php(_)
+            | TokenKind::RawPhp(_)
+            | TokenKind::Code(_) => {
+                text.push(b' ');
+            }
+            kind => {
+                let start = text.len();
+                text.extend_from_slice(bytes);
+                if let TokenKind::Echo(_, body) | TokenKind::Directive(_, Some(body)) = kind
+                    && let Some(expression) = text.get_mut(
+                        start + body.start.saturating_sub(token.span.start) as usize
+                            ..start + body.end.saturating_sub(token.span.start) as usize,
+                    )
+                {
+                    mask_rust_comparisons(expression);
+                }
             }
         }
     }
@@ -41,23 +43,103 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Vec<bool
     let ignored = ignored_ranges(&text);
     let mut ranges = ignored.iter().peekable();
     let mut tag = TagInterior::default();
-    let mut scanned = 0;
-    tokens
-        .iter()
-        .zip(offsets)
-        .map(|(token, at)| {
-            while scanned < at {
-                tag.scan(&text, scanned);
-                scanned += 1;
-            }
+    let mut directives = Vec::with_capacity(tokens.len());
+    let mut literal_closers = Vec::new();
+    let mut relocated = std::collections::HashMap::<Vec<u8>, Vec<usize>>::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let start = offsets[index];
+        let end = offsets.get(index + 1).copied().unwrap_or(text.len());
+        let mut eligible = false;
+        for at in start..end {
             while ranges.peek().is_some_and(|(_, end)| *end <= at) {
                 ranges.next();
             }
-            matches!(token.kind, TokenKind::Directive(..))
-                && !tag.open
-                && !ranges.peek().is_some_and(|(start, _)| *start <= at)
-        })
-        .collect()
+            let outside = !tag.open && !ranges.peek().is_some_and(|(start, _)| *start <= at);
+            if text[at] == b'@' {
+                let previous = text.get(at.wrapping_sub(1)).copied();
+                if at == start
+                    && let TokenKind::Directive(name, args) = &token.kind
+                {
+                    eligible = outside;
+                    // Blade may compile a word-adjacent spelling using a later
+                    // regex match. Livewire instead inserts at the match itself.
+                    if args.is_none() && closer(name) && previous.is_some_and(super::word) {
+                        relocated
+                            .entry(text[start..end].to_ascii_lowercase())
+                            .or_default()
+                            .push(index);
+                    }
+                } else if token.kind == TokenKind::Text
+                    && !relocated.is_empty()
+                    && !previous.is_some_and(|byte| super::word(byte) || byte == b'@')
+                {
+                    let close_end = at
+                        + 1
+                        + text[at + 1..]
+                            .iter()
+                            .take_while(|&&byte| super::word(byte))
+                            .count();
+                    if close_end <= end
+                        && let Some(matches) =
+                            relocated.get_mut(&text[at..close_end].to_ascii_lowercase())
+                        && let Some(original) = matches.pop()
+                    {
+                        directives[original] = false;
+                        if outside {
+                            let start = token.span.start + (at - start) as u32;
+                            literal_closers.push(Span::new(
+                                token.span.file,
+                                start,
+                                start + (close_end - at) as u32,
+                            ));
+                        }
+                    }
+                }
+            }
+            tag.scan(&text, at);
+        }
+        directives.push(eligible);
+    }
+    StructuralEligibility {
+        directives,
+        literal_closers,
+    }
+}
+
+// A Rust identifier can abut the less-than operator. The equivalent PHP
+// variable starts with '$', so no HTML tag candidate exists in that spelling.
+fn mask_rust_comparisons(expression: &mut [u8]) {
+    let mut at = 0;
+    while let Some(&byte) = expression.get(at) {
+        if let Some(end) = super::comment_end(expression, at, false) {
+            at = end;
+            continue;
+        }
+        if matches!(byte, b'\'' | b'"') {
+            let Some(end) = super::quoted_end(expression, at, true) else {
+                break;
+            };
+            at = end + 1;
+            continue;
+        }
+        if byte == b'<' && expression.get(at + 1).is_some_and(u8::is_ascii_alphabetic) {
+            let end = at
+                + 1
+                + expression[at + 1..]
+                    .iter()
+                    .take_while(|&&byte| super::word(byte))
+                    .count();
+            let rhs = &expression[at + 1..end];
+            let after = expression[end..].trim_ascii_start();
+            if !matches!(rhs, b"true" | b"false" | b"None")
+                && !after.starts_with(b"(")
+                && !after.starts_with(b"::")
+            {
+                expression[at] = b' ';
+            }
+        }
+        at += 1;
+    }
 }
 
 // The native script/style matcher uses the first '>' even in quotes, accepts

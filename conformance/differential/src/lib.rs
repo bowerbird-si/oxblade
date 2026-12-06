@@ -23,6 +23,9 @@ fn renders_work_and_checker_errors_match_the_published_corpus() -> Result<(), St
             case.id,
         );
         compare_registered(case, &baseline);
+        if matches!(baseline, Ok(Expected::Error(_))) {
+            compare_render_diagnostics(case)?;
+        }
         if let Ok(expected @ Expected::Html(_)) = &baseline {
             let minimum = minimum_work(case, expected, adapter::render_at_work_limit)?;
             assert_eq!(
@@ -115,6 +118,54 @@ fn stock_and_registered_renders_match_the_marker_fixtures() {
     }
 }
 
+#[test]
+fn registered_but_off_expansion_preserves_the_published_error_location() -> Result<(), String> {
+    let case = Case {
+        id: "markers/generated-render-error".into(),
+        path: Default::default(),
+        template: "@demo()".into(),
+        views: Vec::new(),
+        data: Default::default(),
+        setup: [("register".into(), serde_json::json!("differential-demo"))]
+            .into_iter()
+            .collect(),
+        expected: Expected::Error(String::new()),
+    };
+    let diagnostic = compare_render_diagnostics(&case)?;
+    assert!(
+        diagnostic
+            .as_deref()
+            .is_some_and(|message| message.ends_with("/template.blade.html:2:13")),
+        "{diagnostic:?}"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+fn compare_render_diagnostics(case: &Case) -> Result<Option<String>, String> {
+    let baseline = adapter::fixture_render_diagnostic(case)?;
+    assert!(
+        baseline.is_some(),
+        "{} did not produce a render diagnostic",
+        case.id
+    );
+    assert_eq!(
+        oxblade_conformance::fixture_render_diagnostic(case)?,
+        baseline,
+        "{} without registration",
+        case.id
+    );
+    for enabled in [None, Some(false)] {
+        assert_eq!(
+            oxblade_conformance::MarkersRenderer { enabled }.render_diagnostic(case)?,
+            baseline,
+            "{} error location with registered markers, request flag {enabled:?}",
+            case.id,
+        );
+    }
+    Ok(baseline)
+}
+
 #[cfg(test)]
 fn compare_registered(case: &Case, baseline: &Result<Expected, String>) {
     for enabled in [None, Some(false)] {
@@ -159,6 +210,7 @@ fn spaces_preserved_by_markers(id: &str) -> &'static [(usize, usize)] {
         | "directives/isset-multiple"
         | "directives/switch-default"
         | "directives/switch-fallthrough"
+        | "markers/directive-null-literal"
         | "markers/directive-tag-literal"
         | "markers/forelse-empty"
         | "markers/guest"

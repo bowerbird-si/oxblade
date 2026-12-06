@@ -3,7 +3,9 @@
 #[cfg(feature = "render")]
 mod adapter;
 #[cfg(feature = "render")]
-pub use adapter::{EnvironmentRenderer, fixture_check_errors, render_at_work_limit};
+pub use adapter::{
+    EnvironmentRenderer, fixture_check_errors, fixture_render_diagnostic, render_at_work_limit,
+};
 
 /// Renders the corpus with the structural compiler installed.
 #[cfg(feature = "render")]
@@ -27,22 +29,9 @@ impl MarkersRenderer {
         case: &Case,
         work_limit: Option<usize>,
     ) -> Result<Expected, String> {
-        use oxblade::{
-            engine::{Limits, RenderBudget},
-            extend::StructuralRender,
-        };
-
         let result =
             adapter::render_with_fixture_config(case, work_limit, register_markers, |request| {
-                if let Some(enabled) = self.enabled {
-                    request.budget = Some(
-                        request
-                            .budget
-                            .take()
-                            .unwrap_or_else(|| RenderBudget::new(Limits::default()))
-                            .with_extension(StructuralRender::new().markers(enabled)),
-                    );
-                }
+                self.configure_request(request);
             })?;
         if self.enabled == Some(true)
             && let Expected::Html(html) = result
@@ -55,6 +44,28 @@ impl MarkersRenderer {
             ))
         } else {
             Ok(result)
+        }
+    }
+    /// Returns the complete render diagnostic with structural instrumentation registered.
+    pub fn render_diagnostic(&self, case: &Case) -> Result<Option<String>, String> {
+        adapter::fixture_render_diagnostic_with_config(case, register_markers, |request| {
+            self.configure_request(request);
+        })
+    }
+
+    fn configure_request(&self, request: &mut oxblade::engine::RequestContext<'_>) {
+        use oxblade::{
+            engine::{Limits, RenderBudget},
+            extend::StructuralRender,
+        };
+        if let Some(enabled) = self.enabled {
+            request.budget = Some(
+                request
+                    .budget
+                    .take()
+                    .unwrap_or_else(|| RenderBudget::new(Limits::default()))
+                    .with_extension(StructuralRender::new().markers(enabled)),
+            );
         }
     }
 }

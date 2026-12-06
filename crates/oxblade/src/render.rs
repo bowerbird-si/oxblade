@@ -252,6 +252,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     ..
                 },
             ] = program.template.nodes.as_slice()
+                && (self.marker_config.is_none() || program.structural.is_empty())
                 && text.len() <= self.budget.remaining_output()
             {
                 return Ok(text.trim_start_matches(php_space).to_owned());
@@ -476,6 +477,23 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let Some(config) = self.marker_config else {
             return self.node(node, eval, state, out);
         };
+        if let NodeKind::Text(text) = &node.kind
+            && let Some(program) = state.program
+            && let closers = program.structural.literal_closers(node)
+            && !closers.is_empty()
+        {
+            // The parser and compile walk only trim the front of a text node.
+            let start = node.span.end as usize - text.len();
+            let mut cursor = 0;
+            for &span in closers {
+                let at = span.end as usize - start;
+                self.write(out, &text[cursor..at])?;
+                self.marker(out, &config.close, span)?;
+                cursor = at;
+            }
+            self.write(out, &text[cursor..])?;
+            return Ok(Flow::Normal);
+        }
         let placement = state.program.map_or_else(Default::default, |program| {
             program.structural.placement(node)
         });

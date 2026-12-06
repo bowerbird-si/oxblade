@@ -99,7 +99,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
         }
         config.set_markers(MarkerConfig {
             identity,
-            revision: 1,
+            revision: 2,
             open,
             close,
         });

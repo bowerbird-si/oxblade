@@ -20,21 +20,26 @@ pub const FIXTURES: &[(&str, &str, &str)] = &[
         "{{ a<b }} @if(true)X @endif",
         "true «X »",
     ),
-    // Expression payloads cannot start a tag or change its quote state.
+    // Livewire 4.4.11 sees PHP-equivalent literals during its tag scan.
     (
         "echo-tag-literal",
         r#"{{ "<b" }} @if(true)X @endif"#,
-        "&lt;b «X »",
+        "&lt;b X ",
     ),
     (
         "directive-tag-literal",
         r#"@if("<b" == "")Y @endif @if(true)X @endif"#,
-        "«» «X »",
+        "« X ",
+    ),
+    (
+        "directive-null-literal",
+        "@if(false && a<None)Y @endif @if(true)X @endif",
+        "« X ",
     ),
     (
         "tag-echo-apostrophe",
         r#"<img alt="{{ "Don't" }}"> @if(true)X @endif"#,
-        r#"<img alt="Don&#039;t"> «X »"#,
+        r#"<img alt="Don&#039;t"> X "#,
     ),
     (
         "raw-echo-comparison",
@@ -197,6 +202,87 @@ title='X' >Y</b>",
         "callee-isolated",
         "@include('child')@if(true)X @endif",
         "<textarea>«X »",
+    ),
+    // Captured from a mounted Livewire 4.4.11 component, with smart keys off.
+    (
+        "repeated-if-close",
+        "@if(true)X@endif| @endif",
+        "«X| @endif»",
+    ),
+    (
+        "repeated-unless-close",
+        "@unless(false)X@endunless| @endunless",
+        "«X| @endunless»",
+    ),
+    (
+        "repeated-isset-close",
+        "@isset(rows)X@endisset| @endisset",
+        "«X| @endisset»",
+    ),
+    (
+        "repeated-empty-close",
+        "@empty([])X@endempty| @endempty",
+        "«X| @endempty»",
+    ),
+    (
+        "repeated-switch-close",
+        "@switch(1)@case(1)X@endswitch| @endswitch",
+        "«X| @endswitch»",
+    ),
+    (
+        "repeated-foreach-close",
+        "@foreach(n in rows)X@endforeach| @endforeach",
+        "«X| @endforeach»",
+    ),
+    (
+        "repeated-for-close",
+        "@for(n in 0..1)X@endfor| @endfor",
+        "«X| @endfor»",
+    ),
+    (
+        "repeated-while-close",
+        "@let(mut n = 0)@while(n < 1)@code(n += 1;)X@endwhile| @endwhile",
+        "«X| @endwhile»",
+    ),
+    (
+        "script-closer-comment",
+        "<script>@if(true)let x = 1; @endif</script{{-- note --}}>",
+        "<script>let x = 1; </script>",
+    ),
+    (
+        "style-closer-comment",
+        "<style>@if(true)X @endif</style{{-- note --}}>",
+        "<style>X </style>",
+    ),
+    (
+        "textarea-closer-comment",
+        "<textarea>@if(true)X @endif</textarea{{-- note --}}>",
+        "<textarea>«X »</textarea>",
+    ),
+    (
+        "iframe-closer-comment",
+        "<iframe>@if(true)X @endif</iframe{{-- note --}}>",
+        "<iframe>«X »</iframe>",
+    ),
+    (
+        "repeated-close-with-tail",
+        "@if(false)X@endif| @endif|tail",
+        "«| @endif»|tail",
+    ),
+    (
+        "repeated-close-in-script",
+        "@if(true)X@endif| <script> @endif</script>",
+        "«X| <script> @endif</script>",
+    ),
+    (
+        "repeated-forelse-close",
+        "@forelse(n in rows)X @empty E@endforelse| @endforelse",
+        "«X | @endforelse»",
+    ),
+    (
+        "script-closer-split-by-comment",
+        "<script>@if(true)X @endif</scr{{-- note --}}ipt>",
+        "<script>X </script>",
     ),
     ("text", "Hello", "Hello"),
 ];

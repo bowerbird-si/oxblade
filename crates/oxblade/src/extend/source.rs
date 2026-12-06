@@ -25,9 +25,10 @@ pub(crate) fn compile(
     plan_markers: bool,
 ) -> Result<Arc<Program>> {
     let markers = table.compile_config.markers().is_some();
-    let track_origins = table.has_regions() || markers;
-    // Keep transformed diagnostic mapping, but never populate the rendering
-    // cache with a program compiled without its configured marker plan.
+    let track_origins = table.has_regions();
+    let track_revision = track_origins || markers;
+    // Marker registration affects cache identity, not diagnostic locations.
+    // Do not cache an unplanned checker program under the rendering config.
     let mut uninstrumented;
     let table = if markers && !plan_markers {
         uninstrumented = table.clone();
@@ -50,7 +51,7 @@ pub(crate) fn compile(
         budget,
     };
     if table.compile_config.templates().is_empty() {
-        return compile_plain(loader, source, sources, &text, table, echo, track_origins);
+        return compile_plain(loader, source, sources, &text, table, echo, track_revision);
     }
     let file = sources.next_file_id().ok_or_else(source_limit)?;
     let tokens = match checked_lex(file, &text, table) {
@@ -64,7 +65,7 @@ pub(crate) fn compile(
         matches!(&token.kind, TokenKind::Directive(DirectiveName::Custom(name), _)
             if table.compile_config.templates().contains_key(name))
     }) {
-        return compile_plain(loader, source, sources, &text, table, echo, track_origins);
+        return compile_plain(loader, source, sources, &text, table, echo, track_revision);
     }
     let authored_end = authored_end(source, &text);
     let mut expansion = Expansion {
@@ -103,9 +104,9 @@ fn compile_plain(
     text: &str,
     table: &DirectiveTable,
     echo: EchoOptions<'_>,
-    track_origins: bool,
+    track_revision: bool,
 ) -> Result<Arc<Program>> {
-    let input = track_origins.then(|| compile_input(source, text, None));
+    let input = track_revision.then(|| compile_input(source, text, None));
     let file = add_source(sources, source, text)?;
     let transformed;
     let prepared = if text == source.text.as_ref() {
