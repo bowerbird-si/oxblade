@@ -13,6 +13,19 @@ use crate::{
     },
 };
 
+#[derive(Default)]
+pub(crate) struct LoopHeader {
+    pub(crate) fresh: BTreeSet<String>,
+    pub(crate) nonempty: Option<bool>,
+    bindings: Vec<String>,
+}
+
+impl LoopHeader {
+    pub(crate) fn assignments(&self) -> &[String] {
+        &self.bindings
+    }
+}
+
 pub(crate) enum LoopBody<'a> {
     Blade(Option<&'a str>),
     Php(&'a str),
@@ -33,7 +46,26 @@ impl Translator<'_> {
         if collection.ty == Ty::UnprovenGroupedCollection {
             return Err(UNPROVEN_GROUP);
         }
+        let declared = self.declared.clone();
         let value = self.pattern(node.target.value())?;
+        let source = self.raw(node);
+        self.loop_header.nonempty = match ungroup(node.expression) {
+            Expression::Array(a)
+                if a.elements
+                    .iter()
+                    .all(|e| matches!(e, ArrayElement::Value(_) | ArrayElement::KeyValue(_))) =>
+            {
+                Some(!a.elements.is_empty())
+            }
+            Expression::LegacyArray(a)
+                if a.elements
+                    .iter()
+                    .all(|e| matches!(e, ArrayElement::Value(_) | ArrayElement::KeyValue(_))) =>
+            {
+                Some(!a.elements.is_empty())
+            }
+            _ => None,
+        };
         let group = collection.ty.group_item();
         if group.is_some() && direct(node.target.value()).is_none() {
             return Err(Issue(
@@ -48,15 +80,17 @@ impl Translator<'_> {
                 self.variables.insert(value.clone(), ty);
             }
         }
+        let value = self.foreach_pattern(&value, &declared, source);
         let pattern = match node.target.key() {
             Some(key) => {
                 let key_pattern = self.pattern(key)?;
                 if direct(key).is_some() {
                     self.bind_path(&key_pattern, &format!("{}[#]", collection.code));
                     if collection.ty == Ty::List {
-                        self.variables.entry(key_pattern.clone()).or_insert(Ty::Int);
+                        self.variables.insert(key_pattern.clone(), Ty::Int);
                     }
                 }
+                let key_pattern = self.foreach_pattern(&key_pattern, &declared, source);
                 if collection.ty.is_php_collection()
                     && direct(key).is_some_and(|key| body.observes_key(key))
                 {
@@ -70,6 +104,61 @@ impl Translator<'_> {
             None => value,
         };
         Ok(format!("{pattern} in {}", collection.code))
+    }
+
+    fn foreach_pattern(
+        &mut self,
+        pattern: &str,
+        declared: &BTreeSet<String>,
+        source: &str,
+    ) -> String {
+        let mut rewritten = String::new();
+        let mut start = 0;
+        for (i, ch) in pattern
+            .char_indices()
+            .filter(|(_, ch)| matches!(ch, '[' | ']' | ',' | ' '))
+        {
+            if i > start {
+                rewritten.push_str(&self.foreach_binding(&pattern[start..i], declared, source));
+            }
+            rewritten.push(ch);
+            start = i + ch.len_utf8();
+        }
+        if start < pattern.len() {
+            rewritten.push_str(&self.foreach_binding(&pattern[start..], declared, source));
+        }
+        rewritten
+    }
+
+    fn foreach_binding(&mut self, var: &str, declared: &BTreeSet<String>, source: &str) -> String {
+        if var == "_" {
+            return var.into();
+        }
+        self.loop_header.fresh.insert(var.into());
+        self.locals.insert(var.into());
+        self.unset.remove(var);
+        let existed = declared.contains(var);
+        if !existed && !self.widening.borrow().flexible.contains(var) {
+            return var.into();
+        }
+        let mut captured = format!("_oxblade_foreach_{var}");
+        while source.contains(captured.trim_start_matches('_'))
+            || self.config.types.contains_key(&captured)
+        {
+            captured.push('_');
+        }
+        let mut widening = self.widening.borrow_mut();
+        if widening.flexible.insert(var.into()) {
+            widening.revision += 1;
+        }
+        drop(widening);
+        let binding = if existed {
+            format!("{};", self.store_local(var, &captured))
+        } else {
+            format!("let mut {var}: Any = {captured};")
+        };
+        self.loop_header.bindings.push(binding);
+        captured
     }
 
     pub(crate) fn for_range(&mut self, node: &For<'_>) -> Result<String> {
@@ -171,6 +260,8 @@ impl Translator<'_> {
             format!("({range}).step_by({step})")
         };
         let variable = name(variable);
+        self.loop_header.fresh.insert(variable.clone());
+        self.shadowed.insert(variable.clone());
         self.variables.insert(variable.clone(), Ty::Int);
         self.declared.insert(variable.clone());
         Ok(format!("{variable} in {range}"))
@@ -232,6 +323,8 @@ impl Translator<'_> {
     }
 
     fn assign_type(&mut self, var: &str, ty: Ty) {
+        self.locals.insert(var.to_owned());
+        self.unset.remove(var);
         let before = self
             .variables
             .insert(var.to_owned(), ty)
@@ -251,9 +344,14 @@ impl Translator<'_> {
             let assign = a.operator.is_assign();
             if assign {
                 self.assign_type(&var, value.ty);
+                if self.uses_local_slot(&var) {
+                    return Ok(self.store_local(&var, &value.code));
+                }
             }
             if assign && self.declared.insert(var.clone()) {
-                let mutability = if self.mutable.contains(&var) {
+                let mutability = if self.mutable.contains(&var)
+                    || self.widening.borrow().flexible.contains(&var)
+                {
                     "mut "
                 } else {
                     ""
@@ -274,6 +372,12 @@ impl Translator<'_> {
                 ));
             }
             let operator = assignment_operator(&a.operator)?;
+            let slot = self.uses_local_slot(&var);
+            let current = if slot {
+                self.expr(a.lhs)?.code
+            } else {
+                var.clone()
+            };
             let left = self.variables.get(&var).copied().unwrap_or(Ty::Unknown);
             let right = value.ty;
             if (((left.needs_php_number() || right.needs_php_number())
@@ -291,17 +395,22 @@ impl Translator<'_> {
                     _ => None,
                 }
             {
-                let code = format!("php::{helper}({var}, {})", value.code);
+                let code = format!("php::{helper}({current}, {})", value.code);
                 if operator == "%=" {
                     self.assign_type(&var, Ty::Int);
-                    return Ok(format!("{var} = {code}"));
+                    return Ok(self.store_local(&var, &code));
                 }
                 if left == Ty::Float || right == Ty::Float {
                     self.assign_type(&var, Ty::Float);
-                    return Ok(format!("{var} = php::floatval({code})"));
+                    return Ok(self.store_local(&var, &format!("php::floatval({code})")));
                 }
                 self.assign_type(&var, Ty::Number);
-                return Ok(format!("{var} = {code}"));
+                return Ok(self.store_local(&var, &code));
+            }
+            if slot {
+                self.assign_type(&var, left);
+                let op = operator.trim_end_matches('=');
+                return Ok(self.store_local(&var, &format!("{current} {op} {}", value.code)));
             }
             return Ok(format!("{var} {operator} {}", value.code));
         }
@@ -339,6 +448,14 @@ impl Translator<'_> {
 
     fn increment(&mut self, operand: &Expression<'_>, increment: bool) -> Result<String> {
         let target = self.write_target(operand)?;
+        if let Some(raw) = direct(operand) {
+            let var = name(raw);
+            if self.uses_local_slot(&var) {
+                let helper = if increment { "add" } else { "sub" };
+                self.assign_type(&var, target.ty);
+                return Ok(self.store_local(&var, &format!("php::{helper}({}, 1)", target.code)));
+            }
+        }
         if target.ty == Ty::Number && direct(operand).is_some() {
             let helper = if increment { "add" } else { "sub" };
             return Ok(format!("{0} = php::{helper}({0}, 1)", target.code));
@@ -426,12 +543,13 @@ impl Translator<'_> {
         Ok(code)
     }
 
-    fn statement_offset(&self, node: &impl HasSpan) -> usize {
+    pub(crate) fn statement_offset(&self, node: &impl HasSpan) -> usize {
         self.origin + (node.span().start.offset as usize).saturating_sub(6)
     }
 
-    fn jump_flag(&self, offset: usize) -> String {
-        let mut flag = format!("_oxblade_jump_{offset}");
+    pub(crate) fn jump_flag(&self, offset: usize, to_blade: bool) -> String {
+        let kind = if to_blade { "blade_jump" } else { "jump" };
+        let mut flag = format!("_oxblade_{kind}_{offset}");
         while self.source.contains(flag.trim_start_matches('_'))
             || self.config.types.contains_key(&flag)
         {
@@ -452,20 +570,43 @@ impl Translator<'_> {
             Some(_) => return Err(UNSUPPORTED),
             None => 1,
         };
-        let target = self.jump(jump, level, false).ok_or(UNSUPPORTED)?;
-        let (keyword, value) = match jump {
-            Jump::Break => ("break", 1),
-            Jump::Continue => ("continue", 2),
-        };
-        if level == 1 {
-            return Ok(format!("{keyword};"));
+        let code_depth = self.controls.len();
+        if level > code_depth {
+            let depth = level - code_depth;
+            let state = self.reachable.then(|| self.scope());
+            let bridge = self
+                .blade_jumps
+                .as_mut()
+                .filter(|bridge| depth <= bridge.depth)
+                .ok_or(UNSUPPORTED)?;
+            bridge.routes.insert((jump, depth));
+            if let Some(state) = state {
+                bridge.edges.push((jump, depth, state));
+            }
+            self.reachable = false;
+            for control in &mut self.controls {
+                control.exits_to_blade = true;
+            }
+            return Ok(format!(
+                "{} = {}; break;",
+                bridge.flag,
+                jump.selector(depth)
+            ));
         }
+        let target = self.jump(jump, level, false).ok_or(UNSUPPORTED)?;
+        if level == 1 {
+            return Ok(format!("{};", jump.keyword()));
+        }
+        let value = match jump {
+            Jump::Break => 1,
+            Jump::Continue => 2,
+        };
         let offset = self.controls[target].offset;
         self.controls[target].numbered = true;
         for control in &mut self.controls[target + 1..] {
             control.outer_jumps.insert(offset);
         }
-        let flag = self.jump_flag(offset);
+        let flag = self.jump_flag(offset, false);
         Ok(format!("{flag} = {value}; break;"))
     }
 
@@ -478,11 +619,15 @@ impl Translator<'_> {
         header: String,
     ) -> Result<String> {
         let offset = self.statement_offset(node);
+        let loop_header = std::mem::take(&mut self.loop_header);
         self.widen_loop_types(offset);
         self.controls.push(Control {
             offset,
+            fresh: loop_header.fresh,
+            nonempty: loop_header.nonempty,
             ..Control::default()
         });
+        self.reachable &= loop_header.nonempty != Some(false);
         let result = self.translated_body(statements, depth);
         let control = self.controls.pop().ok_or(UNSUPPORTED)?;
         self.restore(state.clone());
@@ -490,12 +635,17 @@ impl Translator<'_> {
         let indent = "    ".repeat(depth);
         let mut code = String::new();
         if control.numbered {
-            let flag = self.jump_flag(offset);
+            let flag = self.jump_flag(offset, false);
             code.push_str(&format!("let mut {flag} = 0;\n{indent}"));
         }
-        code.push_str(&format!("{header} {body}"));
+        let insert = loop_header.bindings.join(&format!("\n{indent}    "));
+        if insert.is_empty() {
+            code.push_str(&format!("{header} {body}"));
+        } else {
+            code.push_str(&format!("{header} {{\n{indent}    {insert}{}", &body[1..]));
+        }
         for &target in &control.outer_jumps {
-            let flag = self.jump_flag(target);
+            let flag = self.jump_flag(target, false);
             if self
                 .controls
                 .last()
@@ -507,6 +657,12 @@ impl Translator<'_> {
             } else {
                 code.push_str(&format!("\n{indent}if {flag} != 0 {{ break; }}"));
             }
+        }
+        if control.exits_to_blade
+            && let Some(bridge) = &self.blade_jumps
+        {
+            let flag = &bridge.flag;
+            code.push_str(&format!("\n{indent}if {flag} != 0 {{ break; }}"));
         }
         let exits = self.loop_exits(&state, control, bottom.edge(), true);
         self.join_paths(&exits, true);
@@ -524,6 +680,13 @@ impl Translator<'_> {
         for var in hoisted {
             code.push_str(&format!("let mut {var}: Any = {var} ?? None;\n{indent}"));
             self.declared.insert(var);
+        }
+        if depth == 1
+            && let Some(bridge) = &mut self.blade_jumps
+        {
+            // These declarations belong to the PHP block, not to the
+            // synthetic loop used if this statement jumps to Blade.
+            bridge.prelude = std::mem::take(&mut code);
         }
         let mut outcomes = Vec::new();
         for (i, (condition, statements)) in arms.iter().enumerate() {

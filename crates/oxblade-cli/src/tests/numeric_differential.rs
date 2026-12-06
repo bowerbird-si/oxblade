@@ -120,6 +120,6 @@ fn wp67_generated_numeric_regression_matches_php_84() {
         );
         rendered += 1;
     }
-    assert_eq!(families.len(), 36);
-    assert_eq!(rendered, 298);
+    assert_eq!(families.len(), 52);
+    assert_eq!(rendered, 299);
 }

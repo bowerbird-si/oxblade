@@ -395,13 +395,20 @@ pub(crate) struct BindingWidening {
     pub(crate) flexible: BTreeSet<String>,
     pub(crate) loops: BTreeMap<usize, BTreeMap<String, Ty>>,
     pub(crate) revision: usize,
+    pub(crate) hoisted: BTreeSet<String>,
 }
 
 pub(crate) struct Translator<'a> {
     pub(crate) config: &'a Config,
     pub(crate) variables: BTreeMap<String, Ty>,
     pub(crate) reachable: bool,
+    pub(crate) locals: BTreeSet<String>,
+    pub(crate) escaped: BTreeSet<String>,
+    pub(crate) unset: BTreeSet<String>,
+    pub(crate) shadowed: BTreeSet<String>,
+    pub(crate) loop_header: crate::statements::LoopHeader,
     pub(crate) controls: Vec<crate::flow::Control>,
+    pub(crate) blade_jumps: Option<crate::flow::BladeJumps>,
     pub(crate) warnings: BTreeSet<String>,
     pub(crate) findings: crate::analysis::Findings,
     pub(crate) line: usize,
@@ -520,7 +527,13 @@ impl<'a> Translator<'a> {
             config,
             variables: config.types.clone(),
             reachable: true,
+            locals: BTreeSet::new(),
+            escaped: BTreeSet::new(),
+            unset: BTreeSet::new(),
+            shadowed: BTreeSet::new(),
+            loop_header: Default::default(),
             controls: Vec::new(),
+            blade_jumps: None,
             warnings: BTreeSet::new(),
             findings: crate::analysis::Findings::default(),
             line: 1,
@@ -613,6 +626,61 @@ impl<'a> Translator<'a> {
         }
     }
 
+    pub(crate) fn local_slot(key: &str) -> String {
+        format!("_oxblade_local_{key}")
+    }
+
+    pub(crate) fn uses_local_slot(&self, key: &str) -> bool {
+        !self.shadowed.contains(key) && self.widening.borrow().hoisted.contains(key)
+    }
+
+    pub(crate) fn store_local(&self, key: &str, rhs: &str) -> String {
+        if self.uses_local_slot(key) {
+            format!("{} = [{rhs}]", Self::local_slot(key))
+        } else {
+            format!("{key} = {rhs}")
+        }
+    }
+
+    fn local_value(&mut self, key: String, quiet: bool) -> Result<Value> {
+        if key.is_empty() {
+            return Err(UNSUPPORTED);
+        }
+        if self.reachable
+            && self.escaped.contains(&key)
+            && !self.declared.contains(&key)
+            && !self.shadowed.contains(&key)
+        {
+            let mut widening = self.widening.borrow_mut();
+            if widening.hoisted.insert(key.clone()) {
+                widening.revision += 1;
+            }
+        }
+        let ty = self
+            .variables
+            .get(&key)
+            .copied()
+            .unwrap_or(match key.as_str() {
+                "attributes" => Ty::Attributes,
+                "slot" => Ty::Html,
+                _ => Ty::Unknown,
+            });
+        if self.uses_local_slot(&key) && self.locals.contains(&key) {
+            let slot = Self::local_slot(&key);
+            if self.unset.contains(&key) {
+                // A zero-element slot has never been assigned. A one-element
+                // slot can contain PHP null without falling back to the view.
+                let fallback = if quiet { format!("{key} ?? None") } else { key };
+                return Ok(Value::new(
+                    format!("(if {slot}.is_empty() {{ {fallback} }} else {{ {slot}[0] }})"),
+                    Ty::PhpValue,
+                ));
+            }
+            return Ok(Value::new(format!("{slot}[0]"), ty));
+        }
+        Ok(Value::new(key, ty))
+    }
+
     pub(crate) fn expr(&mut self, e: &Expression<'_>) -> Result<Value> {
         if let Some(shared) = Self::mapped(&self.config.shared, self.raw(e)) {
             return Ok(Value::new(
@@ -622,20 +690,7 @@ impl<'a> Translator<'a> {
         }
         match e {
             Expression::Variable(Variable::Direct(v)) => {
-                let key = name(bytes(v.name)?);
-                if key.is_empty() {
-                    return Err(UNSUPPORTED);
-                }
-                let ty = self
-                    .variables
-                    .get(&key)
-                    .copied()
-                    .unwrap_or(match key.as_str() {
-                        "attributes" => Ty::Attributes,
-                        "slot" => Ty::Html,
-                        _ => Ty::Unknown,
-                    });
-                Ok(Value::new(key, ty))
+                self.local_value(name(bytes(v.name)?), false)
             }
             Expression::Literal(l) => self.literal(l),
             Expression::CompositeString(s) => self.interpolate(s),
@@ -927,6 +982,9 @@ impl<'a> Translator<'a> {
 
     pub(crate) fn optional_expr(&mut self, expr: &Expression<'_>) -> Result<Value> {
         match ungroup(expr) {
+            Expression::Variable(Variable::Direct(v)) => {
+                self.local_value(name(bytes(v.name)?), true)
+            }
             Expression::ArrayAccess(a) => self.offset(a, "offset_coalesce"),
             Expression::Access(Access::Property(p)) if has_offset_receiver(p.object) => {
                 self.field_with_mode(p.object, &p.property, "?.", true)
@@ -1535,11 +1593,14 @@ impl<'a> Translator<'a> {
             names.push(name(bytes(p.variable.name)?));
         }
         let saved = self.variables.clone();
+        let shadowed = self.shadowed.clone();
         for parameter in &names {
             self.variables.remove(parameter);
+            self.shadowed.insert(parameter.clone());
         }
         let body = self.expr(e);
         self.variables = saved;
+        self.shadowed = shadowed;
         let body = body?;
         let expression = if body.ty == Ty::Map && body.code.starts_with('{') {
             format!("({})", body.code)

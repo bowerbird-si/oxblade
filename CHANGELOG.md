@@ -31,7 +31,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Keep int-or-float results through migrated branches, loop updates, and early exits.
   Lower compound arithmetic through PHP helpers when either operand needs numeric coercion.
   Typed division assignment such as `$n /= 2` now converts through `php::div`
-  where v0.3.3 left a pending marker.
+  where v0.3.3 left a pending marker. Embedded PHP jumps can target enclosing
+  Blade loops and switches without leaving a pending marker or emitting an
+  invalid code jump.
 
 ## [0.3.3] - 2026-12-06
 

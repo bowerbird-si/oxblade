@@ -11,7 +11,7 @@ use mago_syntax::cst::*;
 use crate::{
     analysis::{CallSite, Fragment},
     calls::{fallback_expr, join, translation_arguments},
-    flow::{Control, Jump, Scope},
+    flow::{BladeJumps, Control, Jump, Scope},
     php::{
         BindingWidening, Config, Extensions, Issue, Result, Translator, Ty, UNSUPPORTED, Value,
         check_php_calls, closure_arity, direct, has_offset_receiver, identifier, literal_string,
@@ -60,7 +60,15 @@ fn migrate_pass(
     };
     migration.translator.mutable = mutable_bindings(source);
     migration.translator.widening = widening;
-    let mut output = migration.fragment(source, 0, true);
+    let hoisted = migration.translator.widening.borrow().hoisted.clone();
+    let mut output = String::new();
+    for var in hoisted {
+        let slot = Translator::local_slot(&var);
+        output.push_str(&format!("@let(mut {slot}: Any = [])"));
+        migration.translator.unset.insert(var.clone());
+        migration.translator.declared.insert(var);
+    }
+    output.push_str(&migration.fragment(source, 0, true));
     // A previous TODO may have replaced a structural token. Diagnose a
     // missing closer only after the remaining migration is clean.
     if migration.report.pending == 0
@@ -97,7 +105,7 @@ struct Migration<'a> {
 struct TemplateScope {
     closer: String,
     conditional: bool,
-    exits: Vec<BTreeMap<String, Ty>>,
+    exits: Vec<Scope>,
     exhaustive: bool,
     state: Scope,
     start: usize,
@@ -195,7 +203,7 @@ impl Migration<'_> {
                     }
                     .scan(
                         statements,
-                        &self.translator.declared,
+                        &self.translator.model_locals(),
                         &mut self.translator.findings,
                     );
                     Ok(())
@@ -286,7 +294,7 @@ impl Migration<'_> {
                             if let Some(scope) = self.scopes.last()
                                 && scope.closer.strip_prefix("end") == Some(condition)
                             {
-                                self.scope_boundary("else");
+                                self.scope_boundary("elseif");
                             }
                         }
                         ExtensionDirective::Close => {
@@ -332,7 +340,9 @@ impl Migration<'_> {
                             return replace(raw, args.clone(), &code);
                         }
                     }
-                    if extension.is_none() && lower == "elseif" {
+                    if extension.is_none()
+                        && (lower == "elseif" || guarded_branch(&lower).is_some())
+                    {
                         self.scope_boundary(&lower);
                     }
                     let previous = self.translator.scope();
@@ -347,6 +357,7 @@ impl Migration<'_> {
                         loop_body,
                         extension,
                     );
+                    let header = std::mem::take(&mut self.translator.loop_header);
                     if matches!(lower.as_str(), "for" | "foreach" | "forelse") {
                         self.translator.widen_loop_types(offset);
                     }
@@ -359,12 +370,15 @@ impl Migration<'_> {
                         if loop_closer(closer) {
                             self.translator.controls.push(Control {
                                 offset,
+                                fresh: header.fresh.clone(),
+                                nonempty: header.nonempty,
                                 ..Control::default()
                             });
+                            self.translator.reachable &= header.nonempty != Some(false);
                         }
                         self.scopes.push(TemplateScope {
                             closer: closer.into(),
-                            conditional: conditional_closer(closer),
+                            conditional: !loop_closer(closer),
                             exits: Vec::new(),
                             exhaustive: false,
                             state: previous,
@@ -379,11 +393,17 @@ impl Migration<'_> {
                             self.translator
                                 .jump(jump, depth.unwrap_or(1), depth.is_none());
                         }
-                        Ok(replace(
+                        let mut opening = replace(
                             raw,
                             args.clone(),
                             &preserve_padding(&raw[args.clone()], &code),
-                        ))
+                        );
+                        if !header.assignments().is_empty() {
+                            opening.push_str("@code ");
+                            opening.push_str(&header.assignments().join(" "));
+                            opening.push_str(" @endcode{{-- --}}");
+                        }
+                        Ok(opening)
                     })
                 } else {
                     if extension.is_some() {
@@ -398,6 +418,19 @@ impl Migration<'_> {
                     {
                         self.report.converted += 1;
                         return format!("@{closer}");
+                    }
+                    if matches!(lower.as_str(), "auth" | "guest" | "production" | "once")
+                        && let Some(closer) = scope_closer(&lower)
+                    {
+                        self.scopes.push(TemplateScope {
+                            closer: closer.into(),
+                            conditional: true,
+                            exits: Vec::new(),
+                            exhaustive: false,
+                            state: self.translator.scope(),
+                            start: offset,
+                            end: offset + raw.len(),
+                        });
                     }
                     return raw.into();
                 }
@@ -647,7 +680,9 @@ impl Migration<'_> {
             scope.closer == name || conditional_closer(name) && conditional_closer(&scope.closer);
         let edge = self.translator.scope().edge();
         match name {
-            "elseif" | "else" if scope.conditional => {
+            name if (matches!(name, "elseif" | "else") && scope.conditional)
+                || guarded_branch(name) == Some(scope.closer.as_str()) =>
+            {
                 scope.exits.extend(edge);
                 scope.exhaustive |= name == "else";
                 self.translator.restore(scope.state.clone());
@@ -665,11 +700,13 @@ impl Migration<'_> {
                 // The empty arm is entered before any iteration and is not
                 // itself inside the loop's break/continue target.
                 let control = self.translator.controls.pop()?;
+                let nonempty = control.nonempty;
                 scope.exits = self
                     .translator
                     .loop_exits(&scope.state, control, edge, false);
                 scope.exhaustive = true;
                 self.translator.restore(scope.state.clone());
+                self.translator.reachable &= nonempty != Some(true);
             }
             _ if closes => {
                 let mut scope = self.scopes.pop()?;
@@ -703,6 +740,11 @@ impl Migration<'_> {
         let mut issues = Vec::new();
         let body_start = original.find(body).unwrap_or(0);
         let line = self.line(offset + body_start);
+        let prefix = self.source[..offset]
+            .rsplit('\n')
+            .next()
+            .filter(|s| s.trim().is_empty())
+            .unwrap_or("");
         let result = parse(&wrapped, |statements| {
             Fragment {
                 source: &wrapped,
@@ -711,7 +753,7 @@ impl Migration<'_> {
             }
             .scan(
                 statements,
-                &self.translator.declared,
+                &self.translator.model_locals(),
                 &mut self.translator.findings,
             );
             let mut translator = Translator {
@@ -734,6 +776,8 @@ impl Migration<'_> {
                 .collect::<Vec<_>>();
             let mut lines = Vec::new();
             let mut imports = String::new();
+            let mut fragments = String::new();
+            let mut edges = Vec::new();
             for statement in &statements {
                 let translated = if let Statement::Use(import) = statement {
                     import_statements(&mut translator, &import.items).map(|paths| {
@@ -741,13 +785,56 @@ impl Migration<'_> {
                         String::new()
                     })
                 } else {
+                    let depth = self.translator.controls.len();
+                    if depth > 0 {
+                        let stamp = translator.statement_offset(*statement);
+                        translator.blade_jumps =
+                            Some(BladeJumps::new(depth, translator.jump_flag(stamp, true)));
+                    }
                     translator.statement(statement, 1).and_then(|code| {
                         check_php_calls(&code)?;
                         Ok(code)
                     })
                 };
+                let bridge = translator.blade_jumps.take();
                 match translated {
-                    Ok(line) if !line.is_empty() => lines.push(line),
+                    Ok(line) if !line.is_empty() => {
+                        if let Some(bridge) = bridge {
+                            if bridge.routes.is_empty() {
+                                lines.push(format!("{}{line}", bridge.prelude));
+                            } else {
+                                // Code jumps cannot leave @code. Stop the
+                                // statement in a one-shot loop, then transfer
+                                // to the actual enclosing template target.
+                                let flag = &bridge.flag;
+                                let line = line.replace('\n', "\n    ");
+                                lines.push(format!(
+                                    "{}let mut {flag} = 0;\n    while true {{\n        {line}\n        break;\n    }}",
+                                    bridge.prelude
+                                ));
+                                fragments.push_str(&php_code(&lines, prefix));
+                                fragments.push_str("{{-- --}}");
+                                lines.clear();
+                                for (jump, depth) in bridge.routes {
+                                    let selected = jump.selector(depth);
+                                    let keyword = jump.keyword();
+                                    if depth == 1 {
+                                        fragments
+                                            .push_str(&format!("@{keyword}({flag} == {selected})"));
+                                    } else {
+                                        // The directive accepts either an Int depth or a Bool
+                                        // guard. Use Any at the join without coercing either.
+                                        fragments.push_str(&format!(
+                                            "@{keyword}(if {flag} == {selected} {{ let _oxblade_depth: Any = {depth}; _oxblade_depth }} else {{ false }})"
+                                        ));
+                                    }
+                                }
+                                edges.extend(bridge.edges);
+                            }
+                        } else {
+                            lines.push(line);
+                        }
+                    }
                     Ok(_) => {}
                     Err(issue) => {
                         let start = (statement.span().start.offset as usize).saturating_sub(6);
@@ -771,17 +858,19 @@ impl Migration<'_> {
                 return Ok(String::new());
             }
             self.translator.aliases = translator.aliases.clone();
+            for (jump, depth, edge) in edges {
+                self.translator.restore(edge);
+                self.translator.jump(jump, depth, false);
+            }
             self.translator.restore(translator.scope());
+            if !fragments.is_empty() {
+                if !lines.is_empty() {
+                    fragments.push_str(&php_code(&lines, prefix));
+                }
+                return Ok(format!("{imports}{fragments}"));
+            }
             let [line] = &lines[..] else {
-                let prefix = self.source[..offset]
-                    .rsplit('\n')
-                    .next()
-                    .filter(|s| s.trim().is_empty())
-                    .unwrap_or("");
-                let code = lines.join("\n    ").replace('\n', &format!("\n{prefix}"));
-                return Ok(format!(
-                    "{imports}@code\n{prefix}    {code}\n{prefix}@endcode"
-                ));
+                return Ok(format!("{imports}{}", php_code(&lines, prefix)));
             };
             if let Some(binding) = line.strip_prefix("let ").filter(|_| !line.contains('\n')) {
                 Ok(format!("{imports}@let({})", binding.trim_end_matches(';')))
@@ -952,6 +1041,11 @@ impl Migration<'_> {
     }
 }
 
+fn php_code(lines: &[String], prefix: &str) -> String {
+    let code = lines.join("\n    ").replace('\n', &format!("\n{prefix}"));
+    format!("@code\n{prefix}    {code}\n{prefix}@endcode")
+}
+
 fn loop_body<'a>(source: &'a str, tokens: &[Token<'a>], index: usize) -> Option<&'a str> {
     let opening = &tokens[index];
     let Kind::Directive { name, .. } = opening.kind else {
@@ -1018,12 +1112,13 @@ fn with_php<T>(
             line: translator.line,
             directive,
         }
-        .scan(stmts, &translator.declared, &mut translator.findings);
+        .scan(stmts, &translator.model_locals(), &mut translator.findings);
         run(&mut local, stmts)
     });
     if result.is_ok() {
         translator.restore(local.scope());
         translator.aliases = local.aliases;
+        translator.loop_header = local.loop_header;
     }
     translator.warnings.extend(local.warnings);
     result
@@ -1509,6 +1604,18 @@ fn conditional_closer(name: &str) -> bool {
     matches!(name, "endif" | "endunless" | "endisset" | "endempty")
 }
 
+fn guarded_branch(directive: &str) -> Option<&'static str> {
+    Some(match directive {
+        "elseauth" => "endauth",
+        "elseguest" => "endguest",
+        "elsecan" => "endcan",
+        "elsecanany" => "endcanany",
+        "elsecannot" => "endcannot",
+        "elsepush" | "elsepushif" => "endpushif",
+        _ => return None,
+    })
+}
+
 fn scope_closer(directive: &str) -> Option<&'static str> {
     Some(match directive {
         "if" | "hassection" | "sectionmissing" | "hasstack" => "endif",
@@ -1516,6 +1623,17 @@ fn scope_closer(directive: &str) -> Option<&'static str> {
         "isset" => "endisset",
         "empty" => "endempty",
         "error" => "enderror",
+        "auth" => "endauth",
+        "guest" => "endguest",
+        "can" => "endcan",
+        "canany" => "endcanany",
+        "cannot" => "endcannot",
+        "env" => "endenv",
+        "production" => "endproduction",
+        "session" => "endsession",
+        "context" => "endcontext",
+        "once" => "endonce",
+        "pushif" => "endpushif",
         "for" => "endfor",
         "foreach" => "endforeach",
         "forelse" => "endforelse",

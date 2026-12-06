@@ -92,11 +92,12 @@ render differences.
 
 ## Generated numeric differential
 
-`numeric-differential.py` generates 9,216 small templates from a fixed seed. It
+`numeric-differential.py` generates 13,312 small templates from a fixed seed. It
 compares pending markers per input file against the v0.3.3 migrator and renders
-every clean current migration against PHP 8.4. The 36 families include PHP and
+every clean current migration against PHP 8.4. The 52 families include PHP and
 Blade early exits, numbered jumps across nested loops, switch fall-through,
-`match` within loops, and assignments on only some paths. The PHP side uses the
+`match` within loops, guarded directives, loop binding reuse, first assignments
+on only some paths, and type changes across iterations. The PHP side uses the
 existing Laravel oracle with batches of isolated views. Fractional modulo
 operands are explicitly cast where PHP would otherwise emit a deprecation.
 
@@ -111,7 +112,8 @@ python3 -B conformance/numeric-differential.py \
   --work-dir target
 ```
 
-Override the seed with `--seed 0x89D` for a second independently ordered run.
+Override the seed with `--seed 0x89D` or `--seed 0xD170` to exercise different
+orders of the same matrix.
 A successful run with the default seed and
 `--write-regression crates/oxblade-cli/tests/fixtures/wp67-numeric-regressions.json`
 refreshes the fixed 300-case subset. The normal CLI test suite checks the stored

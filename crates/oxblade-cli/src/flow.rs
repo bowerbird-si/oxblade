@@ -11,38 +11,91 @@ pub(crate) struct Scope {
     pub(crate) variables: Types,
     pub(crate) declared: BTreeSet<String>,
     pub(crate) reachable: bool,
+    pub(crate) locals: BTreeSet<String>,
+    pub(crate) escaped: BTreeSet<String>,
+    pub(crate) unset: BTreeSet<String>,
+    pub(crate) shadowed: BTreeSet<String>,
 }
 
 impl Scope {
-    pub(crate) fn edge(&self) -> Option<Types> {
-        self.reachable.then(|| self.variables.clone())
+    pub(crate) fn edge(&self) -> Option<Self> {
+        self.reachable.then(|| self.clone())
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Jump {
     Break,
     Continue,
 }
 
+impl Jump {
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Self::Break => "break",
+            Self::Continue => "continue",
+        }
+    }
+
+    pub(crate) fn selector(self, depth: usize) -> String {
+        match self {
+            Self::Break => depth.to_string(),
+            Self::Continue => format!("-{depth}"),
+        }
+    }
+}
+
+/// Transfer a code statement's jump to an enclosing Blade loop or switch.
+pub(crate) struct BladeJumps {
+    pub(crate) depth: usize,
+    pub(crate) flag: String,
+    pub(crate) routes: BTreeSet<(Jump, usize)>,
+    pub(crate) edges: Vec<(Jump, usize, Scope)>,
+    pub(crate) prelude: String,
+}
+
+impl BladeJumps {
+    pub(crate) fn new(depth: usize, flag: String) -> Self {
+        Self {
+            depth,
+            flag,
+            routes: BTreeSet::new(),
+            edges: Vec::new(),
+            prelude: String::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Control {
-    pub(crate) breaks: Vec<Types>,
-    pub(crate) continues: Vec<Types>,
+    pub(crate) breaks: Vec<Scope>,
+    pub(crate) continues: Vec<Scope>,
     pub(crate) switch: bool,
     pub(crate) offset: usize,
     // Code statements only have unnumbered jumps. Converted PHP assigns a
     // target-local flag and unwinds intervening loops using ordinary breaks.
     pub(crate) numbered: bool,
     pub(crate) outer_jumps: BTreeSet<usize>,
+    pub(crate) exits_to_blade: bool,
+    pub(crate) fresh: BTreeSet<String>,
+    pub(crate) nonempty: Option<bool>,
 }
 
 impl Translator<'_> {
+    /// Locals with an empty slot still depend on the caller's view data.
+    pub(crate) fn model_locals(&self) -> BTreeSet<String> {
+        self.declared.difference(&self.unset).cloned().collect()
+    }
+
     pub(crate) fn scope(&self) -> Scope {
         Scope {
             variables: self.variables.clone(),
             declared: self.declared.clone(),
             reachable: self.reachable,
+            locals: self.locals.clone(),
+            escaped: self.escaped.clone(),
+            unset: self.unset.clone(),
+            shadowed: self.shadowed.clone(),
         }
     }
 
@@ -50,15 +103,34 @@ impl Translator<'_> {
         self.variables = state.variables;
         self.declared = state.declared;
         self.reachable = state.reachable;
+        self.locals = state.locals;
+        self.escaped = state.escaped;
+        self.unset = state.unset;
+        self.shadowed = state.shadowed;
     }
 
     /// Keep target-language block declarations lexical. For Blade and loops,
     /// retain the existing nonnumeric inference policy at scope boundaries.
-    pub(crate) fn join_paths(&mut self, paths: &[Types], numeric_only: bool) {
+    pub(crate) fn join_paths(&mut self, paths: &[Scope], numeric_only: bool) {
         self.reachable = !paths.is_empty();
+        self.unset.clear();
+        for path in paths {
+            self.unset.extend(
+                path.unset
+                    .iter()
+                    .filter(|var| self.declared.contains(*var))
+                    .cloned(),
+            );
+            self.escaped.extend(path.escaped.iter().cloned());
+            self.locals
+                .extend(path.locals.intersection(&self.declared).cloned());
+            self.escaped
+                .extend(path.locals.difference(&self.declared).cloned());
+        }
         for var in &self.declared {
-            let at = |path: &Types| path.get(var).copied().unwrap_or(Ty::Unknown);
+            let at = |path: &Scope| path.variables.get(var).copied().unwrap_or(Ty::Unknown);
             if numeric_only
+                && !self.widening.borrow().hoisted.contains(var)
                 && !self.variables.get(var).is_some_and(|ty| ty.is_numeric())
                 && !paths.iter().any(|path| at(path).is_numeric())
             {
@@ -72,13 +144,14 @@ impl Translator<'_> {
 
     pub(crate) fn jump(&mut self, jump: Jump, level: usize, conditional: bool) -> Option<usize> {
         let target = self.controls.len().checked_sub(level)?;
+        let state = self.scope().edge();
         let control = self.controls.get_mut(target)?;
-        if self.reachable {
+        if let Some(state) = state {
             let edges = match jump {
                 Jump::Continue if !control.switch => &mut control.continues,
                 _ => &mut control.breaks,
             };
-            edges.push(self.variables.clone());
+            edges.push(state);
         }
         self.reachable &= conditional;
         Some(target)
@@ -101,16 +174,16 @@ impl Translator<'_> {
         &mut self,
         entry: &Scope,
         mut control: Control,
-        bottom: Option<Types>,
+        bottom: Option<Scope>,
         include_empty: bool,
-    ) -> Vec<Types> {
+    ) -> Vec<Scope> {
         control.continues.extend(bottom);
         if entry.reachable {
             for var in &entry.declared {
                 let Some(&entered) = entry.variables.get(var) else {
                     continue;
                 };
-                if !entered.is_numeric() {
+                if control.fresh.contains(var) || !(entered.is_numeric() || entered == Ty::String) {
                     continue;
                 }
                 let mut widening = self.widening.borrow_mut();
@@ -118,10 +191,12 @@ impl Translator<'_> {
                 let prev = carried.get(var).copied().unwrap_or(entered);
                 let mut ty = prev;
                 for edge in &control.continues {
-                    let next = edge.get(var).copied().unwrap_or(Ty::Unknown);
+                    let next = edge.variables.get(var).copied().unwrap_or(Ty::Unknown);
                     // The loop facts have finite height: a concrete numeric
                     // type widens to Number, and a nonnumeric join to PhpValue.
-                    ty = if ty == Ty::PhpValue || !next.is_numeric() {
+                    ty = if ty == next {
+                        ty
+                    } else if !ty.is_numeric() || !next.is_numeric() {
                         Ty::PhpValue
                     } else {
                         branch(ty, next)
@@ -135,7 +210,7 @@ impl Translator<'_> {
         }
         let mut exits = control.continues;
         exits.append(&mut control.breaks);
-        if include_empty {
+        if include_empty && control.nonempty != Some(true) {
             exits.extend(entry.edge());
         }
         exits

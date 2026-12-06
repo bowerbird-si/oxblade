@@ -21,6 +21,22 @@ PROFILES = {
     "untyped": (["-3", "-2.5", "-1", "0", "1", "2", "3.25", "5e0"], ["1", "1.5", "2", "3e0"]),
 }
 BODIES = {
+    "auth-skip": '@php($n = 2)@if($flag)@auth @php($n = 0.5)@endauth @else @php($n = 1.5)@endif{{ $n + 1.0 }}',
+    "auth-skip-jump": '@php($n = 0.5)@foreach([1, 2] as $i)@if($flag)@auth @php($n = 0.0)@break @endauth @php($n = +$x)@continue @endif @php($n = 0.0)@endforeach{{ $n + 1.0 }}',
+    "foreach-new-binding": '@foreach(array_slice([1], 0, (int)$flag) as $i)@endforeach{{ ($i ?? 0) + 1.0 }}',
+    "guarded-break": '@php($n = 0.5)@foreach([1, 2] as $i)@guest @if($flag)@php($n = +$x)@break @endif @endguest @php($n = 0.0)@endforeach{{ $n + 1.0 }}',
+    "guarded-continue": '@php($n = 0.5)@foreach([1, 2] as $i)@php($n += 1.0)@env("production")@if($flag)@php($n = +$x)@continue @endif @endenv @php($n = 0.0)@endforeach{{ $n + 1.0 }}',
+    "isset-skip": '@php($n = 2)@php($maybe = array_slice([1], 0, (int)$flag))@isset($maybe[0])@php($n = +$x)@endisset{{ $n + 1.0 }}',
+    "php-foreach-reuse": '@php $i = 0.5; foreach ([1, 2] as $i) { for ($j = $i; $j < 3; $j++) {} } @endphp\n{{ $i + 1.0 }}',
+    "blade-foreach-reuse": '@php($i = 0.5)@foreach([1, 2] as $i)@for($j = $i; $j < 3; $j++)<i>{{ $j }}</i>@endfor @endforeach{{ $i + 1.0 }}',
+    "foreach-zero-or-more": '@php($i = 0.5)@foreach(array_slice([1, 2], 0, (int)$flag) as $i)@endforeach{{ $i + 1.0 }}',
+    "foreach-key-and-value": '@php($k = 0.5)@php($n = 0.5)@foreach([1, 2] as $k => $n)@endforeach{{ $k + 1.0 }}|{{ $n + 1.0 }}',
+    "blade-first-assignment": '@if($flag)@php($n = +$x)@endif{{ ($n ?? 0) + 1.0 }}',
+    "forelse-first-assignment": '@forelse([] as $i)@empty @php($n = +$x)@endforelse{{ ($n ?? 0) + 1.0 }}',
+    "standalone-first-assignment": '@php { $n = +$x; } @endphp\n{{ $n + 1.0 }}',
+    "php-first-conditional": '@php if ($flag) { $n = +$x; } @endphp\n{{ ($n ?? 0) + 1.0 }}',
+    "string-to-number": '@php($n = "2")@foreach([1, 2] as $i){{ $n === "2" }}|@php($n = 2)@endforeach{{ $n === "2" }}',
+    "php-string-to-number": '@php $n = "2"; $s = ""; foreach ([1, 2] as $i) { $s = $s . ($n === "2" ? "T" : "F"); $n = 2; } @endphp\n{{ $s }}',
     "unary": '{{ abs(-$x) }}|{{ +(-$x) }}|{{ abs(+($x - $y)) }}',
     "arithmetic": '{{ $x + $y }}|{{ $x - $y }}|{{ $x * $y }}',
     "division": '{{ $x / $y }}|{{ X_MOD % Y_MOD }}',
@@ -142,7 +158,7 @@ def php_shard(repo, php, source, indexes, label):
     prefix = b"OXBLADE CORPUS\n"
     if not result.stdout.startswith(prefix):
         raise RuntimeError("PHP oracle did not reach the end of the render")
-    fields = re.split(rb"<!--wp67:(\d{4})-->", result.stdout[len(prefix):])
+    fields = re.split(rb"<!--wp67:(\d+)-->", result.stdout[len(prefix):])
     if fields[0] or [int(i) for i in fields[1::2]] != indexes:
         raise RuntimeError("PHP oracle returned invalid snippet boundaries")
     return {

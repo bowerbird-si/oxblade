@@ -482,6 +482,44 @@ fn wp67_break_preserves_the_assignment_on_the_exit_edge() {
 }
 
 #[test]
+fn wp67_php_jumps_can_target_enclosing_blade_control_flow() {
+    check_migrated_fixtures(["issue-31/converted-blade-jumps"]);
+}
+
+#[test]
+fn wp67_php_jump_without_a_target_stays_pending() {
+    let source = "@php if ($flag) { continue; } @endphp";
+    let (_, report, _) = migration::migrate(source, "bad-jump.blade.php", &Config::default());
+    assert_eq!(report.pending, 1);
+    assert_eq!(report.todos[0].kind, "php-raw");
+}
+
+#[test]
+fn wp67_possibly_unset_local_preserves_view_lookup() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let source = "@if($flag)@php($n = 2)@endif{{ $n }}";
+    let (output, report, _) =
+        migration::migrate(source, "maybe-unset.blade.php", &Config::default());
+    assert_eq!(report.pending, 0, "{output}");
+    let env = Environment::builder(MemoryLoader::new().view("page", output)).build();
+    assert_eq!(
+        env.render_json("page", &serde_json::json!({"flag": true}))
+            .unwrap(),
+        "2"
+    );
+    assert_eq!(
+        env.render_json("page", &serde_json::json!({"flag": false, "n": 4}))
+            .unwrap(),
+        "4"
+    );
+    let error = env
+        .render_json("page", &serde_json::json!({"flag": false}))
+        .unwrap_err();
+    assert!(error.to_string().contains("undefined variable"), "{error}");
+}
+
+#[test]
 fn wp67_pending_markers_do_not_increase_from_v033() {
     let baseline: std::collections::BTreeMap<_, usize> =
         include_str!("../../tests/fixtures/wp67-pending-v0.3.3.tsv")
