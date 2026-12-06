@@ -25,7 +25,11 @@ pub use engine::BladeEngine;
 pub use engine::markdown_mail;
 pub use facts::{RequestFacts, method_field};
 pub use finder::FinderLoader;
-pub use nested::{RenderedView, render_region_with_request, render_view_with_request};
+pub use nested::{
+    RenderedView, check_region_selection, check_region_selection_with_budget,
+    remint_region_selection, remint_region_selection_with_budget, render_region_with_request,
+    render_view_with_request,
+};
 pub use packages::{BladeExtensions, register_blade_extensions, try_register_blade_extensions};
 pub use provider::{BladeServiceProvider, InjectedServices};
 pub use recipe::{CaptureRenderRecipe, RecordedView, RenderRecipe};

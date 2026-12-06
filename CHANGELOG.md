@@ -14,6 +14,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   Standalone builds using `default-features = false` can now omit `comrak` and `finl_unicode` (#99).
 - Opt in to sharing completed Blade sections across renders in one response with
   `RenderState::with_shared_sections()`. Sections remain render-local by default (#86).
+- Persist trusted descriptors from bound region selections and re-mint them through the
+  current Laravel Blade engine after a restart, without rendering the caller (#108).
+- Check a bound selection before dispatching actions with the compile-only Laravel
+  `check_region_selection` preflight (#108).
 
 ### Fixed
 

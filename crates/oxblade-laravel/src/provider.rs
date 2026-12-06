@@ -2,13 +2,14 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use laravel::container::{Container, Registrar};
+use laravel::context::Context;
 use laravel::foundation::ServiceProvider;
 use laravel::view::Engine;
 
-use crate::fail;
+use crate::{fail, nested::RegisteredBlade};
 
 type Service = Arc<dyn Any + Send + Sync>;
 type ServiceMap = BTreeMap<&'static str, Service>;
@@ -45,7 +46,12 @@ pub struct BladeServiceProvider<F> {
     build_engine: F,
     services: BTreeMap<&'static str, Resolve>,
     injected: InjectedServices,
-    blade: OnceLock<Arc<crate::BladeEngine>>,
+    blade: OnceLock<BladeRegistration>,
+}
+
+struct BladeRegistration {
+    engine: Arc<crate::BladeEngine>,
+    slot: Weak<RegisteredBlade>,
 }
 
 impl<F, E> BladeServiceProvider<F>
@@ -101,10 +107,21 @@ where
             }
             app.commands().add::<crate::commands::CheckCommand>();
             app.commands().add::<crate::commands::CacheCommand>();
-            let _ = self.blade.set(Arc::clone(&blade));
-            app.instance(crate::commands::CommandEngine(blade));
+            let registered = Arc::new(RegisteredBlade(Arc::clone(&blade)));
+            app.instance(crate::commands::CommandEngine(Arc::clone(&blade)));
+            let _ = self.blade.set(BladeRegistration {
+                engine: blade,
+                slot: Arc::downgrade(&registered),
+            });
+            app.views()
+                .namespace(
+                    RegisteredBlade::PROBE_NAMESPACE,
+                    laravel::embed!("src/finder_probe"),
+                )
+                .engine("blade.html", registered);
+        } else {
+            app.views().engine("blade.html", engine);
         }
-        app.views().engine("blade.html", engine);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -117,7 +134,13 @@ where
             .set(services)
             .map_err(|_| fail("view services already booted"))?;
         if let Some(blade) = self.blade.get() {
-            blade.boot_packages(app.config())?;
+            blade.engine.boot_packages(app.config())?;
+            if Context::current().is_some() {
+                let config = laravel::config();
+                if std::ptr::eq(config.as_ref(), app.config()) {
+                    RegisteredBlade::record(&config, &blade.slot);
+                }
+            }
         }
         Ok(())
     }

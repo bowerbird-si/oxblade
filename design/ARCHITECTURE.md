@@ -150,3 +150,8 @@ For bound regions, loaders with distinct root and include resolution may
 implement `region_source_uses_root_lookup` and `load_region_source`. The selection retains
 that lookup kind and core uses it to reopen the defining source. Unbound
 selections still use `Loader::load` exactly as before.
+
+Trusted region descriptors retain both source revisions, a deterministic digest of
+`CompileConfig`, the lookup and output modes, and the exact compiled entry. Re-minting
+checks these against the current catalogue and compiler without entering the renderer.
+See [WP75](decisions/wp75.md).

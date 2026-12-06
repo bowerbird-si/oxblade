@@ -20,7 +20,7 @@ use oxblade::{
     eval::Helper,
     extend::{ComponentContext, Output, PrefixComponentRender},
     lexer::TagNamespace,
-    region::{RegionEntry, RegionSelection, RegionState},
+    region::{RegionEntry, RegionIdentity, RegionSelection, RegionState, SelectionDescriptor},
     value::{Value, ValueMap},
 };
 use serde::Serialize;
@@ -362,11 +362,70 @@ impl Engine for BladeEngine {
 }
 
 impl BladeEngine {
-    pub(crate) fn region_budget(&self, request: &RequestContext<'_>) -> RenderBudget {
-        request.budget.as_ref().map_or_else(
+    pub(crate) fn region_budget(&self, budget: Option<&RenderBudget>) -> RenderBudget {
+        budget.map_or_else(
             || RenderBudget::new(self.options.limits),
             |budget| budget.with_ceiling(self.options.limits),
         )
+    }
+
+    pub(crate) fn remint(
+        &self,
+        finder: &Arc<ViewFinder>,
+        config: &Config,
+        descriptor: &SelectionDescriptor,
+        entry: RegionEntry,
+    ) -> laravel::Result<(RegionSelection, RegionIdentity)> {
+        let (environment, identity) =
+            self.region_preflight_environment(finder, config, descriptor.is_plain_text())?;
+        let selection = entry
+            .remint(&environment, descriptor)
+            .map_err(region_diagnostic)?;
+        Ok((selection, identity))
+    }
+
+    pub(crate) fn check_selection(
+        &self,
+        finder: &Arc<ViewFinder>,
+        config: &Config,
+        selection: &RegionSelection,
+        entry: RegionEntry,
+    ) -> laravel::Result<()> {
+        let (environment, _) =
+            self.region_preflight_environment(finder, config, selection.is_plain_text())?;
+        entry
+            .check_selection(&environment, selection)
+            .map_err(region_diagnostic)?;
+        Ok(())
+    }
+
+    fn region_preflight_environment(
+        &self,
+        finder: &Arc<ViewFinder>,
+        config: &Config,
+        plain_text: bool,
+    ) -> laravel::Result<(Environment<FinderLoader<'static>>, RegionIdentity)> {
+        let loader =
+            FinderLoader::for_region(finder, config.app.debug, &self.cache, self.locations.len());
+        let identity = loader.region_identity();
+        let builder = self
+            .environment_builder(
+                loader,
+                config,
+                &Arc::default(),
+                plain_text,
+                MailFormat::Html,
+            )
+            .map_err(region_diagnostic)?
+            .region_identity(identity);
+        // Match selected rendering: an explicitly recorded text mode stays text
+        // even when an application extension normally sets another default.
+        let builder = if plain_text {
+            builder.plain_text(true)
+        } else {
+            builder
+        };
+        Ok((builder.build(), identity))
     }
 
     pub(crate) fn render_selected(
@@ -501,6 +560,10 @@ impl BladeEngine {
             bind_region_selections,
         })
     }
+}
+
+fn region_diagnostic(error: oxblade::error::Error) -> TemplateError {
+    TemplateError::new(&error.message, "<Blade region>").caused_by(error)
 }
 
 struct RenderInput<'a, 'facts> {

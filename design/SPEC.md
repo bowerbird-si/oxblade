@@ -2386,7 +2386,7 @@ region pair may reuse names from an earlier region registration.
   the key and checks its revision, kind and entry. Equivalent unbound core environments
   can reopen a legacy selector. Hosts can opt in to `Region::bound_selection` with
   `EnvironmentBuilder::bind_region_selections`; this checks the origin and output mode
-  and requires a remount after the environment is rebuilt. The Laravel adapter supplies
+  and cannot be reused directly after the environment is rebuilt. The Laravel adapter supplies
   bound selections during eligible explicit renders only and accepts only those on its
   update path. Missing, stale or foreign selections are load errors. The diagnostic
   filename, including `<inline>` on
@@ -2395,6 +2395,16 @@ region pair may reuse names from an earlier region registration.
   supply a known key. In Laravel, `render_region_with_request` uses the application's
   registered Blade engine and finder to enter that same core path. The function takes the
   update's request facts and does not render the caller or fall back to a full view.
+- A bound selection can yield a `SelectionDescriptor`. An unbound selection cannot.
+  The descriptor omits process identity. It is a capability kept in authenticated mount
+  state or authenticated as part of a signed snapshot, never inferred from request data.
+  Laravel can re-mint it into the current registered engine before any caller has rendered.
+  It reopens a trusted catalogue source using the recorded lookup, checks the raw and
+  compiled revisions and current compiler configuration, and checks the exact region.
+  Re-minting charges expansion, view depth and preparation work without running the
+  region or its caller. The versioned encoding detects corruption, not forgery.
+  A host can also preflight a live selection before running an action. Rendering
+  still checks the current source because it may change after the preflight.
 - `RegionState` is host-owned data, not a template variable. Nested invocations inherit it
   unless a prologue overrides it. View and directive callbacks can read request extensions
   attached with `RenderBudget::with_extension` on the request's budget handle.
