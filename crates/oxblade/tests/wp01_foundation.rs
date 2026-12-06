@@ -533,13 +533,16 @@ fn deeply_nested_input_returns_diagnostics() {
     let source = format!("{}x{}", "(".repeat(200), ")".repeat(200));
     let err = parse_expression(&source, span(&source)).unwrap_err();
     assert_eq!(err.message, "syntax nesting limit exceeded");
+    assert_eq!(err.kind, oxblade::error::ErrorKind::Syntax);
+    assert_eq!(err.limit_kind(), None);
 
     let source = format!("{}X{}", "@if(ok) ".repeat(200), " @endif".repeat(200));
     let parsed = tree(&source);
-    assert!(
-        parsed
-            .errors
-            .iter()
-            .any(|error| error.message == "template nesting limit exceeded")
-    );
+    let error = parsed
+        .errors
+        .iter()
+        .find(|error| error.message == "template nesting limit exceeded")
+        .unwrap();
+    assert_eq!(error.kind, oxblade::error::ErrorKind::Parse);
+    assert_eq!(error.limit_kind(), None);
 }

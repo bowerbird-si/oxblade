@@ -2,7 +2,7 @@
 #![cfg(feature = "mail")]
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)] // Test, bench and example code may unwrap.
 
-use std::{fs, path::Path};
+use std::{error::Error as _, fs, path::Path};
 
 use laravel::{
     Application,
@@ -176,11 +176,26 @@ async fn css_inlining_spends_the_remaining_mail_render_budget() {
         assert!(minimal.render().unwrap().as_str().contains("<html>"));
         let css = format!("p {{ font-family: {}; }}", "test".repeat(50));
         let expanded = view("message", ()).with_html("__oxblade_mail_theme", Html::raw(css));
-        let error = expanded.render().unwrap_err().to_string();
+        let error = expanded.render().unwrap_err();
         assert!(
-            error.contains("mail finalization limit exceeded"),
-            "{error}"
+            error
+                .to_string()
+                .contains("mail finalization limit exceeded")
         );
+        let engine_error = error
+            .downcast_ref::<laravel::view::TemplateError>()
+            .unwrap()
+            .source()
+            .unwrap()
+            .downcast_ref::<oxblade::error::Error>()
+            .unwrap();
+        assert_eq!(engine_error.kind, oxblade::error::ErrorKind::Limit);
+        assert_eq!(
+            engine_error.limit_kind(),
+            Some(oxblade::error::LimitKind::Output)
+        );
+        assert_eq!(engine_error.message, "mail finalization limit exceeded");
+        assert_eq!(engine_error.span, None);
     })
     .await;
 }

@@ -6,6 +6,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Classify engine limit diagnostics with `Error::limit_kind()` and distinguish request
+  budgets from authoring limits with `LimitKind::is_budget()` (#97).
+
 ## [0.3.4] - 2026-12-06
 
 ### Added

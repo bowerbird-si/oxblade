@@ -130,6 +130,11 @@ async fn adapter_uses_finder_layers_and_request_facts_for_view_operations() {
                 .contains("view JSON data depth limit exceeded"),
             "{error}"
         );
+        let error = error.downcast_ref::<oxblade::error::Error>().unwrap();
+        assert_eq!(
+            error.limit_kind(),
+            Some(oxblade::error::LimitKind::NestingDepth)
+        );
         assert_eq!(
             fragments(&page, Some(&["two", "one", "one"]))
                 .unwrap()

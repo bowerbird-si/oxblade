@@ -285,16 +285,37 @@ pub struct Lexed {
     pub errors: Vec<Error>,
 }
 
+fn check_source_size(bytes: usize) -> crate::error::Result<()> {
+    u32::try_from(bytes).map(|_| ()).map_err(|_| {
+        Error::new(
+            ErrorKind::Limit,
+            "template exceeds the span size limit",
+            None,
+        )
+    })
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+#[allow(clippy::unwrap_used)]
+#[test]
+fn source_size_limit_kind() {
+    assert!(check_source_size(u32::MAX as usize).is_ok());
+    let error = check_source_size(u32::MAX as usize + 1).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(error.message, "template exceeds the span size limit");
+    assert_eq!(error.span, None);
+    assert_eq!(
+        error.limit_kind(),
+        Some(crate::error::LimitKind::SourceSize)
+    );
+}
+
 /// Tokenizes a template or PHP Blade migration input.
 pub fn lex(file: FileId, source: &str, table: &DirectiveTable, mode: Mode) -> Lexed {
-    if u32::try_from(source.len()).is_err() {
+    if let Err(error) = check_source_size(source.len()) {
         return Lexed {
             tokens: Vec::new(),
-            errors: vec![Error::new(
-                ErrorKind::Limit,
-                "template exceeds the span size limit",
-                None,
-            )],
+            errors: vec![error],
         };
     }
 

@@ -58,7 +58,7 @@ crate root.
 | Module | Contract |
 | --- | --- |
 | `span` | `Span { file: FileId, start: u32, end: u32 }`, `SourceMap` for line and column |
-| `error` | `Error` (kind, message, span, help, chain of views and components), `Result<T>` |
+| `error` | `Error` (kind, message, span, help, chain of views and components), `LimitKind` (classification of existing limit diagnostics without changing the public struct), `Result<T>` |
 | `ast` | `Template`, `Node`, `Expr`, `Stmt`, `Pattern`, `ComponentAttr`, `DirectiveName` |
 | `value` | `Value<'a>`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Html` (trusted), borrowed `Json(&'a serde_json::Value)`, `List`, `Map` (ordered), `Object(Rc<dyn Object<'a>>)` for engine objects (loop, slot, attribute bag, date, paginator, errors, closure) |
 | `loader` | `Loader` resolves sources, including anonymous components. Standalone region entry calls `load` with a registered catalogue key and checks the returned source revision. The defaulted `compile_with_config` hook scopes shared caches by opaque `CompileConfig`. |

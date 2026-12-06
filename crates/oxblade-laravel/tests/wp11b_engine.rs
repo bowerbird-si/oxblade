@@ -571,6 +571,11 @@ fn adapter_projections_bound_data_before_conversion() {
                             .downcast_ref::<oxblade::error::Error>()
                             .unwrap();
                         assert_eq!(engine.kind, ErrorKind::Limit, "{name}");
+                        assert_eq!(
+                            engine.limit_kind(),
+                            Some(oxblade::error::LimitKind::NestingDepth),
+                            "{name}"
+                        );
                         assert!(engine.message.starts_with(message), "{name}: {engine:?}");
                     }
                 }

@@ -37,6 +37,10 @@ allowlist if the requested fragment controls what a caller may see.
 
 ## Resource limits
 
+Use `Error::limit_kind()` to distinguish limits without parsing diagnostic text. If
+request data exhausted a budget (`LimitKind::is_budget()`), map it to a client error.
+Treat authoring limits as server errors and log the diagnostic for the template maintainer.
+
 Evaluation work is metered but **unlimited by default in 0.3.x**. This keeps templates that
 worked in 0.3.2 from failing solely because of the new meter. If you opt in to a ceiling,
 exhaustion returns a source-positioned `ErrorKind::Limit` with the message
