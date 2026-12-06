@@ -6,21 +6,25 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-06
+
 ### Added
 
 - Share an output, iteration, and expansion allowance across synchronous renders and
   async suspension points with `engine::SharedBudget`. A Laravel `RecordedView` charges
   its initial render to that allowance when it is installed as a request extension.
 
-- Add an opt-in cumulative evaluation work allowance for engine dispatch, collection operations
-  and text construction. In 0.3.x work is metered but unlimited unless the host sets a ceiling.
-  Environments and request budgets can set a ceiling without changing `Limits`. Version 0.4 will
-  use a finite default calibrated on the pinned real-world corpus.
-  Nested synchronous renders and recipe replays inherit work without changing the public request.
-  On implicit-budget renders,
-  ordinary directives, eager blocks, and component handlers still give nested renders fresh
-  output, iteration, expansion, and depth allowances. Explicit budgets and region and lazy
-  callbacks retain their existing sharing behavior.
+- Add an opt-in cumulative evaluation work allowance for engine dispatch, collection
+  operations and text construction. In 0.3.x work is metered but unlimited unless the host
+  sets a ceiling with `EnvironmentBuilder::work_limit`, `SharedBudget::with_work_limit` or
+  `RenderBudget::with_work_limit`; `Limits` is unchanged. `engine::RECOMMENDED_WORK_LIMIT`
+  is the suggested ceiling for hosts that render untrusted data. Version 0.4 will use a
+  finite default calibrated on the pinned real-world corpus.
+- Nested synchronous renders and recipe replays inherit the work allowance without changing
+  the public request. On implicit-budget renders, ordinary directives, eager blocks and
+  component handlers still give nested renders fresh output, iteration, expansion and depth
+  allowances, as in 0.3.2. Explicit budgets and region and lazy callbacks keep their existing
+  sharing behaviour.
 
 ## [0.3.2] - 2026-12-05
 
