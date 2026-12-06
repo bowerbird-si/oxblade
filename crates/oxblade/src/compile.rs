@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 mod regions;
 mod slots;
+pub(crate) mod structural;
 
 pub(crate) use regions::{RegionProgram, Regions};
 
@@ -19,7 +20,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     eval::{FormatPiece, format_pieces},
     lexer::{self, DirectiveTable, Mode, Token, TokenKind},
-    parser::{self, EchoOptions, Parsed},
+    parser::{self, EchoOptions, Parsed, StructuralSites},
     span::{EchoSpans, FileId},
 };
 
@@ -29,6 +30,7 @@ pub(crate) const MAX_GENERATED_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Debug)]
 pub struct Program {
     pub(crate) template: Template,
+    pub(crate) structural: structural::StructuralPlan,
     pub(crate) regions: Regions,
     pub(crate) echo_spans: Option<Arc<EchoSpans>>,
     pub(crate) revision: Option<([u8; 32], [u8; 32])>,
@@ -52,8 +54,9 @@ impl Program {
         echo: EchoOptions<'_>,
     ) -> Result<Self> {
         let lexed = lexer::lex(file, source, directives, Mode::Template);
+        let enabled = directives.compile_config.markers().is_some();
         let parsed =
-            parser::parse_tokens_with_echo_sources(file, source, &lexed.tokens, lexed.errors, echo);
+            parser::parse_prepared(file, source, &lexed.tokens, lexed.errors, echo, enabled);
         Self::from_parsed(source, directives, &lexed.tokens, parsed)
     }
 
@@ -69,7 +72,8 @@ impl Program {
         tokens: &[Token],
         echo: EchoOptions<'_>,
     ) -> Result<Self> {
-        let parsed = parser::parse_tokens_with_echo_sources(file, source, tokens, Vec::new(), echo);
+        let enabled = directives.compile_config.markers().is_some();
+        let parsed = parser::parse_prepared(file, source, tokens, Vec::new(), echo, enabled);
         Self::from_parsed(source, directives, tokens, parsed)
     }
 
@@ -77,12 +81,14 @@ impl Program {
         source: &str,
         directives: &DirectiveTable,
         tokens: &[Token],
-        (mut parsed, echo_spans): (Parsed, Option<Arc<EchoSpans>>),
+        (mut parsed, echo_spans, sites): (Parsed, Option<Arc<EchoSpans>>, StructuralSites),
     ) -> Result<Self> {
+        let enabled = directives.compile_config.markers().is_some();
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
-        nodes(&mut parsed.template.nodes, None)?;
+        let mut planner = enabled.then(|| structural::Planner::new(source, tokens, sites));
+        nodes(&mut parsed.template.nodes, None, &mut planner, true)?;
         let mut row_programs = std::collections::HashMap::new();
         slots::compile(&parsed.template.nodes, &mut row_programs);
         Ok(Self {
@@ -103,6 +109,7 @@ impl Program {
             read_only_layout: read_only::layout(&parsed.template.nodes),
             projected_component: read_only::projected_component(&parsed.template.nodes),
             template: parsed.template,
+            structural: planner.map_or_else(Default::default, structural::Planner::finish),
             row_programs,
             layout_separator: layout_separator(source, directives, tokens),
         })
@@ -134,10 +141,30 @@ fn layout_separator(source: &str, directives: &DirectiveTable, tokens: &[Token])
 }
 
 // None keeps code-transfer validation unchanged outside regions.
-fn nodes(nodes: &mut [Node], loops: Option<usize>) -> Result<()> {
+pub(crate) fn plan_recovered(
+    source: &str,
+    tokens: &[Token],
+    nodes_: &mut [Node],
+    sites: parser::StructuralSites,
+) {
+    let mut planner = Some(structural::Planner::new(source, tokens, sites));
+    let _ = nodes(nodes_, None, &mut planner, false);
+}
+
+// The checker already owns expression validation and must retain parser recovery.
+fn nodes(
+    nodes: &mut [Node],
+    loops: Option<usize>,
+    planner: &mut Option<structural::Planner<'_>>,
+    validate: bool,
+) -> Result<()> {
     let mut previous_echo = None;
     for item in nodes {
-        if let NodeKind::Text(text) = &mut item.kind
+        if let Some(planner) = planner.as_mut() {
+            planner.visit(item);
+        }
+        if validate
+            && let NodeKind::Text(text) = &mut item.kind
             && previous_echo == Some(item.span.start)
             && text.starts_with('\r')
             && !text.starts_with("\r\n")
@@ -145,7 +172,7 @@ fn nodes(nodes: &mut [Node], loops: Option<usize>) -> Result<()> {
             text.remove(0);
         }
         previous_echo = matches!(item.kind, NodeKind::Echo(..)).then_some(item.span.end);
-        node(item, loops)?;
+        node(item, loops, planner, validate)?;
     }
     Ok(())
 }
@@ -161,23 +188,35 @@ fn fields(fields: &[crate::ast::FieldDecl], loops: Option<usize>) -> Result<()> 
         .try_for_each(|expr| expression(expr, loops))
 }
 
-fn node(node: &mut Node, loops: Option<usize>) -> Result<()> {
+fn node(
+    node: &mut Node,
+    loops: Option<usize>,
+    planner: &mut Option<structural::Planner<'_>>,
+    validate: bool,
+) -> Result<()> {
+    macro_rules! validate {
+        ($check:expr) => {
+            if validate {
+                $check?;
+            }
+        };
+    }
     match &mut node.kind {
         NodeKind::Text(_) | NodeKind::Comment | NodeKind::Use(_) => {}
-        NodeKind::Echo(_, expr) => expression(expr, loops)?,
-        NodeKind::Inline { args, .. } => expressions(args, loops)?,
-        NodeKind::Code(stmts) => statements(stmts, loops)?,
+        NodeKind::Echo(_, expr) => validate!(expression(expr, loops)),
+        NodeKind::Inline { args, .. } => validate!(expressions(args, loops)),
+        NodeKind::Code(stmts) => validate!(statements(stmts, loops)),
         NodeKind::Conditional(branches) => {
             for branch in branches {
                 if let Some(test) = &branch.test {
-                    expressions(&test.args, loops)?;
+                    validate!(expressions(&test.args, loops));
                 }
-                nodes(&mut branch.body, loops)?;
+                nodes(&mut branch.body, loops, planner, validate)?;
             }
         }
         NodeKind::While { test, body } => {
-            expression(test, loops)?;
-            nodes(body, loops)?;
+            validate!(expression(test, loops));
+            nodes(body, loops, planner, validate)?;
         }
         NodeKind::Loop {
             iterable,
@@ -185,28 +224,33 @@ fn node(node: &mut Node, loops: Option<usize>) -> Result<()> {
             empty,
             ..
         } => {
-            expression(iterable, loops)?;
-            nodes(body, loops)?;
+            validate!(expression(iterable, loops));
+            nodes(body, loops, planner, validate)?;
             if let Some(empty) = empty {
-                nodes(empty, loops)?;
+                nodes(empty, loops, planner, validate)?;
             }
         }
         NodeKind::Switch { value, arms } => {
-            expression(value, loops)?;
+            validate!(expression(value, loops));
             for arm in arms {
                 if let Some(test) = &arm.test {
-                    expression(test, loops)?;
+                    validate!(expression(test, loops));
                 }
-                nodes(&mut arm.body, loops)?;
+                nodes(&mut arm.body, loops, planner, validate)?;
             }
         }
         NodeKind::Region(region) => {
-            expressions(&region.args, Some(0))?;
-            nodes(std::sync::Arc::make_mut(&mut region.body), Some(0))?;
+            validate!(expressions(&region.args, Some(0)));
+            nodes(
+                std::sync::Arc::make_mut(&mut region.body),
+                Some(0),
+                planner,
+                validate,
+            )?;
         }
         NodeKind::Block { args, body, .. } => {
-            expressions(args, loops)?;
-            nodes(body, loops)?;
+            validate!(expressions(args, loops));
+            nodes(body, loops, planner, validate)?;
         }
         NodeKind::Section {
             name,
@@ -214,30 +258,30 @@ fn node(node: &mut Node, loops: Option<usize>) -> Result<()> {
             body,
             ..
         } => {
-            expression(name, loops)?;
+            validate!(expression(name, loops));
             if let Some(content) = content {
-                expression(content, loops)?;
+                validate!(expression(content, loops));
             }
-            nodes(body, loops)?;
+            nodes(body, loops, planner, validate)?;
         }
         NodeKind::PushIf(branches) => {
             for branch in branches {
                 if let Some(test) = &branch.condition {
-                    expression(test, loops)?;
+                    validate!(expression(test, loops));
                 }
-                expression(&branch.stack, loops)?;
-                nodes(&mut branch.body, loops)?;
+                validate!(expression(&branch.stack, loops));
+                nodes(&mut branch.body, loops, planner, validate)?;
             }
         }
-        NodeKind::Props(props) | NodeKind::Aware(props) => fields(props, loops)?,
-        NodeKind::Inject(field) => fields(std::slice::from_ref(field), loops)?,
+        NodeKind::Props(props) | NodeKind::Aware(props) => validate!(fields(props, loops)),
+        NodeKind::Inject(field) => validate!(fields(std::slice::from_ref(field), loops)),
         NodeKind::Component(component) => {
-            attrs(&component.attributes, loops)?;
-            nodes(&mut component.body, loops)?;
+            validate!(attrs(&component.attributes, loops));
+            nodes(&mut component.body, loops, planner, validate)?;
         }
         NodeKind::Slot(slot) => {
-            attrs(&slot.attributes, loops)?;
-            nodes(&mut slot.body, loops)?;
+            validate!(attrs(&slot.attributes, loops));
+            nodes(&mut slot.body, loops, planner, validate)?;
         }
     }
     Ok(())

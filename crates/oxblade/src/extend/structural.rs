@@ -1,0 +1,109 @@
+use std::sync::Arc;
+
+use crate::{
+    engine::EnvironmentBuilder,
+    error::{Error, ErrorKind, Result},
+    loader::Loader,
+    region::Registration,
+};
+
+/// Compile-time registration for opt-in structural instrumentation.
+#[derive(Clone, Debug)]
+pub struct StructuralInstrumentation {
+    identity: Registration,
+    markers: Option<(Arc<str>, Arc<str>)>,
+}
+
+impl StructuralInstrumentation {
+    /// Starts a registration with a stable compiler extension identity.
+    pub fn new(identity: Registration) -> Self {
+        Self {
+            identity,
+            markers: None,
+        }
+    }
+
+    /// Configures the opening and closing HTML comments written by enabled renders.
+    pub fn markers(mut self, open: impl Into<Arc<str>>, close: impl Into<Arc<str>>) -> Self {
+        self.markers = Some((open.into(), close.into()));
+        self
+    }
+}
+
+/// Request-scoped switches for compiled structural instrumentation.
+#[derive(Clone, Default, Debug)]
+pub struct StructuralRender {
+    pub(crate) markers: bool,
+}
+
+impl StructuralRender {
+    /// Creates a configuration with all instrumentation disabled.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Enables marker writes. Attach this configuration with
+    /// [`RenderBudget::with_extension`](crate::engine::RenderBudget::with_extension).
+    pub fn markers(mut self, enabled: bool) -> Self {
+        self.markers = enabled;
+        self
+    }
+}
+
+/// The marker capability and its compilation cache identity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct MarkerConfig {
+    identity: (&'static str, &'static str),
+    revision: u8,
+    pub(crate) open: Arc<str>,
+    pub(crate) close: Arc<str>,
+}
+
+impl<L: Loader> EnvironmentBuilder<L> {
+    /// Installs the structural compiler extension. Only one registration is allowed.
+    pub fn structural_instrumentation(
+        mut self,
+        registration: StructuralInstrumentation,
+    ) -> Result<Self> {
+        fn invalid(message: &str) -> Error {
+            Error::new(ErrorKind::Compile, message, None)
+        }
+
+        let config = &mut self.0.directives.compile_config;
+        if config.markers().is_some() {
+            return Err(invalid("duplicate structural instrumentation registration"));
+        }
+        let identity = (registration.identity.id(), registration.identity.version());
+        if identity.0.trim().is_empty() || identity.1.trim().is_empty() {
+            return Err(invalid(
+                "structural instrumentation requires an identity and version",
+            ));
+        }
+        let Some((open, close)) = registration.markers else {
+            return Err(invalid("structural instrumentation requires a capability"));
+        };
+        if !is_html_comment(&open) || !is_html_comment(&close) {
+            return Err(invalid(
+                "each structural marker must be one complete HTML comment",
+            ));
+        }
+        config.set_markers(MarkerConfig {
+            identity,
+            revision: 1,
+            open,
+            close,
+        });
+        Ok(self)
+    }
+}
+
+fn is_html_comment(text: &str) -> bool {
+    text.strip_prefix("<!--")
+        .and_then(|text| text.strip_suffix("-->"))
+        .is_some_and(|payload| {
+            !payload.starts_with('>')
+                && !payload.starts_with("->")
+                && !payload.ends_with("<!-")
+                && !payload.contains("--")
+        })
+}

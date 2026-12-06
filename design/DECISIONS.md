@@ -217,7 +217,8 @@ reason.
   callable value, entered in a fresh renderer, with no sections or fragments in a body.
   See [Template closures](decisions/issue-56-template-closures.md).
 - **2026-12-05, WP66.** Plan opt-in structural markers, borrowed mount and loop facts, and runtime
-  attribute-bag methods for 0.3.4. See [WP66](decisions/wp66-structural-instrumentation.md).
+  attribute-bag methods. The marker planner ships first, targeting 0.3.5.
+  See [WP66](decisions/wp66-structural-instrumentation.md).
 - **2026-12-05, WP63.** [Meter evaluation work](decisions/wp63.md) without adding a field to `Limits`.
 - **2026-12-05, WP65.** Dispatch selected-region renders through the registered Laravel engine
   without executing the caller. See [WP65](decisions/wp65.md).

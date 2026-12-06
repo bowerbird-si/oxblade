@@ -93,8 +93,12 @@ crate root.
   inline names and newline policy, condition names (which determine their derived names), block
   opener/closer pairs and lazy registrations, tag namespaces, the component tag setting, template
   directive text, and ordered stable identities for identified source hooks and echo transforms.
-  Shared loaders partition their program cache by the full configuration, prepared source and
-  file ID. Template expansions go through the same loader hook, passing the prepared text and a compiler
+  Shared loaders partition their program cache by the full configuration, prepared source and file ID.
+  The same compiler walk lowers opt-in structural marker placements from parser
+  token boundaries into a private occurrence-indexed plan. The public AST and
+  checker scopes do not acquire marker nodes. The renderer executes the plan at
+  the original write sites using the active budget and ordinary capture writer.
+  Template expansions go through the same loader hook, passing the prepared text and a compiler
   callback over the generated token stream. Render-local cache keys use the exact source name
   and text so different views with the same diagnostic name retain distinct spans. The environment
   cache also retains the prepared diagnostic file for transformed programs. The parser shares one

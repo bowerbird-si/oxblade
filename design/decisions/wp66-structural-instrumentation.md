@@ -1,6 +1,6 @@
 # WP66 — Structural instrumentation and attribute-bag methods
 
-2026-12-05. GIN-3088. Design only, targeting oxblade **0.3.4**. Start implementation
+2026-12-05. GIN-3088. The initial design targeted oxblade 0.3.4. PR 1 targets 0.3.5. Start implementation
 after 0.3.3 ships. [WP63][work] is a prerequisite for the runtime work below, regardless
 of which release first ships it.
 
@@ -575,3 +575,22 @@ migration-preset changes ship from it.
 
 [client-discovery]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10460
 [client-append]: https://github.com/livewire/livewire/blob/v4.4.11/dist/livewire.esm.js#L10624
+
+## PR 1 implementation boundaries
+
+The shared compile walk consumes the parser's actual matching tokens. The runtime
+plan is keyed by owned node occurrence, including region nodes shared with their
+standalone entries. Source coordinates serve diagnostics, not lookup. Marker
+settings partition the loader cache. The request flag does not.
+
+Placement follows Livewire's paired script/style ranges and its lexical tag
+boundary check. Oxblade applies those rules to real parsed Blade sites, not to
+directive-like substrings inside a Rust expression or another directive name.
+Rust code and other protected lexer tokens are masked, and oxblade retains its
+own condition and exit-depth semantics. Neither the destination of a capture
+nor the bytes produced by an echo affect this plan.
+
+The v0.3.3 differential harness runs the same fixture application against the
+published release and this checkout. It compares all conformance cases and the
+marker fixture seeds with no registration and with markers registered but
+disabled.
