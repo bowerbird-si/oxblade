@@ -13,6 +13,20 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - The default-enabled `oxblade/markdown` Cargo feature preserves the Markdown helpers.
   Standalone builds using `default-features = false` can now omit `comrak` and `finl_unicode` (#99).
 
+### Fixed
+
+- Preserve PHP key types after sparse array writes and keep list-only operations
+  available after writes to index zero. Migrated positional destructuring
+  updates existing locals without shadowing them (#93).
+
+- Preserve PHP list and sparse-array shapes after migrated offset writes,
+  and preserve for-loop counter updates made inside the body. Converted
+  while loops accept both source spellings of the for closer (#93).
+
+- Preserve PHP variable state when migrated Blade writes an array element after
+  a conditional declaration, changes a null local inside a loop, uses one local
+  as both foreach key and value, or reads a for-loop counter after the loop (#93).
+
 ## [0.3.4] - 2026-12-06
 
 ### Added

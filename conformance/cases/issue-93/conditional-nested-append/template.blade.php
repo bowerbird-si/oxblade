@@ -1,0 +1,1 @@
+@if(false)@php($a = [[5]])@endif @php($a[0][] = 4)@json($a)

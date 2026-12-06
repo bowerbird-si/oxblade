@@ -560,3 +560,37 @@ fn wp49_unclosed_if_is_pending() {
     assert_eq!(report.pending, 1);
     assert_eq!(report.todos[0].original, "@if(true)");
 }
+
+#[test]
+fn wp72_variable_flow_matches_laravel() {
+    check_migrated_fixtures([
+        "issue-93/conditional-index-write",
+        "issue-93/nullable-loop-carried",
+        "issue-93/foreach-key-value-alias",
+        "issue-93/for-counter-reused",
+        "issue-93/conditional-index-json-shape",
+        "issue-93/conditional-nested-autovivification",
+        "issue-93/sparse-array-write",
+        "issue-93/for-body-mutated",
+        "issue-93/for-closer-spellings",
+        "issue-93/for-nonnumeric-update",
+        "issue-93/sparse-foreach-integer-keys",
+        "issue-93/destructured-counter",
+        "issue-93/destructured-existing-locals",
+        "issue-93/indexed-list-retains-type",
+        "issue-93/conditional-nested-append",
+        "issue-93/first-indexed-write",
+        "issue-93/nested-string-offset",
+    ]);
+}
+
+#[test]
+fn wp72_unproven_writes_and_destructures_stay_pending() {
+    for source in [
+        "@php($a = ['xy'])@php($a[0][1] = $replacement)",
+        "@php($i = 1)@php([$i, $fresh] = $values)",
+    ] {
+        let (_, report, _) = migration::migrate(source, "page.blade.php", &Config::default());
+        assert_eq!(report.pending, 1, "{source}");
+    }
+}

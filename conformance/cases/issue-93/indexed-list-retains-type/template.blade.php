@@ -1,0 +1,1 @@
+@php($a = [1, 2])@php($a[0] = 4)@json(array_reverse($a))

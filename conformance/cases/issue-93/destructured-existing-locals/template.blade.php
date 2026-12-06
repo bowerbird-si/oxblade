@@ -1,0 +1,1 @@
+@php($a = 1)@php($b = 2)@if(true)@php(list($a, $b) = [$b, $a])@endif{{ $a }}{{ $b }}

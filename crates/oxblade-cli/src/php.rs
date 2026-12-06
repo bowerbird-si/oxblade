@@ -60,6 +60,9 @@ pub(crate) enum Ty {
     String,
     List,
     Map,
+    /// A PHP array whose keys may no longer be consecutive.
+    #[serde(skip)]
+    Array,
     Collection,
     None,
     Html,
@@ -116,7 +119,7 @@ impl Ty {
     pub(crate) fn is_collection(self) -> bool {
         matches!(
             self,
-            Self::List | Self::Map | Self::Collection | Self::GroupedCollection(_)
+            Self::List | Self::Map | Self::Array | Self::Collection | Self::GroupedCollection(_)
         )
     }
 
@@ -1741,6 +1744,11 @@ fn common(a: Ty, b: Ty) -> Ty {
         a
     } else if a.is_numeric() && b.is_numeric() {
         Ty::Number
+    } else if matches!(
+        (a, b),
+        (Ty::Array, Ty::List | Ty::Map) | (Ty::List | Ty::Map, Ty::Array)
+    ) {
+        Ty::Array
     } else if a.group_depth() > 0
         || b.group_depth() > 0
         || matches!(a, Ty::UnprovenGroupedCollection)

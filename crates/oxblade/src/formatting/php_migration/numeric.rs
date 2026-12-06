@@ -83,6 +83,55 @@ pub(super) fn arithmetic<'a>(name: &str, args: Args<'_, 'a, '_>) -> Result<Value
     }))
 }
 
+/// Advance a converted PHP increment/decrement without treating strings as addition.
+pub(super) fn advance<'a>(increment: bool, args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let kind = operand(args, 0)?;
+    let delta = if increment { 1 } else { -1 };
+    if let Some(number) = number(kind, args.limits)? {
+        return Ok(match number {
+            PhpNumber::Int(n) => n
+                .checked_add(delta)
+                .map_or_else(|| Value::Float(n as f64 + delta as f64), Value::Int),
+            PhpNumber::Float(n) => Value::Float(n + delta as f64),
+        });
+    }
+    match (kind, increment) {
+        (PhpKind::Null, true) => Ok(Value::Int(1)),
+        (PhpKind::String(text), true) => increment_alphanumeric(text, args.limits),
+        _ => Err(args.invalid(0, "a value that can be advanced without a PHP diagnostic")),
+    }
+}
+
+fn increment_alphanumeric<'a>(text: &str, limits: CallLimits<'_>) -> Result<Value<'a>> {
+    limits.charge_work(text.len())?;
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(render_error(
+            "PHP increment requires a numeric or ASCII alphanumeric string",
+        ));
+    }
+    limits.check_bytes(Some(text.len()))?;
+    let mut bytes = text.as_bytes().to_vec();
+    let mut carry = b'1';
+    for byte in bytes.iter_mut().rev() {
+        (*byte, carry) = match *byte {
+            b'9' => (b'0', b'1'),
+            b'z' => (b'a', b'a'),
+            b'Z' => (b'A', b'A'),
+            n => (n + 1, 0),
+        };
+        if carry == 0 {
+            break;
+        }
+    }
+    if carry != 0 {
+        limits.check_bytes(bytes.len().checked_add(1))?;
+        bytes.insert(0, carry);
+    }
+    String::from_utf8(bytes)
+        .map(Value::string)
+        .map_err(|_| render_error("PHP increment produced invalid UTF-8"))
+}
+
 fn value<'a>(number: PhpNumber) -> Value<'a> {
     match number {
         PhpNumber::Int(n) => Value::Int(n),

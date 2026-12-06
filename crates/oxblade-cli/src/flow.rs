@@ -1,4 +1,4 @@
-//! Numeric local types on control-flow edges in converted PHP and Blade.
+//! Local types on control-flow edges in converted PHP and Blade.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -109,8 +109,8 @@ impl Translator<'_> {
         self.shadowed = state.shadowed;
     }
 
-    /// Keep target-language block declarations lexical. For Blade and loops,
-    /// retain the existing nonnumeric inference policy at scope boundaries.
+    /// Keep target-language block declarations lexical. At Blade and loop
+    /// boundaries track numeric and nullable changes, plus hoisted locals.
     pub(crate) fn join_paths(&mut self, paths: &[Scope], numeric_only: bool) {
         self.reachable = !paths.is_empty();
         self.unset.clear();
@@ -129,10 +129,11 @@ impl Translator<'_> {
         }
         for var in &self.declared {
             let at = |path: &Scope| path.variables.get(var).copied().unwrap_or(Ty::Unknown);
+            let tracked = |ty: Ty| ty.is_numeric() || matches!(ty, Ty::None | Ty::Array);
             if numeric_only
                 && !self.widening.borrow().hoisted.contains(var)
-                && !self.variables.get(var).is_some_and(|ty| ty.is_numeric())
-                && !paths.iter().any(|path| at(path).is_numeric())
+                && !self.variables.get(var).copied().is_some_and(tracked)
+                && !paths.iter().any(|path| tracked(at(path)))
             {
                 continue;
             }
@@ -183,7 +184,21 @@ impl Translator<'_> {
                 let Some(&entered) = entry.variables.get(var) else {
                     continue;
                 };
-                if control.fresh.contains(var) || !(entered.is_numeric() || entered == Ty::String) {
+                if control.fresh.contains(var)
+                    || !(entered.is_numeric()
+                        || matches!(
+                            entered,
+                            Ty::String | Ty::None | Ty::List | Ty::Map | Ty::Array
+                        ))
+                {
+                    continue;
+                }
+                if matches!(entered, Ty::List | Ty::Map)
+                    && !control
+                        .continues
+                        .iter()
+                        .any(|edge| edge.variables.get(var) == Some(&Ty::Array))
+                {
                     continue;
                 }
                 let mut widening = self.widening.borrow_mut();
@@ -196,6 +211,10 @@ impl Translator<'_> {
                     // type widens to Number, and a nonnumeric join to PhpValue.
                     ty = if ty == next {
                         ty
+                    } else if matches!(ty, Ty::List | Ty::Map | Ty::Array)
+                        && matches!(next, Ty::List | Ty::Map | Ty::Array)
+                    {
+                        Ty::Array
                     } else if !ty.is_numeric() || !next.is_numeric() {
                         Ty::PhpValue
                     } else {

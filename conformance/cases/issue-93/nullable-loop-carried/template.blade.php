@@ -1,0 +1,1 @@
+@php($n = null)@foreach([1, 2] as $i){{ $n === null ? 1 : 0 }}@php($n = $i)@endforeach

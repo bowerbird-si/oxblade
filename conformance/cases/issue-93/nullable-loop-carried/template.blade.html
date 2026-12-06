@@ -1,0 +1,1 @@
+@let(mut n: Any = None)@foreach(i in [1, 2]){{ if [n].contains_strict(None) { 1 } else { 0 } }}@code(n = i)@endforeach

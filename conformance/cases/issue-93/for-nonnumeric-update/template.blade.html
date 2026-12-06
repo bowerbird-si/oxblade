@@ -1,0 +1,1 @@
+@let(mut i: Any = 8)@code i = 0; let mut _oxblade_for_first_12 = true; @endcode{{-- --}}@while(if true { if _oxblade_for_first_12 { _oxblade_for_first_12 = false; } else { i = php::inc(i); } php::rel('<', i, 2) } else { false }){{ php::echo(i) }}@code(i = "a")@endwhile|{{ php::echo(i) }}

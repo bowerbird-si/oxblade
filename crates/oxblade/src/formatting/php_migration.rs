@@ -26,6 +26,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "numeric_cmp" => 2..=2, numeric_cmp(args);
         "pos" | "neg" | "abs" => 1..=1, numeric::arithmetic(name, args);
         "add" | "sub" | "mul" | "div" | "rem" => 2..=2, numeric::arithmetic(name, args);
+        "inc" | "dec" => 1..=1, numeric::advance(name == "inc", args);
         "rel" => 3..=3, numeric::relation(args);
         "spaceship" => 2..=2, numeric::spaceship(args);
         "array_search" => 2..=3, array_search::array_search(args);
@@ -33,6 +34,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "array_key_exists" => 2..=2, array_key_exists(args);
         "array_slice" => 2..=4, array_slice(args);
         "array_fill" => 3..=3, array_fill(args);
+        "array_set" | "array_append" => 3..=3, array_write(name == "array_append", args);
         "array_column" => 2..=3, array_column(args);
         "json_decode" => 1..=4, decode::json_decode(args);
         "preg_match" => 2..=2, preg_match(args);
@@ -192,6 +194,151 @@ fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>
         return Err(data_depth_error());
     }
     input.entries(args.limits.expansion)
+}
+
+/// Write an array path with PHP's ordered key and list-shape rules.
+fn array_write<'a>(append: bool, args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let root = args.value(0)?;
+    let value = args.value(2)?;
+    let mut limits = args.limits;
+    let Value::List(path) = args.value(1)? else {
+        return Err(args.invalid(1, "an array path"));
+    };
+    if !append && path.is_empty() {
+        return Err(args.invalid(1, "a nonempty array path"));
+    }
+    let depth = limits.data_depth();
+    if path.len() > depth || !root.owned_depth_within(depth) || !value.owned_depth_within(depth) {
+        return Err(data_depth_error());
+    }
+    let keys = path
+        .iter()
+        .map(|key| {
+            limits.charge_copy(key)?;
+            limits.charge_text(key)?;
+            array_key(key)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    limits.charge_copy(root)?;
+    limits.charge_copy(value)?;
+    let updated = set_array_path(root.clone(), &keys, append, value.clone(), &mut limits)?;
+    if !updated.owned_depth_within(depth) {
+        return Err(data_depth_error());
+    }
+    Ok(updated)
+}
+
+fn set_array_path<'a>(
+    input: Value<'a>,
+    keys: &[String],
+    append: bool,
+    value: Value<'a>,
+    limits: &mut CallLimits<'_>,
+) -> Result<Value<'a>> {
+    let path = keys.split_first();
+    if path.is_none() && !append {
+        return Ok(value);
+    }
+    if !append
+        && let Some((key, [])) = path
+        && let Some(text) = input.as_str()
+    {
+        return write_string_offset(text, key, &value, *limits);
+    }
+    let mut fields: ValueMap<'a> = match input {
+        Value::List(items) => {
+            if items.len() > limits.expansion {
+                return Err(expansion_error());
+            }
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (i.to_string(), v))
+                .collect()
+        }
+        Value::Map(fields) => fields,
+        input @ Value::Json(Json::Array(_) | Json::Object(_)) => {
+            if let Some(budget) = limits.work {
+                input.charge_entries_work(budget)?;
+            }
+            input
+                .entries(limits.expansion)?
+                .into_iter()
+                .map(|(key, value)| Ok((array_key(&key)?, value)))
+                .collect::<Result<_>>()?
+        }
+        Value::Null | Value::Json(Json::Null) => ValueMap::new(),
+        _ => return Err(render_error("PHP array writes require an array or null")),
+    };
+    if let Some((key, rest)) = path {
+        let exists = fields.contains_key(key);
+        limits.charge_entries(fields.len().saturating_add(usize::from(!exists)))?;
+        let previous = fields
+            .get_mut(key)
+            .map(|child| std::mem::replace(child, Value::Null));
+        let child = set_array_path(previous.unwrap_or(Value::Null), rest, append, value, limits)?;
+        fields.insert(key.clone(), child);
+    } else {
+        limits.charge_entries(fields.len().saturating_add(1))?;
+        let highest = fields
+            .keys()
+            .filter_map(|key| match PhpKeyRef::from_string(key) {
+                PhpKeyRef::Int(key) => Some(key),
+                PhpKeyRef::String(_) => None,
+            })
+            .max();
+        let key = highest
+            .map_or(Some(0), |key| key.checked_add(1))
+            .ok_or_else(|| render_error("PHP array append key overflow"))?;
+        fields.insert(key.to_string(), value);
+    }
+    if fields
+        .keys()
+        .zip(0i64..)
+        .all(|(key, i)| PhpKeyRef::from_string(key) == PhpKeyRef::Int(i))
+    {
+        Ok(Value::List(fields.into_values().collect()))
+    } else {
+        Ok(Value::Map(fields))
+    }
+}
+
+/// The migrator only emits nested string writes for an integer key and
+/// a literal ASCII byte. Preserve PHP's byte index and space padding.
+fn write_string_offset<'a>(
+    text: &str,
+    key: &str,
+    value: &Value<'_>,
+    limits: CallLimits<'_>,
+) -> Result<Value<'a>> {
+    let byte = match value.scalar() {
+        Value::Int(digit) if (0..=9).contains(&digit) => b'0' + digit as u8,
+        Value::Str(byte) if byte.len() == 1 && byte.is_ascii() => byte.as_bytes()[0],
+        _ => {
+            return Err(render_error(
+                "PHP string offset writes require one ASCII byte",
+            ));
+        }
+    };
+    let offset = key
+        .parse::<i64>()
+        .map_err(|_| render_error("PHP string offset must be an integer"))?;
+    let index = if offset < 0 {
+        usize::try_from(offset.unsigned_abs())
+            .ok()
+            .and_then(|offset| text.len().checked_sub(offset))
+    } else {
+        usize::try_from(offset).ok()
+    }
+    .ok_or_else(|| render_error("invalid PHP string offset"))?;
+    let size = index.checked_add(1).map(|size| size.max(text.len()));
+    limits.build_text(size)?;
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.resize(size.ok_or_else(data_depth_error)?, b' ');
+    bytes[index] = byte;
+    String::from_utf8(bytes)
+        .map(Value::string)
+        .map_err(|_| render_error("PHP string offset write produced invalid UTF-8"))
 }
 
 fn array_slice<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
