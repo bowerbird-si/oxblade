@@ -17,6 +17,7 @@ mod string_patterns;
 mod string_prefix;
 mod string_search;
 mod strings;
+mod wordwrap;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::library::CallLimits;

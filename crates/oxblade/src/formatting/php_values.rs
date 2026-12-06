@@ -96,14 +96,18 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
                 Err(error) => Err(error),
             }
         };
-        "ucfirst" => 1..=1, formatted(php::ucfirst(args.str(0)?));
-        "lcfirst" => 1..=1, formatted(php::lcfirst(args.str(0)?));
+        "ucfirst" => 1..=1, formatted(php::ucfirst(args.scan(0)?));
+        "lcfirst" => 1..=1, formatted(php::lcfirst(args.scan(0)?));
         "ucwords" | "ucwords_with" => 1..=2, formatted(match args.opt_str(1)? {
-            Some(separators) => php::ucwords_with(args.str(0)?, separators),
-            None => php::ucwords(args.str(0)?),
+            Some(separators) => {
+                let text = args.scan(0)?;
+                args.limits.charge_work(separators.len())?;
+                php::ucwords_with(text, separators)
+            }
+            None => php::ucwords(args.scan(0)?),
         });
-        "strtolower" => 1..=1, formatted(php::strtolower(args.str(0)?));
-        "strtoupper" => 1..=1, formatted(php::strtoupper(args.str(0)?));
+        "strtolower" => 1..=1, formatted(php::strtolower(args.scan(0)?));
+        "strtoupper" => 1..=1, formatted(php::strtoupper(args.scan(0)?));
     });
     result
         .or_else(|| super::php_migration::function(name, args))

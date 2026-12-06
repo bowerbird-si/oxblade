@@ -459,10 +459,67 @@ fn tiny_output_does_not_hide_traversal_cost() {
         "prefix_search": "A".repeat(128) + "z",
         "long_suffix": "z".to_owned() + &"a".repeat(8192),
         "short_labels": vec!["a"; 128],
+        "callback_default": "m".repeat(8192),
+        "wrap_separator": "|".repeat(512),
         "long_rules": (0..64).map(|i| format!("absent-{i}")).collect::<Vec<_>>(),
         "growing_terms": ["x", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
     });
     let cases = [
+        (
+            "callback target scan",
+            "str::parse_callback(text).len()",
+            400,
+        ),
+        (
+            "callback scanned target and copied fields",
+            "str::parse_callback(text).len()",
+            20_000,
+        ),
+        (
+            "callback copies a borrowed default",
+            "str::parse_callback('Controller', callback_default).len()",
+            400,
+        ),
+        (
+            "PHP wraps copy each inserted separator",
+            "php::wordwrap('abcd', 1, wrap_separator, true).len()",
+            400,
+        ),
+        (
+            "Laravel wraps copy each inserted separator",
+            "str::word_wrap('東京大阪', 1, wrap_separator, true).len()",
+            400,
+        ),
+        (
+            "PHP lowercase conversion",
+            "php::strtolower(text).len()",
+            400,
+        ),
+        (
+            "PHP uppercase conversion",
+            "php::strtoupper(text).len()",
+            400,
+        ),
+        (
+            "PHP uppercase first copies the input",
+            "php::ucfirst(text).len()",
+            400,
+        ),
+        (
+            "PHP lowercase first copies the input",
+            "php::lcfirst(text).len()",
+            400,
+        ),
+        (
+            "PHP uppercase words conversion",
+            "php::ucwords(text).len()",
+            400,
+        ),
+        (
+            "PHP uppercase words scans custom separators",
+            "php::ucwords('tea', callback_default).len()",
+            400,
+        ),
         (
             "PHP str_replace visits rules longer than the subject",
             "php::str_replace(long_rules, 'x', short_labels).len()",
@@ -1132,5 +1189,37 @@ fn native_replacement_and_strict_transliteration_keep_the_work_meter() {
             expected,
             "{expression}"
         );
+    }
+}
+
+#[test]
+fn wrap_work_tracks_inserted_separator_bytes_not_unused_separator_length() {
+    const CAP: usize = 32_000;
+    for (expression, breaks) in [
+        ("php::wordwrap('abcd', 1, separator, true).len()", 3),
+        ("'abcd'.word_wrap(1, separator, true).len()", 3),
+        ("str::word_wrap('東京大阪', 1, separator, true).len()", 3),
+        ("php::wordwrap('abcd', 20, separator, true).len()", 0),
+        ("str::word_wrap('東京大阪', 20, separator, true).len()", 0),
+    ] {
+        let env = Environment::builder(
+            MemoryLoader::new().view("page", format!("{{{{ {expression} }}}}")),
+        )
+        .build();
+        let spent = |size| {
+            let input = json!("|".repeat(size));
+            let fields = ValueMap::from([("separator".into(), Value::Json(&input))]);
+            let budget = RenderBudget::new(Limits::default()).with_work_limit(CAP);
+            let request = RequestContext {
+                budget: Some(budget.clone()),
+                ..Default::default()
+            };
+            env.render_layers("page", [fields], &request, None).unwrap();
+            CAP - budget.remaining_work()
+        };
+        // Both separators exceed the input length, so only copies can account
+        // for the difference. Keep the rendered length decimal width the same
+        // to avoid counting the final displayed number as extra work.
+        assert_eq!(spent(512) - spent(400), breaks * 112, "{expression}");
     }
 }

@@ -333,7 +333,23 @@ pub(super) fn wildcard<'a>(
 pub(super) fn parse_callback<'a>(args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
     Some((|| {
         args.check(1, 2)?;
-        let (target, method) = laravel::parse_callback_with(args.str(0)?, args.opt_str(1)?);
+        let text = args.str(0)?;
+        let default = args.opt_str(1)?;
+        let limits = args.limits;
+        let separator = if text_work::find(text, "@anonymous\0", limits)?.is_some() {
+            match text_work::rfind(text, "@", limits)? {
+                Some(index) if text_work::find(&text[..index], "@", limits)?.is_some() => {
+                    Some(index)
+                }
+                _ => None,
+            }
+        } else {
+            text_work::find(text, "@", limits)?
+        };
+        let (target, method) = separator.map_or((text, default), |index| {
+            (&text[..index], Some(&text[index + 1..]))
+        });
+        limits.charge_work(target.len().saturating_add(method.map_or(0, str::len)))?;
         Ok(Value::List(vec![
             Value::string(target.to_owned()),
             method.map_or(Value::Null, |method| Value::string(method.to_owned())),

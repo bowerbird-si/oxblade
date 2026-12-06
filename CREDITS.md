@@ -8,3 +8,5 @@
   [Mail credits](crates/oxblade-mail/CREDITS.md)
 - Laravel Pulse and the Laravel Livewire starter kit (MIT). The CLI's preset tests include
   [short view excerpts with pinned sources and licence details](crates/oxblade-cli/tests/fixtures/livewire/README.md).
+- Laravel for Rust's MIT-licensed `laravel-rust-format-core` word wrapping is the reference for
+  oxblade's wrapping work preflight. The upstream helper still produces the output.

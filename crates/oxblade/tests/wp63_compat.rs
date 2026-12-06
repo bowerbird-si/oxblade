@@ -344,6 +344,25 @@ fn differential_helper_table() {
         true,
     );
 
+    let template = r#"{{ json([
+        str::parse_callback('Controller@show@extra', 'default'),
+        str::parse_callback('Model@anonymous\0/file', 'run'),
+        str::parse_callback('Model@anonymous\0/file@run', 'default'),
+        str::parse_callback('Controller@'), str::parse_callback('NoMethod'),
+        php::wordwrap('a!b c', 2, '!', true), 'a!b c'.word_wrap(2, '!', true),
+        php::wordwrap('éé é', 2, '🙂', true), str::word_wrap('猫a]馬 b', 2, ']', true),
+        str::word_wrap('a\0\0b\0 c', 2, '|x|', true),
+        str::word_wrap('猫\0\0a\0 b', 2, '|x|', true),
+        php::strtolower('CAFÉ'), php::strtoupper('café'),
+        php::ucfirst('élan'), php::lcfirst('HELLO'), php::ucwords('é foo-bar', '- ')
+    ]) }}"#;
+    let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+    record(
+        "callback, word wrapping and PHP case metering preserves output",
+        env.render_json("page", &json!({})),
+        false,
+    );
+
     let directional = json!({
         "search": "あああ! ab[Ready][Other]z",
         "rules": (0..64).map(|id| format!("missing-{id}")).collect::<Vec<_>>(),

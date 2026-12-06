@@ -188,9 +188,7 @@ fn subject_first<'a>(
             let width = args.int_or(0, 75)?;
             let br = args.str_or(1, "\n")?;
             let cut = args.bool_or(2, false)?;
-            if !br.is_empty() && (width != 0 || !cut) {
-                args.limits.charge_work(text.len())?;
-            }
+            super::wordwrap::charge(text, width, br, cut, true, args.limits)?;
             format_result(laravel::word_wrap_with(text, width, br, cut))
         };
     })

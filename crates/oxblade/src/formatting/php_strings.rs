@@ -23,9 +23,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             let width = args.int_or(1, 75)?;
             let br = args.str_or(2, "\n")?;
             let cut = args.bool_or(3, false)?;
-            if !br.is_empty() && (width != 0 || !cut) {
-                args.limits.charge_work(text.len())?;
-            }
+            super::wordwrap::charge(text, width, br, cut, false, args.limits)?;
             text_bytes(upstream(php::wordwrap_with(text, width, br, cut))?)
         };
         "trim" | "trim_with" | "ltrim" | "ltrim_with" | "rtrim" | "rtrim_with" => 1..=2,
