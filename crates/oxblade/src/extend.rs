@@ -1003,6 +1003,29 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         self.source_hook(Some(registration), true, Arc::new(callback))
     }
 
+    /// Registers a transform for the source of escaped echoes.
+    ///
+    /// The callback receives what stands between the braces of each `{{ … }}` echo, in template
+    /// text and in component attribute values, with Blade comments removed, before the expression
+    /// is parsed. Transforms run in registration order and each one receives the previous result.
+    /// Return `None` to keep the source and its exact positions, or `Some(text)` to parse `text`
+    /// in its place: the positions reported for it then lie inside the echo. An error fails the
+    /// compilation at the echo. Raw echoes, legacy echoes and `@{{ … }}` are not transformed.
+    ///
+    /// The registration identifies the transform in loader cache keys. The callback must be
+    /// deterministic for its input and registration: change the version whenever its behaviour,
+    /// including captured configuration, changes.
+    pub fn echo_source(
+        mut self,
+        registration: crate::region::Registration,
+        callback: impl Fn(&str) -> Result<Option<String>> + Send + Sync + 'static,
+    ) -> Self {
+        self.0
+            .directives
+            .register_echo_source(registration, Arc::new(callback));
+        self
+    }
+
     fn source_hook(
         mut self,
         registration: Option<crate::region::Registration>,

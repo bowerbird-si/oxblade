@@ -51,6 +51,7 @@ struct CompileSettings {
     template_directives: BTreeMap<String, Arc<str>>,
     prepare_hooks: Vec<(&'static str, &'static str)>,
     precompiler_hooks: Vec<(&'static str, &'static str)>,
+    echo_source_hooks: Vec<(&'static str, &'static str)>,
     input_revision: Option<[u8; 32]>,
 }
 
@@ -240,6 +241,12 @@ impl CompileConfig {
             &mut config.prepare_hooks
         };
         hooks.push((registration.id(), registration.version()));
+    }
+
+    pub(crate) fn register_echo_source(&mut self, registration: Registration) {
+        Arc::make_mut(&mut self.0)
+            .echo_source_hooks
+            .push((registration.id(), registration.version()));
     }
 
     /// Returns the stable cache slot without the source revision or template expansion text.
