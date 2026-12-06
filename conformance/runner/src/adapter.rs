@@ -8,7 +8,7 @@ mod values;
 use std::sync::Arc;
 
 use oxblade::{
-    engine::{Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RenderState, RequestContext},
+    engine::{Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RequestContext},
     error::{Error, ErrorKind},
     formatting,
     loader::{Loader, Source, missing_view},
@@ -570,8 +570,11 @@ fn render_case_view<'a>(
         })?;
         let request = RequestContext {
             budget: Some(
-                RenderBudget::new(Limits::default())
-                    .with_render_state(RenderState::with_shared_sections()),
+                request
+                    .budget
+                    .clone()
+                    .unwrap_or_else(|| RenderBudget::new(Limits::default()))
+                    .with_render_state(crate::shared_section_state()),
             ),
             ..request.clone()
         };

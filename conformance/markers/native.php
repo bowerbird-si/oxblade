@@ -66,6 +66,8 @@ if ($recordNewlines) {
         return $source;
     });
 }
+// Only used by the included-view boundary probe.
+file_put_contents($dir.'/wp66-trim-partial.blade.php', '@if(true) A @endif');
 foreach (json_decode(stream_get_contents(STDIN), true) as $key => $source) {
     Livewire\trigger('flush-state');
     MarkerProbe::$calls = 0;

@@ -3,7 +3,7 @@ import json
 import os
 import subprocess
 
-from generate import HERE
+from generate import HERE, record
 
 CASES = [
     ("X@if(false){{ $probe() }}|@if(false)Z @endif", True),
@@ -26,6 +26,7 @@ CASES = [
     ("@if(true)X@endif| @endif\nZ", False),
     ("@if(true)X@endif| @endif\r\nZ", False),
     ("@if(true)X@endif| @endif\rZ", False),
+    ("@if(true)X@endif| @endif\r{{-- --}}\nZ", False),
     ("@if(true)X@endif| @endif", False),
 ]
 
@@ -65,8 +66,10 @@ cases = {
     "quoted": "@foreach($rows as $n) @continue('a?>b' == 'b')X @endforeach",
     "lf": closer + "\nZ",
     "crlf": closer + "\r\nZ",
+    "split-crlf": closer + "\r{{-- --}}\nZ",
     "cr": closer + "\rZ",
     "eof": closer,
+    "include-trim": "@include('wp66-trim-partial')",
 }
 
 def recorded(mode, annotate=""):
@@ -90,13 +93,33 @@ for case, newline in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")]:
     assert old[case] == "X| @endif"+newline+"Z"
     assert native[case] == OPEN+"X| @endif"+CLOSE+"Z"
     assert annotated[case] == OPEN+"X| @endif<!--oxblade-marker-ENDBLOCK-"+newline.encode().hex()+"-->Z"
+assert old["split-crlf"] == "X| @endif\r\nZ"
+assert native["split-crlf"] == native["crlf"]
+assert annotated["split-crlf"] == annotated["crlf"]
+assert old["include-trim"] == "A "
+assert native["include-trim"] == OPEN+" A "+CLOSE
 assert native["eof"] == annotated["eof"] == OPEN+"X| @endif"+CLOSE
-print(f"{len(cases)} round-5 native byte fixtures passed")
+print(f"{len(cases)} native byte fixtures passed")
 
-capture = "@section('s')@if(false)X @endif @endsection @hasSection('s'){{ $probe() }}@else EMPTY @endif"
-capture_trace = subprocess.run(
-    ["php8.4", str(HERE / "trace.php"), "corpus"], input=json.dumps(capture)+"\n",
+captures = [
+    ("@section('s')@if(false)X @endif @endsection @hasSection('s'){{ $probe() }}@else EMPTY @endif", True),
+    ("@push('s','inline')@if(true) A @endif|@stack('s')", False),
+    ("@prepend('s', 'one,two')@if(true) A @endif|@stack('s')", False),
+    ("@push('s','')@if(true) A @endif @endpush", True),
+    ("@prepend('s', $content)@if(true) A @endif @endprepend", True),
+    ("@pushOnce('s','id')@if(true) A @endif @endPushOnce", True),
+]
+# Capture classification is exposed by corpus mode.
+trace = subprocess.run(
+    ["php8.4", str(HERE / "trace.php"), "corpus"],
+    input="".join(json.dumps(source)+"\n" for source, _ in captures),
     encoding="utf-8", capture_output=True, check=True,
-)
-assert json.loads(capture_trace.stdout) == {"tokens": None, "capture": True}, capture_trace.stdout
+).stdout
+for (source, capture), line in zip(captures, trace.splitlines(), strict=True):
+    assert json.loads(line) == {"tokens": None, "capture": capture}, (source, line)
 print("capture suppression is recorded independently of token exclusions")
+
+error = "@if(false)X @endifZZ"
+[(row, changed, disagreement)] = record([("same-error", error, error)], set())
+assert row["stock"] is None and row["native"] is None and not changed and not disagreement, row
+print("matching oracle errors compare equal despite different temporary paths")

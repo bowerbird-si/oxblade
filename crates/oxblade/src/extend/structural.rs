@@ -39,7 +39,7 @@ impl StructuralInstrumentation {
 pub struct StructuralRender {
     pub(crate) markers: bool,
     #[cfg(any(test, feature = "conformance-markers"))]
-    pub(crate) annotate_marker_newlines: bool,
+    pub(crate) strip_for_conformance: bool,
 }
 
 impl StructuralRender {
@@ -54,19 +54,15 @@ impl StructuralRender {
         self.markers = enabled;
         self
     }
-    /// Records source newlines consumed by marker placement for conformance.
+    /// Returns stock-equivalent bytes from the instrumented render for conformance.
+    ///
+    /// Removes only recorded writes, restores their consumed newlines and applies
+    /// the stock view trims. The render still incurs the instrumented work.
     #[doc(hidden)]
     #[cfg(any(test, feature = "conformance-markers"))]
-    pub fn annotate_marker_newlines(mut self) -> Self {
-        self.annotate_marker_newlines = true;
+    pub fn strip_for_conformance(mut self) -> Self {
+        self.strip_for_conformance = true;
         self
-    }
-
-    /// Removes conformance marker comments and restores their recorded newlines.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "conformance-markers"))]
-    pub fn strip_for_conformance(html: &str, open: &str, close: &str) -> String {
-        crate::compile::structural::strip_markers(html, open, close)
     }
 }
 
@@ -77,6 +73,21 @@ pub(crate) struct MarkerConfig {
     revision: u8,
     pub(crate) open: Arc<str>,
     pub(crate) close: Arc<str>,
+}
+
+impl MarkerConfig {
+    // Match CompileConfig's cache identity without changing the existing
+    // descriptor digest for environments with no marker registration.
+    pub(crate) fn hash_selection(&self, hash: &mut blake3::Hasher) {
+        use crate::region::hash_field;
+
+        hash_field(hash, b"structural markers");
+        hash_field(hash, self.identity.0.as_bytes());
+        hash_field(hash, self.identity.1.as_bytes());
+        hash.update(&[self.revision]);
+        hash_field(hash, self.open.as_bytes());
+        hash_field(hash, self.close.as_bytes());
+    }
 }
 
 impl<L: Loader> EnvironmentBuilder<L> {
@@ -115,7 +126,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
         }
         config.set_markers(MarkerConfig {
             identity,
-            revision: 3,
+            revision: 4,
             open,
             close,
         });

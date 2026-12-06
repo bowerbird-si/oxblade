@@ -147,6 +147,13 @@ def generate(seed, n):
         assert rs is not None, c
         yield c, rs, rs if php is None else php
 
+# Each oracle process creates a fresh app under this exact temporary prefix.
+# Leave exception wording and the fixture/compiled filename intact.
+ORACLE_TEMP = re.compile(r"(?<=/)(wp66-)[0-9a-f]{12}(?=/)")
+
+def normalize_error(error):
+    return ORACLE_TEMP.sub(r"\1<oracle>", error) if error is not None else None
+
 def oracle(rows, *, markers=True, annotate=False):
     cases = {f"i{i}": php for i, (_, _, php) in enumerate(rows)}
     proc = subprocess.run(
@@ -192,8 +199,8 @@ def record(rows, excluded, *, start=0):
                 assert native == original["native"], (index, original, marked)
             else:
                 restored = None
-            changed = (stock["native"], stock.get("error"), stock["calls"]) != (
-                restored, marked.get("error"), marked["calls"]
+            changed = (stock["native"], normalize_error(stock.get("error")), stock["calls"]) != (
+                restored, normalize_error(marked.get("error")), marked["calls"]
             )
             disagreement = changed and index not in excluded
             if disagreement:

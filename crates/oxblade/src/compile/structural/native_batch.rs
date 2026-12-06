@@ -34,26 +34,30 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
         expansion: usize::MAX,
         ..Limits::default()
     };
-    let env = Environment::builder(MemoryLoader::new().view("page", source))
-        .options(Options {
-            limits,
-            ..Options::default()
-        })
-        .helper(
-            "probe",
-            Arc::new(move |_| {
-                record
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push("probe");
-                Ok(Value::string("outside"))
-            }),
-        )
-        .structural_instrumentation(
-            StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
-        )?
-        .build();
-    let run = |markers, annotate_marker_newlines| {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", source)
+            .view("partial", "@if(true) A @endif"),
+    )
+    .options(Options {
+        limits,
+        ..Options::default()
+    })
+    .helper(
+        "probe",
+        Arc::new(move |_| {
+            record
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push("probe");
+            Ok(Value::string("outside"))
+        }),
+    )
+    .structural_instrumentation(
+        StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
+    )?
+    .build();
+    let run = |markers, strip_for_conformance| {
         let data = ValueMap::from([
             ("a".into(), Value::Int(1)),
             ("b".into(), Value::Int(2)),
@@ -62,7 +66,7 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
         let request = RequestContext {
             budget: Some(RenderBudget::new(limits).with_extension(StructuralRender {
                 markers,
-                annotate_marker_newlines,
+                strip_for_conformance,
             })),
             ..RequestContext::default()
         };
@@ -74,7 +78,7 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
     let (restored, restored_calls) = run(true, true);
     let (stock, stock_calls) = run(false, false);
     let equality = match (&restored, &stock) {
-        (Ok(restored), Ok(stock)) => super::strip_markers(restored, OPEN, CLOSE) == *stock,
+        (Ok(restored), Ok(stock)) => restored == stock,
         (Err(restored), Err(stock)) => format!("{restored:?}") == format!("{stock:?}"),
         _ => false,
     };
@@ -113,6 +117,20 @@ fn markers_strip_property() -> crate::error::Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn strip_preserves_authored_marker_comments() -> crate::error::Result<()> {
+    for source in [
+        "<p><!--oxblade-marker-lf--></p>",
+        "<main>@include('partial')</main>",
+        "<!--[if BLOCK]><![endif]--> <p><!--oxblade-marker-crlf--><!--[if ENDBLOCK]><![endif]--></p>",
+        "@if(true) <!--[if BLOCK]><![endif]--> <!--oxblade-marker-cr--><!--[if ENDBLOCK]><![endif]--> @endif",
+        "@if(true)X@endif| @endif\r{{-- --}}\nZ",
+    ] {
+        assert!(compare(source)?.invariant, "{source}");
     }
     Ok(())
 }

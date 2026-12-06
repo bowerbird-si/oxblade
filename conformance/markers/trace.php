@@ -278,20 +278,45 @@ function captureSites(array $sequence, array $edits): bool
 
 function inlineCapture(string $name, ?string $args): bool
 {
-    if ($args === null || !in_array($name, ['section', 'slot'], true)) {
+    if ($args === null || !in_array($name, ['section', 'slot', 'push', 'prepend'], true)) {
         return false;
     }
+    $stack = $name === 'push' || $name === 'prepend';
     $depth = 0;
+    $inContent = false;
+    $content = [];
     foreach (token_get_all('<?php '.$args) as $token) {
+        if ($depth === 1 && ($token === ',' || $token === ')')) {
+            if ($inContent || $token === ')') {
+                break;
+            }
+            if (!$stack) {
+                return true;
+            }
+            $inContent = true;
+            continue;
+        }
+        if ($inContent && (!is_array($token) || !in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true))) {
+            $content[] = $token;
+        }
         if ($token === '(' || $token === '[' || $token === '{') {
             ++$depth;
         } elseif ($token === ')' || $token === ']' || $token === '}') {
             --$depth;
-        } elseif ($token === ',' && $depth === 1) {
-            return true;
         }
     }
-    return false;
+    // A stack's explicit empty string still starts an output buffer. Count
+    // dynamic expressions conservatively when the trace cannot know the value.
+    if (count($content) !== 1 || !is_array($content[0])) {
+        return false;
+    }
+    [$kind, $value] = $content[0];
+    return match ($kind) {
+        T_CONSTANT_ENCAPSED_STRING => strlen(ltrim($value, 'bB')) > 2,
+        T_LNUMBER, T_DNUMBER => true,
+        T_STRING => in_array(strtolower($value), ['null', 'true', 'false'], true),
+        default => false,
+    };
 }
 
 final class CorpusComponentTags extends Illuminate\View\Compilers\ComponentTagCompiler

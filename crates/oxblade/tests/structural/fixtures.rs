@@ -2,6 +2,11 @@
 // Source-token and capture exclusions assert Oxblade's preserved semantics.
 // The mounted oracle records native bytes separately.
 pub const FIXTURES: &[(&str, &str, &str)] = &[
+    (
+        "relocated-closer-split-crlf",
+        "<main>@if(true)X@endif| @endif\r{{-- --}}\nZ</main>",
+        "<main>«X| @endif»Z</main>",
+    ),
     ("if", "@if(true){{ \"X\" }}@endif", "«X»"),
     ("untaken", "@if(false){{ html }}@endif", "«»"),
     ("empty-branch", "@if(true)@else {{ missing }}@endif", "«»"),
@@ -31,12 +36,12 @@ pub const FIXTURES: &[(&str, &str, &str)] = &[
     (
         "directive-tag-literal",
         r#"@if("<b" == "")Y @endif @if(true)X @endif"#,
-        "«X ",
+        "« X ",
     ),
     (
         "directive-null-literal",
         "@if(false && a<None)Y @endif @if(true)X @endif",
-        "«X ",
+        "« X ",
     ),
     (
         "tag-echo-apostrophe",
@@ -69,12 +74,12 @@ title='X' >Y</b>",
     (
         "switch-default",
         "@switch(0)@case(1)A @break @default B @break @endswitch",
-        "«B »»",
+        "« B »»",
     ),
     ("empty", "@empty([])X @endempty", "«X »"),
     ("error", "@error('email')X @enderror", "«»"),
     ("auth", "@auth X @elseauth Y @endauth", "«»"),
-    ("guest", "@guest X @endguest", "«X »"),
+    ("guest", "@guest X @endguest", "« X »"),
     ("foreach", "@foreach(n in rows){{ n }}@endforeach", "«1»"),
     ("zero", "@foreach(n in []){{ n }}@endforeach", "«»"),
     (
@@ -85,7 +90,7 @@ title='X' >Y</b>",
     (
         "forelse-empty",
         "@forelse(n in []){{ n }}@empty E @endforelse",
-        "«E »",
+        "« E »",
     ),
     ("for", "@for(n in 1..3){{ n }}@endfor", "«12»"),
     (
@@ -326,17 +331,17 @@ title='X' >Y</b>",
     (
         "directive-negated-comparison",
         "@if(false && a<!b)Y @endif @if(true)X @endif",
-        "«»«X »",
+        "«» «X »",
     ),
     (
         "directive-method-comparison",
         "@if(a<rows.len())Y @endif @if(true)X @endif",
-        "«»«X »",
+        "«» «X »",
     ),
     (
         "directive-constructor-comparison",
         "@if(false && a<Some(x))Y @endif @if(true)X @endif",
-        "«X ",
+        "« X ",
     ),
     (
         "relocated-if-open-empty-skipped-branch",
@@ -417,17 +422,17 @@ title='X' >Y</b>",
     (
         "relocated-closer-escaped-echo",
         "@if(false)X@endif|@{{ 'Y' }} @endif Z",
-        "«»Z",
+        "«» Z",
     ),
     (
         "relocated-closer-escaped-raw-echo",
         "@if(false)X@endif|@{!! 'Y' !!} @endif Z",
-        "«»Z",
+        "«» Z",
     ),
     (
         "closer-with-unknown-statement-in-echo",
         "@if(false)X@endif|{{ '@unknown' }} @endif Z",
-        "«»Z",
+        "«» Z",
     ),
     (
         "closer-with-unknown-statement-in-escaped-raw-echo",

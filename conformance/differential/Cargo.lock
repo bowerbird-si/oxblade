@@ -2315,6 +2315,8 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 [[package]]
 name = "oxblade"
 version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c03a0d837ba1d8027291b2b12b6fd734a438f8174a124bb84ede68b9a7dd3d2"
 dependencies = [
  "blake3",
  "indexmap",
@@ -2328,27 +2330,25 @@ dependencies = [
 
 [[package]]
 name = "oxblade"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c03a0d837ba1d8027291b2b12b6fd734a438f8174a124bb84ede68b9a7dd3d2"
+version = "0.3.4"
 dependencies = [
  "blake3",
  "indexmap",
  "inventory",
  "jiff 1.1.0",
  "laravel-rust-format-core",
- "oxblade-macros 0.3.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "oxblade-macros 0.3.4",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "oxblade-conformance"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "jiff 1.1.0",
- "oxblade 0.3.3",
- "oxblade-laravel 0.3.3",
+ "oxblade 0.3.4",
+ "oxblade-laravel 0.3.4",
  "serde",
  "serde_json",
 ]
@@ -2358,24 +2358,9 @@ name = "oxblade-differential"
 version = "0.0.0"
 dependencies = [
  "jiff 1.1.0",
- "oxblade 0.3.3 (registry+https://github.com/rust-lang/crates.io-index)",
- "oxblade-conformance",
- "oxblade-laravel 0.3.3 (registry+https://github.com/rust-lang/crates.io-index)",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "oxblade-laravel"
-version = "0.3.3"
-dependencies = [
- "axum",
- "blake3",
- "http-body-util",
- "laravel-rust",
- "laravel-rust-core",
- "laravel-vite-rust",
  "oxblade 0.3.3",
+ "oxblade-conformance",
+ "oxblade-laravel 0.3.3",
  "serde",
  "serde_json",
 ]
@@ -2392,7 +2377,22 @@ dependencies = [
  "laravel-rust",
  "laravel-rust-core",
  "laravel-vite-rust",
- "oxblade 0.3.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "oxblade 0.3.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oxblade-laravel"
+version = "0.3.4"
+dependencies = [
+ "axum",
+ "blake3",
+ "http-body-util",
+ "laravel-rust",
+ "laravel-rust-core",
+ "laravel-vite-rust",
+ "oxblade 0.3.4",
  "serde",
  "serde_json",
 ]
@@ -2400,6 +2400,8 @@ dependencies = [
 [[package]]
 name = "oxblade-macros"
 version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b85de628b88f4c465d368cae8ddfe5b2f26ea717ccddf2d98d3271a02436162"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2410,9 +2412,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-macros"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b85de628b88f4c465d368cae8ddfe5b2f26ea717ccddf2d98d3271a02436162"
+version = "0.3.4"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

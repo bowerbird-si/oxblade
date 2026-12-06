@@ -644,7 +644,13 @@ With unlimited budgets, stripping
 generated markers must recover the original bytes, callback trace and
 non-budget errors. Restore a newline only when the marker-injected PHP close
 newly consumed it as defined by `T_CLOSE_TAG`. A normal Blade directive close
-that already consumed that same newline does not trigger restoration.
+that already consumed that same newline does not trigger restoration. Apply
+the rule after Blade comments disappear, including when a removed comment
+joins a CR and LF. Each view applies native `ltrim` to its actual output,
+so a leading marker can keep whitespace that would be trimmed with markers
+off. The conformance strip uses recorded output positions to apply that
+stock trim as well as remove generated comments and restore consumed bytes.
+Authored comments never take part in the strip.
 
 PHP-equivalent expression literals remain visible to the tag scan. Outside
 strings and comments, the scan masks `<` in `<name` or `<!name` when `name`
@@ -674,6 +680,9 @@ directive body. Marker registration does not change diagnostic remapping.
 PR 1 omits markers inside sections, pushes and stacks, component slots,
 fragments and render-to-string captures until the next release. Livewire
 falls back to its normal morphing behaviour in the absence of these hints.
+A callback that starts a separate renderer gets marker-free bytes even when
+the outer renderer is unregistered. Includes, layouts and components written
+directly by the outer renderer still participate in its marker plan.
 This design for PR 1b supersedes the earlier in-band capture rule. Capture storage and
 template-visible values stay clean, while actual output still follows the
 compiled placement and the existing marker budget rules.

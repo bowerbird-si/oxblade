@@ -108,7 +108,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 },
                 &mut out,
             )?;
-            Ok(out.text)
+            Ok(out.finish(self.request))
         })()
         .map_err(|error| self.region_chain(error));
         self.frames.pop();

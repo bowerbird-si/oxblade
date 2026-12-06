@@ -4,16 +4,40 @@
 extern crate oxblade_v033 as oxblade;
 
 #[cfg(test)]
-use oxblade_conformance::{Case, Expected, Renderer, check, default_cases_dir, load_cases};
+use oxblade_conformance::{Case, Expected, Renderer, check, default_cases_dir};
 
 #[cfg(test)]
 #[path = "../../runner/src/adapter.rs"]
 mod adapter;
 
+#[cfg(test)]
+fn has_release_baseline(case: &Case) -> bool {
+    !case.setup.contains_key("shared_section_views")
+        && !case.id.starts_with("issue-31/converted-")
+        && case.id != "wp49/strict-arithmetic"
+}
+
+// The shared adapter's own tests also run against v0.3.3 in this crate.
+#[cfg(test)]
+fn load_cases(path: &std::path::Path) -> Result<Vec<Case>, String> {
+    let mut cases = oxblade_conformance::load_cases(path)?;
+    cases.retain(has_release_baseline);
+    Ok(cases)
+}
+
 #[test]
 fn renders_work_and_checker_errors_match_the_published_corpus() -> Result<(), String> {
-    let cases = load_cases(&default_cases_dir())?;
+    let cases = oxblade_conformance::load_cases(&default_cases_dir())?;
     for case in &cases {
+        if !has_release_baseline(case) {
+            // Shared section rendering and the numeric-lowering helpers in
+            // these fixture sources did not exist in v0.3.3. Still check all
+            // registration modes against today's unregistered render.
+            let baseline = oxblade_conformance::EnvironmentRenderer.render(case);
+            assert!(baseline.is_ok(), "{}: {baseline:?}", case.id);
+            compare_registered(case, &baseline);
+            continue;
+        }
         let baseline = adapter::EnvironmentRenderer.render(case);
         assert!(baseline.is_ok(), "{}: {baseline:?}", case.id);
         assert_eq!(
@@ -208,4 +232,18 @@ fn minimum_work(
 #[cfg(test)]
 fn is_work_limit(error: &str) -> bool {
     error.starts_with("Limit:") && error.contains("work")
+}
+
+#[cfg(test)]
+fn shared_section_state() -> oxblade::engine::RenderState {
+    unreachable!("shared section fixtures have no v0.3.3 baseline")
+}
+
+#[cfg(test)]
+fn fixture_expansion_error() -> oxblade::error::Error {
+    oxblade::error::Error::new(
+        oxblade::error::ErrorKind::Limit,
+        "collection expansion limit exceeded",
+        None,
+    )
 }

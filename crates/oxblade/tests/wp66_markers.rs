@@ -244,7 +244,10 @@ fn registered_conditions_follow_native_opener_and_closer_rules() -> Result<()> {
             format!("{OPEN}{CLOSE}Z"),
         ),
         ("@unlessdisk(false)X @enddisk", format!("X {CLOSE}")),
-        ("@disk(false)Y @else X @enddisk", format!("{OPEN}X {CLOSE}")),
+        (
+            "@disk(false)Y @else X @enddisk",
+            format!("{OPEN} X {CLOSE}"),
+        ),
         (
             "@disk(false)Y @elsedisk(true)X @enddisk",
             format!("{OPEN}X {CLOSE}"),
@@ -697,5 +700,155 @@ fn round_five_native_and_excluded_regressions() -> Result<()> {
             "{source}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn round_six_captures_suppress_nested_markers_independently_of_registration() -> Result<()> {
+    use oxblade::engine::RenderState;
+    use std::sync::Arc;
+
+    let leaf = Arc::new(
+        Environment::builder(
+            MemoryLoader::new()
+                .view("page", "@if(false)X @endif")
+                .view("value", "@if(true) A @endif"),
+        )
+        .structural_instrumentation(registration())?
+        .build(),
+    );
+
+    for middle_registered in [None, Some(false), Some(true)] {
+        let middle = if let Some(registered) = middle_registered {
+            let middle = Environment::builder(MemoryLoader::new().view("page", "@part()"))
+                .directive_fn("part", {
+                    let leaf = leaf.clone();
+                    move |_, out, cx| {
+                        let html = render(&leaf, cx.request(), ValueMap::new())?;
+                        out.raw(&html)
+                    }
+                })?;
+            let middle = if registered {
+                middle.structural_instrumentation(registration())?
+            } else {
+                middle
+            };
+            Arc::new(middle.build())
+        } else {
+            leaf.clone()
+        };
+
+        for outer_registered in [false, true] {
+            let outer = Environment::builder(
+                MemoryLoader::new()
+                    .view("page", "@section('s')@part()@endsection @hasSection('s')PRESENT @else EMPTY @endif")
+                    .view("producer", "@section('s')@part()@endsection @section('content')@bytes()@endsection")
+                    .view("reader", "@hasSection('s')PRESENT @else EMPTY @endif|@yield('s', 'fallback')|@yield('content')")
+                    .view("length", "@bytes()"),
+            )
+            .directive_fn("part", {
+                let middle = middle.clone();
+                move |_, out, cx| {
+                    let html = render(&middle, cx.request(), ValueMap::new())?;
+                    out.raw(&html)
+                }
+            })?
+            .directive_fn("bytes", {
+                let leaf = leaf.clone();
+                move |_, out, cx| {
+                    let html = leaf.render_layers("value", [ValueMap::new()], cx.request(), None)?;
+                    out.raw(&html.len().to_string())
+                }
+            })?;
+            let outer = if outer_registered {
+                outer.structural_instrumentation(registration())?
+            } else {
+                outer
+            }
+            .build();
+
+            for markers in [false, true] {
+                let request = RequestContext {
+                    budget: Some(
+                        RenderBudget::new(Limits::default())
+                            .with_extension(StructuralRender::new().markers(markers)),
+                    ),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    outer.render_layers("length", [ValueMap::new()], &request, None)?,
+                    "2"
+                );
+                let local = render(&outer, &request, ValueMap::new())?;
+                assert_eq!(
+                    local,
+                    if markers && outer_registered {
+                        format!("EMPTY {CLOSE}")
+                    } else {
+                        "EMPTY ".into()
+                    }
+                );
+                // The independent producer and reader share only clean bytes.
+                let shared = RequestContext {
+                    budget: Some(
+                        RenderBudget::new(Limits::default())
+                            .with_render_state(RenderState::with_shared_sections())
+                            .with_extension(StructuralRender::new().markers(markers)),
+                    ),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    outer.render_layers("producer", [ValueMap::new()], &shared, None)?,
+                    ""
+                );
+                let reader = outer.render_layers("reader", [ValueMap::new()], &shared, None)?;
+                assert_eq!(
+                    reader,
+                    if markers && outer_registered {
+                        format!("EMPTY {CLOSE}||2")
+                    } else {
+                        "EMPTY ||2".into()
+                    }
+                );
+            }
+        }
+    }
+
+    // Suppression ends when the outer render returns.
+    assert_eq!(
+        leaf.render_layers(
+            "value",
+            [ValueMap::new()],
+            &request(RenderBudget::new(Limits::default())),
+            None
+        )?,
+        format!("{OPEN} A {CLOSE}")
+    );
+    Ok(())
+}
+
+#[test]
+fn native_include_trim_stops_at_the_first_marker() -> Result<()> {
+    // Mounted Livewire 4.4.11 keeps the space behind the marker emitted by
+    // the partial. With markers off, PhpEngine ltrim removes that space.
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", "<main>@include('partial')</main>")
+            .view("partial", "@if(true) A @endif"),
+    )
+    .structural_instrumentation(registration())?
+    .build();
+    assert_eq!(
+        render(&env, &RequestContext::default(), ValueMap::new())?,
+        "<main>A </main>"
+    );
+    assert_eq!(
+        render(
+            &env,
+            &request(RenderBudget::new(Limits::default())),
+            ValueMap::new()
+        )?,
+        format!("<main>{OPEN} A {CLOSE}</main>")
+    );
     Ok(())
 }

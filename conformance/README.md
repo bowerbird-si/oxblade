@@ -165,10 +165,12 @@ PHP bytes, the per-file pending budgets, and the static checker without running 
 
 Run `cargo test --locked --manifest-path conformance/differential/Cargo.toml` to
 compare the published v0.3.3 release with this checkout. The harness shares the
-fixture adapter and checks every conformance case and the WP66 marker seeds
-without registration and with registration under default, explicitly disabled,
-and enabled requests. The enabled comparison removes only the fixture marker
-comments and restores the one LF, CRLF or CR consumed at a recorded
-marker-injected PHP closing boundary. Successful unregistered corpus cases also compare the minimum work
-ceiling. The separate workspace keeps the registry copy out of the main workspace's package
-selection. Both copies can share one Cargo target directory.
+fixture adapter and checks conformance cases and the WP66 marker seeds without
+registration and with registration under default, explicitly disabled, and enabled
+requests. Fixtures that require newer shared sections or numeric helpers are
+compared across marker modes on the current engine only. The enabled comparison
+uses recorded output positions to remove generated marker comments, restore newly
+consumed PHP closing-tag newlines, and reproduce stock view trimming. Successful
+unregistered corpus cases with a release baseline also compare the minimum work
+ceiling. The separate workspace keeps the registry copy out of the main
+workspace's package selection. Both copies can share one Cargo target directory.

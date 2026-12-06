@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 
 use crate::{engine::RenderBudget, error::Result, extend::DirectiveOutput, span::Span};
 
-use super::{Buffer, SuppressMarkers, sections::Sections};
+use super::{Buffer, sections::Sections};
 
 /// Request-scoped stacks, once keys and optional sections shared by separate renders.
 ///
@@ -255,7 +255,6 @@ pub struct StackContext<'r> {
     budget: &'r RenderBudget,
     depth: usize,
     double_encode: bool,
-    markers: bool,
     capturing: Cell<bool>,
 }
 
@@ -265,14 +264,12 @@ impl<'r> StackContext<'r> {
         budget: &'r RenderBudget,
         depth: usize,
         double_encode: bool,
-        markers: bool,
     ) -> Self {
         Self {
             state,
             budget,
             depth,
             double_encode,
-            markers,
             capturing: Cell::new(false),
         }
     }
@@ -327,7 +324,6 @@ impl<'r> StackContext<'r> {
             .read(|state| state.reserve_capture(stack, self.budget))?;
         let mut buffer = Buffer::default();
         {
-            let _markers = SuppressMarkers::enter(self.markers);
             let _capture = CaptureGuard {
                 active: &self.capturing,
                 previous: self.capturing.replace(true),

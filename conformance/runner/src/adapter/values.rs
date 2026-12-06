@@ -1,6 +1,6 @@
 use oxblade::{
     encode::{ArrayKey, JsonKind, JsonValue},
-    error::{LimitDiagnostic, Result},
+    error::Result,
     formatting,
     value::{Arg, Object, Value, ValueMap},
 };
@@ -153,7 +153,7 @@ impl<'a> Object<'a> for Ordered<'a> {
 
     fn entries(&self, limit: usize) -> Result<Vec<(Value<'a>, Value<'a>)>> {
         if self.entries.len() > limit {
-            return Err(LimitDiagnostic::Expansion.error(None));
+            return Err(crate::fixture_expansion_error());
         }
         Ok(self.entries.clone())
     }

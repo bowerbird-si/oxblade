@@ -103,7 +103,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             return Err(self.diagnostic(error));
         }
         out.trim_view();
-        Ok(out.text)
+        Ok(out.finish(self.request))
     }
 
     fn layout_program(&mut self, source: &Source, span: Span) -> Result<Arc<Program>> {

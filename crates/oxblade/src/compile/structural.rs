@@ -75,33 +75,6 @@ pub(crate) enum MarkerKind {
 pub(crate) struct LiteralMarker {
     pub(crate) span: Span,
     pub(crate) kind: MarkerKind,
-    pub(crate) consumed_newline: Option<MarkerNewline>,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum MarkerNewline {
-    Lf,
-    CrLf,
-    Cr,
-}
-
-impl MarkerNewline {
-    #[cfg(any(test, feature = "conformance-markers"))]
-    pub(crate) fn annotation(self) -> &'static str {
-        match self {
-            Self::Lf => "<!--oxblade-marker-lf-->",
-            Self::CrLf => "<!--oxblade-marker-crlf-->",
-            Self::Cr => "<!--oxblade-marker-cr-->",
-        }
-    }
-
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        match bytes {
-            b"\n" => Self::Lf,
-            b"\r\n" => Self::CrLf,
-            _ => Self::Cr,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -244,15 +217,6 @@ impl<'a> Planner<'a> {
         );
         self.plan
     }
-}
-
-#[cfg(any(test, feature = "conformance-markers"))]
-pub(crate) fn strip_markers(html: &str, open: &str, close: &str) -> String {
-    html.replace(open, "")
-        .replace(close, "")
-        .replace(MarkerNewline::Lf.annotation(), "\n")
-        .replace(MarkerNewline::CrLf.annotation(), "\r\n")
-        .replace(MarkerNewline::Cr.annotation(), "\r")
 }
 
 #[cfg(test)]

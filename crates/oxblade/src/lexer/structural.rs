@@ -3,12 +3,12 @@ use std::{collections::HashMap, ops::Range};
 use super::{
     Mode, Token, TokenKind, argument_end, echo_delimiters,
     ends::{Ends, Scan},
-    newline_len, skip_horizontal, take_while, word,
+    skip_horizontal, take_while, word,
 };
 
 use crate::{
     ast::DirectiveName,
-    compile::structural::{LiteralMarker, MarkerKind, MarkerNewline, closer, opens},
+    compile::structural::{LiteralMarker, MarkerKind, closer, opens},
     span::Span,
 };
 
@@ -58,7 +58,9 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
     let mut directives = Vec::with_capacity(tokens.len());
     let mut literal_markers: Vec<LiteralMarker> = Vec::new();
     let mut removals = Vec::new();
-    let mut close_boundary: Option<(usize, Option<usize>)> = None;
+    // The flag distinguishes a literal closer from a stock PHP directive.
+    let mut close_boundary: Option<(usize, bool)> = None;
+    let mut pending_lf = false;
     let mut segment_start = 0;
     let mut previous_end = 0;
     for (index, token) in tokens.iter().enumerate() {
@@ -69,6 +71,7 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
             // adjacency or relocate a spelling across a source gap.
             segment_start = start;
             close_boundary = None;
+            pending_lf = false;
         }
         previous_end = token.span.end;
         let mut eligible = false;
@@ -84,15 +87,14 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                     token.span.start + (to - start) as u32,
                 )
             };
-            if let Some((boundary, Some(marker))) = close_boundary
-                && at == boundary
-            {
-                let len = newline_len(&text[at..end]);
-                if len != 0 {
-                    removals.push(source_span(at, at + len));
-                    literal_markers[marker].consumed_newline =
-                        Some(MarkerNewline::from_bytes(&text[at..at + len]));
-                }
+            // Look at consecutive bytes in the precompiler stream, not in
+            // this token. A deleted comment can sit between CR and LF in the
+            // source, so map the consumed bytes back to their own token spans.
+            if std::mem::take(&mut pending_lf) && text[at] == b'\n' {
+                removals.push(source_span(at, at + 1));
+            } else if close_boundary == Some((at, true)) && matches!(text[at], b'\r' | b'\n') {
+                removals.push(source_span(at, at + 1));
+                pending_lf = text[at] == b'\r';
             }
             if text[at] == b'@' {
                 let (previous, word_adjacent, escaped) =
@@ -103,7 +105,7 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                     eligible = outside && !word_adjacent && !escaped;
                     let kind = marker_kind(name, args.is_some());
                     if eligible && kind == Some(MarkerKind::Close) {
-                        close_boundary = Some((end, None));
+                        close_boundary = Some((end, false));
                     }
                 } else if !word_adjacent && !escaped {
                     let marker = if close_boundary.is_some_and(|(boundary, _)| at == boundary + 1)
@@ -135,7 +137,6 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                                     LiteralMarker {
                                         span,
                                         kind: MarkerKind::Close,
-                                        consumed_newline: None,
                                     },
                                     boundary,
                                 )
@@ -150,7 +151,7 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                         && outside
                     {
                         if marker.kind == MarkerKind::Close {
-                            close_boundary = Some((boundary, Some(literal_markers.len())));
+                            close_boundary = Some((boundary, true));
                         }
                         literal_markers.push(marker);
                     }
@@ -341,14 +342,7 @@ impl<'a> Relocations<'a> {
         }
         let body = (text.get(args_at) == Some(&b'(') && match_end > args_at)
             .then(|| args_at + 1..match_end - 1);
-        Some((
-            LiteralMarker {
-                span,
-                kind,
-                consumed_newline: None,
-            },
-            body,
-        ))
+        Some((LiteralMarker { span, kind }, body))
     }
 }
 

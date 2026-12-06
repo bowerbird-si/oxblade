@@ -103,7 +103,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                             RenderBudget::new(limits).with_extension(
                                 StructuralRender::new()
                                     .markers(enabled)
-                                    .annotate_marker_newlines(),
+                                    .strip_for_conformance(),
                             ),
                         ),
                         ..Default::default()
@@ -112,8 +112,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 };
                 let off = run(false);
                 let off_calls = calls.swap(0, std::sync::atomic::Ordering::Relaxed);
-                let on = run(true)
-                    .map(|html| StructuralRender::strip_for_conformance(&html, OPEN, CLOSE));
+                let on = run(true);
                 let same = match (&off, &on) {
                     (Ok(off), Ok(on)) => off == on,
                     (Err(off), Err(on)) => format!("{off:?}") == format!("{on:?}"),

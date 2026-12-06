@@ -164,13 +164,6 @@ To report a difference, [open an issue](https://github.com/bowerbird-si/oxblade/
 `.blade.php` file, its data and both outputs. See [Template safety](template-safety.md) for
 different output contexts and [Troubleshooting](troubleshooting.md) for common errors.
 
-## Next
-
-- [Templates and expressions](templates-and-expressions.md): echoes, control flow, loops, expressions and helpers.
-- [Layouts, stacks and components](layouts-and-components.md): inheritance, stacks, anonymous and class components.
-- [Cookbook](cookbook.md): complete recipes for forms, pagination, mail, components, custom directives and policies.
-- [Extending oxblade](extending.md): custom directives, component prefixes, replay recipes, shared budgets and regions.
-
 ## Opt in to structural markers
 
 Hosts that use morph boundaries can register a pair of HTML comments during
@@ -213,8 +206,10 @@ request flag does not change that key.
 Until capture span tables land in the next release, oxblade omits markers
 inside sections, pushes and stacks, component slots, fragments and
 render-to-string captures. Template checks and string reads see the same
-content as when markers are off. Livewire falls back to its normal morphing
-behaviour where these hints are absent.
+content as when markers are off. This includes a callback that calls a
+separate renderer, even if the outer environment did not register markers.
+Includes rendered directly into the response can still emit markers.
+Livewire falls back to its normal morphing behaviour where these hints are absent.
 
 Oxblade preserves the markers-off compile result and callback order. Livewire's
 marker precompiler can change which directive tokens Blade compiles, including
@@ -229,3 +224,10 @@ start with `>` or `->`, or end with `<!-`. An empty comment is valid.
 `structural_instrumentation` returns a compile error if either marker is invalid,
 if the identity or version is empty or whitespace-only, if no marker capability
 was configured, or if an instrumentation registration already exists.
+
+## Next
+
+- [Templates and expressions](templates-and-expressions.md): echoes, control flow, loops, expressions and helpers.
+- [Layouts, stacks and components](layouts-and-components.md): inheritance, stacks, anonymous and class components.
+- [Cookbook](cookbook.md): complete recipes for forms, pagination, mail, components, custom directives and policies.
+- [Extending oxblade](extending.md): custom directives, component prefixes, replay recipes, shared budgets and regions.

@@ -29,25 +29,9 @@ impl MarkersRenderer {
         case: &Case,
         work_limit: Option<usize>,
     ) -> Result<Expected, String> {
-        let result =
-            adapter::render_with_fixture_config(case, work_limit, register_markers, |request| {
-                self.configure_request(request);
-            })?;
-        if self.enabled == Some(true)
-            && let Expected::Html(html) = result
-        {
-            let html = String::from_utf8(html).map_err(|error| error.to_string())?;
-            Ok(Expected::Html(
-                oxblade::extend::StructuralRender::strip_for_conformance(
-                    &html,
-                    "<!--fixture-open-->",
-                    "<!--fixture-close-->",
-                )
-                .into_bytes(),
-            ))
-        } else {
-            Ok(result)
-        }
+        adapter::render_with_fixture_config(case, work_limit, register_markers, |request| {
+            self.configure_request(request);
+        })
     }
     /// Returns the complete render diagnostic with structural instrumentation registered.
     pub fn render_diagnostic(&self, case: &Case) -> Result<Option<String>, String> {
@@ -70,7 +54,7 @@ impl MarkersRenderer {
                     .with_extension(
                         StructuralRender::new()
                             .markers(enabled)
-                            .annotate_marker_newlines(),
+                            .strip_for_conformance(),
                     ),
             );
         }
@@ -407,6 +391,16 @@ pub fn check(cases: &[Case], renderer: &impl Renderer) -> Result<(), String> {
     } else {
         Err(report.failures.join("\n"))
     }
+}
+
+#[cfg(feature = "render")]
+fn shared_section_state() -> oxblade::engine::RenderState {
+    oxblade::engine::RenderState::with_shared_sections()
+}
+
+#[cfg(feature = "render")]
+fn fixture_expansion_error() -> oxblade::error::Error {
+    oxblade::error::LimitDiagnostic::Expansion.error(None)
 }
 
 #[cfg(test)]

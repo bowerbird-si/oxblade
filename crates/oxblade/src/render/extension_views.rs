@@ -23,7 +23,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if let Some(fragment) = fragment.and_then(|name| self.fragments.shift_remove(name)) {
             Ok(fragment)
         } else {
-            Ok(result.text)
+            Ok(result.finish(self.request))
         }
     }
 
@@ -56,26 +56,28 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let full = self
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
+        let full_len = full.text.len();
+        let full = full.finish(self.request);
         let result = (|| {
             let mut output = String::new();
-            let mut append = |text: &str| {
-                self.budget.charge_output(text.len())?;
+            let mut append = |text: &str, original_len| {
+                self.budget.charge_output(original_len)?;
                 output.push_str(text);
                 Ok(())
             };
             match fragments {
                 Some(names) => {
                     for name in names {
-                        append(
-                            self.fragments
-                                .get(*name)
-                                .map_or(full.text.as_str(), String::as_str),
-                        )?;
+                        if let Some(fragment) = self.fragments.get(*name) {
+                            append(fragment, fragment.len())?;
+                        } else {
+                            append(&full, full_len)?;
+                        }
                     }
                 }
                 None => {
                     for fragment in self.fragments.values() {
-                        append(fragment)?;
+                        append(fragment, fragment.len())?;
                     }
                 }
             }
@@ -144,7 +146,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if flow != Flow::Normal {
             return Err(fault("component flow exceeds enclosing loop depth"));
         }
-        Ok(out.text)
+        Ok(out.finish(self.request))
     }
 
     pub(crate) fn render_each(

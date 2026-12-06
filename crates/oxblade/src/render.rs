@@ -57,89 +57,100 @@ impl Flow {
 struct Buffer {
     text: String,
     parents: Vec<usize>,
-    // Positions of actual marker writes, not lookalike authored comments.
-    markers: Vec<std::ops::Range<usize>>,
+    // Output edits that undo instrumentation for the conformance comparison.
+    #[cfg(any(test, feature = "conformance-markers"))]
+    strip_edits: Vec<StripEdit>,
     // Only the active region body writes directly to this buffer. Captures and
     // separately rendered views always start with this flag unset.
     region_output: bool,
 }
 
+#[cfg(any(test, feature = "conformance-markers"))]
+#[derive(Clone)]
+struct StripEdit {
+    range: std::ops::Range<usize>,
+    restore: Option<char>,
+}
+
 impl Buffer {
     fn trim_view(&mut self) {
-        if !self.markers.is_empty() {
-            self.trim_past_markers();
-            return;
-        }
+        #[cfg(any(test, feature = "conformance-markers"))]
+        self.record_stock_trim();
         let start = self.text.len() - self.text.trim_start_matches(php_space).len();
         if start == 0 {
             return;
         }
         self.text.drain(..start);
+        #[cfg(any(test, feature = "conformance-markers"))]
+        for edit in &mut self.strip_edits {
+            edit.range =
+                edit.range.start.saturating_sub(start)..edit.range.end.saturating_sub(start);
+        }
         for position in &mut self.parents {
             *position = position.saturating_sub(start);
         }
     }
 
-    fn trim_past_markers(&mut self) {
-        let mut deletions = Vec::new();
-        let mut total = 0;
-        let mut remove = |start, count| {
-            if count != 0 {
-                total += count;
-                deletions.push((start..start + count, total));
-            }
-        };
-        let mut cursor = 0;
-        for site in &self.markers {
-            let text = &self.text[cursor..site.start];
-            let trim = text.len() - text.trim_start_matches(php_space).len();
-            remove(cursor, trim);
-            if trim < text.len() {
-                cursor = self.text.len();
-                break;
-            }
-            cursor = site.end;
-        }
-        let rest = &self.text[cursor..];
-        remove(
-            cursor,
-            rest.len() - rest.trim_start_matches(php_space).len(),
-        );
-        if total == 0 {
+    #[cfg(any(test, feature = "conformance-markers"))]
+    fn record_stock_trim(&mut self) {
+        if self.strip_edits.is_empty() {
             return;
         }
-
-        let rebase = |pos: usize| {
-            let next = deletions.partition_point(|(range, _)| range.end <= pos);
-            let removed = next
-                .checked_sub(1)
-                .map_or(0, |previous| deletions[previous].1);
-            let partial = deletions
-                .get(next)
-                .map_or(0, |(range, _)| pos.saturating_sub(range.start));
-            pos - removed - partial
-        };
-        for pos in &mut self.parents {
-            *pos = rebase(*pos);
-        }
-        for site in &mut self.markers {
-            *site = rebase(site.start)..rebase(site.end);
-        }
-        let mut at = 0;
-        let mut next = 0;
-        self.text.retain(|ch| {
-            if deletions
-                .get(next)
-                .is_some_and(|(range, _)| at == range.end)
-            {
-                next += 1;
+        // Native ltrim stops at the first emitted comment. Stock ltrim passes
+        // through marker writes and any newline they consumed. All restores
+        // are PHP whitespace, so the leading edits and trim can be coalesced.
+        let mut cursor = 0;
+        let mut consumed = 0;
+        for edit in &self.strip_edits {
+            let text = &self.text[cursor..edit.range.start];
+            let trim = text.len() - text.trim_start_matches(php_space).len();
+            cursor += trim;
+            if trim < text.len() {
+                break;
             }
-            let keep = !deletions
-                .get(next)
-                .is_some_and(|(range, _)| range.contains(&at));
-            at += ch.len_utf8();
-            keep
-        });
+            cursor = edit.range.end;
+            consumed += 1;
+        }
+        if consumed == self.strip_edits.len() {
+            cursor = self.text.len() - self.text[cursor..].trim_start_matches(php_space).len();
+        }
+        if cursor != 0 || consumed != 0 {
+            self.strip_edits.splice(
+                ..consumed,
+                [StripEdit {
+                    range: 0..cursor,
+                    restore: None,
+                }],
+            );
+        }
+    }
+
+    fn finish(self, _request: &RequestContext<'_>) -> String {
+        #[cfg(any(test, feature = "conformance-markers"))]
+        if !self.strip_edits.is_empty()
+            && _request
+                .extension::<crate::extend::StructuralRender>()
+                .is_some_and(|flags| flags.strip_for_conformance)
+        {
+            let mut clean = String::new();
+            let mut cursor = 0;
+            for edit in self.strip_edits {
+                clean.push_str(&self.text[cursor..edit.range.start]);
+                clean.extend(edit.restore);
+                cursor = edit.range.end;
+            }
+            clean.push_str(&self.text[cursor..]);
+            return clean;
+        }
+        self.text
+    }
+
+    #[cfg(any(test, feature = "conformance-markers"))]
+    fn extend_strip_edits(&mut self, edits: impl IntoIterator<Item = StripEdit>, offset: usize) {
+        self.strip_edits.extend(edits.into_iter().map(|mut edit| {
+            edit.range = edit.range.start + offset..edit.range.end + offset;
+            edit
+        }));
     }
 
     fn append(&mut self, other: Self) {
@@ -147,12 +158,8 @@ impl Buffer {
         self.text.push_str(&other.text);
         self.parents
             .extend(other.parents.into_iter().map(|pos| pos + offset));
-        self.markers.extend(
-            other
-                .markers
-                .into_iter()
-                .map(|site| site.start + offset..site.end + offset),
-        );
+        #[cfg(any(test, feature = "conformance-markers"))]
+        self.extend_strip_edits(other.strip_edits, offset);
     }
 
     fn append_reusing(&mut self, mut other: Self, buffers: &mut Vec<Self>) {
@@ -160,12 +167,8 @@ impl Buffer {
         self.text.push_str(&other.text);
         self.parents
             .extend(other.parents.drain(..).map(|pos| pos + offset));
-        self.markers.extend(
-            other
-                .markers
-                .drain(..)
-                .map(|site| site.start + offset..site.end + offset),
-        );
+        #[cfg(any(test, feature = "conformance-markers"))]
+        self.extend_strip_edits(other.strip_edits.drain(..), offset);
         other.text.clear();
         // Keep only small reusable buffers. Large captures are charged but should not
         // pin their peak capacity for the rest of the render.
@@ -195,20 +198,28 @@ use sections::SectionStore;
 use stacks::{OnceSite, StackContext, StackStore};
 
 thread_local! {
-    static MARKERS_SUPPRESSED: Cell<bool> = const { Cell::new(false) };
+    static ACTIVE_RENDERS: Cell<usize> = const { Cell::new(0) };
 }
 
-struct SuppressMarkers(bool);
+// Any separate renderer called during a render returns a string to its
+// caller, which may inspect it or store it. Internal includes and layouts
+// instead share the renderer and can still write directly to response output.
+struct RenderScope;
 
-impl SuppressMarkers {
-    fn enter(enabled: bool) -> Option<Self> {
-        enabled.then(|| Self(MARKERS_SUPPRESSED.replace(true)))
+impl RenderScope {
+    fn enter() -> (Self, bool) {
+        let outermost = ACTIVE_RENDERS.with(|depth| {
+            let previous = depth.get();
+            depth.set(previous + 1);
+            previous == 0
+        });
+        (Self, outermost)
     }
 }
 
-impl Drop for SuppressMarkers {
+impl Drop for RenderScope {
     fn drop(&mut self) {
-        MARKERS_SUPPRESSED.set(self.0);
+        ACTIVE_RENDERS.with(|depth| depth.set(depth.get() - 1));
     }
 }
 
@@ -218,6 +229,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     request: &'e RequestContext<'a>,
     effective_request: OnceCell<Rc<RequestContext<'a>>>,
     _work_scope: crate::engine::WorkScope,
+    _render_scope: RenderScope,
     implicit_budget: bool,
     marker_config: Option<&'e crate::extend::MarkerConfig>,
     constrained_budget: bool,
@@ -250,11 +262,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             env.prepare_budget(request.budget.as_ref(), env.options.limits);
         let work_scope = budget.enter_work_scope();
         let render_state = request.render_state();
+        let (render_scope, outermost) = RenderScope::enter();
         let marker_config = env.directives.compile_config.markers().filter(|_| {
-            !env.plain_text
+            outermost
+                && !env.plain_text
                 && request
                     .extension::<crate::extend::StructuralRender>()
-                    .is_some_and(|flags| flags.markers && !MARKERS_SUPPRESSED.get())
+                    .is_some_and(|flags| flags.markers)
         });
         Self {
             env,
@@ -262,6 +276,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             mint_bound_region_selections: true,
             effective_request: OnceCell::new(),
             _work_scope: work_scope,
+            _render_scope: render_scope,
             implicit_budget,
             marker_config,
             constrained_budget,
@@ -323,7 +338,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<String> {
-        let _scope = SuppressMarkers::enter(self.marker_config.take().is_some());
+        self.marker_config = None;
         self.render(name, layers, None)
     }
 
@@ -602,14 +617,19 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         MarkerKind::Close => &config.close,
                     };
                     self.marker(out, bytes, marker.span)?;
+                } else {
                     #[cfg(any(test, feature = "conformance-markers"))]
-                    if let Some(newline) = marker.consumed_newline
-                        && self
-                            .request
-                            .extension::<crate::extend::StructuralRender>()
-                            .is_some_and(|flags| flags.annotate_marker_newlines)
                     {
-                        self.marker(out, newline.annotation(), marker.span)?;
+                        let after = edit.span.end as usize - start;
+                        if before.max(cursor) < after {
+                            let at = out.text.len();
+                            // The lexer records each consumed line-ending byte
+                            // separately so a source comment can split CRLF.
+                            out.strip_edits.push(StripEdit {
+                                range: at..at,
+                                restore: Some(char::from(text.as_bytes()[before])),
+                            });
+                        }
                     }
                 }
                 cursor = cursor.max(edit.span.end as usize - start);
@@ -640,8 +660,14 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             .charge_work(text.len().saturating_add(1))
             .and_then(|()| self.write(out, text))
             .map_err(|error| at(error, span))?;
-        let end = out.text.len();
-        out.markers.push(end - text.len()..end);
+        #[cfg(any(test, feature = "conformance-markers"))]
+        {
+            let end = out.text.len();
+            out.strip_edits.push(StripEdit {
+                range: end - text.len()..end,
+                restore: None,
+            });
+        }
         Ok(())
     }
 
@@ -1023,7 +1049,6 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     // must keep stock bytes until they can carry marker sites separately.
     pub(crate) fn without_markers<T>(&mut self, render: impl FnOnce(&mut Self) -> T) -> T {
         let marker_config = self.marker_config.take();
-        let _scope = SuppressMarkers::enter(marker_config.is_some());
         let result = render(self);
         self.marker_config = marker_config;
         result
@@ -1164,7 +1189,6 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             &self.budget,
             self.stack_depth(offset),
             self.env.options.double_encode,
-            self.marker_config.is_some(),
         )
     }
 
