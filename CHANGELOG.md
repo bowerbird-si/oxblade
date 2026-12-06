@@ -48,6 +48,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   placeholders after `@endverbatim` and in section content or `@yield` fallbacks. Rendering and
   migration behavior are unchanged (#112).
 
+### Fixed
+
+- Preserve PHP variable state when migrated Blade writes an array element after
+  a conditional declaration, changes a null local inside a loop, uses one local
+  as both foreach key and value, or reads a for-loop counter after the loop (#93).
+
 ## [0.3.4] - 2026-12-06
 
 ### Added

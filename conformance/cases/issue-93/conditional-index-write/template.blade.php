@@ -1,0 +1,1 @@
+@if(true)@php($n = [5])@endif @php($n[0] = 4){{ $n[0] }}

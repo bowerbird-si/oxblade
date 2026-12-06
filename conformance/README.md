@@ -101,12 +101,13 @@ render differences.
 
 ## Generated numeric differential
 
-`numeric-differential.py` generates 13,312 small templates from a fixed seed. It
+`numeric-differential.py` generates 16,896 small templates from a fixed seed. It
 compares pending markers per input file against the v0.3.3 migrator and renders
-every clean current migration against PHP 8.4. The 52 families include PHP and
+every clean current migration against PHP 8.4. The 66 families include PHP and
 Blade early exits, numbered jumps across nested loops, switch fall-through,
 `match` within loops, guarded directives, loop binding reuse, first assignments
-on only some paths, and type changes across iterations. The PHP side uses the
+on only some paths, indexed writes, aliased foreach bindings, nullable loop
+locals, and for counters read after exhaustion or an early exit. The PHP side uses the
 existing Laravel oracle with batches of isolated views. Fractional modulo
 operands are explicitly cast where PHP would otherwise emit a deprecation.
 

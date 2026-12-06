@@ -104,6 +104,7 @@ struct Migration<'a> {
 
 struct TemplateScope {
     closer: String,
+    rendered_closer: Option<&'static str>,
     conditional: bool,
     exits: Vec<Scope>,
     exhaustive: bool,
@@ -283,6 +284,7 @@ impl Migration<'_> {
                     match extension {
                         ExtensionDirective::Open(condition) => self.scopes.push(TemplateScope {
                             closer: format!("end{condition}"),
+                            rendered_closer: None,
                             conditional: true,
                             exits: Vec::new(),
                             exhaustive: false,
@@ -356,8 +358,10 @@ impl Migration<'_> {
                         &raw[args.clone()],
                         loop_body,
                         extension,
+                        offset,
                     );
                     let header = std::mem::take(&mut self.translator.loop_header);
+                    let initialized = header.for_init.as_ref().map(|_| self.translator.scope());
                     if matches!(lower.as_str(), "for" | "foreach" | "forelse") {
                         self.translator.widen_loop_types(offset);
                     }
@@ -378,10 +382,11 @@ impl Migration<'_> {
                         }
                         self.scopes.push(TemplateScope {
                             closer: closer.into(),
+                            rendered_closer: header.for_init.as_ref().map(|_| "endwhile"),
                             conditional: !loop_closer(closer),
                             exits: Vec::new(),
                             exhaustive: false,
-                            state: previous,
+                            state: initialized.unwrap_or(previous),
                             start: offset,
                             end: offset + raw.len(),
                         });
@@ -398,6 +403,11 @@ impl Migration<'_> {
                             args.clone(),
                             &preserve_padding(&raw[args.clone()], &code),
                         );
+                        if let Some(init) = &header.for_init {
+                            check_php_calls(init)?;
+                            opening.replace_range(1..1 + name.len(), "while");
+                            opening = format!("@code {init} @endcode") + "{{-- --}}" + &opening;
+                        }
                         if !header.assignments().is_empty() {
                             opening.push_str("@code ");
                             opening.push_str(&header.assignments().join(" "));
@@ -417,13 +427,14 @@ impl Migration<'_> {
                         && closer != lower
                     {
                         self.report.converted += 1;
-                        return format!("@{closer}");
+                        return replace(raw, 1..1 + name.len(), &closer);
                     }
                     if matches!(lower.as_str(), "auth" | "guest" | "production" | "once")
                         && let Some(closer) = scope_closer(&lower)
                     {
                         self.scopes.push(TemplateScope {
                             closer: closer.into(),
+                            rendered_closer: None,
                             conditional: true,
                             exits: Vec::new(),
                             exhaustive: false,
@@ -727,7 +738,7 @@ impl Migration<'_> {
                     }
                 }
                 self.translator.join_paths(&scope.exits, true);
-                return Some(scope.closer);
+                return Some(scope.rendered_closer.map_or(scope.closer, str::to_owned));
             }
             _ => {}
         }
@@ -1008,6 +1019,7 @@ impl Migration<'_> {
             Ok((prefix, subject)) => {
                 self.scopes.push(TemplateScope {
                     closer: "endswitch".into(),
+                    rendered_closer: None,
                     conditional: false,
                     exits: Vec::new(),
                     exhaustive: false,
@@ -1130,6 +1142,7 @@ fn directive_with_body(
     raw: &str,
     loop_body: Option<&str>,
     extension: Option<ExtensionDirective<'_>>,
+    offset: usize,
 ) -> Result<String> {
     match (directive, extension) {
         ("foreach" | "forelse" | "for", None) => {
@@ -1139,7 +1152,7 @@ fn directive_with_body(
                 [Statement::OpeningTag(_), Statement::Foreach(node)] => {
                     t.foreach(node, LoopBody::Blade(loop_body))
                 }
-                [Statement::OpeningTag(_), Statement::For(node)] => t.for_range(node),
+                [Statement::OpeningTag(_), Statement::For(node)] => t.for_loop(node, offset),
                 _ => Err(UNSUPPORTED),
             })
         }
