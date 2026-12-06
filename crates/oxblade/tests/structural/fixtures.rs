@@ -397,5 +397,45 @@ title='X' >Y</b>",
         "a@if (true)|z_@csrf|1@method('GET')|a@@if (true)|@endif|foo@example.com",
         "a@if (true)|z_@csrf|1@method('GET')|a@«|»|foo@example.com",
     ),
+    (
+        "relocated-if-open-negated-comparison",
+        "X@if(false && a<!b)@if(false && a<!b)@endif",
+        "X@if(false && a<!b)«»",
+    ),
+    (
+        "relocated-if-open-escaped-echo",
+        "X@if(false)@{{ 'Y' }}|@if(false)Z @endif",
+        "X@if(false){{ 'Y' }}|«»",
+    ),
+    (
+        "relocated-if-open-escaped-raw-echo",
+        "X@if(true)@{!! 'Y' !!}|@if(true)Z @endif",
+        "X@if(true){!! 'Y' !!}|«Z »",
+    ),
+    (
+        "relocated-closer-escaped-echo",
+        "@if(false)X@endif|@{{ 'Y' }} @endif Z",
+        "«|{{ 'Y' }} @endif» Z",
+    ),
+    (
+        "relocated-closer-escaped-raw-echo",
+        "@if(false)X@endif|@{!! 'Y' !!} @endif Z",
+        "«|{!! 'Y' !!} @endif» Z",
+    ),
+    (
+        "closer-with-unknown-statement-in-echo",
+        "@if(false)X@endif|{{ '@unknown' }} @endif Z",
+        "«» Z",
+    ),
+    (
+        "closer-with-unknown-statement-in-escaped-raw-echo",
+        "@if(true)X@endif|@{!! '@unknown::foo (x)' !!} @endif Z",
+        "«X@endif|{!! '@unknown::foo (x)' !!} » Z",
+    ),
+    (
+        "escape-after-closer-comment-arguments",
+        "@if(true)@endif@@Z{{--c--}} (x)",
+        "«»@Z(x)",
+    ),
     ("text", "Hello", "Hello"),
 ];

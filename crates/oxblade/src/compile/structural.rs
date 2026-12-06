@@ -2,7 +2,7 @@ use std::{collections::HashMap, fmt};
 
 use crate::{
     ast::{DirectiveName as D, Node, NodeKind},
-    lexer::{Token, TokenKind, newline_len},
+    lexer::{Token, TokenKind, escaped_echo, newline_len},
     parser::StructuralSites,
     span::Span,
 };
@@ -169,7 +169,8 @@ impl<'a> Planner<'a> {
                                 text.as_bytes().get((trim_at - token.span.start) as usize..)
                             })
                             .map_or(trim_at, |tail| trim_at + newline_len(tail) as u32);
-                        if matches!(token.kind, TokenKind::Text | TokenKind::Verbatim(_))
+                        if (matches!(token.kind, TokenKind::Text | TokenKind::Verbatim(_))
+                            || escaped_echo(source, token))
                             && token.span.start < trim_past
                         {
                             edits.push(TextEdit {
@@ -287,53 +288,6 @@ impl<'a> Planner<'a> {
     }
 }
 
-#[cfg(test)]
-fn relocated_boundaries<'a>(
-    tokens: &'a [Token],
-    eligibility: &'a crate::lexer::StructuralEligibility,
-) -> impl Iterator<Item = (MarkerKind, bool)> + 'a {
-    eligibility
-        .literal_markers
-        .iter()
-        .filter_map(|marker| {
-            let from = marker.relocated_from?;
-            Some((
-                marker.kind,
-                has_execution_between(tokens, from, marker.span),
-            ))
-        })
-        .chain(
-            eligibility
-                .earlier_closers
-                .iter()
-                .map(|&(earlier, parsed)| {
-                    (
-                        MarkerKind::Close,
-                        has_execution_between(tokens, earlier, parsed),
-                    )
-                }),
-        )
-}
-
-#[cfg(test)]
-fn has_execution_between(tokens: &[Token], from: Span, to: Span) -> bool {
-    tokens
-        .iter()
-        .skip_while(|token| token.span.end <= from.end)
-        .take_while(|token| token.span.start < to.start)
-        .any(|token| {
-            matches!(
-                token.kind,
-                TokenKind::Directive(..)
-                    | TokenKind::Tag(_)
-                    | TokenKind::Echo(..)
-                    | TokenKind::Php(_)
-                    | TokenKind::RawPhp(_)
-                    | TokenKind::Code(_)
-            )
-        })
-}
-
 // A prefix containing only literals can be emitted before the parsed
 // opener without changing when any expression or directive executes.
 fn literal_open_prefix(source: &str, tokens: &[Token], from: Span, to: Span) -> Option<String> {
@@ -349,6 +303,9 @@ fn literal_open_prefix(source: &str, tokens: &[Token], from: Span, to: Span) -> 
                 prefix.push_str(between.slice(source)?);
             }
             TokenKind::Verbatim(body) => prefix.push_str(body.slice(source)?),
+            TokenKind::Escaped { head, .. } if escaped_echo(source, token) => {
+                prefix.push_str(head.slice(source)?);
+            }
             TokenKind::Comment => {}
             _ => return None,
         }
@@ -381,6 +338,9 @@ fn literal_close_prefix(
                 prefix.push_str(range.slice(source)?);
             }
             TokenKind::Verbatim(body) => prefix.push_str(body.slice(source)?),
+            TokenKind::Escaped { head, .. } if escaped_echo(source, token) => {
+                prefix.push_str(head.slice(source)?);
+            }
             TokenKind::Comment => {}
             _ => return None,
         }
@@ -388,7 +348,9 @@ fn literal_close_prefix(
     drop(prefix.drain(..newline_len(prefix.as_bytes())));
     prefix.push_str(parsed.slice(source)?);
     for token in between {
-        if matches!(token.kind, TokenKind::Text | TokenKind::Verbatim(_)) {
+        if matches!(token.kind, TokenKind::Text | TokenKind::Verbatim(_))
+            || escaped_echo(source, token)
+        {
             edits.push(TextEdit {
                 span: Span::new(
                     earlier.file,
@@ -416,60 +378,6 @@ mod tests {
         region::Registration,
         span::FileId,
     };
-
-    #[test]
-    fn relocation_excludes_only_intervening_execution() {
-        use super::MarkerKind::{Close, Open};
-
-        for (source, expected) in [
-            (
-                "X@if(false){{ 'Y' }}|@if(false)Z @endif",
-                Some((Open, true)),
-            ),
-            (
-                "X@if(test()){{ probe() }}|@if(test())Z @endif",
-                Some((Open, true)),
-            ),
-            ("X@if(false)Y|@if(false)Z @endif", Some((Open, false))),
-            (
-                "X@if(false){{-- hidden --}}@if(false)@endif",
-                Some((Open, false)),
-            ),
-            ("@if(true)@endif{{-- c --}}@if(true)@endif", None),
-            ("@if(true){{ 'Y' }}@if(true)@endif @endif", None),
-            (
-                "@if(false)X@endif|{{ probe() }} @endif Z",
-                Some((Close, true)),
-            ),
-            ("@if(false)X@endif| @endif Z", Some((Close, false))),
-            (
-                "@if(false)X@endif| @endif{{--c--}}\nZ",
-                Some((Close, false)),
-            ),
-            ("@if(false)X@endif{{--c--}}| @endif", Some((Close, false))),
-            ("@if(false){{ probe() }} @endif Z", None),
-        ] {
-            let lexed = lex(FileId(0), source, &DirectiveTable::new(), Mode::Template);
-            assert!(lexed.errors.is_empty(), "{source}");
-            let placement = crate::lexer::structural_eligibility(source, &lexed.tokens);
-            assert!(
-                super::relocated_boundaries(&lexed.tokens, &placement).eq(expected),
-                "{source}"
-            );
-        }
-
-        // Test the token predicate separately: if the opener sites differ,
-        // a real directive/condition in that span counts, not its spelling.
-        for between in ["@if(true)@endif", "@include('child')", "{{ 'Y' }}"] {
-            let source = format!("@if(false){between}@if(false)");
-            let tokens = lex(FileId(0), &source, &DirectiveTable::new(), Mode::Template).tokens;
-            assert!(super::has_execution_between(
-                &tokens,
-                tokens[0].span,
-                tokens[tokens.len() - 1].span,
-            ));
-        }
-    }
 
     #[test]
     fn a_prepared_conditional_with_adjacent_text_renders_exactly_x() -> Result<()> {
@@ -520,3 +428,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "structural/native_batch.rs"]
+mod batch;

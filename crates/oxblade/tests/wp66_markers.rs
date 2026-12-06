@@ -194,6 +194,43 @@ fn deviation_relocated_closer_does_not_execute_a_skipped_branch() -> Result<()> 
 }
 
 #[test]
+fn deviation_escaped_closer_keeps_the_markers_off_compile_error() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let probe_calls = Arc::clone(&calls);
+    let env = Environment::builder(
+        MemoryLoader::new().view("page", "@if(true){{ probe() }}@endif@@endif {{--c--}} (x)"),
+    )
+    .helper(
+        "probe",
+        Arc::new(move |_| {
+            probe_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Value::string("outside"))
+        }),
+    )
+    .structural_instrumentation(registration())?
+    .build();
+
+    // Native 4.4.11 rejects the same PHP template with markers off. Markers
+    // on gives «outside»@endif(x)» and calls the probe once.
+    let off = render(&env, &RequestContext::default(), ValueMap::new()).unwrap_err();
+    let on = render(
+        &env,
+        &request(RenderBudget::new(Limits::default())),
+        ValueMap::new(),
+    )
+    .unwrap_err();
+    assert_eq!(off.kind, ErrorKind::Parse);
+    assert_eq!(off.to_string(), on.to_string());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
 fn registered_conditions_follow_native_opener_and_closer_rules() -> Result<()> {
     for (source, expected) in [
         ("@disk(true)X @enddisk", format!("{OPEN}X {CLOSE}")),

@@ -602,14 +602,17 @@ interrupting the match before trailing spaces. Oxblade can move a literal
 suffix to the marker site without moving any executable nodes. Generated
 chunks keep their independently lexed directive boundaries.
 
-The single excluded class occurs when Livewire's precompiler selects a
-different opener or closer occurrence than Blade's parser and executable code
-(an echo, directive or condition) sits between the two occurrences. The
-differential identifies the class structurally from source, not from rendered
-bytes. Livewire with markers on runs a different program in this class,
-changing which expressions run or their order. That is outside the
-same-execution-order contract. Oxblade keeps Blade's execution and places
-markers consistently with it.
+The excluded class is a change in the directive token sequence caused by
+Livewire's marker precompilation. The differential applies the pinned
+precompiler to the source, then lexes the original and precompiled forms.
+It compares the ordered directive tokens, including real versus escaped
+directives and their order relative to executable expressions. Movement across
+only literal text does not change that sequence. The detector does not use
+rendered output to decide which templates to exclude.
+
+Oxblade keeps its markers-off compile result, execution and callback order.
+If the markers-off compile fails, the enabled render reports the same error.
+No callback runs and there is no output.
 
 - Skipped branch. For `X@if(false){{ 'Y' }}|@if(false)Z @endif`, native with
   markers off gives `X`, native with markers on gives `X@if(false)Y|«»`, and
@@ -627,6 +630,12 @@ markers consistently with it.
   the suffix interrupts the later closer's trailing space and Blade compiles
   the earlier closer. Oxblade with markers on gives `«» Z` and calls the
   probe zero times.
+
+- Escaped closer. For `@if(true){{ $probe() }}@endif@@endif {{--c--}} (x)`,
+  marker-free Blade compiles a second real closer and rejects the template.
+  With markers on, the suffix breaks the word adjacency and makes the extra
+  closer an escaped token. Native renders `«outside»@endif(x)»` and calls the
+  probe once. Oxblade reports its markers-off compile error with zero calls.
 
 Here `«` and `»` stand for the full native marker comments. Relocations with
 only literal text and comments remain part of the byte differential.

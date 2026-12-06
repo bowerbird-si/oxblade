@@ -206,8 +206,16 @@ assert_eq!(html, "<!--[if BLOCK]><![endif]-->Hello<!--[if ENDBLOCK]><![endif]-->
 If the request already has a budget, attach the flags to that budget with
 `with_extension` to preserve its limits. Writes use the regular output and work
 allowances. They follow execution order, so an early exit can skip a closing
-write. Marker settings are part of the compilation cache key. The request flag
-does not change that key.
+write. Opener and closer eligibility are independent, so a lone closing marker
+can also appear. Marker settings are part of the compilation cache key. The
+request flag does not change that key.
+
+Oxblade preserves the markers-off compile result and callback order. Livewire's
+marker precompiler can change which directive tokens Blade compiles, including
+whether a spelling is escaped or executable. Those templates are outside the
+marker byte-parity guarantee. If oxblade rejects a template with markers off,
+enabling markers still returns the compile error without executing callbacks or
+producing output. See the [WP66 implementation boundaries](https://github.com/bowerbird-si/oxblade/blob/main/design/decisions/wp66-structural-instrumentation.md#pr-1-implementation-boundaries).
 
 Each marker must be exactly one complete HTML comment delimited by `<!--` and
 `-->`, with no bytes outside those delimiters. The payload cannot contain `--`,

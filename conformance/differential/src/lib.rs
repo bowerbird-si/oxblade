@@ -222,6 +222,12 @@ fn marker_sensitive_fixture(id: &str) -> Option<&'static str> {
             | "relocated-closer-comment-crlf-skipped"
             | "relocated-closer-comment-escape"
             | "escape-after-closer"
+            | "relocated-if-open-negated-comparison"
+            | "relocated-if-open-escaped-echo"
+            | "relocated-if-open-escaped-raw-echo"
+            | "relocated-closer-escaped-echo"
+            | "relocated-closer-escaped-raw-echo"
+            | "escape-after-closer-comment-arguments"
     ) {
         return None;
     }
@@ -236,6 +242,7 @@ fn marker_sensitive_fixture(id: &str) -> Option<&'static str> {
 #[cfg(test)]
 fn spaces_preserved_by_markers(id: &str) -> &'static [(usize, usize)] {
     match id {
+        "markers/closer-with-unknown-statement-in-echo" => &[(0, 1)],
         "directives/auth-alternate"
         | "directives/dump-and-dd-in-inactive-branch"
         | "directives/foreach-empty"

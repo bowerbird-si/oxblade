@@ -15,9 +15,7 @@ mod ends;
 mod structural;
 mod tag_shape;
 use ends::{Ends, Scan};
-#[cfg(test)]
-pub(crate) use structural::StructuralEligibility;
-pub(crate) use structural::structural_eligibility;
+pub(crate) use structural::{escaped_echo, structural_eligibility};
 
 /// Registered names that extend the built-in directive inventory.
 #[derive(Clone, Debug, Default)]
