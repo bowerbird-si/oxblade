@@ -15,6 +15,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Preserve PHP list and sparse-array shapes after migrated offset writes,
+  and preserve for-loop counter updates made inside the body. Converted
+  while loops accept both source spellings of the for closer (#93).
+
 - Preserve PHP variable state when migrated Blade writes an array element after
   a conditional declaration, changes a null local inside a loop, uses one local
   as both foreach key and value, or reads a for-loop counter after the loop (#93).

@@ -26,6 +26,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "numeric_cmp" => 2..=2, numeric_cmp(args);
         "pos" | "neg" | "abs" => 1..=1, numeric::arithmetic(name, args);
         "add" | "sub" | "mul" | "div" | "rem" => 2..=2, numeric::arithmetic(name, args);
+        "inc" | "dec" => 1..=1, numeric::advance(name == "inc", args);
         "rel" => 3..=3, numeric::relation(args);
         "spaceship" => 2..=2, numeric::spaceship(args);
         "array_search" => 2..=3, array_search::array_search(args);
@@ -33,6 +34,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "array_key_exists" => 2..=2, array_key_exists(args);
         "array_slice" => 2..=4, array_slice(args);
         "array_fill" => 3..=3, array_fill(args);
+        "array_set" => 3..=3, array_set(args);
         "array_column" => 2..=3, array_column(args);
         "json_decode" => 1..=4, decode::json_decode(args);
         "preg_match" => 2..=2, preg_match(args);
@@ -192,6 +194,90 @@ fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>
         return Err(data_depth_error());
     }
     input.entries(args.limits.expansion)
+}
+
+/// Write an array path with PHP's ordered key and list-shape rules.
+fn array_set<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let root = args.value(0)?;
+    let value = args.value(2)?;
+    let mut limits = args.limits;
+    let Value::List(path) = args.value(1)? else {
+        return Err(args.invalid(1, "an array path"));
+    };
+    if path.is_empty() {
+        return Err(args.invalid(1, "a nonempty array path"));
+    }
+    let depth = limits.data_depth();
+    if path.len() > depth || !root.owned_depth_within(depth) || !value.owned_depth_within(depth) {
+        return Err(data_depth_error());
+    }
+    let keys = path
+        .iter()
+        .map(|key| {
+            limits.charge_copy(key)?;
+            limits.charge_text(key)?;
+            array_key(key)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    limits.charge_copy(root)?;
+    limits.charge_copy(value)?;
+    let updated = set_array_path(root.clone(), &keys, value.clone(), &mut limits)?;
+    if !updated.owned_depth_within(depth) {
+        return Err(data_depth_error());
+    }
+    Ok(updated)
+}
+
+fn set_array_path<'a>(
+    input: Value<'a>,
+    keys: &[String],
+    value: Value<'a>,
+    limits: &mut CallLimits<'_>,
+) -> Result<Value<'a>> {
+    let Some((key, rest)) = keys.split_first() else {
+        return Ok(value);
+    };
+    let mut fields: ValueMap<'a> = match input {
+        Value::List(items) => {
+            if items.len() > limits.expansion {
+                return Err(expansion_error());
+            }
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (i.to_string(), v))
+                .collect()
+        }
+        Value::Map(fields) => fields,
+        input @ Value::Json(Json::Array(_) | Json::Object(_)) => {
+            if let Some(budget) = limits.work {
+                input.charge_entries_work(budget)?;
+            }
+            input
+                .entries(limits.expansion)?
+                .into_iter()
+                .map(|(key, value)| Ok((array_key(&key)?, value)))
+                .collect::<Result<_>>()?
+        }
+        Value::Null | Value::Json(Json::Null) => ValueMap::new(),
+        _ => return Err(render_error("PHP array writes require an array or null")),
+    };
+    let index = fields.get_index_of(key);
+    limits.charge_entries(fields.len().saturating_add(usize::from(index.is_none())))?;
+    let previous = fields
+        .get_mut(key)
+        .map(|child| std::mem::replace(child, Value::Null));
+    let child = set_array_path(previous.unwrap_or(Value::Null), rest, value, limits)?;
+    fields.insert(key.clone(), child);
+    if fields
+        .keys()
+        .zip(0i64..)
+        .all(|(key, i)| PhpKeyRef::from_string(key) == PhpKeyRef::Int(i))
+    {
+        Ok(Value::List(fields.into_values().collect()))
+    } else {
+        Ok(Value::Map(fields))
+    }
 }
 
 fn array_slice<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
