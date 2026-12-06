@@ -1,1 +1,1 @@
-{"ECHO_SOURCE": "from data", "keep": "kept"}
+{"ECHO_SOURCE": {"$html": "from data"}, "keep": "kept"}
