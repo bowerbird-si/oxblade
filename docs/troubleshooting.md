@@ -1,0 +1,82 @@
+# Troubleshooting
+
+Diagnose common oxblade parse, expression, escaping, component, Laravel integration, checker and resource-limit errors with targeted fixes.
+
+Every engine failure returns `oxblade::error::Error`, which carries an `ErrorKind`, a diagnostic `message`, an optional source `span`, an optional `help` hint and a `chain` of call frames showing the view, component or slot stack.
+
+## Error kinds at a glance
+
+| `ErrorKind` | When it happens | First thing to check |
+| --- | --- | --- |
+| `Lex` | Invalid token or unterminated string/comment | Unclosed `{{--` comment or unescaped quote in a directive argument |
+| `Parse` | Mismatched directives or malformed component tags | Missing `@endif` / `@endforeach`, stray closing tag, or invalid `<x-...>` syntax |
+| `Syntax` | Invalid Rust-style expression, statement or pattern | PHP syntax left over (`$var`, `->`, `?:`, infix `|` filters), or `@php` instead of `@code` |
+| `Load` | Template, partial, component view or saved region not found | View name dots vs paths, `FilesystemLoader` root, namespace registration or stale region selection |
+| `Compile` | Invalid directive placement or conflicting macro/extension compile rule | `@props` / `@aware` outside a component or duplicate section/block structure |
+| `Check` | Static type check failure from `blade:check` or `Checker` | Undefined field, mismatched prop/helper type, unresolved `todo(...)`, or `@dd` with `app.debug = false` |
+| `Render` | Runtime evaluation, type, missing ability or host-hook failure | Non-Boolean condition, plain `String` in `{!! !!}`, unchecked policy key, or helper argument error |
+| `Limit` | Per-render or shared resource limit exceeded | Recursive include/component (`depth`), large output (`output`), long loop (`iterations`), or `work_limit` |
+| `DebugAbort` | `@dd(...)` executed during a render | Remove `@dd(...)` before deploying (or run `blade:check` with `app.debug = false`) |
+
+## Common symptoms and fixes
+
+### `{!! expr !!}` rejects a `String`
+
+- **Cause:** Raw echoes accept **only** trusted `oxblade::Html` (or `None`, which prints nothing). Passing an ordinary `String` fails with `ErrorKind::Render` to prevent accidental XSS.
+- **Fix:** Construct `oxblade::Html::new(trusted_markup)` on a typed view model after sanitizing or generating the HTML, or attach it in Laravel with `View::with_html("key", laravel::view::Html::raw(...))`. For ordinary text, switch to `{{ expr }}`.
+
+### Syntax error on `$var`, `->`, `?:`, infix `|` filters or `@php`
+
+- **Cause:** Oxblade uses Rust-style expressions, not PHP syntax. `$` prefixes, `->` member access, `?:` ternaries, infix `|` filters and `@php ... @endphp` blocks are all rejected. (`|` is still valid in closures such as `|x| x + 1` and `match` patterns.)
+- **Fix:**
+  - Replace `$user->name` with `user.name`.
+  - Replace `$ok ? 'yes' : 'no'` with `if ok { 'yes' } else { 'no' }`.
+  - Replace `$name | upper` with `str::upper(name)` or `name.pipe(|s| str::upper(s))`.
+  - Replace `@php ... @endphp` with `@code ... @endcode` or `@let(x = ...)`.
+  - Use the `str::`, `number::`, `arr::`, `collection::` and `php::` namespaces (there is no `num::` or `date::` namespace).
+
+### Condition fails with a non-Boolean error
+
+- **Cause:** `@if`, `@elseif`, `@unless`, `@while` and `if` expressions require a real `bool`. Strings, integers, lists and maps are not implicitly truthy.
+- **Fix:** Write explicit checks such as `@if (!items.is_empty())`, `@if (count > 0)`, `@if (isset(user))` or `@if (php::empty(val))` when porting PHP truthiness.
+
+### `config('...')` returns a render error in Laravel
+
+- **Cause:** `BladeEngine` exposes configuration through an explicit allowlist so secrets (`app.key`, database credentials) cannot leak to templates. Only `app.name`, `app.env`, `app.url` and `app.debug` are allowed by default.
+- **Fix:** Expose the specific key on your engine with `.allow_config("services.docs_url", |cfg| ...)` inside `BladeServiceProvider`.
+
+### `@can('ability', model.id)` fails with "ability was not checked for the supplied route key"
+
+- **Cause:** Policy snapshots produced by `Abilities::for_user(...)` fail closed when a template asks about an ability or route key that was not evaluated in the handler.
+- **Fix:** Add `.check("ability", Policy::method, &models).await?` (or `.check_global(...)` for model-less abilities) in your handler before `.finish()`, and verify that the template passes the exact same route key returned by `RouteParam::to_route_param()`.
+
+### `blade:check` reports unresolved `todo(...)` or unknown view bindings
+
+- **Cause:** `oxblade migrate` marks PHP expressions that need manual review with `todo(...)`, which `blade:check` always treats as an error. Views without a linked `#[derive(oxblade::View)]` model report unknown variables as unchecked rather than failing, unless a known type is misused.
+- **Fix:** Replace every `todo(...)` call with the equivalent Rust-style expression, derive `#[derive(Serialize, oxblade::Shape, oxblade::View)]` with `#[view("...")]` on each page model, and register signatures for custom helpers and directives with `helper_with_signature` / `directive_fn_with_signature`.
+
+### `blade:check` fails on `@dump` or `@dd`
+
+- **Cause:** When `app.debug = false`, `blade:check` intentionally rejects `@dump` and `@dd` so debug output cannot ship to production.
+- **Fix:** Remove the debug directives before committing, or set `app.debug = true` only in local development configs.
+
+### `blade:cache` ran cleanly, but the running server still compiles on first hit
+
+- **Cause:** `blade:cache` and `BladeEngine::warm` only warm the in-memory cache of the process that runs them; no compiled files are written to disk.
+- **Fix:** Call `engine.warm(&app).await?` inside your web server's startup path if you want views precompiled before serving traffic. See [Performance and caching](performance.md#warming-the-cache-with-bladeenginewarm-and-bladecache).
+
+### Component prop double-escaping looks different from PHP Laravel
+
+- **Cause:** In PHP Laravel, `<x-card title="{{ $name }}" />` followed by echoing `{{ $title }}` inside a `@props(['title'])` component double-escapes `Tom & Jerry` into `Tom &amp;amp; Jerry`. Oxblade avoids double-escaping props while matching Laravel on forwarded attribute bags.
+- **Fix:** Expect single escaping (`Tom &amp; Jerry`) for declared props. See [Getting started](getting-started.md#when-something-renders-differently) for all documented conformance differences.
+
+### `ErrorKind::Limit` during rendering
+
+- **Cause:** A template exceeded one of `Limits` (`depth`, `output`, `iterations`, `expansion`) or an opt-in `work_limit`. Common culprits are recursive `@include` / `<x-...>` tags, rendering huge tables into a single string, or repeating large `@stack` captures.
+- **Fix:** Inspect `error.chain` to find the repeating view or component frame. Fix unintentional recursion first; if a legitimate report exceeds 8 MiB or 100,000 loop iterations, raise the specific limit via `Options { limits: Limits { ... }, .. }` or paginate the view.
+
+## Next steps
+
+- Check PHP-to-oxblade syntax equivalents in [Migrating from PHP](migrating-from-php.md).
+- Inspect `blade:check` rules in [Typed views and checking](typed-views.md).
+- See full working examples in the [Cookbook](cookbook.md).
