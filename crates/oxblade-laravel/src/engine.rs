@@ -403,7 +403,7 @@ impl BladeEngine {
                 request,
                 entry,
             }),
-            mint_region_selections: true,
+            region_selections: RegionSelections::Bound,
         })
     }
 
@@ -415,7 +415,6 @@ impl BladeEngine {
         plain_text: bool,
         mail: MailFormat,
     ) -> oxblade::error::Result<EnvironmentBuilder<FinderLoader<'a>>> {
-        let identity = loader.region_identity();
         let builder = helpers::register(
             Environment::builder(loader)
                 .options(self.options)
@@ -430,7 +429,6 @@ impl BladeEngine {
             mail,
         );
         self.configure(self.translations.configure(builder, config)?)
-            .map(|builder| builder.region_identity(identity))
     }
 
     fn render_framework_template(
@@ -467,10 +465,10 @@ impl BladeEngine {
             mail,
             self.locations.len(),
         )?;
-        let mut mint_region_selections = false;
         let identity = loader.region_identity();
-        if explicit_response
-            && identity.matches(identity)
+        let region_selections = if !explicit_response {
+            RegionSelections::Unbound
+        } else if identity.matches(identity)
             && !layers
                 .markup
                 .iter()
@@ -479,8 +477,10 @@ impl BladeEngine {
             && Context::current().is_some()
         {
             RegionOrigins::record(&laravel::config(), template.finder(), identity, engine);
-            mint_region_selections = true;
-        }
+            RegionSelections::Bound
+        } else {
+            RegionSelections::Disabled
+        };
         let capture = crate::recipe::claim(template.name());
         self.render_template(RenderInput {
             loader,
@@ -496,7 +496,7 @@ impl BladeEngine {
             inherited_budget,
             capture: capture.as_ref().map(|capture| (capture, template.finder())),
             selected: None,
-            mint_region_selections,
+            region_selections,
         })
     }
 }
@@ -515,7 +515,15 @@ struct RenderInput<'a, 'facts> {
     inherited_budget: Option<&'a RenderBudget>,
     capture: Option<(&'a Capture, &'a Arc<ViewFinder>)>,
     selected: Option<SelectedRegion<'a, 'facts>>,
-    mint_region_selections: bool,
+    region_selections: RegionSelections,
+}
+
+/// The kind of selection an adapter render can supply to callbacks.
+#[derive(Clone, Copy)]
+pub(crate) enum RegionSelections {
+    Unbound,
+    Bound,
+    Disabled,
 }
 
 struct SelectedRegion<'a, 'facts> {
@@ -574,7 +582,7 @@ impl BladeEngine {
             inherited_budget: request.budget.as_ref(),
             capture: None,
             selected: None,
-            mint_region_selections: data.mint_region_selections,
+            region_selections: data.region_selections,
         })
     }
 
@@ -593,7 +601,7 @@ impl BladeEngine {
             inherited_budget,
             capture,
             selected,
-            mint_region_selections,
+            region_selections,
         } = input;
         let mail = loader.mail;
         let status = loader.status.clone();
@@ -643,13 +651,14 @@ impl BladeEngine {
                 token,
             ))
         });
+        let identity = loader.region_identity();
         let builder = self
             .environment_builder(loader, config, &facts, plain_text, mail)
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
-        let builder = if mint_region_selections {
-            builder
-        } else {
-            builder.without_region_selections()
+        let builder = match region_selections {
+            RegionSelections::Unbound => builder.unbound_region_selections(),
+            RegionSelections::Bound => builder.region_identity(identity),
+            RegionSelections::Disabled => builder.without_region_selections(),
         };
         // A replay or a selected render preserves the recorded output mode.
         // Ordinary mail gives the application builder the final say, as in 0.3.2.
@@ -758,6 +767,7 @@ impl BladeEngine {
             budget: &budget,
             limits: self.options.limits,
             recorded_locale: replay.map(|data| data.locale.as_deref()),
+            region_selections,
         };
         #[cfg(feature = "mail")]
         let mail_defaults: ValueMap<'_> = [
@@ -871,7 +881,7 @@ impl BladeEngine {
                     config: laravel::config(),
                     block: block.map(str::to_owned),
                     plain_text,
-                    mint_region_selections,
+                    region_selections,
                     shared: source_layers.shared.clone(),
                     request: source_layers.request.clone(),
                     view: source_layers.view.clone(),
@@ -901,6 +911,7 @@ struct RenderContext<'a, 'loader> {
     budget: &'a RenderBudget,
     limits: Limits,
     recorded_locale: Option<Option<&'a str>>,
+    region_selections: RegionSelections,
 }
 
 impl<'a> RenderContext<'a, '_> {
@@ -986,16 +997,21 @@ impl<'a> PaginationRuntime<'a> for RenderContext<'a, '_> {
     }
 
     fn render_links(&self, name: &str, data: ValueMap<'a>) -> oxblade::error::Result<String> {
-        self.env.render_layers_without_region_selections(
-            name,
-            [
-                ValueMap::new(),
-                borrowed_map(self.layers.shared),
-                borrowed_map(self.layers.request),
-                data,
-            ],
-            &self.request(),
-        )
+        let layers = [
+            ValueMap::new(),
+            borrowed_map(self.layers.shared),
+            borrowed_map(self.layers.request),
+            data,
+        ];
+        let request = self.request();
+        // Ordinary pagination keeps legacy selections. Pagination nested in
+        // an explicit response is not itself an attested response render.
+        if matches!(self.region_selections, RegionSelections::Unbound) {
+            self.env.render_layers(name, layers, &request, None)
+        } else {
+            self.env
+                .render_layers_without_region_selections(name, layers, &request)
+        }
     }
 }
 

@@ -17,7 +17,10 @@ use oxblade::engine::{RenderBudget, RequestContext, SharedBudget};
 use serde_json::{Map, Value};
 
 use crate::{
-    BladeEngine, RenderedView, engine::request_context, fail, nested::LiveViewIdentity,
+    BladeEngine, RenderedView,
+    engine::{RegionSelections, request_context},
+    fail,
+    nested::LiveViewIdentity,
     trust::Layers,
 };
 
@@ -169,7 +172,7 @@ struct RequestDiscovery {
 impl RecordedView {
     /// Wraps a response view using the request's optional capture marker and shared allowance.
     ///
-    /// The directly registered Blade engine can mint region selections for this response,
+    /// The directly registered Blade engine can mint bound region selections for this response,
     /// even when recording is disabled.
     pub fn new(view: View, request: &Request) -> Self {
         Self {
@@ -479,7 +482,7 @@ pub(crate) struct RecipeData {
     pub(crate) config: Arc<Config>,
     pub(crate) block: Option<String>,
     pub(crate) plain_text: bool,
-    pub(crate) mint_region_selections: bool,
+    pub(crate) region_selections: RegionSelections,
     pub(crate) shared: Map<String, Value>,
     pub(crate) request: Map<String, Value>,
     pub(crate) view: Map<String, Value>,

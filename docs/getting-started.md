@@ -234,8 +234,9 @@ Ordinary `View::render()` calls still start an independent render.
 
 ### Render a saved region in Laravel
 
-When you mount a region, save `region.selection().cloned()` in trusted host
-state. On an update, pass it to the registered Blade engine without rendering
+When you mount a region in an explicit response, save
+`region.selection().cloned()` in trusted host state. On an update, pass the
+bound selection to the registered Blade engine without rendering
 its surrounding view. The defining source can be an include or a component
 with an explicit alias, as long as its loader key was registered with
 `region_view`.
@@ -253,14 +254,16 @@ fn update(
 }
 ```
 
-Register `BladeEngine` directly with `BladeServiceProvider`. Selections are minted
-only during explicit response renders, such as Oxwire's render entry points,
+Register `BladeEngine` directly with `BladeServiceProvider`. Only explicit response
+renders mint bound selections, such as Oxwire's render entry points,
 `render_view_with_request`, a `RecordedView` response or its replay, and
-`render_region_with_request`. In plain views, mail, custom engine wrappers,
-`render_each`, and pagination, the callback still runs and `region.selection()`
-returns `None`. Apps that wrap `BladeEngine` in their own engine don't get updatable
-selections, even for explicit responses: oxblade can't prove that the wrapper kept
-the template identity the explicit entry vouches for, so it fails closed.
+`render_region_with_request`. Plain views, mail, custom engine wrappers,
+`render_each`, and ordinary pagination still return the unbound selectors they
+returned for trusted catalogue sources in v0.3.3. The core
+`Environment::render_region` can still use unbound selectors, but the Laravel
+update function rejects them with a load error. Explicit responses through a
+custom engine wrapper do not yield a selection because oxblade can't verify
+that the wrapper preserved the template identity.
 Call updates in the same application and remount if the engine
 is replaced. The selected callback receives
 the supplied request facts and host state instead of the original view's locals. Put the update's guard snapshot

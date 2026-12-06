@@ -2,6 +2,7 @@
 
 use std::{
     any::Any,
+    fmt,
     hash::{Hash, Hasher},
     rc::Rc,
     sync::{
@@ -206,7 +207,7 @@ impl RegionEntry {
 /// ```compile_fail
 /// let _ = oxblade::region::RegionSelection::from("a-request-parameter");
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RegionSelection {
     pub(crate) bound: Option<BoundRegion>,
     pub(crate) view: TrustedViewKey,
@@ -217,6 +218,25 @@ pub struct RegionSelection {
     pub(crate) config: CompileConfig,
     pub(crate) opener: (u32, u32),
     pub(crate) closer: (u32, u32),
+}
+
+impl fmt::Debug for RegionSelection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = formatter.debug_struct("RegionSelection");
+        if self.bound.is_some() {
+            debug.field("bound", &self.bound);
+        }
+        debug
+            .field("view", &self.view)
+            .field("source_revision", &self.source_revision)
+            .field("revision", &self.revision)
+            .field("kind", &self.kind)
+            .field("entry", &self.entry)
+            .field("config", &self.config)
+            .field("opener", &self.opener)
+            .field("closer", &self.closer)
+            .finish()
+    }
 }
 
 impl Hash for RegionSelection {

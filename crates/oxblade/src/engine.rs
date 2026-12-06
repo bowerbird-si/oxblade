@@ -1224,6 +1224,13 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self.region_identity(crate::region::RegionIdentity::new())
     }
 
+    /// Keeps selectors portable across equivalent environments instead of binding them.
+    #[doc(hidden)]
+    pub fn unbound_region_selections(mut self) -> Self {
+        self.0.region_identity = None;
+        self
+    }
+
     /// Keeps region callbacks active but prevents minting standalone selections.
     #[doc(hidden)]
     pub fn without_region_selections(mut self) -> Self {

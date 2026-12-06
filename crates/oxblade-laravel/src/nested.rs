@@ -46,7 +46,7 @@ impl RenderedView {
 /// attachments, including any [`oxblade::engine::RenderState`]. If it has no budget, the
 /// view starts its own. Tighter limits on the Blade engine still apply.
 ///
-/// The directly registered Blade engine can mint region selections during this render.
+/// The directly registered Blade engine can mint bound region selections during this render.
 /// Forward the enclosing callback's request to share resource counters and active view depth.
 /// For stacks and once keys to cross the view boundary, attach a fresh render state to the
 /// outermost view's budget and render that view with this function too.
@@ -94,7 +94,8 @@ pub fn render_view_with_request(
 
 /// Renders only the selected region through the application's registered Blade engine.
 ///
-/// Keep the selection from the mount-time callback in trusted host state. The
+/// Keep the bound selection from an explicit response's mount-time callback in
+/// trusted host state. Unbound selections from ordinary renders are not accepted. The
 /// defining source can be an include or component. Its surrounding template is
 /// not executed and supplies no view locals. The region callback receives the
 /// supplied state, request facts and effective budget, including any shared
@@ -103,7 +104,6 @@ pub fn render_view_with_request(
 /// replacing the engine. A plain-text mount stays plain text on update.
 /// Use [`RequestContext::with_context_attachment`] with a [`crate::Abilities`]
 /// snapshot for subject-specific policy checks. A flat request ability can only answer a global check.
-///
 ///
 /// Register [`crate::BladeEngine`] directly through [`crate::BladeServiceProvider`].
 /// A custom engine wrapper cannot dispatch selected renders. The result
@@ -123,7 +123,7 @@ pub fn render_view_with_request(
 /// ```
 ///
 /// # Errors
-/// Returns the core load error for a missing, stale or incompatible selection,
+/// Returns the core load error for an unbound, missing, stale or incompatible selection,
 /// or a render error. Also fails outside a Laravel application.
 pub fn render_region_with_request(
     selection: &RegionSelection,

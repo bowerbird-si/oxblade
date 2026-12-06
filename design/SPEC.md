@@ -2386,8 +2386,10 @@ region pair may reuse names from an earlier region registration.
   then reopens the key and checks its revision, kind and entry. Equivalent core environments
   can reopen a selection by default. Hosts can opt in to origin binding with
   `EnvironmentBuilder::bind_region_selections`, which requires a remount after an environment
-  is rebuilt. The Laravel adapter binds its selections automatically. Missing, stale or
-  foreign bound selections are load errors. The diagnostic filename, including `<inline>` on
+  is rebuilt. The Laravel adapter binds selections during explicit responses only.
+  Ordinary Laravel renders keep the unbound selectors from v0.3.3, which the
+  adapter's update path rejects. Missing, stale or foreign bound selections are
+  load errors. The diagnostic filename, including `<inline>` on
   raw strings, is never used as a loader key. Catalogue keys must resolve to current source bytes. An opaque
   anonymous component lookup cannot issue a selector. An explicit component alias can
   supply a known key. In Laravel, `render_region_with_request` uses the application's

@@ -55,6 +55,20 @@ fn blade_error(error: &laravel::Error) -> &Error {
         .unwrap()
 }
 
+fn take_unbound(saved: &Saved) -> RegionSelection {
+    let selection = saved.lock().unwrap().take().unwrap();
+    let error = render_region_with_request(
+        &selection,
+        &RegionState::default(),
+        &RequestContext::default(),
+    )
+    .unwrap_err();
+    let error = blade_error(&error);
+    assert_eq!(error.kind, ErrorKind::Load);
+    assert_eq!(error.message, "missing or stale region selection");
+    selection
+}
+
 fn entry(
     engine: BladeEngine,
     saved: Saved,
@@ -444,7 +458,7 @@ async fn forwards_the_implicit_local_budget_and_applies_both_ceilings() {
 }
 
 #[tokio::test]
-async fn mail_and_plain_views_never_mint_but_an_explicit_response_does() {
+async fn mail_and_plain_views_keep_unbound_selections_but_only_responses_bind_them() {
     use laravel::mail::{self, Message};
 
     let root = tempfile::tempdir().unwrap();
@@ -463,7 +477,7 @@ async fn mail_and_plain_views_never_mint_but_an_explicit_response_does() {
         .create();
     app.scope(async || {
         assert_eq!(view("page", ()).render().unwrap().as_str(), "portable");
-        assert!(saved.lock().unwrap().is_none());
+        let ordinary = take_unbound(&saved);
         for message in [
             Message::new().text(view("page", ())),
             Message::new().html(view("page", ())),
@@ -471,11 +485,12 @@ async fn mail_and_plain_views_never_mint_but_an_explicit_response_does() {
             oxblade_laravel::markdown_mail(Message::new(), view("page", ())),
         ] {
             mail::render(message).unwrap();
-            assert!(saved.lock().unwrap().is_none());
+            assert_eq!(take_unbound(&saved), ordinary);
         }
 
         assert_eq!(mount(&view("page", ())), html("portable"));
         let selection = saved.lock().unwrap().take().unwrap();
+        assert_ne!(selection, ordinary);
         assert_eq!(
             render_region_with_request(
                 &selection,
@@ -488,8 +503,9 @@ async fn mail_and_plain_views_never_mint_but_an_explicit_response_does() {
 
         // An explicit mount must not grant a later plain render or mail permission.
         assert_eq!(view("page", ()).render().unwrap().as_str(), "portable");
+        assert_eq!(take_unbound(&saved), ordinary);
         mail::render(Message::new().html(view("page", ()))).unwrap();
-        assert!(saved.lock().unwrap().is_none());
+        assert_eq!(take_unbound(&saved), ordinary);
     })
     .await;
 }
@@ -536,7 +552,7 @@ async fn recorded_response_without_capture_can_mint_and_update() {
 }
 
 #[tokio::test]
-async fn repeated_views_and_pagination_never_mint_selections() {
+async fn repeated_views_and_ordinary_pagination_keep_unbound_selections() {
     let root = tempfile::tempdir().unwrap();
     write(
         root.path(),
@@ -565,7 +581,7 @@ async fn repeated_views_and_pagination_never_mint_selections() {
             oxblade_laravel::render_each("partial", json!([1]), "item", None).unwrap().as_str(),
             "<b>partial</b>",
         );
-        assert!(saved.lock().unwrap().is_none());
+        let repeated = take_unbound(&saved);
 
         let wire = json!({
             "path": "https://example.test/places", "first_page_url": "https://example.test/places?page=1",
@@ -573,7 +589,11 @@ async fn repeated_views_and_pagination_never_mint_selections() {
             "current_page": 1, "per_page": 2, "last_page": 4, "total": 8,
             "from": 1, "to": 2, "data": [1, 2]
         });
-        assert_eq!(mount(&view("page", json!({"p": wire}))), html("<b>partial</b>"));
+        let page = view("page", json!({"p": wire}));
+        assert_eq!(page.render().unwrap().as_str(), "<b>partial</b>");
+        assert_eq!(take_unbound(&saved), repeated);
+
+        assert_eq!(mount(&page), html("<b>partial</b>"));
         assert!(saved.lock().unwrap().is_none());
 
         assert_eq!(mount(&view("partial", ())), html("<b>partial</b>"));
@@ -720,7 +740,7 @@ async fn selected_region_uses_laravel_guards_and_subject_specific_abilities_and_
 }
 
 #[tokio::test]
-async fn custom_engine_wrappers_never_mint_even_for_an_explicit_response() {
+async fn custom_engine_wrappers_keep_ordinary_selectors_but_cannot_bind_them() {
     struct Wrapper(BladeEngine);
 
     impl laravel::view::Engine for Wrapper {
@@ -752,7 +772,7 @@ async fn custom_engine_wrappers_never_mint_even_for_an_explicit_response() {
         .create();
     app.scope(async || {
         let _ = view("page", ()).render().unwrap();
-        assert!(saved.lock().unwrap().is_none());
+        take_unbound(&saved);
         assert_eq!(mount(&view("page", ())), html(""));
         assert!(saved.lock().unwrap().is_none());
     })

@@ -1,6 +1,11 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use laravel::{
     Application,
@@ -10,7 +15,7 @@ use laravel::{
 };
 use oxblade::{
     engine::{Limits, Options},
-    region::Registration,
+    region::{RegionSelection, Registration},
     value::Value,
 };
 use oxblade_laravel::{
@@ -22,6 +27,96 @@ fn write(root: &Path, file: &str, body: &str) {
     let path = root.join("resources/views").join(file);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, body).unwrap();
+}
+
+#[tokio::test]
+async fn ordinary_region_selections_match_the_released_adapter() {
+    use laravel::mail::{self, Message};
+    use oxblade_laravel::render_each;
+
+    // Both versions must load the same path, since it is part of the revision.
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::env::var_os("OXBLADE_DIFF_REGION_FIXTURE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_owned());
+    let template = "@probe()@endprobe\n@probe()@endprobe";
+    write(&root, "region.blade.html", template);
+    write(&root, "uncatalogued.blade.html", template);
+    write(&root, "links.blade.html", "{{ p.links('region') }}");
+
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let app = Application::configure()
+        .for_testing(&root)
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                let saved = saved.clone();
+                BladeEngine::new()
+                    .extend(|builder| builder.region_view("region"))
+                    .region_fn(
+                        "probe",
+                        "endprobe",
+                        Registration::new("probe.selection", "1"),
+                        move |region| {
+                            saved.lock().unwrap().push(region.selection().cloned());
+                            region.out().raw("x")
+                        },
+                    )
+            }));
+        })
+        .create();
+    app.scope(async || {
+        let take = || std::mem::take(&mut *saved.lock().unwrap());
+        let report = |name, selections: &[Option<RegionSelection>]| {
+            let presence: Vec<_> = selections.iter().map(Option::is_some).collect();
+            let hashes: Vec<_> = selections.iter().flatten().map(|selection| {
+                let mut hasher = DefaultHasher::new();
+                selection.hash(&mut hasher);
+                hasher.finish()
+            }).collect();
+            println!(
+                "DIFF: ordinary {name} selectors {presence:?}, equal: {}, hashes: {hashes:?}",
+                selections[0] == selections[1],
+            );
+        };
+        assert_eq!(view("region", ()).render().unwrap().as_str(), "xx");
+        let page = take();
+        report("page", &page);
+        assert!(page.iter().all(Option::is_some));
+        assert_ne!(page[0], page[1]);
+        println!("DIFF: ordinary selector debug {:?}", page[0]);
+
+        assert_eq!(view("uncatalogued", ()).render().unwrap().as_str(), "xx");
+        let uncatalogued = take();
+        report("uncatalogued", &uncatalogued);
+        assert_eq!(uncatalogued, [None, None]);
+
+        for (name, message) in [
+            ("HTML mail", Message::new().html(view("region", ()))),
+            ("text mail", Message::new().text(view("region", ()))),
+        ] {
+            mail::render(message).unwrap();
+            let selections = take();
+            report(name, &selections);
+            assert_eq!(selections, page);
+        }
+
+        assert_eq!(render_each("region", json!([1]), "item", None).unwrap().as_str(), "xx");
+        let repeated = take();
+        report("render_each", &repeated);
+        assert_eq!(repeated, page);
+
+        let wire = json!({
+            "path": "https://example.test/places", "first_page_url": "https://example.test/places?page=1",
+            "prev_page_url": null, "next_page_url": "https://example.test/places?page=2",
+            "current_page": 1, "per_page": 2, "last_page": 4, "total": 8,
+            "from": 1, "to": 2, "data": [1, 2]
+        });
+        assert_eq!(view("links", json!({"p": wire})).render().unwrap().as_str(), "xx");
+        let links = take();
+        report("pagination", &links);
+        assert_eq!(links, page);
+    }).await;
 }
 
 #[derive(Clone, Copy)]
