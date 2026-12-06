@@ -20,7 +20,7 @@ pub(crate) fn site(name: &D, args: bool) -> bool {
         )
 }
 
-fn opens(name: &D, args: bool) -> bool {
+pub(crate) fn opens(name: &D, args: bool) -> bool {
     use D::*;
     matches!(
         name,
@@ -65,12 +65,24 @@ pub(crate) struct Placement {
     pub(crate) exit: Option<Span>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkerKind {
+    Open,
+    Close,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LiteralMarker {
+    pub(crate) span: Span,
+    pub(crate) kind: MarkerKind,
+}
+
 // Coordinates in the prepared source identify occurrences. Expansion appends
 // each generated chunk at its own offset, even when diagnostic origins match.
 #[derive(Default)]
 pub(crate) struct StructuralPlan {
     sites: HashMap<Span, Placement>,
-    literal_closers: HashMap<Span, Vec<Span>>,
+    literal_markers: HashMap<Span, Vec<LiteralMarker>>,
 }
 
 impl fmt::Debug for StructuralPlan {
@@ -84,11 +96,11 @@ impl fmt::Debug for StructuralPlan {
 
 impl StructuralPlan {
     pub(crate) fn is_empty(&self) -> bool {
-        self.sites.is_empty() && self.literal_closers.is_empty()
+        self.sites.is_empty() && self.literal_markers.is_empty()
     }
 
-    pub(crate) fn literal_closers(&self, node: &Node) -> &[Span] {
-        self.literal_closers
+    pub(crate) fn literal_markers(&self, node: &Node) -> &[LiteralMarker] {
+        self.literal_markers
             .get(&node.span)
             .map_or(&[], Vec::as_slice)
     }
@@ -102,25 +114,25 @@ pub(super) struct Planner<'a> {
     sites: StructuralSites,
     tokens: &'a [Token],
     eligible: Vec<bool>,
-    literal_closers: Vec<Span>,
+    literal_markers: Vec<LiteralMarker>,
     plan: StructuralPlan,
 }
 
 impl<'a> Planner<'a> {
     pub(super) fn new(source: &str, tokens: &'a [Token], sites: StructuralSites) -> Self {
-        let (eligible, literal_closers) = if sites.is_empty() {
+        let (eligible, literal_markers) = if sites.is_empty() {
             (Vec::new(), Vec::new())
         } else {
             let eligibility = crate::lexer::structural_eligibility(source, tokens);
-            (eligibility.directives, eligibility.literal_closers)
+            (eligibility.directives, eligibility.literal_markers)
         };
-        let mut literal_closers = literal_closers;
-        literal_closers.sort_unstable_by_key(|span| span.start);
+        let mut literal_markers = literal_markers;
+        literal_markers.sort_unstable_by_key(|marker| marker.span.start);
         Self {
             sites,
             tokens,
             eligible,
-            literal_closers,
+            literal_markers,
             plan: StructuralPlan::default(),
         }
     }
@@ -131,15 +143,15 @@ impl<'a> Planner<'a> {
             // Escapes, raw blocks and synthetic separators cannot own literal
             // matches. Those matches were discovered only in lexer text.
             let first = self
-                .literal_closers
-                .partition_point(|span| span.start < identity.start);
+                .literal_markers
+                .partition_point(|marker| marker.span.start < identity.start);
             let last = self
-                .literal_closers
-                .partition_point(|span| span.start < identity.end);
+                .literal_markers
+                .partition_point(|marker| marker.span.start < identity.end);
             if first < last && text.len() <= (identity.end - identity.start) as usize {
                 self.plan
-                    .literal_closers
-                    .insert(identity, self.literal_closers[first..last].to_vec());
+                    .literal_markers
+                    .insert(identity, self.literal_markers[first..last].to_vec());
             }
         }
         let Some(site) = self.sites.remove(&identity) else {
@@ -196,7 +208,7 @@ mod tests {
     #[test]
     fn a_prepared_conditional_with_adjacent_text_renders_exactly_x() -> Result<()> {
         // A prepared closing token can sit directly against rendered text.
-        // Raw Blade discovery separately requires a non-word boundary.
+        // Native marker discovery still skips the word-adjacent closer.
         const PREPARED: &str = "@if(true)X@endif";
         struct Prepared;
         impl Loader for Prepared {
@@ -237,7 +249,7 @@ mod tests {
         };
         assert_eq!(
             env.render_layers("prepared", [Default::default()], &request, None)?,
-            "<!--open-->X<!--close-->"
+            "<!--open-->X"
         );
         Ok(())
     }

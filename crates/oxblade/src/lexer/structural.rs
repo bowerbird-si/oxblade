@@ -1,10 +1,19 @@
-use super::{Token, TokenKind, echo_delimiters};
+use std::collections::HashMap;
 
-use crate::{compile::structural::closer, span::Span};
+use super::{
+    Mode, Token, TokenKind, argument_end, echo_delimiters,
+    ends::{Ends, Scan},
+    skip_horizontal, take_while, word,
+};
+
+use crate::{
+    compile::structural::{LiteralMarker, MarkerKind, closer, opens},
+    span::Span,
+};
 
 pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
-    pub(crate) literal_closers: Vec<Span>,
+    pub(crate) literal_markers: Vec<LiteralMarker>,
 }
 
 /// Work in precompiler order, not storage order after expansion. Blade deletes
@@ -44,56 +53,69 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
     let mut ranges = ignored.iter().peekable();
     let mut tag = TagInterior::default();
     let mut directives = Vec::with_capacity(tokens.len());
-    let mut literal_closers = Vec::new();
-    let mut relocated = std::collections::HashMap::<Vec<u8>, Vec<usize>>::new();
+    let mut literal_markers = Vec::new();
+    let mut relocated = Relocations::default();
+    let mut segment_start = 0;
+    let mut previous_end = 0;
     for (index, token) in tokens.iter().enumerate() {
         let start = offsets[index];
         let end = offsets.get(index + 1).copied().unwrap_or(text.len());
+        if token.span.start != previous_end {
+            // Generated chunks were lexed independently. Do not infer word
+            // adjacency or relocate a spelling across a source gap.
+            segment_start = start;
+            relocated.by_name.clear();
+        }
+        previous_end = token.span.end;
         let mut eligible = false;
+        let mut search = LiteralSearch::default();
         for at in start..end {
             while ranges.peek().is_some_and(|(_, end)| *end <= at) {
                 ranges.next();
             }
             let outside = !tag.open && !ranges.peek().is_some_and(|(start, _)| *start <= at);
             if text[at] == b'@' {
-                let previous = text.get(at.wrapping_sub(1)).copied();
+                let before = &text[segment_start..at];
+                let previous = before.last().copied();
+                let word_adjacent = previous.is_some_and(word);
+                // The first @ consumes an escaped statement only if it can
+                // start a regex match itself. In X@@endif the second @ can match.
+                let escaped = previous == Some(b'@')
+                    && !before
+                        .get(before.len().wrapping_sub(2))
+                        .copied()
+                        .is_some_and(word);
                 if at == start
                     && let TokenKind::Directive(name, args) = &token.kind
                 {
-                    eligible = outside;
-                    // Blade may compile a word-adjacent spelling using a later
-                    // regex match. Livewire instead inserts at the match itself.
-                    if args.is_none() && closer(name) && previous.is_some_and(super::word) {
-                        relocated
-                            .entry(text[start..end].to_ascii_lowercase())
-                            .or_default()
-                            .push(index);
-                    }
-                } else if token.kind == TokenKind::Text
-                    && !relocated.is_empty()
-                    && !previous.is_some_and(|byte| super::word(byte) || byte == b'@')
-                {
-                    let close_end = at
-                        + 1
-                        + text[at + 1..]
-                            .iter()
-                            .take_while(|&&byte| super::word(byte))
-                            .count();
-                    if close_end <= end
-                        && let Some(matches) =
-                            relocated.get_mut(&text[at..close_end].to_ascii_lowercase())
-                        && let Some(original) = matches.pop()
-                    {
-                        directives[original] = false;
-                        if outside {
-                            let start = token.span.start + (at - start) as u32;
-                            literal_closers.push(Span::new(
-                                token.span.file,
-                                start,
-                                start + (close_end - at) as u32,
-                            ));
+                    eligible = outside && !word_adjacent && !escaped;
+                    if word_adjacent && let Some(spelling) = token.span.slice(source) {
+                        // Blade can compile an earlier, word-adjacent spelling.
+                        // Livewire writes at the occurrence its regex discovers.
+                        let kind = if opens(name, args.is_some()) {
+                            Some(MarkerKind::Open)
+                        } else if args.is_none() && closer(name) {
+                            Some(MarkerKind::Close)
+                        } else {
+                            None
+                        };
+                        if let Some(kind) = kind {
+                            relocated.record(
+                                source.as_bytes(),
+                                token.span,
+                                spelling.as_bytes(),
+                                kind,
+                            );
                         }
                     }
+                } else if token.kind == TokenKind::Text
+                    && !word_adjacent
+                    && !escaped
+                    && let Some(marker) =
+                        relocated.take_match(token.span, &text[start..end], at - start, &mut search)
+                    && outside
+                {
+                    literal_markers.push(marker);
                 }
             }
             tag.scan(&text, at);
@@ -102,12 +124,103 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
     }
     StructuralEligibility {
         directives,
-        literal_closers,
+        literal_markers,
     }
 }
 
-// A Rust identifier can abut the less-than operator. The equivalent PHP
-// variable starts with '$', so no HTML tag candidate exists in that spelling.
+#[derive(Default)]
+struct Relocations<'a> {
+    by_name: HashMap<&'a [u8], Pending<'a>>,
+}
+
+struct Pending<'a> {
+    kind: MarkerKind,
+    spellings: HashMap<&'a [u8], usize>,
+}
+
+#[derive(Default)]
+struct LiteralSearch {
+    next: usize,
+    ends: Ends,
+}
+
+impl<'a> Relocations<'a> {
+    fn record(&mut self, source: &'a [u8], span: Span, spelling: &'a [u8], kind: MarkerKind) {
+        let name_end = take_while(spelling, 1, word);
+        let full = match kind {
+            MarkerKind::Open if name_end == spelling.len() => {
+                // Blade includes trailing horizontal whitespace in a match
+                // without arguments, even though its token doesn't own it.
+                &source[span.start as usize..skip_horizontal(source, span.end as usize)]
+            }
+            _ => spelling,
+        };
+        *self
+            .by_name
+            .entry(&spelling[..name_end])
+            .or_insert_with(|| Pending {
+                kind,
+                spellings: HashMap::new(),
+            })
+            .spellings
+            .entry(full)
+            .or_default() += 1;
+    }
+
+    fn take_match(
+        &mut self,
+        token: Span,
+        text: &[u8],
+        at: usize,
+        search: &mut LiteralSearch,
+    ) -> Option<LiteralMarker> {
+        if at < search.next || self.by_name.is_empty() {
+            return None;
+        }
+        let name_end = take_while(text, at + 1, word);
+        let matches = self.by_name.get_mut(&text[at..name_end])?;
+        if text[name_end..].starts_with(b"::") && text.get(name_end + 2).copied().is_some_and(word)
+        {
+            return None;
+        }
+        let args_at = skip_horizontal(text, name_end);
+        let match_end = if text.get(args_at) == Some(&b'(') {
+            search
+                .ends
+                .find(text, args_at + 1, Scan::Paren, Mode::Template, || {
+                    argument_end(text, args_at, Mode::Template)
+                })
+                .map_or(args_at, |close| close + 1)
+        } else if matches.kind == MarkerKind::Close {
+            // Livewire right-trims closing spellings before inserting a suffix.
+            name_end
+        } else {
+            args_at
+        };
+        // A directive match consumes its arguments even if its spelling does
+        // not match a pending relocation. Do not scan nested matches again.
+        search.next = match_end;
+        let spelling = &text[at..match_end];
+        let span = Span::new(
+            token.file,
+            token.start + at as u32,
+            token.start + match_end as u32,
+        );
+        let count = matches.spellings.get_mut(spelling)?;
+        let kind = matches.kind;
+        *count -= 1;
+        if *count == 0 {
+            matches.spellings.remove(spelling);
+        }
+        if matches.spellings.is_empty() {
+            self.by_name.remove(&text[at..name_end]);
+        }
+        Some(LiteralMarker { span, kind })
+    }
+}
+
+// A Rust variable (possibly followed by a member chain) can abut < or <!.
+// The PHP operand starts with '$', so no HTML tag candidate exists there.
 fn mask_rust_comparisons(expression: &mut [u8]) {
     let mut at = 0;
     while let Some(&byte) = expression.get(at) {
@@ -122,14 +235,14 @@ fn mask_rust_comparisons(expression: &mut [u8]) {
             at = end + 1;
             continue;
         }
-        if byte == b'<' && expression.get(at + 1).is_some_and(u8::is_ascii_alphabetic) {
-            let end = at
-                + 1
-                + expression[at + 1..]
-                    .iter()
-                    .take_while(|&&byte| super::word(byte))
-                    .count();
-            let rhs = &expression[at + 1..end];
+        let rhs_start = at + 1 + usize::from(expression.get(at + 1) == Some(&b'!'));
+        if byte == b'<'
+            && expression
+                .get(rhs_start)
+                .is_some_and(u8::is_ascii_alphabetic)
+        {
+            let end = take_while(expression, rhs_start, word);
+            let rhs = &expression[rhs_start..end];
             let after = expression[end..].trim_ascii_start();
             if !matches!(rhs, b"true" | b"false" | b"None")
                 && !after.starts_with(b"(")
