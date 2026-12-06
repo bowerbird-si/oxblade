@@ -856,7 +856,6 @@ impl BladeEngine {
                     block: block.map(str::to_owned),
                     plain_text,
                     is_mail,
-                    selected_updates,
                     shared: source_layers.shared.clone(),
                     request: source_layers.request.clone(),
                     view: source_layers.view.clone(),
@@ -901,10 +900,11 @@ impl<'a> RenderContext<'a, '_> {
                     locale.map(str::to_owned)
                 }),
         );
-        request.budget = Some(self.budget.clone());
-        if let Some(facts) = self.facts {
-            request = facts.attach_to(request);
-        }
+        let budget = self.budget.clone();
+        request.budget = Some(match self.facts {
+            Some(facts) => budget.with_region_facts(facts.view_facts(&request)),
+            None => budget,
+        });
         request
     }
 }

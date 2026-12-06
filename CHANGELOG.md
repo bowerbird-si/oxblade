@@ -15,6 +15,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   its initial render to that allowance when it is installed as a request extension.
 - Render a saved Blade region through the registered Laravel engine with
   `oxblade_laravel::render_region_with_request`, without running its surrounding view.
+- Selected Laravel updates reserve the NUL-prefixed `"\0oxblade:context-attachments"`
+  key and reject collisions without overwriting application data. Ordinary renders
+  do not use it. In 0.4, this becomes a private typed field once
+  `RequestContext` is `#[non_exhaustive]`.
 
 - Add an opt-in cumulative evaluation work allowance for engine dispatch, collection
   operations and text construction. In 0.3.x work is metered but unlimited unless the host

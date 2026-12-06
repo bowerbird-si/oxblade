@@ -270,6 +270,15 @@ incompatible selections return a load error without falling back to a full
 render. Use `RenderedView::write_to` when inserting the result in HTML so any
 plain text is escaped.
 
+For selected updates, `"\0oxblade:context-attachments"` (with a leading NUL)
+is a reserved `RequestContext::context` key in 0.3.x. A selected update rejects
+an application value at that key instead of overwriting it. Ordinary renders,
+recipe replay, mail, and pagination do not use the reserved key. Use
+`RenderRecipe::with_region_request_context` when preparing a selected update
+from a recipe and `RenderRecipe::with_request_context` for ordinary replay.
+In 0.4, once `RequestContext` is `#[non_exhaustive]`, this becomes a private
+typed field.
+
 ## Register function block directives
 
 Register matching names with `block_directive_fn("wrap", "endwrap", callback)` to

@@ -115,9 +115,9 @@ crate root.
 - `RequestContext::budget` can carry a request-local `RenderBudget` across environments. The renderer
   charges writes, loop iterations and bounded collection expansion and tracks active view depth on
   that budget. Host finalizers can charge bytes and entries against the same budget.
-- Host-only `RequestContext` attachments are keyed by Rust type, outside the application context
-  map. They survive budget replacement. Construct request literals with `..RequestContext::default()`
-  to leave attachments empty.
+- Selected-render attachments are keyed by Rust type and survive budget replacement. In 0.3.x
+  they use a reserved context slot so exhaustive `RequestContext` literals remain compatible.
+  Ordinary renders do not use that slot.
 - A request budget can optionally carry a `RenderState` for several renderers. The state synchronizes
   only the stack and once store. Shared implicit once keys use a source revision and byte range instead
   of renderer-local file IDs. Compile cache keys do not include runtime state.

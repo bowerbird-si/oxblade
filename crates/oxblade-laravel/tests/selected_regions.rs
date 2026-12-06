@@ -630,7 +630,8 @@ async fn selected_region_uses_laravel_guards_and_subject_specific_abilities_and_
 
                 ..Default::default()
             }
-            .with_context_attachment(abilities);
+            .with_context_attachment(abilities)
+            .unwrap();
             assert_eq!(
                 render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
                 html(&expected.replace("|none", "|Ghent")),
@@ -737,7 +738,8 @@ async fn global_allow_does_not_override_empty_subject_denial() {
 
             ..Default::default()
         }
-        .with_context_attachment(snapshot);
+        .with_context_attachment(snapshot)
+        .unwrap();
         assert_eq!(
             render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
             html("global allowed|subject denied"),
@@ -1035,6 +1037,49 @@ async fn plain_mail_without_regions_preserves_the_v032_builder_override() {
 }
 
 #[tokio::test]
+async fn selected_render_rejects_reserved_context_key_collision() {
+    const RESERVED: &str = "\0oxblade:context-attachments";
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "page.blade.html",
+        "@piece(){{ 'body' }}@endpiece",
+    );
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", render_body)
+            }));
+        })
+        .create();
+    app.scope(async || {
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "body");
+        let selection = saved.lock().unwrap().clone().unwrap();
+        let request = RequestContext {
+            context: ValueMap::from([(RESERVED.into(), Value::string("application value"))]),
+            ..Default::default()
+        };
+        let error =
+            render_region_with_request(&selection, &RegionState::default(), &request).unwrap_err();
+        let expected = format!("collides with reserved key {RESERVED:?}");
+        assert!(error.to_string().contains(&expected), "{error}");
+        let attach_error = request
+            .clone()
+            .with_context_attachment("host data")
+            .unwrap_err();
+        assert!(attach_error.message.contains(&expected), "{attach_error}");
+        assert_eq!(
+            request.context[RESERVED].as_str(),
+            Some("application value")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn missing_error_bags_do_not_authenticate_a_guest() {
     let root = tempfile::tempdir().unwrap();
     write(
@@ -1106,11 +1151,15 @@ impl laravel::http::Middleware for ReplayRegions {
             } else {
                 html("feature|yes|first|second<hr>feature|yes|first|second")
             };
-            assert_eq!(recipe.render(&facts)?, expected_replay);
+            assert!(!facts.context.contains_key("\0oxblade:context-attachments"));
+            recipe
+                .render(&facts)
+                .map(|rendered| assert_eq!(rendered, expected_replay))
+        })??;
+        recipe.with_region_request_context(|mut facts| {
             // Take the selection minted by replay, not the one from the response.
             let replayed = self.0.lock().unwrap().take().unwrap();
             assert_eq!(replayed.is_plain_text(), plain);
-            let mut facts = facts;
             let shared = oxblade::engine::SharedBudget::new(Limits::default());
             facts.budget = Some(RenderBudget::from_shared(&shared));
             assert_eq!(
@@ -1239,7 +1288,8 @@ async fn legacy_empty_key_is_global_only_in_selected_updates() {
         let request = RequestContext {
             ..Default::default()
         }
-        .with_context_attachment(model_only);
+        .with_context_attachment(model_only)
+        .unwrap();
         assert_eq!(
             render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
             html("global|denied"),

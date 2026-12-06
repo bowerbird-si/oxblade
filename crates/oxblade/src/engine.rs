@@ -130,12 +130,25 @@ impl SharedBudget {
 /// fn send(_: impl Send) {}
 /// send(RenderBudget::new(Limits::default()));
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RenderBudget {
     counters: Rc<BudgetCounters>,
     extensions: Rc<RequestExtensions>,
     ceiling: Option<Rc<BudgetCeiling>>,
     work: WorkMeter,
+    region_facts: Option<Rc<dyn Any>>,
+}
+
+impl std::fmt::Debug for RenderBudget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RenderBudget")
+            .field("counters", &self.counters)
+            .field("extensions", &self.extensions)
+            .field("ceiling", &self.ceiling)
+            .field("work", &self.work)
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -382,6 +395,7 @@ impl RenderBudget {
                 floor: None,
                 shared,
             }])),
+            region_facts: None,
         }
     }
 
@@ -408,6 +422,19 @@ impl RenderBudget {
     pub fn with_extension<T: 'static>(mut self, value: T) -> Self {
         Rc::make_mut(&mut self.extensions).insert(TypeId::of::<T>(), Rc::new(value));
         self
+    }
+
+    /// Carries adapter view facts to a selected render without changing ordinary request maps.
+    #[doc(hidden)]
+    pub fn with_region_facts<T: 'static>(mut self, value: T) -> Self {
+        self.region_facts = Some(Rc::new(value));
+        self
+    }
+
+    /// Reads the adapter view facts for a selected render.
+    #[doc(hidden)]
+    pub fn region_facts<T: 'static>(&self) -> Option<&T> {
+        self.region_facts.as_deref()?.downcast_ref()
     }
 
     /// Attaches a stack and once store to the request that receives this budget.
@@ -708,7 +735,7 @@ impl Default for Options {
 }
 
 /// Request state supplied explicitly by the caller.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RequestContext<'a> {
     /// An optional response budget shared by render calls and their finalizers.
     ///
@@ -730,46 +757,62 @@ pub struct RequestContext<'a> {
     pub user: Option<Value<'a>>,
     /// Explicit results of application ability checks.
     pub abilities: indexmap::IndexMap<String, bool>,
-    /// Host-only attachments, independent of application context keys and the budget.
-    #[doc(hidden)]
-    pub context_attachments: ContextAttachments,
 }
 
-impl std::fmt::Debug for RequestContext<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("RequestContext")
-            .field("budget", &self.budget)
-            .field("environment", &self.environment)
-            .field("locale", &self.locale)
-            .field("session", &self.session)
-            .field("old_input", &self.old_input)
-            .field("context", &self.context)
-            .field("errors", &self.errors)
-            .field("user", &self.user)
-            .field("abilities", &self.abilities)
-            .finish()
+// Keep the exhaustive RequestContext literal API for 0.3.x. Only callers
+// preparing or running a selected Laravel render use this carrier.
+const CONTEXT_ATTACHMENTS: &str = "\0oxblade:context-attachments";
+
+#[derive(Clone, Debug, Default)]
+struct ContextAttachments(RequestExtensions);
+
+impl crate::value::Object<'_> for ContextAttachments {
+    fn type_name(&self) -> &'static str {
+        "host context attachments"
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        Some(self)
     }
 }
-
-/// Type-keyed host data carried by a request.
-#[doc(hidden)]
-#[derive(Clone, Default)]
-pub struct ContextAttachments(Rc<RequestExtensions>);
 
 impl<'a> RequestContext<'a> {
-    /// Attaches host-only context data that survives replacing the render budget.
-    pub fn with_context_attachment<T: 'static>(mut self, value: T) -> Self {
-        Rc::make_mut(&mut self.context_attachments.0).insert(TypeId::of::<T>(), Rc::new(value));
-        self
+    fn context_attachments(&self) -> Result<Option<&ContextAttachments>> {
+        match self.context.get(CONTEXT_ATTACHMENTS) {
+            None => Ok(None),
+            Some(Value::Object(object)) => object
+                .as_any()
+                .and_then(|object| object.downcast_ref())
+                .map(Some)
+                .ok_or_else(context_attachment_collision),
+            Some(_) => Err(context_attachment_collision()),
+        }
     }
 
-    /// Reads host-only context data by its type.
-    pub fn context_attachment<T: 'static>(&self) -> Option<&T> {
-        self.context_attachments
-            .0
-            .get(&TypeId::of::<T>())?
-            .downcast_ref()
+    /// Attaches host-only data for a selected render independently of its budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an application value already occupies the reserved
+    /// context key `"\0oxblade:context-attachments"`.
+    pub fn with_context_attachment<T: 'static>(mut self, value: T) -> Result<Self> {
+        let mut attachments = self.context_attachments()?.cloned().unwrap_or_default();
+        attachments.0.insert(TypeId::of::<T>(), Rc::new(value));
+        self.context
+            .insert(CONTEXT_ATTACHMENTS.into(), Value::object(attachments));
+        Ok(self)
+    }
+
+    /// Reads host-only data for a selected render by its type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an application value occupies the reserved context key.
+    pub fn context_attachment<T: 'static>(&self) -> Result<Option<&T>> {
+        Ok(self
+            .context_attachments()?
+            .and_then(|attachments| attachments.0.get(&TypeId::of::<T>()))
+            .and_then(|value| value.downcast_ref()))
     }
 
     /// Returns the attached stack and once store, or `None` for render-local state.
@@ -828,12 +871,19 @@ impl<'a> RequestContext<'a> {
             session: bounded(&self.session),
             old_input: bounded(&self.old_input),
             context: bounded(&self.context),
-            context_attachments: self.context_attachments.clone(),
             errors: bounded(&self.errors),
             user: self.user.as_ref().map(Value::clone_with_depth_bound),
             abilities: self.abilities.clone(),
         })
     }
+}
+
+fn context_attachment_collision() -> crate::error::Error {
+    crate::error::Error::new(
+        crate::error::ErrorKind::Render,
+        format!("application context value collides with reserved key {CONTEXT_ATTACHMENTS:?}"),
+        None,
+    )
 }
 
 impl Default for RequestContext<'_> {
@@ -845,7 +895,6 @@ impl Default for RequestContext<'_> {
             session: Default::default(),
             old_input: Default::default(),
             context: Default::default(),
-            context_attachments: Default::default(),
             errors: Default::default(),
             user: None,
             abilities: Default::default(),

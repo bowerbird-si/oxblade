@@ -377,6 +377,20 @@ pub(crate) struct CapturedRecipe {
     pub(crate) data: RecipeData,
 }
 
+impl CapturedRecipe {
+    fn request_context(&self) -> RequestContext<'_> {
+        let data = &self.data;
+        request_context(
+            data.layers(),
+            &self.engine.auth_user,
+            data.config.app.env.as_str(),
+            &data.session,
+            &data.context,
+            data.locale.clone(),
+        )
+    }
+}
+
 impl RenderRecipe {
     fn current(&self) -> laravel::Result<Arc<CapturedRecipe>> {
         let recipes = self
@@ -392,8 +406,7 @@ impl RenderRecipe {
 
     /// Calls back with the original request facts and no shared budget or stack state.
     ///
-    /// Adapter facts attach to the context independently of its budget, so
-    /// callers can choose a fresh or shared budget without losing those facts.
+    /// Use [Self::with_region_request_context] to prepare a selected region update.
     ///
     /// # Errors
     ///
@@ -403,26 +416,35 @@ impl RenderRecipe {
         consume: impl for<'a> FnOnce(RequestContext<'a>) -> T,
     ) -> laravel::Result<T> {
         let recipe = self.current()?;
+        Ok(consume(recipe.request_context()))
+    }
+
+    /// Calls back with the original request and view facts for a selected region update.
+    ///
+    /// Unlike ordinary replay, this uses the reserved context attachment key to
+    /// carry view facts independently of the budget. The callback can choose a
+    /// fresh or shared budget without losing the recorded facts.
+    ///
+    /// # Errors
+    ///
+    /// Fails outside the original Laravel request or if an application value
+    /// occupies the reserved context key.
+    pub fn with_region_request_context<T>(
+        &self,
+        consume: impl for<'a> FnOnce(RequestContext<'a>) -> T,
+    ) -> laravel::Result<T> {
+        let recipe = self.current()?;
         let data = &recipe.data;
-        let mut request = request_context(
+        let request = recipe.request_context();
+        let facts = crate::helpers::HelperFacts::from_view(
             data.layers(),
             &recipe.engine.auth_user,
-            data.config.app.env.as_str(),
-            &data.session,
-            &data.context,
-            data.locale.clone(),
+            data.old_input.as_ref(),
+            None,
+            None,
         );
-        if data.selected_updates {
-            let facts = crate::helpers::HelperFacts::from_view(
-                data.layers(),
-                &recipe.engine.auth_user,
-                data.old_input.as_ref(),
-                None,
-                None,
-            );
-            request = facts.attach_to(request);
-        }
-        Ok(consume(request))
+        let view = facts.view_facts(&request);
+        Ok(consume(request.with_context_attachment(view)?))
     }
 
     /// Renders the recorded view and fragment again, with an explicit request context.
@@ -455,7 +477,6 @@ pub(crate) struct RecipeData {
     pub(crate) block: Option<String>,
     pub(crate) plain_text: bool,
     pub(crate) is_mail: bool,
-    pub(crate) selected_updates: bool,
     pub(crate) shared: Map<String, Value>,
     pub(crate) request: Map<String, Value>,
     pub(crate) view: Map<String, Value>,

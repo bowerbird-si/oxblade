@@ -2704,14 +2704,23 @@ fn precharged_entry_inherits_state_extensions_and_both_ceilings() {
                     ..Limits::default()
                 }),
         ),
-        ..Default::default()
+        // An exhaustive RequestContext literal must still compile on 0.3.x.
+        environment: "production".into(),
+        locale: None,
+        session: ValueMap::new(),
+        old_input: ValueMap::new(),
+        context: ValueMap::new(),
+        errors: ValueMap::new(),
+        user: None,
+        abilities: Default::default(),
     }
-    .with_context_attachment("context attachment");
+    .with_context_attachment("context attachment")
+    .unwrap();
     let bound = entry.bind_request(&request).unwrap();
     assert!(bound.render_state().is_some());
     assert_eq!(bound.extension::<u32>(), Some(&42));
     assert_eq!(
-        bound.context_attachment::<&str>(),
+        bound.context_attachment::<&str>().unwrap(),
         Some(&"context attachment")
     );
     let bound_budget = bound.budget.as_ref().unwrap();

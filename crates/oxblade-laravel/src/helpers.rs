@@ -107,12 +107,12 @@ impl HelperFacts {
         }
     }
 
-    pub(crate) fn attach_to<'a>(&self, request: RequestContext<'a>) -> RequestContext<'a> {
+    pub(crate) fn view_facts(&self, request: &RequestContext<'_>) -> ForwardedViewFacts {
         let as_json = |value: Option<&Value<'_>>| match value {
             Some(Value::Json(json)) => Some((**json).clone()),
             _ => None,
         };
-        let forwarded = ForwardedViewFacts {
+        ForwardedViewFacts {
             abilities: self.abilities.clone(),
             current_input: self.current_input.clone(),
             features: self.features.clone(),
@@ -126,12 +126,18 @@ impl HelperFacts {
                 .and_then(|bags| bags.get("default"))
                 .cloned(),
             projected_default: as_json(request.errors.get("default")),
-        };
-        request.with_context_attachment(forwarded)
+        }
     }
 
     pub(crate) fn from_request(request: &RequestContext<'_>) -> Result<Self> {
-        let view = request.context_attachment::<ForwardedViewFacts>();
+        let view = request
+            .context_attachment::<ForwardedViewFacts>()?
+            .or_else(|| {
+                request
+                    .budget
+                    .as_ref()?
+                    .region_facts::<ForwardedViewFacts>()
+            });
         let token = request
             .session
             .get("_token")
@@ -151,7 +157,7 @@ impl HelperFacts {
         } else {
             Some(Arc::new(facts_map(&request.old_input)?))
         };
-        let abilities = match request.context_attachment::<crate::Abilities>() {
+        let abilities = match request.context_attachment::<crate::Abilities>()? {
             Some(abilities) => {
                 Some(serde_json::to_value(abilities).map_err(|error| fault(error.to_string()))?)
             }
@@ -215,7 +221,7 @@ impl HelperFacts {
 
 // These are view facts the legacy public request maps cannot represent
 // separately. In particular this carries no copy of session flash or user.
-struct ForwardedViewFacts {
+pub(crate) struct ForwardedViewFacts {
     abilities: Option<Json>,
     current_input: Option<Arc<Map<String, Json>>>,
     features: Option<Json>,
