@@ -129,31 +129,34 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .ok_or_else(invalid_selection)?;
         let body = owner.regions.entry(entry).ok_or_else(invalid_selection)?;
         let directive_source = state.directive_source.ok_or_else(invalid_selection)?;
-        let selection = directive_source.loader_key.and_then(|key| {
-            let (source_revision, revision) = owner.revision?;
-            let key = self.env.extensions.region_views.get(key)?;
-            Some(RegionSelection {
-                bound: self
-                    .env
-                    .region_identity
-                    .map(|identity| crate::region::BoundRegion {
-                        identity,
-                        plain_text: self.env.is_plain_text(),
-                        root_lookup: self
-                            .env
-                            .loader
-                            .region_source_uses_root_lookup(key, directive_source.source),
-                    }),
-                view: TrustedViewKey(Arc::clone(key)),
-                source_revision,
-                revision,
-                kind: Arc::from(region.kind.as_str()),
-                entry,
-                config: self.env.directives.compile_config.clone(),
-                opener: (region.opener.start, region.opener.end),
-                closer: (region.closer.start, region.closer.end),
-            })
-        });
+        let selection = directive_source
+            .loader_key
+            .filter(|_| self.mint_region_selections)
+            .and_then(|key| {
+                let (source_revision, revision) = owner.revision?;
+                let key = self.env.extensions.region_views.get(key)?;
+                Some(RegionSelection {
+                    bound: self
+                        .env
+                        .region_identity
+                        .map(|identity| crate::region::BoundRegion {
+                            identity,
+                            plain_text: self.env.is_plain_text(),
+                            root_lookup: self
+                                .env
+                                .loader
+                                .region_source_uses_root_lookup(key, directive_source.source),
+                        }),
+                    view: TrustedViewKey(Arc::clone(key)),
+                    source_revision,
+                    revision,
+                    kind: Arc::from(region.kind.as_str()),
+                    entry,
+                    config: self.env.directives.compile_config.clone(),
+                    opener: (region.opener.start, region.opener.end),
+                    closer: (region.closer.start, region.closer.end),
+                })
+            });
         self.invoke_region(
             Call {
                 owner,

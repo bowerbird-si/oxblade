@@ -18,7 +18,7 @@ use oxblade::{
     eval::Helper,
     extend::{ComponentContext, Output, PrefixComponentRender},
     lexer::TagNamespace,
-    region::{RegionEntry, RegionIdentity, RegionSelection, RegionState},
+    region::{RegionEntry, RegionSelection, RegionState},
     value::{Value, ValueMap},
 };
 use serde::Serialize;
@@ -37,8 +37,6 @@ use crate::{
     views::{EachInput, Operation, VIEW_OPERATION, operation_response, take_each_input},
 };
 
-#[cfg(feature = "mail")]
-static MARKDOWN_MAIL: OnceLock<String> = OnceLock::new();
 #[cfg(feature = "mail")]
 const TEXT_MAIL: &str = "__oxblade_mail_text";
 #[cfg(feature = "mail")]
@@ -341,9 +339,13 @@ impl Engine for BladeEngine {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
         let pending = take_pending_render(template.name());
         let explicit = pending.as_ref().and_then(|pending| pending.budget.as_ref());
-        let discovery = crate::recipe::claim_budget(template.name());
-        let budget = discovery.as_ref().or(explicit);
-        let rendered = self.render_framework_template(template, budget)?;
+        let response = crate::recipe::claim_response(template.name());
+        let budget = response.as_ref().and_then(Option::as_ref).or(explicit);
+        let rendered = self.render_framework_template(
+            template,
+            budget,
+            pending.is_some() || response.is_some(),
+        )?;
         if let Some(pending) = pending {
             // Attest that the registered engine forwarded this invocation's Blade result.
             return Ok(pending.complete(rendered));
@@ -400,7 +402,7 @@ impl BladeEngine {
                 request,
                 entry,
             }),
-            is_mail: false,
+            mint_region_selections: true,
         })
     }
 
@@ -434,6 +436,7 @@ impl BladeEngine {
         &self,
         template: &Template<'_>,
         inherited_budget: Option<&RenderBudget>,
+        explicit_response: bool,
     ) -> laravel::Result<RenderedView> {
         #[cfg(feature = "mail")]
         let mail = if template.is_plain_text()
@@ -463,18 +466,20 @@ impl BladeEngine {
             mail,
             self.locations.len(),
         )?;
-        if let Some(engine) = self.registered.get()
+        let mut mint_region_selections = false;
+        let identity = loader.region_identity();
+        if explicit_response
+            && identity.matches(identity)
+            && !layers
+                .markup
+                .iter()
+                .any(|(key, _)| matches!(key.as_str(), VIEW_OPERATION | COMPILE_ONLY))
+            && let Some(engine) = self.registered.get()
             && Context::current().is_some()
         {
-            RegionOrigins::record(
-                &laravel::config(),
-                template.finder(),
-                loader.region_identity(),
-                engine,
-            );
+            RegionOrigins::record(&laravel::config(), template.finder(), identity, engine);
+            mint_region_selections = true;
         }
-        let is_mail = template.is_plain_text()
-            || layers.markup.iter().any(|(key, _)| is_markdown_marker(key));
         let capture = crate::recipe::claim(template.name());
         self.render_template(RenderInput {
             loader,
@@ -490,7 +495,7 @@ impl BladeEngine {
             inherited_budget,
             capture: capture.as_ref().map(|capture| (capture, template.finder())),
             selected: None,
-            is_mail,
+            mint_region_selections,
         })
     }
 }
@@ -509,7 +514,7 @@ struct RenderInput<'a, 'facts> {
     inherited_budget: Option<&'a RenderBudget>,
     capture: Option<(&'a Capture, &'a Arc<ViewFinder>)>,
     selected: Option<SelectedRegion<'a, 'facts>>,
-    is_mail: bool,
+    mint_region_selections: bool,
 }
 
 struct SelectedRegion<'a, 'facts> {
@@ -568,7 +573,7 @@ impl BladeEngine {
             inherited_budget: request.budget.as_ref(),
             capture: None,
             selected: None,
-            is_mail: data.is_mail,
+            mint_region_selections: data.mint_region_selections,
         })
     }
 
@@ -587,7 +592,7 @@ impl BladeEngine {
             inherited_budget,
             capture,
             selected,
-            is_mail,
+            mint_region_selections,
         } = input;
         let mail = loader.mail;
         let status = loader.status.clone();
@@ -642,10 +647,10 @@ impl BladeEngine {
         let builder = self
             .environment_builder(loader, config, &facts, plain_text, mail)
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
-        let builder = if is_mail {
-            builder.region_identity(RegionIdentity::unavailable())
-        } else {
+        let builder = if mint_region_selections {
             builder
+        } else {
+            builder.without_region_selections()
         };
         // A replay or a selected render preserves the recorded output mode.
         // Ordinary mail gives the application builder the final say, as in 0.3.2.
@@ -713,7 +718,7 @@ impl BladeEngine {
             return Ok(output(operation_response(html.as_str().to_owned())));
         }
         let trust = TrustedNodes::resolve(source_layers);
-        let selected_updates = env.has_region_support();
+        let selected_updates = mint_region_selections && env.has_region_support();
         let (session, context) = if let Some(data) = replay {
             (Cow::Borrowed(&data.session), Cow::Borrowed(&data.context))
         } else {
@@ -855,7 +860,7 @@ impl BladeEngine {
                     config: laravel::config(),
                     block: block.map(str::to_owned),
                     plain_text,
-                    is_mail,
+                    mint_region_selections,
                     shared: source_layers.shared.clone(),
                     request: source_layers.request.clone(),
                     view: source_layers.view.clone(),
@@ -968,7 +973,7 @@ impl<'a> PaginationRuntime<'a> for RenderContext<'a, '_> {
     }
 
     fn render_links(&self, name: &str, data: ValueMap<'a>) -> oxblade::error::Result<String> {
-        self.env.render_layers(
+        self.env.render_layers_without_region_selections(
             name,
             [
                 ValueMap::new(),
@@ -977,7 +982,6 @@ impl<'a> PaginationRuntime<'a> for RenderContext<'a, '_> {
                 data,
             ],
             &self.request(),
-            None,
         )
     }
 }
@@ -988,19 +992,6 @@ fn reserved(name: &str) -> bool {
         || name == "errors"
         || name == VIEW_OPERATION
         || cfg!(feature = "mail") && matches!(name, "__oxblade_mail_text" | "__oxblade_mail_theme")
-        || is_markdown_marker(name)
-}
-
-fn is_markdown_marker(name: &str) -> bool {
-    #[cfg(feature = "mail")]
-    {
-        MARKDOWN_MAIL.get().is_some_and(|marker| marker == name)
-    }
-    #[cfg(not(feature = "mail"))]
-    {
-        let _ = name;
-        false
-    }
 }
 
 fn borrowed_map(fields: &Map<String, Json>) -> ValueMap<'_> {
@@ -1021,13 +1012,7 @@ pub fn markdown_mail(
     view: laravel::view::View,
 ) -> laravel::mail::Message {
     let text = view.clone().with_html(TEXT_MAIL, Html::raw(""));
-    // Laravel's View transports markup through its public API. Use a private
-    // process-local capability instead of recognizing a user-settable name.
-    let marker =
-        MARKDOWN_MAIL.get_or_init(|| format!("__oxblade_mail_{}", laravel::str::random(48)));
-    message
-        .html(view.with_html(marker.as_str(), Html::raw("")))
-        .text(text)
+    message.html(view).text(text)
 }
 
 #[cfg(test)]
@@ -1059,18 +1044,7 @@ mod tests {
                             "endpiece",
                             oxblade::region::Registration::new("test", "1"),
                             |region| {
-                                let selection = region.selection().unwrap();
-                                let error = crate::render_region_with_request(
-                                    selection,
-                                    &RegionState::default(),
-                                    region.request(),
-                                )
-                                .unwrap_err();
-                                assert!(
-                                    error
-                                        .to_string()
-                                        .contains("missing or stale region selection")
-                                );
+                                assert!(region.selection().is_none());
                                 region.out().raw("page")
                             },
                         )
@@ -1082,8 +1056,12 @@ mod tests {
             let entries = RegionOrigins::entries_for(&config);
             for _ in 0..3 {
                 assert_eq!(
-                    laravel::view::view("page", ()).render().unwrap().as_str(),
-                    "page"
+                    crate::render_view_with_request(
+                        &laravel::view::view("page", ()),
+                        &RequestContext::default(),
+                    )
+                    .unwrap(),
+                    RenderedView::Html(Html::raw("page"))
                 );
                 assert_eq!(RegionOrigins::entries_for(&config), entries);
             }

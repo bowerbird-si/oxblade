@@ -15,6 +15,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   its initial render to that allowance when it is installed as a request extension.
 - Render a saved Blade region through the registered Laravel engine with
   `oxblade_laravel::render_region_with_request`, without running its surrounding view.
+  Selections are minted only by explicit Blade response renders, including Oxwire's
+  entry points, `render_view_with_request`, `RecordedView` and replay, and selected
+  updates. Plain views, mail, engine wrappers, `render_each`, and pagination return
+  `None` from `region.selection()`.
 - Selected Laravel updates reserve the NUL-prefixed `"\0oxblade:context-attachments"`
   key and reject collisions without overwriting application data. Ordinary renders
   do not use it. In 0.4, this becomes a private typed field once

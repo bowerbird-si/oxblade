@@ -11,11 +11,15 @@ use laravel::{
 };
 use oxblade::{
     check::Scope,
+    engine::RequestContext,
     region::{Region, Registration},
     shape::TypeDesc,
     value::{Value, ValueMap},
 };
-use oxblade_laravel::{BladeEngine, BladeServiceProvider, register_blade_extensions};
+use oxblade_laravel::{
+    BladeEngine, BladeServiceProvider, RenderedView, register_blade_extensions,
+    render_view_with_request,
+};
 
 struct Package;
 
@@ -79,8 +83,8 @@ async fn package_snapshot_and_laravel_registrations_survive_precompile() {
     app.command("blade:check").await.assert_successful();
     app.scope(async || {
         assert_eq!(
-            view("page", ()).render().unwrap().into_string(),
-            "package<b>app</b>"
+            render_view_with_request(&view("page", ()), &RequestContext::default()).unwrap(),
+            RenderedView::Html(laravel::view::Html::raw("package<b>app</b>"))
         );
     })
     .await;

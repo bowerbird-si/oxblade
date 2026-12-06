@@ -318,7 +318,8 @@ impl<'r, 'a> Region<'r, 'a> {
         self.span
     }
 
-    /// Returns a reusable selector if the defining source has a trusted catalogue key.
+    /// Returns a reusable selector if the defining source has a trusted catalogue key
+    /// and the current render permits minting.
     pub fn selection(&self) -> Option<&RegionSelection> {
         self.selection
     }

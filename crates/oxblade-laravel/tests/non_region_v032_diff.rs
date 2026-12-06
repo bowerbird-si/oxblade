@@ -215,3 +215,52 @@ async fn unused_region_registration_keeps_ordinary_request_maps_unchanged() {
         assert_eq!((old_input, context), ("0", "application value"));
     }
 }
+
+#[cfg(feature = "mail")]
+#[tokio::test]
+async fn markdown_mail_html_wrapper_sees_only_application_markup() {
+    use laravel::{
+        mail::{self, Message},
+        view::{Engine, Html, Template, TemplateError},
+    };
+    use oxblade_laravel::markdown_mail;
+
+    struct MarkupCheckingEngine(BladeEngine);
+
+    impl Engine for MarkupCheckingEngine {
+        fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+            // The released text path already carries its own format marker.
+            // Check HTML at the registered wrapper, before Blade gets a chance
+            // to remove any private fields.
+            if !template.is_plain_text()
+                && !matches!(template.data_layers().markup, [(key, _)] if key == "greeting")
+            {
+                return Err(TemplateError::new(
+                    "HTML wrapper expected only greeting markup",
+                    template.path(),
+                )
+                .into());
+            }
+            self.0.render(template)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "letter.blade.html", "{{ greeting }}");
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_views(|views, _| {
+            views.engine("blade.html", MarkupCheckingEngine(BladeEngine::new()));
+        })
+        .create();
+    app.scope(async || {
+        let letter = view("letter", ()).with_html("greeting", Html::raw("hi"));
+        let bare = mail::render(Message::new().html(letter.clone())).unwrap();
+        assert_eq!(bare.html(), Some("hi"));
+        println!("DIFF: wrapped bare HTML {:?}", bare.html());
+        let email = mail::render(markdown_mail(Message::new(), letter)).unwrap();
+        assert_eq!(email.html(), Some("hi"));
+        println!("DIFF: wrapped markdown HTML {:?}", email.html());
+    })
+    .await;
+}

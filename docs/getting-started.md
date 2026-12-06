@@ -253,11 +253,13 @@ fn update(
 }
 ```
 
-Register `BladeEngine` directly with `BladeServiceProvider` and call this function
-inside the Laravel application that mounted the region. A custom engine wrapper
-cannot dispatch a selected update. Do not mount regions in mail views.
-Selections from `markdown_mail` or `Message::text` return a load error on
-update. Remount if the engine is replaced. The selected callback receives
+Register `BladeEngine` directly with `BladeServiceProvider`. Selections are minted
+only during explicit response renders, such as Oxwire's render entry points,
+`render_view_with_request`, a `RecordedView` response or its replay, and
+`render_region_with_request`. In plain views, mail, custom engine wrappers,
+`render_each`, and pagination, the callback still runs and `region.selection()`
+returns `None`. Call updates in the same application and remount if the engine
+is replaced. The selected callback receives
 the supplied request facts and host state instead of the original view's locals. Put the update's guard snapshot
 in `RequestContext::user` and attach an `Abilities` snapshot with
 `RequestContext::with_context_attachment` for subject-specific policy checks. The flat `RequestContext::abilities` map

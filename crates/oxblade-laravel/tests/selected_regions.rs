@@ -41,6 +41,10 @@ fn html(text: &str) -> RenderedView {
     RenderedView::Html(Html::raw(text))
 }
 
+fn mount(view: &laravel::view::View) -> RenderedView {
+    render_view_with_request(view, &RequestContext::default()).unwrap()
+}
+
 fn blade_error(error: &laravel::Error) -> &Error {
     error
         .downcast_ref::<TemplateError>()
@@ -169,7 +173,7 @@ async fn resolves_namespaced_include_without_running_either_surrounding_view() {
         .create();
 
     app.scope(async || {
-        let _ = view("page", ()).render().unwrap();
+        let _ = mount(&view("page", ()));
         assert_eq!(probe.load(Ordering::Relaxed), 2);
         let selection = saved.lock().unwrap().clone().unwrap();
         // These values are borrowed from the update, not converted to JSON to
@@ -225,8 +229,8 @@ async fn resolves_a_region_inside_an_aliased_component() {
         .create();
     app.scope(async || {
         assert_eq!(
-            view("page", ()).render().unwrap().as_str(),
-            "<main><article><b>inside</b></article></main>",
+            mount(&view("page", ())),
+            html("<main><article><b>inside</b></article></main>"),
         );
         let selection = saved.lock().unwrap().clone().unwrap();
         assert_eq!(
@@ -266,7 +270,7 @@ async fn stale_missing_and_foreign_application_selections_charge_before_rejectio
     let original = app(render_body);
     let selection = original
         .scope(async || {
-            assert_eq!(view("page", ()).render().unwrap().as_str(), "old");
+            assert_eq!(mount(&view("page", ())), html("old"));
             saved.lock().unwrap().clone().unwrap()
         })
         .await;
@@ -282,7 +286,7 @@ async fn stale_missing_and_foreign_application_selections_charge_before_rejectio
         region.out().raw("other engine")
     })
     .scope(async || {
-        assert_eq!(view("page", ()).render().unwrap().as_str(), "other engine");
+        assert_eq!(mount(&view("page", ())), html("other engine"));
         let budget = RenderBudget::new(Limits {
             expansion: 1,
             ..Limits::default()
@@ -337,7 +341,7 @@ async fn charges_shared_allowance_and_respects_attached_render_state() {
         })
         .create();
     app.scope(async || {
-        let _ = view("page", ()).render().unwrap();
+        let _ = mount(&view("page", ()));
         let selection = saved.lock().unwrap().clone().unwrap();
         let state = RegionState::default();
         let shared = SharedBudget::new(Limits {
@@ -419,7 +423,7 @@ async fn forwards_the_implicit_local_budget_and_applies_both_ceilings() {
             })
             .create();
         app.scope(async || {
-            let _ = view("page", ()).render().unwrap();
+            let _ = mount(&view("page", ()));
             let selection = saved.lock().unwrap().clone().unwrap();
             for budget in [None, Some(RenderBudget::new(Limits::default()))] {
                 let request = RequestContext {
@@ -440,67 +444,141 @@ async fn forwards_the_implicit_local_budget_and_applies_both_ceilings() {
 }
 
 #[tokio::test]
-async fn mail_selections_are_rejected_but_ordinary_html_still_updates() {
+async fn mail_and_plain_views_never_mint_but_an_explicit_response_does() {
     use laravel::mail::{self, Message};
 
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "page.blade.html", "@piece()@endpiece");
-    let saved = Arc::new(Mutex::new(Vec::new()));
+    let saved = Saved::default();
     let app = Application::configure()
         .for_testing(root.path())
         .with_providers(|providers| {
             let saved = saved.clone();
             providers.add(BladeServiceProvider::new(move |_| {
-                let saved = saved.clone();
-                BladeEngine::new()
-                    .extend(|builder| builder.region_view("page"))
-                    .region_fn(
-                        "piece",
-                        "endpiece",
-                        Registration::new("test.piece", "1"),
-                        move |region| {
-                            if region.mode() == RegionMode::Inline {
-                                saved
-                                    .lock()
-                                    .unwrap()
-                                    .push(region.selection().unwrap().clone());
-                            }
-                            region.out().raw("<literal>")
-                        },
-                    )
+                entry(BladeEngine::new(), saved.clone(), "page", "1", |region| {
+                    region.out().raw("portable")
+                })
             }));
         })
         .create();
     app.scope(async || {
-        let _ = view("page", ()).render().unwrap();
-        let markup = saved.lock().unwrap().pop().unwrap();
-        let _ = mail::render(Message::new().text(view("page", ()))).unwrap();
-        #[cfg(feature = "mail")]
-        let _ = mail::render(oxblade_laravel::markdown_mail(
-            Message::new(),
-            view("page", ()),
-        ))
-        .unwrap();
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "portable");
+        assert!(saved.lock().unwrap().is_none());
+        for message in [
+            Message::new().text(view("page", ())),
+            Message::new().html(view("page", ())),
+            #[cfg(feature = "mail")]
+            oxblade_laravel::markdown_mail(Message::new(), view("page", ())),
+        ] {
+            mail::render(message).unwrap();
+            assert!(saved.lock().unwrap().is_none());
+        }
 
-        let update = |selection| {
+        assert_eq!(mount(&view("page", ())), html("portable"));
+        let selection = saved.lock().unwrap().take().unwrap();
+        assert_eq!(
             render_region_with_request(
-                selection,
+                &selection,
                 &RegionState::default(),
                 &RequestContext::default(),
             )
-        };
-        let selections = std::mem::take(&mut *saved.lock().unwrap());
-        assert_eq!(selections.len(), if cfg!(feature = "mail") { 3 } else { 1 });
-        assert!(selections[0].is_plain_text());
-        for selection in &selections {
-            assert_eq!(
-                blade_error(&update(selection).unwrap_err()).kind,
-                ErrorKind::Load
-            );
-        }
-        assert_eq!(update(&markup).unwrap(), html("<literal>"));
+            .unwrap(),
+            html("portable"),
+        );
+
+        // An explicit mount must not grant a later plain render or mail permission.
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "portable");
+        mail::render(Message::new().html(view("page", ()))).unwrap();
+        assert!(saved.lock().unwrap().is_none());
     })
     .await;
+}
+
+#[tokio::test]
+async fn recorded_response_without_capture_can_mint_and_update() {
+    use laravel::{http::Request, testing::MakesHttpRequests};
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "@piece()<b>ok</b>@endpiece");
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", render_body)
+            }));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/recorded", |request: Request| async move {
+                    oxblade_laravel::RecordedView::new(view("page", ()), &request)
+                });
+            });
+        })
+        .create();
+    app.get("/recorded")
+        .await
+        .assert_ok()
+        .assert_see_html("<b>ok</b>");
+    let selection = saved.lock().unwrap().take().unwrap();
+    app.scope(async || {
+        assert_eq!(
+            render_region_with_request(
+                &selection,
+                &RegionState::default(),
+                &RequestContext::default()
+            )
+            .unwrap(),
+            html("<b>ok</b>"),
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn repeated_views_and_pagination_never_mint_selections() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "partial.blade.html",
+        "@piece()<b>partial</b>@endpiece",
+    );
+    write(root.path(), "page.blade.html", "{{ p.links('partial') }}");
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(
+                    BladeEngine::new(),
+                    saved.clone(),
+                    "partial",
+                    "1",
+                    render_body,
+                )
+            }));
+        })
+        .create();
+    app.scope(async || {
+        assert_eq!(
+            oxblade_laravel::render_each("partial", json!([1]), "item", None).unwrap().as_str(),
+            "<b>partial</b>",
+        );
+        assert!(saved.lock().unwrap().is_none());
+
+        let wire = json!({
+            "path": "https://example.test/places", "first_page_url": "https://example.test/places?page=1",
+            "prev_page_url": null, "next_page_url": "https://example.test/places?page=2",
+            "current_page": 1, "per_page": 2, "last_page": 4, "total": 8,
+            "from": 1, "to": 2, "data": [1, 2]
+        });
+        assert_eq!(mount(&view("page", json!({"p": wire}))), html("<b>partial</b>"));
+        assert!(saved.lock().unwrap().is_none());
+
+        assert_eq!(mount(&view("partial", ())), html("<b>partial</b>"));
+        assert!(saved.lock().unwrap().is_some());
+    }).await;
 }
 
 #[tokio::test]
@@ -642,7 +720,7 @@ async fn selected_region_uses_laravel_guards_and_subject_specific_abilities_and_
 }
 
 #[tokio::test]
-async fn selected_region_does_not_bypass_a_custom_engine_wrapper() {
+async fn custom_engine_wrappers_never_mint_even_for_an_explicit_response() {
     struct Wrapper(BladeEngine);
 
     impl laravel::view::Engine for Wrapper {
@@ -674,14 +752,9 @@ async fn selected_region_does_not_bypass_a_custom_engine_wrapper() {
         .create();
     app.scope(async || {
         let _ = view("page", ()).render().unwrap();
-        let selection = saved.lock().unwrap().clone().unwrap();
-        let error = render_region_with_request(
-            &selection,
-            &RegionState::default(),
-            &RequestContext::default(),
-        )
-        .unwrap_err();
-        assert_eq!(blade_error(&error).kind, ErrorKind::Load);
+        assert!(saved.lock().unwrap().is_none());
+        assert_eq!(mount(&view("page", ())), html(""));
+        assert!(saved.lock().unwrap().is_none());
     })
     .await;
 }
@@ -731,7 +804,7 @@ async fn global_allow_does_not_override_empty_subject_denial() {
         .unwrap()
         .finish();
     app.scope(async || {
-        let _ = view("page", ()).render().unwrap();
+        let _ = mount(&view("page", ()));
         let selection = saved.lock().unwrap().clone().unwrap();
         let request = RequestContext {
             abilities: [("edit".into(), true)].into_iter().collect(),
@@ -893,7 +966,7 @@ async fn booting_a_clone_of_application_config_preserves_the_original_mount() {
         .create();
     let selection = app_a
         .scope(async || {
-            let _ = view("page", ()).render().unwrap();
+            let _ = mount(&view("page", ()));
             saved.lock().unwrap().clone().unwrap()
         })
         .await;
@@ -910,7 +983,7 @@ async fn booting_a_clone_of_application_config_preserves_the_original_mount() {
         .create();
     app_b
         .scope(async || {
-            let _ = view("page", ()).render().unwrap();
+            let _ = mount(&view("page", ()));
             let error = render_region_with_request(
                 &selection,
                 &RegionState::default(),
@@ -950,7 +1023,7 @@ async fn selected_preparation_failure_still_spends_the_entry_unit() {
         })
         .create();
     app.scope(async || {
-        let _ = view("page", ()).render().unwrap();
+        let _ = mount(&view("page", ()));
         let selection = saved.lock().unwrap().clone().unwrap();
         let budget = RenderBudget::new(Limits {
             expansion: 1,
@@ -1017,7 +1090,7 @@ async fn check_mail_namespace_lookup(debug: bool, mounts: [(&str, &str); 2]) {
         .create();
     app.scope(async || {
         for (page, expected) in mounts {
-            assert_eq!(view(page, ()).render().unwrap().as_str(), expected);
+            assert_eq!(mount(&view(page, ())), html(expected));
             let selection = saved.lock().unwrap().clone().unwrap();
             assert_eq!(
                 render_region_with_request(
@@ -1073,7 +1146,7 @@ async fn selected_render_rejects_reserved_context_key_collision() {
         })
         .create();
     app.scope(async || {
-        assert_eq!(view("page", ()).render().unwrap().as_str(), "body");
+        assert_eq!(mount(&view("page", ())), html("body"));
         let selection = saved.lock().unwrap().clone().unwrap();
         let request = RequestContext {
             context: ValueMap::from([(RESERVED.into(), Value::string("application value"))]),
@@ -1122,11 +1195,8 @@ async fn missing_error_bags_do_not_authenticate_a_guest() {
         .create();
     app.scope(async || {
         assert_eq!(
-            view("page", json!({"form_errors": null}))
-                .render()
-                .unwrap()
-                .as_str(),
-            "guest"
+            mount(&view("page", json!({"form_errors": null}))),
+            html("guest")
         );
         let selection = saved.lock().unwrap().clone().unwrap();
         assert_eq!(
@@ -1300,7 +1370,7 @@ async fn legacy_empty_key_is_global_only_in_selected_updates() {
         .unwrap()
         .finish();
     app.scope(async || {
-        let _ = view("page", ()).render().unwrap();
+        let _ = mount(&view("page", ()));
         let selection = saved.lock().unwrap().clone().unwrap();
         let request = RequestContext {
             ..Default::default()
@@ -1397,7 +1467,7 @@ async fn selected_root_rejects_a_new_higher_priority_non_blade_match() {
         .create();
     app.scope(async || {
         // Obtain the selection through the region callback from the same app.
-        assert_eq!(view("page", ()).render().unwrap().as_str(), "<b>ok</b>");
+        assert_eq!(mount(&view("page", ())), html("<b>ok</b>"));
         let selection = saved.lock().unwrap().clone().unwrap();
         write(root.path(), "page.alternate", "alternate");
         assert_eq!(view("page", ()).render().unwrap().as_str(), "alternate");
@@ -1429,7 +1499,7 @@ async fn marker_shaped_view_data_cannot_mark_a_mount_as_mail() {
     app.scope(async || {
         let page = view("page", json!({"__oxblade_markdown_mail": true}))
             .with_html("__oxblade_markdown_mail", Html::raw(""));
-        assert_eq!(page.render().unwrap().as_str(), "<b>ok</b>");
+        assert_eq!(mount(&page), html("<b>ok</b>"));
         let selection = saved.lock().unwrap().clone().unwrap();
         assert_eq!(
             render_region_with_request(

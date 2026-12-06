@@ -168,6 +168,9 @@ struct RequestDiscovery {
 
 impl RecordedView {
     /// Wraps a response view using the request's optional capture marker and shared allowance.
+    ///
+    /// The directly registered Blade engine can mint region selections for this response,
+    /// even when recording is disabled.
     pub fn new(view: View, request: &Request) -> Self {
         Self {
             view,
@@ -189,9 +192,10 @@ impl IntoResponse for RecordedView {
             marker,
             discovery,
         } = self;
-        let _discovery = discovery
+        let shared = discovery
             .filter(|discovery| current_request_slot(&discovery.origin).is_some())
-            .map(|discovery| DiscoveryScope::enter(&view, discovery.budget));
+            .map(|discovery| discovery.budget);
+        let _response = ResponseScope::enter(&view, shared);
         let Some(recipes) = marker.as_ref().and_then(CaptureRenderRecipe::current_slot) else {
             return view.into_response();
         };
@@ -214,44 +218,46 @@ impl IntoResponse for RecordedView {
     }
 }
 
-// Discovery belongs to the exact live view, even when capture is unavailable.
-// RecordedView owns its view, like the private clone in an explicit render.
-// Restoring the previous slot handles nested wrappers and unwinding.
-struct Discovery {
+// Both the response minting capability and the optional discovery budget
+// belong to the exact live view, even when capture is unavailable.
+struct RecordedResponse {
     target: LiveViewIdentity,
     shared: Option<SharedBudget>,
 }
 
 thread_local! {
-    static DISCOVERY: RefCell<Option<Discovery>> = const { RefCell::new(None) };
+    static RESPONSE: RefCell<Option<RecordedResponse>> = const { RefCell::new(None) };
 }
 
-struct DiscoveryScope(Option<Discovery>);
+struct ResponseScope(Option<RecordedResponse>);
 
-impl DiscoveryScope {
-    fn enter(view: &View, shared: SharedBudget) -> Self {
-        Self(DISCOVERY.replace(Some(Discovery {
+impl ResponseScope {
+    fn enter(view: &View, shared: Option<SharedBudget>) -> Self {
+        Self(RESPONSE.replace(Some(RecordedResponse {
             target: LiveViewIdentity::of(view),
-            shared: Some(shared),
+            shared,
         })))
     }
 }
 
-impl Drop for DiscoveryScope {
+impl Drop for ResponseScope {
     fn drop(&mut self) {
-        DISCOVERY.replace(self.0.take());
+        RESPONSE.replace(self.0.take());
     }
 }
 
-pub(crate) fn claim_budget(name: &str) -> Option<RenderBudget> {
-    let shared = DISCOVERY.with_borrow_mut(|discovery| {
-        discovery
-            .as_mut()
-            .filter(|pending| pending.target.matches(name))?
-            .shared
-            .take()
-    })?;
-    Some(RenderBudget::from_shared(&shared))
+pub(crate) fn claim_response(name: &str) -> Option<Option<RenderBudget>> {
+    RESPONSE.with_borrow_mut(|response| {
+        if response
+            .as_ref()
+            .is_some_and(|pending| pending.target.matches(name))
+        {
+            return response
+                .take()
+                .map(|pending| pending.shared.as_ref().map(RenderBudget::from_shared));
+        }
+        None
+    })
 }
 
 struct Attempt {
@@ -473,7 +479,7 @@ pub(crate) struct RecipeData {
     pub(crate) config: Arc<Config>,
     pub(crate) block: Option<String>,
     pub(crate) plain_text: bool,
-    pub(crate) is_mail: bool,
+    pub(crate) mint_region_selections: bool,
     pub(crate) shared: Map<String, Value>,
     pub(crate) request: Map<String, Value>,
     pub(crate) view: Map<String, Value>,
@@ -766,22 +772,23 @@ mod tests {
         let original = view("page", ());
         let equal_but_unrelated = original.clone();
         let shared = SharedBudget::new(phase_limits(6));
-        let outer = DiscoveryScope::enter(&original, shared.clone());
-        assert!(claim_budget(equal_but_unrelated.name()).is_none());
+        let outer = ResponseScope::enter(&original, Some(shared.clone()));
+        assert!(claim_response(equal_but_unrelated.name()).is_none());
         {
-            let inner = DiscoveryScope::enter(&equal_but_unrelated, shared.clone());
-            assert!(claim_budget(original.name()).is_none());
-            claim_budget(equal_but_unrelated.name())
+            let inner = ResponseScope::enter(&equal_but_unrelated, Some(shared.clone()));
+            assert!(claim_response(original.name()).is_none());
+            claim_response(equal_but_unrelated.name())
+                .unwrap()
                 .unwrap()
                 .charge_output(2)
                 .unwrap();
-            assert!(claim_budget(equal_but_unrelated.name()).is_none());
+            assert!(claim_response(equal_but_unrelated.name()).is_none());
             drop(inner);
         }
-        let budget = claim_budget(original.name()).unwrap();
+        let budget = claim_response(original.name()).unwrap().unwrap();
         assert_eq!(budget.remaining_output(), 4);
         drop(outer);
-        assert!(claim_budget(original.name()).is_none());
+        assert!(claim_response(original.name()).is_none());
     }
 
     struct SameNameReentrantEngine(BladeEngine);

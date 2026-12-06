@@ -905,6 +905,7 @@ impl Default for RequestContext<'_> {
 /// An environment with its own view loader, registry and rendering options.
 pub struct Environment<L> {
     pub(crate) region_identity: Option<crate::region::RegionIdentity>,
+    pub(crate) mint_region_selections: bool,
     pub(crate) loader: L,
     programs: programs::Programs,
     pub(crate) options: Options,
@@ -932,6 +933,7 @@ impl<L: Loader> Environment<L> {
         EnvironmentBuilder(Self {
             loader,
             region_identity: Default::default(),
+            mint_region_selections: true,
             programs: Default::default(),
             options: Options::default(),
             work_limit: DEFAULT_WORK_LIMIT,
@@ -1078,6 +1080,20 @@ impl<L: Loader> Environment<L> {
         })
     }
 
+    /// Renders a nested adapter view without minting region selections.
+    #[doc(hidden)]
+    pub fn render_layers_without_region_selections<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+    ) -> Result<String> {
+        self.with_view_layers(name, layers, request, |mut renderer, layers| {
+            renderer.mint_region_selections = false;
+            renderer.render(name, layers, None)
+        })
+    }
+
     /// Renders once and concatenates the selected fragments in the supplied order.
     ///
     /// Pass `None` to concatenate all fragments in capture order. An unknown fragment
@@ -1203,6 +1219,13 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// environment that has not opted in.
     pub fn bind_region_selections(self) -> Self {
         self.region_identity(crate::region::RegionIdentity::new())
+    }
+
+    /// Keeps region callbacks active but prevents minting standalone selections.
+    #[doc(hidden)]
+    pub fn without_region_selections(mut self) -> Self {
+        self.0.mint_region_selections = false;
+        self
     }
 
     /// Reuses the identity of an adapter's logical engine when building its request environment.

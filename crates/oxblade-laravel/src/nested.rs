@@ -46,6 +46,7 @@ impl RenderedView {
 /// attachments, including any [`oxblade::engine::RenderState`]. If it has no budget, the
 /// view starts its own. Tighter limits on the Blade engine still apply.
 ///
+/// The directly registered Blade engine can mint region selections during this render.
 /// Forward the enclosing callback's request to share resource counters and active view depth.
 /// For stacks and once keys to cross the view boundary, attach a fresh render state to the
 /// outermost view's budget and render that view with this function too.
@@ -278,7 +279,7 @@ impl PendingRender {
 /// never name text or dereferenced pointers. Store this identity only in a guarded
 /// handoff whose matching scope ends before the view is dropped, so a later
 /// allocation cannot reuse the address and match. The existing holders are
-/// `PendingRender` under `RestorePending`, discovery under `DiscoveryScope`,
+/// `PendingRender` under `RestorePending`, the response under `ResponseScope`,
 /// and recipe capture's `Pending` under `Attempt`. New holders must follow the
 /// same RAII pattern. The type itself does not enforce the lifetime.
 pub(crate) struct LiveViewIdentity(*const u8);
