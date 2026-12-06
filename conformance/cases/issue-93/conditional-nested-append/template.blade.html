@@ -1,0 +1,1 @@
+@let(mut _oxblade_local_a: Any = [])@if(false)@code(_oxblade_local_a = [[[5]]])@endif @code(_oxblade_local_a = [php::array_append((if _oxblade_local_a.is_empty() { a ?? None } else { _oxblade_local_a[0] }) ?? None, [0], 4)])@json(_oxblade_local_a[0])

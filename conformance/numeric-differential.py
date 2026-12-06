@@ -99,6 +99,13 @@ FLOW_BODIES = {
     "for-predeclared-closer-args": '@php($i = 8)@for($i = 0; $i < 2; $i++){{ $i }}@endfor()',
     "for-nonnumeric-update": '@php($i = 8)@for($i = 0; $i < 2; $i++){{ $i }}@php($i = $flag ? "a" : "Az9")@endfor|{{ $i }}',
     "php-for-body-mutated": '@php $seen = ""; for ($i = 0; $i < 4; $i++) { $seen = $seen . $i; $i++; } @endphp\n{{ $seen }}',
+    "sparse-foreach-integer-keys": "@php($a = [5])@php($a[3] = 4)@foreach($a as $k => $v){{ $k === 3 ? 'Y' : 'N' }}@endforeach",
+    "destructured-counter": '@for($i = 0; $i < 4; $i++){{ $i }}@php([$i] = [3])@endfor',
+    "destructured-existing-locals": '@php($a = 1)@php($b = 2)@if(true)@php(list($a, $b) = [$b, $a])@endif{{ $a }}{{ $b }}',
+    "indexed-list-retains-type": '@php($a = [1, 2])@php($a[0] = 4)@json(array_reverse($a))',
+    "conditional-nested-append": '@if($flag)@php($a = [[5]])@endif @php($a[0][] = 4)@json($a)',
+    "first-indexed-write": '@php($a[0] = 4)@json($a)',
+    "nested-string-offset": "@php($a = ['xy'])@php($a[0][$flag ? 0 : 1] = 'z')@json($a)",
 }
 
 TOTAL = 64 * (len(BODIES) + len(FLOW_BODIES)) * len(PROFILES)

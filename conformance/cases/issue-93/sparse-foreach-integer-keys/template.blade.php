@@ -1,0 +1,1 @@
+@php($a = [5])@php($a[3] = 4)@foreach($a as $k => $v){{ $k === 3 ? 'Y' : 'N' }}@endforeach
