@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
     path::{Path, PathBuf},
@@ -20,7 +21,7 @@ use oxblade::{
     engine::Environment,
     loader::Source,
     shape::{TypeDesc, TypeRegistry, shared_models, view_models},
-    span::{SourceMap, Span},
+    span::{FileId, SourceMap, Span},
 };
 
 use crate::{
@@ -82,42 +83,29 @@ impl<'a> BladeCheck<'a> {
         let aliases = self
             .aliases
             .or_else(|| engine.map(|engine| engine.routes.as_ref()));
-        let inventory = Inventory::for_app(self.app, engine, self.namespaces)?;
-        let Targets {
-            files,
-            names,
-            catalogue,
-        } = Targets::load(&inventory, engine, live)?;
+        let inventory = Inventory::for_app(self.app, engine, self.namespaces, live)?;
+        let mut targets = Targets::load(&inventory, engine, live)?;
         let mut sources = SourceMap::new();
         let mut parse_failures = Vec::new();
-        let builder = Environment::builder(FinderLoader::for_check())
-            .condition_helper("feature")
-            .map_err(|error| fail(crate::finder::message(&error)))?
-            .debug_directives(config.app.debug);
-        let env = match engine {
-            Some(engine) => engine
-                .configure(builder)
-                .map_err(|error| fail(crate::finder::message(&error)))?,
-            None => builder,
-        }
-        .build();
-        let mut parsed = Templates {
-            files: BTreeMap::new(),
-            catalogue,
-            live,
-            inventory: &inventory,
-            callback_scopes: BTreeMap::new(),
-            classes: BTreeMap::new(),
-            aliases,
-            env: &env,
-        };
-        let mut checked = BTreeSet::new();
-        for Target { id, name, source } in files {
-            if !checked.insert(id.clone()) {
-                continue;
+        let env = check_environment(engine, config.app.debug)?;
+        let mut files = BTreeMap::new();
+        targets.close(&inventory, live, &env, |target, first, trace| {
+            if !first {
+                return Ok(());
             }
-            let result = match env.parse_source(&source, &mut sources) {
-                Ok(result) => result,
+            let Target { id, name, source } = target;
+            let template = match env.parse_source(source, &mut sources) {
+                Ok(result) => {
+                    for (index, error) in result.errors.into_iter().enumerate() {
+                        parse_failures.push(parse_diagnostic(
+                            &source.name,
+                            index,
+                            error.span.unwrap_or(result.template.span),
+                            error,
+                        ));
+                    }
+                    result.template
+                }
                 Err(error) => {
                     let span = match error.span {
                         Some(span) if sources.source(span.file).is_some() => span,
@@ -129,19 +117,33 @@ impl<'a> BladeCheck<'a> {
                         }
                     };
                     parse_failures.push(parse_diagnostic(&source.name, 0, span, error));
-                    continue;
+                    // It exists but cannot be inspected. Do not blame an including template.
+                    Template {
+                        span,
+                        nodes: Vec::new(),
+                    }
                 }
             };
-            for (index, error) in result.errors.into_iter().enumerate() {
-                parse_failures.push(parse_diagnostic(
-                    &source.name,
-                    index,
-                    error.span.unwrap_or(result.template.span),
-                    error,
-                ));
+            if let Some(trace) = trace {
+                trace.inspect(name, &template, &sources);
             }
-            parsed.files.insert(id, (name, result.template));
-        }
+            files.insert(id.clone(), (name.clone(), template));
+            Ok(())
+        })?;
+        let Targets {
+            names, catalogue, ..
+        } = targets;
+        let mut parsed = Templates {
+            files,
+            catalogue,
+            live,
+            trace: None,
+            inventory: &inventory,
+            callback_scopes: BTreeMap::new(),
+            classes: BTreeMap::new(),
+            aliases,
+            env: &env,
+        };
 
         let mut registry = TypeRegistry::default();
         let shared: Vec<_> = shared_models()
@@ -258,6 +260,23 @@ impl<'a> BladeCheck<'a> {
     }
 }
 
+fn check_environment(
+    engine: Option<&BladeEngine>,
+    debug: bool,
+) -> laravel::Result<Environment<FinderLoader<'_>>> {
+    let builder = Environment::builder(FinderLoader::for_check())
+        .condition_helper("feature")
+        .map_err(|error| fail(crate::finder::message(&error)))?
+        .debug_directives(debug);
+    Ok(match engine {
+        Some(engine) => engine
+            .configure(builder)
+            .map_err(|error| fail(crate::finder::message(&error)))?,
+        None => builder,
+    }
+    .build())
+}
+
 fn parse_diagnostic(
     name: &str,
     index: usize,
@@ -311,6 +330,7 @@ struct Templates<'a> {
     files: BTreeMap<TargetId, (String, Template)>,
     catalogue: BTreeMap<String, TargetId>,
     live: Option<&'a LiveViews<'a>>,
+    trace: Option<&'a DependencyTrace>,
     inventory: &'a Inventory,
     callback_scopes: BTreeMap<String, Vec<Scope>>,
     classes: BTreeMap<String, ClassComponentCheck>,
@@ -337,6 +357,9 @@ impl Templates<'_> {
 impl Resolver for Templates<'_> {
     fn include(&self, name: &str) -> Option<&Template> {
         if let Some(live) = self.live {
+            if let Some(trace) = self.trace {
+                return trace.resolve(live, name);
+            }
             let id = live.nested(name).ok()??.id().ok()?;
             return self.template(&id);
         }
@@ -460,6 +483,8 @@ struct Inventory {
     app: PathBuf,
     namespaces: BTreeMap<String, PathBuf>,
     complete_namespaces: BTreeSet<String>,
+    app_roots: BTreeSet<PathBuf>,
+    namespace_roots: BTreeMap<String, BTreeSet<PathBuf>>,
     appended: Vec<PathBuf>,
     prepended: Vec<PathBuf>,
     // Only physical roots and relative filenames identify a discovered file.
@@ -497,6 +522,7 @@ impl Inventory {
         application: &Application,
         engine: Option<&BladeEngine>,
         extra_namespaces: BTreeMap<String, PathBuf>,
+        live: Option<&LiveViews<'_>>,
     ) -> laravel::Result<Self> {
         let config = application.config();
         let base = &config.app.base_path;
@@ -528,9 +554,29 @@ impl Inventory {
         namespaces
             .entry("mail".into())
             .or_insert_with(|| app.join("vendor/mail"));
+        let mut app_roots = BTreeSet::from([app.clone()]);
+        let mut namespace_roots: BTreeMap<String, BTreeSet<PathBuf>> = namespaces
+            .iter()
+            .map(|(name, path)| (name.clone(), BTreeSet::from([path.clone()])))
+            .collect();
+        if let Some(live) = live {
+            app_roots.extend(live.roots(None));
+            let registered_names = engine
+                .into_iter()
+                .flat_map(|engine| engine.catalogue.keys().map(String::as_str))
+                .chain(view_models().map(|view| view.name))
+                .filter_map(|name| name.split_once("::").map(|(namespace, _)| namespace));
+            for name in registered_names {
+                namespace_roots.entry(name.to_owned()).or_default();
+            }
+            for (name, roots) in &mut namespace_roots {
+                roots.extend(live.roots(Some(name)));
+            }
+        }
         let mut files = BTreeMap::new();
-        for root in std::iter::once(&app)
-            .chain(namespaces.values())
+        for root in app_roots
+            .iter()
+            .chain(namespace_roots.values().flatten())
             .chain(&appended)
             .chain(&prepended)
         {
@@ -544,6 +590,8 @@ impl Inventory {
             app,
             namespaces,
             complete_namespaces,
+            app_roots,
+            namespace_roots,
             appended,
             prepended,
             files,
@@ -602,17 +650,17 @@ impl Inventory {
                 let mut name = relative.clone();
                 let mut renderable = false;
                 if relative_view_path(relative).is_ok()
-                    && (root == &self.app
+                    && (self.app_roots.contains(root)
                         || self.prepended.contains(root)
                         || self.appended.contains(root))
                 {
                     names.insert(relative.clone());
                     renderable = true;
                 }
-                for (namespace, package) in &self.namespaces {
-                    let relative = if root == package {
+                for (namespace, roots) in &self.namespace_roots {
+                    let relative = if roots.contains(root) {
                         relative.as_str()
-                    } else if root == &self.app {
+                    } else if self.app_roots.contains(root) {
                         let prefix = format!("vendor/{namespace}/");
                         let Some(relative) = relative.strip_prefix(&prefix) else {
                             continue;
@@ -762,6 +810,21 @@ impl<'a> LiveViews<'a> {
         Ok(Self { finder, loader })
     }
 
+    fn roots(&self, namespace: Option<&str>) -> impl Iterator<Item = PathBuf> {
+        // Laravel 0.2 has no location getter. A missing probe exposes the same ordered
+        // directory candidates used in normal lookup. NUL prevents any disk file matching.
+        const PROBE: &str = "\0oxblade-console-location.blade.html";
+        let name = namespace.map_or_else(|| PROBE.to_owned(), |ns| format!("{ns}::{PROBE}"));
+        let tried = match self.finder.find_with(&name, &["blade.html"]) {
+            Err(laravel::view::ViewError::NotFound { tried, .. }) => tried,
+            _ => Vec::new(),
+        };
+        tried
+            .into_iter()
+            .filter_map(|path| path.parent().map(Path::to_owned))
+            .filter(|root| root.is_dir())
+    }
+
     fn entry(&self, name: &str) -> Result<Option<LocatedFile>, laravel::view::ViewError> {
         let file = self.finder.find(name)?;
         Ok((file.extension == "blade.html").then(|| LocatedFile::Framework((*file).clone())))
@@ -822,6 +885,13 @@ impl ResolvedTarget {
         }
     }
 
+    fn key(&self) -> String {
+        match self {
+            Self::File(file) => file.path().to_string_lossy().into_owned(),
+            Self::Builtin(source) => source.name.clone(),
+        }
+    }
+
     fn read(self) -> laravel::Result<Source> {
         match self {
             Self::File(file) => {
@@ -833,6 +903,41 @@ impl ResolvedTarget {
             }
             Self::Builtin(source) => Ok(source),
         }
+    }
+}
+
+// Use the checker's own edge resolution (including aliases, class views and anonymous
+// component precedence). In trace mode an empty template marks a successful lookup; its
+// body is inspected separately by the worklist, once per physical source.
+#[derive(Default)]
+struct DependencyTrace {
+    pending: RefCell<BTreeMap<String, ResolvedTarget>>,
+}
+
+static RESOLVED_TEMPLATE: Template = Template {
+    span: Span::new(FileId(u32::MAX), 0, 0),
+    nodes: Vec::new(),
+};
+
+impl DependencyTrace {
+    fn resolve(&self, live: &LiveViews<'_>, name: &str) -> Option<&Template> {
+        let mut pending = self.pending.borrow_mut();
+        if !pending.contains_key(name) {
+            pending.insert(name.to_owned(), live.nested(name).ok()??);
+        }
+        Some(&RESOLVED_TEMPLATE)
+    }
+}
+
+struct TracePass<'a> {
+    templates: Templates<'a>,
+    registry: TypeRegistry,
+}
+
+impl TracePass<'_> {
+    fn inspect(&self, name: &str, template: &Template, sources: &SourceMap) {
+        Checker::new(&self.registry, sources, &self.templates)
+            .check_all_views([], [(name, template)]);
     }
 }
 
@@ -849,6 +954,72 @@ struct Targets {
 }
 
 impl Targets {
+    fn close(
+        &mut self,
+        inventory: &Inventory,
+        live: Option<&LiveViews<'_>>,
+        env: &Environment<FinderLoader<'_>>,
+        mut visit: impl FnMut(&Target, bool, Option<&TracePass<'_>>) -> laravel::Result<()>,
+    ) -> laravel::Result<()> {
+        let mut seen = BTreeSet::new();
+        let mut paths: BTreeSet<_> = self
+            .files
+            .iter()
+            .map(|target| (target.id.clone(), target.source.name.clone()))
+            .collect();
+        let trace = DependencyTrace::default();
+        let pass = live.map(|live| {
+            let mut registry = TypeRegistry::default();
+            let classes = env.class_component_checks(&mut registry);
+            TracePass {
+                templates: Templates {
+                    files: BTreeMap::new(),
+                    catalogue: BTreeMap::new(),
+                    live: Some(live),
+                    trace: Some(&trace),
+                    inventory,
+                    callback_scopes: BTreeMap::new(),
+                    classes,
+                    aliases: None,
+                    env,
+                },
+                registry,
+            }
+        });
+        if let Some(pass) = &pass {
+            Checker::new(&pass.registry, &SourceMap::new(), &pass.templates)
+                .check_views_with_classes(
+                    [],
+                    [],
+                    pass.templates.classes.keys().map(String::as_str),
+                );
+        }
+        let mut start = 0;
+        loop {
+            let end = self.files.len();
+            for target in &self.files[start..end] {
+                visit(target, seen.insert(target.id.clone()), pass.as_ref())?;
+            }
+            start = end;
+            for (name, target) in trace.pending.take() {
+                let id = target.id()?;
+                self.names.insert(name.clone());
+                let key = target.key();
+                if paths.insert((id.clone(), key)) {
+                    self.files.push(Target {
+                        id,
+                        name,
+                        source: target.read()?,
+                    });
+                }
+            }
+            if self.files.len() == end {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn load(
         inventory: &Inventory,
         engine: Option<&BladeEngine>,
@@ -897,10 +1068,7 @@ impl Targets {
                     .chain(nested)
                 {
                     let id = target.id()?;
-                    let key = match &target {
-                        ResolvedTarget::File(file) => file.path().to_string_lossy().into_owned(),
-                        ResolvedTarget::Builtin(source) => source.name.clone(),
-                    };
+                    let key = target.key();
                     if paths.insert((id.clone(), key)) {
                         files.push(Target {
                             id,
@@ -935,24 +1103,36 @@ impl Targets {
 
 pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::Result<usize> {
     let config = app.config();
-    let inventory = Inventory::for_app(app, Some(engine), BTreeMap::new())?;
     let live = LiveViews::new(app, engine)?;
-    let targets = Targets::load(&inventory, Some(engine), Some(&live))?;
+    let inventory = Inventory::for_app(app, Some(engine), BTreeMap::new(), Some(&live))?;
+    let mut targets = Targets::load(&inventory, Some(engine), Some(&live))?;
+    let env = check_environment(Some(engine), config.app.debug)?;
     let mut files = BTreeSet::new();
     let mut failures = BTreeMap::new();
-    for target in targets.files {
+    targets.close(&inventory, Some(&live), &env, |target, first, trace| {
         use std::collections::btree_map::Entry;
-        if let Entry::Vacant(failure) = failures.entry(target.id) {
+        if let Entry::Vacant(failure) = failures.entry(target.id.clone()) {
             match engine.warm_source(config, &target.source) {
-                Ok(()) => {
+                Ok((program, sources)) => {
+                    if first && let Some(trace) = trace {
+                        trace.inspect(&target.name, program.template(), &sources);
+                    }
                     files.insert(failure.into_key());
                 }
                 Err(error) => {
+                    if first && let Some(trace) = trace {
+                        let mut sources = SourceMap::new();
+                        // Recover edges from malformed input just as the checker does.
+                        if let Ok(parsed) = env.parse_source(&target.source, &mut sources) {
+                            trace.inspect(&target.name, &parsed.template, &sources);
+                        }
+                    }
                     failure.insert(error);
                 }
             }
         }
-    }
+        Ok(())
+    })?;
     let mut failures = failures.into_values();
     let Some(first) = failures.next() else {
         return Ok(files.len());

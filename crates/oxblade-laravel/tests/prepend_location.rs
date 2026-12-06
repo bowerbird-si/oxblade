@@ -1044,3 +1044,97 @@ async fn fallback_locations_ignore_the_old_synthetic_vendor_override() {
         assert_console_agreement(&app, &[]).await;
     }
 }
+
+#[tokio::test]
+async fn consoles_walk_the_live_namespace_and_resolve_its_children() {
+    for (child, orphan, failures) in [
+        ("child", "orphan", &[][..]),
+        ("{{", "orphan", &["b/new.blade.html"][..]),
+        ("child", "{{", &["b/orphan.blade.html"][..]),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "a/item.blade.html", "old");
+        write(root.path(), "b/item.blade.html", "@include('pkg::new')");
+        write(root.path(), "b/new.blade.html", child);
+        write(root.path(), "b/orphan.blade.html", orphan);
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(|providers| {
+                providers.add(BladeServiceProvider::new(|_| {
+                    BladeEngine::new().namespace("pkg", "a")
+                }));
+            })
+            .with_views(|views, _| {
+                views.namespace("pkg", "b");
+            })
+            .create();
+        app.scope(async || {
+            let rendered = view("pkg::item", ()).render();
+            if child == "{{" {
+                assert!(
+                    rendered
+                        .unwrap_err()
+                        .to_string()
+                        .contains("b/new.blade.html")
+                );
+            } else {
+                assert_eq!(rendered.unwrap().as_str(), "child");
+            }
+        })
+        .await;
+        assert_console_agreement(&app, failures).await;
+    }
+}
+
+#[tokio::test]
+async fn consoles_follow_external_layout_component_and_include_edges_to_a_fixpoint() {
+    for (child, failures) in [("leaf", &[][..]), ("{{", &["external/leaf.blade.html"][..])] {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "resources/views/page.blade.html",
+            "@extends('external::layout')",
+        );
+        write(
+            root.path(),
+            "external/layout.blade.html",
+            "<x-external::badge />",
+        );
+        write(
+            root.path(),
+            "external/components/badge.blade.html",
+            "@include('external::leaf')",
+        );
+        write(root.path(), "external/leaf.blade.html", child);
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(|providers| {
+                providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+            })
+            .with_views(|views, _| {
+                views.namespace("external", "external");
+            })
+            .create();
+        app.scope(async || {
+            let rendered = view("page", ()).render();
+            if child == "{{" {
+                assert!(
+                    rendered
+                        .unwrap_err()
+                        .to_string()
+                        .contains("external/leaf.blade.html")
+                );
+            } else {
+                assert_eq!(rendered.unwrap().as_str().trim(), "leaf");
+            }
+        })
+        .await;
+        let checked = app.command("blade:check").await;
+        let cached = app.command("blade:cache").await;
+        assert_same_failures(&app, &checked, &cached, failures);
+        if failures.is_empty() {
+            checked.assert_output_contains("Checked 4 Blade templates");
+            cached.assert_output_contains("Compiled 4 Blade templates");
+        }
+    }
+}

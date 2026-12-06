@@ -536,7 +536,7 @@ impl BladeEngine {
         &self,
         config: &Config,
         source: &oxblade::loader::Source,
-    ) -> laravel::Result<()> {
+    ) -> laravel::Result<(Arc<oxblade::compile::Program>, oxblade::span::SourceMap)> {
         let diagnostic = |error| TemplateError::new(message(&error), &source.name).caused_by(error);
         let facts = Arc::new(OnceLock::new());
         let env = self
@@ -550,7 +550,7 @@ impl BladeEngine {
             .map_err(diagnostic)?
             .build();
         let mut sources = oxblade::span::SourceMap::new();
-        env.compile_source(source, &mut sources).map_err(|error| {
+        let program = env.compile_source(source, &mut sources).map_err(|error| {
             let location = error.span.and_then(|span| sources.location(span));
             let diagnostic = diagnostic(error);
             if let Some(location) = location {
@@ -559,7 +559,7 @@ impl BladeEngine {
                 diagnostic
             }
         })?;
-        Ok(())
+        Ok((program, sources))
     }
 
     pub(crate) fn live_view_loader<'a>(

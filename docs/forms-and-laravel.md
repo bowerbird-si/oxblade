@@ -62,12 +62,17 @@ ancestors. Includes still use the renderer’s search order, so a finite lookup 
 a cycle can resolve normally. Paths that cannot be represented in UTF-8 are diagnosed
 instead of being silently dropped.
 
-Both commands use the same targets: physical files found by the walk and the live
-finder's winners for the discovered names. They count files by device and inode on
-Unix and by canonical path elsewhere. `blade:check` checks each file once.
-`blade:cache` compiles the same files and warms additional finder-selected path
-aliases. Names not discovered by the walk, such as deeper cycle aliases, can still
-be compiled on demand.
+Both commands use the same targets. They walk the configured roots and the live
+finder's roots for known namespaces, even if a namespace was rebound after the Blade
+provider registered it. They also follow statically resolvable includes, layouts and
+components through the live finder, including dependencies outside the initial roots.
+Laravel 0.2 does not expose a namespace list. For externally registered namespaces
+that are not referenced by another template, use `catalogue_view` to seed discovery.
+Names computed only at runtime can still be compiled on demand.
+
+The commands count files by device and inode on Unix and by canonical path elsewhere.
+`blade:check` checks each file once. `blade:cache` compiles the same files and warms
+additional finder-selected path aliases.
 
 ## Forms, CSRF, method spoofing and validation errors
 
