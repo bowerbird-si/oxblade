@@ -7,7 +7,7 @@ use crate::{
     extend::DirectiveOutput,
     region::{
         Prologue, Region, RegionMode, RegionPrologue, RegionSelection, RegionState, RenderedBody,
-        TrustedViewKey, source_revision,
+        TrustedViewKey, invalid_selection, source_revision,
     },
     value::check_owned_layer,
 };
@@ -319,10 +319,6 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         }
         error
     }
-}
-
-fn invalid_selection() -> Error {
-    Error::new(ErrorKind::Load, "missing or stale region selection", None)
 }
 
 #[cfg(test)]

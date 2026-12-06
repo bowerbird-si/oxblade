@@ -20,9 +20,13 @@ use crate::{
     extend::{DirectiveArgs, DirectiveOutput, EvaluatedDirectiveArgs},
     loader::{CompileConfig, Loader, Source},
     render::Renderer,
-    span::Span,
+    span::{SourceMap, Span},
     value::{Value, ValueMap, check_owned_layer},
 };
+
+mod descriptor;
+
+pub use descriptor::SelectionDescriptor;
 
 /// A stable identity for a package's compiler extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -115,12 +119,12 @@ pub(crate) struct BoundRegion {
     pub(crate) root_lookup: bool,
 }
 
-/// An expansion unit already spent before an adapter prepared the renderer.
+/// An expansion unit already spent before adapter region preparation.
 #[doc(hidden)]
 pub struct RegionEntry(RenderBudget);
 
 impl RegionEntry {
-    /// Charges the entry against the budget that will run the region.
+    /// Charges the entry against the region operation’s budget.
     pub fn charge(budget: RenderBudget) -> Result<Self> {
         budget.charge_expansion(1)?;
         Ok(Self(budget))
@@ -173,6 +177,39 @@ impl RegionEntry {
             ));
         }
         Ok(budget.inherit_ceiling(&self.0))
+    }
+
+    /// Revalidates a trusted descriptor after the adapter charged the entry.
+    #[doc(hidden)]
+    pub fn remint<L: Loader>(
+        self,
+        environment: &Environment<L>,
+        descriptor: &SelectionDescriptor,
+    ) -> Result<RegionSelection> {
+        let mut limits = environment.limits();
+        limits.expansion = limits
+            .expansion
+            .checked_sub(1)
+            .ok_or_else(|| LimitDiagnostic::Expansion.error(None))?;
+        let (budget, _) = environment.prepare_budget(Some(&self.0.with_ceiling(limits)), limits);
+        environment.remint_region_selection(descriptor, &budget)
+    }
+
+    /// Checks a live bound selection after the adapter charged the preflight entry.
+    #[doc(hidden)]
+    pub fn check_selection<L: Loader>(
+        self,
+        environment: &Environment<L>,
+        selection: &RegionSelection,
+    ) -> Result<()> {
+        if !environment
+            .region_identity
+            .is_some_and(|identity| selection.belongs_to(identity))
+        {
+            return Err(invalid_selection());
+        }
+        let descriptor = selection.descriptor().ok_or_else(invalid_selection)?;
+        self.remint(environment, &descriptor).map(drop)
     }
 
     /// Consumes the opaque entry and renders only the selected region.
@@ -375,6 +412,7 @@ impl<'r, 'a> Region<'r, 'a> {
     /// Use this accessor for Laravel selected updates. The directly registered
     /// Blade engine issues bound selectors during explicit response renders,
     /// eligible replays and selected updates, not ordinary views or pagination.
+    /// Use [RegionSelection::descriptor] to save it across engine lifetimes.
     /// Core environments can opt in with [EnvironmentBuilder::bind_region_selections].
     pub fn bound_selection(&self) -> Option<&RegionSelection> {
         self.bound_selection
@@ -570,6 +608,72 @@ impl<L: Loader> Environment<L> {
         self.extensions.region_scopes.get(kind)
     }
 
+    fn remint_region_selection(
+        &self,
+        descriptor: &SelectionDescriptor,
+        budget: &RenderBudget,
+    ) -> Result<RegionSelection> {
+        let _depth = budget.enter_view(None)?;
+        budget.charge_work(1)?;
+        budget.charge_work(descriptor.view.len())?;
+        let identity = self
+            .region_identity
+            .filter(|identity| identity.matches(*identity))
+            .ok_or_else(invalid_selection)?;
+        let view = self
+            .extensions
+            .region_views
+            .get(descriptor.view.as_ref())
+            .ok_or_else(invalid_selection)?;
+        let config = &self.directives.compile_config;
+        if self.is_plain_text() != descriptor.plain_text
+            || config.selection_identity() != descriptor.config
+        {
+            return Err(invalid_selection());
+        }
+        let source = self
+            .loader
+            .load_region_source(view, descriptor.root_lookup)
+            .map_err(remint_error)?;
+        budget.charge_work(source.name.len())?;
+        budget.charge_work(source.text.len())?;
+        if source_revision(&source) != descriptor.source_revision {
+            return Err(invalid_selection());
+        }
+        let program = self
+            .compile_source(&source, &mut SourceMap::new())
+            .map_err(remint_error)?;
+        if program.revision != Some((descriptor.source_revision, descriptor.revision)) {
+            return Err(invalid_selection());
+        }
+        let syntax = &program
+            .regions
+            .entry(descriptor.entry)
+            .ok_or_else(invalid_selection)?
+            .syntax;
+        if syntax.kind != *descriptor.kind
+            || (syntax.opener.start, syntax.opener.end) != descriptor.opener
+            || (syntax.closer.start, syntax.closer.end) != descriptor.closer
+        {
+            return Err(invalid_selection());
+        }
+        Ok(RegionSelection {
+            bound: Some(BoundRegion {
+                identity,
+                plain_text: descriptor.plain_text,
+                root_lookup: descriptor.root_lookup,
+            }),
+            view: TrustedViewKey(Arc::clone(view)),
+            source_revision: descriptor.source_revision,
+            revision: descriptor.revision,
+            kind: Arc::clone(&descriptor.kind),
+            entry: descriptor.entry,
+            config: config.clone(),
+            opener: descriptor.opener,
+            closer: descriptor.closer,
+        })
+    }
+
     /// Reopens the trusted source and renders only the selected entry.
     ///
     /// Missing, stale, and invalid selections are load errors. This never falls back to
@@ -603,6 +707,18 @@ impl<L: Loader> Environment<L> {
         let budget = self.render_budget(Some(&budget.with_ceiling(limits)), limits);
         let request = RegionEntry::copy_request(request, budget)?;
         Renderer::new(self, &request).render_region(selection, state, true)
+    }
+}
+
+pub(crate) fn invalid_selection() -> Error {
+    Error::new(ErrorKind::Load, "missing or stale region selection", None)
+}
+
+fn remint_error(error: Error) -> Error {
+    if error.kind == ErrorKind::Limit {
+        error
+    } else {
+        invalid_selection()
     }
 }
 
@@ -657,6 +773,97 @@ mod tests {
             first.remaining_expansion() + 1,
             second.remaining_expansion()
         );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn remint_rejects_a_different_catalogued_view_kind_or_entry() {
+        let text =
+            "@part()<b>one</b>@endpart @part()<b>two</b>@endpart @other()<b>three</b>@endother";
+        let (send, receive) = std::sync::mpsc::channel();
+        let configure = |loader, send: std::sync::mpsc::Sender<SelectionDescriptor>| {
+            Environment::builder(loader)
+                .region_view("page")
+                .region_view("other")
+                .region_fn(
+                    "other",
+                    "endother",
+                    Registration::new("test.other", "1"),
+                    |_| Ok(()),
+                )
+                .unwrap()
+                .region_fn(
+                    "part",
+                    "endpart",
+                    Registration::new("test.part", "1"),
+                    move |region| {
+                        send.send(region.bound_selection().unwrap().descriptor().unwrap())
+                            .unwrap();
+                        Ok(())
+                    },
+                )
+                .unwrap()
+                .bind_region_selections()
+                .build()
+        };
+        let loader = crate::loader::MemoryLoader::new()
+            .view("page", text)
+            .view("other", text);
+        configure(loader.clone(), send.clone())
+            .render("page", ValueMap::new())
+            .unwrap();
+        let descriptor = receive.recv().unwrap();
+        let env = configure(loader, send);
+        let budget = RenderBudget::new(Default::default());
+        let remint = |descriptor: &SelectionDescriptor| {
+            RegionEntry::charge(budget.clone())
+                .unwrap()
+                .remint(&env, descriptor)
+        };
+        let selection = remint(&descriptor).unwrap();
+        let check = |selection: &RegionSelection| {
+            RegionEntry::charge(budget.clone())
+                .unwrap()
+                .check_selection(&env, selection)
+        };
+        assert!(check(&selection).is_ok());
+        for invalid in [
+            RegionSelection {
+                kind: "other".into(),
+                ..selection.clone()
+            },
+            RegionSelection {
+                entry: 1,
+                ..selection.clone()
+            },
+        ] {
+            let error = check(&invalid).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Load);
+            assert_eq!(error.message, "missing or stale region selection");
+        }
+        for altered in [
+            SelectionDescriptor {
+                view: "other".into(),
+                ..descriptor.clone()
+            },
+            SelectionDescriptor {
+                kind: "other".into(),
+                ..descriptor.clone()
+            },
+            SelectionDescriptor {
+                entry: 1,
+                ..descriptor.clone()
+            },
+            SelectionDescriptor {
+                entry: 99,
+                ..descriptor.clone()
+            },
+        ] {
+            let decoded = SelectionDescriptor::from_trusted_bytes(&altered.to_bytes()).unwrap();
+            let error = remint(&decoded).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Load);
+            assert_eq!(error.message, "missing or stale region selection");
+        }
     }
 
     #[test]

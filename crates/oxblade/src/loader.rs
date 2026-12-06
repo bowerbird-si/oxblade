@@ -50,6 +50,88 @@ struct CompileSettings {
 }
 
 impl CompileConfig {
+    // Unlike Rust's Hash stream, this digest is independent of platform and toolchain.
+    pub(crate) fn selection_identity(&self) -> [u8; 32] {
+        use crate::region::hash_field;
+
+        fn sequence<T>(
+            hash: &mut blake3::Hasher,
+            items: impl ExactSizeIterator<Item = T>,
+            mut field: impl FnMut(&mut blake3::Hasher, T),
+        ) {
+            hash.update(&(items.len() as u64).to_le_bytes());
+            for item in items {
+                field(hash, item);
+            }
+        }
+
+        let CompileSettings {
+            tag_namespaces,
+            block_directives,
+            lazy_blocks,
+            inline_directives,
+            conditions,
+            component_tags_disabled,
+            regions,
+            template_directives,
+            prepare_hooks,
+            precompiler_hooks,
+            input_revision,
+        } = self.0.as_ref();
+        let mut hash = blake3::Hasher::new_derive_key("oxblade region compile configuration v1");
+        let pair = |hash: &mut blake3::Hasher, (key, value): (&String, &String)| {
+            hash_field(hash, key.as_bytes());
+            hash_field(hash, value.as_bytes());
+        };
+        sequence(&mut hash, tag_namespaces.iter(), pair);
+        sequence(&mut hash, block_directives.iter(), pair);
+        sequence(&mut hash, lazy_blocks.iter(), |hash, name| {
+            hash_field(hash, name.as_bytes());
+        });
+        sequence(
+            &mut hash,
+            inline_directives.iter(),
+            |hash, (name, newline)| {
+                hash_field(hash, name.as_bytes());
+                hash.update(&[u8::from(*newline)]);
+            },
+        );
+        sequence(&mut hash, conditions.iter(), |hash, name| {
+            hash_field(hash, name.as_bytes());
+        });
+        hash.update(&[u8::from(*component_tags_disabled)]);
+        sequence(
+            &mut hash,
+            regions.iter(),
+            |hash, (open, (close, registration))| {
+                hash_field(hash, open.as_bytes());
+                hash_field(hash, close.as_bytes());
+                hash_field(hash, registration.id().as_bytes());
+                hash_field(hash, registration.version().as_bytes());
+                hash.update(&[u8::from(registration.early_completion_allowed())]);
+            },
+        );
+        sequence(
+            &mut hash,
+            template_directives.iter(),
+            |hash, (name, text)| {
+                hash_field(hash, name.as_bytes());
+                hash_field(hash, text.as_bytes());
+            },
+        );
+        let hook = |hash: &mut blake3::Hasher, &(id, version): &(&str, &str)| {
+            hash_field(hash, id.as_bytes());
+            hash_field(hash, version.as_bytes());
+        };
+        sequence(&mut hash, prepare_hooks.iter(), hook);
+        sequence(&mut hash, precompiler_hooks.iter(), hook);
+        hash.update(&[u8::from(input_revision.is_some())]);
+        if let Some(revision) = input_revision {
+            hash.update(revision);
+        }
+        *hash.finalize().as_bytes()
+    }
+
     /// Returns whether this configuration uses the default compilation settings.
     pub fn is_default(&self) -> bool {
         *self.0 == CompileSettings::default()

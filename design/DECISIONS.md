@@ -230,3 +230,5 @@ reason.
   See [WP67](decisions/wp67.md).
 - **2026-12-06, WP74.** Keep Markdown helpers on by default and let standalone builds omit their
   parser. See [WP74](decisions/wp74-markdown-feature.md).
+- **2026-12-06, WP75.** Re-mint bound region selections from authenticated mount descriptors.
+  See [WP75](decisions/wp75.md).

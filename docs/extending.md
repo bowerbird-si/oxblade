@@ -287,7 +287,27 @@ Register `BladeEngine` directly with `BladeServiceProvider`. `region.bound_selec
 
 `region.selection()` keeps its v0.3.3 behavior on every path, explicit responses included. It returns an unbound selector for trusted catalogue sources that an equivalent unbound core environment can reopen, while `render_region_with_request` rejects it with a load error. `EnvironmentBuilder::bind_region_selections()` applies only to standalone core environments; the Laravel adapter controls binding itself, so that setting does not enable bound selections in ordinary adapter renders.
 
-Call updates in the same application and remount if the engine is replaced. The selected callback receives the supplied request facts and host state instead of the original view's locals. Put the update's guard snapshot in `RequestContext::user` and attach an `Abilities` snapshot with `RequestContext::with_context_attachment` for subject-specific policy checks. The flat `RequestContext::abilities` map only answers global checks. Laravel-specific helpers such as `route()` still use the current application context. Forward a callback's request to keep its active budget, or use `RenderBudget::from_shared(&shared)` to draw from an existing shared allowance. Attaching a `RenderState` shares stacks and once keys. Missing, stale, and incompatible selections return a load error without falling back to a full render. Use `RenderedView::write_to` when inserting the result in HTML so any plain text is escaped.
+Call updates with a selection bound to the current application. Remount or re-mint if the engine is replaced. The selected callback receives the supplied request facts and host state instead of the original view's locals. Put the update's guard snapshot in `RequestContext::user` and attach an `Abilities` snapshot with `RequestContext::with_context_attachment` for subject-specific policy checks. The flat `RequestContext::abilities` map only answers global checks. Laravel-specific helpers such as `route()` still use the current application context. Forward a callback's request to keep its active budget, or use `RenderBudget::from_shared(&shared)` to draw from an existing shared allowance. Attaching a `RenderState` shares stacks and once keys. Missing, stale, and incompatible selections return a load error without falling back to a full render. Use `RenderedView::write_to` when inserting the result in HTML so any plain text is escaped.
+
+#### Re-mint a selection after a restart
+
+Use `region.bound_selection().and_then(RegionSelection::descriptor)` at mount time if an update may reach a different worker. The descriptor is a capability to enter the named region. Keep it in server-side state tied to the authenticated mount, or encode it with `to_bytes()` and authenticate those bytes as part of a signed snapshot. Call `SelectionDescriptor::from_trusted_bytes()` only after reading trusted storage or verifying the whole snapshot and its mount association. The format's checksum detects corruption, not forgery. Do not pass an unauthenticated request parameter to the decoder.
+
+```rust
+use oxblade::{engine::RequestContext, region::{RegionState, SelectionDescriptor}};
+use oxblade_laravel::{RenderedView, remint_region_selection, render_region_with_request};
+
+fn update_after_restart(
+    descriptor: &SelectionDescriptor,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+) -> laravel::Result<RenderedView> {
+    let selection = remint_region_selection(descriptor)?;
+    render_region_with_request(&selection, state, request)
+}
+```
+
+Re-minting works before the new worker has rendered any view. It checks the current trusted catalogue, defining source (including its resolved name and prepared revision), compile configuration and exact region. It does not evaluate expressions, run region callbacks or render the caller. If the selection is stale, remount. To share the cost of re-minting with the update or an enclosing render, pass its budget to `remint_region_selection_with_budget`. Re-minting does not reconstruct the mount's data or replace the host's authorization checks. See [Preflight before running actions](cookbook.md#preflight-before-running-actions) for live selections and action ordering.
 
 For selected updates, `"\0oxblade:context-attachments"` (with a leading NUL) is a reserved `RequestContext::context` key in 0.3.x. A selected update rejects an application value at that key instead of overwriting it. Ordinary renders, recipe replay, mail, and pagination do not use the reserved key. Use `RenderRecipe::with_region_request_context` when preparing a selected update from a recipe and `RenderRecipe::with_request_context` for ordinary replay. In 0.4, once `RequestContext` is `#[non_exhaustive]`, this becomes a private typed field.
 
