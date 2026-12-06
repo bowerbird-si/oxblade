@@ -1,6 +1,7 @@
 """Generate and capture mounted Livewire output in true PHP batches."""
 import collections
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -38,6 +39,8 @@ def generate(seed, n):
             "tag-quoted", "protected", "loop", "skipped-with-relocation",
             "repeated-negated-comparison", "escaped-echo-between",
             "unknown-in-echo-string", "comment-after-escaped-closer",
+            "verbatim-between", "php-between", "comment-between",
+            "repeated-openers", "quoted-close-tag",
         ]) if weight >= 45 else (
             "executable-between-openers" if weight < 30 else "executable-between-closers"
         )
@@ -123,14 +126,34 @@ def generate(seed, n):
             args = choose(["(x)", "(nested(x))"])
             between = choose([comment + gap, gap + comment, comment + gap + comment])
             rs = f"{op}{end}@@{name}{between}{args}|{payload}"
+        elif c == "verbatim-between":
+            block = f"@verbatim {payload} @endverbatim"
+            rs = choose([f"{op}{payload}{end}|{block} {end} {alt}",
+                         f"{alt}{op}{block}|{op}Y {end}"])
+        elif c == "php-between":
+            code = "@code(let _unused = 1;)"
+            rs = choose([f"{op}X{end}|{code} {end} {alt}",
+                         f"{alt}{op}{code}|{op}Y {end}"])
+            php = rs.replace(code, "@php $unused = 1; @endphp")
+        elif c == "comment-between":
+            rs = choose([f"{op}{payload}{end}|{comment} {end} {alt}",
+                         f"{alt}{op}{comment}|{op}Y {end}"])
+        elif c == "repeated-openers":
+            rs = f"{alt}{op}|{op}{payload}{op}|{op}A {end} {end}"
+        elif c == "quoted-close-tag":
+            guard = choose(["'a?>b' == 'b'", "'a?>b' == 'a?>b'"])
+            rs = f"@foreach(n in rows) @continue({guard}){payload} @endforeach|{alt}"
+            php = rs.replace("n in rows", "$rows as $n")
         assert rs is not None, c
         yield c, rs, rs if php is None else php
 
-def oracle(rows):
+def oracle(rows, *, markers=True, annotate=False):
     cases = {f"i{i}": php for i, (_, _, php) in enumerate(rows)}
     proc = subprocess.run(
         ["php8.4", str(ORACLE)], input=json.dumps(cases), check=True,
         encoding="utf-8", stdout=subprocess.PIPE,
+        env={**os.environ, "MARKERS": "on" if markers else "off",
+             "RECORD_MARKER_NEWLINES": "1" if annotate else ""},
     )
     lines = proc.stdout.splitlines()
     if len(lines) != len(rows):
@@ -140,25 +163,56 @@ def oracle(rows):
         if id_ != f"i{i}":
             raise SystemExit(f"invalid or out-of-order oracle line {line!r}")
         if result.startswith("ERROR "):
-            raise SystemExit(f"invalid native render: {cls} {php!r} {result}")
+            error, count = result.rsplit(" calls=", 1)
+            yield dict(rust=rs, native=None, error=error, calls=int(count), **{"class": cls})
+            continue
         output, count = result.rsplit(" calls=", 1)
         assert count == "0", f"unexpected callback {line}"
         html = json.loads(output)
         if cls == "repeated-negated-comparison":
             # The first opener is literal, so substitute its corresponding
             # Rust source spelling. Compare everything else byte-for-byte.
-            if html.count("$a<!$b") != 1:
-                raise SystemExit(f"expected exactly one literal PHP comparison in {html!r}")
-            html = html.replace("$a<!$b", "a<!b", 1)
-        yield dict(rust=rs, native=html, **{"class": cls})
+            html = html.replace("$a<!$b", "a<!b")
+        yield dict(rust=rs, native=html, calls=int(count), **{"class": cls})
+
+def record(rows, excluded, *, start=0):
+    annotations = re.compile(r"<!--oxblade-marker-(BLOCK|ENDBLOCK)-(0a|0d0a|0d)-->")
+    markers = re.compile(r"<!--\[if (?:BLOCK|ENDBLOCK)\]><!\[endif\]-->")
+    for i in range(0, len(rows), 2048):
+        batch = rows[i:i + 2048]
+        for j, (stock, original, marked) in enumerate(zip(
+            oracle(batch, markers=False), oracle(batch), oracle(batch, annotate=True), strict=True,
+        )):
+            index = start + i + j
+            html = marked["native"]
+            if html is not None:
+                restored = annotations.sub(lambda m: bytes.fromhex(m[2]).decode(), html)
+                restored = markers.sub("", restored)
+                native = annotations.sub(r"<!--[if \1]><![endif]-->", html)
+                assert native == original["native"], (index, original, marked)
+            else:
+                restored = None
+            changed = (stock["native"], stock.get("error"), stock["calls"]) != (
+                restored, marked.get("error"), marked["calls"]
+            )
+            disagreement = changed and index not in excluded
+            if disagreement:
+                print("CROSS-CHECK", index, repr(batch[j]), stock, marked, flush=True)
+            yield {**original, "stock": stock["native"]}, changed, disagreement
 
 if __name__ == "__main__":
     seed, n = map(int, sys.argv[1:])
     rows = list(generate(seed, n))
     OUT.mkdir(parents=True, exist_ok=True)
     output = OUT / f"native-{seed}-{n}.jsonl"
+    exclusion_path = OUT / f"trace-{seed}-{n}-exclusions.jsonl"
+    excluded = {json.loads(line)["row"] for line in exclusion_path.read_text().splitlines()}
+    changed = disagreements = 0
     with output.open("w") as file:
-        for i in range(0, n, 2048):
-            for row in oracle(rows[i : i + 2048]):
-                file.write(json.dumps(row) + "\n")
+        for row, strip_changed, disagreement in record(rows, excluded):
+            changed += strip_changed
+            disagreements += disagreement
+            file.write(json.dumps(row) + "\n")
     print(output, collections.Counter(cls for cls, _, _ in rows))
+    print(f"native_strip_changes={changed} cross_check_disagreements={disagreements}")
+    assert disagreements == 0

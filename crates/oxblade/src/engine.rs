@@ -1071,7 +1071,7 @@ impl<L: Loader> Environment<L> {
     ) -> Result<String> {
         self.with_view_layers(name, layers, request, |mut renderer, layers| {
             renderer.mint_bound_region_selections = false;
-            renderer.render(name, layers, None)
+            renderer.render_without_markers(name, layers)
         })
     }
 

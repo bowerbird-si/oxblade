@@ -284,8 +284,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let slots = mem::take(&mut self.slots);
         let component_data = mem::take(&mut self.component_data);
         let translation_replacements = self.translation_replacements.take();
-        let result = (|| {
-            let mut out = self.buffers.pop().unwrap_or_default();
+        let result = self.without_markers(|renderer| {
+            let mut out = renderer.buffers.pop().unwrap_or_default();
             out.region_output = true;
             let mut view = ViewState {
                 program: Some(owner),
@@ -293,18 +293,19 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 directive_source: Some(directive_source),
                 ..ViewState::default()
             };
-            let flow = self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
+            let flow = renderer.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
             out.region_output = false;
             if matches!(flow, Flow::Break(_) | Flow::Continue(_)) {
                 return Err(fault("break or continue crosses a region boundary"));
             }
-            self.finalize_view(out, view, body.layout_separator, &mut eval, flow)
+            renderer
+                .finalize_view(out, view, body.layout_separator, &mut eval, flow)
                 .map(|buffer| RenderedBody {
                     html: Html::new(buffer.text),
                     parents: buffer.parents,
-                    budget: self.budget.identity(),
+                    budget: renderer.budget.identity(),
                 })
-        })();
+        });
         self.translation_replacements = translation_replacements;
         self.component_data = component_data;
         self.slots = slots;

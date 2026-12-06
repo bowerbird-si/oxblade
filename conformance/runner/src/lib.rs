@@ -38,9 +38,12 @@ impl MarkersRenderer {
         {
             let html = String::from_utf8(html).map_err(|error| error.to_string())?;
             Ok(Expected::Html(
-                html.replace("<!--fixture-open-->", "")
-                    .replace("<!--fixture-close-->", "")
-                    .into_bytes(),
+                oxblade::extend::StructuralRender::strip_for_conformance(
+                    &html,
+                    "<!--fixture-open-->",
+                    "<!--fixture-close-->",
+                )
+                .into_bytes(),
             ))
         } else {
             Ok(result)
@@ -64,7 +67,11 @@ impl MarkersRenderer {
                     .budget
                     .take()
                     .unwrap_or_else(|| RenderBudget::new(Limits::default()))
-                    .with_extension(StructuralRender::new().markers(enabled)),
+                    .with_extension(
+                        StructuralRender::new()
+                            .markers(enabled)
+                            .annotate_marker_newlines(),
+                    ),
             );
         }
     }

@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [features]
-render = ["dep:oxblade", "dep:oxblade-laravel", "dep:jiff", "dep:serde"]
+render = ["dep:oxblade", "oxblade/conformance-markers", "dep:oxblade-laravel", "dep:jiff", "dep:serde"]
 
 [dependencies]
 oxblade-laravel = { path = "../../crates/oxblade-laravel", version = "0.3.5", optional = true }

@@ -57,6 +57,8 @@ impl Flow {
 struct Buffer {
     text: String,
     parents: Vec<usize>,
+    // Positions of actual marker writes, not lookalike authored comments.
+    markers: Vec<std::ops::Range<usize>>,
     // Only the active region body writes directly to this buffer. Captures and
     // separately rendered views always start with this flag unset.
     region_output: bool,
@@ -64,6 +66,10 @@ struct Buffer {
 
 impl Buffer {
     fn trim_view(&mut self) {
+        if !self.markers.is_empty() {
+            self.trim_past_markers();
+            return;
+        }
         let start = self.text.len() - self.text.trim_start_matches(php_space).len();
         if start == 0 {
             return;
@@ -74,11 +80,79 @@ impl Buffer {
         }
     }
 
+    fn trim_past_markers(&mut self) {
+        let mut deletions = Vec::new();
+        let mut total = 0;
+        let mut remove = |start, count| {
+            if count != 0 {
+                total += count;
+                deletions.push((start..start + count, total));
+            }
+        };
+        let mut cursor = 0;
+        for site in &self.markers {
+            let text = &self.text[cursor..site.start];
+            let trim = text.len() - text.trim_start_matches(php_space).len();
+            remove(cursor, trim);
+            if trim < text.len() {
+                cursor = self.text.len();
+                break;
+            }
+            cursor = site.end;
+        }
+        let rest = &self.text[cursor..];
+        remove(
+            cursor,
+            rest.len() - rest.trim_start_matches(php_space).len(),
+        );
+        if total == 0 {
+            return;
+        }
+
+        let rebase = |pos: usize| {
+            let next = deletions.partition_point(|(range, _)| range.end <= pos);
+            let removed = next
+                .checked_sub(1)
+                .map_or(0, |previous| deletions[previous].1);
+            let partial = deletions
+                .get(next)
+                .map_or(0, |(range, _)| pos.saturating_sub(range.start));
+            pos - removed - partial
+        };
+        for pos in &mut self.parents {
+            *pos = rebase(*pos);
+        }
+        for site in &mut self.markers {
+            *site = rebase(site.start)..rebase(site.end);
+        }
+        let mut at = 0;
+        let mut next = 0;
+        self.text.retain(|ch| {
+            if deletions
+                .get(next)
+                .is_some_and(|(range, _)| at == range.end)
+            {
+                next += 1;
+            }
+            let keep = !deletions
+                .get(next)
+                .is_some_and(|(range, _)| range.contains(&at));
+            at += ch.len_utf8();
+            keep
+        });
+    }
+
     fn append(&mut self, other: Self) {
         let offset = self.text.len();
         self.text.push_str(&other.text);
         self.parents
             .extend(other.parents.into_iter().map(|pos| pos + offset));
+        self.markers.extend(
+            other
+                .markers
+                .into_iter()
+                .map(|site| site.start + offset..site.end + offset),
+        );
     }
 
     fn append_reusing(&mut self, mut other: Self, buffers: &mut Vec<Self>) {
@@ -86,6 +160,12 @@ impl Buffer {
         self.text.push_str(&other.text);
         self.parents
             .extend(other.parents.drain(..).map(|pos| pos + offset));
+        self.markers.extend(
+            other
+                .markers
+                .drain(..)
+                .map(|site| site.start + offset..site.end + offset),
+        );
         other.text.clear();
         // Keep only small reusable buffers. Large captures are charged but should not
         // pin their peak capacity for the rest of the render.
@@ -113,6 +193,24 @@ struct Layout<'p> {
 
 use sections::SectionStore;
 use stacks::{OnceSite, StackContext, StackStore};
+
+thread_local! {
+    static MARKERS_SUPPRESSED: Cell<bool> = const { Cell::new(false) };
+}
+
+struct SuppressMarkers(bool);
+
+impl SuppressMarkers {
+    fn enter(enabled: bool) -> Option<Self> {
+        enabled.then(|| Self(MARKERS_SUPPRESSED.replace(true)))
+    }
+}
+
+impl Drop for SuppressMarkers {
+    fn drop(&mut self) {
+        MARKERS_SUPPRESSED.set(self.0);
+    }
+}
 
 pub(crate) struct Renderer<'e, 'a, L> {
     pub(crate) mint_bound_region_selections: bool,
@@ -156,7 +254,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             !env.plain_text
                 && request
                     .extension::<crate::extend::StructuralRender>()
-                    .is_some_and(|flags| flags.markers)
+                    .is_some_and(|flags| flags.markers && !MARKERS_SUPPRESSED.get())
         });
         Self {
             env,
@@ -218,6 +316,15 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(self
             .callback_request_owner(inherit_local)?
             .map_or(self.request, Rc::as_ref))
+    }
+
+    pub(crate) fn render_without_markers(
+        mut self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+    ) -> Result<String> {
+        let _scope = SuppressMarkers::enter(self.marker_config.take().is_some());
+        self.render(name, layers, None)
     }
 
     pub(crate) fn render(
@@ -489,12 +596,21 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 if before > cursor {
                     self.write(out, &text[cursor..before])?;
                 }
-                if let Some((kind, span)) = edit.marker {
-                    let bytes = match kind {
+                if let Some(marker) = edit.marker {
+                    let bytes = match marker.kind {
                         MarkerKind::Open => &config.open,
                         MarkerKind::Close => &config.close,
                     };
-                    self.marker(out, bytes, span)?;
+                    self.marker(out, bytes, marker.span)?;
+                    #[cfg(any(test, feature = "conformance-markers"))]
+                    if let Some(newline) = marker.consumed_newline
+                        && self
+                            .request
+                            .extension::<crate::extend::StructuralRender>()
+                            .is_some_and(|flags| flags.annotate_marker_newlines)
+                    {
+                        self.marker(out, newline.annotation(), marker.span)?;
+                    }
                 }
                 cursor = cursor.max(edit.span.end as usize - start);
             }
@@ -505,12 +621,6 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             program.structural.placement(node)
         });
         if let Some(span) = placement.open {
-            if let Some(prefix) = state
-                .program
-                .and_then(|program| program.structural.open_prefix(node))
-            {
-                self.write(out, prefix)?;
-            }
             self.marker(out, &config.open, span)?;
         }
         let flow = self.node(node, eval, state, out)?;
@@ -520,13 +630,6 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             _ => None,
         };
         if let Some(span) = close {
-            if flow == Flow::Normal
-                && let Some(prefix) = state
-                    .program
-                    .and_then(|program| program.structural.close_prefix(node))
-            {
-                self.write(out, prefix)?;
-            }
             self.marker(out, &config.close, span)?;
         }
         Ok(flow)
@@ -536,7 +639,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         self.budget
             .charge_work(text.len().saturating_add(1))
             .and_then(|()| self.write(out, text))
-            .map_err(|error| at(error, span))
+            .map_err(|error| at(error, span))?;
+        let end = out.text.len();
+        out.markers.push(end - text.len()..end);
+        Ok(())
     }
 
     fn node<'p>(
@@ -913,6 +1019,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(Flow::Normal)
     }
 
+    // PR 1 emits markers only into response output. Captures used as data
+    // must keep stock bytes until they can carry marker sites separately.
+    pub(crate) fn without_markers<T>(&mut self, render: impl FnOnce(&mut Self) -> T) -> T {
+        let marker_config = self.marker_config.take();
+        let _scope = SuppressMarkers::enter(marker_config.is_some());
+        let result = render(self);
+        self.marker_config = marker_config;
+        result
+    }
+
     fn capture<'p>(
         &mut self,
         nodes: &'p [Node],
@@ -920,7 +1036,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         state: &mut ViewState<'a, 'p>,
     ) -> Result<(Buffer, Flow)> {
         let mut captured = Buffer::default();
-        let flow = self.scoped_nodes(nodes, eval, state, &mut captured)?;
+        let flow = self
+            .without_markers(|renderer| renderer.scoped_nodes(nodes, eval, state, &mut captured))?;
         Ok((captured, flow))
     }
 
@@ -1047,6 +1164,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             &self.budget,
             self.stack_depth(offset),
             self.env.options.double_encode,
+            self.marker_config.is_some(),
         )
     }
 

@@ -32,7 +32,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         source: Source,
         mut eval: Evaluator<'a>,
     ) -> Result<String> {
-        self.view(&source, &mut eval, None, None)
+        self.without_markers(|renderer| renderer.view(&source, &mut eval, None, None))
             .map(|buffer| buffer.text)
             .map_err(|error| self.diagnostic(error))
     }
@@ -93,7 +93,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let mut eval = self
             .env
             .evaluator(layers, self.request, self.budget.clone());
-        self.named_view(name, &source, &mut eval, None, None)
+        self.without_markers(|renderer| renderer.named_view(name, &source, &mut eval, None, None))
             .map_err(|error| self.diagnostic(error))?;
         self.sections
             .take_output(&self.budget)
@@ -160,8 +160,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .env
             .evaluator(layers, self.request, self.budget.clone());
         let entries = eval.entries(items)?;
-        self.each_values((name, binding), entries, empty, &mut eval, &mut out, None)
-            .map_err(|error| self.diagnostic(error))?;
+        self.without_markers(|renderer| {
+            renderer.each_values((name, binding), entries, empty, &mut eval, &mut out, None)
+        })
+        .map_err(|error| self.diagnostic(error))?;
         Ok(out.text)
     }
 

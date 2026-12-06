@@ -168,7 +168,7 @@ compare the published v0.3.3 release with this checkout. The harness shares the
 fixture adapter and checks every conformance case and the WP66 marker seeds
 without registration and with registration under default, explicitly disabled,
 and enabled requests. The enabled comparison removes only the fixture marker
-comments and pins the exact spaces preserved when an initial comment prevents
-Blade from trimming the start of a view. Successful unregistered corpus cases also compare the minimum work
+comments and restores the one LF, CRLF or CR consumed at a recorded
+marker-injected PHP closing boundary. Successful unregistered corpus cases also compare the minimum work
 ceiling. The separate workspace keeps the registry copy out of the main workspace's package
 selection. Both copies can share one Cargo target directory.

@@ -1,17 +1,14 @@
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    ops::Range,
-};
+use std::{collections::HashMap, ops::Range};
 
 use super::{
     Mode, Token, TokenKind, argument_end, echo_delimiters,
     ends::{Ends, Scan},
-    newline_len, skip_horizontal, statement_name_end, take_while, word,
+    newline_len, skip_horizontal, take_while, word,
 };
 
 use crate::{
     ast::DirectiveName,
-    compile::structural::{LiteralMarker, MarkerKind, closer, opens},
+    compile::structural::{LiteralMarker, MarkerKind, MarkerNewline, closer, opens},
     span::Span,
 };
 
@@ -19,7 +16,6 @@ pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
     pub(crate) literal_markers: Vec<LiteralMarker>,
     pub(crate) removals: Vec<Span>,
-    pub(crate) earlier_closers: Vec<(Span, Span)>,
 }
 
 /// Work in precompiler order, not storage order after expansion. Blade deletes
@@ -27,15 +23,11 @@ pub(crate) struct StructuralEligibility {
 pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> StructuralEligibility {
     let mut text = Vec::new();
     let mut offsets = Vec::with_capacity(tokens.len());
-    let mut closer_spellings = HashSet::new();
     for token in tokens {
         offsets.push(text.len());
         let Some(bytes) = token.span.slice(source).map(str::as_bytes) else {
             continue;
         };
-        if matches!(&token.kind, TokenKind::Directive(name, None) if closer(name)) {
-            closer_spellings.insert(bytes);
-        }
         match &token.kind {
             TokenKind::Comment => {}
             TokenKind::Verbatim(_)
@@ -64,11 +56,9 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
     let mut ranges = ignored.iter().peekable();
     let mut tag = TagInterior::default();
     let mut directives = Vec::with_capacity(tokens.len());
-    let mut literal_markers = Vec::new();
+    let mut literal_markers: Vec<LiteralMarker> = Vec::new();
     let mut removals = Vec::new();
-    let mut close_boundary = None;
-    let mut earlier_closers = Vec::new();
-    let mut preceding_closers = HashMap::new();
+    let mut close_boundary: Option<(usize, Option<usize>)> = None;
     let mut segment_start = 0;
     let mut previous_end = 0;
     for (index, token) in tokens.iter().enumerate() {
@@ -78,18 +68,9 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
             // Generated chunks were lexed independently. Do not infer word
             // adjacency or relocate a spelling across a source gap.
             segment_start = start;
-            preceding_closers.clear();
             close_boundary = None;
         }
         previous_end = token.span.end;
-        let is_escaped_echo = escaped_echo(source, token);
-        if matches!(
-            token.kind,
-            TokenKind::Php(_) | TokenKind::RawPhp(_) | TokenKind::Code(_) | TokenKind::Tag(_)
-        ) || (matches!(token.kind, TokenKind::Escaped { .. }) && !is_escaped_echo)
-        {
-            preceding_closers.clear();
-        }
         let mut eligible = false;
         for at in start..end {
             while ranges.peek().is_some_and(|(_, end)| *end <= at) {
@@ -103,37 +84,14 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                     token.span.start + (to - start) as u32,
                 )
             };
-            if let Some((boundary, trim)) = close_boundary
+            if let Some((boundary, Some(marker))) = close_boundary
                 && at == boundary
             {
-                if trim {
-                    let len = newline_len(&text[at..end]);
-                    if len != 0 {
-                        removals.push(source_span(at, at + len));
-                    }
-                }
-                // The marker closes a PHP block. Blade compiles the remaining
-                // inline HTML separately, so a preceding directive name no
-                // longer prevents this escape from being discovered.
-                if token.kind == TokenKind::Text
-                    && text[at..].starts_with(b"@@")
-                    && text.get(at + 2).copied().is_some_and(word)
-                {
-                    removals.push(source_span(at, at + 1));
-                    let name_end = statement_name_end(&text, at + 2);
-                    let args_at = skip_horizontal(&text, name_end);
-                    if args_at != name_end
-                        && text.get(args_at) == Some(&b'(')
-                        && argument_end(&text, args_at, Mode::Template).is_some()
-                    {
-                        remove_escape_gap(
-                            tokens,
-                            &offsets,
-                            index,
-                            name_end..args_at,
-                            &mut removals,
-                        );
-                    }
+                let len = newline_len(&text[at..end]);
+                if len != 0 {
+                    removals.push(source_span(at, at + len));
+                    literal_markers[marker].consumed_newline =
+                        Some(MarkerNewline::from_bytes(&text[at..at + len]));
                 }
             }
             if text[at] == b'@' {
@@ -145,31 +103,9 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                     eligible = outside && !word_adjacent && !escaped;
                     let kind = marker_kind(name, args.is_some());
                     if eligible && kind == Some(MarkerKind::Close) {
-                        close_boundary = Some((end, false));
-                        if let Some(&first) = preceding_closers.get(&text[start..end]) {
-                            earlier_closers.push((first, token.span));
-                        }
-                    }
-                    preceding_closers.clear();
-                } else if word_adjacent && token.kind == TokenKind::Text {
-                    let name_end = statement_name_end(&text[..end], at + 1);
-                    let spelling = &text[at..name_end];
-                    if closer_spellings.contains(spelling) {
-                        preceding_closers
-                            .entry(spelling)
-                            .or_insert_with(|| source_span(at, name_end));
+                        close_boundary = Some((end, None));
                     }
                 } else if !word_adjacent && !escaped {
-                    if matches!(token.kind, TokenKind::Text | TokenKind::Echo(..))
-                        || is_escaped_echo
-                    {
-                        let name_at = at + 1 + usize::from(text.get(at + 1) == Some(&b'@'));
-                        if text.get(name_at).copied().is_some_and(word) {
-                            // Blade compiles statements before echoes. Even an
-                            // unknown statement inside an echo advances its cursor.
-                            preceding_closers.clear();
-                        }
-                    }
                     let marker = if close_boundary.is_some_and(|(boundary, _)| at == boundary + 1)
                         && previous == Some(b'@')
                         && (token.kind == TokenKind::Text
@@ -199,7 +135,7 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                                     LiteralMarker {
                                         span,
                                         kind: MarkerKind::Close,
-                                        relocated_from: None,
+                                        consumed_newline: None,
                                     },
                                     boundary,
                                 )
@@ -214,7 +150,7 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
                         && outside
                     {
                         if marker.kind == MarkerKind::Close {
-                            close_boundary = Some((boundary, true));
+                            close_boundary = Some((boundary, Some(literal_markers.len())));
                         }
                         literal_markers.push(marker);
                     }
@@ -228,47 +164,7 @@ pub(crate) fn structural_eligibility(source: &str, tokens: &[Token]) -> Structur
         directives,
         literal_markers,
         removals,
-        earlier_closers,
     }
-}
-
-// Comments were deleted before statement matching. Map the gap back to its
-// original text tokens, but do not cross independently lexed source chunks.
-fn remove_escape_gap(
-    tokens: &[Token],
-    offsets: &[usize],
-    escape: usize,
-    gap: Range<usize>,
-    removals: &mut Vec<Span>,
-) {
-    let last = offsets.partition_point(|&offset| offset <= gap.end) - 1;
-    if tokens[escape..=last].windows(2).any(|pair| {
-        pair[0].span.end != pair[1].span.start || pair[0].span.file != pair[1].span.file
-    }) {
-        return;
-    }
-    let first = offsets.partition_point(|&offset| offset <= gap.start) - 1;
-    for (part, token) in tokens.iter().enumerate().take(last + 1).skip(first) {
-        let start = offsets[part];
-        let from = gap.start.max(start);
-        let to = offsets
-            .get(part + 1)
-            .copied()
-            .unwrap_or(gap.end)
-            .min(gap.end);
-        if from < to && token.kind == TokenKind::Text {
-            removals.push(Span::new(
-                token.span.file,
-                token.span.start + (from - start) as u32,
-                token.span.start + (to - start) as u32,
-            ));
-        }
-    }
-}
-
-pub(crate) fn escaped_echo(source: &str, token: &Token) -> bool {
-    matches!(&token.kind, TokenKind::Escaped { head, .. }
-        if head.slice(source).is_some_and(|head| echo_delimiters(head.as_bytes()).is_some()))
 }
 
 fn marker_kind(name: &DirectiveName, has_args: bool) -> Option<MarkerKind> {
@@ -363,7 +259,7 @@ struct Relocations<'a> {
 
 struct Pending<'a> {
     kind: MarkerKind,
-    spellings: HashMap<&'a [u8], VecDeque<Span>>,
+    spellings: HashMap<&'a [u8], usize>,
 }
 
 #[derive(Default)]
@@ -383,7 +279,8 @@ impl<'a> Relocations<'a> {
             }
             _ => spelling,
         };
-        self.by_name
+        *self
+            .by_name
             .entry(&spelling[..name_end])
             .or_insert_with(|| Pending {
                 kind,
@@ -391,8 +288,7 @@ impl<'a> Relocations<'a> {
             })
             .spellings
             .entry(full)
-            .or_default()
-            .push_back(span);
+            .or_default() += 1;
     }
 
     fn take_match(
@@ -436,8 +332,8 @@ impl<'a> Relocations<'a> {
         );
         let pending = matches.spellings.get_mut(spelling)?;
         let kind = matches.kind;
-        let relocated_from = pending.pop_front();
-        if pending.is_empty() {
+        *pending -= 1;
+        if *pending == 0 {
             matches.spellings.remove(spelling);
         }
         if matches.spellings.is_empty() {
@@ -449,7 +345,7 @@ impl<'a> Relocations<'a> {
             LiteralMarker {
                 span,
                 kind,
-                relocated_from,
+                consumed_newline: None,
             },
             body,
         ))

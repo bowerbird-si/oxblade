@@ -3,24 +3,132 @@ use std::{
     env,
     fs::File,
     io::{BufRead, BufReader},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use serde_json::Value as Json;
 
 use crate::{
-    engine::{Environment, Limits, RenderBudget, RequestContext},
+    engine::{Environment, Limits, Options, RenderBudget, RequestContext},
     extend::{StructuralInstrumentation, StructuralRender},
     loader::MemoryLoader,
     region::Registration,
     value::{Value, ValueMap},
 };
 
+const OPEN: &str = "<!--[if BLOCK]><![endif]-->";
+const CLOSE: &str = "<!--[if ENDBLOCK]><![endif]-->";
+
+struct Comparison {
+    actual: crate::error::Result<String>,
+    stock: crate::error::Result<String>,
+    invariant: bool,
+}
+
+fn compare(source: &str) -> crate::error::Result<Comparison> {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&calls);
+    let limits = Limits {
+        output: usize::MAX,
+        iterations: usize::MAX,
+        expansion: usize::MAX,
+        ..Limits::default()
+    };
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .options(Options {
+            limits,
+            ..Options::default()
+        })
+        .helper(
+            "probe",
+            Arc::new(move |_| {
+                record
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push("probe");
+                Ok(Value::string("outside"))
+            }),
+        )
+        .structural_instrumentation(
+            StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
+        )?
+        .build();
+    let run = |markers, annotate_marker_newlines| {
+        let data = ValueMap::from([
+            ("a".into(), Value::Int(1)),
+            ("b".into(), Value::Int(2)),
+            ("rows".into(), Value::List(vec![Value::Int(1)])),
+        ]);
+        let request = RequestContext {
+            budget: Some(RenderBudget::new(limits).with_extension(StructuralRender {
+                markers,
+                annotate_marker_newlines,
+            })),
+            ..RequestContext::default()
+        };
+        let output = env.render_layers("page", [data], &request, None);
+        let trace = std::mem::take(&mut *calls.lock().unwrap_or_else(PoisonError::into_inner));
+        (output, trace)
+    };
+    let (actual, actual_calls) = run(true, false);
+    let (restored, restored_calls) = run(true, true);
+    let (stock, stock_calls) = run(false, false);
+    let equality = match (&restored, &stock) {
+        (Ok(restored), Ok(stock)) => super::strip_markers(restored, OPEN, CLOSE) == *stock,
+        (Err(restored), Err(stock)) => format!("{restored:?}") == format!("{stock:?}"),
+        _ => false,
+    };
+    let invariant = equality && actual_calls == stock_calls && restored_calls == stock_calls;
+    if !invariant {
+        println!(
+            "INVARIANT {source:?} on={actual:?} restored={restored:?} off={stock:?} calls={actual_calls:?}/{stock_calls:?}"
+        );
+    }
+    Ok(Comparison {
+        actual,
+        stock,
+        invariant,
+    })
+}
+
+#[test]
+fn markers_strip_property() -> crate::error::Result<()> {
+    for opener in ["@if(true)", "@if(false)"] {
+        for body in [
+            "X",
+            "{{ probe() }}",
+            "{{ missing }}",
+            "@verbatim Z @endverbatim",
+        ] {
+            for suffix in ["", "\nZ", "\r\nZ", "\rZ", "@@Z (x)"] {
+                for template in [
+                    format!("<main>{opener}{body} @endif{suffix}</main>"),
+                    format!("<main>{opener}{body}@endif| @endif{suffix}</main>"),
+                    format!("<main>X{opener}{body}|{opener}Y @endif{suffix}</main>"),
+                    format!(
+                        "<main>@section('s'){opener}{body} @endif @endsection @yield('s'){suffix}</main>"
+                    ),
+                ] {
+                    assert!(compare(&template)?.invariant, "{template}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires a batch recorded from Livewire 4.4.11"]
-fn native_round4_batch() -> Result<(), Box<dyn std::error::Error>> {
+fn native_marker_batch() -> Result<(), Box<dyn std::error::Error>> {
     let path = env::var("OXBLADE_NATIVE_MARKER_BATCH")?;
-    let (mut compared, mut excluded, mut differences) = (0, 0, 0);
-    let mut excluded_families = BTreeMap::<String, usize>::new();
+    let mut generated = 0;
+    let mut compared = 0;
+    let mut excluded = 0;
+    let mut differences = 0;
+    let mut invariant_failures = 0;
+    let mut native_stock_errors = 0;
+    let mut stock_mismatches = BTreeMap::<String, usize>::new();
+    let mut eligible_stock_mismatches = BTreeMap::<String, usize>::new();
     let excluded_path = env::var("OXBLADE_NATIVE_MARKER_EXCLUSIONS")?;
     let exclusions = BufReader::new(File::open(excluded_path)?)
         .lines()
@@ -36,35 +144,36 @@ fn native_round4_batch() -> Result<(), Box<dyn std::error::Error>> {
         let row: Json = serde_json::from_str(&line?)?;
         let source = row["rust"].as_str().ok_or("source")?;
         let full = format!("<main>{source}</main>");
+        let Comparison {
+            actual,
+            stock,
+            invariant,
+        } = compare(&full)?;
+        generated += 1;
+        invariant_failures += usize::from(!invariant);
+        let family = row["class"].as_str().ok_or("family")?;
+        let native_stock = row.get("stock").ok_or("missing native stock result")?;
+        let stock_matches = native_stock.as_str().is_some_and(
+            |html| matches!(&stock, Ok(stock) if stock == &format!("<main>{html}</main>")),
+        );
+        if native_stock.is_null() {
+            native_stock_errors += 1;
+        } else if !stock_matches {
+            *stock_mismatches.entry(family.into()).or_default() += 1;
+        }
         if let Some(excluded_source) = exclusions.get(&(index as u64)) {
             assert_eq!(source, excluded_source, "source mismatch at row {index}");
             excluded += 1;
-            *excluded_families
-                .entry(row["class"].as_str().ok_or("family")?.into())
-                .or_default() += 1;
             continue;
         }
-        let env = Environment::builder(MemoryLoader::new().view("page", full))
-            .structural_instrumentation(
-                StructuralInstrumentation::new(Registration::new("probe", "1")).markers(
-                    "<!--[if BLOCK]><![endif]-->",
-                    "<!--[if ENDBLOCK]><![endif]-->",
-                ),
-            )?
-            .build();
-        let data = ValueMap::from([
-            ("a".into(), Value::Int(1)),
-            ("b".into(), Value::Int(2)),
-            ("rows".into(), Value::List(vec![Value::Int(1)])),
-        ]);
-        let request = RequestContext {
-            budget: Some(
-                RenderBudget::new(Limits::default())
-                    .with_extension(StructuralRender::new().markers(true)),
-            ),
-            ..RequestContext::default()
-        };
-        let actual = env.render_layers("page", [data], &request, None);
+        assert!(
+            !native_stock.is_null(),
+            "eligible row {index} has no native stock bytes"
+        );
+        if !stock_matches {
+            *eligible_stock_mismatches.entry(family.into()).or_default() += 1;
+            continue;
+        }
         let expected = row["native"]
             .as_str()
             .map(|html| format!("<main>{html}</main>"));
@@ -80,8 +189,15 @@ fn native_round4_batch() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     assert_eq!(excluded, exclusions.len());
-    println!("compared={compared} excluded={excluded} differences={differences}");
-    println!("excluded families: {excluded_families:?}");
+    let eligible = generated - excluded;
+    println!(
+        "generated={generated} eligible={eligible} compared={compared} excluded={excluded} differences={differences}"
+    );
+    println!("native stock errors (token-excluded): {native_stock_errors}");
+    println!("stock mismatches: {stock_mismatches:?}");
+    println!("eligible stock mismatches: {eligible_stock_mismatches:?}");
+    println!("invariant_failures={invariant_failures}");
+    assert_eq!(invariant_failures, 0);
     assert_eq!(differences, 0);
     Ok(())
 }

@@ -340,7 +340,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .as_ref()
                 .map(|instance| instance.receiver(data.clone()));
             let flow = eval.with_component_binding(component, |eval| {
-                self.nodes(body, eval, state, &mut captured)
+                self.without_markers(|renderer| renderer.nodes(body, eval, state, &mut captured))
             });
             let mut slots = self.slots.pop().unwrap_or_default();
             let flow = flow?;
@@ -586,7 +586,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &mut ViewState<'a, 'p>,
     ) -> Result<Flow> {
         let mut captured = Buffer::default();
-        let flow = self.nodes(body, eval, state, &mut captured)?;
+        let flow =
+            self.without_markers(|renderer| renderer.nodes(body, eval, state, &mut captured))?;
         if flow == Flow::CompleteRegion {
             return Ok(flow);
         }

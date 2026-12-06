@@ -91,6 +91,7 @@ impl<L: Loader> Environment<L> {
                 sources,
                 &self.directives,
                 &self.extensions,
+                None,
                 false,
             )
             .map(|program| crate::parser::Parsed {

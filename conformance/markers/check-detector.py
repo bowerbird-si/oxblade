@@ -12,13 +12,21 @@ CASES = [
     ("@if(true)X@endif|{{ $probe() }} @endif Z", True),
     ("@if(true){{ $probe() }}@endif@@endif {{--c--}} (x)", True),
     ("@if(true){{ $probe() }} @endif @@endif {{--c--}} (x)", False),
-    ("X@if(false)Y|@if(false)Z @endif", False),
-    ("X@if(false)@{{ 'Y' }}|@if(false)Z @endif", False),
-    ("@if(false)X@endif|@{!! 'Y' !!} @endif Z", False),
+    ("X@if(false)Y|@if(false)Z @endif", True),
+    ("X@if(false)@{{ 'Y' }}|@if(false)Z @endif", True),
+    ("@if(false)X@endif|@{!! 'Y' !!} @endif Z", True),
     ("@if(false)X@endif|{{ '@unknown' }} @endif Z", False),
-    ("@if(true)@endif@@Z{{--c--}} (x)", False),
+    ("@if(true)@endif@@Z{{--c--}} (x)", True),
     ("@foreach($rows as $n) @continue($n == 1) @endforeach", False),
     ("@foreach($rows as $n) @break(2) @endforeach", False),
+    ("@foreach($rows as $n) @continue('a?>b' == 'b') @endforeach", False),
+    ("X@if(false)|@if(false)Y@if(false)|@if(false)A @endif @endif", True),
+    ("X@if(false){{ 'Y' }}|@if(false)Z @endif@@Z (x)", True),
+    ("@if(false)X@endif|@verbatim Y @endverbatim @endif Z", False),
+    ("@if(true)X@endif| @endif\nZ", False),
+    ("@if(true)X@endif| @endif\r\nZ", False),
+    ("@if(true)X@endif| @endif\rZ", False),
+    ("@if(true)X@endif| @endif", False),
 ]
 
 def invoke(script, data, **env):
@@ -45,3 +53,50 @@ assert json.loads(body) == (
     "@endif(x)<!--[if ENDBLOCK]><![endif]-->"
 ), on
 print("escaped closer: stock compile error and zero callbacks, native markers-on render and one callback")
+
+# These bytes were captured from the mounted oracle rather than generated
+# from the planner. The recording path restores only new marker-boundary
+# consumption, not the newline PHP already consumed on a stock directive.
+closer = "@if(true)X@endif| @endif"
+cases = {
+    "verbatim": "@if(false)X@endif|@verbatim Y @endverbatim @endif Z",
+    "repeated": "X@if(false)|@if(false)Y@if(false)|@if(false)A @endif @endif",
+    "escape": "X@if(false){{ 'Y' }}|@if(false)Z @endif@@Z (x)",
+    "quoted": "@foreach($rows as $n) @continue('a?>b' == 'b')X @endforeach",
+    "lf": closer + "\nZ",
+    "crlf": closer + "\r\nZ",
+    "cr": closer + "\rZ",
+    "eof": closer,
+}
+
+def recorded(mode, annotate=""):
+    result = {}
+    for line in invoke("native.php", json.dumps(cases), MARKERS=mode,
+                       RECORD_MARKER_NEWLINES=annotate).splitlines():
+        name, body = line.split(" ", 1)
+        html, calls = body.rsplit(" calls=", 1)
+        assert calls == "0", line
+        result[name] = json.loads(html)
+    return result
+
+old, native, annotated = recorded("off"), recorded("on"), recorded("on", "1")
+OPEN = "<!--[if BLOCK]><![endif]-->"
+CLOSE = "<!--[if ENDBLOCK]><![endif]-->"
+assert native["verbatim"] == OPEN+CLOSE+" Z" and old["verbatim"] == " Z"
+assert native["repeated"] == "X@if(false)|"+OPEN+CLOSE and old["repeated"] == "X"
+assert native["escape"] == "X@if(false)Y|"+OPEN+CLOSE+"@Z(x)" and old["escape"] == "X@@Z (x)"
+assert native["quoted"] == OPEN+" X "+CLOSE
+for case, newline in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")]:
+    assert old[case] == "X| @endif"+newline+"Z"
+    assert native[case] == OPEN+"X| @endif"+CLOSE+"Z"
+    assert annotated[case] == OPEN+"X| @endif<!--oxblade-marker-ENDBLOCK-"+newline.encode().hex()+"-->Z"
+assert native["eof"] == annotated["eof"] == OPEN+"X| @endif"+CLOSE
+print(f"{len(cases)} round-5 native byte fixtures passed")
+
+capture = "@section('s')@if(false)X @endif @endsection @hasSection('s'){{ $probe() }}@else EMPTY @endif"
+capture_trace = subprocess.run(
+    ["php8.4", str(HERE / "trace.php"), "corpus"], input=json.dumps(capture)+"\n",
+    encoding="utf-8", capture_output=True, check=True,
+)
+assert json.loads(capture_trace.stdout) == {"tokens": None, "capture": True}, capture_trace.stdout
+print("capture suppression is recorded independently of token exclusions")

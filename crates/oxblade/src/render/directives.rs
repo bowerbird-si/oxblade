@@ -340,6 +340,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &shared_budget,
                         self.stack_depth(0),
                         double_encode,
+                        self.marker_config.is_some(),
                     ),
                     plain_text: self.env.plain_text,
                     body_has_deferred_parent: false,

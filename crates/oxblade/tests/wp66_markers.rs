@@ -36,6 +36,7 @@ fn render<'a>(
 
 #[test]
 fn native_marker_bytes_and_lexical_placement() -> Result<()> {
+    let mut differences = Vec::new();
     for &(name, source, expected) in fixtures::FIXTURES {
         let environment = Environment::builder(
             MemoryLoader::new()
@@ -57,12 +58,12 @@ fn native_marker_bytes_and_lexical_placement() -> Result<()> {
             data,
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(
-            actual,
-            expected.replace('«', OPEN).replace('»', CLOSE),
-            "{name}"
-        );
+        let actual = actual.replace(OPEN, "«").replace(CLOSE, "»");
+        if actual != expected {
+            differences.push(format!("{name}: actual={actual:?} expected={expected:?}"));
+        }
     }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
     Ok(())
 }
 
@@ -240,13 +241,10 @@ fn registered_conditions_follow_native_opener_and_closer_rules() -> Result<()> {
         ),
         (
             "@disk(false)X@enddisk| @enddisk{{--c--}}\nZ",
-            format!("{OPEN}| @enddisk{CLOSE}Z"),
+            format!("{OPEN}{CLOSE}Z"),
         ),
         ("@unlessdisk(false)X @enddisk", format!("X {CLOSE}")),
-        (
-            "@disk(false)Y @else X @enddisk",
-            format!("{OPEN} X {CLOSE}"),
-        ),
+        ("@disk(false)Y @else X @enddisk", format!("{OPEN}X {CLOSE}")),
         (
             "@disk(false)Y @elsedisk(true)X @enddisk",
             format!("{OPEN}X {CLOSE}"),
@@ -273,7 +271,7 @@ fn registered_conditions_follow_native_opener_and_closer_rules() -> Result<()> {
 }
 
 #[test]
-fn selected_region_uses_the_body_marker_plan() -> Result<()> {
+fn selected_region_captures_clean_content() -> Result<()> {
     use oxblade::region::RegionState;
     use std::sync::{Arc, Mutex};
 
@@ -298,14 +296,11 @@ fn selected_region_uses_the_body_marker_plan() -> Result<()> {
     )?
     .build();
     let request = request(RenderBudget::new(Limits::default()));
-    assert_eq!(
-        render(&env, &request, ValueMap::new())?,
-        format!("<main>{OPEN}X {CLOSE} </main>")
-    );
+    assert_eq!(render(&env, &request, ValueMap::new())?, "<main>X  </main>");
     let selected = selection.lock().unwrap().take().unwrap();
     assert_eq!(
         env.render_region(&selected, &RegionState::default(), &request)?,
-        format!("{OPEN}X {CLOSE} ")
+        "X  "
     );
     Ok(())
 }
@@ -402,7 +397,7 @@ fn plain_text_and_disabled_flags_do_not_emit_markers() -> Result<()> {
 }
 
 #[test]
-fn forwarded_slots_keep_compiled_writes_and_region_completion_skips_close() -> Result<()> {
+fn forwarded_slots_and_completed_region_bodies_are_unmarked() -> Result<()> {
     let env = Environment::builder(
         MemoryLoader::new()
             .view("page", "<x-frame><x-slot:extra>@if(true)A @endif</x-slot:extra>@if(true)X @endif</x-frame>")
@@ -412,10 +407,7 @@ fn forwarded_slots_keep_compiled_writes_and_region_completion_skips_close() -> R
     .structural_instrumentation(registration())?.build();
     let context = request(RenderBudget::new(Limits::default()));
     let output = render(&env, &context, ValueMap::new())?;
-    assert_eq!(output.matches(OPEN).count(), 3, "{output}");
-    assert_eq!(output.matches(CLOSE).count(), 3, "{output}");
-    assert_eq!(output.matches(&format!("{OPEN}A {CLOSE}")).count(), 1);
-    assert_eq!(output.matches(&format!("{OPEN}X {CLOSE}")).count(), 2);
+    assert_eq!(output, "<div>A|X|X</div>");
 
     let env = Environment::builder(
         MemoryLoader::new().view("page", "@part()@if(true)X @finish()Y @endif Z @endpart"),
@@ -438,7 +430,7 @@ fn forwarded_slots_keep_compiled_writes_and_region_completion_skips_close() -> R
             &request(RenderBudget::new(Limits::default())),
             ValueMap::new()
         )?,
-        format!("{OPEN}X "),
+        "X ",
     );
     Ok(())
 }
@@ -603,5 +595,107 @@ fn marker_configuration_partitions_compilation_but_flags_reuse_it() -> Result<()
         "<!--a-->X<!--b-->"
     );
     assert_eq!(loader.0.borrow().len(), 3);
+    Ok(())
+}
+
+#[test]
+fn captures_keep_stock_checks_strings_and_yield_defaults() -> Result<()> {
+    use std::sync::Arc;
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                "<main>@section('s')@if(false)X @endif @endsection \
+                 @hasSection('s')WRONG @else EMPTY @endif|\
+                 @yield('missing', 'fallback')|@yield('s', 'fallback')|\
+                 <x-frame>@if(false)X @endif</x-frame>|\
+                 <x-frame>@if(true) X @endif</x-frame>|\
+                 @push('p')@if(true)P @endif @endpush @stack('p')|\
+                 @fragment('f')@if(true)F @endif @endfragment|\
+                 @if(true)TAIL @endif</main>",
+            )
+            .view(
+                "components.frame",
+                "[{{ slot.is_empty() }}|{{ slot.is_not_empty() }}|\
+                 {{ slot.has_actual_content() }}|{{ strlen(slot) }}|{{ trim(slot) }}]",
+            ),
+    )
+    .helper(
+        "strlen",
+        Arc::new(|args| Ok(Value::Int(args[0].display()?.len() as i64))),
+    )
+    .helper(
+        "trim",
+        Arc::new(|args| Ok(Value::string(args[0].display()?.trim().to_owned()))),
+    )
+    .structural_instrumentation(registration())?
+    .build();
+
+    let off = render(&env, &RequestContext::default(), ValueMap::new())?;
+    let request = request(RenderBudget::new(Limits::default()));
+    let on = render(&env, &request, ValueMap::new())?;
+    assert!(on.contains("[true|false|false|0|]"), "{on}");
+    assert!(on.contains("[false|true|true|1|X]"), "{on}");
+    assert!(on.contains("EMPTY ") && on.contains("|fallback| "), "{on}");
+    assert!(on.contains(&format!("{OPEN}TAIL {CLOSE}")), "{on}");
+    assert_eq!(on.matches(OPEN).count(), 1);
+    assert_eq!(on.matches(CLOSE).count(), 2);
+    assert_eq!(on.replace(OPEN, "").replace(CLOSE, ""), off);
+    assert_eq!(
+        env.render_layers("page", [ValueMap::new()], &request, Some("f"))?,
+        env.render_layers(
+            "page",
+            [ValueMap::new()],
+            &RequestContext::default(),
+            Some("f"),
+        )?
+    );
+    Ok(())
+}
+
+#[test]
+fn round_five_native_and_excluded_regressions() -> Result<()> {
+    for (source, stock, marked) in [
+        (
+            "<main>@if(false)X@endif|@verbatim Y @endverbatim @endif Z</main>",
+            "<main> Z</main>",
+            "<main>«» Z</main>",
+        ),
+        // Native: X@if(false)|«». Blade compiles different opener occurrences.
+        (
+            "X@if(false)|@if(false)Y@if(false)|@if(false)A @endif @endif",
+            "X",
+            "X»",
+        ),
+        (
+            "X@if(false){{ 'Y' }}|@if(false)Z @endif@@Z (x)",
+            "X@@Z (x)",
+            "X»@@Z (x)",
+        ),
+        (
+            "<main>@foreach(n in [1]) @continue('a?>b' == 'b')X @endforeach</main>",
+            "<main> X </main>",
+            "<main>« X »</main>",
+        ),
+    ] {
+        let env = Environment::builder(MemoryLoader::new().view("page", source))
+            .structural_instrumentation(registration())?
+            .build();
+        assert_eq!(
+            render(&env, &RequestContext::default(), ValueMap::new())?,
+            stock,
+            "{source}"
+        );
+        assert_eq!(
+            render(
+                &env,
+                &request(RenderBudget::new(Limits::default())),
+                ValueMap::new()
+            )?,
+            marked.replace('«', OPEN).replace('»', CLOSE),
+            "{source}"
+        );
+    }
     Ok(())
 }

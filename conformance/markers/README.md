@@ -19,22 +19,34 @@ The corpus scan uses the pinned PHP sources and the PHP side of paired
 conformance fixtures. It also checks the authored WP66 fixture strings and
 Oxwire's tracked conformance views. It lowers unknown component tags as
 anonymous components, without importing upstream bindings or code. The
-combined exclusion rate must not exceed 0.5%.
+combined directive-occurrence exclusion rate must not exceed 0.5%. The
+separate capture-suppression count is reported per pinned project and per
+project with Livewire in its package metadata or authored views. It is not
+part of the token-sequence gate.
 
 ```sh
-python3 -B conformance/markers/audit.py 1139 42000
-python3 -B conformance/markers/precision.py target/wp66-native/trace-1139-42000-exclusions.jsonl
-python3 -B conformance/markers/generate.py 1139 42000
-OXBLADE_NATIVE_MARKER_BATCH=target/wp66-native/native-1139-42000.jsonl \
-OXBLADE_NATIVE_MARKER_EXCLUSIONS=target/wp66-native/trace-1139-42000-exclusions.jsonl \
-  cargo test --locked -p oxblade --lib native_round4_batch -- --ignored --nocapture
+python3 -B conformance/markers/audit.py 1139 65000
+python3 -B conformance/markers/precision.py target/wp66-native/trace-1139-65000-exclusions.jsonl
+python3 -B conformance/markers/generate.py 1139 65000
+OXBLADE_NATIVE_MARKER_BATCH="$PWD"/target/wp66-native/native-1139-65000.jsonl \
+OXBLADE_NATIVE_MARKER_EXCLUSIONS="$PWD"/target/wp66-native/trace-1139-65000-exclusions.jsonl \
+  cargo test --locked -p oxblade --lib native_marker_batch -- --ignored --nocapture
 ```
 
-Repeat with seeds 2789 and 6197. No rate cap applies to generated templates.
-Only a source-level token-sequence change excludes a row. A relocation across
-literal text alone does not count. The trace uses Blade's actual replacement
-cursor, includes escape status and the order relative to echoes, and retains
-the guard or depth when Livewire lowers a loop exit directly to PHP. Literal
+Repeat with 65,000 rows for seed 2789 and 75,000 rows for seed 6197.
+No rate cap applies to generated templates.
+The token-sequence detector compares actual compiled directive occurrences
+and their prepared-source spans before and after the pinned precompiler. The
+trace follows Blade's actual replacement cursor, records escape status and
+order relative to echoes, and preserves the guard or depth of directly lowered
+loop exits. For every generated row, compare native flag-off bytes with
+flag-on bytes after restoring only new marker-boundary newline consumption.
+A strip difference without an exclusion fails the run. The Rust test checks
+the oxblade strip invariant before applying any differential exclusion. The
+full native marker comparison requires exact markers-off bytes to match
+between engines. Report baseline mismatches by family separately from
+token and capture exclusions. Known stock lexer differences remain tracked
+in [#119](https://github.com/bowerbird-si/oxblade/issues/119). Literal
 unknown statements can advance the cursor without adding a directive token.
 The precision check compares the explicit precompiler invocation against
 Livewire's registered precompiler hook.

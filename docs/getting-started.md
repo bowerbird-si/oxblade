@@ -210,6 +210,12 @@ write. Opener and closer eligibility are independent, so a lone closing marker
 can also appear. Marker settings are part of the compilation cache key. The
 request flag does not change that key.
 
+Until capture span tables land in the next release, oxblade omits markers
+inside sections, pushes and stacks, component slots, fragments and
+render-to-string captures. Template checks and string reads see the same
+content as when markers are off. Livewire falls back to its normal morphing
+behaviour where these hints are absent.
+
 Oxblade preserves the markers-off compile result and callback order. Livewire's
 marker precompiler can change which directive tokens Blade compiles, including
 whether a spelling is escaped or executable. Those templates are outside the

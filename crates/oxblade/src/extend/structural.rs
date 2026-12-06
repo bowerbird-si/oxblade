@@ -38,6 +38,8 @@ impl StructuralInstrumentation {
 #[derive(Clone, Default, Debug)]
 pub struct StructuralRender {
     pub(crate) markers: bool,
+    #[cfg(any(test, feature = "conformance-markers"))]
+    pub(crate) annotate_marker_newlines: bool,
 }
 
 impl StructuralRender {
@@ -51,6 +53,20 @@ impl StructuralRender {
     pub fn markers(mut self, enabled: bool) -> Self {
         self.markers = enabled;
         self
+    }
+    /// Records source newlines consumed by marker placement for conformance.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "conformance-markers"))]
+    pub fn annotate_marker_newlines(mut self) -> Self {
+        self.annotate_marker_newlines = true;
+        self
+    }
+
+    /// Removes conformance marker comments and restores their recorded newlines.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "conformance-markers"))]
+    pub fn strip_for_conformance(html: &str, open: &str, close: &str) -> String {
+        crate::compile::structural::strip_markers(html, open, close)
     }
 }
 
@@ -99,7 +115,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
         }
         config.set_markers(MarkerConfig {
             identity,
-            revision: 2,
+            revision: 3,
             open,
             close,
         });

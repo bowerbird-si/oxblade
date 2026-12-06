@@ -3,6 +3,7 @@ import difflib
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -43,11 +44,32 @@ def views():
         if path.endswith((".blade.php", ".blade.html")):
             yield "oxwire", "oxwire", path, (oxwire / path).read_bytes().decode("utf-8")
 
+
+def livewire_evidence(project, sources):
+    """Identify pinned projects from their package metadata or authored views."""
+    checkout = corpus.CHECKOUTS / project
+    result = subprocess.run(
+        ["git", "-C", str(checkout), "cat-file", "blob", "HEAD:composer.json"],
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True,
+        encoding="utf-8", timeout=15,
+    )
+    if result.returncode == 0:
+        composer = json.loads(result.stdout)
+        dependencies = composer.get("require", {}) | composer.get("require-dev", {})
+        if ("livewire/livewire" in dependencies
+                or composer.get("name", "").startswith("livewire/")):
+            return "composer.json"
+    if any(re.search(r"<livewire:|@livewire(?:Scripts|Styles|\s*\()|\bwire:[a-z]", text)
+           for text in sources):
+        return "pinned authored views"
+    return None
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     rows = list(views())
     counts, excluded_by_group = Counter(), Counter()
-    failures, excluded = [], []
+    failures, excluded, captured = [], [], []
+    project_counts, capture_counts = Counter(), Counter()
     for i in range(0, len(rows), 256):
         batch = rows[i:i + 256]
         result = subprocess.run(
@@ -57,14 +79,18 @@ def main():
         )
         for (group, project, path, source), output in zip(batch, result.stdout.splitlines(), strict=True):
             counts[group] += 1
-            trace = json.loads(output)
-            if trace is None:
+            project_counts[group, project] += 1
+            result = json.loads(output)
+            if "error" in result:
+                failures.append((group, project, path, result))
                 continue
-            if isinstance(trace, dict):
-                failures.append((group, project, path, trace))
+            if result["capture"]:
+                capture_counts[group, project] += 1
+                captured.append(dict(group=group, project=project, path=path))
+            if result["tokens"] is None:
                 continue
-            before, after = trace
-            spans = difflib.SequenceMatcher(a=list(map(tuple, before)), b=list(map(tuple, after)), autojunk=False)
+            before, after = result["tokens"]
+            spans = difflib.SequenceMatcher(a=list(map(json.dumps, before)), b=list(map(json.dumps, after)), autojunk=False)
             changes = [
                 {"before": before[a:b], "after": after[c:d]}
                 for op, a, b, c, d in spans.get_opcodes() if op != "equal"
@@ -74,7 +100,18 @@ def main():
     assert counts["pinned"] == 7003
     for group, n in counts.items():
         print(f"{group} total={n} excluded={excluded_by_group[group]}")
-    for fname, evidence in [("corpus-exclusions.jsonl", excluded), ("corpus-failures.jsonl", failures)]:
+    for (group, project), n in sorted(project_counts.items()):
+        count = capture_counts[group, project]
+        print(f"capture {group}/{project} {count}/{n} ({count/n:.4%})")
+    for group, project in sorted(project_counts):
+        if group != "pinned":
+            continue
+        evidence = livewire_evidence(project, (text for g, p, _, text in rows if g == group and p == project))
+        if evidence:
+            n, count = project_counts[group, project], capture_counts[group, project]
+            print(f"capture livewire/{project} {count}/{n} ({count/n:.4%}) [{evidence}]")
+    for fname, evidence in [("corpus-exclusions.jsonl", excluded), ("corpus-failures.jsonl", failures),
+                            ("corpus-capture-exclusions.jsonl", captured)]:
         with (OUT / fname).open("w") as out:
             for row in evidence:
                 print(json.dumps(row, ensure_ascii=False), file=out)

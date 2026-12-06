@@ -2,7 +2,7 @@ use std::{collections::HashMap, fmt};
 
 use crate::{
     ast::{DirectiveName as D, Node, NodeKind},
-    lexer::{Token, TokenKind, escaped_echo, newline_len},
+    lexer::{Token, TokenKind},
     parser::StructuralSites,
     span::Span,
 };
@@ -75,13 +75,39 @@ pub(crate) enum MarkerKind {
 pub(crate) struct LiteralMarker {
     pub(crate) span: Span,
     pub(crate) kind: MarkerKind,
-    pub(crate) relocated_from: Option<Span>,
+    pub(crate) consumed_newline: Option<MarkerNewline>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MarkerNewline {
+    Lf,
+    CrLf,
+    Cr,
+}
+
+impl MarkerNewline {
+    #[cfg(any(test, feature = "conformance-markers"))]
+    pub(crate) fn annotation(self) -> &'static str {
+        match self {
+            Self::Lf => "<!--oxblade-marker-lf-->",
+            Self::CrLf => "<!--oxblade-marker-crlf-->",
+            Self::Cr => "<!--oxblade-marker-cr-->",
+        }
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        match bytes {
+            b"\n" => Self::Lf,
+            b"\r\n" => Self::CrLf,
+            _ => Self::Cr,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct TextEdit {
     pub(crate) span: Span,
-    pub(crate) marker: Option<(MarkerKind, Span)>,
+    pub(crate) marker: Option<LiteralMarker>,
 }
 
 // Coordinates in the prepared source identify occurrences. Expansion appends
@@ -90,8 +116,6 @@ pub(crate) struct TextEdit {
 pub(crate) struct StructuralPlan {
     sites: HashMap<Span, Placement>,
     text_edits: HashMap<Span, Vec<TextEdit>>,
-    open_prefixes: HashMap<Span, String>,
-    close_prefixes: HashMap<Span, String>,
 }
 
 impl fmt::Debug for StructuralPlan {
@@ -112,14 +136,6 @@ impl StructuralPlan {
         self.text_edits.get(&node.span).map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn open_prefix(&self, node: &Node) -> Option<&str> {
-        self.open_prefixes.get(&node.span).map(String::as_str)
-    }
-
-    pub(crate) fn close_prefix(&self, node: &Node) -> Option<&str> {
-        self.close_prefixes.get(&node.span).map(String::as_str)
-    }
-
     pub(crate) fn placement(&self, node: &Node) -> Placement {
         self.sites.get(&node.span).copied().unwrap_or_default()
     }
@@ -130,16 +146,12 @@ pub(super) struct Planner<'a> {
     tokens: &'a [Token],
     eligible: Vec<bool>,
     edits: Vec<TextEdit>,
-    relocated_opens: HashMap<Span, (Span, String)>,
-    relocated_closes: HashMap<Span, String>,
     plan: StructuralPlan,
 }
 
 impl<'a> Planner<'a> {
     pub(super) fn new(source: &str, tokens: &'a [Token], sites: StructuralSites) -> Self {
         let mut edits = Vec::new();
-        let mut relocated_opens = HashMap::new();
-        let mut relocated_closes = HashMap::new();
         let eligible = if sites.is_empty() {
             Vec::new()
         } else {
@@ -150,59 +162,17 @@ impl<'a> Planner<'a> {
                     .into_iter()
                     .map(|span| TextEdit { span, marker: None }),
             );
-            for marker in eligibility.literal_markers {
-                if marker.kind == MarkerKind::Open
-                    && let Some(from) = marker.relocated_from
-                    && let Some(prefix) = literal_open_prefix(source, tokens, from, marker.span)
-                {
-                    relocated_opens.insert(from, (marker.span, prefix));
-                    let start = tokens.partition_point(|token| token.span.end <= from.end);
-                    for token in &tokens[start..] {
-                        if token.kind == TokenKind::Comment {
-                            continue;
-                        }
-                        let trim_at = marker.span.end.max(token.span.start);
-                        let trim_past = token
-                            .span
-                            .slice(source)
-                            .and_then(|text| {
-                                text.as_bytes().get((trim_at - token.span.start) as usize..)
-                            })
-                            .map_or(trim_at, |tail| trim_at + newline_len(tail) as u32);
-                        if (matches!(token.kind, TokenKind::Text | TokenKind::Verbatim(_))
-                            || escaped_echo(source, token))
-                            && token.span.start < trim_past
-                        {
-                            edits.push(TextEdit {
-                                span: Span::new(
-                                    token.span.file,
-                                    token.span.start,
-                                    token.span.end.min(trim_past),
-                                ),
-                                marker: None,
-                            });
-                        }
-                        if token.span.end > marker.span.end
-                            || (token.span.start >= marker.span.end
-                                && token.kind != TokenKind::Text)
-                        {
-                            break;
-                        }
-                    }
-                } else {
-                    edits.push(TextEdit {
+            // Marker discovery may move across a literal occurrence, but
+            // never move the literal bytes or a parsed operation with it.
+            edits.extend(
+                eligibility
+                    .literal_markers
+                    .into_iter()
+                    .map(|marker| TextEdit {
                         span: Span::new(marker.span.file, marker.span.end, marker.span.end),
-                        marker: Some((marker.kind, marker.span)),
-                    });
-                }
-            }
-            for (earlier, parsed) in eligibility.earlier_closers {
-                if let Some(suffix) =
-                    literal_close_prefix(source, tokens, earlier, parsed, &mut edits)
-                {
-                    relocated_closes.insert(parsed, suffix);
-                }
-            }
+                        marker: Some(marker),
+                    }),
+            );
             eligibility.directives
         };
         // At the same byte, a marker comes before a following deletion.
@@ -212,8 +182,6 @@ impl<'a> Planner<'a> {
             tokens,
             eligible,
             edits,
-            relocated_opens,
-            relocated_closes,
             plan: StructuralPlan::default(),
         }
     }
@@ -247,7 +215,7 @@ impl<'a> Planner<'a> {
         };
         let opener = &self.tokens[site.opener];
         let eligible = |index: usize| self.eligible[index].then_some(self.tokens[index].span);
-        let mut placement = match opener.kind {
+        let placement = match opener.kind {
             TokenKind::Directive(D::Break | D::Continue, _) => Placement {
                 exit: eligible(site.opener),
                 ..Placement::default()
@@ -263,16 +231,6 @@ impl<'a> Planner<'a> {
             },
             _ => return,
         };
-        if let Some((span, prefix)) = self.relocated_opens.remove(&opener.span) {
-            placement.open = Some(span);
-            self.plan.open_prefixes.insert(identity, prefix);
-        }
-        if let Some(suffix) = placement
-            .close
-            .and_then(|span| self.relocated_closes.remove(&span))
-        {
-            self.plan.close_prefixes.insert(identity, suffix);
-        }
         if placement.open.is_some() || placement.close.is_some() || placement.exit.is_some() {
             self.plan.sites.insert(identity, placement);
         }
@@ -288,80 +246,13 @@ impl<'a> Planner<'a> {
     }
 }
 
-// A prefix containing only literals can be emitted before the parsed
-// opener without changing when any expression or directive executes.
-fn literal_open_prefix(source: &str, tokens: &[Token], from: Span, to: Span) -> Option<String> {
-    let mut prefix = from.slice(source)?.to_owned();
-    let start = tokens.partition_point(|token| token.span.end <= from.end);
-    for token in &tokens[start..] {
-        if token.span.start > to.start {
-            break;
-        }
-        match token.kind {
-            TokenKind::Text => {
-                let between = Span::new(from.file, token.span.start, token.span.end.min(to.start));
-                prefix.push_str(between.slice(source)?);
-            }
-            TokenKind::Verbatim(body) => prefix.push_str(body.slice(source)?),
-            TokenKind::Escaped { head, .. } if escaped_echo(source, token) => {
-                prefix.push_str(head.slice(source)?);
-            }
-            TokenKind::Comment => {}
-            _ => return None,
-        }
-    }
-    Some(prefix)
-}
-
-// A marker after the later closer stops Blade's statement match at the name.
-// That can let Blade compile an earlier, word-adjacent spelling. Move only
-// literal bytes across the parsed closer, never expressions or directives.
-fn literal_close_prefix(
-    source: &str,
-    tokens: &[Token],
-    earlier: Span,
-    parsed: Span,
-    edits: &mut Vec<TextEdit>,
-) -> Option<String> {
-    let start = tokens.partition_point(|token| token.span.end <= earlier.start);
-    let end = tokens.partition_point(|token| token.span.start < parsed.start);
-    let between = &tokens[start..end];
-    let mut prefix = String::new();
-    for token in between {
-        match token.kind {
-            TokenKind::Text => {
-                let range = Span::new(
-                    earlier.file,
-                    token.span.start.max(earlier.end),
-                    token.span.end,
-                );
-                prefix.push_str(range.slice(source)?);
-            }
-            TokenKind::Verbatim(body) => prefix.push_str(body.slice(source)?),
-            TokenKind::Escaped { head, .. } if escaped_echo(source, token) => {
-                prefix.push_str(head.slice(source)?);
-            }
-            TokenKind::Comment => {}
-            _ => return None,
-        }
-    }
-    drop(prefix.drain(..newline_len(prefix.as_bytes())));
-    prefix.push_str(parsed.slice(source)?);
-    for token in between {
-        if matches!(token.kind, TokenKind::Text | TokenKind::Verbatim(_))
-            || escaped_echo(source, token)
-        {
-            edits.push(TextEdit {
-                span: Span::new(
-                    earlier.file,
-                    token.span.start.max(earlier.start),
-                    token.span.end,
-                ),
-                marker: None,
-            });
-        }
-    }
-    Some(prefix)
+#[cfg(any(test, feature = "conformance-markers"))]
+pub(crate) fn strip_markers(html: &str, open: &str, close: &str) -> String {
+    html.replace(open, "")
+        .replace(close, "")
+        .replace(MarkerNewline::Lf.annotation(), "\n")
+        .replace(MarkerNewline::CrLf.annotation(), "\r\n")
+        .replace(MarkerNewline::Cr.annotation(), "\r")
 }
 
 #[cfg(test)]

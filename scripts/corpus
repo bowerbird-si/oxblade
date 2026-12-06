@@ -351,6 +351,41 @@ def compare(project, cli, worker, oracle, runs):
     return {"commit": project["commit"], **counts, "pending_reasons": dict(reasons.most_common())}
 
 
+
+def marker_invariant(project, cli, worker, runs):
+    name = project["name"]
+    checkout = CHECKOUTS / name
+    files = inventory(project, checkout)
+    failures = []
+    compared = 0
+    with tempfile.TemporaryDirectory(prefix=f"{name}-markers-", dir=runs) as tmp:
+        tmp = Path(tmp)
+        migrated = tmp / "migrated"
+        targets = {}
+        for file in files:
+            with tempfile.TemporaryDirectory(dir=tmp) as per_file:
+                target = (migrated / file).with_suffix(".html")
+                result, record = migrate(cli, checkout / file, target, Path(per_file))
+                if record is None:
+                    failures.append(dict(file=str(file), stage="migration", result=result.status))
+                else:
+                    targets[file] = target
+        for file, target in targets.items():
+            root, tag = view_context(file, checkout)
+            with tempfile.TemporaryDirectory(dir=tmp) as per_file:
+                scratch = Path(per_file)
+                entry = scratch / "anonymous-entry.blade.html" if tag else target
+                result = bounded([worker, "markers", entry, migrated / root, tag], scratch)
+            compared += 1
+            if result.status != "ok":
+                failures.append(dict(file=str(file), stage="marker invariant",
+                                     result=result.status, diagnostic=result.err.strip()))
+    with (runs / f"{name}-markers.jsonl").open("w") as stream:
+        for failure in failures:
+            print(json.dumps(failure), file=stream)
+    print(f"{name}: marker invariant {compared}/{len(files)} checked, {len(failures)} failures", flush=True)
+    return compared, len(failures)
+
 def regressions(previous, current):
     problems = []
     for name in sorted(previous.keys() ^ current.keys()):
@@ -370,7 +405,7 @@ def regressions(previous, current):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("fetch", "test"))
+    parser.add_argument("action", choices=("fetch", "test", "markers"))
     parser.add_argument("--jobs", type=int, default=4, choices=range(1, 9), metavar="N")
     parser.add_argument("--update-baseline", action="store_true")
     args = parser.parse_args()
@@ -382,12 +417,23 @@ def main():
             CHECKOUTS.mkdir(parents=True, exist_ok=True)
             list(pool.map(fetch, entries))
             return 0
-        cli = TARGET / "debug/oxblade"
-        worker = TARGET / "debug/examples/corpus"
+        default_binaries = Path(os.environ.get("CARGO_TARGET_DIR", TARGET)) / "debug"
+        binaries = Path(os.environ.get("OXBLADE_CORPUS_BINARY_DIR", default_binaries))
+        cli = binaries / "oxblade"
+        worker = binaries / "examples/corpus"
         if not os.access(cli, os.X_OK) or not os.access(worker, os.X_OK):
             parser.error("build the oxblade binary and corpus example first (see corpus/README.md)")
         runs = TARGET / "corpus-results"
         runs.mkdir(parents=True, exist_ok=True)
+        if args.action == "markers":
+            if args.update_baseline:
+                parser.error("--update-baseline requires test")
+            order = sorted(entries, key=lambda entry: -entry["view_count"])
+            report = list(pool.map(lambda project: marker_invariant(project, cli, worker, runs), order))
+            compared = sum(count for count, _ in report)
+            failures = sum(count for _, count in report)
+            print(f"marker_invariant_compared={compared} failures={failures}")
+            return bool(failures)
         oracle = oracle_command()
         with tempfile.TemporaryDirectory(dir=runs) as smoke:
             path = Path(smoke)

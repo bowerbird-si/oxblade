@@ -593,22 +593,21 @@ directive-like substrings inside a Rust expression or another directive name.
 Blade comments are deleted before matching, both for raw-text closing tags and
 for the ASCII word boundary before a directive. An extra `@` escapes a spelling
 only when the first `@` can start the match. If Blade compiles an earlier
-spelling than the one the precompiler discovers, the marker stays with the
-discovered occurrence. A relocated opener with only literal text or comments
-between the occurrences emits the original opener and the intervening text
-before its marker, even when the branch is not taken.
-A closer's marker suffix can change which spelling Blade compiles by
-interrupting the match before trailing spaces. Oxblade can move a literal
-suffix to the marker site without moving any executable nodes. Generated
-chunks keep their independently lexed directive boundaries.
+spelling than the one the precompiler discovers, Oxblade may keep the marker
+at the corresponding literal occurrence. It does not print an executable
+directive as Blade source, move literal content across execution boundaries,
+or apply marker-induced escape changes. Generated chunks keep their
+independently lexed directive boundaries.
 
-The excluded class is a change in the directive token sequence caused by
-Livewire's marker precompilation. The differential applies the pinned
-precompiler to the source, then lexes the original and precompiled forms.
-It compares the ordered directive tokens, including real versus escaped
-directives and their order relative to executable expressions. Movement across
-only literal text does not change that sequence. The detector does not use
-rendered output to decide which templates to exclude.
+The token-sequence exclusion is a change in which directive occurrences
+Blade compiles. The differential applies the pinned precompiler and follows
+Blade's actual replacement cursor in the stock and instrumented forms.
+It compares the full ordered directive sequence and maps each occurrence to
+the stock prepared source, including escapes and order relative to executable
+expressions. Replacing an occurrence with an identical spelling in another
+position is still a difference. The detector does not use rendered output.
+The separate capture-suppression exclusion covers native marker sites under
+a capture boundary and is reported independently per project.
 
 Oxblade keeps its markers-off compile result, execution and callback order.
 If the markers-off compile fails, the enabled render reports the same error.
@@ -637,8 +636,15 @@ No callback runs and there is no output.
   closer an escaped token. Native renders `«outside»@endif(x)»` and calls the
   probe once. Oxblade reports its markers-off compile error with zero calls.
 
-Here `«` and `»` stand for the full native marker comments. Relocations with
-only literal text and comments remain part of the byte differential.
+Here `«` and `»` stand for the full native marker comments. Match native
+marker bytes outside the two exclusions when the stock bytes already
+match. Keep existing Oxblade stock behavior and report baseline mismatches
+separately. The stock lexer correction is tracked in [#119][stock-lexer].
+With unlimited budgets, stripping
+generated markers must recover the original bytes, callback trace and
+non-budget errors. Restore a newline only when the marker-injected PHP close
+newly consumed it as defined by `T_CLOSE_TAG`. A normal Blade directive close
+that already consumed that same newline does not trigger restoration.
 
 PHP-equivalent expression literals remain visible to the tag scan. Outside
 strings and comments, the scan masks `<` in `<name` or `<!name` when `name`
@@ -655,8 +661,8 @@ The v0.3.3 differential harness runs the same fixture application against the
 published release and this checkout. It compares all conformance cases and the
 marker fixture seeds without registration and with registration under default,
 explicitly disabled and enabled requests. The enabled comparison strips only
-the fixture marker bytes and pins the exact spaces retained when an initial
-comment prevents Blade from trimming a view. Successful corpus renders also
+the fixture marker bytes and restores the structurally recorded newlines
+newly consumed at marker PHP boundaries. Successful corpus renders also
 compare minimum work ceilings with and without registration under the default
 request, which leaves markers off. The checker comparison compares error codes
 and messages independent of order. Render failures also compare full source
@@ -679,7 +685,7 @@ consumed by a marker-injected PHP `T_CLOSE_TAG` as part of the corresponding sit
 so replay can omit them and the comparison can restore them by position. The
 token consumes one LF, CRLF or lone CR, and nothing at end of input. The lone CR
 was verified in Livewire 4.4.11 on PHP 8.4.27. Never infer a site from comment
-spelling or strip authored comments.
+spelling or strip authored comments. [PHP 8.4.27 closing-tag scanner][php-close-tag]
 
 - **Capture and composition.** Carry the side table through section bodies and
   their inline-value forms, pushes and prepends (including once variants),
@@ -749,3 +755,7 @@ and stock-path specialization. #91 may ship with the unsupported capture
 shape documented and conservatively suppress its marker sites, preserving
 markers-off behavior. A differential exclusion alone is not enough to ship
 if template logic can still observe the markers.
+
+[php-close-tag]: https://github.com/php/php-src/blob/php-8.4.27/Zend/zend_language_scanner.l#L2323-L2332
+
+[stock-lexer]: https://github.com/bowerbird-si/oxblade/issues/119
