@@ -11,8 +11,9 @@ use std::{
 use laravel::view::{TemplateError, ViewError, ViewFile, ViewFinder};
 use oxblade::{
     compile::Program,
+    engine::RenderBudget,
     error::{Error, ErrorKind, Result},
-    loader::{CompileConfig, Loader, Source, missing_view},
+    loader::{CompileConfig, Loader, Source, charge_source_bytes, missing_view, read_region_file},
     region::RegionIdentity,
     span::{FileId, SourceMap},
 };
@@ -306,9 +307,20 @@ impl<'a> FinderLoader<'a> {
                 source.as_ref(),
             )));
         }
+        self.builtin_source(name, None)
+    }
+
+    fn builtin_source(&self, name: &str, budget: Option<&RenderBudget>) -> Result<Option<Source>> {
         if let Some(name) = name.strip_prefix("pagination::") {
-            return Ok(crate::pagination::builtin_view(name)
-                .map(|text| Source::new(format!("oxblade/pagination/{name}.blade.html"), text)));
+            return crate::pagination::builtin_view(name)
+                .map(|text| {
+                    embedded_source(
+                        format!("oxblade/pagination/{name}.blade.html"),
+                        text,
+                        budget,
+                    )
+                })
+                .transpose();
         }
         #[cfg(feature = "mail")]
         if let Some(name) = name.strip_prefix("mail::") {
@@ -316,15 +328,27 @@ impl<'a> FinderLoader<'a> {
                 MailFormat::Html => oxblade_mail::engine::Format::Html,
                 MailFormat::Text => oxblade_mail::engine::Format::Text,
             };
-            return Ok(format.component(name).map(|text| {
-                Source::new(
-                    format!("oxblade/mail/{}/{name}.blade.html", format.directory()),
-                    text,
-                )
-            }));
+            return format
+                .component(name)
+                .map(|text| {
+                    embedded_source(
+                        format!("oxblade/mail/{}/{name}.blade.html", format.directory()),
+                        text,
+                        budget,
+                    )
+                })
+                .transpose();
         }
         Ok(None)
     }
+}
+
+fn embedded_source(name: String, text: &str, budget: Option<&RenderBudget>) -> Result<Source> {
+    if let Some(budget) = budget {
+        budget.charge_work(name.len())?;
+        charge_source_bytes(budget, text.len())?;
+    }
+    Ok(Source::new(name, text))
 }
 
 pub(crate) fn location_namespace(index: usize) -> String {
@@ -407,6 +431,37 @@ impl Loader for FinderLoader<'_> {
         self.selected_root
             .replace(Some((name.to_owned(), source.clone())));
         Ok(source)
+    }
+
+    fn load_region_source_bounded(
+        &self,
+        name: &str,
+        root_lookup: bool,
+        budget: &RenderBudget,
+    ) -> Result<Source> {
+        let file = if root_lookup {
+            let finder = self.finder.as_ref().ok_or_else(|| missing_view(name))?;
+            let file = finder.find(name).map_err(|_| missing_view(name))?;
+            if file.extension != "blade.html" {
+                return Err(missing_view(name));
+            }
+            file
+        } else if let Some(file) = self.locate(name)? {
+            Arc::new(file)
+        } else {
+            return self
+                .builtin_source(name, Some(budget))?
+                .ok_or_else(|| missing_view(name));
+        };
+        if !file.is_embedded() {
+            return read_region_file(&file.path, budget)?.ok_or_else(|| missing_view(name));
+        }
+        let text = file.contents().map_err(|_| missing_view(name))?;
+        embedded_source(
+            file.path.to_string_lossy().into_owned(),
+            text.as_ref(),
+            Some(budget),
+        )
     }
 
     fn find(&self, name: &str) -> Result<Option<Source>> {

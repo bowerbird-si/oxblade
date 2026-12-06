@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::{
     compile::Program,
-    engine::{Environment, RequestContext},
+    engine::{Environment, RenderBudget, RequestContext},
     error::{Error, Frame, LimitDiagnostic, Result},
     library::{boolean, fault},
     loader::{Loader, Source, missing_view},
@@ -41,6 +41,23 @@ impl<L: Loader> Environment<L> {
             sources,
             &self.directives,
             &self.extensions,
+            None,
+        )
+    }
+
+    pub(crate) fn compile_region_source(
+        &self,
+        source: &Source,
+        sources: &mut SourceMap,
+        budget: &RenderBudget,
+    ) -> Result<Arc<Program>> {
+        super::compile(
+            &self.loader,
+            source,
+            sources,
+            &self.directives,
+            &self.extensions,
+            Some(budget),
         )
     }
 

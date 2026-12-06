@@ -633,15 +633,13 @@ impl<L: Loader> Environment<L> {
         }
         let source = self
             .loader
-            .load_region_source(view, descriptor.root_lookup)
+            .load_region_source_bounded(view, descriptor.root_lookup, budget)
             .map_err(remint_error)?;
-        budget.charge_work(source.name.len())?;
-        budget.charge_work(source.text.len())?;
         if source_revision(&source) != descriptor.source_revision {
             return Err(invalid_selection());
         }
         let program = self
-            .compile_source(&source, &mut SourceMap::new())
+            .compile_region_source(&source, &mut SourceMap::new(), budget)
             .map_err(remint_error)?;
         if program.revision != Some((descriptor.source_revision, descriptor.revision)) {
             return Err(invalid_selection());

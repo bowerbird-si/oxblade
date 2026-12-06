@@ -154,4 +154,6 @@ selections still use `Loader::load` exactly as before.
 Trusted region descriptors retain both source revisions, a deterministic digest of
 `CompileConfig`, the lookup and output modes, and the exact compiled entry. Re-minting
 checks these against the current catalogue and compiler without entering the renderer.
+Compile-only validation uses `Loader::load_region_source_bounded`. Loaders that
+do not implement bounded source loading cannot re-mint or preflight selections.
 See [WP75](decisions/wp75.md).

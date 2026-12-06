@@ -3,9 +3,10 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 use crate::{
     ast::DirectiveName,
     compile::Program,
+    engine::RenderBudget,
     error::{Error, ErrorKind, LimitDiagnostic, Result},
     lexer::{self, DirectiveTable, Lexed, Mode, Token, TokenKind},
-    loader::{Loader, Source},
+    loader::{Loader, Source, charge_source_bytes},
     region::{hash_field, source_revision},
     span::{FileId, SourceMap, Span},
     syntax::parse_arguments,
@@ -19,13 +20,16 @@ pub(crate) fn compile(
     sources: &mut SourceMap,
     table: &DirectiveTable,
     extensions: &Extensions,
+    budget: Option<&RenderBudget>,
 ) -> Result<Arc<Program>> {
     let mut text = Cow::Borrowed(source.text.as_ref());
     for prepare in &extensions.prepare {
-        text = Cow::Owned(prepare(&text));
+        let prepared = prepare(&text);
+        meter_prepared(budget, prepared.len())?;
+        text = Cow::Owned(prepared);
     }
     if !extensions.precompilers.is_empty() {
-        text = Cow::Owned(precompile(&text, table, extensions)?);
+        text = Cow::Owned(precompile(&text, table, extensions, budget)?);
     }
     if table.compile_config.templates().is_empty() {
         return compile_plain(loader, source, sources, &text, table);
@@ -48,6 +52,7 @@ pub(crate) fn compile(
         table,
         text: text.into_owned(),
         mapping: Vec::new(),
+        budget,
     };
     let tokens = match expansion.tokens(tokens, 0) {
         Ok(tokens) => tokens,
@@ -194,7 +199,25 @@ fn checked_lex(file: FileId, text: &str, table: &DirectiveTable) -> Result<Vec<T
     Ok(tokens)
 }
 
-fn precompile(text: &str, table: &DirectiveTable, extensions: &Extensions) -> Result<String> {
+fn meter_prepared(budget: Option<&RenderBudget>, len: usize) -> Result<()> {
+    budget.map_or(Ok(()), |budget| charge_source_bytes(budget, len))
+}
+
+fn append_prepared(out: &mut String, text: &str, budget: Option<&RenderBudget>) -> Result<()> {
+    if budget.is_some() && u32::try_from(out.len().saturating_add(text.len())).is_err() {
+        return Err(source_limit());
+    }
+    meter_prepared(budget, text.len())?;
+    out.push_str(text);
+    Ok(())
+}
+
+fn precompile(
+    text: &str,
+    table: &DirectiveTable,
+    extensions: &Extensions,
+    budget: Option<&RenderBudget>,
+) -> Result<String> {
     let lexed = lexer::lex(FileId::default(), text, table, Mode::Template);
     let mut marker = "\0oxblade:".to_owned();
     while text.contains(&marker) {
@@ -212,10 +235,10 @@ fn precompile(text: &str, table: &DirectiveTable, extensions: &Extensions) -> Re
                 | TokenKind::Comment
                 | TokenKind::Directive(DirectiveName::Php | DirectiveName::Code, _)
         ) {
-            masked.push_str(&format!("{marker}{}\0", regions.len()));
+            append_prepared(&mut masked, &format!("{marker}{}\0", regions.len()), budget)?;
             regions.push(part);
         } else {
-            masked.push_str(part);
+            append_prepared(&mut masked, part, budget)?;
         }
     }
     if let Some(error) = lexed
@@ -226,22 +249,24 @@ fn precompile(text: &str, table: &DirectiveTable, extensions: &Extensions) -> Re
         return Err(error);
     }
     for hook in &extensions.precompilers {
-        masked = hook(&masked);
+        let prepared = hook(&masked);
+        meter_prepared(budget, prepared.len())?;
+        masked = prepared;
     }
     let mut restored = String::new();
     let mut remainder = masked.as_str();
     while let Some((head, tail)) = remainder.split_once(&marker) {
-        restored.push_str(head);
+        append_prepared(&mut restored, head, budget)?;
         let (index, tail) = tail.split_once('\0').ok_or_else(invalid_marker)?;
         let region = index
             .parse::<usize>()
             .ok()
             .and_then(|index| regions.get(index))
             .ok_or_else(invalid_marker)?;
-        restored.push_str(region);
+        append_prepared(&mut restored, region, budget)?;
         remainder = tail;
     }
-    restored.push_str(remainder);
+    append_prepared(&mut restored, remainder, budget)?;
     Ok(restored)
 }
 
@@ -253,10 +278,13 @@ fn invalid_marker() -> Error {
     )
 }
 
+const MAX_DIRECTIVE_BYTES: usize = 8 * 1024 * 1024;
+
 struct Expansion<'a> {
     table: &'a DirectiveTable,
     text: String,
     mapping: Vec<(Range<u32>, u32)>,
+    budget: Option<&'a RenderBudget>,
 }
 
 impl Expansion<'_> {
@@ -274,7 +302,14 @@ impl Expansion<'_> {
             if depth >= 32 {
                 return Err(LimitDiagnostic::DirectiveDepth.error(token.span));
             }
-            let expanded = substitute(template, *raw_args, token.span, &self.text)?;
+            let available = MAX_DIRECTIVE_BYTES.saturating_sub(self.text.len().saturating_add(1));
+            let expanded = substitute(
+                template,
+                *raw_args,
+                token.span,
+                &self.text,
+                self.budget.map(|budget| (budget, available)),
+            )?;
             let offset = u32::try_from(self.text.len().checked_add(1).ok_or_else(source_limit)?)
                 .map_err(|_| source_limit())?;
             if self
@@ -282,10 +317,11 @@ impl Expansion<'_> {
                 .len()
                 .saturating_add(1)
                 .saturating_add(expanded.len())
-                > 8 * 1024 * 1024
+                > MAX_DIRECTIVE_BYTES
             {
                 return Err(LimitDiagnostic::DirectiveSize.error(token.span));
             }
+            meter_prepared(self.budget, 1)?;
             self.text.push('\n');
             self.text.push_str(&expanded);
             let end = u32::try_from(self.text.len()).map_err(|_| source_limit())?;
@@ -339,7 +375,13 @@ fn shifted(mut token: Token, offset: u32) -> Token {
     token
 }
 
-fn substitute(template: &str, raw_args: Option<Span>, call: Span, text: &str) -> Result<String> {
+fn substitute(
+    template: &str,
+    raw_args: Option<Span>,
+    call: Span,
+    text: &str,
+    limit: Option<(&RenderBudget, usize)>,
+) -> Result<String> {
     let raw = raw_args
         .and_then(|span| span.slice(text))
         .unwrap_or_default();
@@ -348,12 +390,23 @@ fn substitute(template: &str, raw_args: Option<Span>, call: Span, text: &str) ->
         None => Vec::new(),
     };
     let mut expanded = String::new();
+    let mut append = |text: &str| {
+        if let Some((budget, available)) = limit {
+            if expanded.len().saturating_add(text.len()) > available {
+                return Err(LimitDiagnostic::DirectiveSize.error(call));
+            }
+            append_prepared(&mut expanded, text, Some(budget))
+        } else {
+            expanded.push_str(text);
+            Ok(())
+        }
+    };
     let mut rest = template;
     while let Some((head, tail)) = rest.split_once('{') {
-        expanded.push_str(head);
+        append(head)?;
         if let Some((key, after)) = tail.split_once('}') {
             if key == "args" {
-                expanded.push_str(raw);
+                append(raw)?;
                 rest = after;
                 continue;
             }
@@ -370,14 +423,14 @@ fn substitute(template: &str, raw_args: Option<Span>, call: Span, text: &str) ->
                             call,
                         )
                     })?;
-                expanded.push_str(arg);
+                append(arg)?;
                 rest = after;
                 continue;
             }
         }
-        expanded.push('{');
+        append("{")?;
         rest = tail;
     }
-    expanded.push_str(rest);
+    append(rest)?;
     Ok(expanded)
 }

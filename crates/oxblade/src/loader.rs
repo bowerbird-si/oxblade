@@ -1,9 +1,14 @@
 //! View source loading contract. Implementations resolve names and namespaces.
 
-use crate::{error::Result, region::Registration};
+use crate::{
+    engine::RenderBudget,
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
+    region::Registration,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -298,6 +303,19 @@ pub trait Loader {
         self.load(name)
     }
 
+    /// Reopens a source for compile-only region validation, bounding its read and
+    /// charging its name and raw bytes before copying or compiling them.
+    /// A loader that cannot bound the read must reject compile-only validation.
+    #[doc(hidden)]
+    fn load_region_source_bounded(
+        &self,
+        name: &str,
+        _root_lookup: bool,
+        _budget: &RenderBudget,
+    ) -> Result<Source> {
+        Err(missing_view(name))
+    }
+
     /// Compiles a prepared source or reuses a program for its exact source and span file ID.
     ///
     /// The default [`Self::compile_with_config`] uses this hook only for the
@@ -414,6 +432,18 @@ impl Loader for MemoryLoader {
             .map(|text| Source::new(name, Arc::clone(text)))
             .ok_or_else(|| missing_view(name))
     }
+
+    fn load_region_source_bounded(
+        &self,
+        name: &str,
+        _: bool,
+        budget: &RenderBudget,
+    ) -> Result<Source> {
+        let text = self.views.get(name).ok_or_else(|| missing_view(name))?;
+        budget.charge_work(name.len())?;
+        charge_source_bytes(budget, text.len())?;
+        Ok(Source::new(name, Arc::clone(text)))
+    }
 }
 
 /// A filesystem loader for .blade.html views and package overrides.
@@ -482,6 +512,26 @@ impl Loader for FilesystemLoader {
     }
 
     fn find(&self, name: &str) -> Result<Option<Source>> {
+        self.find_source(name, read_source)
+    }
+
+    fn load_region_source_bounded(
+        &self,
+        name: &str,
+        _: bool,
+        budget: &RenderBudget,
+    ) -> Result<Source> {
+        self.find_source(name, |path| read_region_file(path, budget))?
+            .ok_or_else(|| missing_view(name))
+    }
+}
+
+impl FilesystemLoader {
+    fn find_source(
+        &self,
+        name: &str,
+        read: impl Fn(&Path) -> Result<Option<Source>>,
+    ) -> Result<Option<Source>> {
         let (namespace, logical) = name
             .split_once("::")
             .map_or((None, name), |(ns, view)| (Some(ns), view));
@@ -503,7 +553,7 @@ impl Loader for FilesystemLoader {
             candidates.extend(self.roots.iter().map(|root| root.join(&relative)));
         }
         for path in candidates {
-            if let Some(source) = read_source(&path)? {
+            if let Some(source) = read(&path)? {
                 return Ok(Some(source));
             }
         }
@@ -533,17 +583,18 @@ fn invalid_view() -> crate::error::Error {
     crate::error::Error::new(crate::error::ErrorKind::Load, "invalid view name", None)
 }
 
+fn read_source_error(error: io::Error) -> Error {
+    Error::new(
+        ErrorKind::Load,
+        format!("cannot read view source: {}", error.kind()),
+        None,
+    )
+}
+
 fn read_source(path: &Path) -> Result<Option<Source>> {
-    let report = |error: std::io::Error| {
-        crate::error::Error::new(
-            crate::error::ErrorKind::Load,
-            format!("cannot read view source: {}", error.kind()),
-            None,
-        )
-    };
     match fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => {
-            let source = fs::read_to_string(path).map_err(report)?;
+            let source = fs::read_to_string(path).map_err(read_source_error)?;
             Ok(Some(Source::new(path.to_string_lossy(), source)))
         }
         Ok(_) => Ok(None),
@@ -555,8 +606,60 @@ fn read_source(path: &Path) -> Result<Option<Source>> {
         {
             Ok(None)
         }
-        Err(error) => Err(report(error)),
+        Err(error) => Err(read_source_error(error)),
     }
+}
+
+/// Charges source bytes under both the work and span-size ceilings.
+#[doc(hidden)]
+pub fn charge_source_bytes(budget: &RenderBudget, length: usize) -> Result<()> {
+    u32::try_from(length).map_err(|_| LimitDiagnostic::ViewSourceSize.error(None))?;
+    budget.charge_work(length)
+}
+
+/// Loads a regular file for region validation, with at most one lookahead byte.
+#[doc(hidden)]
+pub fn read_region_file(path: &Path, budget: &RenderBudget) -> Result<Option<Source>> {
+    let missing = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    };
+    match fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => return Ok(None),
+        Err(error) if missing(&error) => return Ok(None),
+        Err(error) => return Err(read_source_error(error)),
+        Ok(_) => {}
+    }
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if missing(&error) => return Ok(None),
+        Err(error) => return Err(read_source_error(error)),
+    };
+    let metadata = file.metadata().map_err(read_source_error)?;
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let name = path.to_string_lossy();
+    budget.charge_work(name.len())?;
+    let span_limit = u64::from(u32::MAX);
+    let work_limit = budget.remaining_work() as u64;
+    if metadata.len() > span_limit {
+        return Err(LimitDiagnostic::ViewSourceSize.error(None));
+    }
+    if metadata.len() > work_limit {
+        return Err(LimitDiagnostic::Work.error(None));
+    }
+    // The metadata fast path is not a bound if the file grows during the read.
+    let mut bytes = Vec::new();
+    file.take(span_limit.min(work_limit) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_source_error)?;
+    charge_source_bytes(budget, bytes.len())?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| read_source_error(io::Error::from(io::ErrorKind::InvalidData)))?;
+    Ok(Some(Source::new(name, text)))
 }
 
 /// Constructs a missing-view diagnostic without including the requested name.

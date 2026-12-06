@@ -107,18 +107,13 @@ where
             }
             app.commands().add::<crate::commands::CheckCommand>();
             app.commands().add::<crate::commands::CacheCommand>();
-            let registered = Arc::new(RegisteredBlade(Arc::clone(&blade)));
+            let registered = Arc::new(RegisteredBlade::new(Arc::clone(&blade)));
             app.instance(crate::commands::CommandEngine(Arc::clone(&blade)));
             let _ = self.blade.set(BladeRegistration {
                 engine: blade,
                 slot: Arc::downgrade(&registered),
             });
-            app.views()
-                .namespace(
-                    RegisteredBlade::PROBE_NAMESPACE,
-                    laravel::embed!("src/finder_probe"),
-                )
-                .engine("blade.html", registered);
+            app.views().engine("blade.html", registered);
         } else {
             app.views().engine("blade.html", engine);
         }

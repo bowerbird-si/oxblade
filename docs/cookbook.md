@@ -466,6 +466,6 @@ Because policy decisions are evaluated upfront, template rendering stays synchro
 
 ## Preflight before running actions
 
-When an island update includes an action, check the saved bound selection before running the action. Call `oxblade_laravel::check_region_selection(&selection)` for a live selection. If you have an authenticated descriptor instead, `remint_region_selection(&descriptor)` does the same compile-only check and gives you a selection to render. Both use the current trusted catalogue and reject changed source or configuration without invoking the caller or the region.
+When an island update includes an action, check the saved bound selection before running the action. Call `oxblade_laravel::check_region_selection(&selection)` for a live selection. If you have an authenticated descriptor instead, `remint_region_selection(&descriptor)` does the same compile-only check and gives you a selection to render once the worker has handled a normal Blade render. Both use the current trusted catalogue and reject changed source or configuration without invoking the caller or the region.
 
 If the preflight reports a stale selection, the host can return HTTP 419 and ask the client to remount without running the action. This check is not an authorization check or a source lock. Authenticate the mount and authorize the action as usual. A view can still change between preflight and rendering, so `render_region_with_request` remains authoritative and checks again. The preflight does not roll back an action that has already run.

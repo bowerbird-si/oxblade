@@ -5,6 +5,8 @@ use super::RegionSelection;
 const HEADER: &[u8] = b"OXRS\x01";
 const PLAIN_TEXT: u8 = 1;
 const ROOT_LOOKUP: u8 = 2;
+const MAX_RECORD_BYTES: usize = 16 * 1024;
+const FIXED_RECORD_BYTES: usize = HEADER.len() + 1 + 8 + 96 + 8 + 8 + 16 + 32;
 
 /// The persistent, trusted identity of a bound region selection.
 ///
@@ -30,8 +32,13 @@ impl RegionSelection {
     ///
     /// The descriptor omits the live engine and finder identity. It must be
     /// validated against current configuration and source before it can be used.
+    /// A descriptor that would exceed the 16 KiB record limit is not issued.
     pub fn descriptor(&self) -> Option<SelectionDescriptor> {
         let bound = self.bound.as_ref()?;
+        if self.view.0.len().saturating_add(self.kind.len()) > MAX_RECORD_BYTES - FIXED_RECORD_BYTES
+        {
+            return None;
+        }
         Some(SelectionDescriptor {
             view: Arc::clone(&self.view.0),
             source_revision: self.source_revision,
@@ -78,9 +85,13 @@ impl SelectionDescriptor {
 
     /// Decodes bytes from trusted storage or an already authenticated snapshot.
     ///
-    /// Returns `None` for malformed, corrupted or unsupported records. Successful
-    /// decoding is not proof of authenticity. Never pass raw request input.
+    /// Rejects records larger than 16 KiB (16,384 bytes) before parsing, hashing,
+    /// or allocating. Returns `None` for malformed, corrupted or unsupported
+    /// records. Success does not establish authenticity. Never pass raw request input.
     pub fn from_trusted_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_RECORD_BYTES {
+            return None;
+        }
         let (body, checksum) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
         let mut reader = Reader(body.strip_prefix(HEADER)?);
         let [flags] = reader.take()?;
@@ -157,6 +168,34 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_valid_records_before_decoding() {
+        for (size, accepted) in [
+            (MAX_RECORD_BYTES - 1, true),
+            (MAX_RECORD_BYTES, true),
+            (MAX_RECORD_BYTES + 1, false),
+        ] {
+            let descriptor = SelectionDescriptor {
+                view: "x".repeat(size - FIXED_RECORD_BYTES - 1).into(),
+                kind: "p".into(),
+                source_revision: [0; 32],
+                revision: [0; 32],
+                config: [0; 32],
+                entry: 0,
+                opener: (0, 1),
+                closer: (2, 3),
+                plain_text: false,
+                root_lookup: false,
+            };
+            let bytes = descriptor.to_bytes();
+            assert_eq!(bytes.len(), size);
+            assert_eq!(
+                SelectionDescriptor::from_trusted_bytes(&bytes),
+                accepted.then_some(descriptor)
+            );
+        }
+    }
 
     #[test]
     #[allow(clippy::unwrap_used)]

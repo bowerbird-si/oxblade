@@ -135,12 +135,17 @@ fn views(root: &Path) -> std::path::PathBuf {
     fs::create_dir_all(&views).unwrap();
     fs::write(views.join("panel.blade.html"), SOURCE).unwrap();
     fs::write(views.join("other.blade.html"), SOURCE).unwrap();
+    fs::write(views.join("warmup.blade.html"), "").unwrap();
     fs::write(
         views.join("page.blade.html"),
         "{{ probe() }}@include('panel')",
     )
     .unwrap();
     views
+}
+
+fn warm_finder() {
+    assert!(view("warmup", ()).render().unwrap().as_str().is_empty());
 }
 
 fn blade_error(error: &laravel::Error) -> &Error {
@@ -183,6 +188,8 @@ async fn round_trip_rebinds_root_or_include_without_executing_the_caller() {
             .app(root.path(), Settings::default())
             .scope(async || {
                 stale(update(&original).unwrap_err());
+                stale(remint_region_selection(&decoded).unwrap_err());
+                warm_finder();
                 let rebound = remint_region_selection(&decoded).unwrap();
                 assert_ne!(rebound, original);
                 assert_eq!(rebound.descriptor().unwrap(), decoded);
@@ -216,6 +223,7 @@ async fn remint_preserves_plain_text_output() {
     fixture
         .app(root.path(), settings)
         .scope(async || {
+            warm_finder();
             let reminted = remint_region_selection(&descriptor).unwrap();
             assert!(reminted.is_plain_text());
             assert_eq!(
@@ -256,6 +264,7 @@ async fn rejects_source_preparation_configuration_catalogue_and_registration_mis
         fixture
             .app(root.path(), settings)
             .scope(async || {
+                warm_finder();
                 stale(remint_region_selection(&descriptor).unwrap_err());
             })
             .await;
@@ -263,6 +272,7 @@ async fn rejects_source_preparation_configuration_catalogue_and_registration_mis
     fixture
         .app(root.path(), Settings::default())
         .scope(async || {
+            warm_finder();
             fs::remove_file(&path).unwrap();
             stale(remint_region_selection(&descriptor).unwrap_err());
             fs::write(&path, format!("{SOURCE} changed")).unwrap();
@@ -313,6 +323,7 @@ async fn charges_shared_and_configured_budgets_before_compilation() {
     fixture
         .app(root.path(), Settings::default())
         .scope(async || {
+            warm_finder();
             let shared = SharedBudget::new(Limits::default()).with_work_limit(4096);
             let budget = RenderBudget::from_shared(&shared);
             let (work, expansion) = (budget.remaining_work(), budget.remaining_expansion());
@@ -336,12 +347,13 @@ async fn charges_shared_and_configured_budgets_before_compilation() {
         })
         .await;
     let settings = Settings {
-        work: 1,
+        work: 32,
         ..Default::default()
     };
     fixture
         .app(root.path(), settings)
         .scope(async || {
+            warm_finder();
             let error = remint_region_selection(&descriptor).unwrap_err();
             assert_eq!(blade_error(&error).limit_kind(), Some(LimitKind::Work));
         })
@@ -373,6 +385,114 @@ async fn preflight_checks_live_selection_before_actions_without_running_the_call
             // Rendering independently rejects an edit made after a successful check.
             stale(update(&selection).unwrap_err());
             assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
+            assert_eq!(fixture.regions.load(Ordering::Relaxed), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn preflight_never_dispatches_a_higher_priority_engine() {
+    struct OtherEngine(Arc<AtomicUsize>);
+    impl Engine for OtherEngine {
+        fn render(&self, _: &Template<'_>) -> laravel::Result<Html> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(Html::raw(""))
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let views = views(root.path());
+    let overrides = views.join("vendor/oxblade-internal-finder");
+    fs::create_dir_all(&overrides).unwrap();
+    fs::write(overrides.join("borrow.review"), "replacement").unwrap();
+    let fixture = Fixture::default();
+    let original = fixture
+        .save(root.path(), "panel", Settings::default())
+        .await;
+    let descriptor = original.descriptor().unwrap();
+    let engine_calls = Arc::new(AtomicUsize::new(0));
+    Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let fixture = fixture.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                fixture.engine(Settings::default())
+            }));
+        })
+        .with_views({
+            let engine_calls = engine_calls.clone();
+            move |views, _| {
+                views
+                    .namespace("oxblade-internal-finder", overrides)
+                    .engine("review", OtherEngine(engine_calls));
+            }
+        })
+        .create()
+        .scope(async || {
+            stale(remint_region_selection(&descriptor).unwrap_err());
+            stale(check_region_selection(&original).unwrap_err());
+            warm_finder();
+            let rebound = remint_region_selection(&descriptor).unwrap();
+            check_region_selection(&rebound).unwrap();
+            assert_eq!(engine_calls.load(Ordering::Relaxed), 0);
+            assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn bounds_grown_files_before_utf8_validation_and_source_preparation() {
+    let root = tempfile::tempdir().unwrap();
+    let path = views(root.path()).join("panel.blade.html");
+    for caller in ["panel", "page"] {
+        fs::write(&path, SOURCE).unwrap();
+        let fixture = Fixture::default();
+        fixture
+            .app(root.path(), Settings::default())
+            .scope(async || {
+                render_view_with_request(&view(caller, ()), &RequestContext::default()).unwrap();
+                let selection = fixture.saved.lock().unwrap().take().unwrap();
+                let descriptor = selection.descriptor().unwrap();
+                let preparations = fixture.preparations.load(Ordering::Relaxed);
+                fs::write(&path, [0xff; 8192]).unwrap();
+                let budget = RenderBudget::new(Limits::default()).with_work_limit(512);
+                let error = remint_region_selection_with_budget(&descriptor, &budget).unwrap_err();
+                assert_eq!(blade_error(&error).limit_kind(), Some(LimitKind::Work));
+                let error = check_region_selection_with_budget(&selection, &budget).unwrap_err();
+                assert_eq!(blade_error(&error).limit_kind(), Some(LimitKind::Work));
+                assert_eq!(fixture.preparations.load(Ordering::Relaxed), preparations);
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn charges_prepare_hook_expansion_before_revising_or_compiling() {
+    let root = tempfile::tempdir().unwrap();
+    views(root.path());
+    let fixture = Fixture::default();
+    let descriptor = fixture
+        .save(root.path(), "panel", Settings::default())
+        .await
+        .descriptor()
+        .unwrap();
+    static EXPANDED: [u8; 8192] = [b'x'; 8192];
+    let settings = Settings {
+        transformed: std::str::from_utf8(&EXPANDED).unwrap(),
+        work: 512,
+        ..Default::default()
+    };
+    fixture
+        .app(root.path(), settings)
+        .scope(async || {
+            warm_finder();
+            let preparations = fixture.preparations.load(Ordering::Relaxed);
+            let error = remint_region_selection(&descriptor).unwrap_err();
+            assert_eq!(blade_error(&error).limit_kind(), Some(LimitKind::Work));
+            assert_eq!(
+                fixture.preparations.load(Ordering::Relaxed),
+                preparations + 1
+            );
             assert_eq!(fixture.regions.load(Ordering::Relaxed), 1);
         })
         .await;

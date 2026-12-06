@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::{
-        Arc, Mutex, PoisonError, Weak,
+        Arc, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -10,7 +10,7 @@ use std::{
 use laravel::{
     config::Config,
     context::Context,
-    view::{Engine, Html, Template, TemplateError, View, ViewFinder, view},
+    view::{Engine, Html, Template, TemplateError, View, ViewFinder},
 };
 use oxblade::{
     engine::{RenderBudget, RequestContext},
@@ -196,7 +196,8 @@ fn check_selection(
 /// The trusted descriptor must come from server-side mount state or from a
 /// snapshot authenticated by the host. This only reopens and compiles the
 /// defining source. It does not evaluate expressions, run the region callback,
-/// or render any view. No prior render in the current application is needed.
+/// or render any view. In Laravel 0.2, the application must first perform a
+/// normal Blade render so the adapter can retain its live finder.
 ///
 /// # Errors
 ///
@@ -228,13 +229,15 @@ fn remint(
     let config = Context::current().map(|_| laravel::config());
     let registered = config.as_ref().and_then(RegisteredBlade::current);
     let entry = charge_preflight(
-        registered.as_ref().map(|registered| registered.0.as_ref()),
+        registered
+            .as_ref()
+            .map(|registered| registered.engine.as_ref()),
         budget,
     )?;
     let registered = registered.ok_or_else(stale_region)?;
     let config = config.ok_or_else(stale_region)?;
     let finder = registered.finder().ok_or_else(stale_region)?;
-    let engine = &registered.0;
+    let engine = &registered.engine;
     let (selection, identity) = engine.remint(&finder, &config, descriptor, entry)?;
     RegionOrigins::record(&config, &finder, identity, &Arc::downgrade(engine));
     Ok(selection)
@@ -268,15 +271,22 @@ fn stale_region() -> laravel::Error {
 
 // Only the framework's `blade.html` slot holds a strong reference to this
 // wrapper. A provider or command may keep the underlying engine alive after
-// an override, but that cannot authorize the probe.
-pub(crate) struct RegisteredBlade(pub(crate) Arc<crate::BladeEngine>);
+// an override, but that cannot authorize re-minting.
+pub(crate) struct RegisteredBlade {
+    pub(crate) engine: Arc<crate::BladeEngine>,
+    finder: OnceLock<Weak<ViewFinder>>,
+}
 
 type RegisteredApp = (Weak<Config>, Weak<RegisteredBlade>);
 static REGISTRATIONS: Mutex<Vec<RegisteredApp>> = Mutex::new(Vec::new());
 
 impl RegisteredBlade {
-    pub(crate) const PROBE_NAMESPACE: &str = "oxblade-internal-finder";
-    const PROBE_VIEW: &str = "oxblade-internal-finder::borrow";
+    pub(crate) fn new(engine: Arc<crate::BladeEngine>) -> Self {
+        Self {
+            engine,
+            finder: OnceLock::new(),
+        }
+    }
 
     pub(crate) fn record(app: &Arc<Config>, slot: &Weak<Self>) {
         if slot.strong_count() == 0 {
@@ -298,59 +308,17 @@ impl RegisteredBlade {
         })
     }
 
-    // Laravel 0.2 only lends out its finder during dispatch. This fixed-name
-    // probe borrows it without opening a source or entering Blade. Only call
-    // it after proving that this wrapper still owns the framework's Blade slot.
     fn finder(&self) -> Option<Arc<ViewFinder>> {
-        let probe = view(Self::PROBE_VIEW, ());
-        let result = Rc::new(Cell::new(None));
-        let pending = PendingFinder {
-            target: LiveViewIdentity::of(&probe),
-            engine: std::ptr::from_ref(self),
-            result: Rc::clone(&result),
-        };
-        let _restore = RestoreFinder(PENDING_FINDER.with(|slot| slot.replace(Some(pending))));
-        let _ = probe.render().ok()?;
-        result.take()
+        self.finder.get()?.upgrade()
     }
 }
 
 impl Engine for RegisteredBlade {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
-        if template.name() != Self::PROBE_VIEW {
-            return self.0.render(template);
-        }
-        let pending = PENDING_FINDER.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if slot.as_ref().is_some_and(|pending| {
-                std::ptr::eq(pending.engine, self) && pending.target.matches(template.name())
-            }) {
-                slot.take()
-            } else {
-                None
-            }
-        });
-        let pending = pending.ok_or_else(stale_region)?;
-        pending.result.set(Some(Arc::clone(template.finder())));
-        Ok(Html::raw(""))
-    }
-}
-
-struct PendingFinder {
-    target: LiveViewIdentity,
-    engine: *const RegisteredBlade,
-    result: Rc<Cell<Option<Arc<ViewFinder>>>>,
-}
-
-thread_local! {
-    static PENDING_FINDER: RefCell<Option<PendingFinder>> = const { RefCell::new(None) };
-}
-
-struct RestoreFinder(Option<PendingFinder>);
-
-impl Drop for RestoreFinder {
-    fn drop(&mut self) {
-        PENDING_FINDER.with(|slot| slot.replace(self.0.take()));
+        // Laravel 0.2 lends out the actual finder only during normal dispatch.
+        // Re-mint never creates a view to obtain it.
+        let _ = self.finder.set(Arc::downgrade(template.finder()));
+        self.engine.render(template)
     }
 }
 
