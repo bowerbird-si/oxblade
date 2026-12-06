@@ -23,7 +23,7 @@ pub(crate) fn compile(
 ) -> Result<Arc<Program>> {
     let markers = table.compile_config.markers().is_some();
     let track_origins = table.has_regions();
-    let track_revision = track_origins || markers;
+    let track_revision = track_origins || table.compile_config.has_structural();
     // Marker registration affects cache identity, not diagnostic locations.
     // Do not cache an unplanned checker program under the rendering config.
     let mut uninstrumented;
@@ -112,7 +112,7 @@ pub(crate) fn compile_program(
     file: FileId,
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
-    let input = (table.has_regions() || table.compile_config.markers().is_some())
+    let input = (table.has_regions() || table.compile_config.has_structural())
         .then(|| compile_input(source, &source.text, None));
     compile_prepared(loader, source, file, table, input, || {
         Program::compile(file, &source.text, table)

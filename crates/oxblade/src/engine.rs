@@ -1151,7 +1151,7 @@ impl<L: Loader> Environment<L> {
     ) -> Result<T> {
         let mut layers = bounded_owned_layers(layers);
         let request = request.bound_owned_inputs();
-        let renderer = Renderer::new(self, &request);
+        let renderer = Renderer::new(self, &request)?;
         if !self.methods.is_empty()
             && let Some(view) = crate::shape::view_models().find(|view| view.name == name)
         {
@@ -1516,6 +1516,30 @@ impl<L: Loader> EnvironmentBuilder<L> {
 
     /// Builds the environment.
     pub fn build(mut self) -> Environment<L> {
+        if let Some(mut keys) = self.0.directives.compile_config.keys().cloned() {
+            keys.prefixes = self
+                .0
+                .extensions
+                .component_prefixes
+                .keys()
+                .cloned()
+                .collect();
+            keys.exact = self
+                .0
+                .components
+                .keys()
+                .chain(self.0.component_aliases.keys())
+                .cloned()
+                .collect();
+            keys.functions = self
+                .0
+                .extensions
+                .function_directives
+                .keys()
+                .cloned()
+                .collect();
+            self.0.directives.compile_config.set_keys(keys);
+        }
         self.install_condition_check();
         self.0
     }

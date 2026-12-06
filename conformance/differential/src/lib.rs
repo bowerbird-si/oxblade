@@ -37,7 +37,10 @@ fn renders_work_and_checker_errors_match_the_published_corpus() -> Result<(), St
             // Match the stock request shape. An explicit flag requires an inherited
             // budget, which can select a different render path even without markers.
             // Two probes at the known boundary suffice instead of another search.
-            let renderer = oxblade_conformance::MarkersRenderer { enabled: None };
+            let renderer = oxblade_conformance::MarkersRenderer {
+                enabled: None,
+                keys: false,
+            };
             assert_eq!(
                 renderer.render_at_work_limit(case, Some(minimum)).as_ref(),
                 Ok(expected),
@@ -74,6 +77,23 @@ fn renders_work_and_checker_errors_match_the_published_corpus() -> Result<(), St
                 );
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn frames_on_corpus_matches_stock() -> Result<(), String> {
+    let instrumented = oxblade_conformance::MarkersRenderer {
+        enabled: Some(false),
+        keys: true,
+    };
+    for case in load_cases(&default_cases_dir())? {
+        assert_eq!(
+            instrumented.render(&case),
+            adapter::EnvironmentRenderer.render(&case),
+            "{} with frames on",
+            case.id,
+        );
     }
     Ok(())
 }
@@ -157,7 +177,11 @@ fn compare_render_diagnostics(case: &Case) -> Result<Option<String>, String> {
     );
     for enabled in [None, Some(false)] {
         assert_eq!(
-            oxblade_conformance::MarkersRenderer { enabled }.render_diagnostic(case)?,
+            oxblade_conformance::MarkersRenderer {
+                enabled,
+                keys: false
+            }
+            .render_diagnostic(case)?,
             baseline,
             "{} error location with registered markers, request flag {enabled:?}",
             case.id,
@@ -170,7 +194,11 @@ fn compare_render_diagnostics(case: &Case) -> Result<Option<String>, String> {
 fn compare_registered(case: &Case, baseline: &Result<Expected, String>) {
     for enabled in [None, Some(false)] {
         assert_eq!(
-            &oxblade_conformance::MarkersRenderer { enabled }.render(case),
+            &oxblade_conformance::MarkersRenderer {
+                enabled,
+                keys: false
+            }
+            .render(case),
             baseline,
             "{} with registered markers, request flag {enabled:?}",
             case.id,
@@ -179,6 +207,7 @@ fn compare_registered(case: &Case, baseline: &Result<Expected, String>) {
 
     let actual = oxblade_conformance::MarkersRenderer {
         enabled: Some(true),
+        keys: false,
     }
     .render(case);
     if let Ok(Expected::Html(stock)) = baseline {
@@ -251,4 +280,92 @@ fn minimum_work(
 #[cfg(test)]
 fn is_work_limit(error: &str) -> bool {
     error.starts_with("Limit:") && error.contains("work")
+}
+
+#[test]
+fn key_hook_seeds_compare_bytes_and_minimum_work() -> Result<(), String> {
+    for source in [
+        "<div wire:key=\"row-{{ 'a&b' }}\">A</div>",
+        " wire:key='{{ 'raw' }}' wire:key=unquoted",
+        "<script> wire:key=\"x\" wire:key=\"x\"</script>",
+        "@forelse(row in [1]) <i wire:key=\"{{ row }}\"></i>@empty empty @endforelse",
+        "@foreach(row in [1, 2]) @mount @endforeach",
+        "@while(true) @mount @break @endwhile",
+        "<x-shell wire:key=\"bag\">@mount</x-shell>",
+    ] {
+        let case = Case {
+            id: "keys".into(),
+            path: Default::default(),
+            template: source.into(),
+            views: vec![oxblade_conformance::View {
+                path: "components/shell.blade.html".into(),
+                template: "{{ slot }}".into(),
+            }],
+            data: Default::default(),
+            setup: [("register".into(), serde_json::json!("smart-keys"))]
+                .into_iter()
+                .collect(),
+            expected: Expected::Html(Vec::new()),
+        };
+        let baseline = adapter::EnvironmentRenderer.render(&case);
+        assert!(baseline.is_ok(), "{source}: {baseline:?}");
+        assert_eq!(
+            oxblade_conformance::EnvironmentRenderer.render(&case),
+            baseline,
+            "{source}"
+        );
+        let expected = baseline?;
+        let stock_work = minimum_work(&case, &expected, adapter::render_at_work_limit)?;
+        assert_eq!(
+            minimum_work(&case, &expected, oxblade_conformance::render_at_work_limit)?,
+            stock_work,
+            "{source}: unregistered work",
+        );
+
+        // A request-owned budget can change fast-path eligibility. Compare the
+        // explicitly flagged request against the release with the same budget shape.
+        let stock_explicit_work = minimum_work(&case, &expected, |case, limit| {
+            adapter::render_with_fixture_config(case, limit, Ok, |request| {
+                use oxblade::engine::{Limits, RenderBudget};
+                if request.budget.is_none() {
+                    request.budget = Some(RenderBudget::new(Limits::default()));
+                }
+            })
+        })?;
+        for (enabled, expected_work) in [(None, stock_work), (Some(false), stock_explicit_work)] {
+            let registered = oxblade_conformance::MarkersRenderer {
+                enabled,
+                keys: false,
+            };
+            assert_eq!(registered.render(&case)?, expected, "{source}");
+            assert_eq!(
+                minimum_work(&case, &expected, |case, limit| registered
+                    .render_at_work_limit(case, limit))?,
+                expected_work,
+                "{source}: registered keys must not cost work with marker flag {enabled:?}",
+            );
+        }
+
+        let enabled = oxblade_conformance::MarkersRenderer {
+            enabled: Some(false),
+            keys: true,
+        };
+        assert_eq!(enabled.render(&case)?, expected, "{source}");
+        let measure = || {
+            minimum_work(&case, &expected, |case, limit| {
+                enabled.render_at_work_limit(case, limit)
+            })
+        };
+        let enabled_work = measure()?;
+        assert!(
+            enabled_work > stock_explicit_work,
+            "{source}: enabled keys must charge work"
+        );
+        assert_eq!(
+            measure()?,
+            enabled_work,
+            "{source}: enabled work is deterministic"
+        );
+    }
+    Ok(())
 }

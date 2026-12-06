@@ -48,12 +48,25 @@ struct CompileSettings {
     precompiler_hooks: Vec<(&'static str, &'static str)>,
     input_revision: Option<[u8; 32]>,
     markers: Option<crate::extend::MarkerConfig>,
+    keys: Option<crate::extend::KeyConfig>,
 }
 
 impl CompileConfig {
     /// Returns whether this configuration uses the default compilation settings.
     pub fn is_default(&self) -> bool {
         *self.0 == CompileSettings::default()
+    }
+
+    pub(crate) fn has_structural(&self) -> bool {
+        self.0.markers.is_some() || self.0.keys.is_some()
+    }
+
+    pub(crate) fn keys(&self) -> Option<&crate::extend::KeyConfig> {
+        self.0.keys.as_ref()
+    }
+
+    pub(crate) fn set_keys(&mut self, keys: crate::extend::KeyConfig) {
+        Arc::make_mut(&mut self.0).keys = Some(keys);
     }
 
     pub(crate) fn markers(&self) -> Option<&crate::extend::MarkerConfig> {

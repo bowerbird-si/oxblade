@@ -550,7 +550,7 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
     ) -> Result<String> {
         let request = request.bound_owned_inputs();
-        Renderer::new(self, &request).render_region(selection, state, false)
+        Renderer::new(self, &request)?.render_region(selection, state, false)
     }
 
     /// Enters only the selected region after an adapter spent its entry unit.
@@ -572,7 +572,7 @@ impl<L: Loader> Environment<L> {
         })?;
         let budget = self.render_budget(Some(&budget.with_ceiling(limits)), limits);
         let request = RegionEntry::copy_request(request, budget)?;
-        Renderer::new(self, &request).render_region(selection, state, true)
+        Renderer::new(self, &request)?.render_region(selection, state, true)
     }
 }
 

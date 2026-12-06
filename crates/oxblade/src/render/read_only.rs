@@ -70,8 +70,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 });
 
                 let parent = self.layout_program(&layout_source, node.span)?;
-                let layout = if parent.read_only
-                    && (self.marker_config.is_none() || parent.structural.is_empty())
+                let layout = if parent.read_only && !self.structural_effects(Some(parent.as_ref()))
                 {
                     self.read_child(&layout_source, &parent.template.nodes, &lookup, node.span)
                 } else {
@@ -144,7 +143,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .programs
             .get(source)
             .filter(|program| {
-                program.read_only && (self.marker_config.is_none() || program.structural.is_empty())
+                program.read_only && !self.structural_effects(Some(program.as_ref()))
             })?
             .clone();
         Some(self.read_child(

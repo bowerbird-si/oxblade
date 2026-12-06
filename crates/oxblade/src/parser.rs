@@ -197,10 +197,7 @@ impl Parser<'_> {
                 nodes.push(space(token.span.file, token.span.start));
             }
             let previous = self.boundaries.take();
-            if self.structural
-                && matches!(&token.kind, TokenKind::Directive(name, args)
-                    if crate::compile::structural::site(name, args.is_some()))
-            {
+            if self.structural {
                 self.boundaries = Some(Boundaries {
                     opener: self.at - 1,
                     closer: None,

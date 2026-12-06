@@ -200,7 +200,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
-        span: Span,
+        (span, ordinal): (Span, Option<u32>),
     ) -> Result<Flow> {
         use InlineKind::*;
         match kind {
@@ -209,6 +209,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             Each => self.each(args, eval, out, span)?,
             Custom(name) if self.env.extensions.function_directives.contains_key(name) => {
                 let args = eval.directive_arguments(args)?;
+                let structural = self.structural_snapshot()?;
                 let directive = &self.env.extensions.function_directives[name];
                 let mut output = crate::extend::DirectiveOutput {
                     text: &mut out.text,
@@ -228,6 +229,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     stacks: self.stack_context(0),
                     plain_text: self.env.plain_text,
                     body_has_deferred_parent: false,
+                    mount: state.mount_site(ordinal),
+                    structural: structural.as_ref(),
                 };
                 directive(args.as_args(), &mut output, &context)?;
             }
@@ -284,6 +287,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     budget: &budget,
                     double_encode: self.env.options.double_encode,
                 };
+                let structural = self.structural_snapshot()?;
                 let context = DirectiveContext {
                     opener,
                     request: self.callback_request(self.region_state.is_some())?,
@@ -296,6 +300,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     stacks: self.stack_context(0),
                     plain_text: self.env.plain_text,
                     body_has_deferred_parent,
+                    mount: None,
+                    structural: structural.as_ref(),
                 };
                 callback(args.as_args(), &body, &mut output, &context)?;
                 Ok(flow)
@@ -321,6 +327,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     double_encode,
                 };
                 let eval = RefCell::new(eval);
+                let structural = self.structural_snapshot()?;
                 let context = DirectiveContext {
                     opener,
                     request: effective_request.as_deref().unwrap_or(self.request),
@@ -344,6 +351,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     ),
                     plain_text: self.env.plain_text,
                     body_has_deferred_parent: false,
+                    mount: None,
+                    structural: structural.as_ref(),
                 };
                 let mut flow = Flow::Normal;
                 let mut render = || {

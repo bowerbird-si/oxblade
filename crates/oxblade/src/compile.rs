@@ -64,13 +64,15 @@ impl Program {
         tokens: &[Token],
         errors: Vec<Error>,
     ) -> Result<Self> {
-        let enabled = directives.compile_config.markers().is_some();
+        let enabled = directives.compile_config.has_structural();
         let (mut parsed, sites) = parser::parse_prepared(file, source, tokens, errors, enabled);
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
         let mut walk = Walk {
-            planner: enabled.then(|| structural::Planner::new(source, tokens, sites)),
+            planner: enabled.then(|| {
+                structural::Planner::new(source, tokens, sites, &directives.compile_config)
+            }),
             loops: None,
         };
         walk.nodes(&mut parsed.template.nodes)?;
@@ -159,6 +161,9 @@ impl Walk<'_> {
             }
             previous_echo = matches!(item.kind, NodeKind::Echo(..)).then_some(item.span.end);
             self.node(item)?;
+            if let Some(planner) = &mut self.planner {
+                planner.after(item)?;
+            }
         }
         Ok(())
     }

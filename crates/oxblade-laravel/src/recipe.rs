@@ -159,6 +159,7 @@ pub struct RecordedView {
     view: View,
     marker: Option<CaptureRenderRecipe>,
     discovery: Option<RequestDiscovery>,
+    origin: Option<Weak<RequestRecipes>>,
 }
 
 struct RequestDiscovery {
@@ -174,6 +175,7 @@ impl RecordedView {
     pub fn new(view: View, request: &Request) -> Self {
         Self {
             view,
+            origin: request_recipes().as_ref().map(Arc::downgrade),
             marker: request.extension::<CaptureRenderRecipe>().cloned(),
             discovery: request.extension::<SharedBudget>().and_then(|budget| {
                 Some(RequestDiscovery {
@@ -185,17 +187,37 @@ impl RecordedView {
     }
 }
 
+type BudgetAttachment = Box<dyn FnOnce(RenderBudget) -> RenderBudget>;
+type ScopedAttachment = (Weak<RequestRecipes>, BudgetAttachment);
+
 impl IntoResponse for RecordedView {
     fn into_response(self) -> Response {
+        self.convert(None)
+    }
+}
+
+impl RecordedView {
+    /// Converts the view with an extension for this exact invocation in its originating request.
+    pub fn into_response_with_extension<T: 'static>(self, extension: T) -> Response {
+        self.convert(Some(Box::new(move |budget| {
+            budget.with_extension(extension)
+        })))
+    }
+
+    fn convert(self, attachment: Option<BudgetAttachment>) -> Response {
         let Self {
             view,
             marker,
             discovery,
+            origin,
         } = self;
         let shared = discovery
             .filter(|discovery| current_request_slot(&discovery.origin).is_some())
             .map(|discovery| discovery.budget);
-        let _response = ResponseScope::enter(&view, shared);
+        let attachment = origin
+            .zip(attachment)
+            .filter(|(origin, _)| current_request_slot(origin).is_some());
+        let _response = ResponseScope::enter_with(&view, shared, attachment);
         let Some(recipes) = marker.as_ref().and_then(CaptureRenderRecipe::current_slot) else {
             return view.into_response();
         };
@@ -220,9 +242,10 @@ impl IntoResponse for RecordedView {
 
 // Both the response minting capability and the optional discovery budget
 // belong to the exact live view, even when capture is unavailable.
-struct RecordedResponse {
+pub(crate) struct RecordedResponse {
     target: LiveViewIdentity,
     shared: Option<SharedBudget>,
+    attachment: Option<ScopedAttachment>,
 }
 
 thread_local! {
@@ -232,10 +255,20 @@ thread_local! {
 struct ResponseScope(Option<RecordedResponse>);
 
 impl ResponseScope {
+    #[cfg(test)]
     fn enter(view: &View, shared: Option<SharedBudget>) -> Self {
+        Self::enter_with(view, shared, None)
+    }
+
+    fn enter_with(
+        view: &View,
+        shared: Option<SharedBudget>,
+        attachment: Option<ScopedAttachment>,
+    ) -> Self {
         Self(RESPONSE.replace(Some(RecordedResponse {
             target: LiveViewIdentity::of(view),
             shared,
+            attachment,
         })))
     }
 }
@@ -246,18 +279,28 @@ impl Drop for ResponseScope {
     }
 }
 
-pub(crate) fn claim_response(name: &str) -> Option<Option<RenderBudget>> {
+pub(crate) fn claim_response(name: &str) -> Option<RecordedResponse> {
     RESPONSE.with_borrow_mut(|response| {
         if response
             .as_ref()
             .is_some_and(|pending| pending.target.matches(name))
         {
-            return response
-                .take()
-                .map(|pending| pending.shared.as_ref().map(RenderBudget::from_shared));
+            return response.take();
         }
         None
     })
+}
+
+impl RecordedResponse {
+    pub(crate) fn budget(self, fallback: impl FnOnce() -> RenderBudget) -> Option<RenderBudget> {
+        let shared = self.shared.as_ref().map(RenderBudget::from_shared);
+        match self.attachment {
+            Some((origin, attach)) if current_request_slot(&origin).is_some() => {
+                Some(attach(shared.unwrap_or_else(fallback)))
+            }
+            _ => shared,
+        }
+    }
 }
 
 struct Attempt {
@@ -779,16 +822,145 @@ mod tests {
             assert!(claim_response(original.name()).is_none());
             claim_response(equal_but_unrelated.name())
                 .unwrap()
+                .budget(|| unreachable!())
                 .unwrap()
                 .charge_output(2)
                 .unwrap();
             assert!(claim_response(equal_but_unrelated.name()).is_none());
             drop(inner);
         }
-        let budget = claim_response(original.name()).unwrap().unwrap();
+        let budget = claim_response(original.name())
+            .unwrap()
+            .budget(|| unreachable!())
+            .unwrap();
         assert_eq!(budget.remaining_output(), 4);
         drop(outer);
         assert!(claim_response(original.name()).is_none());
+    }
+
+    #[test]
+    fn recorded_view_remains_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<RecordedView>();
+    }
+
+    async fn attached(request: Request) -> Response {
+        use oxblade::extend::{StructuralFrameState, StructuralRender};
+        let wrap = RecordedView::new(view("attached", ()), &request);
+        if request.path() == "/disabled" {
+            wrap.into_response()
+        } else {
+            wrap.into_response_with_extension(
+                StructuralRender::new()
+                    .frames(true)
+                    .frame_state(StructuralFrameState::new()),
+            )
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct AttachmentMiddleware;
+
+    impl Middleware for AttachmentMiddleware {
+        async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+            if request.path() != "/shared" {
+                return Ok(next.run(request).await);
+            }
+            let marker = CaptureRenderRecipe::install(&mut request)?;
+            let limits = phase_limits(150);
+            let budget = SharedBudget::new(limits).with_work_limit(1000);
+            request.extensions_mut().insert(budget.clone());
+            let mut response = next.run(request).await;
+            {
+                let remaining = RenderBudget::from_shared(&budget);
+                assert!(remaining.remaining_output() < limits.output);
+                assert!(remaining.remaining_work() < 1000);
+            }
+            let recipe = marker.take(&mut response).await?.unwrap();
+            recipe.with_request_context(|request| {
+                assert_eq!(
+                    recipe.render(&request).unwrap(),
+                    RenderedView::Html(Html::raw("off <b wire:key=\"request\"></b>off")),
+                );
+            })?;
+            Ok(response)
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn invocation_extension_and_frames_stay_on_the_request() {
+        use oxblade::{
+            extend::{MountSelection, StructuralInstrumentation},
+            region::Registration,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let views = root.path().join("resources/views");
+        fs::create_dir_all(&views).unwrap();
+        fs::write(
+            views.join("attached.blade.html"),
+            "@facts <b wire:key=\"request\"></b>@facts",
+        )
+        .unwrap();
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_middleware(|global, _| {
+                global.append(AttachmentMiddleware);
+            })
+            .with_views(|views, _| {
+                views.engine(
+                    "blade.html",
+                    phase_engine(150).extend(|builder| {
+                        builder
+                            .structural_instrumentation(
+                                StructuralInstrumentation::new(Registration::new(
+                                    "test.attachment",
+                                    "1",
+                                ))
+                                .smart_keys(
+                                    MountSelection::default()
+                                        .directive("facts")
+                                        .observe_attribute("wire:key"),
+                                ),
+                            )
+                            .unwrap()
+                            .directive_fn("facts", |_, out, cx| {
+                                let fact = cx.structural_frames().map_or("off", |frames| {
+                                    if frames
+                                        .root_to_current()
+                                        .iter()
+                                        .any(|frame| frame.attribute().is_some())
+                                    {
+                                        "set"
+                                    } else {
+                                        "empty"
+                                    }
+                                });
+                                out.escaped(fact)
+                            })
+                            .unwrap()
+                    }),
+                );
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|routes| {
+                    routes.get("/enabled", attached);
+                    routes.get("/disabled", attached);
+                    routes.get("/shared", attached);
+                });
+            })
+            .create();
+
+        for (path, expected) in [
+            ("/enabled", "empty <b wire:key=\"request\"></b>set"),
+            ("/disabled", "off <b wire:key=\"request\"></b>off"),
+            ("/shared", "empty <b wire:key=\"request\"></b>set"),
+            ("/enabled", "empty <b wire:key=\"request\"></b>set"),
+        ] {
+            let response = app.get(path).await;
+            response.assert_ok();
+            assert_eq!(response.text(), expected);
+        }
     }
 
     struct SameNameReentrantEngine(BladeEngine);

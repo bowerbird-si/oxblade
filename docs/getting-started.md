@@ -594,5 +594,69 @@ Each marker must be exactly one complete HTML comment delimited by `<!--` and
 `-->`, with no bytes outside those delimiters. The payload cannot contain `--`,
 start with `>` or `->`, or end with `<!-`. An empty comment is valid.
 `structural_instrumentation` returns a compile error if either marker is invalid,
-if the identity or version is empty or whitespace-only, if no marker capability
+if the identity or version is empty or whitespace-only, if neither capability
 was configured, or if an instrumentation registration already exists.
+
+## Opt in to smart keys
+
+Smart keys give a host the facts it needs to compose stable keys without
+changing the rendered HTML. Register the structural extension once per
+environment. Select a registered function directive by name, or a registered
+component prefix with `MountSelection::prefix`. Optionally name the attribute
+whose values the engine should track.
+
+```rust
+use oxblade::{
+    engine::{Environment, Limits, RenderBudget, RequestContext},
+    extend::{MountSelection, StructuralFrameState, StructuralInstrumentation, StructuralRender},
+    loader::MemoryLoader,
+    region::Registration,
+};
+
+let loader = MemoryLoader::new().view(
+    "rows",
+    r#"@foreach(row in [1, 2])<div wire:key="row-{{ row }}">@mount</div>@endforeach"#,
+);
+let env = Environment::builder(loader)
+    .directive_fn("mount", |_, _, cx| {
+        if let (Some(site), Some(frames)) = (cx.mount_site(), cx.structural_frames()) {
+            let current = frames.root_to_current().last();
+            // The host can combine site.source_identity(), site.ordinal(),
+            // and the current frame's iteration index and attribute.
+            let _ = (site, current);
+        }
+        Ok(())
+    })?
+    .structural_instrumentation(
+        StructuralInstrumentation::new(Registration::new("example.keys", "1")).smart_keys(
+            MountSelection::default().directive("mount").observe_attribute("wire:key"),
+        ),
+    )?
+    .build();
+
+let flags = StructuralRender::new()
+    .frames(true)
+    .frame_state(StructuralFrameState::new())
+    .observe(|event| eprintln!("{event:?}"));
+let request = RequestContext {
+    budget: Some(RenderBudget::new(Limits::default()).with_extension(flags)),
+    ..Default::default()
+};
+env.render_layers("rows", [], &request, None)?;
+```
+
+Create one frame state per request. Clones share live facts with synchronous
+nested renders. Mount ordinals are zero-based within the defining template,
+and callback frames are read-only snapshots. The optional observer receives
+borrowed facts after each completed loop hook or key assignment. Installing
+it does not enable frames, and it cannot reenter a render that mutates the
+same state.
+
+Duplicate or invalid registrations return a compile error. Smart-key renders
+with frames enabled but no frame state fail. Hooks also use the request's
+work budget and can return a limit error before delivering an event. As in
+Livewire, opening a loop with a null current frame fails.
+
+In Laravel, `RecordedView::into_response_with_extension(flags)` can attach
+the configuration to a single Blade response invocation in its originating
+request. The attachment is not reused when a recorded recipe is replayed.

@@ -43,6 +43,11 @@ pub(super) fn configure<L: Loader>(
     } else {
         builder
     };
+    let builder = if setup.get("register").and_then(Json::as_str) == Some("smart-keys") {
+        builder.directive_fn("mount", |_, _, _| Ok(()))?
+    } else {
+        builder
+    };
     let builder = if !use_dictionary {
         builder
             .helper(

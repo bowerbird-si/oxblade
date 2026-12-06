@@ -10,8 +10,10 @@ pub use adapter::{
 /// Renders the corpus with the structural compiler installed.
 #[cfg(feature = "render")]
 pub struct MarkersRenderer {
-    /// Leave the fixture request untouched, or explicitly attach marker flags.
+    /// Leave the marker flag at its default, or set it explicitly.
     pub enabled: Option<bool>,
+    /// Enable request-local smart-key frames.
+    pub keys: bool,
 }
 
 #[cfg(feature = "render")]
@@ -23,16 +25,20 @@ impl Renderer for MarkersRenderer {
 
 #[cfg(feature = "render")]
 impl MarkersRenderer {
-    /// Renders a registered fixture with an optional work ceiling.
+    /// Render with a work ceiling and the configured instrumentation flags.
     pub fn render_at_work_limit(
         &self,
         case: &Case,
         work_limit: Option<usize>,
     ) -> Result<Expected, String> {
-        let result =
-            adapter::render_with_fixture_config(case, work_limit, register_markers, |request| {
+        let result = adapter::render_with_fixture_config(
+            case,
+            work_limit,
+            register_structural,
+            |request| {
                 self.configure_request(request);
-            })?;
+            },
+        )?;
         if self.enabled == Some(true)
             && let Expected::Html(html) = result
         {
@@ -48,7 +54,7 @@ impl MarkersRenderer {
     }
     /// Returns the complete render diagnostic with structural instrumentation registered.
     pub fn render_diagnostic(&self, case: &Case) -> Result<Option<String>, String> {
-        adapter::fixture_render_diagnostic_with_config(case, register_markers, |request| {
+        adapter::fixture_render_diagnostic_with_config(case, register_structural, |request| {
             self.configure_request(request);
         })
     }
@@ -56,15 +62,22 @@ impl MarkersRenderer {
     fn configure_request(&self, request: &mut oxblade::engine::RequestContext<'_>) {
         use oxblade::{
             engine::{Limits, RenderBudget},
-            extend::StructuralRender,
+            extend::{StructuralFrameState, StructuralRender},
         };
-        if let Some(enabled) = self.enabled {
+        if self.enabled.is_some() || self.keys {
+            let mut flags = StructuralRender::new();
+            if let Some(enabled) = self.enabled {
+                flags = flags.markers(enabled);
+            }
+            if self.keys {
+                flags = flags.frames(true).frame_state(StructuralFrameState::new());
+            }
             request.budget = Some(
                 request
                     .budget
                     .take()
                     .unwrap_or_else(|| RenderBudget::new(Limits::default()))
-                    .with_extension(StructuralRender::new().markers(enabled)),
+                    .with_extension(flags),
             );
         }
     }
@@ -73,20 +86,29 @@ impl MarkersRenderer {
 /// Returns the fixture checker errors with structural instrumentation registered.
 #[cfg(feature = "render")]
 pub fn registered_fixture_check_errors(case: &Case) -> Result<Vec<String>, String> {
-    adapter::checker::check_errors_with_fixture_config(case, register_markers)
+    adapter::checker::check_errors_with_fixture_config(case, register_structural)
 }
 
 #[cfg(feature = "render")]
-fn register_markers<'case>(
+fn register_structural<'case>(
     builder: oxblade::engine::EnvironmentBuilder<adapter::CaseLoader<'case>>,
 ) -> Result<oxblade::engine::EnvironmentBuilder<adapter::CaseLoader<'case>>, String> {
-    use oxblade::{extend::StructuralInstrumentation, region::Registration};
     builder
         .structural_instrumentation(
-            StructuralInstrumentation::new(Registration::new("fixture.markers", "1"))
-                .markers("<!--fixture-open-->", "<!--fixture-close-->"),
+            fixture_markers().smart_keys(
+                oxblade::extend::MountSelection::default()
+                    .directive("mount")
+                    .observe_attribute("wire:key"),
+            ),
         )
         .map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "render")]
+fn fixture_markers() -> oxblade::extend::StructuralInstrumentation {
+    use oxblade::{extend::StructuralInstrumentation, region::Registration};
+    StructuralInstrumentation::new(Registration::new("fixture.markers", "1"))
+        .markers("<!--fixture-open-->", "<!--fixture-close-->")
 }
 
 use serde_json::{Map, Value};
