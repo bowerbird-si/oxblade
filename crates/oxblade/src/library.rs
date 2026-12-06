@@ -492,9 +492,9 @@ fn string_method<'a>(
                 }
             })
         }),
-        ("replace", [Arg::Value(from), Arg::Value(to)]) => {
-            string(from).and_then(|from| string(to).map(|to| Value::string(text.replace(from, to))))
-        }
+        ("replace", [Arg::Value(from), Arg::Value(to)]) => string(from).and_then(|from| {
+            text_work::replace(text, from, string(to)?, limits).map(Value::string)
+        }),
         _ => return None,
     })
 }

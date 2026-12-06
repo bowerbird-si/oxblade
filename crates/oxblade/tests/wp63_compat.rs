@@ -280,6 +280,70 @@ fn differential_helper_table() {
     assert_eq!(result.as_ref().unwrap(), &"<td>Ready</td>".repeat(4096));
     record("Ready headline in 4096 rows", result, false);
 
+    let policy = json!({
+        "rows": (0..10_000).collect::<Vec<_>>(),
+        "policy": format!("Please review policies {}", "section ".repeat(14_000)),
+    });
+    let template =
+        "@foreach(row in rows)<tr><td>{{ row }}</td><td>{{ policy.words(3) }}</td></tr>@endforeach";
+    let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+    let result = env.render_json("page", &policy);
+    let expected: String = (0..10_000)
+        .map(|row| format!("<tr><td>{row}</td><td>Please review policies...</td></tr>"))
+        .collect();
+    assert_eq!(result.as_ref().unwrap().len(), 558_890);
+    assert_eq!(result.as_ref().unwrap(), &expected);
+    record(
+        "policy words in 10000 rows",
+        result.map(|text| text.len().to_string()),
+        false,
+    );
+
+    let forget = json!({
+        "rows": (0..12_000).collect::<Vec<_>>(),
+        "remove": (0..3_000).collect::<Vec<_>>(),
+        "nested": [{"a":"keep"}, {"x.y": 1, "x": {"y": 2, "z": 3}}, ["p", "q", "r"], "tail"],
+        "keyed": {"a.b": 1, "a": {"b": 2, "c": 3}, "z": 4},
+    });
+    let template = concat!(
+        "{{ json([arr::forget(rows, remove).first(), arr::forget(rows, remove).len(), ",
+        "arr::forget(nested, ['0','2.1','1.x.y','1.x.y','00','2.0','0.a']), ",
+        "arr::forget(keyed, ['a.b','a.b','z']), arr::forget(keyed, ['a','a.c'])]) }}",
+    );
+    let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+    record(
+        "bulk forget preserves original indices and path order",
+        env.render_json("page", &forget),
+        false,
+    );
+
+    let template = r#"{{ json([
+        ' one, two three '.words(2), 'a b c'.words(1), 'a᠎b c'.words(1),
+        'a\0 b c'.words(1), 'a b c'.words(0), 'a b c'.words(65536),
+        '東京です'.limit(3), 'leading plain words'.limit(8, '!', true),
+        '東京 Words later'.limit(4, '!', true), '    One two three'.limit(8, '!', true),
+        '<b>Visit Lisbon</b>'.limit(8, '!', true), 'a b '.limit(9, '!', true),
+        'x\nlarge'.excerpt('x'), 'tail\n'.excerpt('tail'), 'a\nb'.excerpt('a\nb'),
+        'AaAA'.replace('A','b'), 'aaaaa'.replace('aa',''), 'é猫'.replace('','!'),
+        'ZG E='.from_base64(true), php::base64_decode('Zg= A', true),
+        '==='.from_base64(true), php::base64_decode('YQ', true),
+        php::json_decode('{"x":"a\\u0000b","y": -1e2}', true)
+    ]) }}"#;
+    let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+    record(
+        "metered prefix and replacement edge cases",
+        env.render_json("page", &json!({})),
+        false,
+    );
+
+    let env =
+        Environment::builder(MemoryLoader::new().view("page", "{{ str::limit(3, -1) }}")).build();
+    record(
+        "limit validates width before subject",
+        env.render_json("page", &json!({})),
+        true,
+    );
+
     let directional = json!({
         "search": "あああ! ab[Ready][Other]z",
         "rules": (0..64).map(|id| format!("missing-{id}")).collect::<Vec<_>>(),

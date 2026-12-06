@@ -14,6 +14,7 @@ mod php_strings;
 mod php_values;
 mod sprintf;
 mod string_patterns;
+mod string_prefix;
 mod string_search;
 mod strings;
 
@@ -84,7 +85,7 @@ pub(crate) fn method_with_limits<'a>(
     }
     let subject = string(receiver)?;
     if name == "transliterate_strict" {
-        return Some(strings::transliterate_strict(Some(subject), args));
+        return Some(strings::transliterate_strict(Some(subject), args, limits));
     }
     if name == "replace_matches" {
         return Some(string_patterns::replace_matches(
@@ -129,7 +130,7 @@ pub(crate) fn call<'a>(
     limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
     if path == "str::transliterate_strict" {
-        return Some(strings::transliterate_strict(None, args));
+        return Some(strings::transliterate_strict(None, args, limits));
     }
     if path == "str::replace_matches" {
         return Some(string_patterns::replace_matches(None, args, limits));

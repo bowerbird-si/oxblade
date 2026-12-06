@@ -311,8 +311,8 @@ async fn mail_finalization_respects_a_tighter_extension_ceiling_with_shared_budg
 }
 
 #[tokio::test]
-async fn realistic_mail_cost_is_within_default_margin() {
-    use oxblade::engine::DEFAULT_WORK_LIMIT;
+async fn realistic_mail_cost_is_within_recommended_margin() {
+    use oxblade::engine::RECOMMENDED_WORK_LIMIT;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::Relaxed},
@@ -328,7 +328,7 @@ async fn realistic_mail_cost_is_within_default_margin() {
             "@endforeach</x-mail::layout>"
         ),
     );
-    let allowance = Arc::new(AtomicUsize::new(DEFAULT_WORK_LIMIT));
+    let allowance = Arc::new(AtomicUsize::new(RECOMMENDED_WORK_LIMIT));
     let configure = Arc::clone(&allowance);
     let app = Application::configure()
         .for_testing(root.path())
@@ -370,7 +370,7 @@ async fn realistic_mail_cost_is_within_default_margin() {
             // The mail API owns the format selection and doesn't accept an
             // explicit render budget. Measure the smallest allowance that works.
             let mut min = 0_usize;
-            let mut max = DEFAULT_WORK_LIMIT / 4;
+            let mut max = RECOMMENDED_WORK_LIMIT / 4;
             let bytes = render(max).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(bytes >= 200_000, "{name}: {bytes}");
             while min < max {

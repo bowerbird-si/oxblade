@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::{
     arrange::{expansion, slice_range},
     support::*,
@@ -341,14 +343,20 @@ pub(super) fn remove_key(out: &mut Value<'_>, k: &str, limits: CallLimits<'_>) -
     }
     match out {
         Value::Map(items) => {
-            items.shift_remove(k);
+            limits.charge_work(1 + k.len())?;
+            if let Some(index) = items.get_index_of(k) {
+                limits.charge_work(items.len() - index)?;
+                items.shift_remove_index(index);
+            }
         }
         Value::List(items) => {
+            limits.charge_work(1 + k.len())?;
             if let Some(i) = k
                 .parse::<usize>()
                 .ok()
                 .filter(|n| *n < items.len() && n.to_string() == k)
             {
+                limits.charge_work(items.len() - i)?;
                 items.remove(i);
             }
         }
@@ -362,29 +370,72 @@ pub(super) fn forget_paths(
     paths: &[String],
     limits: CallLimits<'_>,
 ) -> Result<()> {
-    // Match indices of the original list before compacting it.
     if is_list(out) {
         let mut entries = rows(out, limits)?;
+        // Original list indices never change until the final compaction.
         for path in paths {
+            limits.charge_work(1 + path.len())?;
             let (first, rest) = path
                 .split_once('.')
                 .map_or((path.as_str(), None), |(first, rest)| (first, Some(rest)));
-            if let Some(i) = first
+            if let Some(index) = first
                 .parse::<usize>()
                 .ok()
                 .filter(|n| n.to_string() == first)
-                && let Some(pos) = entries
-                    .iter()
-                    .position(|(k, _)| matches!(k, Value::Int(n) if *n == i as i64))
+                && let Some((key, item)) = entries.get_mut(index)
+                && !key.is_null()
             {
                 if let Some(rest) = rest {
-                    remove_path(&mut entries[pos].1, rest, limits)?;
+                    remove_path(item, rest, limits)?;
                 } else {
-                    entries.remove(pos);
+                    *key = Value::Null;
                 }
             }
         }
-        *out = collection(false, entries);
+        limits.charge_work(entries.len())?;
+        let mut kept = Vec::new();
+        for (key, item) in entries {
+            if !key.is_null() {
+                limits.charge_work(1)?;
+                kept.push(item);
+            }
+        }
+        *out = Value::List(kept);
+    } else if is_map(out) {
+        // Keep removed keys invisible to later paths, including literal dotted
+        // keys, without repeatedly shifting the ordered map's other entries.
+        let mut removed = HashSet::new();
+        for path in paths {
+            let path = path.as_str();
+            limits.charge_work(1 + path.len())?;
+            let direct = match out {
+                Value::Map(map) => map.contains_key(path),
+                Value::Json(serde_json::Value::Object(map)) => map.contains_key(path),
+                _ => false,
+            };
+            if direct && removed.insert(path) {
+                continue;
+            }
+            if let Some((first, rest)) = path.split_once('.')
+                && !removed.contains(first)
+                && let Some(mut item) = get_key(out, first, limits)?
+                && is_collection(&item)
+            {
+                remove_segments(&mut item, rest, limits)?;
+                set_key(out, first, item, limits)?;
+            }
+        }
+        if !removed.is_empty() {
+            if !matches!(out, Value::Map(_)) {
+                *out = collection(true, rows(out, limits)?);
+            }
+            if let Value::Map(items) = out {
+                for key in items.keys() {
+                    limits.charge_work(1 + key.len())?;
+                }
+                items.retain(|key, _| !removed.contains(key.as_str()));
+            }
+        }
     } else {
         for path in paths {
             remove_path(out, path, limits)?;

@@ -201,3 +201,35 @@ pub(crate) fn split<'s>(
     }
     visit(text)
 }
+
+// The evaluator checks the legacy value ceiling for growing replacements.
+// Charge the actual scan and each fragment of the replacement separately.
+pub(crate) fn replace(text: &str, from: &str, to: &str, limits: CallLimits<'_>) -> Result<String> {
+    if limits.work.is_none() {
+        return Ok(text.replace(from, to));
+    }
+    let mut output = String::new();
+    if from.is_empty() {
+        limits.charge_work(to.len())?;
+        output.push_str(to);
+        for (index, ch) in text.char_indices() {
+            let bytes = ch.len_utf8();
+            limits.charge_work(bytes.saturating_mul(2).saturating_add(to.len()))?;
+            output.push_str(&text[index..index + bytes]);
+            output.push_str(to);
+        }
+    } else {
+        let mut first = true;
+        split(text, from, usize::MAX, limits, |part| {
+            if !first {
+                limits.charge_work(to.len())?;
+                output.push_str(to);
+            }
+            first = false;
+            limits.charge_work(part.len())?;
+            output.push_str(part);
+            Ok(())
+        })?;
+    }
+    Ok(output)
+}

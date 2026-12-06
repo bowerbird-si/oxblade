@@ -15,6 +15,18 @@ pub(super) fn validate(text: &str, limits: CallLimits<'_>) -> Result<bool> {
     scan.document()
 }
 
+pub(super) fn quoted_token<'s>(text: &'s str, limits: CallLimits<'_>) -> Result<Option<&'s str>> {
+    let mut scan = Scan {
+        bytes: text.as_bytes(),
+        limits,
+    };
+    if scan.string()? {
+        Ok(text.get(..text.len() - scan.bytes.len()))
+    } else {
+        Ok(None)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Frame {
     ArrayFirst,

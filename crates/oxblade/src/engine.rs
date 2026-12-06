@@ -54,8 +54,11 @@ impl Default for Limits {
     }
 }
 
-/// Default evaluation allowance, in units of engine work per render chain.
-pub const DEFAULT_WORK_LIMIT: usize = 1 << 30;
+/// An unlimited evaluation allowance, the default in 0.3.x.
+pub const DEFAULT_WORK_LIMIT: usize = usize::MAX;
+
+/// Recommended opt-in evaluation allowance for untrusted or semi-trusted data.
+pub const RECOMMENDED_WORK_LIMIT: usize = 1 << 30;
 
 // Derive shared floors from a committed balance, not a tentative deduction
 // that a multi-pool charge might roll back. Ordinary single-pool debits are
@@ -77,7 +80,7 @@ type RequestExtensions = HashMap<TypeId, Rc<dyn Any>>;
 /// Active view depth and request attachments stay on that local budget. There is
 /// no reset or way to increase a shared allowance.
 #[derive(Clone, Debug)]
-pub struct SharedBudget(Arc<SharedCounters>, usize);
+pub struct SharedBudget(Arc<SharedCounters>, Option<usize>);
 
 #[derive(Debug)]
 struct SharedCounters {
@@ -99,7 +102,7 @@ impl SharedBudget {
                 expansion: AtomicUsize::new(limits.expansion),
                 work: AtomicUsize::new(DEFAULT_WORK_LIMIT),
             }),
-            0,
+            None,
         )
     }
 
@@ -108,11 +111,12 @@ impl SharedBudget {
     /// The absolute ceiling is inherited by clones and local roots. It does not reserve
     /// work or increase the allowance, even if the pool is already exhausted.
     pub fn with_work_limit(&self, work: usize) -> Self {
+        if work == DEFAULT_WORK_LIMIT {
+            return self.clone();
+        }
         let _transaction = shared_work_transaction();
-        Self(
-            Arc::clone(&self.0),
-            self.1.max(self.0.work.load(Relaxed).saturating_sub(work)),
-        )
+        let floor = self.0.work.load(Relaxed).saturating_sub(work);
+        Self(Arc::clone(&self.0), self.1.max(Some(floor)))
     }
 }
 
@@ -165,7 +169,7 @@ struct BudgetCounters {
 #[derive(Clone, Debug)]
 struct WorkCounter {
     local: Rc<Cell<usize>>,
-    floor: usize,
+    floor: Option<usize>,
     shared: Option<SharedBudget>,
 }
 
@@ -189,10 +193,12 @@ impl WorkMeter {
     fn narrow(&self, allowance: usize) -> Self {
         // A shared balance can recover after a rejected charge. Only a
         // permanent local bound can make this narrowing unnecessary.
-        if self
-            .0
-            .iter()
-            .any(|counter| allowance >= counter.local.get().saturating_sub(counter.floor))
+        if allowance == DEFAULT_WORK_LIMIT
+            || self.0.iter().any(|counter| {
+                counter
+                    .floor
+                    .is_some_and(|floor| allowance >= counter.local.get().saturating_sub(floor))
+            })
         {
             return self.clone();
         }
@@ -200,7 +206,7 @@ impl WorkMeter {
         for counter in &mut counters {
             counter.floor = counter
                 .floor
-                .max(counter.local.get().saturating_sub(allowance));
+                .max(Some(counter.local.get().saturating_sub(allowance)));
         }
         Self(counters.into())
     }
@@ -209,9 +215,13 @@ impl WorkMeter {
         self.0
             .iter()
             .map(|counter| {
-                let local = counter.local.get().saturating_sub(counter.floor);
+                let local = counter.floor.map_or(DEFAULT_WORK_LIMIT, |floor| {
+                    counter.local.get().saturating_sub(floor)
+                });
                 counter.shared.as_ref().map_or(local, |shared| {
-                    local.min(shared.0.work.load(Relaxed).saturating_sub(shared.1))
+                    shared.1.map_or(local, |floor| {
+                        local.min(shared.0.work.load(Relaxed).saturating_sub(floor))
+                    })
                 })
             })
             .min()
@@ -267,11 +277,24 @@ impl WorkMeter {
                 None,
             )
         };
-        if self
-            .0
-            .iter()
-            .any(|counter| amount > counter.local.get().saturating_sub(counter.floor))
+        if let [counter] = self.0.as_ref()
+            && counter.shared.is_none()
         {
+            let left = counter.local.get();
+            if counter
+                .floor
+                .is_some_and(|floor| amount > left.saturating_sub(floor))
+            {
+                return Err(error());
+            }
+            counter.local.set(left.saturating_sub(amount));
+            return Ok(());
+        }
+        if self.0.iter().any(|counter| {
+            counter
+                .floor
+                .is_some_and(|floor| amount > counter.local.get().saturating_sub(floor))
+        }) {
             return Err(error());
         }
         // Only commit the local debits once every shared debit succeeds. Other
@@ -279,22 +302,30 @@ impl WorkMeter {
         let _transaction = self
             .0
             .iter()
-            .filter(|counter| counter.shared.is_some())
+            .filter(|counter| {
+                counter
+                    .shared
+                    .as_ref()
+                    .is_some_and(|shared| shared.1.is_some())
+            })
             .nth(1)
             .map(|_| shared_work_transaction());
         for (index, counter) in self.0.iter().enumerate() {
             if let Some(shared) = &counter.shared
+                && let Some(floor) = shared.1
                 && shared
                     .0
                     .work
                     .try_update(Relaxed, Relaxed, |left| {
                         left.checked_sub(amount)
-                            .filter(|remaining| *remaining >= shared.1)
+                            .filter(|remaining| *remaining >= floor)
                     })
                     .is_err()
             {
                 for earlier in &self.0[..index] {
-                    if let Some(shared) = &earlier.shared {
+                    if let Some(shared) = &earlier.shared
+                        && shared.1.is_some()
+                    {
                         shared.0.work.fetch_add(amount, Relaxed);
                     }
                 }
@@ -302,7 +333,19 @@ impl WorkMeter {
             }
         }
         for counter in self.0.iter() {
-            counter.local.set(counter.local.get() - amount);
+            // Unrestricted counters still record work, but saturation cannot
+            // fail a debit. Commit these only after every finite pool accepts.
+            if let Some(shared) = &counter.shared
+                && shared.1.is_none()
+            {
+                let _ = shared
+                    .0
+                    .work
+                    .try_update(Relaxed, Relaxed, |left| Some(left.saturating_sub(amount)));
+            }
+            counter
+                .local
+                .set(counter.local.get().saturating_sub(amount));
         }
         Ok(())
     }
@@ -336,7 +379,7 @@ impl RenderBudget {
             ceiling: None,
             work: WorkMeter(Rc::from([WorkCounter {
                 local: Rc::new(Cell::new(DEFAULT_WORK_LIMIT)),
-                floor: 0,
+                floor: None,
                 shared,
             }])),
         }
@@ -446,6 +489,7 @@ impl RenderBudget {
     }
 
     /// Returns work still available to this handle, as a snapshot rather than a reservation.
+    /// An unrestricted handle reports [DEFAULT_WORK_LIMIT].
     pub fn remaining_work(&self) -> usize {
         self.work.remaining()
     }
@@ -1026,8 +1070,9 @@ impl<L: Loader> EnvironmentBuilder<L> {
 
     /// Caps evaluation work for this environment without widening any inherited budget.
     ///
-    /// Defaults to [DEFAULT_WORK_LIMIT]. Work counts engine operations, not wall-clock time
-    /// or the cost of application callbacks.
+    /// Evaluation work is unlimited by default in 0.3.x. See [RECOMMENDED_WORK_LIMIT]
+    /// for a starting point. Work counts engine operations, not wall-clock time or the
+    /// cost of application callbacks.
     pub fn work_limit(mut self, work: usize) -> Self {
         self.0.work_limit = work;
         self
@@ -1324,6 +1369,28 @@ impl EnvironmentBuilder<crate::loader::FilesystemLoader> {
 #[cfg(test)]
 mod work_meter_tests {
     use super::*;
+
+    #[test]
+    fn unrestricted_work_is_recorded_but_does_not_exhaust() {
+        let limits = Limits::default();
+        let shared = SharedBudget::new(limits);
+        let root = RenderBudget::from_shared(&shared);
+        let local = RenderBudget::new(limits);
+        let capped_root = RenderBudget::from_shared(&shared.with_work_limit(10));
+        let capped_local = local.with_work_limit(10);
+
+        root.charge_work(2).unwrap();
+        local.charge_work(2).unwrap();
+        assert_eq!(capped_root.remaining_work(), 8);
+        assert_eq!(capped_local.remaining_work(), 8);
+        for unrestricted in [root, local] {
+            unrestricted.charge_work(usize::MAX).unwrap();
+            unrestricted.charge_work(1).unwrap();
+            assert_eq!(unrestricted.remaining_work(), usize::MAX);
+        }
+        assert!(capped_root.charge_work(1).is_err());
+        assert!(capped_local.charge_work(1).is_err());
+    }
 
     #[test]
     fn local_narrowing_cannot_rely_on_a_tentative_shared_balance() {

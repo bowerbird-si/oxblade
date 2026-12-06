@@ -37,21 +37,26 @@ allowlist if the requested fragment controls what a caller may see.
 
 ## Resource limits
 
-The evaluation allowance defaults to 1,073,741,824 units per render chain. Expressions and
-dispatch have a base cost. Collection traversal and comparisons, text processing, and
-known-size constructions also spend work. Reading stored collection length or emptiness
-does not scan the collection. Exhaustion returns a source-positioned `ErrorKind::Limit`
-with the message `render work limit exceeded`.
+Evaluation work is metered but **unlimited by default in 0.3.x**. This keeps templates that
+worked in 0.3.2 from failing solely because of the new meter. If you opt in to a ceiling,
+exhaustion returns a source-positioned `ErrorKind::Limit` with the message
+`render work limit exceeded`. Expressions, dispatch, collection traversal, text processing
+and known-size constructions spend work. Length and emptiness checks use collection metadata
+where available.
 
-The default is about 4.61 times the heaviest render measured when setting it, a 10,000-row
-report with five string helpers per row on shared multi-KiB values (233,070,007 units).
-A report at the 8 MiB output ceiling used 8,400,900 units. The HTML and plain-text mail
-digests used 254,148 and 254,114 evaluation units, respectively. The [WP63 decision](../design/decisions/wp63.md)
-records all four fixtures. The 8 MiB output ceiling is separate and unchanged.
+For renders with untrusted or semi-trusted data, start with
+`oxblade::engine::RECOMMENDED_WORK_LIMIT` (1,073,741,824 units) and test your own templates.
+It is about 4.61 times the heaviest render measured when setting the recommendation. That
+10,000-row report used 233,070,007 units on five string helpers per row. An 8 MiB report used
+8,400,900 units and a 10,000-row report of three-word policy teasers used 700,007. The HTML
+and plain-text mail digests used 254,153 and 254,114 units. The separate 8 MiB output ceiling
+is unchanged. Version 0.4 will use a finite default calibrated on the pinned real-world
+corpus.
 
-Use `Environment::builder(loader).work_limit(units)` to tighten the ceiling for a
-specific environment. In Laravel, configure the builder with
-`BladeEngine::extend(|builder| builder.work_limit(units))`. The shape of `Limits` is unchanged.
+Set `Environment::builder(loader).work_limit(RECOMMENDED_WORK_LIMIT)` to opt in for a specific
+environment. In Laravel, configure the builder with
+`BladeEngine::extend(|builder| builder.work_limit(RECOMMENDED_WORK_LIMIT))`.
+The shape of `Limits` is unchanged.
 
 Use `RenderBudget::with_work_limit(units)` to narrow an explicit request budget, or
 `SharedBudget::with_work_limit(units)` to narrow a shared allowance across synchronous

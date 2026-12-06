@@ -1,6 +1,6 @@
 use super::arguments::{Args, formatted, metered_fields, slice_bytes, text_bytes};
 use super::php_values::{PhpView, from_php};
-use super::{character_offsets, dispatch, php_replacement, string_search, upstream};
+use super::{character_offsets, dispatch, php_replacement, string_prefix, string_search, upstream};
 use crate::error::Result;
 use crate::value::Value;
 use laravel_rust_format_core::php::{self, AsPhpValue, PhpKind};
@@ -18,9 +18,16 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "nl2br" | "nl2br_with" => 1..=2, formatted(php::nl2br_with(args.scan(0)?, args.bool_or(1, true)?));
         "str_pad" | "str_pad_with" | "mb_str_pad" | "mb_str_pad_with" => 2..=4,
             bounded_pad(args.str(0)?, args.int(1)?, args.str_or(2, " ")?, pad(args)?, args.limits, name.starts_with("mb_"));
-        "wordwrap" | "wordwrap_with" => 1..=4, text_bytes(upstream(php::wordwrap_with(
-            args.scan(0)?, args.int_or(1, 75)?, args.str_or(2, "\n")?, args.bool_or(3, false)?
-        ))?);
+        "wordwrap" | "wordwrap_with" => 1..=4, {
+            let text = args.str(0)?;
+            let width = args.int_or(1, 75)?;
+            let br = args.str_or(2, "\n")?;
+            let cut = args.bool_or(3, false)?;
+            if !br.is_empty() && (width != 0 || !cut) {
+                args.limits.charge_work(text.len())?;
+            }
+            text_bytes(upstream(php::wordwrap_with(text, width, br, cut))?)
+        };
         "trim" | "trim_with" | "ltrim" | "ltrim_with" | "rtrim" | "rtrim_with" => 1..=2,
             trim(name, args.scan(0)?, args.opt_str(1)?);
         "str_repeat" => 2..=2, { let text = args.str(0)?; let count = args.int(1)?; charge_repeat(text, count, args.limits)?; formatted(upstream(php::str_repeat(text, count))?) };
@@ -101,8 +108,14 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             formatted(output)
         };
         "base64_encode" => 1..=1, formatted(php::base64_encode(args.scan(0)?));
-        "base64_decode" | "base64_decode_with" => 1..=2,
-            php::base64_decode_with(args.scan(0)?, args.bool_or(1, false)?).map_or(Ok(Value::Bool(false)), text_bytes);
+        "base64_decode" | "base64_decode_with" => 1..=2, {
+            let text = args.str(0)?;
+            let strict = args.bool_or(1, false)?;
+            if !string_prefix::base64_input(text, strict, args.limits)? {
+                return Ok(Value::Bool(false));
+            }
+            php::base64_decode_with(text, strict).map_or(Ok(Value::Bool(false)), text_bytes)
+        };
         "bin2hex" => 1..=1, formatted(php::bin2hex(args.scan(0)?));
         "crc32" => 1..=1, Ok(Value::Int(php::crc32(args.scan(0)?).into()));
         "strtr" => 2..=2, formatted(php_replacement::translate(args.str(0)?, &view(1)?, args.limits)?);

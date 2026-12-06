@@ -263,6 +263,7 @@ fn borrowed_collection_metadata_is_constant_work() {
                 "{{ rows.first() }}{{ rows.last() }}{{ rows.is_empty() }}",
             ),
     )
+    .work_limit(oxblade::engine::RECOMMENDED_WORK_LIMIT)
     .build();
     let output = env.render_json("page", &source).unwrap();
     assert_eq!(output.len(), 81_920);
@@ -885,8 +886,8 @@ fn slot_content_predicate_charges_through_the_first_non_comment() {
 }
 
 #[test]
-fn realistic_render_cost_is_within_default_margin() {
-    use oxblade::engine::DEFAULT_WORK_LIMIT;
+fn realistic_render_cost_is_within_recommended_margin() {
+    use oxblade::engine::RECOMMENDED_WORK_LIMIT;
 
     let cases = [
         (
@@ -914,7 +915,7 @@ fn realistic_render_cost_is_within_default_margin() {
     ];
     let mut largest = 0;
     for (name, template, data, expected_bytes) in cases {
-        let budget = RenderBudget::new(Limits::default());
+        let budget = RenderBudget::new(Limits::default()).with_work_limit(RECOMMENDED_WORK_LIMIT);
         let request = RequestContext {
             budget: Some(budget.clone()),
             ..Default::default()
@@ -925,11 +926,13 @@ fn realistic_render_cost_is_within_default_margin() {
             .iter()
             .map(|(key, value)| (key.clone(), Value::Json(value)))
             .collect();
-        let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+        let env = Environment::builder(MemoryLoader::new().view("page", template))
+            .work_limit(RECOMMENDED_WORK_LIMIT)
+            .build();
         let rendered = env
             .render_layers("page", [fields], &request, None)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let used = DEFAULT_WORK_LIMIT - budget.remaining_work();
+        let used = RECOMMENDED_WORK_LIMIT - budget.remaining_work();
         println!(
             "WP63-MEASURE {name}: {} bytes, {used} work units",
             rendered.len()
@@ -937,7 +940,7 @@ fn realistic_render_cost_is_within_default_margin() {
         assert_eq!(rendered.len(), expected_bytes, "{name}");
         largest = largest.max(used);
     }
-    assert!(largest <= DEFAULT_WORK_LIMIT / 4, "largest: {largest}");
+    assert!(largest <= RECOMMENDED_WORK_LIMIT / 4, "largest: {largest}");
 }
 
 #[test]
@@ -976,6 +979,156 @@ fn directional_slices_and_bounded_searches_skip_unread_bytes() {
         .build();
         assert_eq!(
             env.render_json("page", &source).unwrap(),
+            expected,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn words_report_fits_the_recommended_allowance() {
+    use oxblade::engine::RECOMMENDED_WORK_LIMIT;
+    let data = json!({
+        "rows": (0..10_000).collect::<Vec<_>>(),
+        "policy": format!("Please review policies {}", "section ".repeat(14_000)),
+    });
+    let template =
+        "@foreach(row in rows)<tr><td>{{ row }}</td><td>{{ policy.words(3) }}</td></tr>@endforeach";
+    let env = Environment::builder(MemoryLoader::new().view("page", template))
+        .work_limit(RECOMMENDED_WORK_LIMIT)
+        .build();
+    let budget = RenderBudget::new(Limits::default()).with_work_limit(RECOMMENDED_WORK_LIMIT);
+    let request = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    let fields = data
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::Json(value)))
+        .collect();
+    let output = env.render_layers("page", [fields], &request, None).unwrap();
+    let expected: String = (0..10_000)
+        .map(|row| format!("<tr><td>{row}</td><td>Please review policies...</td></tr>"))
+        .collect();
+    assert_eq!(output.len(), 558_890);
+    assert_eq!(output, expected);
+    let used = RECOMMENDED_WORK_LIMIT - budget.remaining_work();
+    println!(
+        "WP63-MEASURE 10,000 policy teasers: {} bytes, {used} work units",
+        output.len()
+    );
+    assert!(used < RECOMMENDED_WORK_LIMIT / 100);
+}
+
+#[test]
+fn prefix_helpers_meter_only_the_deciding_prefix_and_copies() {
+    let source = json!({
+        "policy": format!("Please review policies {}", "section ".repeat(14_000)),
+        "wide": format!("東京 {}", "x".repeat(100_000)),
+        "multi": format!("Tea\n{}", "x".repeat(100_000)),
+        "single": "x".repeat(100_000),
+        "bad64": format!("ZA==A{}", "A".repeat(100_000)),
+        "bad_json": format!(r#""\q{}"#, "x".repeat(100_000)),
+        "bad_token": format!("?{}", "x".repeat(100_000)),
+        "marker": "x".repeat(100_000),
+    });
+    for (expression, expected) in [
+        ("policy.words(3)", "Please review policies..."),
+        ("str::words(policy, 1, '!')", "Please!"),
+        ("wide.limit(3)", "東..."),
+        ("policy.limit(9, '!', true)", "Please!"),
+        ("multi.excerpt('Tea') == None", "true"),
+        ("bad64.from_base64(true)", "false"),
+        ("php::base64_decode(bad64, true)", "false"),
+        ("php::json_decode(bad_json) == None", "true"),
+        ("php::json_decode(bad_token) == None", "true"),
+        ("single.excerpt('Tea', {radius: 1e30}) == None", "true"),
+    ] {
+        let env = Environment::builder(
+            MemoryLoader::new().view("page", format!("{{{{ {expression} }}}}")),
+        )
+        .work_limit(128)
+        .build();
+        assert_eq!(
+            env.render_json("page", &source).unwrap(),
+            expected,
+            "{expression}"
+        );
+    }
+    for expression in ["policy.word_wrap(1, '')", "php::wordwrap(policy, 1, '')"] {
+        let env = Environment::builder(
+            MemoryLoader::new().view("page", format!("{{{{ {expression} }}}}")),
+        )
+        .work_limit(128)
+        .build();
+        let error = env.render_json("page", &source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Render);
+        assert!(error.message.contains("must not be empty"), "{error}");
+    }
+    for expression in [
+        "policy.words(0).len()",
+        "policy.words(3, marker).len()",
+        "wide.limit(3, marker).len()",
+    ] {
+        let env = Environment::builder(
+            MemoryLoader::new().view("page", format!("{{{{ {expression} }}}}")),
+        )
+        .work_limit(128)
+        .build();
+        work_error(expression, env.render_json("page", &source).unwrap_err());
+    }
+}
+
+#[test]
+fn forgetting_front_entries_is_metered_and_compacts_once() {
+    let source =
+        json!({"rows": (0..12_000).collect::<Vec<_>>(), "remove": (0..3000).collect::<Vec<_>>()});
+    let loader = || {
+        MemoryLoader::new()
+            .view("one", "{{ arr::forget(rows, [0]).len() }}")
+            .view(
+                "bulk",
+                "{{ arr::forget(rows, remove).first() }} / {{ arr::forget(rows, remove).len() }}",
+            )
+    };
+    let small = Environment::builder(loader()).work_limit(30_000).build();
+    work_error(
+        "front removal moves the retained entries",
+        small.render_json("one", &source).unwrap_err(),
+    );
+    let linear = Environment::builder(loader()).work_limit(160_000).build();
+    assert_eq!(linear.render_json("bulk", &source).unwrap(), "3000 / 9000");
+}
+
+#[test]
+fn native_replacement_and_strict_transliteration_keep_the_work_meter() {
+    let source = json!({
+        "text": "a".repeat(8192),
+        "non_ascii": "é".repeat(8192),
+        "replacement": "a".repeat(8192),
+    });
+    for (expression, limit, expected) in [
+        ("text.replace('a', 'b').len()", 10_000, "8192"),
+        ("text.replace('a', '').len()", 1000, "0"),
+        ("text.replace('z', '').len()", 10_000, "8192"),
+        ("text.transliterate_strict(|s| s).len()", 1000, "8192"),
+        ("str::transliterate_strict(text, |s| s).len()", 1000, "8192"),
+        (
+            "str::transliterate_strict(non_ascii, |s| replacement).len()",
+            40_000,
+            "8192",
+        ),
+    ] {
+        let loader = || MemoryLoader::new().view("page", format!("{{{{ {expression} }}}}"));
+        let small = Environment::builder(loader()).work_limit(limit).build();
+        work_error(expression, small.render_json("page", &source).unwrap_err());
+        assert_eq!(
+            Environment::builder(loader())
+                .build()
+                .render_json("page", &source)
+                .unwrap(),
             expected,
             "{expression}"
         );

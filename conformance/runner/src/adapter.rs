@@ -494,12 +494,13 @@ fn render_case_view<'a>(
 
 #[cfg(test)]
 #[test]
-fn conformance_corpus_fits_within_one_percent_of_the_default_work_limit() -> Result<(), String> {
+fn conformance_corpus_fits_within_one_percent_of_the_recommended_work_limit() -> Result<(), String>
+{
     struct TightRenderer;
 
     impl Renderer for TightRenderer {
         fn render(&self, case: &Case) -> Result<Expected, String> {
-            render_at_work_limit(case, Some(oxblade::engine::DEFAULT_WORK_LIMIT / 100))
+            render_at_work_limit(case, Some(oxblade::engine::RECOMMENDED_WORK_LIMIT / 100))
         }
     }
 

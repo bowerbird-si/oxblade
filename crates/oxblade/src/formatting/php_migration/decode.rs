@@ -113,7 +113,6 @@ pub(in crate::formatting) fn encode_decoded<'a>(
 pub(super) fn json_decode<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     let text = super::scalar_string(args, 0)?;
     args.limits.check_bytes(Some(text.len()))?;
-    args.limits.charge_work(text.len())?;
     let depth = if args.len() < 3 {
         512
     } else {
@@ -134,53 +133,68 @@ pub(super) fn json_decode<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     };
     let mut decoder = Decoder {
         remaining: &text,
+        limits: args.limits,
         entries: args.limits.expansion,
         associative,
         bigints: flags & BIGINT_AS_STRING != 0,
     };
     match decoder.value(depth as usize - 1, args.limits.data_depth()) {
-        Ok(value) if decoder.byte().is_none() => Ok(value),
+        Ok(value) => {
+            if decoder.byte()?.is_none() {
+                Ok(value)
+            } else if flags & THROW_ON_ERROR == 0 {
+                Ok(Value::Null)
+            } else {
+                Err(syntax_error())
+            }
+        }
         Err(error) if error.kind == ErrorKind::Limit => Err(error),
-        Ok(_) | Err(_) if flags & THROW_ON_ERROR == 0 => Ok(Value::Null),
-        Ok(_) => Err(syntax_error()),
+        Err(_) if flags & THROW_ON_ERROR == 0 => Ok(Value::Null),
         Err(error) => Err(error),
     }
 }
 
 // serde_json decodes individual quoted strings. Tokenizing numbers here preserves PHP's
 // original big integers with JSON_BIGINT_AS_STRING, and accepts double overflow as infinity.
-struct Decoder<'s> {
+struct Decoder<'s, 'b> {
     remaining: &'s str,
+    limits: crate::library::CallLimits<'b>,
     entries: usize,
     associative: bool,
     bigints: bool,
 }
 
-impl Decoder<'_> {
-    fn byte(&mut self) -> Option<u8> {
-        self.remaining = self.remaining.trim_start_matches([' ', '\n', '\r', '\t']);
-        self.remaining.as_bytes().first().copied()
+impl Decoder<'_, '_> {
+    fn byte(&mut self) -> Result<Option<u8>> {
+        while let Some(&byte) = self.remaining.as_bytes().first() {
+            self.limits.charge_work(1)?;
+            if !matches!(byte, b' ' | b'\n' | b'\r' | b'\t') {
+                return Ok(Some(byte));
+            }
+            self.remaining = &self.remaining[1..];
+        }
+        Ok(None)
     }
 
-    fn take(&mut self, byte: u8) -> bool {
-        if self.byte() == Some(byte) {
+    fn take(&mut self, byte: u8) -> Result<bool> {
+        if self.byte()? == Some(byte) {
             self.remaining = &self.remaining[1..];
-            true
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
     fn value<'a>(&mut self, depth: usize, budget: usize) -> Result<Value<'a>> {
-        match self.byte() {
+        match self.byte()? {
             Some(b'[' | b'{') => {
                 if depth == 0 {
                     return Err(render_error("maximum PHP JSON stack depth exceeded"));
                 }
                 let budget = budget.checked_sub(1).ok_or_else(data_depth_error)?;
-                let object = self.take(b'{');
+                let object = self.take(b'{')?;
                 if !object {
-                    self.take(b'[');
+                    self.take(b'[')?;
                 }
                 self.container(object, depth - 1, budget)
             }
@@ -192,8 +206,13 @@ impl Decoder<'_> {
                     ("true", Value::Bool(true)),
                     ("false", Value::Bool(false)),
                 ] {
-                    if let Some(tail) = self.remaining.strip_prefix(literal) {
-                        self.remaining = tail;
+                    if crate::library::text_work::affix(
+                        self.remaining,
+                        literal,
+                        false,
+                        self.limits,
+                    )? {
+                        self.remaining = &self.remaining[literal.len()..];
                         return Ok(value);
                     }
                 }
@@ -206,22 +225,23 @@ impl Decoder<'_> {
         let close = if object { b'}' } else { b']' };
         let mut fields = ValueMap::new();
         let mut items = Vec::new();
-        if !self.take(close) {
+        if !self.take(close)? {
             loop {
                 self.entries = self.entries.checked_sub(1).ok_or_else(expansion_error)?;
+                self.limits.charge_work(1)?;
                 if object {
                     let key = self.string()?;
-                    if !self.take(b':') || !self.associative && key.starts_with('\0') {
+                    if !self.take(b':')? || !self.associative && key.starts_with('\0') {
                         return Err(syntax_error());
                     }
                     fields.insert(key, self.value(depth, budget)?);
                 } else {
                     items.push(self.value(depth, budget)?);
                 }
-                if self.take(close) {
+                if self.take(close)? {
                     break;
                 }
-                if !self.take(b',') {
+                if !self.take(b',')? {
                     return Err(syntax_error());
                 }
             }
@@ -236,39 +256,45 @@ impl Decoder<'_> {
     }
 
     fn string(&mut self) -> Result<String> {
-        let mut stream = serde_json::Deserializer::from_str(self.remaining).into_iter::<String>();
-        let text = stream
-            .next()
-            .and_then(std::result::Result::ok)
+        self.byte()?;
+        let token = crate::formatting::json_predicate::quoted_token(self.remaining, self.limits)?
             .ok_or_else(syntax_error)?;
-        self.remaining = &self.remaining[stream.byte_offset()..];
+        self.limits.charge_work(token.len())?;
+        let text = serde_json::from_str(token).map_err(|_| syntax_error())?;
+        self.remaining = &self.remaining[token.len()..];
         Ok(text)
     }
 
     fn number<'a>(&mut self) -> Result<Value<'a>> {
         let start = self.remaining;
+        self.limits.charge_work(1)?;
         if self.remaining.starts_with('-') {
             self.remaining = &self.remaining[1..];
         }
         self.consume_digits(true)?;
+        self.limits.charge_work(1)?;
         let fraction = self.remaining.starts_with('.');
         if fraction {
             self.remaining = &self.remaining[1..];
             self.consume_digits(false)?;
         }
+        self.limits.charge_work(1)?;
         let exponent = self.remaining.starts_with(['e', 'E']);
         if exponent {
             self.remaining = &self.remaining[1..];
+            self.limits.charge_work(1)?;
             if self.remaining.starts_with(['+', '-']) {
                 self.remaining = &self.remaining[1..];
             }
             self.consume_digits(false)?;
         }
         let number = &start[..start.len() - self.remaining.len()];
+        self.limits.charge_work(number.len())?;
         if !fraction && !exponent {
             if let Ok(value) = number.parse() {
                 return Ok(Value::Int(value));
             }
+            self.limits.charge_work(number.len())?;
             if self.bigints {
                 return Ok(Value::string(number.to_owned()));
             }
@@ -277,17 +303,21 @@ impl Decoder<'_> {
     }
 
     fn consume_digits(&mut self, integer: bool) -> Result<()> {
-        if integer && self.remaining.starts_with('0') {
-            self.remaining = &self.remaining[1..];
-            return Ok(());
+        let mut digits = 0;
+        for byte in self.remaining.bytes() {
+            self.limits.charge_work(1)?;
+            if !byte.is_ascii_digit() {
+                break;
+            }
+            digits += 1;
+            if integer && digits == 1 && byte == b'0' {
+                break;
+            }
         }
-        let tail = self
-            .remaining
-            .trim_start_matches(|c: char| c.is_ascii_digit());
-        if tail.len() == self.remaining.len() {
+        if digits == 0 {
             return Err(syntax_error());
         }
-        self.remaining = tail;
+        self.remaining = &self.remaining[digits..];
         Ok(())
     }
 }

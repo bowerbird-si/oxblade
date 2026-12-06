@@ -1134,10 +1134,13 @@ impl<'a> Evaluator<'a> {
                 if let (Some(from), Some(to)) = (from.as_str(), to.as_str())
                     && to.len() > from.len()
                 {
-                    self.budget.charge_work(text.len())?;
-                    let bytes = text
-                        .matches(from)
-                        .count()
+                    let matches = if from.len() > text.len() {
+                        0
+                    } else {
+                        self.budget.charge_work(text.len())?;
+                        text.matches(from).count()
+                    };
+                    let bytes = matches
                         .checked_mul(to.len() - from.len())
                         .and_then(|increase| text.len().checked_add(increase));
                     self.check_value_bytes(bytes)?;

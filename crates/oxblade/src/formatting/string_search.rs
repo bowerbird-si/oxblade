@@ -92,8 +92,7 @@ pub(super) fn subject_first<'a>(
             let options = args.optional_map(1)?;
             let radius = options.number_or("radius", 100)?;
             let omission = options.str_or("omission", "...")?;
-            Ok(laravel::excerpt_with(scan()?, args.str_or(0, "")?, radius, omission)
-                .map_or(Value::Null, Value::string))
+            excerpt(subject.clone()?, args.str_or(0, "")?, radius, omission, args.limits)
         };
         "length" => 0..=1, length(subject.clone()?, args.opt_str(0)?, args.limits);
         "position" => 1..=3, position(subject.clone()?, args.str(0)?, args.int_or(1, 0)?, args.opt_str(2)?, args.limits);
@@ -128,6 +127,37 @@ pub(super) fn subject_first<'a>(
         "substr_count" => 1..=3, count(subject.clone()?, args.str(0)?, args.int_or(1, 0)?, args.opt_int(2)?, args.limits);
         "explode" => 1..=2, explode(args.str(0)?, subject.clone()?, args.int_or(1, i64::MAX)?, args.limits);
     })
+}
+
+fn excerpt<'a>(
+    text: &str,
+    phrase: &str,
+    radius: laravel_rust_format_core::PhpNumber,
+    omission: &str,
+    limits: CallLimits<'_>,
+) -> Result<Value<'a>> {
+    use laravel_rust_format_core::PhpNumber;
+    if matches!(radius, PhpNumber::Float(n) if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&n))
+    {
+        return Ok(Value::Null);
+    }
+    let pattern_has_newline = !text_work::all_bytes(phrase, limits, |byte| byte != b'\n')?;
+    if !pattern_has_newline
+        && let Some(linefeed) = text_work::find(text, "\n", limits)?
+        && linefeed + 1 < text.len()
+    {
+        // Both outer captures are anchored and their dots cannot cross a
+        // newline. The final anchor can match before one terminal newline.
+        return Ok(Value::Null);
+    }
+    // The full anchored pattern must validate the right capture. PCRE does
+    // not expose a cursor, so charge these calls for the input it receives.
+    limits.charge_work(text.len().saturating_add(phrase.len()))?;
+    let output = laravel::excerpt_with(text, phrase, radius, omission);
+    if let Some(output) = &output {
+        limits.charge_work(output.len())?;
+    }
+    Ok(output.map_or(Value::Null, Value::string))
 }
 
 fn slice_at<'s>(

@@ -1,5 +1,5 @@
 use super::arguments::{Args, formatted, from_number, metered_fields, string, text_bytes};
-use super::{character_offsets, dispatch, render_error, string_patterns, string_search, upstream};
+use super::{dispatch, render_error, string_patterns, string_prefix, string_search, upstream};
 use crate::error::Result;
 use crate::value::{Arg, Value};
 use laravel_rust_format_core::str as laravel;
@@ -65,6 +65,12 @@ fn subject_first<'a>(
                 | "prepend"
                 | "limit"
                 | "limit_with"
+                | "words"
+                | "words_with"
+                | "from_base64"
+                | "from_base64_with"
+                | "word_wrap"
+                | "word_wrap_with"
                 | "pad_both"
                 | "pad_both_with"
                 | "pad_left"
@@ -115,35 +121,12 @@ fn subject_first<'a>(
         "limit" | "limit_with" => 0..=3, {
             let width = count(args, 0, 100)?;
             let end = args.str_or(1, "...")?;
-            let preserve_words = args.bool_or(2, false)?;
-            let text = subject()?;
-            let probe_count = i64::try_from(width).unwrap_or(i64::MAX).saturating_add(1);
-            let boundary = character_offsets::boundary(text, probe_count, args.limits)?;
-            let probe = boundary.map_or(text, |index| &text[..index]);
-            let mut limit = laravel::Limit::new(width).end(end);
-            let input = if preserve_words {
-                limit = limit.preserve_words();
-                args.limits.charge_work(probe.len())?;
-                // This prefix is unaffected by strip_tags, trimming or line
-                // collapse, and already contains the scalar after the cut.
-                if boundary.is_some() && probe.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-                    probe
-                } else {
-                    text
-                }
-            } else {
-                probe
-            };
-            args.limits.charge_work(input.len())?;
-            let output = limit.apply(input);
-            args.limits.charge_work(output.len().saturating_add(1))?;
-            formatted(output)
+            let preserve = args.bool_or(2, false)?;
+            string_prefix::limit(subject()?, width, end, preserve, args.limits)
         };
-        "words" | "words_with" => 0..=2, {
-            let output = laravel::words_with(subject()?, count(args, 0, 100)?, args.str_or(1, "...")?);
-            args.limits.charge_work(output.len().saturating_add(1))?;
-            formatted(output)
-        };
+        "words" | "words_with" => 0..=2, string_prefix::words(
+            subject()?, count(args, 0, 100)?, args.str_or(1, "...")?, args.limits
+        );
         "plural" => 0..=1, formatted(laravel::plural(subject()?, args.number_or(0, 2)?));
         "plural_with_count" => 1..=1, formatted(laravel::plural_with_count(subject()?, args.number(0)?));
         "pluralize" => 0..=0, formatted(laravel::pluralize(subject()?));
@@ -177,8 +160,12 @@ fn subject_first<'a>(
         };
         "to_base64" => 0..=0, formatted(laravel::to_base64(subject()?));
         "from_base64" | "from_base64_with" => 0..=1, {
-            laravel::from_base64_with(subject()?, args.bool_or(0, false)?)
-                .map_or(Ok(Value::Bool(false)), text_bytes)
+            let text = subject()?;
+            let strict = args.bool_or(0, false)?;
+            if !string_prefix::base64_input(text, strict, args.limits)? {
+                return Ok(Value::Bool(false));
+            }
+            laravel::from_base64_with(text, strict).map_or(Ok(Value::Bool(false)), text_bytes)
         };
         "transliterate" | "transliterate_with" => 0..=1, formatted(if args.len() == 0 {
             laravel::transliterate(subject()?)
@@ -196,9 +183,16 @@ fn subject_first<'a>(
         "pad_right" | "pad_right_with" => 1..=2, super::php_strings::bounded_pad(subject()?, args.int(0)?, args.str_or(1, " ")?, laravel_rust_format_core::php::Pad::Right, args.limits, true);
         "repeat" => 1..=1, { let text = subject()?; let count = args.int(0)?; super::php_strings::charge_repeat(text, count, args.limits)?; format_result(laravel::repeat(text, count)) };
         "word_count" | "word_count_with" => 0..=1, Ok(Value::Int(laravel::word_count_with(subject()?, args.str_or(0, "")?.as_bytes()) as i64));
-        "word_wrap" | "word_wrap_with" => 0..=3, format_result(laravel::word_wrap_with(
-            subject()?, args.int_or(0, 75)?, args.str_or(1, "\n")?, args.bool_or(2, false)?
-        ));
+        "word_wrap" | "word_wrap_with" => 0..=3, {
+            let text = subject()?;
+            let width = args.int_or(0, 75)?;
+            let br = args.str_or(1, "\n")?;
+            let cut = args.bool_or(2, false)?;
+            if !br.is_empty() && (width != 0 || !cut) {
+                args.limits.charge_work(text.len())?;
+            }
+            format_result(laravel::word_wrap_with(text, width, br, cut))
+        };
     })
     .or_else(|| string_search::subject_first(name, source.clone(), args))
     .or_else(|| string_patterns::markdown(name, source, args))
@@ -582,6 +576,7 @@ fn case_mode(args: Args<'_, '_, '_>) -> Result<laravel::CaseMode> {
 pub(super) fn transliterate_strict<'a>(
     receiver: Option<&str>,
     mut args: Vec<Arg<'a, '_>>,
+    limits: crate::library::CallLimits<'_>,
 ) -> Result<Value<'a>> {
     let name = "transliterate_strict";
     let subject_count = usize::from(receiver.is_none());
@@ -596,17 +591,27 @@ pub(super) fn transliterate_strict<'a>(
         Some(subject) => subject,
         None => args.str(0)?,
     };
+    let unknown = args.opt_str(subject_count)?;
+    limits.charge_work(subject.len())?;
     let mut callback_error = None;
-    let result = laravel::transliterate_strict(subject, args.opt_str(subject_count)?, |text| {
-        let result =
-            callback
-                .call(&[Value::string(text.to_owned())])
-                .and_then(|value| match value {
-                    Value::Str(value) | Value::Html(value) => Ok(value.into_owned()),
-                    value => string(&value).map(str::to_owned).ok_or_else(|| {
+    let result = laravel::transliterate_strict(subject, unknown, |text| {
+        let result = limits
+            .charge_work(text.len())
+            .and_then(|()| callback.call(&[Value::string(text.to_owned())]))
+            .and_then(|value| match value {
+                Value::Str(value) | Value::Html(value) => Ok(value.into_owned()),
+                value => {
+                    let text = string(&value).ok_or_else(|| {
                         render_error("transliterate_strict closure must return a string")
-                    }),
-                });
+                    })?;
+                    limits.charge_work(text.len())?;
+                    Ok(text.to_owned())
+                }
+            })
+            .and_then(|value| {
+                limits.charge_work(value.len())?;
+                Ok(value)
+            });
         result.map_err(|error| {
             let upstream = laravel_rust_format_core::Error::invalid_argument(error.to_string());
             callback_error = Some(error);
@@ -616,7 +621,9 @@ pub(super) fn transliterate_strict<'a>(
     if let Some(error) = callback_error {
         return Err(error);
     }
-    format_result(result)
+    let output = upstream(result)?;
+    limits.charge_work(output.len())?;
+    formatted(output)
 }
 
 #[cfg(test)]
