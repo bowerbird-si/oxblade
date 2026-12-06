@@ -50,6 +50,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Preserve nested sparse array keys and the lifetime of positional destructure
+  bindings. Keep lowered object-handle writes and unsafe string-byte writes
+  pending, and preserve PHP 8.4's array result when a false receiver is written (#93).
+
 - Keep nested assignments to named array keys convertible without enabling
   unproven PHP string-offset writes (#93).
 

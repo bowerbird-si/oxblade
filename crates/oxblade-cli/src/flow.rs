@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::php::{Translator, Ty, branch};
+use crate::php::{Translator, Ty, WriteShape, branch};
 
 type Types = BTreeMap<String, Ty>;
 
 #[derive(Clone)]
 pub(crate) struct Scope {
     pub(crate) variables: Types,
+    pub(crate) write_shapes: BTreeMap<String, WriteShape>,
     pub(crate) declared: BTreeSet<String>,
     pub(crate) reachable: bool,
     pub(crate) locals: BTreeSet<String>,
@@ -90,6 +91,7 @@ impl Translator<'_> {
     pub(crate) fn scope(&self) -> Scope {
         Scope {
             variables: self.variables.clone(),
+            write_shapes: self.write_shapes.clone(),
             declared: self.declared.clone(),
             reachable: self.reachable,
             locals: self.locals.clone(),
@@ -101,6 +103,7 @@ impl Translator<'_> {
 
     pub(crate) fn restore(&mut self, state: Scope) {
         self.variables = state.variables;
+        self.write_shapes = state.write_shapes;
         self.declared = state.declared;
         self.reachable = state.reachable;
         self.locals = state.locals;
@@ -127,7 +130,19 @@ impl Translator<'_> {
             self.escaped
                 .extend(path.locals.difference(&self.declared).cloned());
         }
+        let missing = WriteShape::default();
         for var in &self.declared {
+            if let Some(shape) = paths
+                .iter()
+                .map(|path| path.write_shapes.get(var).unwrap_or(&missing).clone())
+                .reduce(|a, b| a.join(&b))
+            {
+                if shape != missing {
+                    self.write_shapes.insert(var.clone(), shape);
+                } else {
+                    self.write_shapes.remove(var);
+                }
+            }
             let at = |path: &Scope| path.variables.get(var).copied().unwrap_or(Ty::Unknown);
             let tracked = |ty: Ty| ty.is_numeric() || matches!(ty, Ty::None | Ty::Array);
             if numeric_only
@@ -160,6 +175,13 @@ impl Translator<'_> {
 
     pub(crate) fn widen_loop_types(&mut self, offset: usize) {
         let widening = self.widening.borrow();
+        if let Some(shapes) = widening.loop_shapes.get(&offset) {
+            for (var, shape) in shapes {
+                if !self.shadowed.contains(var) {
+                    self.write_shapes.insert(var.clone(), shape.clone());
+                }
+            }
+        }
         if let Some(carried) = widening.loops.get(&offset) {
             for (var, ty) in carried {
                 self.variables.insert(var.clone(), *ty);
@@ -190,7 +212,21 @@ impl Translator<'_> {
     ) -> Vec<Scope> {
         control.continues.extend(bottom);
         if entry.reachable {
+            let missing = WriteShape::default();
             for var in &entry.declared {
+                if !control.fresh.contains(var) && !control.continues.is_empty() {
+                    let first = entry.write_shapes.get(var).unwrap_or(&missing);
+                    let mut widening = self.widening.borrow_mut();
+                    let carried = widening.loop_shapes.entry(control.offset).or_default();
+                    let prior = carried.get(var).unwrap_or(first);
+                    let shape = control.continues.iter().fold(prior.clone(), |shape, edge| {
+                        shape.join(edge.write_shapes.get(var).unwrap_or(&missing))
+                    });
+                    if &shape != prior {
+                        carried.insert(var.clone(), shape);
+                        widening.revision += 1;
+                    }
+                }
                 if !control.fresh.contains(var)
                     && entry.unset.contains(var)
                     && !entry.locals.contains(var)

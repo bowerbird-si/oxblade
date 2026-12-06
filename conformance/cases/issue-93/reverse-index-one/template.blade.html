@@ -1,0 +1,5 @@
+@code
+    let mut a: Any = [1, 2];
+    a = php::array_set(a ?? None, [1], 7);
+@endcode
+@json(php::array_reverse(a))

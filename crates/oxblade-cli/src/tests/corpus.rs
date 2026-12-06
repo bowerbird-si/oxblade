@@ -630,7 +630,59 @@ fn wp72_variable_flow_matches_laravel() {
         "issue-93/nested-named-conditional",
         "issue-93/nested-named-foreach",
         "issue-93/nested-named-attribute-keys",
+        "issue-93/reverse-index-one",
+        "issue-93/nested-integer-write",
+        "issue-93/nested-positional-destructure",
+        "issue-93/mixed-positional-destructure",
+        "issue-93/sparse-nested-keys",
+        "issue-93/destructure-loop-mutable",
+        "issue-93/false-nested-autovivify",
     ]);
+}
+
+#[test]
+fn wp72_shared_objects_and_multibyte_writes_stay_pending() {
+    for (source, kind, expected) in [
+        (
+            "@php $c = collect(['x' => 1]); $a = [$c]; $a[0]['x'] = 2; @endphp",
+            "collection-method",
+            1,
+        ),
+        (
+            "@php $c = collect(['x' => 1]); $a = [$c]; $b = $a[0]; $b['x'] = 2; @endphp",
+            "collection-method",
+            1,
+        ),
+        (
+            "@php $a = []; $a[] = collect(['x' => 1]); $a[0]['x'] = 2; @endphp",
+            "collection-method",
+            1,
+        ),
+        (
+            "@php $a = $flag ? [collect(['x' => 1])] : [['x' => 1]]; $a[$key]['x'] = 2; @endphp",
+            "collection-method",
+            1,
+        ),
+        (
+            "@php $a = array_reverse([collect(['x' => 1])]); $a[0]['x'] = 2; @endphp",
+            "collection-method",
+            1,
+        ),
+        (
+            "@php $a = ['é']; $a[0][0] = 'x'; $a[0][1] = 'y'; @endphp",
+            "string-offset",
+            2,
+        ),
+        (
+            "@php $a = ['é']; $b = $a[0]; $b[0] = 'x'; @endphp",
+            "string-offset",
+            1,
+        ),
+    ] {
+        let (_, report, _) = migration::migrate(source, "page.blade.php", &Config::default());
+        assert_eq!(report.pending, expected, "{source}");
+        assert_eq!(report.by_kind.get(kind), Some(&expected), "{source}");
+    }
 }
 
 #[test]

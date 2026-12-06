@@ -24,10 +24,11 @@ final class Wp23ParityDestination
     }
 }
 
-$corpus = $argc === 5 && $argv[1] === '--corpus';
+$falseWarnings = $argc === 6 && ctype_digit($argv[5]) && (int) $argv[5] <= 48 ? (int) $argv[5] : null;
+$corpus = ($argc === 5 || $falseWarnings !== null) && $argv[1] === '--corpus';
 $case = $corpus ? null : ($argc === 2 ? realpath($argv[1]) : false);
 if (! $corpus && ($case === false || ! is_dir($case))) {
-    fwrite(STDERR, "Usage: php render.php CASE_DIRECTORY or --corpus VIEW_ROOT FILE ANONYMOUS_TAG\n");
+    fwrite(STDERR, "Usage: php render.php CASE_DIRECTORY or --corpus VIEW_ROOT FILE ANONYMOUS_TAG [FALSE_ARRAY_WARNINGS]\n");
     exit(2);
 }
 
@@ -197,6 +198,12 @@ $expectedWarnings = array_map(
     static fn (stdClass $warning): array => ['level' => $warning->level, 'message' => $warning->message],
     $setup->expected_warnings ?? [],
 );
+if ($corpus && $falseWarnings !== null) {
+    $expectedWarnings = array_fill(0, $falseWarnings, [
+        'level' => E_DEPRECATED,
+        'message' => 'Automatic conversion of false to array is deprecated',
+    ]);
+}
 if ($actualError !== $expectedError || $warnings !== $expectedWarnings) {
     if ($failure !== null) {
         fwrite(STDERR, "$actualError: {$failure->getMessage()}\n");

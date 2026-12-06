@@ -1,0 +1,5 @@
+@code
+    let mut a: Any = [false];
+    a = php::array_set(a ?? None, [0, 0], 42);
+@endcode
+@json(a)

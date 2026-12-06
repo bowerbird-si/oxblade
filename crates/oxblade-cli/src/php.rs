@@ -254,6 +254,142 @@ pub(crate) const CLOSURE: Issue = Issue(
     "rewrite the callback as a single expression without references or port it to a helper. Oxblade closures cannot preserve these PHP bindings",
 );
 
+/// Facts used only for PHP offset writes. Unknown view inputs stay untyped;
+/// locally lowered collections must never be treated as value arrays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WriteShape {
+    pub(crate) array_or_empty: bool,
+    pub(crate) handle: bool,
+    pub(crate) non_ascii: bool,
+    pub(crate) from_offset: bool,
+    fields: BTreeMap<Option<String>, Self>,
+}
+
+impl WriteShape {
+    fn new(ty: Ty) -> Self {
+        Self {
+            array_or_empty: matches!(ty, Ty::List | Ty::Map | Ty::Array | Ty::None),
+            handle: ty.is_php_collection(),
+            non_ascii: ty == Ty::String,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn join(&self, other: &Self) -> Self {
+        let missing = Self::default();
+        let fields = self
+            .fields
+            .keys()
+            .chain(other.fields.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|key| {
+                (
+                    key.clone(),
+                    self.fields
+                        .get(key)
+                        .unwrap_or(&missing)
+                        .join(other.fields.get(key).unwrap_or(&missing)),
+                )
+            })
+            .collect();
+        Self {
+            array_or_empty: self.array_or_empty && other.array_or_empty,
+            handle: self.handle || other.handle,
+            non_ascii: self.non_ascii || other.non_ascii,
+            from_offset: self.from_offset || other.from_offset,
+            fields,
+        }
+    }
+
+    pub(crate) fn member(&self, key: Option<&str>) -> Self {
+        let mut members = self
+            .fields
+            .iter()
+            .filter(|(candidate, _)| {
+                key.is_none() || candidate.is_none() || candidate.as_deref() == key
+            })
+            .map(|(_, shape)| shape.clone());
+        let Some(first) = members.next() else {
+            return Self::default();
+        };
+        let mut found = members.fold(first, |a, b| a.join(&b));
+        if key.is_none() || self.fields.contains_key(&None) {
+            found.array_or_empty = false;
+        }
+        found
+    }
+
+    fn bounded(mut self, depth: usize) -> Self {
+        // Loop-carried arrays can embed themselves indefinitely. At the
+        // depth limit retain hazards, never a proof for a discarded child.
+        if depth == 0 {
+            self.handle |= self.has_hazard(|shape| shape.handle);
+            self.non_ascii |= self.has_hazard(|shape| shape.non_ascii);
+            self.fields.clear();
+        } else {
+            self.fields = self
+                .fields
+                .into_iter()
+                .map(|(key, child)| (key, child.bounded(depth - 1)))
+                .collect();
+        }
+        self
+    }
+
+    fn has_hazard(&self, test: impl Fn(&Self) -> bool + Copy) -> bool {
+        test(self) || self.fields.values().any(|child| child.has_hazard(test))
+    }
+
+    pub(crate) fn set_member(&mut self, key: Option<String>, shape: Self) {
+        let shape = shape.bounded(3);
+        if key.is_none()
+            && let Some(prior) = self.fields.get(&key)
+        {
+            self.fields.insert(key, prior.join(&shape));
+            return;
+        }
+        self.fields.insert(key, shape);
+    }
+
+    pub(crate) fn may_have_integer_keys(&self) -> bool {
+        !self.array_or_empty
+            || self.fields.is_empty()
+            || self.fields.keys().any(|key| {
+                key.as_deref()
+                    .is_none_or(|key| canonical_integer_key(key).is_some())
+            })
+    }
+
+    pub(crate) fn reordered(&self) -> Self {
+        let mut reordered = Self::new(Ty::Array);
+        if !self.fields.is_empty() {
+            reordered.set_member(None, self.member(None));
+        }
+        reordered
+    }
+
+    pub(crate) fn write(&mut self, path: &[Option<String>], value: Self) {
+        if let Some((key, rest)) = path.split_first() {
+            let mut child = self.member(key.as_deref());
+            child.write(rest, value);
+            self.set_member(key.clone(), child);
+        } else {
+            *self = value;
+        }
+    }
+}
+
+pub(crate) fn write_key(expression: &Expression<'_>, value: &Value) -> Option<String> {
+    literal_string(ungroup(expression))
+        .map(str::to_owned)
+        .or_else(|| {
+            (value.ty == Ty::Int)
+                .then(|| value.code.parse::<i64>().ok().map(|n| n.to_string()))
+                .flatten()
+        })
+}
+
 pub(crate) struct Value {
     pub(crate) code: String,
     pub(crate) ty: Ty,
@@ -261,6 +397,7 @@ pub(crate) struct Value {
     collection_echo: Option<String>,
     collection_input: Option<String>,
     pub(crate) collection_items: Ty,
+    pub(crate) write_shape: WriteShape,
 }
 
 impl Value {
@@ -272,7 +409,13 @@ impl Value {
             collection_echo: None,
             collection_input: None,
             collection_items: Ty::Unknown,
+            write_shape: WriteShape::new(ty),
         }
+    }
+
+    pub(crate) fn with_write_shape(mut self, shape: WriteShape) -> Self {
+        self.write_shape = shape;
+        self
     }
 
     /// Construct a Laravel collection without dropping item type and helper mappings.
@@ -289,6 +432,7 @@ impl Value {
         };
         let mut collection = Self::new(code, ty);
         collection.collection_input = Some(input.collection_path().to_owned());
+        collection.write_shape.fields = input.write_shape.fields.clone();
         collection
     }
 
@@ -398,6 +542,7 @@ pub(crate) struct BindingWidening {
     pub(crate) flexible: BTreeSet<String>,
     pub(crate) loops: BTreeMap<usize, BTreeMap<String, Ty>>,
     pub(crate) loop_slots: BTreeMap<usize, BTreeSet<String>>,
+    pub(crate) loop_shapes: BTreeMap<usize, BTreeMap<String, WriteShape>>,
     pub(crate) revision: usize,
     pub(crate) hoisted: BTreeSet<String>,
 }
@@ -405,6 +550,7 @@ pub(crate) struct BindingWidening {
 pub(crate) struct Translator<'a> {
     pub(crate) config: &'a Config,
     pub(crate) variables: BTreeMap<String, Ty>,
+    pub(crate) write_shapes: BTreeMap<String, WriteShape>,
     pub(crate) reachable: bool,
     pub(crate) locals: BTreeSet<String>,
     pub(crate) escaped: BTreeSet<String>,
@@ -530,6 +676,7 @@ impl<'a> Translator<'a> {
         Self {
             config,
             variables: config.types.clone(),
+            write_shapes: BTreeMap::new(),
             reachable: true,
             locals: BTreeSet::new(),
             escaped: BTreeSet::new(),
@@ -669,6 +816,11 @@ impl<'a> Translator<'a> {
                 "slot" => Ty::Html,
                 _ => Ty::Unknown,
             });
+        let shape = self
+            .write_shapes
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| WriteShape::new(ty));
         if self.uses_local_slot(&key) && self.locals.contains(&key) {
             let slot = Self::local_slot(&key);
             if self.unset.contains(&key) {
@@ -678,11 +830,12 @@ impl<'a> Translator<'a> {
                 return Ok(Value::new(
                     format!("(if {slot}.is_empty() {{ {fallback} }} else {{ {slot}[0] }})"),
                     Ty::PhpValue,
-                ));
+                )
+                .with_write_shape(shape.join(&WriteShape::default())));
             }
-            return Ok(Value::new(format!("{slot}[0]"), ty));
+            return Ok(Value::new(format!("{slot}[0]"), ty).with_write_shape(shape));
         }
-        Ok(Value::new(key, ty))
+        Ok(Value::new(key, ty).with_write_shape(shape))
     }
 
     pub(crate) fn expr(&mut self, e: &Expression<'_>) -> Result<Value> {
@@ -853,7 +1006,10 @@ impl<'a> Translator<'a> {
                 } else {
                     '\''
                 };
-                Value::new(string(value, quote), Ty::String)
+                Value::new(string(value, quote), Ty::String).with_write_shape(WriteShape {
+                    non_ascii: !value.is_ascii(),
+                    ..WriteShape::default()
+                })
             }
             Literal::Integer(n) => {
                 let n = n
@@ -867,7 +1023,10 @@ impl<'a> Translator<'a> {
             }
             Literal::Float(_) => return Err(UNSUPPORTED),
             Literal::True(_) => Value::new("true", Ty::Bool),
-            Literal::False(_) => Value::new("false", Ty::Bool),
+            Literal::False(_) => Value::new("false", Ty::Bool).with_write_shape(WriteShape {
+                array_or_empty: true,
+                ..WriteShape::default()
+            }),
             Literal::Null(_) => Value::new("None", Ty::None),
         };
         Ok(value)
@@ -972,16 +1131,21 @@ impl<'a> Translator<'a> {
         // Keep declarations on the source indexing path even though the
         // dynamic lookup is emitted as a helper call.
         let path = format!("{}[{}]", receiver.collection_path(), index.code);
-        Ok(Value::new(
-            code,
-            receiver
-                .ty
-                .group_item()
-                .map(Ty::nullable)
-                .or_else(|| self.variables.get(&path).copied())
-                .unwrap_or(Ty::Unknown),
-        )
-        .with_collection_path(&Value::new(path, Ty::Unknown)))
+        let mut shape = receiver
+            .write_shape
+            .member(write_key(a.index, &index).as_deref());
+        shape.from_offset = true;
+        let ty = receiver
+            .ty
+            .group_item()
+            .map(Ty::nullable)
+            .or_else(|| self.variables.get(&path).copied())
+            .unwrap_or(Ty::Unknown);
+        shape.handle |= ty.is_php_collection();
+        shape.non_ascii |= ty == Ty::String;
+        Ok(Value::new(code, ty)
+            .with_collection_path(&Value::new(path, Ty::Unknown))
+            .with_write_shape(shape))
     }
 
     pub(crate) fn optional_expr(&mut self, expr: &Expression<'_>) -> Result<Value> {
@@ -1085,11 +1249,13 @@ impl<'a> Translator<'a> {
             };
             let mut value = Value::new(code, ty).at(10);
             value.collection_echo = echo;
+            value.write_shape = then.write_shape.join(&otherwise.write_shape);
             return Ok(value);
         }
 
         let ty = branch(condition.ty, otherwise.ty);
         let echoes_collection = condition.echoes_collection() || otherwise.echoes_collection();
+        let shape = condition.write_shape.join(&otherwise.write_shape);
         let other_code = Self::widen_numeric_arm(&otherwise, ty);
         let value = if is_read(c.condition) {
             let then_code = Self::widen_numeric_arm(&condition, ty);
@@ -1126,7 +1292,7 @@ impl<'a> Translator<'a> {
             }
             value
         };
-        Ok(value)
+        Ok(value.with_write_shape(shape))
     }
 
     fn unary(&mut self, u: &UnaryPrefix<'_>) -> Result<Value> {
@@ -1252,6 +1418,7 @@ impl<'a> Translator<'a> {
                         right.branch_echo(false)
                     ));
                 }
+                value.write_shape = left.write_shape.join(&right.write_shape);
                 return Ok(value);
             }
 
@@ -1509,20 +1676,24 @@ impl<'a> Translator<'a> {
                 _ => false,
             });
         let mut automatic_key = NextArrayIndex::First;
+        let mut shape = WriteShape::new(Ty::List);
         let entries = entries
-            .map(|e| match e {
+            .enumerate()
+            .map(|(index, e)| match e {
                 ArrayElement::Value(v) => {
-                    let value = self.expr(v.value)?.code;
+                    let value = self.expr(v.value)?;
+                    let key = if keyed { automatic_key.append()? } else { index as i64 };
+                    shape.set_member(Some(key.to_string()), value.write_shape);
                     if keyed {
-                        let key = automatic_key.append()?;
-                        Ok(format!("[{key}]: {value}"))
+                        Ok(format!("[{key}]: {}", value.code))
                     } else {
-                        Ok(value)
+                        Ok(value.code)
                     }
                 }
                 ArrayElement::KeyValue(kv) => {
                     let source_key = ungroup(kv.key);
                     let key = self.expr(kv.key)?;
+                    let shape_key = write_key(kv.key, &key);
                     let literal = literal_string(source_key);
                     let positional = conditions
                         && (css_positional_key(source_key) || (keyed && key.ty == Ty::Int));
@@ -1554,6 +1725,7 @@ impl<'a> Translator<'a> {
                         format!("[{}]", key.code)
                     };
                     let value = self.expr(kv.value)?;
+                    shape.set_member(shape_key, value.write_shape.clone());
                     if label == value.code && identifier(&label) && !conditions {
                         Ok(label)
                     } else {
@@ -1578,9 +1750,9 @@ impl<'a> Translator<'a> {
             } else {
                 format!("{{ {body} }}")
             };
-            Value::new(code, Ty::Map)
+            Value::new(code, Ty::Map).with_write_shape(shape)
         } else {
-            Value::new(format!("[{body}]"), Ty::List)
+            Value::new(format!("[{body}]"), Ty::List).with_write_shape(shape)
         })
     }
 

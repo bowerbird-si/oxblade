@@ -11,6 +11,7 @@ import random
 import re
 import subprocess
 import tempfile
+from write_matrix import matrix
 
 SEED = 0x67CDA2C
 PROFILES = {
@@ -114,17 +115,18 @@ FLOW_BODIES = {
     "nested-named-first-loop-write": '@php $seen = ""; foreach ([0, 1] as $i) { $seen = $seen.($a[0]["value"] ?? "none")."|"; $a[$i]["value"] = $flag ? +$x : +$y; } @endphp\n@json($a)|{{ $seen }}',
 }
 
-TOTAL = 64 * (len(BODIES) + len(FLOW_BODIES)) * len(PROFILES)
+MATRIX = tuple(matrix())
+TOTAL = 64 * (len(BODIES) + len(FLOW_BODIES)) * len(PROFILES) + len(MATRIX)
 
 
-def cases(seed):
+def cases(seed, matrix_only=False):
     variation = [(x, y, flag) for x in range(8) for y in range(4) for flag in (False, True)]
     random.Random(seed).shuffle(variation)
     # The fixed subset contains two complete variations. Exercise both sides
     # of each conditional there regardless of the seed's initial shuffle.
     opposite = next(i for i, (_, _, flag) in enumerate(variation) if flag != variation[0][2])
     variation[1], variation[opposite] = variation[opposite], variation[1]
-    for families in (BODIES, FLOW_BODIES):
+    for families in (() if matrix_only else (BODIES, FLOW_BODIES)):
         for x, y, flag in variation:
             for family, body in families.items():
                 for profile, (xs, ys) in PROFILES.items():
@@ -144,6 +146,16 @@ def cases(seed):
                         "flag": flag,
                         "body": snippet,
                     }
+    rng = random.Random(seed)
+    for family, body, deprecation in MATRIX:
+        profile = rng.choice(tuple(PROFILES))
+        xs, ys = PROFILES[profile]
+        # Always exercise both outcomes of the maybe-empty loops.
+        flag = not family.endswith("/empty")
+        if rng.choice((False, True)) and family.startswith("write/"):
+            body = body.replace(" = 7;", " = +$x;")
+        yield dict(profile=profile, family=family, x=rng.choice(xs), y=rng.choice(ys),
+                   flag=flag, body=body, matrix=True, deprecation=deprecation)
 
 
 def component(name, case):
@@ -180,20 +192,21 @@ def migrate(binary, tree, config, output, report):
             for entry in json.loads(report.read_bytes())["files"]}
 
 
-def php_shard(repo, php, source, indexes, label):
+def php_shard(repo, php, source, indexes, label, deprecated=False):
     # Every snippet has its own included view and anonymous component scope.
     # Split an unsuccessful batch so no fixture is silently dropped.
     entry = source / f"shard-{label}.blade.php"
     entry.write_text("".join(
         f'<!--wp67:{i:04}-->@include(\'entries.p{i:04}\')' for i in indexes
     ))
-    result = run([php, repo / "conformance/php/render.php", "--corpus", source, entry, ""])
+    warnings = [str(len(indexes))] if deprecated else []
+    result = run([php, repo / "conformance/php/render.php", "--corpus", source, entry, "", *warnings])
     if result.returncode:
         if len(indexes) == 1:
             return {indexes[0]: (None, result.stderr.decode(errors="replace"))}
         mid = len(indexes) // 2
-        return (php_shard(repo, php, source, indexes[:mid], label + "a")
-                | php_shard(repo, php, source, indexes[mid:], label + "b"))
+        return (php_shard(repo, php, source, indexes[:mid], label + "a", deprecated)
+                | php_shard(repo, php, source, indexes[mid:], label + "b", deprecated))
     prefix = b"OXBLADE CORPUS\n"
     if not result.stdout.startswith(prefix):
         raise RuntimeError("PHP oracle did not reach the end of the render")
@@ -209,8 +222,8 @@ def php_shard(repo, php, source, indexes, label):
 
 def verify(args, work):
     repo = Path(__file__).resolve().parents[1]
-    suite = list(cases(args.seed))
-    assert len(suite) == TOTAL
+    suite = list(cases(args.seed, args.matrix_only))
+    assert len(suite) == (len(MATRIX) if args.matrix_only else TOTAL)
     suite = suite[:args.limit]
     php = args.php
     version = successful(run([php, "-r", 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;']))
@@ -234,6 +247,7 @@ def verify(args, work):
 
     changes = []
     regressions = []
+    matrix_increases = []
     for profile, indexes in by_profile.items():
         group = work / profile
         config = group / "oxblade.toml"
@@ -254,14 +268,22 @@ def verify(args, work):
                     delta = (i, path, before[path], after[path])
                     changes.append(delta)
                     if before[path] < after[path]:
-                        regressions.append(delta)
+                        # The systematic matrix deliberately includes shapes
+                        # the old migrator converted incorrectly. Raw marker
+                        # counts are evidence, not an oracle for those rows.
+                        (matrix_increases if case.get("matrix") else regressions).append(delta)
     rendered = [i for i, case in enumerate(suite) if not any(case["pending"])]
     # Generate a PHP reference for the fixed 300 cases, even if a case is pending today.
-    references = sorted(set(rendered) | set(range(300)))
-    shards = [references[i:i+48] for i in range(0, len(references), 48)]
+    fixed = set() if args.matrix_only else set(range(300))
+    oracle_only = fixed | {i for i, case in enumerate(suite) if case.get("matrix")}
+    references = sorted(set(rendered) | oracle_only)
+    shards = []
+    for deprecated in (False, True):
+        indexes = [i for i in references if suite[i].get("deprecation", False) == deprecated]
+        shards.extend((indexes[i:i+48], deprecated) for i in range(0, len(indexes), 48))
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(
-            lambda entry: php_shard(repo, php, source, entry[1], str(entry[0])),
+            lambda entry: php_shard(repo, php, source, entry[1][0], str(entry[0]), entry[1][1]),
             enumerate(shards),
         ))
         expected = {i: value for shard in results for i, value in shard.items()}
@@ -281,9 +303,11 @@ def verify(args, work):
             return None
 
         mismatches = [failure for failure in pool.map(render, rendered) if failure is not None]
-    for i in range(300):
+    for i in sorted(oracle_only):
         if i not in rendered and expected[i][1]:
-            mismatches.append((i, "PHP oracle failed for fixed subset", expected[i][1]))
+            mismatches.append((i, "PHP oracle failed for a required reference", expected[i][1]))
+        elif i not in rendered and suite[i]["family"].startswith("round5/"):
+            mismatches.append((i, "expected a clean migration", str(suite[i]["pending"])))
     for i, path, old, new in changes:
         print(f"pending {path} {suite[i]['family']} {suite[i]['profile']}: {old} -> {new}")
     for i, problem, detail in mismatches:
@@ -294,7 +318,8 @@ def verify(args, work):
     after_total = sum(sum(case["pending"]) for case in suite)
     print(f"{len(suite)} snippets, {len(suite)*2} files, pending {before_total} -> {after_total}, "
           f"{len(changes)} file deltas, {len(regressions)} increases, "
-          f"{len(rendered)} converted/rendered, {len(mismatches)} mismatches")
+          f"{len(rendered)} converted/rendered, {len(mismatches)} mismatches, "
+          f"{len(matrix_increases)} diagnostic matrix increases")
     if regressions or mismatches:
         return 1
     if args.write_regression:
@@ -320,10 +345,13 @@ def main():
                         help="Directory for generated source, reports and oracle shards")
     parser.add_argument("--write-regression", type=Path)
     parser.add_argument("--seed", type=lambda value: int(value, 0), default=SEED)
+    parser.add_argument("--matrix-only", action="store_true", help="Run only the systematic write matrix")
     parser.add_argument("--limit", type=int, default=TOTAL, help=f"Local smoke-run size (default: all {TOTAL})")
     args = parser.parse_args()
     if not 300 <= args.limit <= TOTAL:
         parser.error(f"--limit must be between 300 and {TOTAL}")
+    if args.matrix_only and args.write_regression:
+        parser.error("--matrix-only cannot replace the fixed numeric regression subset")
     args.work_dir.mkdir(parents=True, exist_ok=True)
     for name in ("baseline", "current", "renderer"):
         setattr(args, name, getattr(args, name).resolve())

@@ -1132,7 +1132,16 @@ impl Translator<'_> {
                 return Ok(Value::new(format!("{}..={}", start.code, end.code), Ty::List).at(15));
             }
             ("array_reverse", [list]) if list.ty == Ty::List => {
-                return Ok(method_value(list, "rev", &[], Ty::List));
+                return Ok(method_value(list, "rev", &[], Ty::List)
+                    .with_write_shape(list.write_shape.reordered()));
+            }
+            ("array_reverse", [array])
+                if matches!(array.ty, Ty::Array | Ty::Map) || array.write_shape.from_offset =>
+            {
+                return Ok(
+                    Value::new(format!("php::array_reverse({})", array.code), Ty::Array)
+                        .with_write_shape(array.write_shape.reordered()),
+                );
             }
             ("intdiv", [left, right]) if left.ty == Ty::Int && right.ty == Ty::Int => {
                 return Ok(

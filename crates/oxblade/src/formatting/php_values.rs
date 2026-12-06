@@ -72,6 +72,23 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "collection_join" | "collection_implode" => 2..=3, collection_join(args, name == "collection_implode");
         "collection_pluck" => 2..=3, collection_pluck(args);
         "array_keys" => 1..=1, array_keys(args);
+        "array_reverse" => 1..=1, {
+            let entries = array_entries(args)?;
+            let mut limits = args.limits;
+            limits.charge_entries(entries.len())?;
+            let mut next = 0i64;
+            php_array(entries.into_iter().rev().map(|(key, value)| {
+                let key = match normalize_key(key) {
+                    Value::Int(_) => {
+                        let key = next;
+                        next += 1;
+                        Value::Int(key)
+                    }
+                    key => key,
+                };
+                (key, value)
+            }))
+        };
         "collection_entries" => 1..=1, {
             let mut limits = args.limits;
             let input = args.value(0)?;

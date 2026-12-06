@@ -267,7 +267,11 @@ fn set_array_path<'a>(
                 .map(|(key, value)| Ok((array_key(&key)?, value)))
                 .collect::<Result<_>>()?
         }
-        Value::Null | Value::Json(Json::Null) => ValueMap::new(),
+        // PHP 8.4 still auto-vivifies false (with a deprecation). True
+        // and the other scalar types are not empty array receivers.
+        Value::Null | Value::Bool(false) | Value::Json(Json::Null | Json::Bool(false)) => {
+            ValueMap::new()
+        }
         _ => return Err(render_error("PHP array writes require an array or null")),
     };
     if let Some((key, rest)) = path {

@@ -218,6 +218,7 @@ fn helper(name: &str) -> Option<Builtin> {
             a(2, vec![Any, Any, Any], Any)
         }
         "php::array_keys" => a(1, vec![Any], Ty::list(Any)),
+        "php::array_reverse" => a(1, vec![Any], Any),
         "php::collection_chunk" => a(2, vec![Any, Any, Any], Ty::list(Any)),
         "php::collection_entries" => a(1, vec![Any], Ty::list(Tuple(vec![Any, Any]))),
         "php::array_fill" => a(3, vec![Any, Any, Any], Any),

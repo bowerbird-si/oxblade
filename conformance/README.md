@@ -101,15 +101,29 @@ render differences.
 
 ## Generated numeric differential
 
-`numeric-differential.py` generates 22,272 small templates from a fixed seed. It
+`numeric-differential.py` generates 23,454 small templates from a fixed seed. It
 compares pending markers per input file against the v0.3.3 migrator and renders
-every clean current migration against PHP 8.4. The 87 families include PHP and
+every clean current migration against PHP 8.4. The 87 numeric and flow families include PHP and
 Blade early exits, numbered jumps across nested loops, switch fall-through,
 `match` within loops, guarded directives, loop binding reuse, first assignments
 on only some paths, indexed writes, aliased foreach bindings, nullable loop
 locals, and for counters read after exhaustion or an early exit. The PHP side uses the
 existing Laravel oracle with batches of isolated views. Fractional modulo
 operands are explicitly cast where PHP would otherwise emit a deprecation.
+
+The additional 1,182 write cases in `write_matrix.py` cross PHP-valid receiver,
+write, and observation combinations. These cover positional, associative,
+sparse, nested and copied arrays, object handles, strings, false, null and
+missing values. Array observations check JSON shape, count, reverse, keys,
+touched offsets, insertion order and strict key types. Destructuring cases
+vary the pattern, loop placement, empty iterations and reassignment. The
+seed varies inputs, including literal versus computed right-hand sides.
+`--matrix-only` runs this part by itself.
+
+The matrix runs the PHP oracle even for pending conversions and expects the
+exact deprecation for false-to-array writes. It reports marker increases
+separately because an older clean result is not proof of correct output.
+The four named round-5 regression cases must convert cleanly.
 
 Build the v0.3.3 and current CLI executables in separate Cargo target directories.
 Build the `oxblade-conformance` corpus example with the `render` feature, then run:

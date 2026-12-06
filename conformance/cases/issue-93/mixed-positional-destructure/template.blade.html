@@ -1,0 +1,5 @@
+@let(mut _oxblade_local_b: Any = [])@code
+    let mut a: Any = 1;
+    if true { let _oxblade_destructure = [4, 5]; a = _oxblade_destructure[0]; _oxblade_local_b = [_oxblade_destructure[1]]; };
+@endcode
+{{ a }}:{{ _oxblade_local_b[0] }}

@@ -1,0 +1,7 @@
+@code
+    let mut a: Any = [[5]];
+    a = php::array_set(a ?? None, [0, 3], 4);
+    let b = php::offset_get(a, 0);
+@endcode
+@foreach([k, v] in php::collection_entries(php::offset_get(a, 0))){{ if [k].contains_strict(3) { 'Y' } else { 'N' } }}@endforeach
+@foreach([k, v] in php::collection_entries(b)){{ if [k].contains_strict(3) { 'Y' } else { 'N' } }}@endforeach

@@ -9,7 +9,7 @@ use crate::{
     flow::{Control, Jump, Scope},
     php::{
         IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value, bytes, direct,
-        literal_items, literal_string, name, ungroup,
+        literal_items, literal_string, name, ungroup, write_key,
     },
 };
 
@@ -47,10 +47,12 @@ impl Translator<'_> {
         if collection.ty == Ty::UnprovenGroupedCollection {
             return Err(UNPROVEN_GROUP);
         }
-        // A written array can contain sparse integer keys at a nested offset.
+        // A projected or copied array can have sparse integer keys even
+        // when the outer array is still a dense list.
         let php_keys = collection.ty.is_php_collection()
             || collection.ty == Ty::Array
-            || collection.ty == Ty::Unknown && self.offset_in_written_array(node.expression);
+            || collection.ty == Ty::Map && collection.write_shape.may_have_integer_keys()
+            || collection.write_shape.from_offset;
         let declared = self.declared.clone();
         let value = self.pattern(node.target.value())?;
         let source = self.raw(node);
@@ -80,6 +82,8 @@ impl Translator<'_> {
         }
         if direct(node.target.value()).is_some() {
             self.bind_path(&value, &format!("{}[]", collection.code));
+            self.write_shapes
+                .insert(value.clone(), collection.write_shape.member(None));
             let ty = group.unwrap_or_else(|| literal_items(node.expression));
             if ty != Ty::Unknown {
                 self.variables.insert(value.clone(), ty);
@@ -111,17 +115,6 @@ impl Translator<'_> {
             None => value,
         };
         Ok(format!("{pattern} in {}", collection.code))
-    }
-
-    fn offset_in_written_array(&self, expression: &Expression<'_>) -> bool {
-        let Expression::ArrayAccess(offset) = ungroup(expression) else {
-            return false;
-        };
-        let mut root = offset.array;
-        while let Expression::ArrayAccess(offset) = ungroup(root) {
-            root = offset.array;
-        }
-        direct(root).is_some_and(|root| self.variables.get(&name(root)) == Some(&Ty::Array))
     }
 
     fn foreach_pattern(
@@ -344,6 +337,7 @@ impl Translator<'_> {
             Expression::Variable(Variable::Direct(v)) => {
                 let n = name(bytes(v.name)?);
                 self.variables.insert(n.clone(), Ty::Unknown);
+                self.write_shapes.remove(&n);
                 self.declared.insert(n.clone());
                 Ok(n)
             }
@@ -427,6 +421,7 @@ impl Translator<'_> {
     fn assign_type(&mut self, var: &str, ty: Ty) {
         self.locals.insert(var.to_owned());
         self.unset.remove(var);
+        self.write_shapes.remove(var);
         let before = self
             .variables
             .insert(var.to_owned(), ty)
@@ -450,6 +445,8 @@ impl Translator<'_> {
             let assign = a.operator.is_assign();
             if assign {
                 self.assign_type(&var, value.ty);
+                self.write_shapes
+                    .insert(var.clone(), value.write_shape.clone());
                 if self.uses_local_slot(&var) {
                     return Ok(self.store_local(&var, &value.code));
                 }
@@ -532,6 +529,12 @@ impl Translator<'_> {
                 }) {
                     let mut setup = String::new();
                     let list = self.write_target(append.array, &mut setup, "[]")?;
+                    if let Some(raw) = direct(append.array) {
+                        let var = name(raw);
+                        let mut shape = self.write_shapes.get(&var).cloned().unwrap_or_default();
+                        shape.set_member(None, value.write_shape.clone());
+                        self.write_shapes.insert(var, shape);
+                    }
                     return Ok(with_write_setup(
                         &setup,
                         format!("{}.push({})", list.wrap(90), value.code),
@@ -545,66 +548,53 @@ impl Translator<'_> {
     }
 
     fn destructure(&mut self, a: &Assignment<'_>, value: &Value) -> Result<String> {
-        if !destructuring_reuses_local(a.lhs, &self.declared) {
+        let issue = Issue(
+            "php-raw",
+            "destructure distinct positional locals from a matching array literal or expand the PHP assignment manually",
+        );
+        let mut targets = Vec::new();
+        if positional_targets(a.lhs, a.rhs, &[], &mut targets).is_err() {
+            if destructuring_reuses_local(a.lhs, &self.declared)
+                || positional_array(a.rhs).is_some()
+                || !self.controls.is_empty()
+                || self.blade_jumps.is_some()
+            {
+                return Err(issue);
+            }
             return Ok(format!(
                 "let {} = {}",
                 self.pattern(ungroup(a.lhs))?,
                 value.code
             ));
         }
-        let elements = match ungroup(a.lhs) {
-            Expression::List(target) => &target.elements,
-            Expression::Array(target) => &target.elements,
-            _ => return Err(UNSUPPORTED),
-        };
-        let targets = elements
-            .iter()
-            .map(|element| match element {
-                ArrayElement::Value(v) => direct(v.value).map(name).map(Some).ok_or(UNSUPPORTED),
-                ArrayElement::Missing(_) => Ok(None),
-                _ => Err(UNSUPPORTED),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let issue = || {
-            Issue(
-                "php-raw",
-                "destructure into distinct existing locals from an equally long positional array, or expand the PHP assignment manually",
-            )
-        };
-        let source = match ungroup(a.rhs) {
-            Expression::Array(array) => &array.elements,
-            Expression::LegacyArray(array) => &array.elements,
-            _ => return Err(issue()),
-        };
         let mut distinct = BTreeSet::new();
-        if source.len() != targets.len()
-            || !targets
-                .iter()
-                .flatten()
-                .all(|var| self.declared.contains(var) && distinct.insert(var.clone()))
-            || !source
-                .iter()
-                .all(|item| matches!(item, ArrayElement::Value(_)))
-        {
-            return Err(issue());
-        }
-        let captured = self.fresh_binding("_oxblade_destructure");
-        let types = source
+        if !targets
             .iter()
-            .map(|item| match item {
-                ArrayElement::Value(item) => self.expr(item.value).map(|value| value.ty),
-                _ => Err(issue()),
-            })
+            .all(|(var, _, _)| distinct.insert(var.clone()))
+        {
+            return Err(issue);
+        }
+        // Capture every RHS value before writing any target (e.g. swapping
+        // existing locals). The PHP names survive the generated Rust block.
+        let values = targets
+            .iter()
+            .map(|(_, _, source)| self.expr(source))
             .collect::<Result<Vec<_>>>()?;
+        let captured = self.fresh_binding("_oxblade_destructure");
         let mut code = format!("if true {{ let {captured} = {}; ", value.code);
-        for (index, (var, ty)) in targets.into_iter().zip(types).enumerate() {
-            if let Some(var) = var {
-                self.write_counter(&var);
-                self.assign_type(&var, ty);
-                self.flexible_binding(&var);
-                code.push_str(&self.store_local(&var, &format!("{captured}[{index}]")));
-                code.push_str("; ");
+        for ((var, path, _), source) in targets.into_iter().zip(values) {
+            self.write_counter(&var);
+            if !self.declared.contains(&var) {
+                let mut widening = self.widening.borrow_mut();
+                if widening.hoisted.insert(var.clone()) {
+                    widening.revision += 1;
+                }
             }
+            self.assign_type(&var, source.ty);
+            self.write_shapes.insert(var.clone(), source.write_shape);
+            self.flexible_binding(&var);
+            code.push_str(&self.store_local(&var, &format!("{captured}{path}")));
+            code.push_str("; ");
         }
         code.push('}');
         Ok(code)
@@ -625,20 +615,42 @@ impl Translator<'_> {
         value: &Value,
     ) -> Result<String> {
         let mut keys = Vec::new();
+        let mut path = Vec::new();
         let mut root = target;
         while let Expression::ArrayAccess(access) = ungroup(root) {
-            keys.push(self.expr(access.index)?);
+            let key = self.expr(access.index)?;
+            path.push(write_key(access.index, &key));
+            keys.push(key);
             root = access.array;
         }
+        path.reverse();
         let Some(raw) = direct(root) else {
             return Err(UNSUPPORTED);
         };
         let var = name(raw);
         let array = self.optional_expr(root)?;
-        if array.ty.is_php_collection() {
-            return Err(UNSUPPORTED);
+        let mut receiver = array.write_shape.clone();
+        let receiver_depth = if append {
+            path.len()
+        } else {
+            path.len().saturating_sub(1)
+        };
+        let object_write = || {
+            Issue(
+                "collection-method",
+                "perform the offset write in the view model. Oxblade cannot preserve PHP object handle mutation",
+            )
+        };
+        for key in &path[..receiver_depth] {
+            if receiver.handle {
+                return Err(object_write());
+            }
+            receiver = receiver.member(key.as_deref());
         }
-        if array.ty == Ty::String {
+        if receiver.handle {
+            return Err(object_write());
+        }
+        if array.ty == Ty::String || receiver.non_ascii {
             return Err(Issue(
                 "string-offset",
                 "perform the PHP byte assignment in the view model. Oxblade strings do not support general index writes",
@@ -653,7 +665,11 @@ impl Translator<'_> {
                 .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_'),
             _ => false,
         };
-        if !append && keys.len() > 1 && !named_key {
+        if !append
+            && (keys.len() > 1 || receiver.from_offset)
+            && !named_key
+            && !receiver.array_or_empty
+        {
             let one_ascii_byte = value.code.parse::<u8>().is_ok_and(|digit| digit < 10)
                 || literal_string(ungroup(rhs))
                     .is_some_and(|text| text.len() == 1 && text.is_ascii());
@@ -697,7 +713,13 @@ impl Translator<'_> {
             keys.join(", "),
             value.code,
         );
+        let mut shape = array.write_shape;
+        if append {
+            path.push(None);
+        }
+        shape.write(&path, value.write_shape.clone());
         self.assign_type(&var, ty);
+        self.write_shapes.insert(var.clone(), shape);
         self.flexible_binding(&var);
         Ok(self.store_local(&var, &result))
     }
@@ -1015,6 +1037,53 @@ impl Translator<'_> {
             exit,
         ))
     }
+}
+
+fn positional_array<'a, 'php>(expr: &'a Expression<'php>) -> Option<&'a [ArrayElement<'php>]> {
+    match ungroup(expr) {
+        Expression::Array(array) => Some(array.elements.nodes),
+        Expression::LegacyArray(array) => Some(array.elements.nodes),
+        _ => None,
+    }
+}
+
+type DestructureTarget<'a, 'php> = (String, String, &'a Expression<'php>);
+
+fn positional_targets<'a, 'php>(
+    target: &Expression<'php>,
+    source: &'a Expression<'php>,
+    path: &[usize],
+    result: &mut Vec<DestructureTarget<'a, 'php>>,
+) -> Result<()> {
+    if let Some(raw) = direct(target) {
+        let suffix = path.iter().map(|index| format!("[{index}]")).collect();
+        result.push((name(raw), suffix, source));
+        return Ok(());
+    }
+    let elements = match ungroup(target) {
+        Expression::List(list) => list.elements.nodes,
+        Expression::Array(array) => array.elements.nodes,
+        _ => return Err(UNSUPPORTED),
+    };
+    let source = positional_array(source).ok_or(UNSUPPORTED)?;
+    if elements.len() != source.len() {
+        return Err(UNSUPPORTED);
+    }
+    for (index, (target, item)) in elements.iter().zip(source).enumerate() {
+        let ArrayElement::Value(item) = item else {
+            return Err(UNSUPPORTED);
+        };
+        match target {
+            ArrayElement::Missing(_) => {}
+            ArrayElement::Value(target) => {
+                let mut path = path.to_vec();
+                path.push(index);
+                positional_targets(target.value, item.value, &path, result)?;
+            }
+            _ => return Err(UNSUPPORTED),
+        }
+    }
+    Ok(())
 }
 
 fn destructuring_reuses_local(target: &Expression<'_>, declared: &BTreeSet<String>) -> bool {
