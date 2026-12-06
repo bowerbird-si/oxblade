@@ -258,7 +258,10 @@ only during explicit response renders, such as Oxwire's render entry points,
 `render_view_with_request`, a `RecordedView` response or its replay, and
 `render_region_with_request`. In plain views, mail, custom engine wrappers,
 `render_each`, and pagination, the callback still runs and `region.selection()`
-returns `None`. Call updates in the same application and remount if the engine
+returns `None`. Apps that wrap `BladeEngine` in their own engine don't get updatable
+selections, even for explicit responses: oxblade can't prove that the wrapper kept
+the template identity the explicit entry vouches for, so it fails closed.
+Call updates in the same application and remount if the engine
 is replaced. The selected callback receives
 the supplied request facts and host state instead of the original view's locals. Put the update's guard snapshot
 in `RequestContext::user` and attach an `Abilities` snapshot with

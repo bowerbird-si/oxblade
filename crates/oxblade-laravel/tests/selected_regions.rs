@@ -829,6 +829,53 @@ enum ForwardedUpdate {
 }
 
 #[tokio::test]
+async fn ordinary_view_callback_forwards_current_feature_facts_to_a_saved_region() {
+    let root = tempfile::tempdir().unwrap();
+    let feature = "@feature('compact'){{ 'on' }}@else{{ 'off' }}@endfeature";
+    write(
+        root.path(),
+        "region.blade.html",
+        &format!("@piece(){feature}{{{{ '' }}}}@endpiece"),
+    );
+    write(
+        root.path(),
+        "page.blade.html",
+        &format!("{feature}|@update()"),
+    );
+
+    let saved = Saved::default();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(move |_| {
+                let updates = saved.clone();
+                entry(
+                    BladeEngine::new().extend(move |builder| {
+                        let updates = updates.clone();
+                        builder
+                            .directive_fn("update", move |_, out, cx| {
+                                render_update(&updates, cx.request(), out)
+                            })
+                            .unwrap()
+                    }),
+                    saved.clone(),
+                    "region",
+                    "1",
+                    render_body,
+                )
+            }));
+        })
+        .create();
+    app.scope(async || {
+        assert_eq!(mount(&view("region", ())), html("off"));
+        let page = view("page", json!({"features": {"compact": true}}));
+        assert_eq!(mount(&page), html("on|on"));
+        assert_eq!(page.render().unwrap().as_str(), "on|on");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn forwarded_request_matches_inline_feature_route_alias_and_old_input_facts() {
     check_forwarded_update(ForwardedUpdate::Unchanged).await;
 }

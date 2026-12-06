@@ -718,7 +718,6 @@ impl BladeEngine {
             return Ok(output(operation_response(html.as_str().to_owned())));
         }
         let trust = TrustedNodes::resolve(source_layers);
-        let selected_updates = mint_region_selections && env.has_region_support();
         let (session, context) = if let Some(data) = replay {
             (Cow::Borrowed(&data.session), Cow::Borrowed(&data.context))
         } else {
@@ -743,7 +742,7 @@ impl BladeEngine {
             context: &context,
             environment: config.app.env.as_str(),
             auth_user: &self.auth_user,
-            facts: selected_updates.then_some(&facts),
+            facts: &facts,
             budget: &budget,
             limits: self.options.limits,
             recorded_locale: replay.map(|data| data.locale.as_deref()),
@@ -886,7 +885,7 @@ struct RenderContext<'a, 'loader> {
     context: &'a Map<String, Json>,
     environment: &'a str,
     auth_user: &'a str,
-    facts: Option<&'a HelperFacts>,
+    facts: &'a HelperFacts,
     budget: &'a RenderBudget,
     limits: Limits,
     recorded_locale: Option<Option<&'a str>>,
@@ -905,11 +904,13 @@ impl<'a> RenderContext<'a, '_> {
                     locale.map(str::to_owned)
                 }),
         );
-        let budget = self.budget.clone();
-        request.budget = Some(match self.facts {
-            Some(facts) => budget.with_region_facts(facts.view_facts(&request)),
-            None => budget,
-        });
+        // Any callback can update a previously minted selection. Forward view
+        // facts separately from permission to mint during this render.
+        request.budget = Some(
+            self.budget
+                .clone()
+                .with_region_facts(self.facts.view_facts(&request)),
+        );
         request
     }
 }
