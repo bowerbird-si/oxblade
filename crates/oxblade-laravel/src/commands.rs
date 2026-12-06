@@ -1,3 +1,5 @@
+mod literals;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -936,6 +938,17 @@ struct TracePass<'a> {
 
 impl TracePass<'_> {
     fn inspect(&self, name: &str, template: &Template, sources: &SourceMap) {
+        // A computed operand does not erase any literals around it. Resolve those
+        // candidates for discovery only, leaving the checker's diagnostics unchanged.
+        if let (Some(trace), Some(live)) = (self.templates.trace, self.templates.live) {
+            literals::visit(
+                &template.nodes,
+                &|name| self.templates.include_alias(name).is_some(),
+                &mut |name| {
+                    trace.resolve(live, name);
+                },
+            );
+        }
         Checker::new(&self.registry, sources, &self.templates)
             .check_all_views([], [(name, template)]);
     }

@@ -66,6 +66,9 @@ Both commands use the same targets. They walk the configured roots and the live
 finder's roots for known namespaces, even if a namespace was rebound after the Blade
 provider registered it. They also follow statically resolvable includes, layouts and
 components through the live finder, including dependencies outside the initial roots.
+For discovery, they also check existing views named by string literals in those
+arguments, even when other arguments are computed at runtime. A literal that does
+not resolve adds no diagnostic of its own.
 Laravel 0.2 does not expose a namespace list. For externally registered namespaces
 that are not referenced by another template, use `catalogue_view` to seed discovery.
 Names computed only at runtime can still be compiled on demand.

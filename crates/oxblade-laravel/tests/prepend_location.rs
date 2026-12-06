@@ -1138,3 +1138,65 @@ async fn consoles_follow_external_layout_component_and_include_edges_to_a_fixpoi
         }
     }
 }
+
+#[tokio::test]
+async fn consoles_collect_view_literals_even_among_dynamic_arguments() {
+    // All external files must enter through dependency discovery, not the root walk.
+    for (source, files, failures) in [
+        (
+            "@includeFirst(['external::item', which])",
+            &[("item", "{{")][..],
+            &["external/item.blade.html"][..],
+        ),
+        (
+            "@includeWhen(x, 'external::a')",
+            &[("a", "{{")][..],
+            &["external/a.blade.html"][..],
+        ),
+        (
+            "@each('external::row', rows, 'r', 'external::empty')",
+            &[("row", "row"), ("empty", "{{")][..],
+            &["external/empty.blade.html"][..],
+        ),
+        (
+            "@includeFirst(['external::first', which, 'external::last'])",
+            &[("first", "{{"), ("last", "{{")][..],
+            &["external/first.blade.html", "external/last.blade.html"][..],
+        ),
+        (
+            "@includeFirst(['external::absent', which, 'external::present'])",
+            &[("present", "present")][..],
+            &[][..],
+        ),
+        (
+            "@include('external::present', {options: [which, 'external::nested']})",
+            &[("present", "present"), ("nested", "{{")][..],
+            &["external/nested.blade.html"][..],
+        ),
+        (
+            "<x-external::badge :options=\"[which, 'external::nested']\" />",
+            &[("components/badge", "badge"), ("nested", "{{")][..],
+            &["external/nested.blade.html"][..],
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "resources/views/page.blade.html", source);
+        for (name, contents) in files {
+            write(
+                root.path(),
+                &format!("external/{name}.blade.html"),
+                contents,
+            );
+        }
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(|providers| {
+                providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+            })
+            .with_views(|views, _| {
+                views.namespace("external", "external");
+            })
+            .create();
+        assert_console_agreement(&app, failures).await;
+    }
+}
