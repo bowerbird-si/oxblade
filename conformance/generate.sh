@@ -8,7 +8,7 @@ if [[ ${1:-} == --check ]]; then
     shift
 fi
 if (( $# > 1 )); then
-    echo "Usage: $0 [--check] [GROUP/NAME]" >&2
+    echo "Usage: $0 [--check] [GROUP[/NAME]]" >&2
     exit 2
 fi
 if [[ ! -f php/vendor/autoload.php ]]; then
@@ -20,7 +20,11 @@ export LC_ALL=C
 shopt -s nullglob
 cases=(cases/*/*/)
 if (( $# )); then
-    cases=("cases/$1/")
+    if [[ $1 != */* && -d cases/$1 ]]; then
+        cases=(cases/"$1"/*/)
+    else
+        cases=("cases/$1/")
+    fi
 fi
 if (( ${#cases[@]} == 0 )); then
     echo 'No conformance cases found' >&2
@@ -43,6 +47,13 @@ for case_dir in "${cases[@]}"; do
             continue
         fi
         oracle_expected=${case_dir}expected.laravel.html
+        adjustments=$((adjustments + 1))
+    elif [[ -s ${case_dir}README.md && -f ${case_dir}setup.json ]] &&
+        "${PHP_BIN:-php}" -r '
+            require "php/fixtures.php";
+            $error = fixtureObject($argv[1])->expected_render_error ?? null;
+            exit(is_string($error) && $error !== "" ? 0 : 1);
+        ' "${case_dir}setup.json"; then
         adjustments=$((adjustments + 1))
     fi
     if ! "${PHP_BIN:-php}" php/render.php "$case_dir" >"$tmp"; then

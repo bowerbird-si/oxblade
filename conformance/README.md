@@ -17,7 +17,8 @@ For a documented difference in rendered bytes, capture oxblade's output in `expe
 `README.md` quoting the Laravel output and explaining the difference. Create `expected.laravel.html` to mark the
 adjustment, then run the PHP generator to fill it. The generator writes and checks the Laravel snapshot without
 touching `expected.html`. The Rust runner still compares its render with `expected.html`. If both outputs match,
-use a normal case without `expected.laravel.html`.
+use a normal case without `expected.laravel.html`. An `expected_render_error` with a case note also
+counts as a documented adjustment, and its Laravel bytes are still checked against `expected.html`.
 
 ### Data
 
@@ -68,7 +69,7 @@ cargo run -p oxblade-conformance --features render -- --check
 cargo run -p oxblade-conformance -- --list
 ```
 
-Omit `PHP_BIN` if `php` already points to PHP 8.4. Pass `GROUP/NAME` after the script name or after `--check` to run a single case. The CI job fragment uses `--check` to compare committed expectations without rewriting them.
+Omit `PHP_BIN` if `php` already points to PHP 8.4. Pass `GROUP` or `GROUP/NAME` after the script name or after `--check` to narrow the run. The CI job fragment uses `--check` to compare committed expectations without rewriting them.
 
 A PHP error prints the case ID and exception. The oracle records warnings on stderr before passing them to Laravel's usual error handler. Declaring an expected error requires PHP to throw that class. An undeclared warning, a missing declared warning, or an unexpected success fails the check. For an HTML mismatch, the script prints a unified diff. Use `od -An -tx1c` on both outputs when line endings, invisible characters, or trailing spaces are at issue.
 

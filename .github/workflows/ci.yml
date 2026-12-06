@@ -34,6 +34,9 @@ jobs:
           coverage: none
       - run: composer install --working-dir=conformance/php --no-interaction --no-progress --prefer-dist
       - run: conformance/generate.sh --check
+      - name: Count documented placeholder adjustments
+        shell: bash
+        run: conformance/generate.sh --check placeholder-tokens | grep -Fx '7 cases, 5 documented adjustments, 0 failures'
       - run: php conformance/translate/generate.php --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo run --locked -p oxblade-conformance --features render -- --check
