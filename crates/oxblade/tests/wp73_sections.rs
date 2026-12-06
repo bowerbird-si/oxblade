@@ -381,6 +381,106 @@ fn shared_parent_escapes_resolve_only_when_written_and_charge_emitted_bytes() {
 }
 
 #[test]
+fn shared_yields_find_escapes_only_within_parent_marker_boundaries() {
+    let producer = include_str!(
+        "../../../conformance/cases/directives/shared-sections-parent-boundaries/views/producer.blade.html"
+    );
+    let reader = include_str!(
+        "../../../conformance/cases/directives/shared-sections-parent-boundaries/template.blade.html"
+    );
+    let expected = include_str!(
+        "../../../conformance/cases/directives/shared-sections-parent-boundaries/expected.html"
+    );
+    let views = MemoryLoader::new()
+        .view("producer", producer)
+        .view("reader", reader)
+        .view("local", "@include('producer')@include('reader')");
+    let data = || {
+        [
+            ("at".to_owned(), Value::string("@")),
+            ("parent_text".to_owned(), Value::string("@parent")),
+            ("word".to_owned(), Value::string("parent")),
+            ("escaped_parent".to_owned(), Value::string("@@parent")),
+        ]
+        .into_iter()
+        .collect()
+    };
+    let env = Environment::builder(views).build();
+    let state = RenderState::with_shared_sections();
+    env.render_layers("producer", [data()], &request(&state), None)
+        .unwrap();
+    let budget = RenderBudget::new(Limits {
+        output: expected.len(),
+        ..Limits::default()
+    })
+    .with_render_state(state);
+    let reader = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    assert_eq!(render(&env, "reader", &reader).unwrap(), expected);
+    assert_eq!(budget.remaining_output(), 0);
+    assert_eq!(
+        env.render_layers("local", [data()], &request(&RenderState::new()), None)
+            .unwrap(),
+        concat!(
+            "<cross>@@parent</cross><left>@!</left><split>@@parent</split>",
+            "<start>@@parent</start><tail>@@parent</tail><duplicate>@@parent</duplicate>"
+        )
+    );
+}
+
+#[test]
+fn shared_yield_resolves_parent_escapes_after_escaping_the_fallback() {
+    let template = include_str!(
+        "../../../conformance/cases/directives/shared-sections-yield-fallback/template.blade.html"
+    );
+    let expected = include_str!(
+        "../../../conformance/cases/directives/shared-sections-yield-fallback/expected.html"
+    );
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", template)
+            .view("bounded", "@yield('absent', fallback)"),
+    )
+    .build();
+    let data = || {
+        [("fallback".to_owned(), Value::string("<b>@@parent</b>"))]
+            .into_iter()
+            .collect()
+    };
+    for (state, expected) in [
+        (
+            RenderState::new(),
+            "<literal>@@parent</literal><escaped>&lt;b&gt;@@parent&lt;/b&gt;</escaped>",
+        ),
+        (RenderState::with_shared_sections(), expected),
+    ] {
+        assert_eq!(
+            env.render_layers("page", [data()], &request(&state), None)
+                .unwrap(),
+            expected
+        );
+    }
+
+    let budget = RenderBudget::new(Limits {
+        output: "&lt;b&gt;@@parent&lt;/b&gt;".len(),
+        ..Limits::default()
+    })
+    .with_render_state(RenderState::with_shared_sections());
+    let reader = RequestContext {
+        budget: Some(budget.clone()),
+        ..Default::default()
+    };
+    assert_eq!(
+        env.render_layers("bounded", [data()], &reader, None)
+            .unwrap(),
+        "&lt;b&gt;@parent&lt;/b&gt;"
+    );
+    assert_eq!(budget.remaining_output(), 0);
+}
+
+#[test]
 fn host_render_each_resets_only_local_sections() {
     let env = Environment::builder(
         MemoryLoader::new().view("row", "<row>@yield('x','missing')</row>@section('x', item)"),

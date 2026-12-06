@@ -1,0 +1,1 @@
+<cross>@yield('cross')</cross><left>@yield('left')</left><split>@yield('split')</split><start>@yield('start')</start><tail>@yield('tail')</tail><duplicate>@yield('duplicate')</duplicate>

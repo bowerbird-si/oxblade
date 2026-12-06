@@ -423,7 +423,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 if !self.write_section(out, &name)?
                     && let Some(default) = args.get(1)
                 {
-                    self.echo(out, EchoKind::Escaped, &eval.eval(default)?)?;
+                    self.write_section_default(out, &eval.eval(default)?)?;
                 }
             }
             Parent => {

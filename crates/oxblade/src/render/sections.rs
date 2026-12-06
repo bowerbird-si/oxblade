@@ -16,6 +16,10 @@ impl<'r> SectionStore<'r> {
         shared.map_or_else(|| Self::Local(Sections::default()), Self::Shared)
     }
 
+    pub(super) fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
     pub(super) fn read<T>(&self, read: impl FnOnce(&Sections) -> T) -> T {
         match self {
             Self::Local(sections) => read(sections),
@@ -99,36 +103,12 @@ impl Sections {
             return Ok(false);
         };
         if self.shared {
-            Self::write_shared(out, &section.text, budget)?;
+            write_shared(out, section, budget, 0)?;
         } else {
             budget.charge_output(section.text.len())?;
             out.text.push_str(&section.text);
         }
         Ok(true)
-    }
-
-    fn write_shared(out: &mut Buffer, text: &str, budget: &RenderBudget) -> Result<()> {
-        const ESCAPED_PARENT: &str = "@@parent";
-        budget.charge_work(text.len())?;
-        let matches = text.match_indices(ESCAPED_PARENT);
-        let escaped_count = matches.clone().count();
-        if escaped_count != 0 {
-            budget.charge_work(text.len())?;
-        }
-        budget.charge_output(text.len() - escaped_count)?;
-        if escaped_count == 0 {
-            out.text.push_str(text);
-        } else {
-            // Resolve escapes on read, without changing stored text or parent offsets.
-            let mut start = 0;
-            for (position, _) in matches {
-                out.text.push_str(&text[start..position]);
-                out.text.push_str("@parent");
-                start = position + ESCAPED_PARENT.len();
-            }
-            out.text.push_str(&text[start..]);
-        }
-        Ok(())
     }
 
     pub(super) fn define(
@@ -174,4 +154,50 @@ impl Sections {
         }
         Ok(())
     }
+}
+
+pub(super) fn write_shared(
+    out: &mut Buffer,
+    section: &Buffer,
+    budget: &RenderBudget,
+    prepaid_bytes: usize,
+) -> Result<()> {
+    const ESCAPED_PARENT: &str = "@@parent";
+    let text = section.text.as_str();
+    let scan_work = text.len().saturating_add(section.parents.len());
+    budget.charge_work(scan_work)?;
+    // Blade resolves escapes before removing parent placeholders. Their offsets
+    // remain boundaries even though the placeholders have no stored text here.
+    let spans = section
+        .parents
+        .iter()
+        .copied()
+        .chain(std::iter::once(text.len()))
+        .scan(0, |start, end| {
+            let span = &text[*start..end];
+            *start = end;
+            Some(span)
+        });
+    let escaped_count: usize = spans
+        .clone()
+        .map(|span| span.matches(ESCAPED_PARENT).count())
+        .sum();
+    if escaped_count != 0 {
+        budget.charge_work(scan_work)?;
+    }
+    budget.charge_output((text.len() - escaped_count).saturating_sub(prepaid_bytes))?;
+    if escaped_count == 0 {
+        out.text.push_str(text);
+    } else {
+        for span in spans {
+            let mut start = 0;
+            for (position, _) in span.match_indices(ESCAPED_PARENT) {
+                out.text.push_str(&span[start..position]);
+                out.text.push_str("@parent");
+                start = position + ESCAPED_PARENT.len();
+            }
+            out.text.push_str(&span[start..]);
+        }
+    }
+    Ok(())
 }

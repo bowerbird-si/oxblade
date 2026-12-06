@@ -1005,6 +1005,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             .read(|sections| sections.write(out, name, &self.budget))
     }
 
+    fn write_section_default(&mut self, out: &mut Buffer, value: &Value<'a>) -> Result<()> {
+        if !self.sections.is_shared() {
+            return self.echo(out, EchoKind::Escaped, value);
+        }
+        let mut escaped = Buffer::default();
+        self.echo(&mut escaped, EchoKind::Escaped, value)?;
+        // Echo paid for this buffer. Resolving escapes can only shorten it.
+        sections::write_shared(out, &escaped, &self.budget, escaped.text.len())
+    }
+
     fn finish_section(
         &mut self,
         out: &mut Buffer,
