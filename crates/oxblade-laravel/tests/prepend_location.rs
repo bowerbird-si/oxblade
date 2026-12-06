@@ -230,7 +230,7 @@ async fn prepended_files_follow_the_same_symlink_policy_as_app_files() {
 #[tokio::test]
 async fn console_discovers_theme_only_views_and_checks_the_winning_source() {
     let root = tempfile::tempdir().unwrap();
-    write(root.path(), "resources/views/panel.blade.html", "{{");
+    write(root.path(), "resources/views/panel.blade.html", "app");
     write(root.path(), "first/panel.blade.html", "{{");
     write(root.path(), "second/panel.blade.html", "override");
     write(root.path(), "second/only.blade.html", "@include('panel')");
@@ -239,21 +239,118 @@ async fn console_discovers_theme_only_views_and_checks_the_winning_source() {
             .prepend_location("first")
             .prepend_location("second")
     });
-    app.command("blade:check").await.assert_successful();
-    #[cfg(unix)]
-    {
-        // The finder can follow this alias shadow, but discovery ignores symlink directories.
-        write(root.path(), "shadow/panel.blade.html", "{{");
-        fs::create_dir_all(root.path().join("resources/views/vendor")).unwrap();
-        std::os::unix::fs::symlink(
-            root.path().join("shadow"),
-            root.path().join("resources/views/vendor/oxblade-prepend-1"),
-        )
-        .unwrap();
-    }
-    app.command("blade:cache").await.assert_successful();
+    app.command("blade:check")
+        .await
+        .assert_successful()
+        .assert_output_contains("Checked 3 Blade templates");
+    app.command("blade:cache")
+        .await
+        .assert_successful()
+        .assert_output_contains("Compiled 3 Blade templates");
     app.scope(async || {
         assert!(!laravel::view::exists("only"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn console_reports_an_invalid_app_entry_even_when_the_nested_override_is_valid() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/panel.blade.html", "{{");
+    write(root.path(), "theme/panel.blade.html", "override");
+    let app = app(root.path(), || BladeEngine::new().prepend_location("theme"));
+    app.command("blade:check")
+        .await
+        .assert_failed()
+        .assert_output_contains("resources/views/panel.blade.html");
+    app.command("blade:cache")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("resources/views/panel.blade.html");
+}
+
+#[tokio::test]
+async fn cached_framework_root_cannot_satisfy_an_invalid_nested_name() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/a.blade.html", "app");
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('root:a')",
+    );
+    let app = app(root.path(), || BladeEngine::new().prepend_location("theme"));
+    app.scope(async || {
+        assert_eq!(view("a", ()).render().unwrap().as_str(), "app");
+        let error = view("page", ()).render().unwrap_err();
+        assert_eq!(blade_error(&error).kind, ErrorKind::Load);
+        assert!(
+            blade_error(&error)
+                .message
+                .starts_with("invalid view name or location")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn prepends_do_not_claim_an_application_namespace() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "package/panel.blade.html", "package");
+    write(root.path(), "theme/panel.blade.html", "theme");
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('oxblade-prepend-0::panel')|@include('panel')",
+    );
+    let app = app(root.path(), || {
+        BladeEngine::new()
+            .namespace("oxblade-prepend-0", "package")
+            .prepend_location("theme")
+    });
+    app.scope(async || {
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "package|theme");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn adding_a_prepend_invalidates_cached_nested_sources_for_the_same_finder() {
+    use laravel::view::{Engine, Html, Template};
+    use std::sync::{Arc, Mutex};
+
+    struct Replaceable(Arc<Mutex<Option<BladeEngine>>>);
+
+    impl Engine for Replaceable {
+        fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+            self.0.lock().unwrap().as_ref().unwrap().render(template)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "resources/views/panel.blade.html", "app");
+    write(root.path(), "theme/panel.blade.html", "theme");
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('panel')",
+    );
+    let engine = Arc::new(Mutex::new(Some(
+        BladeEngine::new().prepend_location("first"),
+    )));
+    let registered = Arc::clone(&engine);
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_config(|config, _| config.app.debug = false)
+        .with_views(move |views, _| {
+            views.engine("blade.html", Replaceable(registered));
+        })
+        .create();
+    app.scope(async || {
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "app");
+        let mut engine = engine.lock().unwrap();
+        *engine = Some(engine.take().unwrap().prepend_location("theme"));
+        drop(engine);
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "theme");
     })
     .await;
 }

@@ -24,31 +24,41 @@ const EXTENSIONS: &[&str] = &["blade.html"];
 type FinderPrograms = (Weak<ViewFinder>, Arc<Programs>);
 
 #[derive(Default)]
-pub(crate) struct Cache(RwLock<Vec<FinderPrograms>>, #[cfg(test)] bool);
+pub(crate) struct Cache {
+    finders: RwLock<Vec<FinderPrograms>>,
+    // The console can compile a prepended file without manufacturing a framework view.
+    // Runtime loaders reuse only a program with identical compile inputs.
+    warmed: Arc<Programs>,
+    #[cfg(test)]
+    exhaust_identity: bool,
+}
 
 impl Cache {
     #[cfg(test)]
     pub(crate) fn exhausted() -> Self {
-        Self(RwLock::default(), true)
+        Self {
+            exhaust_identity: true,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn for_finder(&self, finder: &Arc<ViewFinder>) -> Arc<Programs> {
         let key = Arc::downgrade(finder);
         let hit = |(identity, _): &&FinderPrograms| identity.ptr_eq(&key);
-        let entries = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let entries = self.finders.read().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, programs)) = entries.iter().find(hit) {
             return Arc::clone(programs);
         }
         drop(entries);
 
-        let mut entries = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.finders.write().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|(identity, _)| identity.strong_count() > 0);
         if let Some((_, programs)) = entries.iter().find(hit) {
             return Arc::clone(programs);
         }
         let programs = Programs::default();
         #[cfg(test)]
-        let programs = if self.1 {
+        let programs = if self.exhaust_identity {
             Programs {
                 identity: RegionIdentity::unavailable(),
                 ..programs
@@ -63,7 +73,7 @@ impl Cache {
 
     #[cfg(test)]
     pub(crate) fn compiled_count(&self) -> usize {
-        self.0
+        self.finders
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
@@ -81,8 +91,15 @@ impl Cache {
 #[derive(Default)]
 pub(crate) struct Programs {
     identity: RegionIdentity,
-    sources: RwLock<HashMap<String, LocatedSource>>,
+    sources: RwLock<HashMap<(SourceKind, String), LocatedSource>>,
     compiled: RwLock<HashMap<CompiledKey, Compiled>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SourceKind {
+    View,
+    FrameworkRoot,
+    TextMail,
 }
 
 #[derive(Clone)]
@@ -116,6 +133,7 @@ pub struct FinderLoader<'a> {
     root_cache_hits: Box<RefCell<HashMap<String, Weak<str>>>>,
     selected_root: Box<RefCell<Option<(String, Source)>>>,
     programs: Arc<Programs>,
+    warmed: Option<Arc<Programs>>,
     pub(crate) status: Rc<RenderStatus>,
     pub(crate) mail: MailFormat,
 }
@@ -176,11 +194,11 @@ impl<'a> FinderLoader<'a> {
         // A framework-selected root and a nested lookup can use the same name but
         // resolve to different files when a theme is active.
         let key = if locations.search_prepended(name) {
-            Cow::Owned(format!("root:{name}"))
+            SourceKind::FrameworkRoot
         } else {
-            Cow::Borrowed(name)
+            SourceKind::View
         };
-        let root = programs.source(&key, debug, || {
+        let root = programs.source(key, name, debug, || {
             source()
                 .map(|text| {
                     Some(LocatedSource {
@@ -201,6 +219,7 @@ impl<'a> FinderLoader<'a> {
             selected_root: Box::default(),
             root_cache_hits: Box::default(),
             programs,
+            warmed: (!locations.prepended.is_empty()).then(|| Arc::clone(&cache.warmed)),
             status: Rc::default(),
             mail,
         })
@@ -223,6 +242,7 @@ impl<'a> FinderLoader<'a> {
             selected_root: Box::default(),
             root_cache_hits: Box::default(),
             programs: cache.for_finder(finder),
+            warmed: (!locations.prepended.is_empty()).then(|| Arc::clone(&cache.warmed)),
             status: Rc::default(),
             mail: MailFormat::Html,
         }
@@ -249,6 +269,7 @@ impl<'a> FinderLoader<'a> {
             selected_root: Box::default(),
             root_cache_hits: Box::default(),
             programs: cache.for_finder(finder),
+            warmed: (!locations.prepended.is_empty()).then(|| Arc::clone(&cache.warmed)),
             status: Rc::default(),
             mail: MailFormat::Html,
         }
@@ -268,8 +289,16 @@ impl<'a> FinderLoader<'a> {
             selected_root: Box::default(),
             root_cache_hits: Box::default(),
             programs: Arc::default(),
+            warmed: None,
             status: Rc::default(),
             mail: MailFormat::Html,
+        }
+    }
+
+    pub(crate) fn for_cache(cache: &Cache) -> Self {
+        Self {
+            programs: Arc::clone(&cache.warmed),
+            ..Self::for_check()
         }
     }
 
@@ -396,20 +425,20 @@ impl<'a> FinderLoader<'a> {
             MailFormat::Text => name.starts_with("mail::"),
         };
         let key = if text_mail {
-            format!("text:{name}")
+            SourceKind::TextMail
         } else {
-            name.to_owned()
+            SourceKind::View
         };
-        let source = self
-            .programs
-            .source(&key, self.debug || self.root_name.is_none(), || {
-                self.resolve(name, tried).map(|source| {
-                    source.map(|source| LocatedSource {
-                        source,
-                        root_lookup: false,
+        let source =
+            self.programs
+                .source(key, name, self.debug || self.root_name.is_none(), || {
+                    self.resolve(name, tried).map(|source| {
+                        source.map(|source| LocatedSource {
+                            source,
+                            root_lookup: false,
+                        })
                     })
-                })
-            })?;
+                })?;
         Ok(source.map(|loaded| {
             if name == "mail::layout" {
                 self.status.used_mail_layout.set(true);
@@ -463,23 +492,21 @@ pub(crate) fn location_namespace(index: usize) -> String {
     format!("oxblade-location-{index}")
 }
 
-pub(crate) fn prepended_namespace(index: usize) -> String {
-    format!("oxblade-prepend-{index}")
-}
-
 impl Programs {
     fn source<E>(
         &self,
+        kind: SourceKind,
         name: &str,
         debug: bool,
         resolve: impl FnOnce() -> std::result::Result<Option<LocatedSource>, E>,
     ) -> std::result::Result<Option<LocatedSource>, E> {
         let cache = &self.sources;
+        let key = (kind, name.to_owned());
         if !debug
             && let Some(source) = cache
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get(name)
+                .get(&key)
         {
             return Ok(Some(source.clone()));
         }
@@ -488,7 +515,7 @@ impl Programs {
             cache
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
-                .entry(name.to_owned())
+                .entry(key)
                 .or_insert_with(|| source.clone());
         }
         Ok(source)
@@ -629,19 +656,19 @@ impl Loader for FinderLoader<'_> {
         let mut hasher = DefaultHasher::new();
         source.text.hash(&mut hasher);
         let hash = hasher.finish();
-        let compiled = self
-            .programs
-            .compiled
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(hit) = compiled.get(&key)
-            && &hit.config == config
-            && hash == hit.hash
-            && source.text == hit.text
-        {
-            return Ok(Arc::clone(&hit.program));
+        for programs in std::iter::once(&self.programs).chain(self.warmed.iter()) {
+            let compiled = programs
+                .compiled
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(hit) = compiled.get(&key)
+                && &hit.config == config
+                && hash == hit.hash
+                && source.text == hit.text
+            {
+                return Ok(Arc::clone(&hit.program));
+            }
         }
-        drop(compiled);
 
         let program = Arc::new(compile()?);
         self.programs

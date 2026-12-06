@@ -1711,3 +1711,60 @@ async fn marker_shaped_view_data_cannot_mark_a_mount_as_mail() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn bound_region_stays_with_its_prepended_source_and_rejects_a_new_winner() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "@include('panel')");
+    write(
+        root.path(),
+        "panel.blade.html",
+        "@piece()<b>app</b>@endpiece",
+    );
+    let body = "@piece()<b>theme</b>@endpiece";
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    fs::write(first.join("panel.blade.html"), body).unwrap();
+    let saved = Saved::default();
+    let capture = saved.clone();
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_config(|config, _| config.app.debug = false)
+        .with_providers(move |providers| {
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(
+                    BladeEngine::new()
+                        .prepend_location("first")
+                        .prepend_location("second"),
+                    capture.clone(),
+                    "panel",
+                    "1",
+                    render_body,
+                )
+            }));
+        })
+        .create();
+    app.scope(async || {
+        assert_eq!(mount(&view("page", ())), html("<b>theme</b>"));
+        let selection = saved.lock().unwrap().clone().unwrap();
+        let update = || {
+            render_region_with_request(
+                &selection,
+                &RegionState::default(),
+                &RequestContext::default(),
+            )
+        };
+        assert_eq!(update().unwrap(), html("<b>theme</b>"));
+        // Even identical bytes at a new path are not the source the mount bound.
+        fs::write(second.join("panel.blade.html"), body).unwrap();
+        let error = update().unwrap_err();
+        assert!(
+            blade_error(&error)
+                .message
+                .contains("stale region selection")
+        );
+    })
+    .await;
+}

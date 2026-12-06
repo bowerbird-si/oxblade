@@ -25,7 +25,7 @@ use oxblade::{
 
 use crate::{
     BladeEngine, RouteAliases, fail,
-    finder::{FinderLoader, location_namespace, prepended_namespace, relative_view_path},
+    finder::{FinderLoader, location_namespace, relative_view_path},
 };
 
 pub(crate) const COMPILE_ONLY: &str = "__oxblade_compile_only";
@@ -90,7 +90,9 @@ impl<'a> BladeCheck<'a> {
         let prepended = engine
             .map(|engine| resolve_paths(base, &engine.prepended_locations))
             .unwrap_or_default();
-        let files = discover(&root, &namespaces, &locations, &prepended)?;
+        let files = discover(&root, &namespaces, &locations)?;
+        let overrides = discover_prepended(&prepended)?;
+        let mut entry_inputs = Vec::new();
         let mut inputs = BTreeMap::new();
         if let Some(engine) = engine {
             for (name, text) in &engine.catalogue {
@@ -98,11 +100,32 @@ impl<'a> BladeCheck<'a> {
             }
         }
         for (name, path) in files {
+            if overrides.contains_key(&name) {
+                if relative_view_path(&format!("{}.blade.html", name.replace('.', "/")))
+                    .is_ok_and(|relative| root.join(relative) == path)
+                {
+                    entry_inputs.push((name, path));
+                }
+            } else {
+                inputs.insert(
+                    name,
+                    Source::new(path.to_string_lossy(), fs::read_to_string(&path)?),
+                );
+            }
+        }
+        for (name, path) in overrides {
             inputs.insert(
                 name,
-                Source::new(path.to_string_lossy(), fs::read_to_string(path.as_path())?),
+                Source::new(path.to_string_lossy(), fs::read_to_string(&path)?),
             );
         }
+        let entry_inputs = entry_inputs
+            .into_iter()
+            .map(|(name, path)| {
+                let text = fs::read_to_string(&path)?;
+                Ok((name, Source::new(path.to_string_lossy(), text)))
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
         let mut sources = SourceMap::new();
         let mut parse_failures = Vec::new();
         let builder = Environment::builder(FinderLoader::for_check())
@@ -124,7 +147,16 @@ impl<'a> BladeCheck<'a> {
             aliases,
             env: &env,
         };
-        for (name, source) in inputs {
+        let mut entry_templates = BTreeMap::new();
+        let inputs = inputs
+            .into_iter()
+            .map(|(name, source)| (false, name, source))
+            .chain(
+                entry_inputs
+                    .into_iter()
+                    .map(|(name, source)| (true, name, source)),
+            );
+        for (entry, name, source) in inputs {
             let result = match env.parse_source(&source, &mut sources) {
                 Ok(result) => result,
                 Err(error) => {
@@ -149,7 +181,11 @@ impl<'a> BladeCheck<'a> {
                     error,
                 ));
             }
-            parsed.views.insert(name, result.template);
+            if entry {
+                entry_templates.insert(name, result.template);
+            } else {
+                parsed.views.insert(name, result.template);
+            }
         }
 
         let mut registry = TypeRegistry::default();
@@ -229,7 +265,10 @@ impl<'a> BladeCheck<'a> {
         let roots: Vec<_> = models
             .into_iter()
             .filter_map(|(name, shape)| {
-                if let Some(template) = parsed.include(name) {
+                if let Some(template) = entry_templates
+                    .get(&logical_name(name))
+                    .or_else(|| parsed.include(name))
+                {
                     let mut scope = checker.scope(shape);
                     for added in parsed.view_scopes(name) {
                         scope.overlay(added);
@@ -246,6 +285,7 @@ impl<'a> BladeCheck<'a> {
         let untyped = parsed
             .views
             .iter()
+            .chain(entry_templates.iter())
             .map(|(name, template)| (name.as_str(), template));
         let mut report = checker.check_views_with_classes(
             roots.iter().map(|(template, scope)| (*template, scope)),
@@ -442,7 +482,6 @@ fn discover(
     root: &Path,
     namespaces: &BTreeMap<String, PathBuf>,
     locations: &[PathBuf],
-    prepended: &[PathBuf],
 ) -> laravel::Result<BTreeMap<String, PathBuf>> {
     let mut files = BTreeMap::new();
     for path in locations.iter().rev() {
@@ -452,6 +491,11 @@ fn discover(
         scan(path, path, Some(name), false, &mut files)?;
     }
     scan(root, root, None, true, &mut files)?;
+    Ok(files)
+}
+
+fn discover_prepended(prepended: &[PathBuf]) -> laravel::Result<BTreeMap<String, PathBuf>> {
+    let mut files = BTreeMap::new();
     for path in prepended {
         scan(path, path, None, false, &mut files)?;
     }
@@ -554,26 +598,21 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
     let locations = resolve_paths(base, &engine.locations);
     let prepended = resolve_paths(base, &engine.prepended_locations);
     let namespaces = resolve_namespaces(base, engine);
-    let mut names: BTreeSet<_> = discover(&root, &namespaces, &locations, &prepended)?
+    let mut names: BTreeSet<_> = discover(&root, &namespaces, &locations)?
         .into_keys()
         .collect();
     names.extend(engine.catalogue.keys().map(|name| logical_name(name)));
     names.extend(view_models().map(|view| logical_name(view.name)));
+    let overrides = discover_prepended(&prepended)?;
+    let mut count = 0;
     for name in &names {
         let view = name.replace('.', "/");
         let explicit = format!("{view}.blade.html");
-        let override_index = if name.contains("::") || prepended.is_empty() {
-            None
-        } else {
-            relative_view_path(&explicit).ok().and_then(|relative| {
-                prepended
-                    .iter()
-                    .rposition(|path| path.join(&relative).is_file())
-            })
-        };
-        let lookup = if let Some(index) = override_index {
-            format!("{}::{explicit}", prepended_namespace(index))
-        } else if name.contains("::") || laravel::view::exists(&explicit) {
+        let framework_entry = laravel::view::exists(&explicit);
+        if overrides.contains_key(name) && !framework_entry {
+            continue;
+        }
+        let lookup = if name.contains("::") || framework_entry {
             explicit.clone()
         } else {
             (0..locations.len())
@@ -581,9 +620,8 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
                 .find(|name| laravel::view::exists(name))
                 .unwrap_or_else(|| explicit.clone())
         };
-        let compile = override_index.map_or("", |_| explicit.as_str());
         let rendered = laravel::view::view(&lookup, ())
-            .with_html(COMPILE_ONLY, Html::raw(compile))
+            .with_html(COMPILE_ONLY, Html::raw(""))
             .render()?;
         if !rendered.as_str().is_empty() {
             return Err(TemplateError::new(
@@ -592,6 +630,10 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
             )
             .into());
         }
+        count += 1;
     }
-    Ok(names.len())
+    for path in overrides.values() {
+        engine.warm_prepended(app.config(), path)?;
+    }
+    Ok(count + overrides.len())
 }

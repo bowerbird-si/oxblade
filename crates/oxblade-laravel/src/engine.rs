@@ -200,6 +200,7 @@ impl BladeEngine {
     /// ```
     pub fn prepend_location(mut self, directory: impl Into<PathBuf>) -> Self {
         self.prepended_locations.push(directory.into());
+        self.cache = Arc::default();
         self
     }
 
@@ -527,6 +528,37 @@ impl BladeEngine {
         self.configure(self.translations.configure(builder, config)?)
     }
 
+    // Prepended templates need no framework namespace or entry point to be warmed.
+    pub(crate) fn warm_prepended(&self, config: &Config, path: &Path) -> laravel::Result<()> {
+        let diagnostic = |error| TemplateError::new(message(&error), path).caused_by(error);
+        let facts = Arc::new(OnceLock::new());
+        let env = self
+            .environment_builder(
+                FinderLoader::for_cache(&self.cache),
+                config,
+                &facts,
+                false,
+                MailFormat::Html,
+            )
+            .map_err(diagnostic)?
+            .build();
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            TemplateError::new("could not read Blade template", path).caused_by(error)
+        })?;
+        let source = oxblade::loader::Source::new(path.to_string_lossy(), text);
+        let mut sources = oxblade::span::SourceMap::new();
+        env.compile_source(&source, &mut sources).map_err(|error| {
+            let location = error.span.and_then(|span| sources.location(span));
+            let diagnostic = diagnostic(error);
+            if let Some(location) = location {
+                diagnostic.line(location.line)
+            } else {
+                diagnostic
+            }
+        })?;
+        Ok(())
+    }
+
     fn render_framework_template(
         &self,
         template: &Template<'_>,
@@ -548,32 +580,19 @@ impl BladeEngine {
         #[cfg(not(feature = "mail"))]
         let mail = MailFormat::Html;
         let layers: Layers<'_> = template.data_layers().into();
-        let compile_override = layers.markup.iter().find_map(|(name, markup)| {
-            (name == COMPILE_ONLY && !markup.as_str().is_empty()).then(|| markup.as_str())
-        });
         let read_source = || template.source();
-        // The finder alias dispatches the engine. Compile the actual unnamespaced winner.
-        let loader = if compile_override.is_some() {
-            FinderLoader::without_root(
-                template.finder(),
-                template.debug(),
-                &self.cache,
-                self.search_locations(template.config()),
-            )
-        } else {
-            FinderLoader::root(
-                RootView {
-                    name: template.name(),
-                    path: template.path(),
-                    finder: template.finder(),
-                    debug: template.debug(),
-                    source: &read_source,
-                },
-                &self.cache,
-                mail,
-                self.search_locations(template.config()),
-            )?
-        };
+        let loader = FinderLoader::root(
+            RootView {
+                name: template.name(),
+                path: template.path(),
+                finder: template.finder(),
+                debug: template.debug(),
+                source: &read_source,
+            },
+            &self.cache,
+            mail,
+            self.search_locations(template.config()),
+        )?;
         let identity = loader.region_identity();
         let bind_region_selections = if explicit_response
             && mail == MailFormat::Html
@@ -593,7 +612,7 @@ impl BladeEngine {
         let capture = crate::recipe::claim(template.name());
         self.render_template(RenderInput {
             loader,
-            name: compile_override.unwrap_or(template.name()),
+            name: template.name(),
             path: template.path(),
             block: template.block(),
             plain_text: template.is_plain_text(),
