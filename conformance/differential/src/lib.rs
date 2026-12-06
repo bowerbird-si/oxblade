@@ -85,7 +85,11 @@ fn stock_and_registered_renders_match_the_marker_fixtures() {
 fn compare_registered(case: &Case, baseline: &Result<Expected, String>) {
     for enabled in [None, Some(false)] {
         assert_eq!(
-            &oxblade_conformance::MarkersRenderer { enabled }.render(case),
+            &oxblade_conformance::MarkersRenderer {
+                enabled,
+                keys: false
+            }
+            .render(case),
             baseline,
             "{} with registered markers, request flag {enabled:?}",
             case.id,
@@ -94,6 +98,7 @@ fn compare_registered(case: &Case, baseline: &Result<Expected, String>) {
 
     let actual = oxblade_conformance::MarkersRenderer {
         enabled: Some(true),
+        keys: false,
     }
     .render(case);
     if let Ok(Expected::Html(stock)) = baseline {
@@ -159,4 +164,84 @@ fn minimum_work(
         }
     }
     Ok(low)
+}
+
+#[test]
+fn key_hook_seeds_compare_bytes_and_minimum_work() -> Result<(), String> {
+    for source in [
+        "<div wire:key=\"row-{{ 'a&b' }}\">A</div>",
+        " wire:key='{{ 'raw' }}' wire:key=unquoted",
+        "<script> wire:key=\"x\" wire:key=\"x\"</script>",
+        "@forelse(row in [1]) <i wire:key=\"{{ row }}\"></i>@empty empty @endforelse",
+    ] {
+        let case = Case {
+            id: "keys".into(),
+            path: Default::default(),
+            template: source.into(),
+            views: Vec::new(),
+            data: Default::default(),
+            setup: Default::default(),
+            expected: Expected::Html(Vec::new()),
+        };
+        let baseline = adapter::EnvironmentRenderer.render(&case);
+        assert!(baseline.is_ok(), "{source}: {baseline:?}");
+        assert_eq!(
+            oxblade_conformance::EnvironmentRenderer.render(&case),
+            baseline,
+            "{source}"
+        );
+        let expected = baseline?;
+        let stock_work = minimum_work(&case, &expected, adapter::render_at_work_limit)?;
+        assert_eq!(
+            minimum_work(&case, &expected, oxblade_conformance::render_at_work_limit)?,
+            stock_work,
+            "{source}: unregistered work",
+        );
+
+        // A request-owned budget can change fast-path eligibility. Compare the
+        // explicitly flagged request against the release with the same budget shape.
+        let stock_explicit_work = minimum_work(&case, &expected, |case, limit| {
+            adapter::render_with_fixture_config(case, limit, Ok, |request| {
+                use oxblade::engine::{Limits, RenderBudget};
+                if request.budget.is_none() {
+                    request.budget = Some(RenderBudget::new(Limits::default()));
+                }
+            })
+        })?;
+        for (enabled, expected_work) in [(None, stock_work), (Some(false), stock_explicit_work)] {
+            let registered = oxblade_conformance::MarkersRenderer {
+                enabled,
+                keys: false,
+            };
+            assert_eq!(registered.render(&case)?, expected, "{source}");
+            assert_eq!(
+                minimum_work(&case, &expected, |case, limit| registered
+                    .render_at_work_limit(case, limit))?,
+                expected_work,
+                "{source}: registered keys must not cost work with marker flag {enabled:?}",
+            );
+        }
+
+        let enabled = oxblade_conformance::MarkersRenderer {
+            enabled: Some(false),
+            keys: true,
+        };
+        assert_eq!(enabled.render(&case)?, expected, "{source}");
+        let measure = || {
+            minimum_work(&case, &expected, |case, limit| {
+                enabled.render_at_work_limit(case, limit)
+            })
+        };
+        let enabled_work = measure()?;
+        assert!(
+            enabled_work > stock_explicit_work,
+            "{source}: enabled keys must charge work"
+        );
+        assert_eq!(
+            measure()?,
+            enabled_work,
+            "{source}: enabled work is deterministic"
+        );
+    }
+    Ok(())
 }

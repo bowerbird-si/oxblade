@@ -22,7 +22,7 @@ pub(crate) fn compile(
     plan_markers: bool,
 ) -> Result<Arc<Program>> {
     let markers = table.compile_config.markers().is_some();
-    let track_origins = table.has_regions() || markers;
+    let track_origins = table.has_regions() || table.compile_config.has_structural();
     // Keep transformed diagnostic mapping, but never populate the rendering
     // cache with a program compiled without its configured marker plan.
     let mut uninstrumented;
@@ -111,7 +111,7 @@ pub(crate) fn compile_program(
     file: FileId,
     table: &DirectiveTable,
 ) -> Result<Arc<Program>> {
-    let input = (table.has_regions() || table.compile_config.markers().is_some())
+    let input = (table.has_regions() || table.compile_config.has_structural())
         .then(|| compile_input(source, &source.text, None));
     compile_prepared(loader, source, file, table, input, || {
         Program::compile(file, &source.text, table)

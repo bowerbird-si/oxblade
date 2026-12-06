@@ -603,3 +603,33 @@ explicitly disabled and enabled requests. The enabled comparison strips only
 the fixture marker bytes and pins the exact spaces retained when an initial
 comment prevents Blade from trimming a view. Successful stock renders also
 compare their minimum work ceiling.
+
+## PR 2 implementation boundaries
+
+Smart keys share the marker plan and parser's matching tokens. Runtime flags,
+frame handles and observers do not partition the cache. Prefix resolution uses
+the finalized registry names, with exact component and alias registrations
+winning before the longest prefix. The plan records mount sites after slot
+bodies and does not change the existing site key. Prepared-source spans identify
+occurrences within the active program, including generated chunks that share a
+diagnostic origin. The differential pins byte and minimum-work parity with
+v0.3.3 on key seeds when unregistered or disabled. With frames enabled, the
+same seeds retain their bytes and charge additional work.
+
+The lexical hook operates on prepared lexer input and uses oxblade's echo
+expressions and formatting. Component tag tokens are already lowered into
+attributes and slots, so their authored spelling isn't an ordinary lexical
+assignment. Non-mount components observe their effective caller bag, including
+an authored null entry. Selected prefix handlers receive the key through
+their normal arguments or attributes. Oxblade doesn't rename those arguments
+or compose the consumer's final key. Literal bytes in a recipe are Rust
+template text, not PHP string source. No PHP source rewriting, reparsing
+rendered HTML, or PHP coercion is performed. As with markers, hooks in
+protected or non-executable Rust syntax do not become template operations.
+
+Invocation attachments are local to the conversion and the originating
+request. The existing active-budget callback path forwards the same frame
+handle on synchronous entry. Snapshots shallow-copy the frame metadata before
+dispatch, and an observer temporarily borrows the live post-hook facts without
+allowing a nested render to mutate them. Sections remain owned by each
+renderer, independently of the shared request handle.

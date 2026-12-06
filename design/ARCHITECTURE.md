@@ -28,8 +28,12 @@ source ──lexer──▶ tokens ──parser──▶ ast::Template ──(co
    data, expands template directives, specializes per input type when a `Shape` is known.
    A region is a source-spanned call site and an immutable body table entry. The compiler tracks
    the source order, imports and view-level whitespace of each entry independently.
+   The same walk records structural placements and mount ordinals by node occurrence.
+   Region entries share the defining program's structural plan.
 5. **Renderer** (`oxblade::render`): runs a program against data layers and writes one output `String`.
    Owns scopes, the `loop` variable, sections, stacks, `@once`, fragments, components and slots, limits.
+   Opted-in structural hooks publish request-local frame facts through the effective budget.
+   Forwarding the frame handle across synchronous renderers does not share their sections.
 6. **Evaluator** (`oxblade::eval`) and **library** (`oxblade::library`): values, operators with Rust's
    semantics, built-in methods and functions, collection methods, the `php::` bridge to
    `laravel-rust-format-core`, `format`, `filled`/`blank`/`isset`.

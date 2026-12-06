@@ -121,7 +121,7 @@ impl<L: Loader> Environment<L> {
         for &name in names {
             if let Some(source) = self.loader.find(name)? {
                 let request = RequestContext::default();
-                let renderer = Renderer::new(self, &request);
+                let renderer = Renderer::new(self, &request)?;
                 let eval = self.evaluator([data], &request, renderer.budget.clone());
                 return renderer.render_source(name, source, eval, None);
             }
@@ -230,7 +230,7 @@ impl<L: Loader> Environment<L> {
     /// Renders a Blade string using the environment's full extension configuration.
     pub fn render_str<'a>(&self, template: &str, data: ValueMap<'a>) -> Result<String> {
         let request = RequestContext::default();
-        let renderer = Renderer::new(self, &request);
+        let renderer = Renderer::new(self, &request)?;
         let eval = self.evaluator([data], &request, renderer.budget.clone());
         renderer.render_inline_source(Source::new("<inline>", template), eval)
     }
@@ -239,7 +239,7 @@ impl<L: Loader> Environment<L> {
     pub fn render_component<'a>(&self, name: &str, props: ValueMap<'a>) -> Result<String> {
         let props = check_owned_layer(props)?;
         let request = RequestContext::default();
-        let renderer = Renderer::new(self, &request);
+        let renderer = Renderer::new(self, &request)?;
         let mut eval = self.evaluator([], &request, renderer.budget.clone());
         renderer.render_component(name, props, &mut eval)
     }

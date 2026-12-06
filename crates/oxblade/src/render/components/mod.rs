@@ -52,10 +52,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
-        span: Span,
+        (span, ordinal): (Span, Option<u32>),
     ) -> Result<Flow> {
         let (buffer, flow) = self.component_frame(&component.name, span, |renderer| {
-            if let Some(result) = renderer.projected_component(component, eval, span) {
+            if renderer.structural_render.is_none()
+                && ordinal.is_none()
+                && let Some(result) = renderer.projected_component(component, eval, span)
+            {
                 return result.map(|buffer| (buffer, Flow::Normal));
             }
             let mut markup = renderer.component_attributes(&component.attributes, eval)?;
@@ -76,7 +79,14 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .transpose()?
                 .unwrap_or(&component.name);
             let target = renderer.component_target(name)?;
-            renderer.invoke_component(target, markup, &component.body, eval, state, span)
+            renderer.invoke_component(
+                target,
+                markup,
+                &component.body,
+                eval,
+                state,
+                (span, ordinal),
+            )
         })?;
         self.append(out, buffer)?;
         Ok(flow)
@@ -121,7 +131,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
         }
         if !program.projected_component
-            || (self.marker_config.is_some() && !program.structural.is_empty())
+            || self.structural_effects(Some(&program))
             || props.len() != component.attributes.len()
             || !props.iter().all(|prop| {
                 component
@@ -271,7 +281,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         body: &'p [Node],
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a, 'p>,
-        span: Span,
+        (span, ordinal): (Span, Option<u32>),
     ) -> Result<(Buffer, Flow)> {
         if self.component_data.len() >= self.budget.limits().depth.min(128) {
             return Err(Error::new(
@@ -294,6 +304,18 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         } else {
             None
         };
+        let selected = match &target {
+            Target::Prefix(_, name, _) => self
+                .env
+                .directives
+                .compile_config
+                .keys()
+                .is_some_and(|config| config.selected_prefix(name)),
+            _ => false,
+        };
+        if !selected && state.directive_source.is_some() {
+            self.structural_bag(&markup.bag, state, span)?;
+        }
         let mut incoming = ValueMap::new();
         for (name, value) in markup.bag.all() {
             let value = markup
@@ -382,6 +404,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         )
                     })?,
                 (Target::Class(_, component_name), Some(instance)) => {
+                    let structural = self.structural_snapshot()?;
                     let context = ComponentContext::new(
                         &markup.bag,
                         &data,
@@ -389,7 +412,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &self.env.component_services,
                         self.stack_context(1),
                         request,
-                        ComponentOrigin { opener, plain_text },
+                        ComponentOrigin {
+                            opener,
+                            plain_text,
+                            mount: None,
+                            structural: structural.as_ref(),
+                        },
                     );
                     for (field, value) in instance.view_data(&context)? {
                         if data.contains_key(&field) {
@@ -400,6 +428,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         data.insert(field, value);
                     }
                     let services = &self.env.component_services;
+                    let structural = self.structural_snapshot()?;
                     self.render_registered_component(
                         &component_name,
                         eval,
@@ -413,7 +442,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 services,
                                 stacks,
                                 request,
-                                ComponentOrigin { opener, plain_text },
+                                ComponentOrigin {
+                                    opener,
+                                    plain_text,
+                                    mount: None,
+                                    structural: structural.as_ref(),
+                                },
                             );
                             instance.render(&context, output)
                         },
@@ -421,6 +455,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
                 (Target::Prefix(render, name, suffix_start), None) => {
                     let services = &self.env.component_services;
+                    let structural = self.structural_snapshot()?;
                     self.render_registered_component(
                         &name,
                         eval,
@@ -434,7 +469,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 services,
                                 stacks,
                                 request,
-                                ComponentOrigin { opener, plain_text },
+                                ComponentOrigin {
+                                    opener,
+                                    plain_text,
+                                    mount: state.mount_site(ordinal),
+                                    structural: structural.as_ref(),
+                                },
                             );
                             render(&name, &name[suffix_start..], &context, output)
                                 .map(ComponentRender::from)
@@ -528,7 +568,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 body,
                 eval,
                 state,
-                span,
+                (span, None),
             )
         })
     }
@@ -1020,7 +1060,7 @@ mod tests {
             ),
         )]);
         let request = RequestContext::default();
-        let mut renderer = Renderer::new(&env, &request);
+        let mut renderer = Renderer::new(&env, &request)?;
         let mut eval = env.evaluator([data], &request, renderer.budget.clone());
         let source = env.loader.load("page")?;
         assert!(

@@ -340,12 +340,16 @@ impl Engine for BladeEngine {
         let pending = take_pending_render(template.name());
         let explicit = pending.as_ref().and_then(|pending| pending.budget.as_ref());
         let response = crate::recipe::claim_response(template.name());
-        let budget = response.as_ref().and_then(Option::as_ref).or(explicit);
-        let rendered = self.render_framework_template(
-            template,
-            budget,
-            pending.is_some() || response.is_some(),
-        )?;
+        let explicit_response = pending.is_some() || response.is_some();
+        let attached = response.and_then(|response| {
+            response.budget(|| {
+                explicit
+                    .cloned()
+                    .unwrap_or_else(|| RenderBudget::new(self.options.limits))
+            })
+        });
+        let budget = attached.as_ref().or(explicit);
+        let rendered = self.render_framework_template(template, budget, explicit_response)?;
         if let Some(pending) = pending {
             // Attest that the registered engine forwarded this invocation's Blade result.
             return Ok(pending.complete(rendered));
