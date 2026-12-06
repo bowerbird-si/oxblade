@@ -85,10 +85,7 @@ impl<L: Loader> Environment<L> {
                             span: None,
                         });
                         if let Some(location) = error.span.and_then(|span| sources.location(span)) {
-                            error.message.push_str(&format!(
-                                " at {}:{}:{}",
-                                location.name, location.line, location.column
-                            ));
+                            error.append_location(location);
                         }
                         self.loader.diagnose(&error, &sources);
                         error

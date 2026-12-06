@@ -1,4 +1,4 @@
-use super::{Error, ErrorKind, LimitKind};
+use super::{Error, ErrorKind, INVALID_VIEW_DATA_PREFIX, LOCATION_PREFIX, LimitKind};
 use crate::span::Span;
 
 // Error is publicly constructible with a struct literal. Share the canonical
@@ -30,6 +30,14 @@ macro_rules! limit_diagnostics {
 
             #[cfg(test)]
             const ALL: &[Self] = &[$(Self::$name,)* $(Self::$pcre,)*];
+
+            #[cfg(test)]
+            const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$name => stringify!($name),)*
+                    $(Self::$pcre => stringify!($pcre),)*
+                }
+            }
 
             #[deny(unreachable_patterns)]
             fn from_message(message: &str) -> Option<Self> {
@@ -102,33 +110,38 @@ impl LimitDiagnostic {
 }
 
 pub(super) fn classify(message: &str) -> Option<LimitKind> {
-    let json_depth = LimitDiagnostic::ViewJsonDepth.message();
-    if message.strip_prefix("invalid view data: ") == Some(json_depth)
-        || (message.starts_with("view '")
-            && message
-                .rsplit_once(": ")
-                .is_some_and(|(_, cause)| cause == json_depth))
-    {
-        return Some(LimitDiagnostic::ViewJsonDepth.kind());
-    }
-    // Some entry points append the source location (" at path:line:column").
-    let diagnostic = message
-        .split_once(" at ")
-        .filter(|(_, location)| has_location(location))
-        .map_or(message, |(text, _)| text);
-    LimitDiagnostic::from_message(diagnostic).map(LimitDiagnostic::kind)
+    let message = message.trim_start_matches(INVALID_VIEW_DATA_PREFIX);
+    // A view name or source path may itself contain the location separator.
+    // Accept a split only when both the diagnostic and the location are valid.
+    let diagnostic = lookup(message).or_else(|| {
+        let path = located_path_prefix(message)?;
+        path.match_indices(LOCATION_PREFIX)
+            .find_map(|(index, _)| lookup(&message[..index]))
+    })?;
+    Some(diagnostic.kind())
 }
 
-fn has_location(location: &str) -> bool {
-    let Some((path_and_line, column)) = location.rsplit_once(':') else {
-        return false;
-    };
-    let Some((_, line)) = path_and_line.rsplit_once(':') else {
-        return false;
-    };
+fn lookup(message: &str) -> Option<LimitDiagnostic> {
+    if let Some(context) = message
+        .strip_prefix("view '")
+        .and_then(|message| message.strip_suffix(LimitDiagnostic::ViewJsonDepth.message()))
+        .and_then(|message| message.strip_suffix(": "))
+        && (context.ends_with("': could not serialize model")
+            || context.ends_with("': could not serialize data")
+            || (context.ends_with('\'') && context.contains("': could not serialize override '")))
+    {
+        return Some(LimitDiagnostic::ViewJsonDepth);
+    }
+    LimitDiagnostic::from_message(message)
+}
+
+fn located_path_prefix(message: &str) -> Option<&str> {
+    let (path_and_line, column) = message.rsplit_once(':')?;
+    let (path, line) = path_and_line.rsplit_once(':')?;
     [line, column]
         .into_iter()
         .all(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(path)
 }
 
 #[cfg(test)]
@@ -142,4 +155,16 @@ fn every_limit_diagnostic_round_trips() {
         let located = format!("{} at path:with:colons:1:2", error.message);
         assert_eq!(classify(&located), Some(diagnostic.kind()));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_limit_messages_are_pinned_to_v0_3_3() {
+    // Add changes here only when intentionally changing the diagnostic contract.
+    let expected = include_str!("limit-messages-v0.3.3.txt");
+    let actual = LimitDiagnostic::ALL
+        .iter()
+        .map(|&diagnostic| format!("{}\t{}\n", diagnostic.name(), diagnostic.message()))
+        .collect::<String>();
+    assert_eq!(actual, expected);
 }

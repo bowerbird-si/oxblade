@@ -1,12 +1,15 @@
 //! Source-aware diagnostics shared by compilation and rendering.
 
-use crate::span::Span;
+use crate::span::{Location, Span};
 use std::{cell::Cell, fmt};
 
 mod limits;
 
 #[doc(hidden)]
 pub use limits::LimitDiagnostic;
+
+const INVALID_VIEW_DATA_PREFIX: &str = "invalid view data: ";
+const LOCATION_PREFIX: &str = " at ";
 
 /// The operation that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +120,18 @@ impl Error {
             return None;
         }
         limits::classify(&self.message)
+    }
+
+    pub(crate) fn for_invalid_view_data(mut self) -> Self {
+        self.message = format!("{INVALID_VIEW_DATA_PREFIX}{self}");
+        self
+    }
+
+    pub(crate) fn append_location(&mut self, location: Location<'_>) {
+        self.message.push_str(&format!(
+            "{LOCATION_PREFIX}{}:{}:{}",
+            location.name, location.line, location.column
+        ));
     }
 
     /// Attaches help text to this diagnostic.

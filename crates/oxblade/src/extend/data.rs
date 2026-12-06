@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::{
     data_json::serialize_model,
     engine::RequestContext,
-    error::Result,
+    error::{Error, Result},
     eval::Evaluator,
     library::fault,
     shape::{Direction, Shape, TypeDesc, TypeRegistry},
@@ -131,10 +131,7 @@ pub(crate) fn display_data<'a, T: Shape + Serialize>(
     handlers: &DisplayHandlers,
 ) -> Result<ValueMap<'a>> {
     let raw = serialize_model(data, false)
-        .map_err(|mut error| {
-            error.message = format!("invalid view data: {error}");
-            error
-        })?
+        .map_err(Error::for_invalid_view_data)?
         .value;
     let mut registry = TypeRegistry::default();
     let shape = T::serialize_shape(&mut registry);

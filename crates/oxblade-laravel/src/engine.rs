@@ -1,4 +1,3 @@
-use oxblade::error::LimitDiagnostic;
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -11,6 +10,8 @@ use laravel::{
     context::{self, Context},
     view::{Engine, Html, Template, TemplateError, ViewFinder},
 };
+#[cfg(feature = "mail")]
+use oxblade::error::LimitDiagnostic;
 use oxblade::{
     engine::{
         Environment, EnvironmentBuilder, Limits, Options, RenderBudget, RequestContext,

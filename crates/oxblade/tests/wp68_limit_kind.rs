@@ -127,6 +127,113 @@ fn directive_expansion_limit_kind() {
     );
 }
 
+#[derive(serde::Serialize, oxblade::Shape)]
+struct DeepViewData {
+    value: serde_json::Value,
+}
+
+fn deep_view_data() -> DeepViewData {
+    DeepViewData {
+        value: (0..129).fold(serde_json::Value::Null, |value, _| {
+            serde_json::Value::Array(vec![value])
+        }),
+    }
+}
+
+#[test]
+fn nested_composer_preserves_the_prefixed_and_located_limit() {
+    let source = "@include('child')";
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", source)
+            .view("child", "unused"),
+    )
+    .composer(["child"], |_| deep_view_data())
+    .build();
+
+    assert_limit(
+        env.render("page", ValueMap::new()).unwrap_err(),
+        LimitKind::NestingDepth,
+        "invalid view data: view JSON data depth limit exceeded at page:1:1",
+        Some(Span::new(FileId(0), 0, source.len() as u32)),
+    );
+}
+
+#[test]
+fn component_forwarding_preserves_the_nested_creator_limit() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", "<x-card />")
+            .view("components.card", "@include('child')")
+            .view("child", "unused"),
+    )
+    .creator(["child"], |_| deep_view_data())
+    .build();
+
+    let error = env.render("page", ValueMap::new()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(error.limit_kind(), Some(LimitKind::NestingDepth));
+    assert!(
+        error
+            .message
+            .starts_with("invalid view data: view JSON data depth limit exceeded at "),
+        "{error:?}"
+    );
+    assert!(error.span.is_some());
+    assert!(
+        error
+            .chain
+            .iter()
+            .any(|frame| frame.name == "components.card")
+    );
+}
+
+#[test]
+fn compile_views_preserves_a_located_directive_limit() {
+    let env = Environment::builder(MemoryLoader::new().view("page at author:source", "@again"))
+        .directive("again", "@again")
+        .unwrap()
+        .build();
+    let errors = env.compile_views(["page at author:source"]);
+    assert_eq!(errors.len(), 1);
+    let error = &errors[0];
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(error.limit_kind(), Some(LimitKind::DirectiveExpansion));
+    assert!(
+        error
+            .message
+            .starts_with("template directive expansion depth exceeded at page at author:source:"),
+        "{error:?}"
+    );
+    assert!(error.span.is_some());
+}
+
+#[test]
+fn combined_decorations_and_separator_in_names_are_normalized() {
+    for message in [
+        "invalid view data: invalid view data: view JSON data depth limit exceeded at page at root:entry:1:2",
+        "view 'page at stage:aux': could not serialize override 'field at stage:alt': view JSON data depth limit exceeded at page at root:entry:1:2",
+        "invalid view data: view 'page': could not serialize model: view JSON data depth limit exceeded at page:1:2",
+        "invalid view data: view JSON data depth limit exceeded at :1:2",
+        "invalid view data: view JSON data depth limit exceeded at child:1:2 at page:3:4",
+    ] {
+        assert_eq!(
+            Error::new(ErrorKind::Limit, message, None).limit_kind(),
+            Some(LimitKind::NestingDepth),
+            "{message}"
+        );
+    }
+    assert_eq!(
+        Error::new(
+            ErrorKind::Limit,
+            "view 'page': application policy: view JSON data depth limit exceeded",
+            None
+        )
+        .limit_kind(),
+        None
+    );
+}
+
 #[test]
 fn nesting_depth_limit_kind() {
     let env = Environment::builder(MemoryLoader::new()).build();
@@ -244,24 +351,42 @@ fn bypasses_limit_table(source: &str) -> bool {
         })
         .filter(|token| !token.is_empty())
         .collect();
+    // Reserve the variant token itself, rather than trying to resolve the name
+    // of its enum. An alias, a re-export, and a glob all have to obtain `Limit`
+    // somewhere. Only direct discriminator checks may refer to it in production.
     tokens
-        .windows(4)
+        .iter()
         .enumerate()
-        .any(|(index, path)| match path {
-            ["ErrorKind", ":", ":", "*" | "{"] => true,
-            ["ErrorKind", ":", ":", "Limit"] => {
-                let prefix = &tokens[..index];
-                let context = prefix
-                    .strip_suffix(&["crate", ":", ":", "error", ":", ":"])
-                    .or_else(|| prefix.strip_suffix(&["oxblade", ":", ":", "error", ":", ":"]))
-                    .unwrap_or(prefix);
-                !matches!(
-                    context,
-                    [.., "=" | "!", "="] | [.., "assert_eq", "!", "(", _, ".", "kind", ","]
-                )
-            }
-            _ => false,
+        .filter(|&(_, token)| *token == "Limit")
+        .any(|(index, _)| {
+            let Some(prefix) = tokens[..index].strip_suffix(&["ErrorKind", ":", ":"]) else {
+                return true;
+            };
+            let context = prefix
+                .strip_suffix(&["crate", ":", ":", "error", ":", ":"])
+                .or_else(|| prefix.strip_suffix(&["oxblade", ":", ":", "error", ":", ":"]))
+                .unwrap_or(prefix);
+            !matches!(
+                context,
+                [.., "=" | "!", "="] | [.., "assert_eq", "!", "(", _, ".", "kind", ","]
+            )
         })
+}
+
+fn check_production_source(root: &Path, path: &Path, source: &str) -> bool {
+    if path == root.join("crates/oxblade/src/error.rs") {
+        // Exempt the existing public variant declaration, not uses in this file.
+        let (before, tail) = source.split_once("pub enum ErrorKind {").unwrap();
+        let (variants, after) = tail.split_once("\n}").unwrap();
+        return [before, &variants.replacen("\n    Limit,\n", "\n", 1), after]
+            .into_iter()
+            .any(bypasses_limit_table);
+    }
+    if path == root.join("crates/oxblade/src/formatting/string_prefix.rs") {
+        // This is the formatter's bounded buffer type, not an engine error.
+        return bypasses_limit_table(&source.replacen("laravel::Limit::new(", "buffer(", 1));
+    }
+    bypasses_limit_table(source)
 }
 
 #[test]
@@ -297,7 +422,7 @@ fn production_limits_are_constructed_only_by_the_table() {
             } else if kind.is_file()
                 && path != table
                 && path.extension().is_some_and(|ext| ext == "rs")
-                && bypasses_limit_table(&fs::read_to_string(&path).unwrap())
+                && check_production_source(&root, &path, &fs::read_to_string(&path).unwrap())
             {
                 violations.push(path);
             }
@@ -317,7 +442,14 @@ fn limit_source_guard_detects_raw_constructors_and_imports() {
         "let kind = ErrorKind::Limit;",
         "use crate::error::ErrorKind::Limit as Exhausted;",
         "use crate::error::ErrorKind::{Limit};",
-        "use crate::error::ErrorKind::*;",
+        "use crate::error::ErrorKind::*; let kind = Limit;",
+        "use crate::error::ErrorKind as Kind; Error::new(Kind::Limit, text, span)",
+        "use crate::error::{ErrorKind as Kind}; use Kind as Alias; error.kind = Alias::Limit;",
+        "type PublicKind = crate::error::ErrorKind; let kind = PublicKind::Limit;",
+        "impl ErrorKind { fn diagnostic() -> Self { Self::Limit } }",
+        "use crate::error::ErrorKind as Kind; use Kind::*; Error::new(Limit, text, span)",
+        "use crate::error::ErrorKind as Kind; use Kind::Limit as Exhausted;",
+        "pub use crate::error::ErrorKind as Kind; use Kind::{Limit as Exhausted};",
     ] {
         assert!(bypasses_limit_table(source), "{source}");
     }

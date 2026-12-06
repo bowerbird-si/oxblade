@@ -49,6 +49,50 @@ impl Serialize for Nested {
     }
 }
 
+#[test]
+fn typed_view_model_and_override_preserve_their_contextual_limit() {
+    #[derive(Serialize, oxblade::Shape)]
+    struct DepthView {
+        value: serde_json::Value,
+    }
+
+    // Do not register this test-only model with the workspace view checker.
+    impl oxblade::View for DepthView {
+        const NAME: &'static str = "typed-depth";
+    }
+
+    let deep = || {
+        (0..129).fold(serde_json::Value::Null, |value, _| {
+            serde_json::Value::Array(vec![value])
+        })
+    };
+    let assert_depth = |error: laravel::Error, expected| {
+        let error = error.downcast_ref::<oxblade::error::Error>().unwrap();
+        assert_eq!(error.kind, oxblade::error::ErrorKind::Limit);
+        assert_eq!(
+            error.limit_kind(),
+            Some(oxblade::error::LimitKind::NestingDepth)
+        );
+        assert_eq!(error.message, expected);
+    };
+    assert_depth(
+        oxblade_laravel::prepare_view(DepthView { value: deep() })
+            .err()
+            .unwrap(),
+        "view 'typed-depth': could not serialize model: view JSON data depth limit exceeded",
+    );
+    assert_depth(
+        oxblade_laravel::prepare_view(DepthView {
+            value: serde_json::Value::Null,
+        })
+        .unwrap()
+        .with("field at stage:alt", deep())
+        .err()
+        .unwrap(),
+        "view 'typed-depth': could not serialize override 'field at stage:alt': view JSON data depth limit exceeded",
+    );
+}
+
 #[tokio::test]
 async fn adapter_uses_finder_layers_and_request_facts_for_view_operations() {
     let root = tempfile::tempdir().unwrap();

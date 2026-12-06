@@ -172,10 +172,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             self.sources.add(source.name, source.text.as_ref());
         }
         if let Some(location) = error.span.and_then(|span| self.sources.location(span)) {
-            error.message.push_str(&format!(
-                " at {}:{}:{}",
-                location.name, location.line, location.column
-            ));
+            error.append_location(location);
         }
         self.env.loader.diagnose(&error, &self.sources);
         error

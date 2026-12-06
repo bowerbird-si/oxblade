@@ -1,0 +1,38 @@
+Output	render output limit exceeded
+JsonOutput	render output limit exceeded during JSON encoding
+TextOutput	render output limit exceeded while evaluating text
+TranslationOutput	render output limit exceeded while evaluating a translation
+CssOutput	render output limit exceeded while building CSS attributes
+AttributeConversion	render output limit exceeded while converting attributes
+AttributeOutput	render output limit exceeded while writing attributes
+TranslationKeyBytes	translation replacement key byte limit exceeded
+MailFinalization	mail finalization limit exceeded
+Dump	debug dump limit exceeded
+Iterations	loop iteration limit exceeded
+Expansion	collection expansion limit exceeded
+JsonExpansion	collection expansion limit exceeded during JSON encoding
+FragmentSelection	fragment selection limit exceeded
+TranslationMatcher	translation matcher state limit exceeded
+Work	render work limit exceeded
+ViewDepth	view render depth limit exceeded
+ComponentDepth	component render depth limit exceeded
+ViewSourceSize	view source exceeds span limits
+TemplateSourceSize	template exceeds the span size limit
+DirectiveDepth	template directive expansion depth exceeded
+DirectiveSize	template directive expansion exceeds 8 MiB
+BlockNesting	render block nesting limit exceeded
+ExpressionDepth	expression depth limit exceeded
+OwnedDataDepth	owned render data depth limit exceeded
+AdapterJsonDepth	adapter JSON data depth limit exceeded
+ComponentInputDepth	component or method input depth limit exceeded
+ComparisonDepth	value comparison depth limit exceeded
+CollectionDataDepth	collection data depth limit exceeded
+JsonEncodingDepth	Maximum stack depth exceeded
+ViewJsonDepth	view JSON data depth limit exceeded
+PcrePatternBytes	PCRE pattern bytes limit exceeded
+PcreSubjectBytes	PCRE subject bytes limit exceeded
+PcreMatchCount	PCRE match count limit exceeded
+PcreJitStack	PCRE2: error matching: JIT stack limit reached
+PcreMatchLimit	PCRE2: error matching: match limit exceeded
+PcreDepth	PCRE2: error matching: matching depth limit exceeded
+PcreHeap	PCRE2: error matching: heap limit exceeded

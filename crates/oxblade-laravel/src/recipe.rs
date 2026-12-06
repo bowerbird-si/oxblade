@@ -508,6 +508,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::{
+        error::Error as _,
         fs,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
@@ -978,7 +979,19 @@ mod tests {
                         })),
                         ..request
                     };
-                    assert!(recipe.render(&tight).is_err());
+                    let error = recipe.render(&tight).unwrap_err();
+                    let diagnostic = error
+                        .downcast_ref::<laravel::view::TemplateError>()
+                        .unwrap();
+                    let source = diagnostic
+                        .source()
+                        .unwrap()
+                        .downcast_ref::<oxblade::error::Error>()
+                        .unwrap();
+                    assert_eq!(source.kind, oxblade::error::ErrorKind::Limit);
+                    assert_eq!(source.limit_kind(), Some(oxblade::error::LimitKind::Output));
+                    assert!(source.message.starts_with("render output limit exceeded"));
+                    assert!(source.span.is_some());
                 })?;
             } else if path == "/untaken" {
                 let sentinel: Arc<str> = "recipe-only drop sentinel".into();
