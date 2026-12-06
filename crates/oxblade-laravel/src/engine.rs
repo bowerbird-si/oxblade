@@ -54,7 +54,8 @@ type ConfigReader = Arc<dyn Fn(&Config) -> Json + Send + Sync>;
 
 /// A Laravel engine for files with the `.blade.html` extension.
 pub struct BladeEngine {
-    pub(crate) registered: OnceLock<Weak<BladeEngine>>,
+    /// Boxed so `BladeEngine` stays free of inline interior mutability, as it was in 0.3.3.
+    pub(crate) registered: Box<OnceLock<Weak<BladeEngine>>>,
     cache: Arc<Cache>,
     options: Options,
     translations: Arc<crate::translation::TranslationRuntime>,
@@ -82,7 +83,7 @@ impl BladeEngine {
     /// Creates an engine with the default limits and public application configuration fields.
     pub fn new() -> Self {
         Self {
-            registered: OnceLock::new(),
+            registered: Box::default(),
             cache: Arc::default(),
             options: Options::default(),
             translations: Default::default(),
@@ -527,7 +528,7 @@ struct SelectedRegion<'a, 'facts> {
 impl BladeEngine {
     fn for_replay(&self) -> Self {
         Self {
-            registered: OnceLock::new(),
+            registered: Box::default(),
             cache: Arc::clone(&self.cache),
             options: self.options,
             translations: Arc::clone(&self.translations),
