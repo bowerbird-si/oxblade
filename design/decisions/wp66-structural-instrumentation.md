@@ -662,3 +662,90 @@ request, which leaves markers off. The checker comparison compares error codes
 and messages independent of order. Render failures also compare full source
 locations with and without registration, including an error in a generated
 directive body. Marker registration does not change diagnostic remapping.
+
+### PR 1b — Capture span tables
+
+PR 1 omits markers inside sections, pushes and stacks, component slots,
+fragments and render-to-string captures until the next release. Livewire
+falls back to its normal morphing behaviour in the absence of these hints.
+This design for PR 1b supersedes the earlier in-band capture rule. Capture storage and
+template-visible values stay clean, while actual output still follows the
+compiled placement and the existing marker budget rules.
+
+Marker bytes never enter template-visible values. An instrumented capture owns
+the same content and trust as a markers-off capture, with a private ordered side
+table of byte offsets, marker identities and source spans. Store the bytes
+consumed by a marker-injected PHP `T_CLOSE_TAG` as part of the corresponding site,
+so replay can omit them and the comparison can restore them by position. The
+token consumes one LF, CRLF or lone CR, and nothing at end of input. The lone CR
+was verified in Livewire 4.4.11 on PHP 8.4.27. Never infer a site from comment
+spelling or strip authored comments.
+
+- **Capture and composition.** Carry the side table through section bodies and
+  their inline-value forms, pushes and prepends (including once variants),
+  default and named slots in both component syntaxes, fragment selection, and
+  eager and lazy custom blocks and region bodies. Use the same rule for any
+  `@capture`-style directive or internal render-to-string path that returns a
+  value to the template. Includes, layouts and synchronous component renders
+  forward the internal capture. A public response or fragment string is a
+  terminal sink and may materialize markers. String-returning paths exposed
+  back to template logic return clean content.
+- **Storage and forwarding.** Rebase sites by the clean byte length of the
+  prefix on append and prepend, preserving write order at equal offsets. Keep
+  Blade's section precedence and stack order. Splice a parent's clean content
+  and sites at each deferred `@parent` position, including repeated uses.
+  Apply existing capture trims to clean content and rebase surviving sites.
+  Store only successful captures. Keep section state local at this head.
+  Where `with_shared_sections` is enabled, carry the same owned metadata across
+  renderers without borrowing a producer's program or source map. Shared
+  stacks use the same rule. A disabled consumer reads clean content even when
+  an enabled producer stored sites. Do not mix plain-text and HTML state.
+- **Replay and transformation.** A direct trusted escaped or raw echo of the
+  unchanged capture replays its complete sites. Assignment and forwarding
+  preserve identity. Direct `@yield`, `@show`, `@stack` and fragment output also
+  replay. Concatenation, slicing, casts to strings, helper and method results,
+  serialization, attribute encoding and other transformations drop the whole
+  affected capture's site table, even when the resulting text happens to be
+  identical. This rule never drops just one half because of a slice. Native
+  client markers are hints, so missing sites are supported. Existing
+  independently eligible openers and closers can still produce incomplete
+  pairs. Marker replay cannot make an untrusted value trusted.
+- **Reads and checks.** Keep section presence and yield-default rules, slot
+  `isEmpty`/`isNotEmpty`/`hasActualContent`, and `@empty` on their markers-off
+  inputs. Display, conversion, equality, string length, trim and `Str` helpers
+  see only clean content. A helper returning the input or an identical result
+  does not recover its sites. Compare callback order and non-budget errors
+  with unlimited budgets.
+- **Cost and compatibility.** Select stock or instrumented execution at the
+  existing render-entry gate. Specialize the hot writer, echo and capture
+  paths so the stock instantiation has no extra allocation, side-table field,
+  lookup or per-node/per-value branch. Keep auxiliary storage out of ordinary
+  values and shared-state fast paths. In the enabled path, charge each planned
+  write at its source as today and meter metadata allocation and copies before
+  publication. Preserve one-shot capture credit. Replayed copies debit normal
+  output bytes but do not redispatch marker work. Final materialization does
+  not charge prepaid bytes again. Metadata must own portable coordinates and
+  payloads without altering `Send`/`Sync` or admitting render-local references
+  into shared state. `Freeze` and other owned-data or serialization boundaries
+  retain clean content and existing trust only. Keep the public `Value`
+  variants, `Html`, callback signatures and auto-traits compatible with v0.3.3.
+  Verify that baseline output, minimum work ceilings and allocation counts
+  remain unchanged with the feature off.
+
+The native differential adds a separate structural exclusion for a capture
+with marker sites that flows into any consumer other than direct replay.
+Track producers and uses through nesting, aliases, sections, slots and shared
+stores. Report uncertain flows separately and do not infer exclusions from
+rendered differences. The native cross-check must flag every missed strip
+difference. For example, a false conditional can leave a section with only
+markers, which makes native `@hasSection` true. Report the captured-content
+exclusion count and rate per Livewire-using project, separate from the
+directive-occurrence exclusions.
+
+**Delivery.** Split this into PR 1b before #92. Estimate 12–18 files and
+600–1,000 changed lines including tests and the native detector. The most
+fragile areas are shared-state lifetimes, source coordinates, capture credit
+and stock-path specialization. #91 may ship with the unsupported capture
+shape documented and conservatively suppress its marker sites, preserving
+markers-off behavior. A differential exclusion alone is not enough to ship
+if template logic can still observe the markers.
