@@ -148,13 +148,38 @@ pub struct AttributeBag {
     attributes: Attributes,
 }
 
+impl Drop for AttributeBag {
+    fn drop(&mut self) {
+        if self.attributes.is_empty() {
+            return;
+        }
+        let mut pending = Vec::new();
+        for (_, value) in std::mem::take(&mut self.attributes) {
+            match value {
+                AttributeValue::Array(values) => pending.extend(values.into_values()),
+                AttributeValue::Prepended(value) => pending.push(*value),
+                _ => {}
+            }
+        }
+        while let Some(value) = pending.pop() {
+            match value {
+                AttributeValue::Array(values) => pending.extend(values.into_values()),
+                AttributeValue::Prepended(value) => pending.push(*value),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl AttributeBag {
-    pub(crate) fn check_data_depth(&mut self) -> crate::error::Result<()> {
-        if self
-            .attributes
+    pub(crate) fn depth_within(&self, remaining: usize) -> bool {
+        self.attributes
             .values()
-            .all(|value| value.depth_within(crate::value::MAX_OWNED_DATA_DEPTH))
-        {
+            .all(|value| value.depth_within(remaining))
+    }
+
+    pub(crate) fn check_data_depth(&mut self) -> crate::error::Result<()> {
+        if self.depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
             return Ok(());
         }
         let mut pending = std::mem::take(&mut self.attributes)
@@ -182,7 +207,7 @@ impl AttributeBag {
 
     /// Return the raw attributes for the requested keys in their original order.
     pub fn all_for(&self, keys: &[&str]) -> Attributes {
-        self.only(keys).attributes
+        std::mem::take(&mut self.only(keys).attributes)
     }
 
     /// The first value, if the first entry exists and is non-null.
@@ -520,6 +545,180 @@ impl AttributeBag {
             push("\"")?;
         }
         Ok(html)
+    }
+
+    pub(crate) fn to_html_metered(
+        &self,
+        max_bytes: usize,
+        max_entries: usize,
+        budget: Option<&crate::engine::RenderBudget>,
+    ) -> crate::error::Result<String> {
+        if !self.depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
+            return Err(crate::value::owned_data_depth_error());
+        }
+        if self.attributes.len() > max_entries {
+            return Err(crate::value::expansion_error());
+        }
+        let mut html = String::new();
+        let mut first = true;
+        let mut push = |text: &str| {
+            if text.len() > max_bytes.saturating_sub(html.len()) {
+                return Err(AttributeError::OutputLimit);
+            }
+            html.push_str(text);
+            Ok(())
+        };
+        for (key, value) in &self.attributes {
+            if let Some(budget) = budget {
+                budget.charge_work(1 + key.len())?;
+            }
+            validate_name(key).map_err(|error| crate::library::fault(error.to_string()))?;
+            let text = match value {
+                AttributeValue::Null | AttributeValue::Bool(false) => continue,
+                AttributeValue::Bool(true) if key == "x-data" || key.starts_with("wire:") => {
+                    Cow::Borrowed("")
+                }
+                AttributeValue::Bool(true) => Cow::Borrowed(key.as_str()),
+                value => value
+                    .php_string()
+                    .map_err(|error| crate::library::fault(error.to_string()))?,
+            };
+            if let Some(budget) = budget {
+                budget.charge_work(text.len())?;
+            }
+            let mut write_entry = || -> Result<(), AttributeError> {
+                if !first {
+                    push(" ")?;
+                }
+                first = false;
+                push(key)?;
+                push("=\"")?;
+                crate::encode::escape_attribute_parts(php_trim(&text), &mut push)?;
+                push("\"")?;
+                Ok(())
+            };
+            write_entry().map_err(|error| {
+                if error == AttributeError::OutputLimit {
+                    LimitDiagnostic::AttributeOutput.error(None)
+                } else {
+                    crate::library::fault(error.to_string())
+                }
+            })?;
+        }
+        Ok(html)
+    }
+
+    pub(crate) fn meter(
+        &self,
+        remaining_depth: usize,
+        remaining_expansion: &mut usize,
+        remaining_bytes: Option<&mut usize>,
+        budget: Option<&crate::engine::RenderBudget>,
+        charge_strings: bool,
+    ) -> crate::error::Result<()> {
+        meter_attributes(
+            &self.attributes,
+            remaining_depth,
+            remaining_expansion,
+            remaining_bytes,
+            budget,
+            charge_strings,
+        )
+    }
+}
+
+pub(crate) fn meter_attributes(
+    attributes: &Attributes,
+    remaining_depth: usize,
+    remaining_expansion: &mut usize,
+    mut remaining_bytes: Option<&mut usize>,
+    budget: Option<&crate::engine::RenderBudget>,
+    charge_strings: bool,
+) -> crate::error::Result<()> {
+    *remaining_expansion = remaining_expansion
+        .checked_sub(attributes.len())
+        .ok_or_else(crate::value::expansion_error)?;
+    for (key, value) in attributes {
+        if let Some(budget) = budget {
+            let cost = 1usize.saturating_add(if charge_strings { key.len() } else { 0 });
+            budget.charge_work(cost)?;
+        }
+        if let Some(bytes) = remaining_bytes.as_deref_mut() {
+            *bytes = bytes
+                .checked_sub(key.len())
+                .ok_or_else(|| LimitDiagnostic::TextOutput.error(None))?;
+        }
+        meter_attribute_value(
+            value,
+            remaining_depth,
+            remaining_expansion,
+            remaining_bytes.as_deref_mut(),
+            budget,
+            charge_strings,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn meter_attribute_value(
+    value: &AttributeValue,
+    remaining_depth: usize,
+    remaining_expansion: &mut usize,
+    mut remaining_bytes: Option<&mut usize>,
+    budget: Option<&crate::engine::RenderBudget>,
+    charge_strings: bool,
+) -> crate::error::Result<()> {
+    match value {
+        AttributeValue::Null
+        | AttributeValue::Bool(_)
+        | AttributeValue::Integer(_)
+        | AttributeValue::Float(_) => Ok(()),
+        AttributeValue::Text(text)
+        | AttributeValue::Html(text)
+        | AttributeValue::Stringable(text)
+        | AttributeValue::Escapable { text, .. } => {
+            if charge_strings && let Some(budget) = budget {
+                budget.charge_work(text.len())?;
+            }
+            if let Some(bytes) = remaining_bytes.as_deref_mut() {
+                *bytes = bytes
+                    .checked_sub(text.len())
+                    .ok_or_else(|| LimitDiagnostic::TextOutput.error(None))?;
+            }
+            Ok(())
+        }
+        AttributeValue::Prepended(inner) => {
+            let next_depth = remaining_depth
+                .checked_sub(1)
+                .ok_or_else(crate::value::owned_data_depth_error)?;
+            if let Some(budget) = budget {
+                budget.charge_work(1)?;
+            }
+            meter_attribute_value(
+                inner,
+                next_depth,
+                remaining_expansion,
+                remaining_bytes,
+                budget,
+                charge_strings,
+            )
+        }
+        AttributeValue::Array(nested) => {
+            let next_depth = remaining_depth
+                .checked_sub(1)
+                .ok_or_else(crate::value::owned_data_depth_error)?;
+            if let Some(budget) = budget {
+                budget.charge_work(1)?;
+            }
+            meter_attributes(
+                nested,
+                next_depth,
+                remaining_expansion,
+                remaining_bytes,
+                budget,
+                charge_strings,
+            )
+        }
     }
 }
 

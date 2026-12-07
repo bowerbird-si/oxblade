@@ -372,7 +372,8 @@ impl BladeEngine {
 
 impl Engine for BladeEngine {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
-        let pending = take_pending_render(template.name());
+        let mut pending = take_pending_render(template.name());
+        let native_values = pending.as_mut().and_then(|pending| pending.values.take());
         let explicit = pending.as_ref().and_then(|pending| pending.budget.as_ref());
         let response = crate::recipe::claim_response(template.name());
         let is_recorded = response.is_some();
@@ -388,6 +389,7 @@ impl Engine for BladeEngine {
         let rendered = self.render_framework_template(
             template,
             budget,
+            native_values,
             explicit_response,
             pending.as_ref().map_or(
                 if is_recorded {
@@ -512,6 +514,7 @@ impl BladeEngine {
             framework: None,
             replay: None,
             inherited_budget: None,
+            native_values: None,
             capture: None,
             selected: Some(selected),
             bind_region_selections: true,
@@ -590,6 +593,7 @@ impl BladeEngine {
         &self,
         template: &Template<'_>,
         inherited_budget: Option<&RenderBudget>,
+        native_values: Option<ValueMap<'static>>,
         explicit_response: bool,
         mode: RenderMode,
     ) -> laravel::Result<RenderProduct> {
@@ -650,6 +654,7 @@ impl BladeEngine {
             framework: Some(template),
             replay: None,
             inherited_budget,
+            native_values,
             capture: capture.as_ref().map(|capture| (capture, template.finder())),
             selected: None,
             bind_region_selections,
@@ -684,6 +689,7 @@ struct RenderInput<'a, 'facts> {
     framework: Option<&'a Template<'a>>,
     replay: Option<&'a RecipeData>,
     inherited_budget: Option<&'a RenderBudget>,
+    native_values: Option<ValueMap<'static>>,
     capture: Option<(&'a Capture, &'a Arc<ViewFinder>)>,
     selected: Option<SelectedRegion<'a, 'facts>>,
     bind_region_selections: bool,
@@ -745,6 +751,7 @@ impl BladeEngine {
             framework: None,
             replay: Some(data),
             inherited_budget: request.budget.as_ref(),
+            native_values: None,
             capture: None,
             selected: None,
             bind_region_selections: data.bind_region_selections,
@@ -766,6 +773,7 @@ impl BladeEngine {
             framework,
             replay,
             inherited_budget,
+            native_values,
             capture,
             selected,
             bind_region_selections,
@@ -863,6 +871,8 @@ impl BladeEngine {
                 .as_ref()
                 .ok_or_else(|| fault("missing region budget"))?;
             let prepared = HelperFacts::from_request(&request, budget).map_err(diagnose)?;
+            let _route_alias =
+                crate::routing::RouteAliasScope::enter(prepared.route_alias().map(str::to_owned));
             facts
                 .set(prepared)
                 .map_err(|_| fault("Blade helper facts are already prepared"))?;
@@ -887,6 +897,8 @@ impl BladeEngine {
             return Ok(output(Html::raw(rendered)));
         }
         let facts = helpers::prepared_facts(&facts)?;
+        let _route_alias =
+            crate::routing::RouteAliasScope::enter(facts.route_alias().map(str::to_owned));
 
         if source_layers
             .markup
@@ -1039,7 +1051,17 @@ impl BladeEngine {
                 env.__adapter_prepare_response(name, layers, &request, None)
                     .and_then(response_body_text)
             }
-            None => env.render_layers(name, layers, &request, block),
+            None => {
+                if let Some(values) = native_values.filter(|values| !values.is_empty()) {
+                    let top_level =
+                        oxblade::value::__rebind_static_layer(values).map_err(diagnose)?;
+                    env.__adapter_render_layers_with_top_level(
+                        name, layers, top_level, &request, block,
+                    )
+                } else {
+                    env.render_layers(name, layers, &request, block)
+                }
+            }
         }
         .map_err(diagnose)?;
 

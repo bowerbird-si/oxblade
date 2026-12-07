@@ -226,6 +226,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     region_completion: Option<Rc<Cell<bool>>>,
     completion_rejection: Option<Rc<crate::error::CompletionRejection>>,
     projected_values: Vec<Value<'a>>,
+    top_level: Option<ValueMap<'a>>,
     pub(crate) budget: crate::engine::RenderBudget,
     buffers: Vec<Buffer>,
     nesting: usize,
@@ -268,6 +269,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             region_completion: None,
             completion_rejection: env.directives.has_regions().then(Rc::default),
             projected_values: Vec::new(),
+            top_level: None,
             budget,
             buffers: Vec::new(),
             nesting: 0,
@@ -304,6 +306,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(self
             .callback_request_owner(inherit_local)?
             .map_or(self.request, Rc::as_ref))
+    }
+
+    pub(crate) fn with_top_level(mut self, values: Option<ValueMap<'a>>) -> Self {
+        self.top_level = values.filter(|values| !values.is_empty());
+        self
     }
 
     pub(crate) fn response_mode(mut self) -> Result<Self> {
@@ -349,6 +356,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     ) -> Result<PreparedResponse> {
         let source = self.env.loader.load_entry(name)?;
         if self.implicit_budget
+            && self.top_level.is_none()
             && !self.env.has_source_transforms()
             && self.env.extensions.creators.is_empty()
             && self.env.extensions.composers.is_empty()
@@ -388,9 +396,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.programs.insert(source.clone(), program);
             self.plain_sources.push(source.clone());
         }
-        let evaluator = self
+        let mut evaluator = self
             .env
             .evaluator(layers, self.request, self.budget.clone());
+        if let Some(top_level) = self.top_level.take() {
+            evaluator = evaluator.with_top_level(top_level)?;
+        }
         self.prepare_source(name, source, evaluator, fragment)
     }
 

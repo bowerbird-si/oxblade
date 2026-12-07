@@ -593,8 +593,8 @@ async fn warmup_reports_the_actual_namespace_being_replaced_by_another_engine() 
         }
     }
 
-    const REPLACEMENT: laravel_core::embed::Embedded =
-        laravel_core::embed::Embedded::__new("\0replaced-warmup", &[("empty\0.review", b"")]);
+    const REPLACEMENT: laravel::embed::Embedded =
+        laravel::embed::Embedded::__new("\0replaced-warmup", &[("empty\0.review", b"")]);
     let root = tempfile::tempdir().unwrap();
     views(root.path());
     let fixture = Fixture::default();
@@ -637,7 +637,7 @@ async fn warmup_reports_the_actual_namespace_being_replaced_by_another_engine() 
 
 #[tokio::test]
 async fn warmup_rejects_nonempty_contents_at_the_same_embedded_path() {
-    const REPLACEMENT: laravel_core::embed::Embedded = laravel_core::embed::Embedded::__new(
+    const REPLACEMENT: laravel::embed::Embedded = laravel::embed::Embedded::__new(
         "\0oxblade-embedded-warmup",
         &[("empty\0.blade.html", b"replacement")],
     );
@@ -746,7 +746,7 @@ async fn compile_only_validation_charges_embedded_views_before_preparing_them() 
         .with_views(|views, _| {
             views.namespace(
                 "embedded",
-                laravel_core::embed::Embedded::__new("\0virtual-embedded", FILES),
+                laravel::embed::Embedded::__new("\0virtual-embedded", FILES),
             );
         })
         .create()

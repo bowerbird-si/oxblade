@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use laravel::context::Context;
 use laravel::url::RouteParam;
@@ -200,9 +200,43 @@ fn relative_url(absolute: &str) -> String {
     }
 }
 
+thread_local! {
+    static ACTIVE_ROUTE_ALIAS: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct RouteAliasScope(Option<Option<String>>);
+
+impl RouteAliasScope {
+    pub(crate) fn enter(alias: Option<String>) -> Self {
+        Self(ACTIVE_ROUTE_ALIAS.replace(Some(alias)))
+    }
+}
+
+impl Drop for RouteAliasScope {
+    fn drop(&mut self) {
+        ACTIVE_ROUTE_ALIAS.replace(self.0.take());
+    }
+}
+
 /// Publishes the current alias for the views rendered during a framework request.
 pub fn share_route_alias(alias: &str) {
     laravel::view::share(ROUTE_ALIAS_KEY, alias);
+    if Context::current().is_some() {
+        laravel::context::add_hidden(ROUTE_ALIAS_KEY, alias);
+    }
+}
+
+/// Returns the current route's alias, if one was published for this request or render.
+///
+/// Inside an active Blade render (including nested renders, recorded-view replays, and
+/// selected region updates), this reads the exact route alias snapshot used by `route_is()`.
+/// Outside a render, it reads the alias published via [`share_route_alias`] for the active
+/// Laravel context.
+pub fn current_route_alias() -> Option<String> {
+    if let Some(active) = ACTIVE_ROUTE_ALIAS.with_borrow(Clone::clone) {
+        return active;
+    }
+    Context::current().and_then(|_| laravel::context::get_hidden(ROUTE_ALIAS_KEY))
 }
 
 /// Whether the current alias matches a case-sensitive pattern with zero or more asterisks.

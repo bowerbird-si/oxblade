@@ -1085,6 +1085,23 @@ impl<L: Loader> Environment<L> {
             .map(PreparedResponse::into_marked)
     }
 
+    /// Renders a view with additional native values visible only to the top-level view.
+    #[doc(hidden)]
+    pub fn __adapter_render_layers_with_top_level<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        top_level: ValueMap<'a>,
+        request: &RequestContext<'a>,
+        fragment: Option<&str>,
+    ) -> Result<String> {
+        self.with_view_layers(name, layers, request, |renderer, layers| {
+            renderer
+                .with_top_level(Some(top_level))
+                .render(name, layers, fragment)
+        })
+    }
+
     /// Prepares a terminal response with the request's structural options.
     ///
     /// Use [`__adapter_finalize_response`] at an explicit HTTP boundary. Use

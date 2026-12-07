@@ -154,6 +154,17 @@ impl Value<'_> {
                         .values()
                         .all(|value| value.owned_depth_within(remaining - 1))
             }
+            Self::Object(object) => {
+                if let Some(any) = object.as_any() {
+                    if let Some(bag) = any.downcast_ref::<crate::attributes::AttributeBag>() {
+                        return bag.depth_within(remaining);
+                    }
+                    if let Some(bag) = any.downcast_ref::<crate::render::components::Bag>() {
+                        return bag.0.depth_within(remaining);
+                    }
+                }
+                true
+            }
             _ => true,
         }
     }
@@ -204,6 +215,20 @@ impl Value<'_> {
             Self::Str(Owned(text)) | Self::Html(Owned(text)) if copying => {
                 budget.charge_work(text.len())?;
             }
+            Self::Object(object) => {
+                if let Some(any) = object.as_any() {
+                    let bag = any
+                        .downcast_ref::<crate::attributes::AttributeBag>()
+                        .or_else(|| {
+                            any.downcast_ref::<crate::render::components::Bag>()
+                                .map(|bag| &bag.0)
+                        });
+                    if let Some(bag) = bag {
+                        let mut expansion = usize::MAX;
+                        bag.meter(remaining, &mut expansion, None, Some(budget), copying)?;
+                    }
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -242,9 +267,9 @@ impl Value<'_> {
 pub(crate) const MAX_OWNED_DATA_DEPTH: usize = 128;
 
 #[derive(Debug)]
-struct RejectedOwnedData;
+struct RejectedOwnedData(crate::error::Error);
 
-impl Object<'_> for RejectedOwnedData {
+impl<'a> Object<'a> for RejectedOwnedData {
     fn type_name(&self) -> &'static str {
         "rejected owned render data"
     }
@@ -254,18 +279,45 @@ impl Object<'_> for RejectedOwnedData {
     }
 
     fn display(&self) -> crate::error::Result<String> {
-        Err(owned_data_depth_error())
+        Err(self.0.clone())
+    }
+
+    fn method(
+        &self,
+        _name: &str,
+        _args: Vec<Arg<'a, '_>>,
+    ) -> Option<crate::error::Result<Value<'a>>> {
+        Some(Err(self.0.clone()))
+    }
+
+    fn call(&self, _args: &[Value<'a>]) -> Option<crate::error::Result<Value<'a>>> {
+        Some(Err(self.0.clone()))
+    }
+
+    fn entries(&self, _limit: usize) -> crate::error::Result<Vec<(Value<'a>, Value<'a>)>> {
+        Err(self.0.clone())
     }
 }
 
 impl<'a> Value<'a> {
-    pub(crate) fn is_rejected_owned_data(&self) -> bool {
-        matches!(self, Self::Object(object) if object.as_any().is_some_and(|object| object.is::<RejectedOwnedData>()))
+    pub(crate) fn rejected_value(error: crate::error::Error) -> Self {
+        Self::object(RejectedOwnedData(error))
+    }
+
+    pub(crate) fn rejected_owned_error(&self) -> Option<crate::error::Error> {
+        match self {
+            Self::Object(object) => object
+                .as_any()
+                .and_then(|any| any.downcast_ref::<RejectedOwnedData>())
+                .map(|rejected| rejected.0.clone()),
+            _ => None,
+        }
     }
 
     pub(crate) fn reject_if_too_deep(&mut self) {
         if !self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
-            std::mem::replace(self, Self::object(RejectedOwnedData)).discard_deep_owned();
+            std::mem::replace(self, Self::rejected_value(owned_data_depth_error()))
+                .discard_deep_owned();
         }
     }
 
@@ -273,7 +325,7 @@ impl<'a> Value<'a> {
         if self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
             self.clone()
         } else {
-            Self::object(RejectedOwnedData)
+            Self::rejected_value(owned_data_depth_error())
         }
     }
 }
@@ -461,6 +513,470 @@ impl<'a> Value<'a> {
 
 pub(crate) fn expansion_error() -> crate::error::Error {
     LimitDiagnostic::Expansion.error(None)
+}
+
+/// Rebinds a `'static` value into a render-scoped lifetime for adapter handoff.
+#[doc(hidden)]
+pub fn __rebind_static_value<'a>(value: Value<'static>) -> crate::error::Result<Value<'a>> {
+    rebind_static_with_limits(value, None)
+}
+
+/// Rebinds a `'static` value map into a render-scoped lifetime for adapter handoff.
+#[doc(hidden)]
+pub fn __rebind_static_layer<'a>(values: ValueMap<'static>) -> crate::error::Result<ValueMap<'a>> {
+    if !values
+        .values()
+        .all(|value| value.owned_depth_within(MAX_OWNED_DATA_DEPTH))
+    {
+        Value::Map(values).discard_deep_owned();
+        return Err(owned_data_depth_error());
+    }
+    values
+        .into_iter()
+        .map(|(key, value)| Ok((key, rebind_static_depth(value, MAX_OWNED_DATA_DEPTH, None)?)))
+        .collect()
+}
+
+fn rebind_static_with_limits<'a>(
+    value: Value<'static>,
+    limits: Option<&crate::render::components::BagLimits>,
+) -> crate::error::Result<Value<'a>> {
+    if !value.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
+        value.discard_deep_owned();
+        return Err(owned_data_depth_error());
+    }
+    rebind_static_depth(value, MAX_OWNED_DATA_DEPTH, limits)
+}
+
+fn rebind_static_depth<'a>(
+    value: Value<'static>,
+    remaining: usize,
+    limits: Option<&crate::render::components::BagLimits>,
+) -> crate::error::Result<Value<'a>> {
+    Ok(match value {
+        Value::Null => Value::Null,
+        Value::Bool(value) => Value::Bool(value),
+        Value::Int(value) => Value::Int(value),
+        Value::Float(value) => Value::Float(value),
+        Value::Str(value) => Value::Str(value),
+        Value::Html(value) => Value::Html(value),
+        Value::Json(value) => Value::Json(value),
+        Value::List(items) => {
+            if remaining == 0 {
+                return Err(owned_data_depth_error());
+            }
+            Value::List(
+                items
+                    .into_iter()
+                    .map(|item| rebind_static_depth(item, remaining - 1, limits))
+                    .collect::<crate::error::Result<_>>()?,
+            )
+        }
+        Value::Map(fields) => {
+            if remaining == 0 {
+                return Err(owned_data_depth_error());
+            }
+            Value::Map(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| {
+                        Ok((key, rebind_static_depth(value, remaining - 1, limits)?))
+                    })
+                    .collect::<crate::error::Result<_>>()?,
+            )
+        }
+        Value::Object(object) => {
+            if let Some(any) = object.as_any() {
+                if let Some(bag) = any.downcast_ref::<crate::attributes::AttributeBag>() {
+                    if !bag.depth_within(remaining) {
+                        return Err(owned_data_depth_error());
+                    }
+                    return match limits {
+                        Some(limits) => {
+                            crate::render::components::bind_attribute_bag(bag, limits, remaining)
+                        }
+                        None => Ok(Value::object(bag.clone())),
+                    };
+                }
+                if let Some(bag) = any.downcast_ref::<crate::render::components::Bag>() {
+                    if !bag.0.depth_within(remaining) {
+                        return Err(owned_data_depth_error());
+                    }
+                    return match limits {
+                        Some(limits) => {
+                            crate::render::components::bind_attribute_bag(&bag.0, limits, remaining)
+                        }
+                        None => Ok(Value::object(bag.0.clone())),
+                    };
+                }
+                if let Some(wrapped) = any.downcast_ref::<StaticObject>() {
+                    return Ok(Value::object(StaticObject {
+                        inner: Rc::clone(&wrapped.inner),
+                        limits: limits.cloned().or_else(|| wrapped.limits.clone()),
+                    }));
+                }
+                if let Some(rejected) = any.downcast_ref::<RejectedOwnedData>() {
+                    return Err(rejected.0.clone());
+                }
+            }
+            Value::object(StaticObject {
+                inner: object,
+                limits: limits.cloned(),
+            })
+        }
+    })
+}
+
+pub(crate) fn bind_static_object<'a>(
+    object: &Rc<dyn Object<'a> + 'a>,
+    limits: &crate::render::components::BagLimits,
+) -> Option<Value<'a>> {
+    let wrapped = object.as_any()?.downcast_ref::<StaticObject>()?;
+    Some(Value::object(StaticObject {
+        inner: Rc::clone(&wrapped.inner),
+        limits: Some(limits.clone()),
+    }))
+}
+
+struct StaticDetacher<'l> {
+    remaining_expansion: usize,
+    remaining_bytes: usize,
+    limits: crate::library::CallLimits<'l>,
+}
+
+impl<'l> StaticDetacher<'l> {
+    fn new(limits: crate::library::CallLimits<'l>) -> Self {
+        Self {
+            remaining_expansion: limits.expansion,
+            remaining_bytes: limits.output,
+            limits,
+        }
+    }
+
+    fn depth(&self) -> usize {
+        self.limits.depth.min(MAX_OWNED_DATA_DEPTH)
+    }
+
+    fn charge_bytes(&mut self, bytes: usize) -> crate::error::Result<()> {
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| LimitDiagnostic::TextOutput.error(None))?;
+        Ok(())
+    }
+
+    fn charge_entries(&mut self, count: usize) -> crate::error::Result<()> {
+        self.remaining_expansion = self
+            .remaining_expansion
+            .checked_sub(count)
+            .ok_or_else(expansion_error)?;
+        if self.limits.shared_budget
+            && let Some(budget) = self.limits.work
+        {
+            budget.charge_expansion(count)?;
+        }
+        self.limits.charge_work(count)?;
+        Ok(())
+    }
+
+    fn meter_bag(
+        &mut self,
+        bag: &crate::attributes::AttributeBag,
+        remaining: usize,
+    ) -> crate::error::Result<()> {
+        let before = self.remaining_expansion;
+        bag.meter(
+            remaining,
+            &mut self.remaining_expansion,
+            Some(&mut self.remaining_bytes),
+            self.limits.work,
+            true,
+        )?;
+        let consumed = before - self.remaining_expansion;
+        if self.limits.shared_budget
+            && let Some(budget) = self.limits.work
+        {
+            budget.charge_expansion(consumed)?;
+        }
+        Ok(())
+    }
+
+    fn detach(
+        &mut self,
+        value: &Value<'_>,
+        remaining: usize,
+    ) -> crate::error::Result<Value<'static>> {
+        self.limits.charge_work(1)?;
+        Ok(match value {
+            Value::Null => Value::Null,
+            Value::Bool(value) => Value::Bool(*value),
+            Value::Int(value) => Value::Int(*value),
+            Value::Float(value) => Value::Float(*value),
+            Value::Str(value) => {
+                self.charge_bytes(value.len())?;
+                self.limits.charge_work(value.len())?;
+                Value::string(value.as_ref().to_owned())
+            }
+            Value::Html(value) => {
+                self.charge_bytes(value.len())?;
+                self.limits.charge_work(value.len())?;
+                Value::html(value.as_ref().to_owned())
+            }
+            Value::Json(value) => self.detach_json(value, remaining)?,
+            Value::List(items) => {
+                let next = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                self.charge_entries(items.len())?;
+                Value::List(
+                    items
+                        .iter()
+                        .map(|item| self.detach(item, next))
+                        .collect::<crate::error::Result<_>>()?,
+                )
+            }
+            Value::Map(fields) => {
+                let next = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                self.charge_entries(fields.len())?;
+                Value::Map(
+                    fields
+                        .iter()
+                        .map(|(key, value)| {
+                            self.charge_bytes(key.len())?;
+                            self.limits.charge_work(key.len())?;
+                            Ok((key.clone(), self.detach(value, next)?))
+                        })
+                        .collect::<crate::error::Result<_>>()?,
+                )
+            }
+            Value::Object(object) => {
+                if let Some(any) = object.as_any() {
+                    if let Some(bag) = any.downcast_ref::<crate::attributes::AttributeBag>() {
+                        self.meter_bag(bag, remaining)?;
+                        return Ok(Value::object(bag.clone()));
+                    }
+                    if let Some(bag) = any.downcast_ref::<crate::render::components::Bag>() {
+                        self.meter_bag(&bag.0, remaining)?;
+                        return Ok(Value::object(bag.0.clone()));
+                    }
+                    if let Some(wrapped) = any.downcast_ref::<StaticObject>() {
+                        return Ok(Value::Object(Rc::clone(&wrapped.inner)));
+                    }
+                    if let Some(rejected) = any.downcast_ref::<RejectedOwnedData>() {
+                        return Err(rejected.0.clone());
+                    }
+                }
+                return Err(crate::error::Error::new(
+                    crate::error::ErrorKind::Render,
+                    format!(
+                        "cannot pass render-scoped {} to a static native object",
+                        object.type_name()
+                    ),
+                    None,
+                ));
+            }
+        })
+    }
+
+    fn detach_json(
+        &mut self,
+        value: &serde_json::Value,
+        remaining: usize,
+    ) -> crate::error::Result<Value<'static>> {
+        Ok(match value {
+            serde_json::Value::Null => Value::Null,
+            serde_json::Value::Bool(value) => Value::Bool(*value),
+            serde_json::Value::Number(value) => value.as_i64().map_or_else(
+                || value.as_f64().map_or(Value::Null, Value::Float),
+                Value::Int,
+            ),
+            serde_json::Value::String(text) => {
+                self.charge_bytes(text.len())?;
+                self.limits.charge_work(text.len())?;
+                Value::string(text.clone())
+            }
+            serde_json::Value::Array(items) => {
+                let next = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                self.charge_entries(items.len())?;
+                Value::List(
+                    items
+                        .iter()
+                        .map(|item| {
+                            self.limits.charge_work(1)?;
+                            self.detach_json(item, next)
+                        })
+                        .collect::<crate::error::Result<_>>()?,
+                )
+            }
+            serde_json::Value::Object(fields) => {
+                let next = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                self.charge_entries(fields.len())?;
+                Value::Map(
+                    fields
+                        .iter()
+                        .map(|(key, value)| {
+                            self.charge_bytes(key.len())?;
+                            self.limits.charge_work(1 + key.len())?;
+                            Ok((key.clone(), self.detach_json(value, next)?))
+                        })
+                        .collect::<crate::error::Result<_>>()?,
+                )
+            }
+        })
+    }
+}
+
+fn detach_args<'a, 'c>(
+    inner: &Rc<dyn Object<'static> + 'static>,
+    name: &str,
+    args: Vec<Arg<'a, '_>>,
+    limits: crate::library::CallLimits<'_>,
+) -> crate::error::Result<Vec<Arg<'static, 'c>>> {
+    let mut detacher = StaticDetacher::new(limits);
+    let depth = detacher.depth();
+    let mut static_args = Vec::with_capacity(args.len());
+    for arg in args {
+        match arg {
+            Arg::Value(value) => static_args.push(Arg::Value(detacher.detach(&value, depth)?)),
+            Arg::Closure(_) => {
+                return Err(crate::error::Error::new(
+                    crate::error::ErrorKind::Render,
+                    format!(
+                        "cannot pass closure argument to static {} method `{name}`",
+                        inner.type_name()
+                    ),
+                    None,
+                ));
+            }
+        }
+    }
+    Ok(static_args)
+}
+
+#[derive(Debug)]
+struct StaticObject {
+    inner: Rc<dyn Object<'static> + 'static>,
+    limits: Option<crate::render::components::BagLimits>,
+}
+
+impl<'a> Object<'a> for StaticObject {
+    fn type_name(&self) -> &'static str {
+        self.inner.type_name()
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn field(&self, name: &str) -> Option<Value<'a>> {
+        let value = self.inner.field(name)?;
+        match rebind_static_with_limits(value, self.limits.as_ref()) {
+            Ok(value) => Some(value),
+            Err(error) => Some(Value::rejected_value(error)),
+        }
+    }
+
+    fn method(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+    ) -> Option<crate::error::Result<Value<'a>>> {
+        let bag_limits = self.limits.clone().unwrap_or_default();
+        let static_args = match detach_args(&self.inner, name, args, bag_limits.as_call_limits()) {
+            Ok(args) => args,
+            Err(error) => return Some(Err(error)),
+        };
+        self.inner.method(name, static_args).map(|result| {
+            result.and_then(|value| rebind_static_with_limits(value, self.limits.as_ref()))
+        })
+    }
+
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<crate::error::Result<Value<'a>>> {
+        let static_args = match detach_args(&self.inner, name, args, limits) {
+            Ok(args) => args,
+            Err(error) => return Some(Err(error)),
+        };
+        let bag_limits = if limits.work.is_some() {
+            crate::render::components::BagLimits::from_call_limits(limits)
+        } else {
+            self.limits
+                .clone()
+                .unwrap_or_else(|| crate::render::components::BagLimits::from_call_limits(limits))
+        };
+        self.inner
+            .method_with_limits(name, static_args, limits)
+            .map(|result| {
+                result.and_then(|value| rebind_static_with_limits(value, Some(&bag_limits)))
+            })
+    }
+
+    fn call(&self, args: &[Value<'a>]) -> Option<crate::error::Result<Value<'a>>> {
+        let bag_limits = self.limits.clone().unwrap_or_default();
+        let mut detacher = StaticDetacher::new(bag_limits.as_call_limits());
+        let depth = detacher.depth();
+        let mut static_args = Vec::with_capacity(args.len());
+        for arg in args {
+            match detacher.detach(arg, depth) {
+                Ok(value) => static_args.push(value),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        self.inner.call(&static_args).map(|result| {
+            result.and_then(|value| rebind_static_with_limits(value, self.limits.as_ref()))
+        })
+    }
+
+    fn is_callable(&self) -> bool {
+        self.inner.is_callable()
+    }
+
+    fn display(&self) -> crate::error::Result<String> {
+        self.inner.display()
+    }
+
+    fn display_text(&self) -> Option<&str> {
+        self.inner.display_text()
+    }
+
+    fn is_trusted_html(&self) -> bool {
+        self.inner.is_trusted_html()
+    }
+
+    fn entries(&self, limit: usize) -> crate::error::Result<Vec<(Value<'a>, Value<'a>)>> {
+        let raw = self.inner.entries(limit)?;
+        if !raw.iter().all(|(k, v)| {
+            k.owned_depth_within(MAX_OWNED_DATA_DEPTH) && v.owned_depth_within(MAX_OWNED_DATA_DEPTH)
+        }) {
+            for (k, v) in raw {
+                k.discard_deep_owned();
+                v.discard_deep_owned();
+            }
+            return Err(owned_data_depth_error());
+        }
+        raw.into_iter()
+            .map(|(k, v)| {
+                Ok((
+                    rebind_static_depth(k, MAX_OWNED_DATA_DEPTH, self.limits.as_ref())?,
+                    rebind_static_depth(v, MAX_OWNED_DATA_DEPTH, self.limits.as_ref())?,
+                ))
+            })
+            .collect()
+    }
+
+    fn json_kind(&self) -> crate::encode::JsonKind<'_> {
+        self.inner.json_kind()
+    }
 }
 
 impl crate::encode::JsonValue for Value<'_> {

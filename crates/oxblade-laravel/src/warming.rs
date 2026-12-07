@@ -1,15 +1,20 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::hash_map::RandomState,
+    hash::{BuildHasher as _, Hasher as _},
     path::Path,
     rc::Rc,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use laravel::{
     context::Context,
+    embed::Embedded,
     view::{Template, view},
 };
-use laravel_core::{context::Internals, embed::Embedded};
 
 use crate::{
     fail,
@@ -30,21 +35,32 @@ struct WarmupView {
     name: String,
 }
 
-fn warmup_view() -> Option<&'static WarmupView> {
-    static VIEW: OnceLock<Option<WarmupView>> = OnceLock::new();
-    VIEW.get_or_init(|| {
-        let nonce = laravel_core::str::try_random(32).ok()?;
-        let namespace = format!("oxblade-warm-{nonce}\0");
-        let name = format!("{namespace}::{STEM}");
-        Some(WarmupView { namespace, name })
-    })
-    .as_ref()
+fn warmup_nonce() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let mut hasher = blake3::Hasher::new();
+    for _ in 0..2 {
+        let state = RandomState::new();
+        hasher.update(&state.build_hasher().finish().to_le_bytes());
+    }
+    hasher.update(&std::process::id().to_le_bytes());
+    hasher.update(&COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    hasher.finalize().to_hex().as_str()[..32].to_owned()
 }
 
-pub(crate) fn namespace() -> Option<&'static str> {
+fn warmup_view() -> &'static WarmupView {
+    static VIEW: OnceLock<WarmupView> = OnceLock::new();
+    VIEW.get_or_init(|| {
+        let nonce = warmup_nonce();
+        let namespace = format!("oxblade-warm-{nonce}\0");
+        let name = format!("{namespace}::{STEM}");
+        WarmupView { namespace, name }
+    })
+}
+
+pub(crate) fn namespace() -> &'static str {
     // Laravel 0.2 accepts NUL in logical names but the OS rejects it in both
     // override paths and source-directory paths, including in debug mode.
-    Some(warmup_view()?.namespace.as_str())
+    warmup_view().namespace.as_str()
 }
 
 const REPLACED: &str = "Blade warm-up view was replaced";
@@ -72,7 +88,7 @@ pub(crate) fn claim(
     registration: &RegisteredBlade,
     template: &Template<'_>,
 ) -> laravel::Result<Option<Rc<Cell<bool>>>> {
-    if !warmup_view().is_some_and(|warmup| warmup.name == template.name()) {
+    if warmup_view().name != template.name() {
         return Ok(None);
     }
     if template.path() != Path::new(DIRECTORY).join(FILE) {
@@ -125,8 +141,7 @@ pub fn warm() -> laravel::Result<()> {
     if registration.finder().is_some() {
         return Ok(());
     }
-    let warmup = warmup_view()
-        .ok_or_else(|| fail("could not initialize the internal Blade warm-up view"))?;
+    let warmup = warmup_view();
     let view = view(warmup.name.as_str(), ());
     let captured = Rc::new(Cell::new(false));
     let attempt = Attempt {
@@ -137,7 +152,7 @@ pub fn warm() -> laravel::Result<()> {
     let _restore = RestoreAttempt(ATTEMPT.with(|slot| slot.replace(Some(attempt))));
     // Laravel cannot target an exact engine: even explicit suffixes use its
     // extension priority. The per-call acknowledgement proves who rendered it.
-    let result = context.of_application().sync_scope(|| view.render());
+    let result = crate::core_compat::in_fresh_application_context(&context, || view.render());
     if !captured.get() {
         return Err(match result {
             Ok(_) => fail(NOT_RENDERED),

@@ -18,6 +18,7 @@ fn public(visibility: &Visibility) -> bool {
 fn render_entry(signature: &Signature) -> bool {
     let name = signature.ident.to_string();
     name.starts_with("render")
+        || name.starts_with("__adapter_render")
         || matches!(
             name.as_str(),
             "nest"

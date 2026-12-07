@@ -19,6 +19,7 @@ pub struct CallLimits<'b> {
     pub(crate) expansion: usize,
     pub(crate) depth: usize,
     pub(crate) work: Option<&'b crate::engine::RenderBudget>,
+    pub(crate) shared_budget: bool,
 }
 
 impl Default for CallLimits<'_> {
@@ -28,6 +29,7 @@ impl Default for CallLimits<'_> {
             expansion: 100_000,
             depth: 64,
             work: None,
+            shared_budget: false,
         }
     }
 }

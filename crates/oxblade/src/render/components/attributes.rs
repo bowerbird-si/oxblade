@@ -1,7 +1,6 @@
 use crate::{
     attributes::{
-        AttributeBag, AttributeError, AttributeValue, Attributes, sanitize_component_attribute,
-        validate_name,
+        AttributeBag, AttributeValue, Attributes, sanitize_component_attribute, validate_name,
     },
     encode::{JsonKind, JsonValue},
     engine::RenderBudget,
@@ -14,28 +13,444 @@ use crate::{
 use super::super::directives::css_value;
 
 #[derive(Clone, Debug)]
-pub(super) struct Bag(pub(super) AttributeBag, pub(super) BagLimits);
+pub(crate) struct Bag(pub(crate) AttributeBag, pub(crate) BagLimits);
 
 impl Bag {
-    fn html(&self, bag: &AttributeBag) -> Result<String> {
-        bag.to_html_bounded(self.1.output_limit()).map_err(|error| {
-            if error == AttributeError::OutputLimit {
-                LimitDiagnostic::AttributeOutput.error(None)
-            } else {
-                fault(error.to_string())
-            }
-        })
-    }
-
-    fn with_bag<'a>(&self, bag: AttributeBag) -> Value<'a> {
-        Value::object(Self(bag, self.1.clone()))
-    }
-
     pub(super) fn extract<'b>(value: &'b Value<'_>) -> Option<&'b AttributeBag> {
         let Value::Object(object) = value else {
             return None;
         };
-        object.as_any()?.downcast_ref::<Self>().map(|bag| &bag.0)
+        let any = object.as_any()?;
+        any.downcast_ref::<Self>()
+            .map(|bag| &bag.0)
+            .or_else(|| any.downcast_ref::<AttributeBag>())
+    }
+}
+
+pub(crate) fn is_unbound_attribute_bag(value: &Value<'_>) -> bool {
+    matches!(
+        value,
+        Value::Object(object)
+            if object
+                .as_any()
+                .is_some_and(|any| any.is::<AttributeBag>())
+    )
+}
+
+pub(crate) fn bag_entry_len(value: &Value<'_>) -> Option<usize> {
+    Bag::extract(value).map(|bag| bag.all().len())
+}
+
+pub(crate) fn check_bag_budget(
+    bag: &AttributeBag,
+    limits: &BagLimits,
+    remaining: usize,
+) -> Result<()> {
+    let mut expansion = limits.expansion_limit();
+    bag.meter(remaining, &mut expansion, None, Some(&limits.budget), true)
+}
+
+pub(crate) fn bind_attribute_bag<'a>(
+    bag: &AttributeBag,
+    limits: &BagLimits,
+    remaining: usize,
+) -> Result<Value<'a>> {
+    check_bag_budget(bag, limits, remaining)?;
+    Ok(Value::object(Bag(bag.clone(), limits.clone())))
+}
+
+pub(crate) fn bind_attribute_bags_checked<'a>(
+    value: &mut Value<'a>,
+    limits: &BagLimits,
+) -> Result<()> {
+    bind_attribute_bags_checked_depth(value, limits, crate::value::MAX_OWNED_DATA_DEPTH)
+}
+
+fn bind_attribute_bags_checked_depth<'a>(
+    value: &mut Value<'a>,
+    limits: &BagLimits,
+    remaining: usize,
+) -> Result<()> {
+    match value {
+        Value::Object(object) => {
+            if let Some(any) = object.as_any() {
+                if let Some(bag) = any.downcast_ref::<AttributeBag>() {
+                    *value = bind_attribute_bag(bag, limits, remaining)?;
+                    return Ok(());
+                }
+                if let Some(bag) = any.downcast_ref::<Bag>() {
+                    *value = bind_attribute_bag(&bag.0, limits, remaining)?;
+                    return Ok(());
+                }
+            }
+            if let Some(rebound) = crate::value::bind_static_object(object, limits) {
+                *value = rebound;
+            }
+        }
+        Value::List(items) => {
+            let next = remaining
+                .checked_sub(1)
+                .ok_or_else(crate::value::owned_data_depth_error)?;
+            for item in items {
+                bind_attribute_bags_checked_depth(item, limits, next)?;
+            }
+        }
+        Value::Map(fields) => {
+            let next = remaining
+                .checked_sub(1)
+                .ok_or_else(crate::value::owned_data_depth_error)?;
+            for item in fields.values_mut() {
+                bind_attribute_bags_checked_depth(item, limits, next)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn bind_attribute_bags_infallible<'a>(value: &mut Value<'a>, limits: &BagLimits) {
+    bind_attribute_bags_infallible_depth(value, limits, crate::value::MAX_OWNED_DATA_DEPTH);
+}
+
+fn bind_attribute_bags_infallible_depth<'a>(
+    value: &mut Value<'a>,
+    limits: &BagLimits,
+    remaining: usize,
+) {
+    match value {
+        Value::Object(object) => {
+            if let Some(any) = object.as_any() {
+                if let Some(bag) = any.downcast_ref::<AttributeBag>() {
+                    *value = match bind_attribute_bag(bag, limits, remaining) {
+                        Ok(bound) => bound,
+                        Err(error) => Value::rejected_value(error),
+                    };
+                    return;
+                }
+                if let Some(bag) = any.downcast_ref::<Bag>() {
+                    *value = match bind_attribute_bag(&bag.0, limits, remaining) {
+                        Ok(bound) => bound,
+                        Err(error) => Value::rejected_value(error),
+                    };
+                    return;
+                }
+            }
+            if let Some(rebound) = crate::value::bind_static_object(object, limits) {
+                *value = rebound;
+            }
+        }
+        Value::List(items) => {
+            let Some(next) = remaining.checked_sub(1) else {
+                std::mem::replace(
+                    value,
+                    Value::rejected_value(crate::value::owned_data_depth_error()),
+                )
+                .discard_deep_owned();
+                return;
+            };
+            for item in items {
+                bind_attribute_bags_infallible_depth(item, limits, next);
+            }
+        }
+        Value::Map(fields) => {
+            let Some(next) = remaining.checked_sub(1) else {
+                std::mem::replace(
+                    value,
+                    Value::rejected_value(crate::value::owned_data_depth_error()),
+                )
+                .discard_deep_owned();
+                return;
+            };
+            for item in fields.values_mut() {
+                bind_attribute_bags_infallible_depth(item, limits, next);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn bag_html(bag: &AttributeBag, limits: &BagLimits) -> Result<String> {
+    let html = bag.to_html_metered(
+        limits.output_limit(),
+        limits.expansion_limit(),
+        Some(&limits.budget),
+    )?;
+    limits.charge_expansion(bag.all().len())?;
+    Ok(html)
+}
+
+fn bag_field<'a>(bag: &AttributeBag, limits: &BagLimits, name: &str) -> Option<Value<'a>> {
+    let value = bag.get(name)?;
+    let mut remaining = limits.expansion_limit();
+    Some(
+        match value_from_attribute_metered(
+            value,
+            limits,
+            crate::value::MAX_OWNED_DATA_DEPTH,
+            &mut remaining,
+        ) {
+            Ok(value) => value,
+            Err(error) => Value::rejected_value(error),
+        },
+    )
+}
+
+fn dispatch_bag_call<'a>(
+    bag: &AttributeBag,
+    limits: &BagLimits,
+    args: &[Value<'a>],
+) -> Option<Result<Value<'a>>> {
+    Some((|| {
+        limits.budget.charge_work(bag.all().len())?;
+        let defaults = match args {
+            [] => Attributes::new(),
+            [value] => limits.converter().map(value, None)?,
+            _ => return Err(fault("attribute bag invocation accepts an optional map")),
+        };
+        let bag = bag
+            .merge(&defaults, true)
+            .map_err(|error| fault(error.to_string()))?;
+        bag_html(&bag, limits).map(Value::html)
+    })())
+}
+
+// Single method dispatcher shared by `Bag` and `AttributeBag` so future custom bag methods
+// extend one path without diverging behavior between component bags and injected top-level bags.
+fn dispatch_bag_method<'a>(
+    bag: &AttributeBag,
+    limits: &BagLimits,
+    name: &str,
+    mut args: Vec<Arg<'a, '_>>,
+) -> Option<Result<Value<'a>>> {
+    let with_bag = |bag: AttributeBag| Value::object(Bag(bag, limits.clone()));
+    let mut method = || {
+        Ok(match (name, args.as_mut_slice()) {
+            ("class" | "style", [Arg::Value(items)]) => {
+                limits.budget.charge_work(bag.all().len())?;
+                let css = css_value(items, name == "class", limits.output_limit(), |value| {
+                    limits.entries(value)
+                })?;
+                let defaults = [(name.to_owned(), AttributeValue::Text(css))].into();
+                with_bag(
+                    bag.merge(&defaults, true)
+                        .map_err(|err| fault(err.to_string()))?,
+                )
+            }
+            ("merge", []) => {
+                limits.budget.charge_work(bag.all().len())?;
+                with_bag(
+                    bag.merge(&Attributes::new(), true)
+                        .map_err(|error| fault(error.to_string()))?,
+                )
+            }
+            ("merge", [Arg::Value(defaults), rest @ ..]) => {
+                limits.budget.charge_work(bag.all().len())?;
+                let defaults = limits.converter().map(defaults, None)?;
+                let escape = match rest {
+                    [] => true,
+                    [Arg::Value(value)] => boolean(value)?,
+                    _ => return Err(fault("merge accepts a map and an optional escape flag")),
+                };
+                with_bag(
+                    bag.merge(&defaults, escape)
+                        .map_err(|err| fault(err.to_string()))?,
+                )
+            }
+            (
+                "only"
+                | "except"
+                | "only_props"
+                | "except_props"
+                | "where_starts_with"
+                | "where_doesnt_start_with"
+                | "that_start_with"
+                | "has"
+                | "has_any"
+                | "missing",
+                [Arg::Value(names)],
+            ) => {
+                if names.is_null() && matches!(name, "only" | "except") {
+                    limits.budget.charge_work(bag.all().len())?;
+                    return Ok(with_bag(bag.clone()));
+                }
+                let keys = if matches!(name, "only_props" | "except_props")
+                    && names.type_name() == "map"
+                {
+                    limits
+                        .entries(names)?
+                        .into_iter()
+                        .map(|(key, _)| string(&key).map(str::to_owned))
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    limits.keys(names)?
+                };
+                limits.budget.charge_work(bag.all().len())?;
+                let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
+                let filtered = match name {
+                    "only" => bag.only(&keys),
+                    "except" => bag.except(&keys),
+                    "only_props" => bag.only_props(&keys),
+                    "except_props" => bag.except_props(&keys),
+                    "where_starts_with" | "that_start_with" => bag.where_starts_with(&keys),
+                    "where_doesnt_start_with" => bag.where_doesnt_start_with(&keys),
+                    "has" => return Ok(Value::Bool(bag.has(&keys))),
+                    "has_any" => return Ok(Value::Bool(bag.has_any(&keys))),
+                    _ => return Ok(Value::Bool(bag.missing(&keys))),
+                };
+                with_bag(filtered)
+            }
+            ("get", [Arg::Value(field), rest @ ..]) => {
+                read_metered(bag.get(string(field)?), rest, limits)?
+            }
+            ("first", rest) => read_metered(bag.first(), rest, limits)?,
+            ("offset_exists", [Arg::Value(field)]) => {
+                Value::Bool(bag.offset_exists(string(field)?))
+            }
+            ("offset_get", [Arg::Value(field)]) => {
+                read_metered(bag.offset_get(string(field)?), &mut [], limits)?
+            }
+            ("set_attributes", [Arg::Value(value)]) => with_bag(limits.replacement_bag(value)?),
+            ("offset_set", [Arg::Value(field), Arg::Value(value)]) => {
+                limits.budget.charge_work(bag.all().len())?;
+                let mut next = bag.clone();
+                next.offset_set(
+                    attribute_name(string(field)?)?,
+                    sanitize_component_attribute(limits.converter().value(value, limits.depth)?),
+                );
+                with_bag(next)
+            }
+            ("offset_unset", [Arg::Value(field)]) => {
+                limits.budget.charge_work(bag.all().len())?;
+                let mut next = bag.clone();
+                next.offset_unset(string(field)?);
+                with_bag(next)
+            }
+            ("prepends", [Arg::Value(value)]) => {
+                let value = bag.prepends(limits.converter().value(value, limits.depth)?);
+                if !value.depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
+                    return Err(crate::library::data_depth_error());
+                }
+                Value::object(Prepend(value))
+            }
+            ("is_empty" | "is_not_empty", []) => {
+                let empty = bag_html(bag, limits)?.is_empty();
+                Value::Bool(empty == (name == "is_empty"))
+            }
+            ("to_html", []) => Value::html(bag_html(bag, limits)?),
+            ("get_attributes" | "all" | "to_array" | "json_serialize" | "get_iterator", []) => {
+                attributes_map_bounded(bag.all(), limits)?
+            }
+            ("all", [Arg::Value(keys)]) => {
+                if keys.is_null() {
+                    return attributes_map_bounded(bag.all(), limits);
+                }
+                let keys = limits.keys(keys)?;
+                limits.budget.charge_work(bag.all().len())?;
+                let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
+                attributes_map_bounded(&bag.all_for(&keys), limits)?
+            }
+            ("when" | "unless", [condition, Arg::Closure(yes), rest @ ..]) => {
+                let bound = with_bag(bag.clone());
+                let test = match condition {
+                    Arg::Value(value) => value.clone(),
+                    Arg::Closure(predicate) => predicate.call(std::slice::from_ref(&bound))?,
+                };
+                let callback = match (boolean(&test)? == (name == "when"), rest) {
+                    (true, [] | [Arg::Closure(_)]) => Some(yes),
+                    (false, [Arg::Closure(no)]) => Some(no),
+                    (false, []) => None,
+                    _ => {
+                        return Err(fault("when and unless accept an optional fallback closure"));
+                    }
+                };
+                if let Some(callback) = callback {
+                    let value = callback.call(&[bound.clone(), test])?;
+                    if !value.is_null() {
+                        return Ok(value);
+                    }
+                }
+                bound
+            }
+            ("filter", [Arg::Closure(callback)]) => {
+                limits.budget.charge_work(bag.all().len())?;
+                if bag.all().len() > limits.expansion_limit() {
+                    return Err(expansion_error());
+                }
+                let mut filtered = Attributes::new();
+                for (field, value) in bag {
+                    limits.budget.charge_work(1 + field.len())?;
+                    let mut remaining = limits.expansion_limit();
+                    let arg = value_from_attribute_metered(
+                        value,
+                        limits,
+                        crate::value::MAX_OWNED_DATA_DEPTH,
+                        &mut remaining,
+                    )?;
+                    if boolean(&callback.call(&[arg, Value::string(field.clone())])?)? {
+                        filtered.insert(field.clone(), value.clone());
+                    }
+                }
+                with_bag(AttributeBag::new(filtered))
+            }
+            _ => return Err(fault(format!("invalid attribute bag method `{name}`"))),
+        })
+    };
+    Some(method())
+}
+
+impl<'a> Object<'a> for AttributeBag {
+    fn type_name(&self) -> &'static str {
+        "attribute bag"
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn display(&self) -> Result<String> {
+        bag_html(self, &BagLimits::default())
+    }
+
+    fn is_trusted_html(&self) -> bool {
+        true
+    }
+
+    fn json_kind(&self) -> JsonKind<'_> {
+        JsonValue::json_kind(self)
+    }
+
+    fn field(&self, name: &str) -> Option<Value<'a>> {
+        bag_field(self, &BagLimits::default(), name)
+    }
+
+    fn call(&self, args: &[Value<'a>]) -> Option<Result<Value<'a>>> {
+        let limits = BagLimits::default();
+        if let Err(error) = check_bag_budget(self, &limits, crate::value::MAX_OWNED_DATA_DEPTH) {
+            return Some(Err(error));
+        }
+        dispatch_bag_call(self, &limits, args)
+    }
+
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        let limits = BagLimits::default();
+        if let Err(error) = check_bag_budget(self, &limits, crate::value::MAX_OWNED_DATA_DEPTH) {
+            return Some(Err(error));
+        }
+        dispatch_bag_method(self, &limits, name, args)
+    }
+
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
+        let bag_limits = BagLimits::from_call_limits(limits);
+        if let Err(error) = check_bag_budget(self, &bag_limits, crate::value::MAX_OWNED_DATA_DEPTH)
+        {
+            return Some(Err(error));
+        }
+        dispatch_bag_method(self, &bag_limits, name, args)
     }
 }
 
@@ -59,205 +474,51 @@ impl<'a> Object<'a> for Bag {
         Some(self)
     }
     fn display(&self) -> Result<String> {
-        self.html(&self.0)
+        bag_html(&self.0, &self.1)
     }
     fn is_trusted_html(&self) -> bool {
         true
     }
     fn json_kind(&self) -> JsonKind<'_> {
-        self.0.json_kind()
+        JsonValue::json_kind(&self.0)
     }
     fn field(&self, name: &str) -> Option<Value<'a>> {
-        self.0.get(name).map(value_from_attribute)
+        bag_field(&self.0, &self.1, name)
     }
 
     fn call(&self, args: &[Value<'a>]) -> Option<Result<Value<'a>>> {
-        Some((|| {
-            let defaults = match args {
-                [] => Attributes::new(),
-                [value] => self.1.converter().map(value, None)?,
-                _ => return Err(fault("attribute bag invocation accepts an optional map")),
-            };
-            let bag = self
-                .0
-                .merge(&defaults, true)
-                .map_err(|error| fault(error.to_string()))?;
-            self.html(&bag).map(Value::html)
-        })())
+        dispatch_bag_call(&self.0, &self.1, args)
     }
 
-    fn method(&self, name: &str, mut args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
-        let mut method = || {
-            Ok(match (name, args.as_mut_slice()) {
-                ("class" | "style", [Arg::Value(items)]) => {
-                    let css = css_value(items, name == "class", self.1.output_limit(), |value| {
-                        self.1.entries(value)
-                    })?;
-                    let defaults = [(name.to_owned(), AttributeValue::Text(css))].into();
-                    self.with_bag(
-                        self.0
-                            .merge(&defaults, true)
-                            .map_err(|err| fault(err.to_string()))?,
-                    )
-                }
-                ("merge", []) => self.with_bag(
-                    self.0
-                        .merge(&Attributes::new(), true)
-                        .map_err(|error| fault(error.to_string()))?,
-                ),
-                ("merge", [Arg::Value(defaults), rest @ ..]) => {
-                    let defaults = self.1.converter().map(defaults, None)?;
-                    let escape = match rest {
-                        [] => true,
-                        [Arg::Value(value)] => boolean(value)?,
-                        _ => return Err(fault("merge accepts a map and an optional escape flag")),
-                    };
-                    self.with_bag(
-                        self.0
-                            .merge(&defaults, escape)
-                            .map_err(|err| fault(err.to_string()))?,
-                    )
-                }
-                (
-                    "only"
-                    | "except"
-                    | "only_props"
-                    | "except_props"
-                    | "where_starts_with"
-                    | "where_doesnt_start_with"
-                    | "that_start_with"
-                    | "has"
-                    | "has_any"
-                    | "missing",
-                    [Arg::Value(names)],
-                ) => {
-                    if names.is_null() && matches!(name, "only" | "except") {
-                        return Ok(Value::object(self.clone()));
-                    }
-                    let keys = if matches!(name, "only_props" | "except_props")
-                        && names.type_name() == "map"
-                    {
-                        self.1
-                            .entries(names)?
-                            .into_iter()
-                            .map(|(key, _)| string(&key).map(str::to_owned))
-                            .collect::<Result<Vec<_>>>()?
-                    } else {
-                        self.1.keys(names)?
-                    };
-                    let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
-                    let bag = match name {
-                        "only" => self.0.only(&keys),
-                        "except" => self.0.except(&keys),
-                        "only_props" => self.0.only_props(&keys),
-                        "except_props" => self.0.except_props(&keys),
-                        "where_starts_with" | "that_start_with" => self.0.where_starts_with(&keys),
-                        "where_doesnt_start_with" => self.0.where_doesnt_start_with(&keys),
-                        "has" => return Ok(Value::Bool(self.0.has(&keys))),
-                        "has_any" => return Ok(Value::Bool(self.0.has_any(&keys))),
-                        _ => return Ok(Value::Bool(self.0.missing(&keys))),
-                    };
-                    self.with_bag(bag)
-                }
-                ("get", [Arg::Value(field), rest @ ..]) => read(self.0.get(string(field)?), rest)?,
-                ("first", rest) => read(self.0.first(), rest)?,
-                ("offset_exists", [Arg::Value(field)]) => {
-                    Value::Bool(self.0.offset_exists(string(field)?))
-                }
-                ("offset_get", [Arg::Value(field)]) => {
-                    read(self.0.offset_get(string(field)?), &mut [])?
-                }
-                ("set_attributes", [Arg::Value(value)]) => {
-                    self.with_bag(self.1.replacement_bag(value)?)
-                }
-                ("offset_set", [Arg::Value(field), Arg::Value(value)]) => {
-                    let mut bag = self.0.clone();
-                    bag.offset_set(
-                        attribute_name(string(field)?)?,
-                        sanitize_component_attribute(
-                            self.1.converter().value(value, self.1.depth)?,
-                        ),
-                    );
-                    self.with_bag(bag)
-                }
-                ("offset_unset", [Arg::Value(field)]) => {
-                    let mut bag = self.0.clone();
-                    bag.offset_unset(string(field)?);
-                    self.with_bag(bag)
-                }
-                ("prepends", [Arg::Value(value)]) => {
-                    let value = self
-                        .0
-                        .prepends(self.1.converter().value(value, self.1.depth)?);
-                    if !value.depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
-                        return Err(crate::library::data_depth_error());
-                    }
-                    Value::object(Prepend(value))
-                }
-                ("is_empty" | "is_not_empty", []) => {
-                    let empty = self.html(&self.0)?.is_empty();
-                    Value::Bool(empty == (name == "is_empty"))
-                }
-                ("to_html", []) => Value::html(self.display()?),
-                ("get_attributes" | "all" | "to_array" | "json_serialize" | "get_iterator", []) => {
-                    attributes_map(self.0.all())
-                }
-                ("all", [Arg::Value(keys)]) => {
-                    if keys.is_null() {
-                        return Ok(attributes_map(self.0.all()));
-                    }
-                    let keys = self.1.keys(keys)?;
-                    let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
-                    attributes_map(&self.0.all_for(&keys))
-                }
-                ("when" | "unless", [condition, Arg::Closure(yes), rest @ ..]) => {
-                    let bag = Value::object(self.clone());
-                    let test = match condition {
-                        Arg::Value(value) => value.clone(),
-                        Arg::Closure(predicate) => predicate.call(std::slice::from_ref(&bag))?,
-                    };
-                    let callback = match (boolean(&test)? == (name == "when"), rest) {
-                        (true, [] | [Arg::Closure(_)]) => Some(yes),
-                        (false, [Arg::Closure(no)]) => Some(no),
-                        (false, []) => None,
-                        _ => {
-                            return Err(fault(
-                                "when and unless accept an optional fallback closure",
-                            ));
-                        }
-                    };
-                    if let Some(callback) = callback {
-                        let value = callback.call(&[bag.clone(), test])?;
-                        if !value.is_null() {
-                            return Ok(value);
-                        }
-                    }
-                    bag
-                }
-                ("filter", [Arg::Closure(callback)]) => {
-                    let mut filtered = Attributes::new();
-                    for (field, value) in &self.0 {
-                        if boolean(
-                            &callback.call(&[
-                                value_from_attribute(value),
-                                Value::string(field.clone()),
-                            ])?,
-                        )? {
-                            filtered.insert(field.clone(), value.clone());
-                        }
-                    }
-                    self.with_bag(AttributeBag::new(filtered))
-                }
-                _ => return Err(fault(format!("invalid attribute bag method `{name}`"))),
-            })
-        };
-        Some(method())
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        dispatch_bag_method(&self.0, &self.1, name, args)
+    }
+
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        _limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
+        dispatch_bag_method(&self.0, &self.1, name, args)
     }
 }
 
-fn read<'a>(value: Option<&AttributeValue>, args: &mut [Arg<'a, '_>]) -> Result<Value<'a>> {
+fn read_metered<'a>(
+    value: Option<&AttributeValue>,
+    args: &mut [Arg<'a, '_>],
+    limits: &BagLimits,
+) -> Result<Value<'a>> {
     match (value, args) {
-        (Some(value), [] | [_]) => Ok(value_from_attribute(value)),
+        (Some(value), [] | [_]) => {
+            let mut remaining = limits.expansion_limit();
+            value_from_attribute_metered(
+                value,
+                limits,
+                crate::value::MAX_OWNED_DATA_DEPTH,
+                &mut remaining,
+            )
+        }
         (None, []) => Ok(Value::Null),
         (None, [Arg::Value(value)]) => Ok(value.clone()),
         (None, [Arg::Closure(fallback)]) => fallback.call(&[]),
@@ -265,13 +526,79 @@ fn read<'a>(value: Option<&AttributeValue>, args: &mut [Arg<'a, '_>]) -> Result<
     }
 }
 
-fn attributes_map<'a>(values: &Attributes) -> Value<'a> {
-    Value::Map(
-        values
-            .iter()
-            .map(|(key, value)| (key.clone(), value_from_attribute(value)))
-            .collect(),
+fn attributes_map_bounded<'a>(values: &Attributes, limits: &BagLimits) -> Result<Value<'a>> {
+    let mut remaining = limits.expansion_limit();
+    attributes_map_depth(
+        values,
+        limits,
+        crate::value::MAX_OWNED_DATA_DEPTH,
+        &mut remaining,
     )
+}
+
+fn attributes_map_depth<'a>(
+    values: &Attributes,
+    limits: &BagLimits,
+    depth: usize,
+    remaining: &mut usize,
+) -> Result<Value<'a>> {
+    *remaining = remaining
+        .checked_sub(values.len())
+        .ok_or_else(expansion_error)?;
+    limits.charge_expansion(values.len())?;
+    let mut map = crate::value::ValueMap::with_capacity(values.len());
+    for (key, value) in values {
+        limits.budget.charge_work(1 + key.len())?;
+        map.insert(
+            key.clone(),
+            value_from_attribute_metered(value, limits, depth, remaining)?,
+        );
+    }
+    Ok(Value::Map(map))
+}
+
+fn value_from_attribute_metered<'a>(
+    value: &AttributeValue,
+    limits: &BagLimits,
+    depth: usize,
+    remaining: &mut usize,
+) -> Result<Value<'a>> {
+    Ok(match value {
+        AttributeValue::Null => Value::Null,
+        AttributeValue::Bool(value) => Value::Bool(*value),
+        AttributeValue::Integer(value) => Value::Int(*value),
+        AttributeValue::Float(value) => Value::Float(*value),
+        AttributeValue::Text(value)
+        | AttributeValue::Stringable(value)
+        | AttributeValue::Escapable { text: value, .. } => {
+            limits.budget.charge_work(value.len())?;
+            Value::string(value.clone())
+        }
+        AttributeValue::Html(value) => {
+            limits.budget.charge_work(value.len())?;
+            Value::html(value.clone())
+        }
+        AttributeValue::Prepended(_) => {
+            if !value.depth_within(depth) {
+                return Err(crate::value::owned_data_depth_error());
+            }
+            crate::attributes::meter_attribute_value(
+                value,
+                depth,
+                remaining,
+                None,
+                Some(&limits.budget),
+                true,
+            )?;
+            Value::object(Prepend(value.clone()))
+        }
+        AttributeValue::Array(values) => {
+            let next_depth = depth
+                .checked_sub(1)
+                .ok_or_else(crate::value::owned_data_depth_error)?;
+            attributes_map_depth(values, limits, next_depth, remaining)?
+        }
+    })
 }
 
 pub(super) fn attribute_name(name: &str) -> Result<&str> {
@@ -280,21 +607,64 @@ pub(super) fn attribute_name(name: &str) -> Result<&str> {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct BagLimits {
+pub(crate) struct BagLimits {
     expansion: usize,
     depth: usize,
     budget: RenderBudget,
     shared_budget: bool,
 }
 
+impl Default for BagLimits {
+    fn default() -> Self {
+        let limits = crate::engine::Limits::default();
+        Self {
+            expansion: limits.expansion,
+            depth: limits.depth.min(crate::value::MAX_OWNED_DATA_DEPTH),
+            budget: RenderBudget::new(limits),
+            shared_budget: false,
+        }
+    }
+}
+
 impl BagLimits {
-    pub(super) fn new(eval: &Evaluator<'_>) -> Self {
+    pub(crate) fn new(eval: &Evaluator<'_>) -> Self {
         let limits = eval.call_limits();
         Self {
             expansion: limits.expansion,
             depth: limits.depth.min(crate::value::MAX_OWNED_DATA_DEPTH),
             budget: eval.budget().clone(),
             shared_budget: eval.has_shared_budget(),
+        }
+    }
+
+    pub(crate) fn from_call_limits(limits: crate::library::CallLimits<'_>) -> Self {
+        let (budget, shared_budget) = match limits.work {
+            Some(budget) => (budget.clone(), limits.shared_budget),
+            None => (
+                RenderBudget::new(crate::engine::Limits {
+                    output: limits.output,
+                    expansion: limits.expansion,
+                    depth: limits.depth,
+                    ..crate::engine::Limits::default()
+                }),
+                false,
+            ),
+        };
+        Self {
+            expansion: limits.expansion,
+            depth: limits.depth.min(crate::value::MAX_OWNED_DATA_DEPTH),
+            budget,
+            shared_budget,
+        }
+    }
+
+    pub(crate) fn as_call_limits(&self) -> crate::library::CallLimits<'_> {
+        crate::library::CallLimits {
+            output: self.output_limit(),
+            expansion: self.expansion_limit(),
+            depth: self.depth,
+            work: Some(&self.budget),
+            shared_budget: self.shared_budget,
         }
     }
 

@@ -965,6 +965,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade-laravel/src/nested.rs render_region_with_request` | Clean value |
 | `crates/oxblade-laravel/src/nested.rs render_view_marked_with_request` | Typed view emitter |
 | `crates/oxblade-laravel/src/nested.rs render_view_with_request` | Clean value |
+| `crates/oxblade-laravel/src/nested.rs render_view_with_request_and_values` | Clean value |
 | `crates/oxblade-laravel/src/pagination/integration.rs PaginationRuntime::render_links` | Clean value |
 | `crates/oxblade-laravel/src/recipe.rs into_response_with_extension` | Explicit response with an invocation-local attachment |
 | `crates/oxblade-laravel/src/recipe.rs <IntoResponse for RecordedView>::into_response` | Explicit response boundary |
@@ -982,6 +983,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade-mail/src/text.rs render_text` | Clean value |
 | `crates/oxblade/src/check/diagnostics.rs render` | Setup or non-template output |
 | `crates/oxblade/src/engine.rs __adapter_prepare_response` | Adapter emitter (prepares a view response) |
+| `crates/oxblade/src/engine.rs __adapter_render_layers_with_top_level` | Clean value |
 | `crates/oxblade/src/engine.rs render_budget` | Setup or non-template output |
 | `crates/oxblade/src/engine.rs render_fragment_layers` | Clean value |
 | `crates/oxblade/src/engine.rs render_fragments_if` | Clean value |

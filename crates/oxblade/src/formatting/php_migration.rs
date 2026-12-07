@@ -403,6 +403,7 @@ fn array_fill<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     }
     let mut limits = CallLimits {
         work: args.limits.work,
+        shared_budget: args.limits.shared_budget,
         output: args.limits.output / count,
         expansion: args.limits.expansion / count - 1,
         depth: args

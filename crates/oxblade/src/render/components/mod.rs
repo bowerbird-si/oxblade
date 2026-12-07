@@ -23,7 +23,11 @@ use crate::{
 };
 
 use super::{Buffer, Flow, Renderer, StackContext, ViewState, directives::css_attribute};
-use attributes::{Bag, BagLimits, attribute_name, value_from_attribute};
+pub(crate) use attributes::{
+    Bag, BagLimits, bag_entry_len, bind_attribute_bag, bind_attribute_bags_checked,
+    bind_attribute_bags_infallible, is_unbound_attribute_bag,
+};
+use attributes::{attribute_name, value_from_attribute};
 
 #[derive(Default)]
 pub(super) struct Markup<'a> {

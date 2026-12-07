@@ -87,6 +87,7 @@ enum CodeFlow {
 #[derive(Clone)]
 pub struct Evaluator<'a> {
     layers: Vec<ValueMap<'a>>,
+    top_level: ValueMap<'a>,
     shared_layers: Option<usize>,
     facts_visible: bool,
     scopes: Vec<Scope<'a>>,
@@ -121,15 +122,22 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn configured(
         mut layers: Vec<ValueMap<'a>>,
-        services: Services<'a>,
+        mut services: Services<'a>,
         budget: crate::engine::RenderBudget,
         shared_budget: bool,
     ) -> Self {
         layers.iter_mut().for_each(crate::value::bound_owned_layer);
+        if let Some(user) = &mut services.user {
+            user.reject_if_too_deep();
+        }
+        crate::value::bound_owned_layer(&mut services.session);
+        crate::value::bound_owned_layer(&mut services.old_input);
+        crate::value::bound_owned_layer(&mut services.context);
         let limits = budget.limits();
-        Self {
+        let mut eval = Self {
             layer_count: layers.len(),
             layers,
+            top_level: ValueMap::new(),
             shared_layers: None,
             facts_visible: true,
             scopes: vec![Default::default()],
@@ -138,7 +146,7 @@ impl<'a> Evaluator<'a> {
             view_start: 0,
             undo: Vec::new(),
             undo_start: 0,
-            services: Rc::new(services),
+            services: Rc::new(Services::default()),
             method_cache: Rc::default(),
             budget,
             shared_budget,
@@ -148,7 +156,27 @@ impl<'a> Evaluator<'a> {
             data_depth: limits.depth,
             aliases: Default::default(),
             flow: CodeFlow::Normal,
+        };
+        let bag_limits = crate::render::components::BagLimits::new(&eval);
+        for layer in &mut eval.layers {
+            for value in layer.values_mut() {
+                crate::render::components::bind_attribute_bags_infallible(value, &bag_limits);
+            }
         }
+        if let Some(user) = &mut services.user {
+            crate::render::components::bind_attribute_bags_infallible(user, &bag_limits);
+        }
+        for map in [
+            &mut services.session,
+            &mut services.old_input,
+            &mut services.context,
+        ] {
+            for value in map.values_mut() {
+                crate::render::components::bind_attribute_bags_infallible(value, &bag_limits);
+            }
+        }
+        eval.services = Rc::new(services);
+        eval
     }
 
     fn charge_snapshot(&self) -> Result<()> {
@@ -157,6 +185,10 @@ impl<'a> Evaluator<'a> {
                 self.budget.charge_work(key.len())?;
                 value.charge_copy(&self.budget)?;
             }
+        }
+        for (key, value) in &self.top_level {
+            self.budget.charge_work(key.len())?;
+            value.charge_copy(&self.budget)?;
         }
         for scope in &self.scopes {
             self.budget.charge_work(1)?;
@@ -180,6 +212,20 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn retain_shared_layers(mut self, count: Option<usize>) -> Self {
         self.shared_layers = count;
         self
+    }
+
+    pub(crate) fn with_top_level(mut self, values: ValueMap<'a>) -> Result<Self> {
+        let mut values = crate::value::check_owned_layer(values)?;
+        let limits = crate::render::components::BagLimits::new(&self);
+        for value in values.values_mut() {
+            crate::render::components::bind_attribute_bags_checked(value, &limits)?;
+        }
+        self.top_level = values;
+        Ok(self)
+    }
+
+    pub(crate) fn has_top_level(&self) -> bool {
+        !self.top_level.is_empty()
     }
 
     pub(crate) fn with_view<T>(
@@ -289,6 +335,11 @@ impl<'a> Evaluator<'a> {
             {
                 return Some(Owned(state.materialize()));
             }
+        }
+        if self.view_start == 0
+            && let Some(value) = self.top_level.get(name)
+        {
+            return Some(Borrowed(value));
         }
         let value = self.layers[..self.layer_count]
             .iter()
@@ -440,7 +491,10 @@ impl<'a> Evaluator<'a> {
                 "ambiguous method `{name}`; declare the receiver type"
             )));
         }
-        (method.invoke)(&self.method_cache, receiver, name, args)
+        let mut value = (method.invoke)(&self.method_cache, receiver, name, args)?;
+        let limits = crate::render::components::BagLimits::new(self);
+        crate::render::components::bind_attribute_bags_checked(&mut value, &limits)?;
+        Ok(value)
     }
 
     pub(crate) fn scoped<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
@@ -573,12 +627,16 @@ impl<'a> Evaluator<'a> {
             .charge_work(1)
             .map_err(|error| at(error, expr.span))?;
         self.depth.set(depth + 1);
-        let result = self.inner(expr, missing).and_then(|value| {
+        let result = self.inner(expr, missing).and_then(|mut value| {
             if matches!(value, Value::List(_) | Value::Map(_))
                 && let Err(error) = value.check_owned_work(&self.budget)
             {
                 value.discard_deep_owned();
                 return Err(error);
+            }
+            if crate::render::components::is_unbound_attribute_bag(&value) {
+                let limits = crate::render::components::BagLimits::new(self);
+                crate::render::components::bind_attribute_bags_checked(&mut value, &limits)?;
             }
             self.check_value(&value)?;
             Ok(value)
@@ -1032,7 +1090,10 @@ impl<'a> Evaluator<'a> {
             return result;
         }
         if let Some(helper) = self.services.helpers.get(name) {
-            return helper(&operands.0);
+            let mut value = helper(&operands.0)?;
+            let limits = crate::render::components::BagLimits::new(self);
+            crate::render::components::bind_attribute_bags_checked(&mut value, &limits)?;
+            return Ok(value);
         }
         if let Some(result) = library::translations::call(
             name,
@@ -1092,6 +1153,7 @@ impl<'a> Evaluator<'a> {
             expansion: self.expansion_limit(),
             depth: self.data_depth,
             work: Some(&self.budget),
+            shared_budget: self.shared_budget,
         }
     }
 
@@ -1367,14 +1429,15 @@ pub(crate) fn format_pieces(mut format: &str) -> Result<Vec<FormatPiece<'_>>> {
 }
 
 pub(crate) fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usize) -> Result<()> {
-    if value.is_rejected_owned_data() {
-        return Err(crate::value::owned_data_depth_error());
+    if let Some(error) = value.rejected_owned_error() {
+        return Err(error);
     }
     let size = match value {
         Value::List(items) => items.len(),
         Value::Map(items) => items.len(),
         Value::Json(serde_json::Value::Array(items)) => items.len(),
         Value::Json(serde_json::Value::Object(items)) => items.len(),
+        Value::Object(_) => crate::render::components::bag_entry_len(value).unwrap_or(0),
         _ => 0,
     };
     if size > expansion {

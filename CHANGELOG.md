@@ -15,13 +15,28 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Attach a render budget extension to one Laravel Blade response invocation
   with `RecordedView::into_response_with_extension`. Recipe replay does not
   reuse the attachment.
-
 - Register optional structural HTML comments with `StructuralInstrumentation`
   and request them with `StructuralRender` at explicit adapter response boundaries.
   Value renders and ordinary captures remain marker-free.
 - Forward a child view or island body into a marked response with `MarkedHtml` and
   `DirectiveOutput::write_marked` or `Output::write_marked`. The carrier exposes only the clean HTML. Use
   `MarkedResponse` to assemble a response from wrappers and separately rendered pieces.
+- Bind `Arc<BladeEngine>` in the Laravel container from `BladeServiceProvider::register` so
+  companion service providers can resolve it with `app.resolve::<BladeEngine>().await` (#121).
+- Add `oxblade_laravel::effective_locale(request)` to resolve the active render locale from
+  `RequestContext::locale`, `TranslationConfig` default/fallback, or `"en"` (#126).
+- Add `oxblade_laravel::current_route_alias()` to read the active route alias from helpers,
+  conditions, directives, nested renders, and recorded-view replays (#120).
+- Add `oxblade_laravel::render_view_with_request_and_values` and `Object` support for
+  `oxblade::attributes::AttributeBag` so explicit renders can layer engine-native values over a
+  view's JSON data strictly for that top-level render (#100).
+
+### Changed
+
+- Isolate the remaining `laravel-rust-core` internal hooks (`request_local`, `PendingError`,
+  and fresh application context warm-up) into a single private `core_compat` module while
+  switching embedded views to public `laravel::embed::Embedded` and replacing the warm-up
+  nonce with a local non-secret generator (#118).
 
 ## [0.3.5] - 2026-12-07
 

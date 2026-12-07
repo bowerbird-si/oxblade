@@ -18,6 +18,7 @@ use oxblade::{
     error::{Error, ErrorKind},
     extend::Output,
     region::{RegionEntry, RegionIdentity, RegionSelection, RegionState, SelectionDescriptor},
+    value::ValueMap,
 };
 
 /// The result of rendering a Blade view or region with an explicit request.
@@ -112,7 +113,7 @@ pub fn render_view_with_request(
     view: &View,
     request: &RequestContext<'_>,
 ) -> laravel::Result<RenderedView> {
-    render_explicit_view(view, request, RenderMode::Value)?.value()
+    render_explicit_view(view, request, RenderMode::Value, None)?.value()
 }
 
 /// Renders a named Blade view as clean HTML with deferred response marker sites.
@@ -125,13 +126,62 @@ pub fn render_view_marked_with_request(
     view: &View,
     request: &RequestContext<'_>,
 ) -> laravel::Result<MarkedHtml> {
-    render_explicit_view(view, request, RenderMode::Marked)?.marked()
+    render_explicit_view(view, request, RenderMode::Marked, None)?.marked()
+}
+
+/// Renders a named Laravel view with an explicit Oxblade request and top-level native values.
+///
+/// Works like [`render_view_with_request`], layering engine-native values (such as an
+/// [`oxblade::attributes::AttributeBag`] wrapped with [`oxblade::value::Value::object`]) over
+/// the view's JSON data for this single render.
+///
+/// Native values are visible **only** to this top-level view. Nested `@include`s, components,
+/// and layouts do not implicitly inherit them unless the template passes them explicitly (for
+/// example, `@include('partial', { attributes: attributes })` or `<x-child :attributes="attributes" />`).
+/// The supplied [`View`]'s JSON data is never mutated, and passing an `AttributeBag` keeps its
+/// bag methods (such as `merge()` and `class()`) and normal attribute escaping intact. Method
+/// calls on supplied `AttributeBag` values route through Oxblade's standard attribute-bag method
+/// dispatcher (`Bag` in `oxblade::render::components::attributes`), so any built-in or custom bag
+/// methods registered on that dispatcher apply uniformly to both component and top-level bags.
+///
+/// # Example
+///
+/// ```
+/// use laravel::view::view;
+/// use oxblade::{
+///     attributes::{AttributeBag, AttributeValue, Attributes},
+///     engine::RequestContext,
+///     value::{Value, ValueMap},
+/// };
+/// use oxblade_laravel::{RenderedView, render_view_with_request_and_values};
+///
+/// # #[allow(dead_code)]
+/// fn render_button(request: &RequestContext<'_>) -> laravel::Result<RenderedView> {
+///     let mut attrs = Attributes::new();
+///     attrs.insert("class".into(), AttributeValue::Text("btn".into()));
+///     let mut values = ValueMap::new();
+///     values.insert("attributes".into(), Value::object(AttributeBag::new(attrs)));
+///     render_view_with_request_and_values(&view("button", ()), request, values)
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Returns the same errors as [`render_view_with_request`], or a render error if a supplied
+/// native value exceeds the owned-data depth limit.
+pub fn render_view_with_request_and_values(
+    view: &View,
+    request: &RequestContext<'_>,
+    values: ValueMap<'static>,
+) -> laravel::Result<RenderedView> {
+    render_explicit_view(view, request, RenderMode::Value, Some(values))?.value()
 }
 
 fn render_explicit_view(
     view: &View,
     request: &RequestContext<'_>,
     mode: RenderMode,
+    values: Option<ValueMap<'static>>,
 ) -> laravel::Result<RenderProduct> {
     require_application()?;
     for (_, value) in view.data().iter() {
@@ -139,7 +189,7 @@ fn render_explicit_view(
     }
     // A caller can reenter the original View. Only this invocation can render its
     // private copy, whose live name allocation Laravel borrows for Template::name.
-    dispatch(&view.clone(), request.budget.clone(), mode)
+    dispatch(&view.clone(), request.budget.clone(), mode, values)
 }
 
 /// Renders only the selected region as a marker-free value.
@@ -506,6 +556,7 @@ fn dispatch(
     view: &View,
     budget: Option<RenderBudget>,
     mode: RenderMode,
+    values: Option<ValueMap<'static>>,
 ) -> laravel::Result<RenderProduct> {
     let result = Rc::new(Cell::new(None));
     let id = NEXT_INVOCATION
@@ -516,6 +567,7 @@ fn dispatch(
         target: LiveViewIdentity::of(view),
         budget,
         mode,
+        values,
         result: Rc::clone(&result),
         carrier: carrier.clone(),
     };
@@ -544,6 +596,7 @@ pub(crate) struct PendingRender {
     target: LiveViewIdentity,
     pub(crate) budget: Option<RenderBudget>,
     pub(crate) mode: RenderMode,
+    pub(crate) values: Option<ValueMap<'static>>,
     result: Rc<Cell<Option<RenderProduct>>>,
     carrier: String,
 }

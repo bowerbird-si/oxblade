@@ -5,6 +5,7 @@ pub mod translation;
 
 mod abilities;
 mod commands;
+mod core_compat;
 mod engine;
 mod facts;
 mod finder;
@@ -31,13 +32,16 @@ pub use nested::{
     remint_region_selection, remint_region_selection_with_budget,
     render_region_marked_with_request, render_region_response_with_request,
     render_region_with_request, render_view_marked_with_request, render_view_with_request,
+    render_view_with_request_and_values,
 };
 pub use packages::{BladeExtensions, register_blade_extensions, try_register_blade_extensions};
 pub use provider::{BladeServiceProvider, InjectedServices};
 pub use recipe::{CaptureRenderRecipe, RecordedView, RenderRecipe};
 pub use routing::{
-    RouteAliases, RouteArguments, asset, route_is, secure_url, share_route_alias, url,
+    RouteAliases, RouteArguments, asset, current_route_alias, route_is, secure_url,
+    share_route_alias, url,
 };
+pub use translation::effective_locale;
 pub use trust::{TRUST_KEY, TrustedNodes, ViewBuilder, prepare_view, view};
 pub use views::{
     EachFallback, exists, first, fragments, fragments_if, nest, render_each, render_sections,

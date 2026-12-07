@@ -8,11 +8,9 @@ use axum::body::{Body, HttpBody};
 use http_body_util::{BodyExt as _, Full, Limited};
 use laravel::{
     config::Config,
-    context::Context,
     http::{IntoResponse, Request, Response},
     view::{Html, View, ViewFinder},
 };
-use laravel_core::{context::Internals, errors::report::PendingError};
 use oxblade::{
     engine::{RenderBudget, RequestContext, SharedBudget},
     extend::StructuralRender,
@@ -34,7 +32,7 @@ pub struct CaptureRenderRecipe(Weak<RequestRecipes>);
 struct RequestRecipes(Mutex<Slot>);
 
 fn request_recipes() -> Option<Arc<RequestRecipes>> {
-    Some(Context::current()?.request()?.local())
+    crate::core_compat::request_local()
 }
 
 fn current_request_slot(origin: &Weak<RequestRecipes>) -> Option<Arc<RequestRecipes>> {
@@ -337,7 +335,7 @@ impl Attempt {
     fn finish(&self, response: &mut Response) {
         // A header error replaces the rendered body with Laravel's PendingError response.
         // This is not a status test: a view can intentionally render at any status.
-        if response.extensions().get::<PendingError>().is_some() {
+        if crate::core_compat::is_pending_error(response) {
             return;
         }
         let mut slot = self
@@ -591,6 +589,7 @@ mod tests {
 
     use laravel::{
         Application,
+        context::Context,
         http::{Middleware, Next},
         testing::MakesHttpRequests,
         view::{share, view},
@@ -1546,7 +1545,7 @@ mod tests {
         )
         .into_response();
         assert_eq!(failed.status().as_u16(), 500);
-        assert!(failed.extensions().get::<PendingError>().is_some());
+        assert!(crate::core_compat::is_pending_error(&failed));
         assert!(marker.take(&mut failed).await?.is_none());
         let recipes = marker.current_slot().unwrap();
         assert!(matches!(*recipes.0.lock().unwrap(), Slot::Empty));

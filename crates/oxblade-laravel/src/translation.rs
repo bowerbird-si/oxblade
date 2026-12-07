@@ -64,6 +64,35 @@ pub(crate) fn request_locale() -> Option<String> {
     Context::current().and_then(|_| context::get_hidden(LOCALE))
 }
 
+/// Resolves the effective locale for a Blade render.
+///
+/// Returns `request.locale` when an explicit per-request locale override is present.
+/// Otherwise resolves the configured default locale (falling back to the configured
+/// fallback locale when the default locale is empty) from the active Laravel
+/// application's [`TranslationConfig`], defaulting to `"en"` when no framework
+/// context or locale configuration is active.
+pub fn effective_locale(request: &oxblade::engine::RequestContext<'_>) -> String {
+    if let Some(locale) = request
+        .locale
+        .as_deref()
+        .filter(|locale| !matches!(*locale, "" | "0"))
+    {
+        return locale.to_owned();
+    }
+    if Context::current().is_some() {
+        let config = laravel::config();
+        if let Some(settings) = config.get::<TranslationConfig>() {
+            if !matches!(settings.locale.as_str(), "" | "0") {
+                return settings.locale.clone();
+            }
+            if !matches!(settings.fallback_locale.as_str(), "" | "0") {
+                return settings.fallback_locale.clone();
+            }
+        }
+    }
+    "en".to_owned()
+}
+
 #[derive(Default)]
 pub(crate) struct TranslationRuntime(Mutex<Option<CachedTranslations>>);
 

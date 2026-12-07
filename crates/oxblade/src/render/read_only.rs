@@ -130,6 +130,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         span: Span,
     ) -> Option<Result<Buffer>> {
         if !self.implicit_budget
+            || eval.has_top_level()
             || self.frames.len() >= self.env.options.limits.depth.min(128)
             || !self.env.extensions.creators.is_empty()
             || !self.env.extensions.composers.is_empty()

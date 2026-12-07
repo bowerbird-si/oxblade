@@ -85,6 +85,10 @@ pub(crate) struct HelperFacts {
 }
 
 impl HelperFacts {
+    pub(crate) fn route_alias(&self) -> Option<&str> {
+        self.route_alias.as_deref()
+    }
+
     pub(crate) fn from_view(
         layers: Layers<'_>,
         auth_key: &str,

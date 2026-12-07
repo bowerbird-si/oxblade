@@ -105,13 +105,13 @@ where
             app.commands().add::<crate::commands::CacheCommand>();
             let registered = Arc::new(RegisteredBlade::new(Arc::clone(&blade)));
             app.instance(crate::commands::CommandEngine(Arc::clone(&blade)));
+            app.instance_as(Arc::clone(&blade));
             let _ = self.blade.set(BladeRegistration {
                 engine: blade,
                 slot: Arc::downgrade(&registered),
             });
-            if let Some(namespace) = crate::warming::namespace() {
-                app.views().namespace(namespace, crate::warming::SOURCE);
-            }
+            app.views()
+                .namespace(crate::warming::namespace(), crate::warming::SOURCE);
             app.views().engine("blade.html", registered);
         } else {
             app.views().engine("blade.html", engine);
