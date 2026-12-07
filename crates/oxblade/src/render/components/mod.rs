@@ -25,8 +25,11 @@ use crate::{
 use super::{Buffer, Flow, Renderer, StackContext, ViewState, directives::css_attribute};
 pub(crate) use attributes::{
     Bag, BagLimits, bag_entry_len, bind_attribute_bag, bind_attribute_bags_checked,
-    bind_attribute_bags_infallible, is_unbound_attribute_bag,
+    bind_attribute_bags_infallible, is_native_attribute_bag_method,
+    is_reserved_attribute_bag_method, is_unbound_attribute_bag,
 };
+#[cfg(test)]
+pub(crate) use attributes::{NATIVE_ATTRIBUTE_BAG_METHODS, UNIVERSAL_EVALUATOR_METHODS};
 use attributes::{attribute_name, value_from_attribute};
 
 #[derive(Default)]

@@ -12,11 +12,57 @@ use crate::{
 
 use super::super::directives::css_value;
 
+pub(crate) const NATIVE_ATTRIBUTE_BAG_METHODS: &[&str] = &[
+    "all",
+    "class",
+    "except",
+    "except_props",
+    "filter",
+    "first",
+    "get",
+    "get_attributes",
+    "get_iterator",
+    "has",
+    "has_any",
+    "is_empty",
+    "is_not_empty",
+    "json_serialize",
+    "merge",
+    "missing",
+    "offset_exists",
+    "offset_get",
+    "offset_set",
+    "offset_unset",
+    "only",
+    "only_props",
+    "prepends",
+    "set_attributes",
+    "style",
+    "that_start_with",
+    "to_array",
+    "to_html",
+    "unless",
+    "when",
+    "where_doesnt_start_with",
+    "where_starts_with",
+];
+
+pub(crate) const UNIVERSAL_EVALUATOR_METHODS: &[&str] =
+    &["is_none", "is_some", "parse", "to_string", "unwrap_or"];
+
+pub(crate) fn is_native_attribute_bag_method(name: &str) -> bool {
+    NATIVE_ATTRIBUTE_BAG_METHODS.binary_search(&name).is_ok()
+}
+
+pub(crate) fn is_reserved_attribute_bag_method(name: &str) -> bool {
+    is_native_attribute_bag_method(name) || UNIVERSAL_EVALUATOR_METHODS.binary_search(&name).is_ok()
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Bag(pub(crate) AttributeBag, pub(crate) BagLimits);
 
 impl Bag {
-    pub(super) fn extract<'b>(value: &'b Value<'_>) -> Option<&'b AttributeBag> {
+    pub(crate) fn extract<'b>(value: &'b Value<'_>) -> Option<&'b AttributeBag> {
         let Value::Object(object) = value else {
             return None;
         };
@@ -264,15 +310,18 @@ fn dispatch_bag_method<'a>(
                 | "except_props"
                 | "where_starts_with"
                 | "where_doesnt_start_with"
-                | "that_start_with"
-                | "has"
-                | "has_any"
-                | "missing",
+                | "that_start_with",
                 [Arg::Value(names)],
             ) => {
-                if names.is_null() && matches!(name, "only" | "except") {
-                    limits.charge_work(bag.all().len())?;
-                    return Ok(with_bag(bag.clone()));
+                if names.is_null() {
+                    if matches!(name, "only" | "except" | "where_doesnt_start_with") {
+                        limits.charge_work(bag.all().len())?;
+                        return Ok(with_bag(bag.clone()));
+                    }
+                    if matches!(name, "where_starts_with" | "that_start_with") {
+                        limits.charge_work(bag.all().len())?;
+                        return Ok(with_bag(AttributeBag::default()));
+                    }
                 }
                 let keys = if matches!(name, "only_props" | "except_props")
                     && names.type_name() == "map"
@@ -280,7 +329,14 @@ fn dispatch_bag_method<'a>(
                     limits
                         .entries(names)?
                         .into_iter()
-                        .map(|(key, _)| string(&key).map(str::to_owned))
+                        .map(|(k, v)| {
+                            let k = string(&k)?;
+                            if crate::attributes::is_numeric_css_key(k) {
+                                string(&v).map(str::to_owned)
+                            } else {
+                                Ok(k.to_owned())
+                            }
+                        })
                         .collect::<Result<Vec<_>>>()?
                 } else {
                     limits.keys(names)?
@@ -293,12 +349,31 @@ fn dispatch_bag_method<'a>(
                     "only_props" => bag.only_props(&keys),
                     "except_props" => bag.except_props(&keys),
                     "where_starts_with" | "that_start_with" => bag.where_starts_with(&keys),
-                    "where_doesnt_start_with" => bag.where_doesnt_start_with(&keys),
-                    "has" => return Ok(Value::Bool(bag.has(&keys))),
-                    "has_any" => return Ok(Value::Bool(bag.has_any(&keys))),
-                    _ => return Ok(Value::Bool(bag.missing(&keys))),
+                    _ => bag.where_doesnt_start_with(&keys),
                 };
                 with_bag(filtered)
+            }
+            ("has" | "has_any" | "missing", [Arg::Value(first), rest @ ..]) => {
+                let keys = if rest.is_empty() {
+                    limits.keys(first)?
+                } else {
+                    let mut keys = Vec::with_capacity(1 + rest.len());
+                    keys.push(string(first)?.to_owned());
+                    for arg in rest {
+                        let Arg::Value(value) = arg else {
+                            return Err(fault("expected string attribute key"));
+                        };
+                        keys.push(string(value)?.to_owned());
+                    }
+                    keys
+                };
+                limits.charge_work(bag.all().len())?;
+                let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
+                return Ok(Value::Bool(match name {
+                    "has" => bag.has(&keys),
+                    "has_any" => bag.has_any(&keys),
+                    _ => bag.missing(&keys),
+                }));
             }
             ("get", [Arg::Value(field), rest @ ..]) => {
                 read_metered(bag.get(string(field)?), rest, limits)?

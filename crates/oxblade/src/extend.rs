@@ -1,8 +1,10 @@
 //! Application-defined directives, conditions, source transforms, and view data hooks.
 
+mod bag_methods;
 mod data;
 mod source;
 mod structural;
+pub use bag_methods::{AttributeBagMethod, AttributeBagMethodContext};
 pub use structural::{
     AttributeQuote, LoopLeave, LoopPhase, MountSelection, MountSite, ObservedAttribute,
     StructuralEvent, StructuralFrame, StructuralFrameState, StructuralFrames,
@@ -15,6 +17,7 @@ pub(crate) use source::{compile, compile_program};
 
 use std::{
     cell::{Cell, OnceCell},
+    collections::HashMap,
     sync::Arc,
 };
 
@@ -61,6 +64,7 @@ pub(crate) struct Extensions {
     pub(crate) composers: Vec<ViewEvent>,
     pub(crate) display: IndexMap<String, DisplayHandler>,
     pub(crate) component_prefixes: IndexMap<String, PrefixComponent>,
+    pub(crate) attribute_bag_methods: Arc<HashMap<String, AttributeBagMethod>>,
 }
 
 pub(crate) type FunctionDirective = Arc<

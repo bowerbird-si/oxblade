@@ -148,5 +148,18 @@ impl<L: Loader> Environment<L> {
                 },
             );
         }
+        checker
+            .methods
+            .extend(
+                self.extensions
+                    .attribute_bag_methods
+                    .iter()
+                    .map(|(name, method)| {
+                        (
+                            (super::ATTRIBUTE_BAG_RECEIVER.to_owned(), name.clone()),
+                            method.signature.clone(),
+                        )
+                    }),
+            );
     }
 }

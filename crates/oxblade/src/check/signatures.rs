@@ -584,11 +584,16 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
                 Attributes,
             ),
             "where_starts_with" | "where_doesnt_start_with" | "that_start_with" => {
-                a(1, vec![attribute_keys()], Attributes)
+                a(1, vec![attribute_keys().optional()], Attributes)
             }
             "get" => a(1, vec![String, Any], Any),
             "first" => a(0, vec![Any], Any),
-            "has" | "has_any" | "missing" => a(1, vec![attribute_keys()], Bool),
+            "has" | "has_any" | "missing" => Builtin {
+                required: 1,
+                parameters: vec![attribute_keys()],
+                variadic: Some(String),
+                returns: Bool,
+            },
             "is_empty" | "is_not_empty" => a(0, vec![], Bool),
             "prepends" => a(1, vec![Any], Service("prepended attribute".into())),
             "to_html" => a(0, vec![], Html),
@@ -920,6 +925,50 @@ impl Run<'_, '_> {
             returns: Ty::from(signature.returns.clone()),
         };
         let actual = self.arguments(args, env);
+        self.apply(name, sig, args, &actual, span)
+    }
+
+    fn check_attribute_bag_method(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        args: &[Expr],
+        span: Span,
+        env: &mut Environment,
+    ) -> Ty {
+        for arg in args {
+            if matches!(arg.kind, ExprKind::NamedArgument { .. }) {
+                self.error(
+                    "named-argument",
+                    arg.span,
+                    format!("`{name}` does not accept named arguments"),
+                );
+            }
+        }
+        let parameters: Vec<_> = signature.parameters.iter().cloned().map(Ty::from).collect();
+        let required = parameters
+            .iter()
+            .rposition(|ty| !matches!(self.resolve(ty), Ty::Option(_)))
+            .map_or(0, |i| i + 1);
+        let sig = Builtin {
+            required,
+            parameters,
+            variadic: signature.variadic.clone().map(Ty::from),
+            returns: Ty::from(signature.returns.clone()),
+        };
+        let mut actual = self.arguments(args, env);
+        for (arg, ty) in args.iter().zip(&mut actual) {
+            if matches!(operand(arg).kind, ExprKind::Closure { .. })
+                || matches!(self.resolve(ty), Ty::Closure(..))
+            {
+                self.error(
+                    "argument-type",
+                    arg.span,
+                    format!("`{name}` does not accept closure arguments"),
+                );
+                *ty = Ty::Error;
+            }
+        }
         self.apply(name, sig, args, &actual, span)
     }
 
@@ -1424,11 +1473,26 @@ impl Run<'_, '_> {
                     _ => union(sig.returns, resolved.clone()),
                 };
             }
+            if resolved == Ty::Attributes
+                && matches!(name, "has" | "has_any" | "missing")
+                && values.len() > 1
+            {
+                sig.parameters[0] = Ty::String;
+            }
             if resolved == Ty::Null && name == "unwrap_or" {
                 self.apply(name, sig, values, &actual, span);
                 return actual.into_iter().next().unwrap_or(Ty::Error);
             }
             return self.apply(name, sig, values, &actual, span);
+        }
+        if resolved == Ty::Attributes
+            && !crate::render::components::is_reserved_attribute_bag_method(name)
+            && let Some(sig) = self.config.methods.get(&(
+                crate::check::ATTRIBUTE_BAG_RECEIVER.to_owned(),
+                name.to_owned(),
+            ))
+        {
+            return self.check_attribute_bag_method(name, sig, values, span, env);
         }
         if let Some(collection) = self.collection_shape(&resolved) {
             if matches!(name, "push" | "prepend" | "insert" | "retain" | "pop") {

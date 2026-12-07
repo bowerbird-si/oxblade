@@ -627,6 +627,70 @@ impl AttributeBag {
     }
 }
 
+pub(crate) fn render_single_entry(
+    key: &str,
+    value: &AttributeValue,
+    max_bytes: usize,
+    budget: &crate::engine::RenderBudget,
+) -> crate::error::Result<String> {
+    budget.charge_work(1usize.saturating_add(key.len()))?;
+    validate_name(key).map_err(|error| crate::library::fault(error.to_string()))?;
+    if !value.depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
+        return Err(crate::value::owned_data_depth_error());
+    }
+    let mut current = value;
+    while let AttributeValue::Prepended(inner) = current {
+        budget.charge_work(1)?;
+        current = inner;
+    }
+    match current {
+        AttributeValue::Null | AttributeValue::Bool(false) => return Ok(String::new()),
+        AttributeValue::Array(_) => {
+            return Err(crate::library::fault(
+                AttributeError::ArrayAsText.to_string(),
+            ));
+        }
+        AttributeValue::Text(text)
+        | AttributeValue::Html(text)
+        | AttributeValue::Stringable(text) => {
+            budget.charge_work(text.len())?;
+        }
+        AttributeValue::Escapable { text, escape } => {
+            budget.charge_work(text.len())?;
+            if *escape && php_trim(text).len() > max_bytes {
+                return Err(LimitDiagnostic::AttributeOutput.error(None));
+            }
+        }
+        AttributeValue::Bool(true)
+        | AttributeValue::Integer(_)
+        | AttributeValue::Float(_)
+        | AttributeValue::Prepended(_) => {}
+    }
+    let text = match current {
+        AttributeValue::Bool(true) if key == "x-data" || key.starts_with("wire:") => {
+            Cow::Borrowed("")
+        }
+        AttributeValue::Bool(true) => Cow::Borrowed(key),
+        other => other
+            .php_string()
+            .map_err(|error| crate::library::fault(error.to_string()))?,
+    };
+    let mut html = String::new();
+    let mut push = |part: &str| -> crate::error::Result<()> {
+        if part.len() > max_bytes.saturating_sub(html.len()) {
+            return Err(LimitDiagnostic::AttributeOutput.error(None));
+        }
+        budget.charge_work(part.len())?;
+        html.push_str(part);
+        Ok(())
+    };
+    push(key)?;
+    push("=\"")?;
+    crate::encode::escape_attribute_parts(php_trim(&text), &mut push)?;
+    push("\"")?;
+    Ok(html)
+}
+
 pub(crate) fn meter_attributes(
     attributes: &Attributes,
     remaining_depth: usize,

@@ -65,6 +65,8 @@ pub type Clock = Arc<dyn Fn() -> jiff::ZonedDateTime + Send + Sync>;
 pub(crate) struct Services<'a> {
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
     pub(crate) methods: Arc<Vec<crate::render::components::MethodRegistration>>,
+    pub(crate) attribute_bag_methods:
+        Arc<std::collections::HashMap<String, crate::extend::AttributeBagMethod>>,
     pub(crate) errors: Option<Rc<ValueMap<'a>>>,
     pub(crate) user: Option<Value<'a>>,
     pub(crate) session: ValueMap<'a>,
@@ -467,6 +469,77 @@ impl<'a> Evaluator<'a> {
             return Err(fault(format!("ambiguous method receiver type `{name}`")));
         }
         (method.wrap)(value)
+    }
+
+    fn attribute_bag_extension_method(
+        &self,
+        bag: &crate::attributes::AttributeBag,
+        name: &str,
+        args: &CallArgs,
+        operands: &[Value<'a>],
+    ) -> Result<Value<'a>> {
+        if self.services.attribute_bag_methods.is_empty() {
+            return Err(fault(format!("invalid attribute bag method `{name}`")));
+        }
+        self.budget.charge_work(1usize.saturating_add(name.len()))?;
+        let Some(method) = self.services.attribute_bag_methods.get(name) else {
+            return Err(fault(format!("invalid attribute bag method `{name}`")));
+        };
+        self.budget.charge_work(1)?;
+        if !args.types.is_empty() {
+            return Err(fault(format!("`{name}` does not accept type arguments")));
+        }
+        if args
+            .values
+            .iter()
+            .any(|expr| matches!(expr.kind, ExprKind::NamedArgument { .. }))
+        {
+            return Err(fault(format!("`{name}` does not accept named arguments")));
+        }
+        if operands
+            .iter()
+            .any(|value| matches!(value, Value::Object(object) if object.is_callable()))
+        {
+            return Err(fault(format!("`{name}` does not accept closure arguments")));
+        }
+        let signature = &method.signature;
+        let min = signature
+            .parameters
+            .iter()
+            .rposition(|ty| !matches!(ty, crate::shape::TypeDesc::Option(_)))
+            .map_or(0, |index| index + 1);
+        let max = signature
+            .variadic
+            .is_none()
+            .then_some(signature.parameters.len());
+        if operands.len() < min || max.is_some_and(|max| operands.len() > max) {
+            return Err(fault(match max {
+                Some(max) if min == max => format!(
+                    "`{name}` expects {min} argument{}, got {}",
+                    if min == 1 { "" } else { "s" },
+                    operands.len()
+                ),
+                Some(max) => format!(
+                    "`{name}` expects {min} to {max} arguments, got {}",
+                    operands.len()
+                ),
+                None => format!(
+                    "`{name}` expects at least {min} argument{}, got {}",
+                    if min == 1 { "" } else { "s" },
+                    operands.len()
+                ),
+            }));
+        }
+        let ctx = crate::extend::AttributeBagMethodContext::new(&self.budget);
+        let mut value = (method.invoke)(bag, operands, &ctx)?;
+        let limits = crate::render::components::BagLimits::new(self);
+        if let Err(error) =
+            crate::render::components::bind_attribute_bags_checked(&mut value, &limits)
+        {
+            value.discard_deep_owned();
+            return Err(error);
+        }
+        Ok(value)
     }
 
     fn registered_method(
@@ -967,6 +1040,11 @@ impl<'a> Evaluator<'a> {
                     return parse_number(&value, args);
                 }
                 let operands = self.arguments(&args.values)?;
+                if let Some(bag) = crate::render::components::Bag::extract(&value)
+                    && !crate::render::components::is_native_attribute_bag_method(name)
+                {
+                    return self.attribute_bag_extension_method(bag, name, args, &operands);
+                }
                 self.check_string_method(name, &value, &operands)?;
                 let operands = Operands(operands);
                 library::method_with_limits(

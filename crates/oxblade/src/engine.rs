@@ -1382,6 +1382,7 @@ impl<L: Loader> Environment<L> {
         let services = Services {
             helpers: Arc::clone(&self.helpers),
             methods: Arc::clone(&self.methods),
+            attribute_bag_methods: Arc::clone(&self.extensions.attribute_bag_methods),
             errors: Some(Rc::new(request.errors.clone())),
             user: request.user.clone(),
             session: request.session.clone(),

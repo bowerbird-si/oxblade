@@ -13,6 +13,19 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   `render_region_response_with_request_and_values` so marked view mounts and selected region/island
   re-renders can pass top-level native values (such as `AttributeBag`) without leaking into nested
   views, components, or inline regions.
+- Register custom methods on the engine's native `AttributeBag` with
+  `EnvironmentBuilder::attribute_bag_method`, `AttributeBagMethod`, and
+  `AttributeBagMethodContext::render_entry`. Registered methods are forwarded
+  across `with_registrations_from` / `BladeExtensions`, metered under the active
+  WP63 render budget, and validated statically via `Environment::configure_checker`
+  and `blade:check`.
+
+### Fixed
+
+- Match Laravel's `ComponentAttributeBag` for variadic `has`, `has_any`, and
+  `missing` key arguments, mixed numeric/keyed maps in `only_props` and
+  `except_props`, and `None` prefixes on `where_starts_with`,
+  `where_doesnt_start_with`, and `that_start_with`.
 
 ## [0.3.6] - 2026-12-07
 

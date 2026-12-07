@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use types::{Environment, Ty};
 
+pub(crate) const ATTRIBUTE_BAG_RECEIVER: &str = "oxblade::attributes::AttributeBag";
+
 /// Named view, shared, or component data, including names omitted by serialization.
 #[derive(Clone, Debug, Default)]
 pub struct Scope {

@@ -214,3 +214,39 @@ fn method_dispatch_and_checker_agree() {
 
     assert!(differences.is_empty(), "{differences:#?}");
 }
+
+#[test]
+fn reserved_attribute_bag_method_inventory_matches_runtime_and_checker() {
+    let native = crate::render::components::NATIVE_ATTRIBUTE_BAG_METHODS;
+    let universal = crate::render::components::UNIVERSAL_EVALUATOR_METHODS;
+    assert!(
+        native.windows(2).all(|pair| pair[0] < pair[1]),
+        "NATIVE_ATTRIBUTE_BAG_METHODS must be strictly sorted for binary_search"
+    );
+    assert!(
+        universal.windows(2).all(|pair| pair[0] < pair[1]),
+        "UNIVERSAL_EVALUATOR_METHODS must be strictly sorted for binary_search"
+    );
+
+    let names = names();
+    let bag = Value::object(crate::attributes::AttributeBag::default());
+    for &name in &names {
+        let runtime = probe(&bag, name);
+        let checked = method_checked(&Ty::Attributes, name);
+        let listed = native.binary_search(&name).is_ok();
+        assert_eq!(
+            runtime, listed,
+            "native attribute bag inventory mismatch with runtime for `{name}`"
+        );
+        assert_eq!(
+            checked, listed,
+            "native attribute bag inventory mismatch with checker for `{name}`"
+        );
+    }
+    for required in ["parse", "is_some", "is_none", "to_string", "unwrap_or"] {
+        assert!(
+            crate::render::components::is_reserved_attribute_bag_method(required),
+            "universal evaluator op `{required}` must be reserved on attribute bags"
+        );
+    }
+}
