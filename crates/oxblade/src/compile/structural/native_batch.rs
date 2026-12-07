@@ -153,6 +153,14 @@ fn strip_preserves_authored_marker_comments() -> crate::error::Result<()> {
 fn directive_arguments_follow_executed_boundaries() -> crate::error::Result<()> {
     for (source, expected) in [
         ("@json('@endif')", format!(r#""@endif"{CLOSE}"#)),
+        (
+            "@json{{-- T --}}('@endif')|",
+            format!(r#""@endif"{CLOSE}|"#),
+        ),
+        (
+            "@yield(/*{{-- @if(false) ) --}}*/'@endif', 'fallback')",
+            format!("fallback{CLOSE}"),
+        ),
         ("@yield('@endif','foo')", format!("foo{CLOSE}")),
         ("@once A @endonce('@if')", format!(" A {OPEN}")),
         ("@once('@endif') A @endonce", format!("{CLOSE} A ")),

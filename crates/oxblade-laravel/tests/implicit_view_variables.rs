@@ -36,12 +36,12 @@ const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
     (
         ENGINE,
         "render_framework_template",
-        "3a951ae11bdf19e21acad1033f8dd9d973e77e10982691645f6913b8b384583a",
+        "9c1258f0c10d08da25db9cdffcc93ce6fd7f3180b342b9ba192fa6872425abaf",
     ),
     (
         ENGINE,
         "render_template",
-        "f89843d887ffbcbf171dad4306c16e002e5fcba8f83165c8329ee998e53ba05a",
+        "dd50dcfd4560014301a9ca9ae557cc4fb348f27cc5ac9e97a27fe17145d2a5fe",
     ),
     (
         ENGINE,

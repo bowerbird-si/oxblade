@@ -21,6 +21,14 @@ scripts/kit ci          # everything CI runs
 scripts/kit ci --list   # the steps; run one with scripts/kit ci <step>
 ```
 
+Before every push, run the README preflight and commit any regenerated changes:
+
+```sh
+scripts/kit readme
+scripts/kit ci oss-check
+scripts/kit ci readme
+```
+
 You need git, Python 3.11 or newer and Rust (with rustup).
 
 ## Commits and pull requests

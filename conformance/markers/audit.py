@@ -10,7 +10,7 @@ seed = sys.argv[1]
 OUT.mkdir(parents=True, exist_ok=True)
 rows = rows_for(seed, int(sys.argv[2]) if len(sys.argv) > 2 else 0)
 count = len(rows)
-if seed in {"names", "arguments", "argument-sites", "overlaps", "protected-arguments"}:
+if seed in {"names", "arguments", "argument-sites", "overlaps", "protected-arguments", "comment-in-token"}:
     # Save native rewrite positions for the independent Rust matcher test.
     path = OUT / f"trace-{seed}-{count}-sites.jsonl"
     with path.open("w") as sites:
@@ -19,6 +19,14 @@ if seed in {"names", "arguments", "argument-sites", "overlaps", "protected-argum
             input="".join(json.dumps(php) + "\n" for _, _, php in rows),
             stdout=sites, check=True, encoding="utf-8",
         )
+    if seed == "comment-in-token":
+        # In this portable family Rust and PHP use identical precompiler
+        # input, even where an opaque PHP block is authored as @code.
+        native_sites = path.read_text().splitlines()
+        with path.open("w") as sites:
+            for (_, rust, _), line in zip(rows, native_sites, strict=True):
+                prepared, edits = json.loads(line)
+                print(json.dumps([prepared, edits, "<main>" + rust + "</main>"]), file=sites)
     print(f"seed={seed} native_positions={count}")
     if seed == "argument-sites":
         sys.exit(0)

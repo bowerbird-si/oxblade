@@ -206,6 +206,52 @@ def protected_argument_contexts(family, pair):
                        *(context.format(name + block + args) for block in pair))
 
 
+def comment_in_token_rows():
+    directives = (
+        ("@json", "('@endif')", ""),
+        ("@json", "('@if')", ""),
+        ("@yield", "('@endif', 'fallback')", ""),
+        ("@yield", "('@if', 'fallback')", ""),
+        ("@if", "('@if' == '@if')", " YES @endif"),
+    )
+    comments = ("{{-- T --}}", "{{-- @if(false) <b> ) --}}", "{{--\r\n @endif --}}")
+    contexts = ("{}|", "{}\nZ", "{}\r\nZ", "{}\rZ", '<b title="{}">Z</b>')
+    for name, args, suffix in directives:
+        for comment in comments:
+            for position, directive in (
+                ("between", name + comment + args),
+                # A source comment in a Rust operand isn't portable on its
+                # own. The surrounding block comment is valid in both engines.
+                ("inside", name + "(/*" + comment + "*/" + args[1:]),
+            ):
+                for context in contexts:
+                    source = context.format(directive + suffix)
+                    yield f"comment-in-directive-{position}", source, source
+    for comment in comments:
+        for context in contexts:
+            # Both comparisons are true whether the operand parser retains
+            # the comment as string data or Blade removes it before parsing.
+            literal = "'" + comment + "@if'"
+            source = context.format(f"@if({literal} == {literal}) YES @endif")
+            yield "comment-in-directive-quoted", source, source
+    for comment in comments:
+        for context in contexts:
+            for position, echo in (
+                ("before", comment + "{!! nl2br('HELLO') !!}"),
+                ("inside", "{!! " + comment + "nl2br('HELLO') !!}"),
+                ("quoted", "{!! nl2br('HEL" + comment + "LO') !!}"),
+            ):
+                source = context.format(echo)
+                yield f"comment-at-raw-echo-{position}", source, source
+            # A Blade comment in a PHP block remains part of that block. Use
+            # a PHP/Rust comment so each stock engine can execute the pair.
+            for space in (" ", "\n"):
+                body = space + "/*" + comment + "*/ "
+                yield ("comment-in-php-block",
+                       context.format("@code" + body + "let _x = 1; @endcode"),
+                       context.format("@php" + body + "$x = 1; @endphp"))
+
+
 def rows_for(seed, n):
     if seed == "names":
         return list(directive_name_rows())
@@ -215,6 +261,8 @@ def rows_for(seed, n):
         return list(directive_argument_rows())
     if seed == "overlaps":
         return list(overlap_rows()) + list(round12_rows())
+    if seed == "comment-in-token":
+        return list(comment_in_token_rows())
     if seed == "protected-arguments":
         return list(protected_argument_rows())
     return list(generate(int(seed), n))
@@ -448,7 +496,7 @@ if __name__ == "__main__":
     native_errors = {json.loads(line)["row"] for line in native_error_path.read_text().splitlines()}
     changed = disagreements = 0
     with output.open("w") as file:
-        for row, strip_changed, disagreement in record(rows, excluded, native_errors=native_errors, full=seed == "arguments"):
+        for row, strip_changed, disagreement in record(rows, excluded, native_errors=native_errors, full=seed in {"arguments", "comment-in-token"}):
             changed += strip_changed
             disagreements += disagreement
             file.write(json.dumps(row) + "\n")

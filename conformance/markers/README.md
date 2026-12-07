@@ -126,3 +126,10 @@ site and render batches as above. Blade deletes comments, gives verbatim and
 PHP blocks raw placeholders, and leaves raw echo delimiters visible to the
 precompiler. The four families check those distinct boundaries, including
 adjacent and spaced parentheses, attributes, and CRLF.
+
+Run `audit.py comment-in-token` and `generate.py comment-in-token` to check
+comments attached to recognized directives and raw echoes. The comments sit
+between a directive name and its arguments, inside the arguments, and inside a
+quoted argument. The same batch covers comments in protected PHP blocks and
+their Rust `@code` equivalents. Compare the projected sites and the full renders
+with the same Rust batch tests.

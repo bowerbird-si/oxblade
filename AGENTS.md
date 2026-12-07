@@ -31,6 +31,7 @@ Read these before any change:
 ## Rules
 
 - Run `scripts/kit ci` before opening a pull request.
+- Before every push, run the [README preflight](CONTRIBUTING.md#run-the-checks) and commit any regenerated counts.
 - Record design decisions in `design/decisions/` and index them in `design/DECISIONS.md`.
 - Use `kit upgrade` to replace vendored skills.
 - Keep the package free of telemetry. Limit network calls to those the package needs.

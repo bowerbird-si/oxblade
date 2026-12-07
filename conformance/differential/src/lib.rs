@@ -25,6 +25,7 @@ fn render_fixture_layers<'a>(
 fn has_release_baseline(case: &Case) -> bool {
     !case.setup.contains_key("shared_section_views")
         && !case.id.starts_with("issue-31/converted-")
+        && !case.id.starts_with("issue-93/")
         && case.id != "wp49/strict-arithmetic"
 }
 
@@ -41,9 +42,9 @@ fn renders_work_and_checker_errors_match_the_published_corpus() -> Result<(), St
     let cases = oxblade_conformance::load_cases(&default_cases_dir())?;
     for case in &cases {
         if !has_release_baseline(case) {
-            // Shared section rendering and the numeric-lowering helpers in
-            // these fixture sources did not exist in v0.3.3. Still check all
-            // registration modes against today's unregistered render.
+            // These fixtures exercise shared sections, numeric lowering or
+            // migration helpers added since v0.3.3. Still check every
+            // registration mode against today's unregistered render.
             let baseline = oxblade_conformance::EnvironmentRenderer.render(case);
             assert!(baseline.is_ok(), "{}: {baseline:?}", case.id);
             compare_registered(case, &baseline);
