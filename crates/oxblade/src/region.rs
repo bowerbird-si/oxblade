@@ -351,12 +351,13 @@ impl RegionEntry {
                 "cannot render marked HTML in plain text",
             ));
         }
-        self.__adapter_prepare_response_with_top_level(
+        self.prepare(
             environment,
             selection,
             state,
-            top_level,
             request,
+            true,
+            Some(top_level),
         )
         .map(crate::engine::PreparedResponse::into_marked)
     }

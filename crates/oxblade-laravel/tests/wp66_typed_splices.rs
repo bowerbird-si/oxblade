@@ -376,7 +376,7 @@ async fn marked_view_and_region_values_preserve_markers_bag_methods_and_isolatio
                             "attributes".into(),
                             Value::object(AttributeBag::new(big_attrs)),
                         );
-                        let tight = RequestContext {
+                        let make_tight = || RequestContext {
                             budget: Some(
                                 RenderBudget::new(Limits {
                                     expansion: 4,
@@ -386,23 +386,43 @@ async fn marked_view_and_region_values_preserve_markers_bag_methods_and_isolatio
                             ),
                             ..RequestContext::default()
                         };
-                        assert!(
+                        for err in [
                             render_view_marked_with_request_and_values(
                                 &view("host", ()),
-                                &tight,
+                                &make_tight(),
                                 big_values.clone(),
                             )
-                            .is_err()
-                        );
-                        assert!(
+                            .err()
+                            .expect("expected expansion limit error on marked view"),
+                            render_region_with_request_and_values(
+                                &selection,
+                                &RegionState::default(),
+                                &make_tight(),
+                                big_values.clone(),
+                            )
+                            .unwrap_err(),
+                            render_region_marked_with_request_and_values(
+                                &selection,
+                                &RegionState::default(),
+                                &make_tight(),
+                                big_values.clone(),
+                            )
+                            .err()
+                            .expect("expected expansion limit error on marked region"),
                             render_region_response_with_request_and_values(
                                 &selection,
                                 &RegionState::default(),
-                                &tight,
+                                &make_tight(),
                                 big_values,
                             )
-                            .is_err()
-                        );
+                            .unwrap_err(),
+                        ] {
+                            assert!(
+                                err.to_string()
+                                    .contains("collection expansion limit exceeded"),
+                                "unexpected expansion error: {err}"
+                            );
+                        }
 
                         // Deep values rejected upfront on all three region *_and_values entry points on a 2 MiB stack.
                         let selection_clone = selection.clone();
@@ -562,4 +582,359 @@ fn marked_view_and_region_values_reject_deep_values_without_stack_overflow() {
         })
         .unwrap();
     handle.join().unwrap();
+}
+
+#[tokio::test]
+async fn standalone_region_top_level_survives_repeat_retry_prologue_and_extends_each_isolation() {
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    for (name, source) in [
+        (
+            "page",
+            "@repeat(badge)@if(fail_once){{ missing_var }}@endif[{{ badge }}|{{ shadowed }}]@endrepeat\n\
+             @budget_retry()ok @endbudget_retry\n\
+             @isolated()@extends('layout')@section('body'){{ badge }}|@each('row', items, 'item')@endsection\n@endisolated",
+        ),
+        (
+            "layout",
+            "<L>@isset(badge)[LEAK-LAYOUT]@else[OK-LAYOUT]@endisset:@yield('body')</L>",
+        ),
+        (
+            "row",
+            "<R>{{ item }}:@isset(badge)[LEAK-EACH]@else[OK-EACH]@endisset</R>",
+        ),
+    ] {
+        fs::write(views.join(format!("{name}.blade.html")), source).unwrap();
+    }
+
+    let repeat_sel = Arc::new(Mutex::new(None));
+    let retry_sel = Arc::new(Mutex::new(None));
+    let isolated_sel = Arc::new(Mutex::new(None));
+    let r1 = Arc::clone(&repeat_sel);
+    let r2 = Arc::clone(&retry_sel);
+    let r3 = Arc::clone(&isolated_sel);
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(move |_| {
+                let r1 = Arc::clone(&r1);
+                let r2 = Arc::clone(&r2);
+                let r3 = Arc::clone(&r3);
+                BladeEngine::new().extend(move |builder| {
+                    let r1 = Arc::clone(&r1);
+                    let r2 = Arc::clone(&r2);
+                    let r3 = Arc::clone(&r3);
+                    builder
+                        .structural_instrumentation(
+                            StructuralInstrumentation::new(Registration::new("test.repeat", "1"))
+                                .markers(OPEN, CLOSE),
+                        )
+                        .unwrap()
+                        .region_view("page")
+                        .region_fn(
+                            "repeat",
+                            "endrepeat",
+                            Registration::new("test.r1", "1"),
+                            move |region| {
+                                {
+                                    let mut slot = r1.lock().unwrap();
+                                    if slot.is_none() {
+                                        *slot = region.bound_selection().cloned();
+                                        return Ok(());
+                                    }
+                                }
+                                // First attempt fails in body; second and third calls must still see top_level
+                                // and verify prologue get / eval_opener / overlay precedence.
+                                let mut scope_fail = ValueMap::new();
+                                scope_fail.insert("fail_once".into(), Value::Bool(true));
+                                scope_fail.insert("badge".into(), Value::string("from-scope"));
+                                scope_fail.insert("shadowed".into(), Value::string("from-scope"));
+                                assert!(region.render_body(scope_fail, |_| Ok(())).is_err());
+
+                                let mut scope_ok = ValueMap::new();
+                                scope_ok.insert("fail_once".into(), Value::Bool(false));
+                                scope_ok.insert("badge".into(), Value::string("from-scope"));
+                                scope_ok.insert("shadowed".into(), Value::string("from-scope"));
+                                let first = region.render_body(scope_ok.clone(), |prologue| {
+                                    assert_eq!(
+                                        prologue
+                                            .get("badge")
+                                            .and_then(|v| v.as_str().map(str::to_owned)),
+                                        Some("from-top".to_owned()),
+                                        "prologue.get must see top_level over scope"
+                                    );
+                                    let opener = prologue.eval_opener()?;
+                                    assert_eq!(
+                                        opener.args().get(0)?.as_str(),
+                                        Some("from-top"),
+                                        "prologue.eval_opener must see top_level over scope"
+                                    );
+                                    let mut overlay = ValueMap::new();
+                                    overlay
+                                        .insert("shadowed".into(), Value::string("from-overlay"));
+                                    prologue.overlay(overlay)?;
+                                    Ok(())
+                                })?;
+                                let second = region.render_body_marked(scope_ok, |prologue| {
+                                    assert_eq!(
+                                        prologue
+                                            .get("badge")
+                                            .and_then(|v| v.as_str().map(str::to_owned)),
+                                        Some("from-top".to_owned()),
+                                        "second render_body_marked must still see top_level"
+                                    );
+                                    let mut overlay = ValueMap::new();
+                                    overlay
+                                        .insert("shadowed".into(), Value::string("from-overlay-2"));
+                                    prologue.overlay(overlay)?;
+                                    Ok(())
+                                })?;
+                                region.out().write_body(first)?;
+                                region.out().write_marked(second)
+                            },
+                        )
+                        .unwrap()
+                        .region_fn(
+                            "budget_retry",
+                            "endbudget_retry",
+                            Registration::new("test.r2", "1"),
+                            move |region| {
+                                {
+                                    let mut slot = r2.lock().unwrap();
+                                    if slot.is_none() {
+                                        *slot = region.bound_selection().cloned();
+                                        return Ok(());
+                                    }
+                                }
+                                // Catch the first budget rejection and retry: retry MUST ALSO fail
+                                // (top_level must not have been drained by the rejected attempt).
+                                let first_err = region
+                                    .render_body(ValueMap::new(), |_| Ok(()))
+                                    .err()
+                                    .expect("first attempt must fail expansion limit");
+                                assert!(
+                                    first_err
+                                        .to_string()
+                                        .contains("collection expansion limit exceeded"),
+                                    "unexpected first error: {first_err}"
+                                );
+                                let retry = region.render_body(ValueMap::new(), |_| Ok(()))?;
+                                region.out().write_body(retry)
+                            },
+                        )
+                        .unwrap()
+                        .region_fn(
+                            "isolated",
+                            "endisolated",
+                            Registration::new("test.r3", "1"),
+                            move |region| {
+                                {
+                                    let mut slot = r3.lock().unwrap();
+                                    if slot.is_none() {
+                                        *slot = region.bound_selection().cloned();
+                                        return Ok(());
+                                    }
+                                }
+                                let mut scope = ValueMap::new();
+                                scope.insert(
+                                    "items".into(),
+                                    Value::List(vec![Value::string("a"), Value::string("b")]),
+                                );
+                                let body = region.render_body(scope, |_| Ok(()))?;
+                                region.out().write_body(body)
+                            },
+                        )
+                        .unwrap()
+                })
+            }));
+        })
+        .with_routing(move |routing, _| {
+            let repeat_sel = Arc::clone(&repeat_sel);
+            let retry_sel = Arc::clone(&retry_sel);
+            let isolated_sel = Arc::clone(&isolated_sel);
+            routing.routes(move |routes| {
+                routes.get("/capture", || async move {
+                    render_view_with_request(&view("page", ()), &RequestContext::default())
+                        .unwrap();
+                    Html::raw("ok")
+                });
+                routes.get("/run", move || {
+                    let repeat_sel = repeat_sel.lock().unwrap().clone().unwrap();
+                    let retry_sel = retry_sel.lock().unwrap().clone().unwrap();
+                    let isolated_sel = isolated_sel.lock().unwrap().clone().unwrap();
+                    async move {
+                        let mut values = ValueMap::new();
+                        values.insert("badge".into(), Value::string("from-top"));
+                        values.insert("shadowed".into(), Value::string("from-top"));
+
+                        let repeated = render_region_with_request_and_values(
+                            &repeat_sel,
+                            &RegionState::default(),
+                            &marked_request(),
+                            values.clone(),
+                        )
+                        .unwrap();
+                        let RenderedView::Html(repeated_html) = repeated else {
+                            panic!("expected HTML");
+                        };
+                        assert_eq!(
+                            repeated_html.as_str(),
+                            "[from-top|from-overlay][from-top|from-overlay-2]"
+                        );
+
+                        // Budget retry must NOT bypass the top_level bag expansion check.
+                        let mut big_attrs = Attributes::new();
+                        for i in 0..8 {
+                            big_attrs.insert(format!("data-k{i}"), AttributeValue::Bool(false));
+                        }
+                        let mut big_values = ValueMap::new();
+                        big_values.insert(
+                            "attributes".into(),
+                            Value::object(AttributeBag::new(big_attrs)),
+                        );
+                        let tight = RequestContext {
+                            budget: Some(RenderBudget::new(Limits {
+                                expansion: 4,
+                                ..Limits::default()
+                            })),
+                            ..RequestContext::default()
+                        };
+                        let retry_err = render_region_with_request_and_values(
+                            &retry_sel,
+                            &RegionState::default(),
+                            &tight,
+                            big_values,
+                        )
+                        .unwrap_err();
+                        assert!(
+                            retry_err
+                                .to_string()
+                                .contains("collection expansion limit exceeded"),
+                            "retry must still fail expansion limit: {retry_err}"
+                        );
+
+                        // @extends and @each inside a standalone region must not see top_level.
+                        let isolated = render_region_with_request_and_values(
+                            &isolated_sel,
+                            &RegionState::default(),
+                            &RequestContext::default(),
+                            values.clone(),
+                        )
+                        .unwrap();
+                        let RenderedView::Html(isolated_html) = isolated else {
+                            panic!("expected HTML");
+                        };
+                        assert_eq!(
+                            isolated_html.as_str(),
+                            "<L>[OK-LAYOUT]:from-top|<R>a:[OK-EACH]</R><R>b:[OK-EACH]</R></L>"
+                        );
+
+                        Html::raw("ok")
+                    }
+                });
+            });
+        })
+        .create();
+
+    app.get("/capture").await.assert_ok();
+    app.get("/run").await.assert_ok();
+}
+
+#[tokio::test]
+async fn marked_with_values_rejects_plain_text_views_and_regions() {
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(
+        views.join("plain_note.blade.html"),
+        "plain @plain_region()body @endplain_region",
+    )
+    .unwrap();
+
+    let plain_sel = Arc::new(Mutex::new(None));
+    let stored = Arc::clone(&plain_sel);
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(move |_| {
+                let stored = Arc::clone(&stored);
+                BladeEngine::new().extend(move |builder| {
+                    let stored = Arc::clone(&stored);
+                    builder
+                        .plain_text(true)
+                        .structural_instrumentation(
+                            StructuralInstrumentation::new(Registration::new("test.plain", "1"))
+                                .markers(OPEN, CLOSE),
+                        )
+                        .unwrap()
+                        .region_view("plain_note")
+                        .region_fn(
+                            "plain_region",
+                            "endplain_region",
+                            Registration::new("test.pr", "1"),
+                            move |region| {
+                                if let Some(selection) = region.bound_selection() {
+                                    *stored.lock().unwrap() = Some(selection.clone());
+                                }
+                                Ok(())
+                            },
+                        )
+                        .unwrap()
+                })
+            }));
+        })
+        .with_routing(move |routing, _| {
+            let plain_sel = Arc::clone(&plain_sel);
+            routing.routes(move |routes| {
+                routes.get("/capture", || async move {
+                    let rendered = render_view_with_request(
+                        &view("plain_note", ()),
+                        &RequestContext::default(),
+                    )
+                    .unwrap();
+                    assert!(matches!(rendered, RenderedView::PlainText(_)));
+                    Html::raw("ok")
+                });
+                routes.get("/check", move || {
+                    let plain_sel = plain_sel.lock().unwrap().clone().unwrap();
+                    async move {
+                        assert!(plain_sel.is_plain_text());
+                        let mut values = ValueMap::new();
+                        values.insert("badge".into(), Value::string("from-top"));
+
+                        let plain_err = render_view_marked_with_request_and_values(
+                            &view("plain_note", ()),
+                            &marked_request(),
+                            values.clone(),
+                        )
+                        .err()
+                        .expect("plain-text view must be rejected by marked render");
+                        assert!(
+                            plain_err.to_string().contains("marked HTML"),
+                            "unexpected plain-text view error: {plain_err}"
+                        );
+
+                        let plain_region_err = render_region_marked_with_request_and_values(
+                            &plain_sel,
+                            &RegionState::default(),
+                            &marked_request(),
+                            values,
+                        )
+                        .err()
+                        .expect("plain-text region must be rejected by marked render");
+                        assert!(
+                            plain_region_err.to_string().contains("plain text"),
+                            "unexpected plain-text region error: {plain_region_err}"
+                        );
+                        Html::raw("ok")
+                    }
+                });
+            });
+        })
+        .create();
+
+    app.get("/capture").await.assert_ok();
+    app.get("/check").await.assert_ok();
 }

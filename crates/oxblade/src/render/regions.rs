@@ -261,86 +261,95 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 self.budget.clone(),
             )
             .retain_shared_layers(Some(0));
-        if mode == RegionMode::Standalone
-            && let Some(top_level) = self.top_level.take()
+        let restored_top_level = if mode == RegionMode::Standalone
+            && let Some(top_level) = self.top_level.as_mut()
         {
-            eval = eval.with_top_level(top_level)?;
-        }
-        let regions = owner
-            .regions(mode == RegionMode::Inline)
-            .ok_or_else(invalid_selection)?;
-        regions.apply_imports(body, &mut eval);
-        if let Some(prologue) = prologue {
-            prologue(&mut RegionPrologue {
-                evaluator: &mut eval,
-                args: &body.syntax.args,
-                state: &mut state,
-            })?;
-        }
-        let (_, registration) = self
-            .env
-            .directives
-            .compile_config
-            .regions()
-            .get(&body.syntax.kind)
-            .ok_or_else(invalid_selection)?;
-        let completion = registration
-            .early_completion_allowed()
-            .then(|| Rc::new(Cell::new(false)));
-        let previous_completion = mem::replace(&mut self.region_completion, completion);
-        let previous_state = self.region_state.replace(state);
-        let slots = mem::take(&mut self.slots);
-        let component_data = mem::take(&mut self.component_data);
-        let translation_replacements = self.translation_replacements.take();
-        let mut run = |renderer: &mut Self| {
-            let mut out = renderer.buffers.pop().unwrap_or_default();
-            out.region_output = true;
-            let mut view = ViewState {
-                program: Some(owner),
-                rows: Some(&body.rows),
-                directive_source: Some(directive_source),
-                ..ViewState::default()
+            eval.install_top_level(top_level)?;
+            true
+        } else {
+            false
+        };
+        let result = (|| {
+            let regions = owner
+                .regions(mode == RegionMode::Inline)
+                .ok_or_else(invalid_selection)?;
+            regions.apply_imports(body, &mut eval);
+            if let Some(prologue) = prologue {
+                prologue(&mut RegionPrologue {
+                    evaluator: &mut eval,
+                    args: &body.syntax.args,
+                    state: &mut state,
+                })?;
+            }
+            let (_, registration) = self
+                .env
+                .directives
+                .compile_config
+                .regions()
+                .get(&body.syntax.kind)
+                .ok_or_else(invalid_selection)?;
+            let completion = registration
+                .early_completion_allowed()
+                .then(|| Rc::new(Cell::new(false)));
+            let previous_completion = mem::replace(&mut self.region_completion, completion);
+            let previous_state = self.region_state.replace(state);
+            let slots = mem::take(&mut self.slots);
+            let component_data = mem::take(&mut self.component_data);
+            let translation_replacements = self.translation_replacements.take();
+            let mut run = |renderer: &mut Self| {
+                let mut out = renderer.buffers.pop().unwrap_or_default();
+                out.region_output = true;
+                let mut view = ViewState {
+                    program: Some(owner),
+                    rows: Some(&body.rows),
+                    directive_source: Some(directive_source),
+                    ..ViewState::default()
+                };
+                let flow = renderer.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
+                out.region_output = false;
+                if matches!(flow, Flow::Break(_) | Flow::Continue(_)) {
+                    return Err(fault("break or continue crosses a region boundary"));
+                }
+                renderer
+                    .finalize_view(out, view, body.layout_separator, &mut eval, flow)
+                    .map(|mut buffer| RenderedRegionBody {
+                        parents: mem::take(&mut buffer.parents),
+                        output: buffer.prepare(renderer.request),
+                        budget: renderer.budget.identity(),
+                    })
             };
-            let flow = renderer.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
-            out.region_output = false;
-            if matches!(flow, Flow::Break(_) | Flow::Continue(_)) {
-                return Err(fault("break or continue crosses a region boundary"));
-            }
-            renderer
-                .finalize_view(out, view, body.layout_separator, &mut eval, flow)
-                .map(|mut buffer| RenderedRegionBody {
-                    parents: mem::take(&mut buffer.parents),
-                    output: buffer.prepare(renderer.request),
-                    budget: renderer.budget.identity(),
-                })
-        };
-        let result = match (mode, marked) {
-            (RegionMode::Standalone, true) => run(self),
-            (RegionMode::Standalone, false) => {
-                // A selected response may observe facts from its owning program,
-                // while plain region callbacks still receive a clean RenderedBody.
-                let marker_config = self.marker_config.take();
-                let result = run(self);
-                self.marker_config = marker_config;
-                result
-            }
-            (RegionMode::Inline, true) => {
-                // Inline marked bodies forward marker sites without mutating
-                // request-local smart-key frames or exposing mount ordinals.
-                let structural_render = self.structural_render.take();
-                let structural_response = mem::replace(&mut self.structural_response, false);
-                let result = run(self);
-                self.structural_render = structural_render;
-                self.structural_response = structural_response;
-                result
-            }
-            (RegionMode::Inline, false) => self.without_structural(run),
-        };
-        self.translation_replacements = translation_replacements;
-        self.component_data = component_data;
-        self.slots = slots;
-        self.region_state = previous_state;
-        self.region_completion = previous_completion;
+            let result = match (mode, marked) {
+                (RegionMode::Standalone, true) => run(self),
+                (RegionMode::Standalone, false) => {
+                    // A selected response may observe facts from its owning program,
+                    // while plain region callbacks still receive a clean RenderedBody.
+                    let marker_config = self.marker_config.take();
+                    let result = run(self);
+                    self.marker_config = marker_config;
+                    result
+                }
+                (RegionMode::Inline, true) => {
+                    // Inline marked bodies forward marker sites without mutating
+                    // request-local smart-key frames or exposing mount ordinals.
+                    let structural_render = self.structural_render.take();
+                    let structural_response = mem::replace(&mut self.structural_response, false);
+                    let result = run(self);
+                    self.structural_render = structural_render;
+                    self.structural_response = structural_response;
+                    result
+                }
+                (RegionMode::Inline, false) => self.without_structural(run),
+            };
+            self.translation_replacements = translation_replacements;
+            self.component_data = component_data;
+            self.slots = slots;
+            self.region_state = previous_state;
+            self.region_completion = previous_completion;
+            result
+        })();
+        if restored_top_level {
+            self.top_level = Some(eval.take_top_level());
+        }
         result
     }
 

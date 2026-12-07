@@ -19,6 +19,9 @@ const BOUNDARIES: &[(&str, &str, usize)] = &[
     (ENGINE, ".render_marked_layers(", 1),
     (ENGINE, ".__adapter_render_layers_with_top_level(", 1), // Explicit caller-supplied top-level native values (#100).
     (ENGINE, ".__adapter_render_marked_layers_with_top_level(", 1), // Explicit caller-supplied top-level native values on marked views.
+    (ENGINE, ".__adapter_render_with_top_level(", 1), // Explicit caller-supplied top-level native values on regions.
+    (ENGINE, ".__adapter_render_marked_with_top_level(", 1), // Explicit caller-supplied top-level native values on marked regions.
+    (ENGINE, ".__adapter_prepare_response_with_top_level(", 1), // Explicit caller-supplied top-level native values on region responses.
     (ENGINE, ".render_layers_without_bound_region_selections(", 1),
     (ENGINE, ".with_html(", 1), // Reserved mail transport marker, not a local.
     ("trust.rs", ".with_html(", 1), // Reserved provenance marker, not a local.
@@ -41,6 +44,12 @@ const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
         "render_framework_template",
         // Audited: forwards caller-supplied native_values passthrough (#100) and RenderMode (#130); no adapter-owned keys.
         "5d730988d55521e7312eeae1f328f81076281296cc9dc9150b57ab7d2b32cd87",
+    ),
+    (
+        ENGINE,
+        "render_selected",
+        // Audited: forwards caller-supplied native_values passthrough without injecting adapter-owned keys.
+        "53d4cd3a50bfec6bbe59ad7312bcc42ba2630793751df7e776f2f3de1eff6423",
     ),
     (
         ENGINE,

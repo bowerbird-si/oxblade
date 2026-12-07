@@ -216,12 +216,21 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn with_top_level(mut self, values: ValueMap<'a>) -> Result<Self> {
         let mut values = crate::value::check_owned_layer(values)?;
-        let limits = crate::render::components::BagLimits::new(&self);
+        self.install_top_level(&mut values)?;
+        Ok(self)
+    }
+
+    pub(crate) fn install_top_level(&mut self, values: &mut ValueMap<'a>) -> Result<()> {
+        let limits = crate::render::components::BagLimits::new(self);
         for value in values.values_mut() {
             crate::render::components::bind_attribute_bags_checked(value, &limits)?;
         }
-        self.top_level = values;
-        Ok(self)
+        self.top_level = std::mem::take(values);
+        Ok(())
+    }
+
+    pub(crate) fn take_top_level(&mut self) -> ValueMap<'a> {
+        std::mem::take(&mut self.top_level)
     }
 
     pub(crate) fn has_top_level(&self) -> bool {
