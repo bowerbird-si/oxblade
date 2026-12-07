@@ -258,6 +258,29 @@ impl RegionEntry {
         state: &RegionState,
         request: &RequestContext<'a>,
     ) -> Result<String> {
+        self.prepare(environment, selection, state, request, false)
+            .map(crate::engine::finalize_response)
+    }
+
+    /// Prepares a precharged selected region for an explicit HTTP response.
+    pub fn prepare_response<'a, L: Loader>(
+        self,
+        environment: &Environment<L>,
+        selection: &RegionSelection,
+        state: &RegionState,
+        request: &RequestContext<'a>,
+    ) -> Result<crate::engine::PreparedResponse> {
+        self.prepare(environment, selection, state, request, true)
+    }
+
+    fn prepare<'a, L: Loader>(
+        self,
+        environment: &Environment<L>,
+        selection: &RegionSelection,
+        state: &RegionState,
+        request: &RequestContext<'a>,
+        response: bool,
+    ) -> Result<crate::engine::PreparedResponse> {
         if request.budget.is_none() {
             return Err(Error::new(
                 ErrorKind::Render,
@@ -266,7 +289,7 @@ impl RegionEntry {
             ));
         }
         let budget = self.request_budget(request)?;
-        environment.render_precharged_region(selection, state, request, budget)
+        environment.prepare_precharged_region(selection, state, request, budget, response)
     }
 }
 
@@ -740,18 +763,21 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
     ) -> Result<String> {
         let request = request.bound_owned_inputs();
-        Renderer::new(self, &request).render_region(selection, state, false)
+        Renderer::new(self, &request)
+            .prepare_region(selection, state, false)
+            .map(crate::engine::finalize_response)
     }
 
     /// Enters only the selected region after an adapter spent its entry unit.
     #[doc(hidden)]
-    fn render_precharged_region<'a>(
+    fn prepare_precharged_region<'a>(
         &self,
         selection: &RegionSelection,
         state: &RegionState,
         request: &RequestContext<'a>,
         budget: RenderBudget,
-    ) -> Result<String> {
+        response: bool,
+    ) -> Result<crate::engine::PreparedResponse> {
         let mut limits = self.limits();
         limits.expansion = limits
             .expansion
@@ -759,7 +785,13 @@ impl<L: Loader> Environment<L> {
             .ok_or_else(|| LimitDiagnostic::Expansion.error(None))?;
         let budget = self.render_budget(Some(&budget.with_ceiling(limits)), limits);
         let request = RegionEntry::copy_request(request, budget)?;
-        Renderer::new(self, &request).render_region(selection, state, true)
+        let renderer = Renderer::new(self, &request);
+        let renderer = if response {
+            renderer.response_mode()
+        } else {
+            renderer
+        };
+        renderer.prepare_region(selection, state, true)
     }
 }
 

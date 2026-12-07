@@ -53,10 +53,47 @@ impl Flow {
     }
 }
 
+/// A sealed, single-use output plan for a terminal HTML response.
+///
+/// The plan exposes no template-visible HTML. Only the renderer can construct
+/// it, and only finalization turns its deferred sites into comments.
+///
+/// ```compile_fail
+/// use oxblade::engine::PreparedResponse;
+/// let _ = PreparedResponse { text: String::new(), sites: Vec::new() };
+/// ```
+#[must_use]
+pub struct PreparedResponse {
+    text: String,
+    sites: Vec<(usize, Arc<str>)>,
+}
+
+/// Finalizes a terminal response produced by the renderer.
+///
+/// Site offsets are output byte offsets. The compiler has already recorded
+/// and applied any newline newly consumed at the corresponding PHP close
+/// tag. Finalization writes the comments without charging them a second time.
+pub fn finalize_response(response: PreparedResponse) -> String {
+    if response.sites.is_empty() {
+        return response.text;
+    }
+    let marker_bytes: usize = response.sites.iter().map(|(_, text)| text.len()).sum();
+    let mut rendered = String::with_capacity(response.text.len() + marker_bytes);
+    let mut from = 0;
+    for (at, marker) in response.sites {
+        rendered.push_str(&response.text[from..at]);
+        rendered.push_str(&marker);
+        from = at;
+    }
+    rendered.push_str(&response.text[from..]);
+    rendered
+}
+
 #[derive(Default, Clone)]
 struct Buffer {
     text: String,
     parents: Vec<usize>,
+    sites: Vec<(usize, Arc<str>)>,
     // Output edits that undo instrumentation for the conformance comparison.
     #[cfg(any(test, feature = "conformance-markers"))]
     strip_edits: Vec<StripEdit>,
@@ -77,10 +114,14 @@ impl Buffer {
         #[cfg(any(test, feature = "conformance-markers"))]
         self.record_stock_trim();
         let start = self.text.len() - self.text.trim_start_matches(php_space).len();
+        let start = self.sites.first().map_or(start, |(at, _)| start.min(*at));
         if start == 0 {
             return;
         }
         self.text.drain(..start);
+        for (at, _) in &mut self.sites {
+            *at -= start;
+        }
         #[cfg(any(test, feature = "conformance-markers"))]
         for edit in &mut self.strip_edits {
             edit.range =
@@ -125,7 +166,11 @@ impl Buffer {
         }
     }
 
-    fn finish(self, _request: &RequestContext<'_>) -> String {
+    fn finish(self, request: &RequestContext<'_>) -> String {
+        finalize_response(self.prepare(request))
+    }
+
+    fn prepare(self, _request: &RequestContext<'_>) -> PreparedResponse {
         #[cfg(any(test, feature = "conformance-markers"))]
         if !self.strip_edits.is_empty()
             && _request
@@ -140,9 +185,15 @@ impl Buffer {
                 cursor = edit.range.end;
             }
             clean.push_str(&self.text[cursor..]);
-            return clean;
+            return PreparedResponse {
+                text: clean,
+                sites: Vec::new(),
+            };
         }
-        self.text
+        PreparedResponse {
+            text: self.text,
+            sites: self.sites,
+        }
     }
 
     #[cfg(any(test, feature = "conformance-markers"))]
@@ -156,6 +207,12 @@ impl Buffer {
     fn append(&mut self, other: Self) {
         let offset = self.text.len();
         self.text.push_str(&other.text);
+        self.sites.extend(
+            other
+                .sites
+                .into_iter()
+                .map(|(at, marker)| (at + offset, marker)),
+        );
         self.parents
             .extend(other.parents.into_iter().map(|pos| pos + offset));
         #[cfg(any(test, feature = "conformance-markers"))]
@@ -165,6 +222,12 @@ impl Buffer {
     fn append_reusing(&mut self, mut other: Self, buffers: &mut Vec<Self>) {
         let offset = self.text.len();
         self.text.push_str(&other.text);
+        self.sites.extend(
+            other
+                .sites
+                .drain(..)
+                .map(|(at, marker)| (at + offset, marker)),
+        );
         self.parents
             .extend(other.parents.drain(..).map(|pos| pos + offset));
         #[cfg(any(test, feature = "conformance-markers"))]
@@ -202,7 +265,6 @@ pub(crate) struct Renderer<'e, 'a, L> {
     env: &'e Environment<L>,
     request: &'e RequestContext<'a>,
     effective_request: OnceCell<Rc<RequestContext<'a>>>,
-    marker_flags: Option<&'e crate::extend::StructuralRender>,
     _work_scope: crate::engine::WorkScope,
     implicit_budget: bool,
     marker_config: Option<&'e crate::extend::MarkerConfig>,
@@ -236,23 +298,14 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             env.prepare_budget(request.budget.as_ref(), env.options.limits);
         let work_scope = budget.enter_work_scope();
         let render_state = request.render_state();
-        let marker_flags = request
-            .extension::<crate::extend::StructuralRender>()
-            .filter(|flags| flags.writes_markers());
-        let marker_config = env
-            .directives
-            .compile_config
-            .markers()
-            .filter(|_| !env.plain_text && marker_flags.is_some());
         Self {
             env,
             request,
             mint_bound_region_selections: true,
             effective_request: OnceCell::new(),
-            marker_flags,
             _work_scope: work_scope,
             implicit_budget,
-            marker_config,
+            marker_config: None,
             constrained_budget,
             sources: SourceMap::new(),
             plain_sources: Vec::new(),
@@ -288,7 +341,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         } else {
             self.constrained_budget
         };
-        if !attach_budget && self.marker_flags.is_none() {
+        if !attach_budget {
             return Ok(None);
         }
         let cache = &self.effective_request;
@@ -301,14 +354,6 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             if attach_budget {
                 request.budget = Some(self.budget.clone());
             }
-            // A separate render called by a callback returns data to that
-            // callback. Carry suppression even if the outer renderer did not
-            // register markers. Internal includes do not use this snapshot.
-            if let Some(flags) = self.marker_flags {
-                request.budget = request
-                    .budget
-                    .map(|budget| budget.with_extension(flags.for_capture()));
-            }
             Rc::new(request)
         })))
     }
@@ -319,21 +364,33 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             .map_or(self.request, Rc::as_ref))
     }
 
-    pub(crate) fn render_without_markers(
-        mut self,
-        name: &str,
-        layers: impl IntoIterator<Item = ValueMap<'a>>,
-    ) -> Result<String> {
-        self.marker_config = None;
-        self.render(name, layers, None)
+    pub(crate) fn response_mode(mut self) -> Self {
+        self.marker_config = self.env.directives.compile_config.markers().filter(|_| {
+            !self.env.plain_text
+                && self
+                    .request
+                    .extension::<crate::extend::StructuralRender>()
+                    .is_some_and(|flags| flags.writes_markers())
+        });
+        self
     }
 
     pub(crate) fn render(
-        mut self,
+        self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         fragment: Option<&str>,
     ) -> Result<String> {
+        self.render_prepared(name, layers, fragment)
+            .map(finalize_response)
+    }
+
+    pub(crate) fn render_prepared(
+        mut self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        fragment: Option<&str>,
+    ) -> Result<PreparedResponse> {
         let source = self.env.loader.load_entry(name)?;
         if self.implicit_budget
             && !self.env.has_source_transforms()
@@ -363,7 +420,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 && (self.marker_config.is_none() || program.structural.is_empty())
                 && text.len() <= self.budget.remaining_output()
             {
-                return Ok(text.trim_start_matches(php_space).to_owned());
+                return Ok(PreparedResponse {
+                    text: text.trim_start_matches(php_space).to_owned(),
+                    sites: Vec::new(),
+                });
             }
             if (self.marker_config.is_none() || program.structural.is_empty())
                 && (program.read_only || program.read_only_layout.is_some())
@@ -376,7 +436,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let evaluator = self
             .env
             .evaluator(layers, self.request, self.budget.clone());
-        self.render_source(name, source, evaluator, fragment)
+        self.prepare_source(name, source, evaluator, fragment)
     }
 
     fn view(
@@ -641,16 +701,17 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(flow)
     }
 
-    fn marker(&mut self, out: &mut Buffer, text: &str, span: Span) -> Result<()> {
+    fn marker(&mut self, out: &mut Buffer, text: &Arc<str>, span: Span) -> Result<()> {
         self.budget
             .charge_work(text.len().saturating_add(1))
-            .and_then(|()| self.write(out, text))
+            .and_then(|()| self.charge(text.len()))
             .map_err(|error| at(error, span))?;
+        out.sites.push((out.text.len(), Arc::clone(text)));
         #[cfg(any(test, feature = "conformance-markers"))]
         {
             let end = out.text.len();
             out.strip_edits.push(StripEdit {
-                range: end - text.len()..end,
+                range: end..end,
                 restore: None,
             });
         }
@@ -1093,7 +1154,14 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn append(&mut self, out: &mut Buffer, buffer: Buffer) -> Result<()> {
-        self.charge(buffer.text.len())?;
+        self.charge(
+            buffer.text.len()
+                + buffer
+                    .sites
+                    .iter()
+                    .map(|(_, marker)| marker.len())
+                    .sum::<usize>(),
+        )?;
         out.append_reusing(buffer, &mut self.buffers);
         Ok(())
     }

@@ -2,6 +2,9 @@
 
 mod programs;
 
+// Core owns construction and finalization of terminal response plans.
+pub use crate::render::{PreparedResponse, finalize_response};
+
 use std::{
     any::{Any, TypeId},
     cell::Cell,
@@ -1061,6 +1064,24 @@ impl<L: Loader> Environment<L> {
         })
     }
 
+    /// Prepares a terminal response with the request's structural options.
+    ///
+    /// Use [`finalize_response`] at an explicit HTTP boundary. Use
+    /// [`Self::render_layers`] for HTML that will be inspected or forwarded.
+    pub fn prepare_response<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+        fragment: Option<&str>,
+    ) -> Result<PreparedResponse> {
+        self.with_view_layers(name, layers, request, |renderer, layers| {
+            renderer
+                .response_mode()
+                .render_prepared(name, layers, fragment)
+        })
+    }
+
     /// Renders a nested adapter view without minting bound region selections.
     #[doc(hidden)]
     pub fn render_layers_without_bound_region_selections<'a>(
@@ -1071,7 +1092,7 @@ impl<L: Loader> Environment<L> {
     ) -> Result<String> {
         self.with_view_layers(name, layers, request, |mut renderer, layers| {
             renderer.mint_bound_region_selections = false;
-            renderer.render_without_markers(name, layers)
+            renderer.render(name, layers, None)
         })
     }
 

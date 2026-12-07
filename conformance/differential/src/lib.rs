@@ -11,6 +11,17 @@ use oxblade_conformance::{Case, Expected, Renderer, check, default_cases_dir};
 mod adapter;
 
 #[cfg(test)]
+fn render_fixture_layers<'a>(
+    env: &oxblade::engine::Environment<impl oxblade::loader::Loader>,
+    name: &str,
+    data: oxblade::value::ValueMap<'a>,
+    request: &oxblade::engine::RequestContext<'a>,
+    fragment: Option<&str>,
+) -> oxblade::error::Result<String> {
+    env.render_layers(name, [data], request, fragment)
+}
+
+#[cfg(test)]
 fn has_release_baseline(case: &Case) -> bool {
     !case.setup.contains_key("shared_section_views")
         && !case.id.starts_with("issue-31/converted-")

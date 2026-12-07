@@ -92,7 +92,9 @@ pub fn render_view_with_request(
     dispatch(&view.clone(), request.budget.clone())
 }
 
-/// Renders only the selected region through the application's registered Blade engine.
+/// Renders only the selected region as a marker-free value.
+///
+/// Use [`render_region_response_with_request`] for a terminal HTTP response.
 ///
 /// Keep the value from [`oxblade::region::Region::bound_selection`] in trusted host
 /// state at an explicit response mount. Unbound selections from
@@ -132,6 +134,34 @@ pub fn render_region_with_request(
     state: &RegionState,
     request: &RequestContext<'_>,
 ) -> laravel::Result<RenderedView> {
+    render_selected(selection, state, request, false)
+}
+
+/// Renders the selected region as a terminal HTTP response, not an HTML value.
+///
+/// Use [`render_region_with_request`] if the result will be inspected or assembled
+/// into other markup.
+///
+/// # Errors
+/// Returns the same selection and render failures as [`render_region_with_request`].
+pub fn render_region_response_with_request(
+    selection: &RegionSelection,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+) -> laravel::Result<laravel::http::Response> {
+    use laravel::http::IntoResponse as _;
+    Ok(match render_selected(selection, state, request, true)? {
+        RenderedView::Html(html) => html.into_response(),
+        RenderedView::PlainText(text) => text.into_response(),
+    })
+}
+
+fn render_selected(
+    selection: &RegionSelection,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+    response: bool,
+) -> laravel::Result<RenderedView> {
     require_application()?;
     let config = laravel::config();
     let origin = RegionOrigins::current(&config, selection);
@@ -149,7 +179,17 @@ pub fn render_region_with_request(
     let Some((engine, finder)) = origin else {
         return Err(stale_region());
     };
-    engine.render_selected(&finder, &config, selection, state, request, entry)
+    engine.render_selected(
+        &finder,
+        &config,
+        crate::engine::SelectedRegion {
+            selection,
+            state,
+            request,
+            entry,
+        },
+        response,
+    )
 }
 
 /// Checks that a live selection can still enter its region in this application.

@@ -9,8 +9,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 ### Added
 
 - Register optional structural HTML comments with `StructuralInstrumentation`
-  and enable them per render with `StructuralRender`. Renders leave marker
-  writes off by default.
+  and request them with `StructuralRender` at explicit adapter response boundaries.
+  Value renders and nested captures remain marker-free.
 
 ## [0.3.5] - 2026-12-07
 

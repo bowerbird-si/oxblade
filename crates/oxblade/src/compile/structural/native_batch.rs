@@ -72,7 +72,9 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
             budget: Some(RenderBudget::new(limits).with_extension(flags)),
             ..RequestContext::default()
         };
-        let output = env.render_layers("page", [data], &request, None);
+        let output = env
+            .prepare_response("page", [data], &request, None)
+            .map(crate::engine::finalize_response);
         let trace = std::mem::take(&mut *calls.lock().unwrap_or_else(PoisonError::into_inner));
         (output, trace)
     };

@@ -560,6 +560,9 @@ fn render_case_view<'a>(
     request: &RequestContext<'a>,
     fragment: Option<&str>,
 ) -> oxblade::error::Result<String> {
+    let render = |name, data, request: &RequestContext<'a>, fragment| {
+        crate::render_fixture_layers(environment, name, data, request, fragment)
+    };
     if let Some(views) = case.setup.get("shared_section_views") {
         let names = views.as_array().ok_or_else(|| {
             Error::new(
@@ -587,9 +590,9 @@ fn render_case_view<'a>(
                     None,
                 )
             })?;
-            output.push_str(&environment.render_layers(name, [data.clone()], &request, None)?);
+            output.push_str(&render(name, data.clone(), &request, None)?);
         }
-        output.push_str(&environment.render_layers("template", [data], &request, None)?);
+        output.push_str(&render("template", data, &request, None)?);
         return Ok(output);
     }
     if case.setup.get("sections").and_then(Json::as_bool) == Some(true) {
@@ -610,7 +613,7 @@ fn render_case_view<'a>(
             fragments.as_deref(),
         );
     }
-    environment.render_layers("template", [data], request, fragment)
+    render("template", data, request, fragment)
 }
 
 #[cfg(test)]

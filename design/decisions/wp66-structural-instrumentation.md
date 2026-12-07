@@ -683,9 +683,8 @@ directive body. Marker registration does not change diagnostic remapping.
 PR 1 omits markers inside sections, pushes and stacks, component slots,
 fragments and render-to-string captures until the next release. Livewire
 falls back to its normal morphing behaviour in the absence of these hints.
-The request handed to a callback suppresses markers in separate renderers, even
-when the outer renderer is unregistered. A clone of its `StructuralRender`
-configuration retains suppression when forwarded to another thread. Includes,
+Value-returning APIs never emit markers, even if a callback builds a fresh
+request or forwards its flags to another thread. Includes,
 layouts and components written
 directly by the outer renderer still participate in its marker plan.
 This design for PR 1b supersedes the earlier in-band capture rule. Capture storage and
@@ -769,6 +768,211 @@ and stock-path specialization. #91 may ship with the unsupported capture
 shape documented and conservatively suppress its marker sites, preserving
 markers-off behavior. A differential exclusion alone is not enough to ship
 if template logic can still observe the markers.
+
+### Round 8 feasibility — strip at the capture sink
+
+**Stop for a boundary decision.** A nonce solves provenance only while its
+token survives. A callback can call the existing public `render_layers` or
+`render_region_with_request` with independent flags and a fresh budget, on
+another thread, and forward the returned string. If that entry point is a
+terminal sink, it has already converted its own nonce to ordinary comments
+before the capture writer sees the result. The enclosing sink knows neither
+the child's nonce nor where its sites were. A generated comment and identical
+authored HTML are then indistinguishable, including for a disabled or
+unregistered enclosing renderer. Sharing a nonce through a budget handles
+budget clones but not independent requests. An ambient thread-local handles
+neither worker threads nor the distinction between an independent response and
+a capture. Scanning for public comment spellings would delete authored content
+and violate the strip invariant. Keeping tokens in the existing public
+strings instead would change their bytes and expose the nonce to callbacks.
+In `render/regions.rs::invoke_region`, the callback's effective request
+and the budget behind its output writer are constructed separately. Cloning
+`region.budget()` therefore need not carry the capture flags that
+`region.request()` supplies today.
+
+**Capture inventory.** In `render.rs`, `capture_node` gives block/inline
+sections, fragments, pushes, prepends, once pushes and block translations
+their own buffers. `capture` and `recoverable_capture` also serve eager and
+lazy block directives. `read_only.rs` has a separate section fast path.
+`components/mod.rs` captures the default and named slots in both syntaxes.
+`render/regions.rs::region_body` captures into `RenderedBody`. The
+`extension_views.rs` render-string, each, and section helpers, and the
+Laravel nested/template-context helpers, return data. Sections merge
+`@parent` and can be shared, and stacks can be pushed from host code using
+their own `DirectiveOutput` in `stacks.rs`. Stop markers before section
+presence tests, stack storage, fragment storage and replay, slot trims
+and presence tests, and conversion to template-visible strings or `Html`.
+The actual writes fan out across `Renderer::write`, echoes and direct
+formatted writes, `Buffer::append`/reuse, section/stack replay, and public
+`DirectiveOutput::{raw,escaped,write_body}`. A central private output
+abstraction must cover direct appends and callback writes too. Ordinary
+include/layout/component output stays internal until its enclosing sink.
+
+**Terminal and streaming boundaries.** Core `render`/`render_json` delegate
+to `render_layers`, with fast paths and `Buffer::finish` at full view,
+multi-fragment and selected-region boundaries. Fragment selection itself
+reads capture data. The adapter's Blade engine returns a complete rendered
+string, including for a normal Laravel View. `RecordedView` delegates to
+that response conversion and records a recipe after validating the result.
+Its response handling avoids reading an arbitrary replacement stream. Core
+does not stream marker writes to HTTP today, and an HTTP chunk can split a
+public comment after materialization without affecting output. If internal
+streaming is added, use atomic typed site events or keep a bounded
+longest-token-prefix carry across writes, with overlap and UTF-8/chunk
+boundary tests, flushing nonmatching bytes and final carry verbatim. Finish
+before handing a body to `RecordedView`, so its exact length is correct.
+The standalone adapter `render_region_with_request` dispatches through
+`render_selected` and returns a public `RenderedView`; it can serve a
+response or be called back into an enclosing capture with the same ambiguity
+as `render_layers`. Remint and preflight are not output writers.
+
+**Semantics and cost.** Charge the configured comment's logical output
+length and dispatch work at each surviving planned site, not the sentinel's
+physical length. Bound internal token/metadata storage and meter scan,
+allocation, and copy work on the enabled path. Replacements can change
+length in either direction for custom markers. Preserve one-shot capture
+credit and rebase deferred parents by clean byte offsets. Only a
+terminal-enabled sink rewrites surviving sites. A nonce scanner adds an
+enabled-only linear pass over output plus incremental state if needed.
+Disabled/unregistered or plain-text rendering should select the stock writer
+once, with no nonce generation, scan, per-write discrimination or buffer
+allocation changes. That stock path cannot clean another independent
+render's already-materialized comments. Do not put private tokens into
+public `Html`, `Value`, frozen data, shared section/stack strings or adapter
+recipes. Any cross-render carrier would have to own its metadata, retain
+existing `Send`/`Sync` guarantees, expose clean bytes to template logic and
+keep the current public return signatures. An additive typed forwarding API
+could help, but changing existing strings or requiring existing host callbacks
+to call a new API does not repair the original case transparently.
+
+**Site mapping.** A site needs a distinct internal identity, the marker kind
+and exact LF, lone CR or CRLF bytes newly consumed by the injected
+`T_CLOSE_TAG`. A CRLF can straddle deleted source comments. Do not infer this
+from the following rendered string or restore a newline already consumed by
+a stock PHP close. Materialization drops only the recorded new consumption.
+Capture stripping or the conformance invariant restores it at its recorded
+position, then applies the stock leading trim at each view boundary.
+Marker-enabled `ltrim` stops at a leading surviving site, which means a final
+global comment scan alone cannot recreate stock per-view trimming. Authored
+marker-shaped comments are always ordinary text.
+
+**Estimate and risk.** About 15–22 files and 950–1,450 changed lines including
+boundary and metering tests, even after choosing a compatible transport
+contract: writer/capture plumbing and reuse 350–500, adapter/region and
+cross-render transport 200–320, finalization and strip provenance 160–240,
+and tests 240–390. The major risks are lost provenance at public boundaries,
+double charging, incorrect deferred-parent offsets or per-view whitespace,
+and regressions in the stock writer. Decide whether to add an explicitly
+typed forwarding boundary or narrow which callback outputs the guarantee
+covers before implementation. This note does not supersede PR 1b.
+
+### Round 9 — single-template response boundary
+
+PR 1 ships design A. Only `RecordedView` converted into a response and
+`render_region_response_with_request` are adapter marker boundaries. Plain
+Laravel View conversions and all value APIs remain clean. Ordinary views
+cannot use request flags as an emission switch. Hand-assembled fragments,
+separately rendered child components, and captured island bodies have no
+marker sites in this release. Do not enable markers for nested-component apps
+until PR 1a ships.
+
+The core owns construction and finalization of `PreparedResponse`. Internal
+response buffers record typed, ordered comment sites at byte offsets.
+Compilation identifies the exact newly consumed `T_CLOSE_TAG` bytes before
+finalization. The finalizer writes only recorded sites, without rescanning
+authored text or charging comment bytes again. Captures write no sites.
+The adapter reaches that path only from its existing view-identity-bound
+`RecordedView` scope or the explicit selected-region HTTP conversion.
+`render_region_with_request` is a marker-free value API.
+
+#### Public render inventory
+
+This inventory is checked by the WP66 source guard. Laravel's external
+`View::render` and plain `View::into_response` are clean. The adapter's
+`RecordedView::into_response` is the explicit mount conversion. Both are
+covered by the HTTP fixture in addition to the source inventory.
+
+| Source and public function | Boundary |
+| --- | --- |
+| `crates/oxblade-laravel/src/engine.rs markdown_mail` | Setup or non-template output |
+| `crates/oxblade-laravel/src/nested.rs render_region_response_with_request` | Explicit response boundary |
+| `crates/oxblade-laravel/src/nested.rs render_region_with_request` | Clean value |
+| `crates/oxblade-laravel/src/nested.rs render_view_with_request` | Clean value |
+| `crates/oxblade-laravel/src/recipe.rs render` | Clean value |
+| `crates/oxblade-laravel/src/views.rs fragments_if` | Clean value |
+| `crates/oxblade-laravel/src/views.rs fragments` | Clean value |
+| `crates/oxblade-laravel/src/views.rs nest` | Clean value |
+| `crates/oxblade-laravel/src/views.rs render_each` | Clean value |
+| `crates/oxblade-laravel/src/views.rs render_sections` | Clean value |
+| `crates/oxblade-laravel/src/views.rs render_unless` | Clean value |
+| `crates/oxblade-laravel/src/views.rs render_when` | Clean value |
+| `crates/oxblade-mail/src/lib.rs render_html_bounded` | Clean value |
+| `crates/oxblade-mail/src/lib.rs render_html_with_theme` | Clean value |
+| `crates/oxblade-mail/src/lib.rs render_html` | Clean value |
+| `crates/oxblade-mail/src/text.rs render_text` | Clean value |
+| `crates/oxblade/src/check/diagnostics.rs render` | Setup or non-template output |
+| `crates/oxblade/src/engine.rs prepare_response` | Opaque response plan |
+| `crates/oxblade/src/engine.rs render_budget` | Setup or non-template output |
+| `crates/oxblade/src/engine.rs render_fragment_layers` | Clean value |
+| `crates/oxblade/src/engine.rs render_fragments_if` | Clean value |
+| `crates/oxblade/src/engine.rs render_fragments` | Clean value |
+| `crates/oxblade/src/engine.rs render_json` | Clean value |
+| `crates/oxblade/src/engine.rs render_layers_without_bound_region_selections` | Clean value |
+| `crates/oxblade/src/engine.rs render_layers` | Clean value |
+| `crates/oxblade/src/engine.rs render_state` | Setup or non-template output |
+| `crates/oxblade/src/engine.rs render` | Clean value |
+| `crates/oxblade/src/extend.rs render` | Clean value |
+| `crates/oxblade/src/extend/views.rs nest` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_component` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_each_layers` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_each` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_model` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_section_layers` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_sections` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_str` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_unless` | Clean value |
+| `crates/oxblade/src/extend/views.rs render_when` | Clean value |
+| `crates/oxblade/src/region.rs prepare_response` | Opaque response plan |
+| `crates/oxblade/src/region.rs render_body_plain` | Clean value |
+| `crates/oxblade/src/region.rs render_body` | Clean value |
+| `crates/oxblade/src/region.rs render_region` | Clean value |
+| `crates/oxblade/src/region.rs render` | Clean value |
+| `crates/oxblade/src/render.rs finalize_response` | Explicit response boundary |
+| `crates/oxblade/src/render/components/registration.rs render_output` | Setup or non-template output |
+
+#### PR 1a sketch — typed marker sites, for sign-off
+
+- Add `MarkedHtml` with private trusted HTML and private owned site storage.
+  Expose the clean `&Html`, never the site sequence or arbitrary site
+  constructors. No implicit `Into<String>` materializes markers.
+- Candidate APIs are `Environment::render_marked_layers(...)` and
+  `oxblade_laravel::render_view_marked_with_request(&View, &RequestContext)
+  -> Result<MarkedHtml>`. Use a symmetric selected-region marked API.
+  Keep all current value APIs unchanged. Add `DirectiveOutput::write_marked(
+  MarkedHtml)` and a host response assembler that consume the exact type.
+- The storage and splice coordinate is a byte offset into clean trusted
+  text. On each direct append, rebase by the clean byte length of the
+  prefix and preserve insertion order at equal offsets. Do the same at each
+  intentional split and wrapper splice. Drop all sites when transforming the
+  content instead of forwarding its exact typed value. Store the affected
+  newline bytes and per-view trim boundaries as site metadata where needed.
+- The carrier owns its bytes and offsets, with no request budget, program,
+  or renderer borrows. Keep `Send` and `Sync`. Freeze, serialization and
+  conversion to ordinary values retain only clean text and existing trust.
+- Select the stock writer before rendering. With markers off, allocate no
+  site storage and do not scan or rewrite output. Meter site allocation,
+  bytes and rebases only on the enabled path. Direct repeat forwarding
+  charges ordinary output copies, not a second dispatch at the original
+  marker source.
+- Oxwire's inline child mount/update should request a marked child value
+  and splice it through typed append when installing transport wrappers.
+  Its selected region path should forward the original typed island body,
+  rather than call `raw(body.html().as_str())`. Emit only when the assembled
+  mount/update response is converted to HTTP. Inspecting the clean HTML
+  does not opt a value into replay.
+- PR 1b replays captures using this same site table, including stacks,
+  sections, slots, fragments and render-to-string consumers. The earlier
+  nonce token proposal remains background only.
 
 [php-close-tag]: https://github.com/php/php-src/blob/php-8.4.27/Zend/zend_language_scanner.l#L2323-L2332
 

@@ -15,7 +15,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         source: Source,
         program: Arc<Program>,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
-    ) -> Result<String> {
+    ) -> Result<PreparedResponse> {
         let mut layers = layers.into_iter();
         let first = layers.next();
         let rest: Vec<_> = layers.collect();
@@ -103,7 +103,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             return Err(self.diagnostic(error));
         }
         out.trim_view();
-        Ok(out.finish(self.request))
+        Ok(out.prepare(self.request))
     }
 
     fn layout_program(&mut self, source: &Source, span: Span) -> Result<Arc<Program>> {

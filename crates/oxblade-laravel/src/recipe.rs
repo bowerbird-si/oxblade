@@ -13,7 +13,10 @@ use laravel::{
     view::{Html, View, ViewFinder},
 };
 use laravel_core::{context::Internals, errors::report::PendingError};
-use oxblade::engine::{RenderBudget, RequestContext, SharedBudget};
+use oxblade::{
+    engine::{RenderBudget, RequestContext, SharedBudget},
+    extend::StructuralRender,
+};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -159,6 +162,7 @@ pub struct RecordedView {
     view: View,
     marker: Option<CaptureRenderRecipe>,
     discovery: Option<RequestDiscovery>,
+    structural: Option<StructuralRender>,
 }
 
 struct RequestDiscovery {
@@ -170,11 +174,13 @@ impl RecordedView {
     /// Wraps a response view using the request's optional capture marker and shared allowance.
     ///
     /// The directly registered Blade engine can mint bound region selections for this response,
-    /// even when recording is disabled.
+    /// even when recording is disabled. A request extension of type
+    /// [`StructuralRender`] opts this response into registered HTML markers.
     pub fn new(view: View, request: &Request) -> Self {
         Self {
             view,
             marker: request.extension::<CaptureRenderRecipe>().cloned(),
+            structural: request.extension::<StructuralRender>().cloned(),
             discovery: request.extension::<SharedBudget>().and_then(|budget| {
                 Some(RequestDiscovery {
                     origin: Arc::downgrade(&request_recipes()?),
@@ -191,11 +197,12 @@ impl IntoResponse for RecordedView {
             view,
             marker,
             discovery,
+            structural,
         } = self;
         let shared = discovery
             .filter(|discovery| current_request_slot(&discovery.origin).is_some())
             .map(|discovery| discovery.budget);
-        let _response = ResponseScope::enter(&view, shared);
+        let _response = ResponseScope::enter(&view, shared, structural);
         let Some(recipes) = marker.as_ref().and_then(CaptureRenderRecipe::current_slot) else {
             return view.into_response();
         };
@@ -223,6 +230,7 @@ impl IntoResponse for RecordedView {
 struct RecordedResponse {
     target: LiveViewIdentity,
     shared: Option<SharedBudget>,
+    structural: Option<StructuralRender>,
 }
 
 thread_local! {
@@ -232,10 +240,15 @@ thread_local! {
 struct ResponseScope(Option<RecordedResponse>);
 
 impl ResponseScope {
-    fn enter(view: &View, shared: Option<SharedBudget>) -> Self {
+    fn enter(
+        view: &View,
+        shared: Option<SharedBudget>,
+        structural: Option<StructuralRender>,
+    ) -> Self {
         Self(RESPONSE.replace(Some(RecordedResponse {
             target: LiveViewIdentity::of(view),
             shared,
+            structural,
         })))
     }
 }
@@ -246,15 +259,21 @@ impl Drop for ResponseScope {
     }
 }
 
-pub(crate) fn claim_response(name: &str) -> Option<Option<RenderBudget>> {
+pub(crate) struct ResponseClaim {
+    pub(crate) budget: Option<RenderBudget>,
+    pub(crate) structural: Option<StructuralRender>,
+}
+
+pub(crate) fn claim_response(name: &str) -> Option<ResponseClaim> {
     RESPONSE.with_borrow_mut(|response| {
         if response
             .as_ref()
             .is_some_and(|pending| pending.target.matches(name))
         {
-            return response
-                .take()
-                .map(|pending| pending.shared.as_ref().map(RenderBudget::from_shared));
+            return response.take().map(|pending| ResponseClaim {
+                budget: pending.shared.as_ref().map(RenderBudget::from_shared),
+                structural: pending.structural,
+            });
         }
         None
     })
@@ -773,20 +792,21 @@ mod tests {
         let original = view("page", ());
         let equal_but_unrelated = original.clone();
         let shared = SharedBudget::new(phase_limits(6));
-        let outer = ResponseScope::enter(&original, Some(shared.clone()));
+        let outer = ResponseScope::enter(&original, Some(shared.clone()), None);
         assert!(claim_response(equal_but_unrelated.name()).is_none());
         {
-            let inner = ResponseScope::enter(&equal_but_unrelated, Some(shared.clone()));
+            let inner = ResponseScope::enter(&equal_but_unrelated, Some(shared.clone()), None);
             assert!(claim_response(original.name()).is_none());
             claim_response(equal_but_unrelated.name())
                 .unwrap()
+                .budget
                 .unwrap()
                 .charge_output(2)
                 .unwrap();
             assert!(claim_response(equal_but_unrelated.name()).is_none());
             drop(inner);
         }
-        let budget = claim_response(original.name()).unwrap().unwrap();
+        let budget = claim_response(original.name()).unwrap().budget.unwrap();
         assert_eq!(budget.remaining_output(), 4);
         drop(outer);
         assert!(claim_response(original.name()).is_none());

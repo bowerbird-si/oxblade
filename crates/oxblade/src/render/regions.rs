@@ -24,12 +24,12 @@ struct Call<'r, 'a> {
 }
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
-    pub(crate) fn render_region(
+    pub(crate) fn prepare_region(
         mut self,
         selection: &RegionSelection,
         state: &RegionState,
         precharged: bool,
-    ) -> Result<String> {
+    ) -> Result<super::PreparedResponse> {
         // Charge even an invalid selection, before any loader or compilation work.
         if !precharged {
             self.budget.charge_expansion(1)?;
@@ -43,7 +43,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         selection: &RegionSelection,
         state: &RegionState,
-    ) -> Result<String> {
+    ) -> Result<super::PreparedResponse> {
         let key = selection.view.0.as_ref();
         let origin_matches = match (self.env.region_identity, &selection.bound) {
             (Some(identity), Some(bound)) => {
@@ -108,7 +108,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 },
                 &mut out,
             )?;
-            Ok(out.finish(self.request))
+            Ok(out.prepare(self.request))
         })()
         .map_err(|error| self.region_chain(error));
         self.frames.pop();

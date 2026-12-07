@@ -7,23 +7,39 @@ use crate::{
     value::{Value, ValueMap},
 };
 
-use super::{Buffer, Error, Evaluator, Flow, IndexMap, Renderer, ViewState, at, fault};
+use super::{
+    Buffer, Error, Evaluator, Flow, IndexMap, PreparedResponse, Renderer, ViewState, at, fault,
+};
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(crate) fn render_source(
+        self,
+        name: &str,
+        source: Source,
+        eval: Evaluator<'a>,
+        fragment: Option<&str>,
+    ) -> Result<String> {
+        self.prepare_source(name, source, eval, fragment)
+            .map(super::finalize_response)
+    }
+
+    pub(crate) fn prepare_source(
         mut self,
         name: &str,
         source: Source,
         mut eval: Evaluator<'a>,
         fragment: Option<&str>,
-    ) -> Result<String> {
+    ) -> Result<PreparedResponse> {
         let result = self
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         if let Some(fragment) = fragment.and_then(|name| self.fragments.shift_remove(name)) {
-            Ok(fragment)
+            Ok(PreparedResponse {
+                text: fragment,
+                sites: Vec::new(),
+            })
         } else {
-            Ok(result.finish(self.request))
+            Ok(result.prepare(self.request))
         }
     }
 

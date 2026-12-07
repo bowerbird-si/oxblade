@@ -31,7 +31,9 @@ fn render<'a>(
     context: &RequestContext<'a>,
     data: ValueMap<'a>,
 ) -> Result<String> {
-    environment.render_layers("page", [data], context, None)
+    environment
+        .prepare_response("page", [data], context, None)
+        .map(oxblade::engine::finalize_response)
 }
 
 #[test]
@@ -100,7 +102,12 @@ fn deviation_relocated_opener_does_not_execute_a_skipped_branch() -> Result<()> 
     );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert_eq!(
-        env.render_layers("literal", [ValueMap::new()], &enabled, None)?,
+        oxblade::engine::finalize_response(env.prepare_response(
+            "literal",
+            [ValueMap::new()],
+            &enabled,
+            None
+        )?),
         format!("X{CLOSE}")
     );
     assert_eq!(
@@ -724,7 +731,8 @@ fn round_six_captures_suppress_nested_markers_independently_of_registration() ->
                 .directive_fn("part", {
                     let leaf = leaf.clone();
                     move |_, out, cx| {
-                        let html = render(&leaf, cx.request(), ValueMap::new())?;
+                        let html =
+                            leaf.render_layers("page", [ValueMap::new()], cx.request(), None)?;
                         out.raw(&html)
                     }
                 })?;
@@ -749,7 +757,7 @@ fn round_six_captures_suppress_nested_markers_independently_of_registration() ->
             .directive_fn("part", {
                 let middle = middle.clone();
                 move |_, out, cx| {
-                    let html = render(&middle, cx.request(), ValueMap::new())?;
+                    let html = middle.render_layers("page", [ValueMap::new()], cx.request(), None)?;
                     out.raw(&html)
                 }
             })?
@@ -801,7 +809,12 @@ fn round_six_captures_suppress_nested_markers_independently_of_registration() ->
                     outer.render_layers("producer", [ValueMap::new()], &shared, None)?,
                     ""
                 );
-                let reader = outer.render_layers("reader", [ValueMap::new()], &shared, None)?;
+                let reader = oxblade::engine::finalize_response(outer.prepare_response(
+                    "reader",
+                    [ValueMap::new()],
+                    &shared,
+                    None,
+                )?);
                 assert_eq!(
                     reader,
                     if markers && outer_registered {
@@ -814,7 +827,7 @@ fn round_six_captures_suppress_nested_markers_independently_of_registration() ->
         }
     }
 
-    // Suppression ends when the outer render returns.
+    // A standalone value stays clean even with the same flags.
     assert_eq!(
         leaf.render_layers(
             "value",
@@ -822,7 +835,7 @@ fn round_six_captures_suppress_nested_markers_independently_of_registration() ->
             &request(RenderBudget::new(Limits::default())),
             None
         )?,
-        format!("{OPEN} A {CLOSE}")
+        "A "
     );
     Ok(())
 }
@@ -854,7 +867,7 @@ fn native_include_trim_stops_at_the_first_marker() -> Result<()> {
 }
 
 #[test]
-fn callback_capture_flags_survive_threads_and_async_suspension() -> Result<()> {
+fn callback_value_renders_stay_clean_across_threads_and_async_suspension() -> Result<()> {
     use std::{
         future::poll_fn,
         sync::Arc,
@@ -872,14 +885,13 @@ fn callback_capture_flags_survive_threads_and_async_suspension() -> Result<()> {
             budget: Some(RenderBudget::new(Limits::default()).with_extension(flags)),
             ..RequestContext::default()
         };
-        render(env, &request, ValueMap::new())
+        env.render_layers("page", [ValueMap::new()], &request, None)
     };
     let outer = Environment::builder(MemoryLoader::new().view(
         "page",
         "@section('a')@spawned()@endsection @section('b')@scoped()@endsection @section('c')@deferred()@endsection @hasSection('a')PRESENT @else EMPTY @endif|@hasSection('b')PRESENT @else EMPTY @endif|@hasSection('c')PRESENT @else EMPTY @endif",
     ))
-    // Deliberately leave this renderer unregistered. Its flags still
-    // have to suppress the registered renderer it calls from a capture.
+    // Independently configured value renders need no capture context.
     .directive_fn("spawned", {
         let leaf = leaf.clone();
         move |_, out, cx| {
@@ -938,17 +950,7 @@ fn callback_capture_flags_survive_threads_and_async_suspension() -> Result<()> {
             render(&outer, &request, ValueMap::new())?,
             "EMPTY | EMPTY | EMPTY "
         );
-        assert_eq!(
-            child(&leaf, flags)?,
-            if enabled {
-                concat!(
-                    "<!--[if BLOCK]><![endif]-->",
-                    "<!--[if ENDBLOCK]><![endif]-->"
-                )
-            } else {
-                ""
-            },
-        );
+        assert_eq!(child(&leaf, flags)?, "");
     }
     Ok(())
 }
@@ -1010,5 +1012,166 @@ fn livewire_literal_suffixes_and_mixed_case_loop_exits() -> Result<()> {
             "{stock}",
         );
     }
+    Ok(())
+}
+
+#[test]
+fn response_capture_does_not_inherit_markers_from_a_rebuilt_region_request() -> Result<()> {
+    use std::sync::Arc;
+
+    let leaf = Arc::new(
+        Environment::builder(MemoryLoader::new().view("page", "@if(false)X @endif"))
+            .structural_instrumentation(registration())?
+            .build(),
+    );
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@section('s')@part()@endpart @endsection @hasSection('s')PRESENT @else EMPTY @endif",
+    ))
+    .structural_instrumentation(registration())?
+    .region_fn(
+        "part",
+        "endpart",
+        Registration::new("test.rebuilt", "1"),
+        move |region| {
+            let rebuilt = RequestContext {
+                budget: Some(
+                    region
+                        .budget()
+                        .clone()
+                        .with_extension(StructuralRender::new().markers(true)),
+                ),
+                ..RequestContext::default()
+            };
+            let html = leaf.render_layers("page", [ValueMap::new()], &rebuilt, None)?;
+            region.out().raw(&html)
+        },
+    )?
+    .build();
+    let request = request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        env.render_layers("page", [ValueMap::new()], &request, None)?,
+        "EMPTY "
+    );
+    assert_eq!(
+        render(&env, &request, ValueMap::new())?,
+        format!("EMPTY {CLOSE}")
+    );
+    Ok(())
+}
+
+#[derive(serde::Serialize, oxblade::Shape, oxblade::View)]
+#[view("page")]
+struct ValueInventoryPage {}
+const VALUE_INVENTORY_SOURCE: &str = "@if(true)X @endif";
+#[derive(serde::Deserialize, oxblade::Shape)]
+struct ValueInventoryProbe {}
+#[oxblade::component("probe")]
+impl ValueInventoryProbe {
+    fn render(
+        &self,
+        cx: &oxblade::render::components::ComponentContext<'_, '_>,
+        out: &mut oxblade::render::components::Output,
+    ) -> Result<()> {
+        let child = Environment::builder(MemoryLoader::new().view("page", VALUE_INVENTORY_SOURCE))
+            .structural_instrumentation(registration())?
+            .build();
+        out.raw(&child.render_layers("page", [ValueMap::new()], cx.request(), None)?)
+    }
+}
+
+#[test]
+fn core_value_render_inventory_is_marker_free() -> Result<()> {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", VALUE_INVENTORY_SOURCE)
+            .view("callback", "<x-probe />")
+            .view("components.tile", VALUE_INVENTORY_SOURCE)
+            .view("sections", "@section('test')@if(true)X @endif @endsection")
+            .view("fragment", "@fragment('f')@if(true)X @endif @endfragment"),
+    )
+    .structural_instrumentation(registration())?
+    .component(ValueInventoryProbe::OXBLADE_COMPONENT)
+    .build();
+    let request = request(RenderBudget::new(Limits::default()));
+    for (name, rendered) in [
+        ("render", env.render("page", ValueMap::new())?),
+        ("render_model", env.render_model(&ValueInventoryPage {})?),
+        (
+            "render_json",
+            env.render_json("page", &serde_json::json!({}))?,
+        ),
+        (
+            "render_layers",
+            env.render_layers("page", [ValueMap::new()], &request, None)?,
+        ),
+        (
+            "render_layers_without_bound_region_selections",
+            env.render_layers_without_bound_region_selections("page", [ValueMap::new()], &request)?,
+        ),
+        (
+            "render_when",
+            env.render_when(true, "page", ValueMap::new())?,
+        ),
+        (
+            "render_unless",
+            env.render_unless(false, "page", ValueMap::new())?,
+        ),
+        (
+            "render_each",
+            env.render_each("page", Value::List(vec![Value::Int(1)]), "item", None)?,
+        ),
+        (
+            "render_each_layers",
+            env.render_each_layers(
+                "page",
+                Value::List(vec![Value::Int(1)]),
+                "item",
+                None,
+                [],
+                &request,
+            )?,
+        ),
+        (
+            "render_str",
+            env.render_str(VALUE_INVENTORY_SOURCE, ValueMap::new())?,
+        ),
+        (
+            "render_component",
+            env.render_component("tile", ValueMap::new())?,
+        ),
+        (
+            "render_fragments",
+            env.render_fragments("fragment", ValueMap::new(), Some(&["f"]))?,
+        ),
+        (
+            "render_fragments_if",
+            env.render_fragments_if(true, "fragment", ValueMap::new(), Some(&["f"]))?,
+        ),
+        (
+            "render_fragment_layers",
+            env.render_fragment_layers("fragment", [ValueMap::new()], &request, Some(&["f"]))?,
+        ),
+        (
+            "render_sections",
+            env.render_sections("sections", ValueMap::new())?["test"].clone(),
+        ),
+        (
+            "render_section_layers",
+            env.render_section_layers("sections", [ValueMap::new()], &request)?["test"].clone(),
+        ),
+    ] {
+        assert!(
+            rendered.starts_with('X') && !rendered.contains("<!--"),
+            "{name}: {rendered:?}"
+        );
+    }
+    assert_eq!(
+        env.render_layers("callback", [ValueMap::new()], &request, None)?,
+        "X "
+    );
+    let mut nested = ValueMap::new();
+    env.nest(&mut nested, "child", "page", ValueMap::new())?;
+    assert_eq!(nested["child"].display()?, "X ");
     Ok(())
 }

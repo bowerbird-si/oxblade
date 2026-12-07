@@ -80,6 +80,27 @@ fn register_markers<'case>(
         .map_err(|error| error.to_string())
 }
 
+// The v0.3.3 differential includes the fixture adapter against the old
+// crate. Only the current runner has explicit response preparation.
+#[cfg(feature = "render")]
+fn render_fixture_layers<'a>(
+    env: &oxblade::engine::Environment<impl oxblade::loader::Loader>,
+    name: &str,
+    data: oxblade::value::ValueMap<'a>,
+    request: &oxblade::engine::RequestContext<'a>,
+    fragment: Option<&str>,
+) -> oxblade::error::Result<String> {
+    if request
+        .extension::<oxblade::extend::StructuralRender>()
+        .is_some()
+    {
+        env.prepare_response(name, [data], request, fragment)
+            .map(oxblade::engine::finalize_response)
+    } else {
+        env.render_layers(name, [data], request, fragment)
+    }
+}
+
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};

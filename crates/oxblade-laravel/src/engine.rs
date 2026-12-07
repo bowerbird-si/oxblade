@@ -375,11 +375,25 @@ impl Engine for BladeEngine {
         let pending = take_pending_render(template.name());
         let explicit = pending.as_ref().and_then(|pending| pending.budget.as_ref());
         let response = crate::recipe::claim_response(template.name());
-        let budget = response.as_ref().and_then(Option::as_ref).or(explicit);
+        let flagged_budget = response.as_ref().and_then(|claim| {
+            let flags = claim.structural.clone()?;
+            Some(
+                claim
+                    .budget
+                    .clone()
+                    .unwrap_or_else(|| RenderBudget::new(self.options.limits))
+                    .with_extension(flags),
+            )
+        });
+        let budget = flagged_budget
+            .as_ref()
+            .or_else(|| response.as_ref().and_then(|claim| claim.budget.as_ref()))
+            .or(explicit);
         let rendered = self.render_framework_template(
             template,
             budget,
             pending.is_some() || response.is_some(),
+            response.is_some(),
         )?;
         if let Some(pending) = pending {
             // Attest that the registered engine forwarded this invocation's Blade result.
@@ -468,10 +482,8 @@ impl BladeEngine {
         &self,
         finder: &Arc<ViewFinder>,
         config: &Config,
-        selection: &RegionSelection,
-        state: &RegionState,
-        request: &RequestContext<'_>,
-        entry: RegionEntry,
+        selected: SelectedRegion<'_, '_>,
+        response: bool,
     ) -> laravel::Result<RenderedView> {
         let loader = FinderLoader::without_root(
             finder,
@@ -485,7 +497,7 @@ impl BladeEngine {
             name: "",
             path: Path::new("<Blade region>"),
             block: None,
-            plain_text: selection.is_plain_text(),
+            plain_text: selected.selection.is_plain_text(),
             layers: Layers {
                 shared: &empty,
                 request: &empty,
@@ -498,13 +510,9 @@ impl BladeEngine {
             replay: None,
             inherited_budget: None,
             capture: None,
-            selected: Some(SelectedRegion {
-                selection,
-                state,
-                request,
-                entry,
-            }),
+            selected: Some(selected),
             bind_region_selections: true,
+            response,
         })
     }
 
@@ -580,6 +588,7 @@ impl BladeEngine {
         template: &Template<'_>,
         inherited_budget: Option<&RenderBudget>,
         explicit_response: bool,
+        response: bool,
     ) -> laravel::Result<RenderedView> {
         #[cfg(feature = "mail")]
         let mail = if template.is_plain_text()
@@ -641,6 +650,7 @@ impl BladeEngine {
             capture: capture.as_ref().map(|capture| (capture, template.finder())),
             selected: None,
             bind_region_selections,
+            response,
         })
     }
 }
@@ -664,13 +674,14 @@ struct RenderInput<'a, 'facts> {
     capture: Option<(&'a Capture, &'a Arc<ViewFinder>)>,
     selected: Option<SelectedRegion<'a, 'facts>>,
     bind_region_selections: bool,
+    response: bool,
 }
 
-struct SelectedRegion<'a, 'facts> {
-    selection: &'a RegionSelection,
-    state: &'a RegionState,
-    request: &'a RequestContext<'facts>,
-    entry: RegionEntry,
+pub(crate) struct SelectedRegion<'a, 'facts> {
+    pub(crate) selection: &'a RegionSelection,
+    pub(crate) state: &'a RegionState,
+    pub(crate) request: &'a RequestContext<'facts>,
+    pub(crate) entry: RegionEntry,
 }
 
 impl BladeEngine {
@@ -724,6 +735,7 @@ impl BladeEngine {
             capture: None,
             selected: None,
             bind_region_selections: data.bind_region_selections,
+            response: false,
         })
     }
 
@@ -743,6 +755,7 @@ impl BladeEngine {
             capture,
             selected,
             bind_region_selections,
+            response,
         } = input;
         let mail = loader.mail;
         let status = loader.status.clone();
@@ -839,10 +852,17 @@ impl BladeEngine {
             facts
                 .set(prepared)
                 .map_err(|_| fault("Blade helper facts are already prepared"))?;
-            let rendered = selected
-                .entry
-                .render(&env, selected.selection, selected.state, &request)
-                .map_err(diagnose)?;
+            let rendered = if response {
+                selected
+                    .entry
+                    .prepare_response(&env, selected.selection, selected.state, &request)
+                    .map(oxblade::engine::finalize_response)
+            } else {
+                selected
+                    .entry
+                    .render(&env, selected.selection, selected.state, &request)
+            }
+            .map_err(diagnose)?;
             return Ok(output(Html::raw(rendered)));
         }
         let facts = helpers::prepared_facts(&facts)?;
@@ -975,6 +995,9 @@ impl BladeEngine {
                 };
                 env.render_each_layers(name, Value::Json(items), binding, None, layers, &request)
             }
+            None if response && !plain_text && mail == MailFormat::Html && block.is_none() => env
+                .prepare_response(name, layers, &request, None)
+                .map(oxblade::engine::finalize_response),
             None => env.render_layers(name, layers, &request, block),
         }
         .map_err(diagnose)?;

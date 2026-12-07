@@ -283,7 +283,12 @@ mod tests {
             ..RequestContext::default()
         };
         assert_eq!(
-            env.render_layers("prepared", [Default::default()], &request, None)?,
+            crate::engine::finalize_response(env.prepare_response(
+                "prepared",
+                [Default::default()],
+                &request,
+                None
+            )?),
             "<!--open-->X"
         );
         Ok(())

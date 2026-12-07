@@ -38,7 +38,6 @@ impl StructuralInstrumentation {
 #[derive(Clone, Default, Debug)]
 pub struct StructuralRender {
     markers: bool,
-    captured: bool,
     #[cfg(any(test, feature = "conformance-markers"))]
     pub(crate) strip_for_conformance: bool,
 }
@@ -49,23 +48,15 @@ impl StructuralRender {
         Self::default()
     }
 
-    /// Enables marker writes. Attach this configuration with
+    /// Requests markers when rendering at an explicit response boundary. Attach this with
     /// [`RenderBudget::with_extension`](crate::engine::RenderBudget::with_extension).
-    /// A configuration forwarded from a render callback preserves its
-    /// capture suppression, including across threads.
+    /// Ordinary value renders never emit markers, regardless of these flags.
     pub fn markers(mut self, enabled: bool) -> Self {
         self.markers = enabled;
         self
     }
     pub(crate) fn writes_markers(&self) -> bool {
-        self.markers && !self.captured
-    }
-
-    pub(crate) fn for_capture(&self) -> Self {
-        Self {
-            captured: true,
-            ..self.clone()
-        }
+        self.markers
     }
 
     /// Returns stock-equivalent bytes from the instrumented render for conformance.

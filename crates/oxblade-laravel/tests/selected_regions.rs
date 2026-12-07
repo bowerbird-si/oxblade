@@ -1768,3 +1768,109 @@ async fn bound_region_stays_with_its_prepended_source_and_rejects_a_new_winner()
     })
     .await;
 }
+
+#[tokio::test]
+async fn structural_markers_only_on_explicit_response_boundary() {
+    use laravel::{
+        http::{IntoResponse, Request},
+        testing::MakesHttpRequests,
+    };
+    use oxblade::extend::{StructuralInstrumentation, StructuralRender};
+    use oxblade_laravel::{RecordedView, render_region_response_with_request};
+    const OPEN: &str = "<!--[if BLOCK]><![endif]-->";
+    const CLOSE: &str = "<!--[if ENDBLOCK]><![endif]-->";
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "page.blade.html",
+        "@if(true)Page @endif|@piece()@if(true)Island @endif @endpiece",
+    );
+    write(root.path(), "mail-probe.blade.html", "@if(true)Page @endif");
+    let saved = Saved::default();
+    let flags = || StructuralRender::new().markers(true);
+    let value_request = move || RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_extension(flags())),
+        ..RequestContext::default()
+    };
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            let saved = saved.clone();
+            providers.add(BladeServiceProvider::new(move |_| {
+                entry(BladeEngine::new(), saved.clone(), "page", "1", render_body).extend(
+                    |builder| {
+                        builder
+                            .structural_instrumentation(
+                                StructuralInstrumentation::new(Registration::new(
+                                    "test.response",
+                                    "1",
+                                ))
+                                .markers(OPEN, CLOSE),
+                            )
+                            .unwrap()
+                    },
+                )
+            }));
+        })
+        .with_routing(move |routing, _| {
+            routing.routes(move |routes| {
+                routes.get("/recorded", move |mut request: Request| async move {
+                    request.extensions_mut().insert(flags());
+                    RecordedView::new(view("page", ()), &request)
+                });
+                routes.get("/plain", move |mut request: Request| async move {
+                    request.extensions_mut().insert(flags());
+                    let page = view("page", ());
+                    assert_eq!(page.render().unwrap().as_str(), "Page |Island  ");
+                    assert_eq!(
+                        render_view_with_request(&page, &value_request()).unwrap(),
+                        html("Page |Island  ")
+                    );
+                    use laravel::mail::{self, Message};
+                    for message in [
+                        Message::new().html(view("mail-probe", ())),
+                        Message::new().text(view("mail-probe", ())),
+                        #[cfg(feature = "mail")]
+                        oxblade_laravel::markdown_mail(Message::new(), view("mail-probe", ())),
+                    ] {
+                        let email = mail::render(message).unwrap();
+                        for rendered in email.html().into_iter().chain(email.text()) {
+                            assert!(rendered.contains("Page") && !rendered.contains(OPEN));
+                        }
+                    }
+                    page.into_response()
+                });
+                let saved = saved.clone();
+                routes.get("/island", move || {
+                    let selection = saved.lock().unwrap().clone().unwrap();
+                    async move {
+                        let request = value_request();
+                        assert_eq!(
+                            render_region_with_request(
+                                &selection,
+                                &RegionState::default(),
+                                &request
+                            )
+                            .unwrap(),
+                            html("Island  ")
+                        );
+                        render_region_response_with_request(
+                            &selection,
+                            &RegionState::default(),
+                            &request,
+                        )
+                        .unwrap()
+                    }
+                });
+            });
+        })
+        .create();
+    assert_eq!(app.get("/plain").await.assert_ok().text(), "Page |Island  ");
+    assert_eq!(
+        app.get("/recorded").await.assert_ok().text(),
+        format!("{OPEN}Page {CLOSE}|Island  ")
+    );
+    // A selected body still passes through a capture. PR 1a will forward
+    // its sites explicitly, while preserving these same clean value bytes.
+    assert_eq!(app.get("/island").await.assert_ok().text(), "Island  ");
+}

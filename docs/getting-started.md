@@ -166,52 +166,46 @@ different output contexts and [Troubleshooting](troubleshooting.md) for common e
 
 ## Opt in to structural markers
 
-Hosts that use morph boundaries can register a pair of HTML comments during
-environment setup and enable their writes on individual requests. Registration
-alone does not change rendering. Plain-text views never write markers.
+Markers are opt-in and complete for a single-template HTTP response. Register
+native comments on the Blade environment and return `RecordedView` from the
+route. Put `StructuralRender::new().markers(true)` in the HTTP request extensions
+before wrapping the view.
 
 ```rust
-use oxblade::{
-    engine::{Environment, Limits, RenderBudget, RequestContext},
-    extend::{StructuralInstrumentation, StructuralRender},
-    loader::MemoryLoader,
-    region::Registration,
-};
+use oxblade::{extend::{StructuralInstrumentation, StructuralRender}, region::Registration};
+use oxblade_laravel::{BladeEngine, RecordedView, view};
 
-let env = Environment::builder(
-    MemoryLoader::new().view("page", "@if(true){{ 'Hello' }}@endif"),
-)
-.structural_instrumentation(
-    StructuralInstrumentation::new(Registration::new("example.morph", "1"))
-        .markers("<!--[if BLOCK]><![endif]-->", "<!--[if ENDBLOCK]><![endif]-->"),
-)?
-.build();
-
-let request = RequestContext {
-    budget: Some(RenderBudget::new(Limits::default())
-        .with_extension(StructuralRender::new().markers(true))),
-    ..RequestContext::default()
-};
-let html = env.render_layers("page", [Default::default()], &request, None)?;
-assert_eq!(html, "<!--[if BLOCK]><![endif]-->Hello<!--[if ENDBLOCK]><![endif]-->");
+let engine = BladeEngine::new().extend(|builder| {
+    builder.structural_instrumentation(
+        StructuralInstrumentation::new(Registration::new("example.morph", "1"))
+            .markers("<!--[if BLOCK]><![endif]-->", "<!--[if ENDBLOCK]><![endif]-->"),
+    ).expect("valid marker registration")
+});
+// Register the engine through BladeServiceProvider. Inside the handler:
+request.extensions_mut().insert(StructuralRender::new().markers(true));
+let response = RecordedView::new(view("page", ()), &request);
 ```
 
-If the request already has a budget, attach the flags to that budget with
-`with_extension` to preserve its limits. Writes use the regular output and work
-allowances. They follow execution order, so an early exit can skip a closing
-write. Opener and closer eligibility are independent, so a lone closing marker
-can also appear. Marker settings are part of the compilation cache key. The
-request flag does not change that key.
+- Use `render_region_response_with_request` to return a terminal selected-region
+  HTTP response. Put the optional flags on its `RequestContext` budget.
+- Use `render_region_with_request` to inspect or splice a selected-region value.
+  It never emits markers.
 
-Until capture span tables land in the next release, oxblade omits markers
-inside sections, pushes and stacks, component slots, fragments and
-render-to-string captures. Template checks and string reads see the same
-content as when markers are off. This includes a callback that calls a
-separate renderer with its supplied request, even if the outer environment
-did not register markers. If the callback forwards a clone of the request's
-`StructuralRender` flags to another thread, the clone still suppresses markers.
-Includes rendered directly into the response can still emit markers.
-Livewire falls back to its normal morphing behaviour where these hints are absent.
+Plain `View::render()`, plain `View::into_response()`, core value render APIs
+and manually assembled fragments never emit markers, even with flags attached.
+A nested value render cannot inherit marker emission by copying flags or a
+budget, including across threads. Captures such as sections, pushes, slots,
+fragments, and region or directive bodies still see stock bytes.
+
+**Do not enable markers in nested-component apps yet.** Separately rendered
+children and island bodies carry no marker sites in PR 1. PR 1a will add
+typed marker sites and explicit child/island forwarding. A selected-region
+response today retains its clean captured body.
+
+Markers are charged to the regular output and work budgets. Openers and
+closers are independently eligible, so an early exit or native lexical
+boundary can leave a lone marker. Registration belongs to the compilation
+cache key. Request flags do not change that key.
 
 Oxblade preserves the markers-off compile result and callback order. Livewire's
 marker precompiler can change which directive tokens Blade compiles, including
