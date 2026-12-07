@@ -1,6 +1,6 @@
 #![allow(missing_docs, clippy::unwrap_used)] // Test code may unwrap.
 
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 const ENGINE: &str = "engine.rs";
 const PAGINATION: &str = "pagination/integration.rs";
@@ -28,171 +28,294 @@ const BOUNDARIES: &[(&str, &str, usize)] = &[
     ("trust.rs", "laravel::view::view(", 1), // Caller-supplied data.
 ];
 
-fn compact(source: &str) -> String {
-    source.chars().filter(|ch| !ch.is_whitespace()).collect()
+// These are complete, audited token streams, not excerpts around the render
+// calls. A change anywhere in these functions requires auditing the data passed
+// to the renderer again. New adapter-owned keys must use AdapterVariable; the
+// existing raw keys are caller passthrough or reserved transport fields.
+const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
+    (
+        ENGINE,
+        "render_framework_template",
+        "3a951ae11bdf19e21acad1033f8dd9d973e77e10982691645f6913b8b384583a",
+    ),
+    (
+        ENGINE,
+        "render_template",
+        "f89843d887ffbcbf171dad4306c16e002e5fcba8f83165c8329ee998e53ba05a",
+    ),
+    (
+        ENGINE,
+        "request_context",
+        "caaa17dd8155b06605030d28d5c7ddf469faa47e431074ddb552d7a99b79bfc3",
+    ),
+    (
+        ENGINE,
+        "render_links",
+        "b14d1cbff051d99317c7bb8da93765bdc79e489c74f7d449883db8d048ebbbec",
+    ),
+    (
+        ENGINE,
+        "borrowed_map",
+        "be0aa0760e97743fd3d82ca91fa0a8c29136dd8b75488f3d2ba03704a8e6fd88",
+    ),
+    (
+        ENGINE,
+        "markdown_mail",
+        "d1292fbb6e27be43e39bd8fc819c2ac5ae64d9b6aeff32509055177a0393e86e",
+    ),
+    (
+        PAGINATION,
+        "links",
+        "d85199237065e568bca316de9f41d11d226acce93e41ead2914df3ae382909a9",
+    ),
+    (
+        "views.rs",
+        "first",
+        "f001e4dbc0b6bb48d0ec596012bbaec9db85feb5e145e3476da260118e55038f",
+    ),
+    (
+        "views.rs",
+        "nest",
+        "b1e68616a249fecb2b33eb327042d4150be6d5734161eee344483af03a5360eb",
+    ),
+    (
+        "views.rs",
+        "render_each",
+        "92cbc10e4620affaa902f580e1e28d5e1b62bc830da8e2ca8cc8ecb480cb4f1f",
+    ),
+    (
+        "views.rs",
+        "run",
+        "b89bec1c6bf01e57e6cfc04e8bcbdcdf731b9d3ea0310a74cd079b694ddc2c77",
+    ),
+    (
+        "trust.rs",
+        "with",
+        "069cb3dbd2184e48487b8dd07ccba68850cee38fae41f51dae20b9c0cf64efa5",
+    ),
+    (
+        "trust.rs",
+        "build",
+        "9bb4d95a652d8d9d452d9fd6198cdbda979f8ec0c6e6131d10436c5edfc1ccb3",
+    ),
+];
+
+fn quoted(source: &str, quote: u8) -> usize {
+    let mut escaped = false;
+    for (offset, byte) in source.bytes().enumerate().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == quote {
+            return offset + 1;
+        }
+    }
+    panic!("unterminated quoted literal");
 }
 
-fn consumes_only(mut source: &str, name: &str, allowed: &[&str]) -> bool {
-    while let Some(at) = source.find(name) {
-        let after = &source[at..];
-        if let Some(prefix) = allowed
-            .iter()
-            .find(|candidate| after.starts_with(**candidate))
-        {
-            source = &after[prefix.len()..];
+fn raw_string_len(source: &str) -> Option<usize> {
+    let after_r = source
+        .strip_prefix("br")
+        .or_else(|| source.strip_prefix("cr"))
+        .or_else(|| source.strip_prefix('r'))?;
+    let hashes = after_r.bytes().take_while(|byte| *byte == b'#').count();
+    let content = after_r[hashes..].strip_prefix('"')?;
+    let end = content.find(&format!("\"{}", "#".repeat(hashes))).unwrap();
+    Some(source.len() - content.len() + end + 1 + hashes)
+}
+
+fn skip_block_comment(source: &str) -> usize {
+    let mut cursor = 2;
+    let mut depth = 1;
+    let bytes = source.as_bytes();
+    while depth != 0 {
+        match bytes.get(cursor..cursor + 2).unwrap() {
+            b"/*" => {
+                depth += 1;
+                cursor += 2;
+            }
+            b"*/" => {
+                depth -= 1;
+                cursor += 2;
+            }
+            _ => cursor += 1,
+        }
+    }
+    cursor
+}
+
+fn tokens(mut source: &str) -> Vec<&str> {
+    const JOINT: &[&str] = &[
+        "<<=", ">>=", "..=", "...", "::", "->", "=>", "..", "&&", "||", "<<", ">>", "==", "!=",
+        "<=", ">=", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=",
+    ];
+    let word = |ch: char| ch == '_' || ch.is_alphanumeric();
+    let mut result = Vec::new();
+    loop {
+        source = source.trim_start();
+        let Some(ch) = source.chars().next() else {
+            return result;
+        };
+        if source.starts_with("//") {
+            source = &source[source.find('\n').unwrap_or(source.len())..];
+            continue;
+        }
+        if source.starts_with("/*") {
+            source = &source[skip_block_comment(source)..];
+            continue;
+        }
+        let len = if let Some(len) = raw_string_len(source) {
+            len
+        } else if ch == '"' {
+            quoted(source, b'"')
+        } else if source.starts_with("b\"") || source.starts_with("c\"") {
+            1 + quoted(&source[1..], b'"')
+        } else if source.starts_with("b'") {
+            1 + quoted(&source[1..], b'\'')
+        } else if let Some(rest) = source.strip_prefix('\'') {
+            // A bare apostrophe before an identifier starts a lifetime or
+            // label. A character literal ends after one character or escape.
+            if rest.starts_with('\\')
+                || rest
+                    .chars()
+                    .next()
+                    .is_some_and(|c| rest[c.len_utf8()..].starts_with('\''))
+            {
+                quoted(source, b'\'')
+            } else {
+                1
+            }
+        } else if word(ch) {
+            source.find(|ch| !word(ch)).unwrap_or(source.len())
         } else {
-            return false;
-        }
+            JOINT
+                .iter()
+                .find(|punct| source.starts_with(**punct))
+                .map_or_else(|| ch.len_utf8(), |punct| punct.len())
+        };
+        let (token, rest) = source.split_at(len);
+        result.push(token);
+        source = rest;
     }
-    true
 }
 
-fn valid_pagination(source: &str) -> bool {
-    let source = compact(source);
-    // Anything mutating the data passed to render_links is either caller
-    // passthrough or a typed AdapterVariable::Variant.bind site.
-    let mut verified = source
-        .replace("letmutfields=ValueMap::new();", "")
-        .replace("fields.insert(key.display()?,value);", "")
-        .replace(
-            ".render_links(&name,fields)",
-            ".render_links(&name,verified)",
-        );
-    while let Some(at) = verified.find("AdapterVariable::") {
-        let start = at + "AdapterVariable::".len();
-        let symbol = verified[start..]
-            .bytes()
-            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-            .count();
-        let call = start + symbol;
-        const BIND: &str = ".bind(&mutfields,";
-        if symbol == 0 || !verified[call..].starts_with(BIND) {
-            return false;
-        }
-        verified.replace_range(at..call + BIND.len(), "verified(");
+fn production_tokens(source: &str) -> Vec<&str> {
+    let mut code = tokens(source);
+    if let Some(test_module) = code
+        .windows(8)
+        .position(|window| window == ["#", "[", "cfg", "(", "test", ")", "]", "mod"])
+    {
+        code.truncate(test_module);
     }
-    !verified.contains("fields")
+    code
 }
 
-fn valid_engine(source: &str) -> bool {
-    let source = compact(source);
-    // Mail defaults must be constructed by a typed layer. The only other
-    // uses of these bindings are the existing caller data pass-throughs.
-    if !consumes_only(
-        &source,
-        "mail_defaults",
-        &[
-            "mail_defaults=oxblade::implicit::AdapterVariable::layer([",
-            "mail_defaults=ValueMap::new();",
-            "mail_defaults).chain(layers).chain([markup]);",
-        ],
-    ) {
-        return false;
-    }
-    for (boundary, call) in [
-        (
-            ".render_section_layers(",
-            ".render_section_layers(name,layers,&request)",
-        ),
-        (
-            ".render_fragment_layers(",
-            ".render_fragment_layers(name,layers,&request,names.as_deref())",
-        ),
-        (
-            ".render_each_layers(",
-            ".render_each_layers(name,Value::Json(items),binding,None,layers,&request)",
-        ),
-        (
-            ".render_layers(",
-            ".render_layers(name,layers,&request,block)",
-        ),
-        (".with_html(", ".with_html(TEXT_MAIL,Html::raw(\"\"))"),
-    ] {
-        if !consumes_only(&source, boundary, &[call]) {
-            return false;
+fn body_start(signature: &[&str]) -> Option<usize> {
+    let mut groups = Vec::new();
+    let mut angles: usize = 0;
+    for (offset, token) in signature.iter().copied().enumerate() {
+        match token {
+            "{" if groups.is_empty() && angles == 0 => return Some(offset),
+            ";" if groups.is_empty() && angles == 0 => return None,
+            "(" => groups.push(")"),
+            "[" => groups.push("]"),
+            "{" => groups.push("}"),
+            ")" | "]" | "}" if groups.pop()? != token => return None,
+            "<" if groups.is_empty() => angles += 1,
+            ">" if groups.is_empty() => angles = angles.checked_sub(1)?,
+            ">>" if groups.is_empty() => angles = angles.checked_sub(2)?,
+            _ => {}
         }
     }
-    let Some((_, request_layers)) = source.split_once("letlayers=[source_layers.shared,") else {
-        return false;
-    };
-    let Some((request_layers, _)) = request_layers.split_once("letrequest=links.request();") else {
-        return false;
-    };
-    let Some((_, pagination_layers)) = source.split_once("fnrender_links(") else {
-        return false;
-    };
-    let Some((pagination_layers, _)) = pagination_layers.split_once("fnreserved(") else {
-        return false;
-    };
-    request_layers
-        == concat!(
-            "source_layers.request,source_layers.view,].into_iter().map(|layer|{layer.iter()",
-            ".filter(|(name,_)|!reserved(name)).map(|(name,value)|(name.clone(),links.value(value)))",
-            ".collect::<ValueMap<'_>>()});letmarkup=source_layers.markup.iter()",
-            ".filter(|(name,_)|!reserved(name)).map(|(key,value)|(key.clone(),Value::html(value.as_str())))",
-            ".collect::<ValueMap<'_>>();letlayers=std::iter::once(mail_defaults).chain(layers).chain([markup]);"
-        )
-        && pagination_layers.contains(concat!(
-            "letlayers=[ValueMap::new(),borrowed_map(self.layers.shared),",
-            "borrowed_map(self.layers.request),data,];",
-            "self.env.render_layers_without_bound_region_selections(name,layers,&self.request())"
-        ))
+    None
 }
 
-fn check_sites(path: &str, source: &str) {
-    let source = source.split("\n#[cfg(test)]\nmod ").next().unwrap();
-    let code = compact(source);
-    for (_, token, _) in BOUNDARIES {
+fn function_tokens<'a>(code: &'a [&str], name: &str) -> Option<&'a [&'a str]> {
+    let mut matches = code.windows(3).enumerate().filter(|(_, window)| {
+        window[0] == "fn" && window[1] == name && matches!(window[2], "(" | "<")
+    });
+    let (start, _) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let tail = &code[start..];
+    let begin = body_start(tail)?;
+    let mut depth = 0;
+    for (offset, token) in tail.iter().enumerate().skip(begin) {
+        match *token {
+            "{" => depth += 1,
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&tail[..=offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn fingerprint(function: &[&str]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for token in function {
+        hash.update(&(token.len() as u64).to_le_bytes());
+        hash.update(token.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+fn violations(path: &str, source: &str) -> Vec<String> {
+    // Rust normalizes physical CRLF before tokenizing literals.
+    let source = source.replace("\r\n", "\n");
+    let code = production_tokens(&source);
+    let mut errors = Vec::new();
+    for boundary in BOUNDARIES
+        .iter()
+        .map(|(_, token, _)| *token)
+        .collect::<BTreeSet<_>>()
+    {
         let allowed = BOUNDARIES
             .iter()
-            .find_map(|&(file, site, count)| (file == path && site == *token).then_some(count))
+            .find_map(|&(file, site, count)| (file == path && site == boundary).then_some(count))
             .unwrap_or(0);
-        assert_eq!(
-            code.matches(token).count(),
-            allowed,
-            "{path}: review the view-data boundary {token} and register any injected names"
-        );
+        let pattern = tokens(boundary);
+        let count = code
+            .windows(pattern.len())
+            .filter(|window| *window == pattern)
+            .count();
+        if count != allowed {
+            errors.push(format!(
+                "{path}: {count} uses of {boundary}, expected {allowed}"
+            ));
+        }
     }
-    assert!(
-        match path {
-            ENGINE => valid_engine(source),
-            PAGINATION => valid_pagination(source),
-            "views.rs" =>
-                consumes_only(
-                    &code,
-                    "laravel::view::view(",
-                    &[
-                        "laravel::view::view(name,data.value)",
-                        "laravel::view::view(name,())",
-                    ]
-                ) && consumes_only(
-                    &code,
-                    ".with_html(",
-                    &[
-                        ".with_html(key,render(child)?)",
-                        ".with_html(VIEW_OPERATION,Html::raw(wire))",
-                    ]
-                ),
-            "trust.rs" =>
-                consumes_only(
-                    &code,
-                    "laravel::view::view(",
-                    &["laravel::view::view(self.name,self.data)",]
-                ) && consumes_only(
-                    &code,
-                    ".with_html(",
-                    &[".with_html(TRUST_KEY,Html::raw(record))",]
-                ),
-            _ => true,
-        },
-        "{path}: adapter-generated view data must use oxblade::implicit::AdapterVariable"
-    );
+    for &(_, name, approved) in GUARDED_FUNCTIONS
+        .iter()
+        .filter(|(file, _, _)| *file == path)
+    {
+        let Some(function) = function_tokens(&code, name) else {
+            errors.push(format!(
+                "{path}: expected exactly one complete {name} function"
+            ));
+            continue;
+        };
+        let actual = fingerprint(function);
+        if approved != actual {
+            errors.push(format!(
+                "{path}::{name}: unaudited view-data flow (fingerprint {actual})"
+            ));
+        }
+    }
+    errors
 }
 
 #[test]
 fn adapter_view_injection_uses_the_core_registry() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut pending = vec![root.clone()];
+    let mut errors = Vec::new();
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -200,30 +323,85 @@ fn adapter_view_injection_uses_the_core_registry() {
                 pending.push(path);
             } else if path.extension().is_some_and(|ext| ext == "rs") {
                 let relative = path.strip_prefix(&root).unwrap().to_string_lossy();
-                check_sites(
+                errors.extend(violations(
                     &relative.replace('\\', "/"),
                     &fs::read_to_string(path).unwrap(),
-                );
+                ));
             }
         }
+    }
+    assert!(
+        errors.is_empty(),
+        "review view-data flow and use oxblade::implicit::AdapterVariable for new injected names:\n{}",
+        errors.join("\n"),
+    );
+}
+
+#[test]
+fn guard_rejects_unregistered_view_data_anywhere_in_a_guarded_function() {
+    let engine = include_str!("../src/engine.rs");
+    let pagination = include_str!("../src/pagination/integration.rs");
+    for (path, source, needle, replacement, function) in [
+        (
+            ENGINE,
+            engine,
+            "let layers = [\n            ValueMap::new(),",
+            r#"let mut data = data;
+        data.insert("unregistered".into(), Value::Null);
+        let layers = [
+            ValueMap::new(),"#,
+            "render_links",
+        ),
+        (
+            ENGINE,
+            engine,
+            "let rendered = match operation {",
+            r#"let extra = [("unregistered".into(), Value::Null)].into_iter().collect();
+        let layers = layers.chain([extra]);
+        let rendered = match operation {"#,
+            "render_template",
+        ),
+        (
+            PAGINATION,
+            pagination,
+            "self.runtime.render_links",
+            r#"fields.insert("unregistered".into(), Value::Null);
+        self.runtime.render_links"#,
+            "links",
+        ),
+    ] {
+        assert!(violations(path, source).is_empty());
+        assert_eq!(source.matches(needle).count(), 1);
+        let mutated = source.replacen(needle, replacement, 1);
+        let errors = violations(path, &mutated);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with(&format!("{path}::{function}: ")),
+            "{errors:?}"
+        );
     }
 }
 
 #[test]
-fn guard_rejects_an_unregistered_pagination_or_mail_variable() {
-    let pagination = include_str!("../src/pagination/integration.rs");
-    assert!(valid_pagination(pagination));
-    assert!(!valid_pagination(&pagination.replace(
-        "self.runtime.render_links",
-        r#"fields.insert("unregistered".into(), Value::Null);
-           self.runtime.render_links"#,
-    )));
-    let engine = include_str!("../src/engine.rs");
-    assert!(valid_engine(engine));
-    assert!(!valid_engine(&engine.replace(
-        "let request = links.request();",
-        r#"let extra = [("unregistered".into(), Value::Null)].into_iter().collect();
-           let layers = layers.chain([extra]);
-           let request = links.request();"#,
-    )));
+fn token_scan_keeps_literals_and_ignores_comment_braces() {
+    let source = r###"fn sample<'a>(s: &'a str) { let braces = r#"{x}"#; let ch = '}'; }"###;
+    let formatted = source.replace("let braces", "/* } /* { */ */\nlet  braces");
+    let changed = source.replace("{x}", "{ x }");
+    let code = tokens(source);
+    let original = fingerprint(function_tokens(&code, "sample").unwrap());
+    assert_eq!(
+        original,
+        fingerprint(function_tokens(&tokens(&formatted), "sample").unwrap())
+    );
+    assert_ne!(
+        tokens("data!(key => value)"),
+        tokens("data!(key = > value)")
+    );
+    let constrained = tokens("fn example() where [u8; { 3 }]: Sized { emit(); } fn next() {}");
+    let reviewed = function_tokens(&constrained, "example").unwrap();
+    assert!(reviewed.ends_with(&["{", "emit", "(", ")", ";", "}"]));
+    assert_ne!(
+        original,
+        fingerprint(function_tokens(&tokens(&changed), "sample").unwrap())
+    );
 }
