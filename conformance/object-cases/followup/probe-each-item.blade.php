@@ -1,0 +1,1 @@
+@php($n = 0)@for($n = 0; $n < (int)is_array($wp72EachObject); $n++)@endfor{{ $n }}

@@ -1,0 +1,1 @@
+@foreach([1] as $entry)@each('row', [$loop], 'row')@endforeach

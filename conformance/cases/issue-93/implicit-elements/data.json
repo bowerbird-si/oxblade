@@ -1,0 +1,14 @@
+{
+  "cities": {
+    "$paginator": {
+      "items": [
+        "Porto",
+        "Lisbon"
+      ],
+      "total": 8,
+      "per_page": 2,
+      "current_page": 2,
+      "path": "https://example.test/places"
+    }
+  }
+}

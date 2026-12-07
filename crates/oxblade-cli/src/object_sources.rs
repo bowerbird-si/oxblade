@@ -37,7 +37,7 @@ impl ViewBindings {
             return;
         }
         for token in reader::read_with_renames(source, renames) {
-            let slot = match token.kind {
+            let binding = match token.kind {
                 Kind::Slot {
                     binding,
                     closing: false,
@@ -46,15 +46,18 @@ impl ViewBindings {
                 Kind::Directive {
                     name,
                     args: Some(args),
-                } if name.eq_ignore_ascii_case("slot") => legacy_slot_name(&token.raw[args]),
-                Kind::Directive { name, .. } if name.eq_ignore_ascii_case("each") => {
+                } if name.eq_ignore_ascii_case("slot") => directive_string(&token.raw[args], 0),
+                Kind::Directive { name, args } if name.eq_ignore_ascii_case("each") => {
                     self.each = true;
-                    continue;
+                    // The item may come from an opaque caller variable, a
+                    // collection transform, or another implicit binding.
+                    // Without a proof of plain entries, retain main's lowering.
+                    args.and_then(|args| directive_string(&token.raw[args], 2))
                 }
                 _ => continue,
             };
-            if let Some(slot) = slot {
-                self.names.insert(name(&slot));
+            if let Some(binding) = binding {
+                self.names.insert(name(&binding));
             } else {
                 self.dynamic = true;
             }
@@ -68,8 +71,8 @@ impl ViewBindings {
     }
 }
 
-fn legacy_slot_name(args: &str) -> Option<String> {
-    let source = format!("<?php slot({args});");
+fn directive_string(args: &str, position: usize) -> Option<String> {
+    let source = format!("<?php probe({args});");
     parse(&source, |statements| {
         let [Statement::OpeningTag(_), Statement::Expression(stmt)] = statements else {
             return Ok(None);
@@ -77,10 +80,13 @@ fn legacy_slot_name(args: &str) -> Option<String> {
         let Expression::Call(Call::Function(call)) = stmt.expression else {
             return Ok(None);
         };
-        let Some(Argument::Positional(arg)) = call.argument_list.arguments.nodes.first() else {
+        let Some(Argument::Positional(arg)) = call.argument_list.arguments.nodes.get(position)
+        else {
             return Ok(None);
         };
-        Ok(literal_string(ungroup(arg.value)).map(str::to_owned))
+        Ok(literal_string(ungroup(arg.value))
+            .filter(|value| !value.is_empty() && !value.contains('\\'))
+            .map(str::to_owned))
     })
     .ok()
     .flatten()
@@ -406,7 +412,7 @@ mod tests {
         ] {
             config.view_bindings.extend(caller, &Renames::default());
         }
-        for var in ["camelHeading", "namedFooter", "legacyTitle", "key"] {
+        for var in ["camelHeading", "namedFooter", "legacyTitle", "key", "row"] {
             assert!(object_bearing(&format!("{{{{ ${var} }}}}"), &config));
         }
         assert!(!object_bearing("{{ $ordinary_input }}", &config));
@@ -416,6 +422,29 @@ mod tests {
             &Renames::default(),
         );
         assert!(object_bearing("{{ $arbitrary_slot }}", &config));
+    }
+
+    #[test]
+    fn each_item_bindings_are_conservative_even_for_dynamic_names() {
+        let mut config = Config::default();
+        for caller in [
+            "@foreach([1] as $entry)@each('item-view', [$loop], ('rowItem'))@endforeach",
+            "@each($view, $items, 'otherItem')",
+        ] {
+            config.view_bindings.extend(caller, &Renames::default());
+        }
+        assert!(object_bearing("{{ is_array($rowItem) }}", &config));
+        assert!(object_bearing("{{ is_array($otherItem) }}", &config));
+        assert!(!object_bearing("{{ is_array($ordinaryInput) }}", &config));
+
+        for caller in [
+            "@each('item-view', $items, $binding)",
+            "@each(view: 'item-view', data: $items, iterator: 'rowItem')",
+        ] {
+            let mut config = Config::default();
+            config.view_bindings.extend(caller, &Renames::default());
+            assert!(object_bearing("{{ is_array($anyBinding) }}", &config));
+        }
     }
 
     #[test]

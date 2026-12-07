@@ -910,19 +910,26 @@ impl BladeEngine {
             recorded_locale: replay.map(|data| data.locale.as_deref()),
         };
         #[cfg(feature = "mail")]
-        let mail_defaults: ValueMap<'_> = [
-            ("app_name".into(), Value::string(config.app.name.as_str())),
-            ("app_url".into(), Value::string(config.app.url.as_str())),
-            ("app_locale".into(), Value::string("en")),
+        let mail_defaults = oxblade::implicit::AdapterVariable::layer([
             (
-                "year".into(),
+                oxblade::implicit::AdapterVariable::AppName,
+                Value::string(config.app.name.as_str()),
+            ),
+            (
+                oxblade::implicit::AdapterVariable::AppUrl,
+                Value::string(config.app.url.as_str()),
+            ),
+            (
+                oxblade::implicit::AdapterVariable::AppLocale,
+                Value::string("en"),
+            ),
+            (
+                oxblade::implicit::AdapterVariable::Year,
                 Value::Int(i64::from(
                     Context::current().map_or(1970, |_| laravel::now().year()),
                 )),
             ),
-        ]
-        .into_iter()
-        .collect();
+        ]);
         #[cfg(not(feature = "mail"))]
         let mail_defaults = ValueMap::new();
 

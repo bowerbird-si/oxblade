@@ -2,6 +2,7 @@ use oxblade::{
     encode::{ArrayKey, JsonKind, JsonValue},
     engine::Limits,
     error::{Error, ErrorKind, Result},
+    implicit::AdapterVariable,
     value::{Arg, Object, Value, ValueMap},
 };
 use serde_json::Value as Json;
@@ -75,7 +76,7 @@ impl<'a> PaginatorObject<'a> {
                 fields.insert(key.display()?, value);
             }
         }
-        fields.insert("paginator".to_owned(), Value::object(self.clone()));
+        AdapterVariable::Paginator.bind(&mut fields, Value::object(self.clone()));
         if self.view.kind() == PaginatorKind::LengthAware {
             let elements = links
                 .elements()
@@ -86,10 +87,7 @@ impl<'a> PaginatorObject<'a> {
                     )
                 })
                 .collect();
-            fields.insert(
-                "elements".to_owned(),
-                Value::object(NumberedEntries(elements)),
-            );
+            AdapterVariable::Elements.bind(&mut fields, Value::object(NumberedEntries(elements)));
         }
         self.runtime.render_links(&name, fields).map(Value::html)
     }
