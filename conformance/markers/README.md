@@ -159,3 +159,11 @@ quoted PHP close tags, Unicode echo trimming, short and escaped bindings,
 event attributes, and slot-name combinations. Slot markers inside a forwarded
 component capture are still suppressed under design A, so the lexical batch
 checks their input without requiring replay of the captured write.
+
+
+The component batch also checks anonymous namespace directories containing
+directive spellings, package index views, and both prefixed and unprefixed
+anonymous paths. The trace and mounted oracle use the actual registered
+Blade view names. The named `php-halt-compiler-inline-html` deviation
+is checked against both projected spellings and the native edit ledger,
+but is not part of input-byte equality.

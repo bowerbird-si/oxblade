@@ -11,6 +11,7 @@ use serde_json::Value as Json;
 use crate::{
     engine::{Environment, Limits, Options, RenderBudget, RequestContext},
     extend::{StructuralInstrumentation, StructuralRender},
+    lexer::ComponentFixtures,
     loader::MemoryLoader,
     region::Registration,
     value::{Value, ValueMap},
@@ -54,41 +55,49 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
         expansion: usize::MAX,
         ..Limits::default()
     };
-    let env = Environment::builder(
-        MemoryLoader::new()
-            .view("page", source)
-            .view("partial", "@if(true) A @endif")
-            .view("matrix-view", "P")
-            .view("matrix-layout", "")
-            .view("components.ab", "")
-            .view("components.card", "")
-            .view("components.wp66-class-view", "")
-            .view("components.wp66-panel", "{{ title }}|{{ slot }}"),
-    )
-    .components(
-        crate::render::components::components().filter(|component| component.name == "wp66-class"),
-    )
-    .options(Options {
-        limits,
-        ..Options::default()
-    })
-    .helper(
-        "probe",
-        Arc::new(move |_| {
-            record
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push("probe");
-            Ok(Value::string("outside"))
-        }),
-    )
-    .condition("disk", |value: bool| value)?
-    .authentication(Arc::new(|_| Ok(Value::Bool(false))))
-    .authorization(Arc::new(|_| Ok(Value::Bool(false))))
-    .structural_instrumentation(
-        StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
-    )?
-    .build();
+    let mut loader = ComponentFixtures::new();
+    for (name, text) in [
+        ("page", source),
+        ("partial", "@if(true) A @endif"),
+        ("matrix-view", "P"),
+        ("matrix-layout", ""),
+        ("components.ab", ""),
+        ("components.card", ""),
+        ("components.wp66-class-view", ""),
+        ("components.wp66-panel", "{{ title }}|{{ slot }}"),
+    ] {
+        loader.memory.insert(name, text);
+    }
+    let mut builder = Environment::builder(loader);
+    for (prefix, directory) in ComponentFixtures::namespaces() {
+        builder = builder.anonymous_component_namespace(directory, prefix);
+    }
+    let env = builder
+        .components(
+            crate::render::components::components()
+                .filter(|component| component.name == "wp66-class"),
+        )
+        .options(Options {
+            limits,
+            ..Options::default()
+        })
+        .helper(
+            "probe",
+            Arc::new(move |_| {
+                record
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push("probe");
+                Ok(Value::string("outside"))
+            }),
+        )
+        .condition("disk", |value: bool| value)?
+        .authentication(Arc::new(|_| Ok(Value::Bool(false))))
+        .authorization(Arc::new(|_| Ok(Value::Bool(false))))
+        .structural_instrumentation(
+            StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
+        )?
+        .build();
     let run = |markers, strip_for_conformance| {
         let data = ValueMap::from([
             ("a".into(), Value::Int(1)),

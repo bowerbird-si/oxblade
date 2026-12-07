@@ -694,6 +694,25 @@ impl Loader for FinderLoader<'_> {
         self.find_source(name, &mut Vec::new())
     }
 
+    fn marker_view_exists(&self, name: &str) -> bool {
+        // Match direct view lookup, without filling or reading its source cache.
+        if !self.locations.search_prepended(name) {
+            if Some(name) == self.root_name {
+                return self.root.is_some();
+            }
+            if self
+                .selected_root
+                .borrow()
+                .as_ref()
+                .is_some_and(|(key, _)| key == name)
+            {
+                return true;
+            }
+        }
+        self.locate(name, &mut Vec::new())
+            .is_ok_and(|file| file.is_some())
+    }
+
     fn compile(
         &self,
         source: &Source,

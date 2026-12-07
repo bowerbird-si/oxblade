@@ -42,6 +42,7 @@ config(['session.driver' => 'array']);
 $app['request']->setLaravelSession(app('session')->driver());
 app('view')->share('errors', new Illuminate\Support\ViewErrorBag);
 app('blade.compiler')->if('disk', static fn ($value) => $value);
+wp66RegisterComponentViews(app('blade.compiler'), app('view'));
 // Keep the bytes of real marker writes distinguishable until view evaluation
 // completes. Strip at the same boundary where the stock engine applies ltrim,
 // so an included view can trim independently of the view that includes it.

@@ -7,11 +7,38 @@ use crate::{
     span::Span,
 };
 
+#[cfg(test)]
+pub(crate) mod component_fixtures;
 mod precompiler;
 mod projection;
 use precompiler::{Kind, Statement};
 use projection::{GeneratedTag, Projection};
 pub(crate) use projection::{class_identity, component_parameter};
+
+pub(crate) fn may_project_component_tags(source: &str) -> bool {
+    source.contains('<')
+        && (source
+            .as_bytes()
+            .windows(2)
+            .any(|s| matches!(s, b"x-" | b"x:"))
+            || source.contains("{{--"))
+}
+
+pub(crate) fn resolved_marker_views(
+    source: &str,
+    config: &crate::loader::CompileConfig,
+    loader: &impl crate::loader::Loader,
+) -> crate::loader::MarkerComponents {
+    let Some(markers) = config
+        .markers()
+        .filter(|_| config.component_tags_enabled() && may_project_component_tags(source))
+    else {
+        return Default::default();
+    };
+    Projection::resolve_components(source, true, &markers.components, |tag| {
+        projection::marker_anonymous_view(tag, &markers.namespaces, loader)
+    })
+}
 
 pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
@@ -493,6 +520,12 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
             parameters: ["title".to_owned(), "fooBar".to_owned()].into(),
         },
     )]);
+    let mut loader = component_fixtures::ComponentFixtures::new();
+    loader.memory.insert("components.ab", "");
+    loader.memory.insert("components.card", "");
+    loader.memory.insert("components.wp66-panel", "");
+    let namespaces = component_fixtures::ComponentFixtures::namespaces();
+    let mut input_exclusions = 0;
     let mut total = 0;
     let mut differences = 0;
     let mut input_rows = 0;
@@ -502,17 +535,45 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
         let row: serde_json::Value = serde_json::from_str(&line?)?;
         let source = row["prepared"].as_str().ok_or("prepared source")?;
         let authored = row["authored"].as_str().ok_or("authored source")?;
-        let projected = Projection::new(authored.as_bytes(), false, true, Some(&targets));
-        input_rows += 1;
-        if projected.text.as_ref() != source.as_bytes() {
+        let project = |input: &str, rust_code| {
+            let mut effective_targets = targets.clone();
+            if may_project_component_tags(input) {
+                effective_targets.extend(Projection::resolve_components(
+                    input,
+                    rust_code,
+                    &targets,
+                    |tag| projection::marker_anonymous_view(tag, &namespaces, &loader),
+                ));
+            }
+            Projection::new(input.as_bytes(), rust_code, true, Some(&effective_targets))
+                .text
+                .into_owned()
+        };
+        let projected = project(authored, false);
+        if let Some(rule) = row["input_deviation"].as_str() {
+            assert_eq!(rule, "php-halt-compiler-inline-html");
+            const INPUT: &str = r#"<main>@if(true) A @endif|<x-ab title="<?php __halt_compiler();it's data" /></main>"#;
+            assert_eq!(authored, INPUT);
+            let blade = r"__halt_compiler();it\'s data";
+            let oxblade = "__halt_compiler();it's data";
+            assert_eq!(source.matches(blade).count(), 2);
+            assert_eq!(
+                String::from_utf8_lossy(&projected),
+                source.replace(blade, oxblade)
+            );
+            input_exclusions += 1;
+        } else {
+            assert!(row["input_deviation"].is_null());
+            input_rows += 1;
+        }
+        if row["input_deviation"].is_null() && projected != source.as_bytes() {
             input_differences += 1;
             if input_differences <= 20 {
                 let at = projected
-                    .text
                     .iter()
                     .zip(source.bytes())
                     .position(|(a, b)| *a != b)
-                    .unwrap_or_else(|| projected.text.len().min(source.len()));
+                    .unwrap_or_else(|| projected.len().min(source.len()));
                 let snippet = |text: &[u8]| {
                     String::from_utf8_lossy(
                         &text[at.saturating_sub(60)..text.len().min(at.saturating_add(100))],
@@ -522,13 +583,12 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
                 println!(
                     "INPUT row {input_rows}, byte {at}: Blade {:?}, Oxblade {:?}",
                     snippet(source.as_bytes()),
-                    snippet(&projected.text)
+                    snippet(&projected)
                 );
             }
         }
         if let Some(rust) = row["rust_equivalent"].as_str() {
-            let projected = Projection::new(rust.as_bytes(), true, true, None);
-            assert_eq!(projected.text.as_ref(), source.as_bytes(), "{rust:?}");
+            assert_eq!(project(rust, true), source.as_bytes(), "{rust:?}");
         }
         if row["native_precompiler_error"].is_string() {
             native_precompiler_errors += 1;
@@ -537,7 +597,7 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
         let Some(expected) = row["edits"].as_array() else {
             continue;
         };
-        let text = source.as_bytes();
+        let text = projected.as_slice();
         let statements = precompiler::discover(text);
         let sites = statement_sites(text, &statements);
         let edits = precompiler::edits(text, &statements, &sites, &table);
@@ -571,7 +631,9 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
         total += 1;
     }
     assert!(input_rows > 0);
-    println!("precompiler_input_rows={input_rows} differences={input_differences}");
+    println!(
+        "precompiler_input_rows={input_rows} differences={input_differences} named_input_exclusions={input_exclusions}"
+    );
     println!(
         "edit_ledger_rows={total} differences={differences} native_precompiler_errors={native_precompiler_errors}"
     );

@@ -329,6 +329,22 @@ def component_rows(*, lexical_only):
                 for shape in (f'<x-{tag} {attr.strip()} />', f'<x:{tag} {attr.strip()}>body</x:{tag}>'):
                     yield family, shape, shape
     if lexical_only:
+        # Valid token_get_all halting with an opaque non-PHP tail. Input
+        # escaping differs, but the preceding marker edits must be identical.
+        source = """@if(true) A @endif|<x-ab title="<?php __halt_compiler();it's data" />"""
+        yield "php-halt-compiler-inline-html", source, source
+    else:
+        for family, tags in {
+            "component-anonymous-namespace": ("ui::alert", "ending::panel", "ui::group.item"),
+            "component-package-namespace": ("wp66-package::panel",),
+            "component-anonymous-path": (
+                "wp66-loose", "wp66-path::wp66-repeat", "wp66-path::wp66-prefixed", "wp66-order",
+            ),
+        }.items():
+            for tag in tags:
+                for source in (f"<x-{tag} />", f"<x:{tag}>body</x:{tag}>"):
+                    yield family, source, source
+    if lexical_only:
         for slot in ("<x-slot:my-title name='other' 8='eight' :other='false'>S</x-slot:my-title>",
                      '<x-slot:my-title name="" :name="1">S</x-slot>',
                      '<x-slot:my-title bind:name="false" name="overwritten">S</x-slot>',

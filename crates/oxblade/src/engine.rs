@@ -1550,10 +1550,14 @@ impl<L: Loader> EnvironmentBuilder<L> {
             })
             .collect();
         components.extend(aliases);
-        self.0
-            .directives
-            .compile_config
-            .set_marker_components(components);
+        self.0.directives.compile_config.set_marker_components(
+            components,
+            self.0
+                .anonymous_component_namespaces
+                .clone()
+                .into_iter()
+                .collect(),
+        );
     }
 
     /// Builds the environment.
@@ -1576,7 +1580,9 @@ impl EnvironmentBuilder<crate::loader::FilesystemLoader> {
         self.0.loader = if namespace.is_empty() {
             self.0.loader.anonymous_path(path)
         } else {
-            self.0.loader.namespace(namespace, path)
+            self.0
+                .loader
+                .prefixed_anonymous_path(namespace, path.into())
         };
         self
     }

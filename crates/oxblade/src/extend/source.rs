@@ -90,9 +90,15 @@ pub(crate) fn compile(
     if track_origins {
         sources.map_generated(file, expansion.mapping);
     }
-    let program = compile_prepared(loader, &prepared, file, table, Some(input), || {
-        Program::compile_tokens(file, &prepared.text, table, &tokens, echo)
-    })?;
+    let program = compile_prepared(
+        loader,
+        &prepared,
+        file,
+        table,
+        Some(input),
+        Some(&tokens),
+        |table| Program::compile_tokens(file, &prepared.text, table, &tokens, echo),
+    )?;
     sources.set_edit_source(file, authored_end, program.echo_spans.clone());
     Ok(program)
 }
@@ -115,7 +121,7 @@ fn compile_plain(
         transformed = Source::new(&source.name, text);
         &transformed
     };
-    let program = compile_prepared(loader, prepared, file, table, input, || {
+    let program = compile_prepared(loader, prepared, file, table, input, None, |table| {
         Program::compile_with_echo_sources(file, text, table, echo)
     })?;
     sources.set_edit_source(file, authored_end(source, text), program.echo_spans.clone());
@@ -139,7 +145,7 @@ pub(crate) fn compile_program(
 ) -> Result<Arc<Program>> {
     let input = (table.has_regions() || table.compile_config.markers().is_some())
         .then(|| compile_input(source, &source.text, None));
-    compile_prepared(loader, source, file, table, input, || {
+    compile_prepared(loader, source, file, table, input, None, |table| {
         Program::compile_with_echo_sources(file, &source.text, table, echo)
     })
 }
@@ -193,12 +199,41 @@ fn compile_prepared(
     file: FileId,
     table: &DirectiveTable,
     input: Option<CompileInput>,
-    mut compile: impl FnMut() -> Result<Program>,
+    tokens: Option<&[Token]>,
+    mut compile: impl FnMut(&DirectiveTable) -> Result<Program>,
 ) -> Result<Arc<Program>> {
     let config = &table.compile_config;
     let Some(input) = input else {
-        return loader.compile_with_config(prepared, file, config, &mut compile);
+        return loader.compile_with_config(prepared, file, config, &mut || compile(table));
     };
+    let mut resolved;
+    let table = if config.markers().is_some() {
+        let resolve = |text| lexer::resolved_marker_views(text, config, loader);
+        let views = if let Some(tokens) = tokens {
+            // Generated chunks were lexed independently, just as in the
+            // marker planner. Raw blocks cannot cross those boundaries.
+            tokens
+                .chunk_by(|a, b| a.span.end == b.span.start)
+                .flat_map(|chunk| {
+                    let start = chunk[0].span.start as usize;
+                    let end = chunk[chunk.len() - 1].span.end as usize;
+                    resolve(&prepared.text[start..end])
+                })
+                .collect()
+        } else {
+            resolve(&prepared.text)
+        };
+        if views.is_empty() {
+            table
+        } else {
+            resolved = table.clone();
+            resolved.compile_config = config.with_marker_views(views);
+            &resolved
+        }
+    } else {
+        table
+    };
+    let config = &table.compile_config;
     let transformed;
     let config = if input.transformed {
         transformed = config.with_input_revision(input.revision);
@@ -207,7 +242,7 @@ fn compile_prepared(
         config
     };
     loader.compile_with_config(prepared, file, config, &mut || {
-        let mut program = compile()?;
+        let mut program = compile(table)?;
         if table.has_regions() {
             program.revision = Some((input.raw, input.revision));
         }

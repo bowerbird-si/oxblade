@@ -2,7 +2,11 @@
 //! Resolve classes from Oxblade's registration metadata, never from PHP or by
 //! executing a component. The corpus oracle supplies an anonymous fallback.
 
-use std::{collections::HashSet, io::Write as _, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::Write as _,
+    sync::LazyLock,
+};
 
 use indexmap::IndexMap;
 use pcre2::bytes::{Captures, Regex};
@@ -13,7 +17,7 @@ use crate::{
         comment_end,
         structural::precompiler::{heredoc_end, next_php_open, quoted_end},
     },
-    loader::{MarkerComponent, MarkerComponents},
+    loader::{Loader, MarkerComponent, MarkerComponents},
 };
 
 const BAG: &str = r"\{\{\s*\$attributes(?:[^}]+?)?\s*\}\}";
@@ -60,7 +64,47 @@ static OPENING: LazyLock<Option<Regex>> = LazyLock::new(|| {
 static CLOSING: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"</\s*x[-:][\w\-:.]*\s*>").ok());
 
-pub(super) fn lower(projection: &mut Projection<'_>, targets: Option<&MarkerComponents>) {
+// The anonymous namespace phase of Blade's ComponentTagCompiler. Package
+// namespaces keep the delimiter before the directory. Explicit anonymous
+// paths are searched only after all of these candidate views.
+pub(crate) fn marker_anonymous_view(
+    tag: &str,
+    namespaces: &BTreeMap<String, String>,
+    loader: &impl Loader,
+) -> Option<String> {
+    fn guess(name: &str, directory: &str) -> String {
+        let directory = directory.trim_end_matches('.');
+        if let Some((namespace, local)) = name.split_once("::") {
+            format!("{namespace}::{directory}.{local}")
+        } else {
+            format!("{directory}.{name}")
+        }
+    }
+
+    let default = guess(tag, "components");
+    let registered = tag
+        .split_once("::")
+        .and_then(|(prefix, local)| namespaces.get(prefix).map(|dir| (dir, local)));
+    for (stem, local) in std::iter::once((default, tag))
+        .chain(registered.map(|(directory, local)| (guess(local, directory), local)))
+    {
+        let leaf = local.rsplit(['.', ':']).next().unwrap_or(local);
+        let index = format!("{stem}.index");
+        let repeated = format!("{stem}.{leaf}");
+        for view in [stem, index, repeated] {
+            if loader.marker_view_exists(&view) {
+                return Some(view);
+            }
+        }
+    }
+    loader.marker_anonymous_path_view(tag)
+}
+
+pub(super) fn lower(
+    projection: &mut Projection<'_>,
+    targets: Option<&MarkerComponents>,
+    resolve: &mut dyn FnMut(&str) -> Option<String>,
+) {
     if !projection
         .text
         .windows(2)
@@ -78,7 +122,7 @@ pub(super) fn lower(projection: &mut Projection<'_>, targets: Option<&MarkerComp
         BEGIN.len(),
         GeneratedTag::ComponentOpen,
         |tag, out| {
-            component(tag, out, targets);
+            component(tag, out, targets, resolve);
             out.extend_from_slice(b"\n@endComponentClass##END-COMPONENT-CLASS##");
         },
     );
@@ -87,7 +131,7 @@ pub(super) fn lower(projection: &mut Projection<'_>, targets: Option<&MarkerComp
         &OPENING,
         BEGIN.len(),
         GeneratedTag::ComponentOpen,
-        |tag, out| component(tag, out, targets),
+        |tag, out| component(tag, out, targets, resolve),
     );
     pass(
         projection,
@@ -103,7 +147,7 @@ fn pass(
     pattern: &Option<Regex>,
     head: usize,
     kind: GeneratedTag,
-    render: impl Fn(&Captures<'_>, &mut Vec<u8>),
+    mut render: impl FnMut(&Captures<'_>, &mut Vec<u8>),
 ) {
     let Some(pattern) = pattern else { return };
     let mut edits = Splices::default();
@@ -185,7 +229,12 @@ fn merge_slot_attrs(attrs: &mut IndexMap<String, String>, name: &str, bound: &mu
 const ANONYMOUS: &str = r"Illuminate\View\AnonymousComponent";
 const DYNAMIC: &str = r"Illuminate\View\DynamicComponent";
 
-fn component(tag: &Captures<'_>, out: &mut Vec<u8>, targets: Option<&MarkerComponents>) {
+fn component(
+    tag: &Captures<'_>,
+    out: &mut Vec<u8>,
+    targets: Option<&MarkerComponents>,
+    resolve: &mut dyn FnMut(&str) -> Option<String>,
+) {
     let name = tag
         .get(1)
         .and_then(|m| std::str::from_utf8(m.as_bytes()).ok())
@@ -216,6 +265,8 @@ fn component(tag: &Captures<'_>, out: &mut Vec<u8>, targets: Option<&MarkerCompo
                 r"$__env->getContainer()->make(Illuminate\View\Factory::class)->make('{name}')"
             );
         } else if let Some(MarkerComponent::View(view)) = target {
+            let _ = write!(out, "'{view}'");
+        } else if let Some(view) = resolve(name) {
             let _ = write!(out, "'{view}'");
         } else {
             let _ = write!(out, "'components.{name}'");

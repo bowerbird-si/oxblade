@@ -20,11 +20,32 @@ if (
 
 class ProjectionBlade extends BladeCompiler
 {
+    private ?Illuminate\View\Factory $fixtureViews = null;
+
     protected function compileComponentTags($source)
     {
+        if ($this->fixtureViews === null) {
+            $container = Illuminate\Container\Container::getInstance();
+            if ($container->bound(Illuminate\View\Factory::class)) {
+                $this->fixtureViews = $container->make(Illuminate\View\Factory::class);
+                wp66RegisterComponentViews($this, $this->fixtureViews);
+            } else {
+                $this->fixtureViews = new Illuminate\View\Factory(
+                    new Illuminate\View\Engines\EngineResolver,
+                    new Illuminate\View\FileViewFinder(new Filesystem, []),
+                    new Illuminate\Events\Dispatcher,
+                );
+                $container->instance(Illuminate\Contracts\View\Factory::class, $this->fixtureViews);
+                try {
+                    wp66RegisterComponentViews($this, $this->fixtureViews);
+                } finally {
+                    $container->forgetInstance(Illuminate\Contracts\View\Factory::class);
+                }
+            }
+        }
         // The pinned corpus does not install its applications. Use Blade's
         // normal tag lowering with unresolved components treated as anonymous.
-        return (new CorpusComponentTags([], [], $this))->compile($source);
+        return (new CorpusComponentTags($this, $this->fixtureViews))->compile($source);
     }
 }
 
@@ -396,12 +417,19 @@ function inlineCapture(string $name, ?string $args): bool
 
 final class CorpusComponentTags extends Illuminate\View\Compilers\ComponentTagCompiler
 {
+    public function __construct(BladeCompiler $blade, private Illuminate\View\Factory $views)
+    {
+        parent::__construct([], [], $blade);
+    }
+
     public function componentClass(string $component)
     {
         return match ($component) {
             'wp66-class' => 'App\View\Components\Wp66Class',
             'dynamic-component' => Illuminate\View\DynamicComponent::class,
-            default => 'components.'.$component,
+            default => $this->guessAnonymousComponentUsingNamespaces($this->views, $component)
+                ?? $this->guessAnonymousComponentUsingPaths($this->views, $component)
+                ?? 'components.'.$component,
         };
     }
 }
@@ -568,6 +596,7 @@ if (in_array($argv[1] ?? '', ['sites', 'input-corpus'], true)) {
         echo json_encode([
             'authored' => $source,
             'rust_equivalent' => $row['rust_equivalent'] ?? null,
+            'input_deviation' => $row['input_deviation'] ?? null,
             'prepared' => $prepared,
             'edits' => $argv[1] === 'sites' && $error === null ? MarkerPrecompiler::$edits : null,
             'native_precompiler_error' => $error,

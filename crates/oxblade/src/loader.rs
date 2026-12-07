@@ -170,10 +170,23 @@ impl CompileConfig {
         self.0.markers.as_ref()
     }
 
-    pub(crate) fn set_marker_components(&mut self, components: MarkerComponents) {
+    pub(crate) fn set_marker_components(
+        &mut self,
+        components: MarkerComponents,
+        namespaces: BTreeMap<String, String>,
+    ) {
         if let Some(markers) = &mut Arc::make_mut(&mut self.0).markers {
             markers.components = Arc::new(components);
+            markers.namespaces = Arc::new(namespaces);
         }
+    }
+
+    pub(crate) fn with_marker_views(&self, views: MarkerComponents) -> Self {
+        let mut config = self.clone();
+        if let Some(markers) = &mut Arc::make_mut(&mut config.0).markers {
+            Arc::make_mut(&mut markers.components).extend(views);
+        }
+        config
     }
 
     pub(crate) fn set_markers(&mut self, markers: crate::extend::MarkerConfig) {
@@ -420,6 +433,23 @@ pub trait Loader {
         Ok(None)
     }
 
+    /// Checks whether a logical view exists for Blade's marker projection.
+    ///
+    /// This is a metadata lookup. Do not read template contents or run view
+    /// code here. Custom loaders may keep the default synthetic fallback.
+    #[doc(hidden)]
+    fn marker_view_exists(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Returns the winning Blade logical name from registered anonymous paths.
+    ///
+    /// Implementations may check file metadata but must not load templates.
+    #[doc(hidden)]
+    fn marker_anonymous_path_view(&self, _tag: &str) -> Option<String> {
+        None
+    }
+
     /// Searches an optional view. Override to distinguish missing files from load failures.
     fn find(&self, name: &str) -> Result<Option<Source>> {
         match self.load(name) {
@@ -488,6 +518,10 @@ impl Loader for MemoryLoader {
             .ok_or_else(|| missing_view(name))
     }
 
+    fn marker_view_exists(&self, name: &str) -> bool {
+        self.views.contains_key(name)
+    }
+
     fn load_region_source_bounded(
         &self,
         name: &str,
@@ -507,6 +541,7 @@ pub struct FilesystemLoader {
     roots: Vec<PathBuf>,
     namespaces: indexmap::IndexMap<String, Vec<PathBuf>>,
     anonymous: Vec<PathBuf>,
+    marker_paths: Vec<(PathBuf, String, u128)>,
 }
 
 impl FilesystemLoader {
@@ -516,6 +551,7 @@ impl FilesystemLoader {
             roots: vec![root.into()],
             namespaces: Default::default(),
             anonymous: Vec::new(),
+            marker_paths: Vec::new(),
         }
     }
 
@@ -527,8 +563,27 @@ impl FilesystemLoader {
 
     /// Registers another unprefixed anonymous component search path.
     pub fn anonymous_path(mut self, root: impl Into<PathBuf>) -> Self {
-        self.anonymous.push(root.into());
+        let root = root.into();
+        self.register_marker_path(&root, "");
+        self.anonymous.push(root);
         self
+    }
+
+    pub(crate) fn prefixed_anonymous_path(mut self, prefix: &str, root: PathBuf) -> Self {
+        self.register_marker_path(&root, prefix);
+        self.namespace(prefix, root)
+    }
+
+    fn register_marker_path(&mut self, root: &Path, prefix: &str) {
+        let path = root.to_string_lossy();
+        let seed = if matches!(prefix, "" | "0") {
+            &path
+        } else {
+            prefix
+        };
+        let hash = xxhash_rust::xxh3::xxh3_128(seed.as_bytes());
+        self.marker_paths
+            .push((root.to_owned(), prefix.to_owned(), hash));
     }
 
     /// Registers a package or anonymous-component namespace.
@@ -566,6 +621,32 @@ impl Loader for FilesystemLoader {
         Ok(None)
     }
 
+    fn marker_view_exists(&self, name: &str) -> bool {
+        self.find_source(name, |path| Ok(path.is_file().then_some(())))
+            .is_ok_and(|source| source.is_some())
+    }
+
+    fn marker_anonymous_path_view(&self, tag: &str) -> Option<String> {
+        for (root, prefix, hash) in &self.marker_paths {
+            let local = match tag.split_once("::") {
+                Some((namespace, local)) if namespace == prefix => local,
+                Some(_) => continue,
+                None => tag,
+            };
+            let leaf = local.rsplit('.').next().unwrap_or(local);
+            for name in [
+                local.to_owned(),
+                format!("{local}.index"),
+                format!("{local}.{leaf}"),
+            ] {
+                if relative_view(&name).is_ok_and(|relative| root.join(relative).is_file()) {
+                    return Some(format!("{hash:032x}::{name}"));
+                }
+            }
+        }
+        None
+    }
+
     fn find(&self, name: &str) -> Result<Option<Source>> {
         self.find_source(name, read_source)
     }
@@ -582,11 +663,11 @@ impl Loader for FilesystemLoader {
 }
 
 impl FilesystemLoader {
-    fn find_source(
+    fn find_source<T>(
         &self,
         name: &str,
-        read: impl Fn(&Path) -> Result<Option<Source>>,
-    ) -> Result<Option<Source>> {
+        read: impl Fn(&Path) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
         let (namespace, logical) = name
             .split_once("::")
             .map_or((None, name), |(ns, view)| (Some(ns), view));

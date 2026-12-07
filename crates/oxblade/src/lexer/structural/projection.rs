@@ -6,7 +6,7 @@ use std::{borrow::Cow, io::Write as _, ops::Range};
 use super::super::{closing_code, find_ascii, skip_horizontal, take_while, word};
 
 mod components;
-pub(crate) use components::{camel as component_parameter, class_identity};
+pub(crate) use components::{camel as component_parameter, class_identity, marker_anonymous_view};
 
 use crate::loader::MarkerComponents;
 
@@ -95,6 +95,14 @@ impl<'a> Projection<'a> {
         component_tags: bool,
         targets: Option<&MarkerComponents>,
     ) -> Self {
+        let mut projection = Self::prepare(source, rust_code);
+        if component_tags {
+            components::lower(&mut projection, targets, &mut |_| None);
+        }
+        projection
+    }
+
+    fn prepare(source: &'a [u8], rust_code: bool) -> Self {
         let mut projection = Self {
             text: Cow::Borrowed(source),
             ledger: Vec::new(),
@@ -106,10 +114,31 @@ impl<'a> Projection<'a> {
             projection.code_blocks(&mut raw);
         }
         projection.comments();
-        if component_tags {
-            components::lower(&mut projection, targets);
-        }
         projection
+    }
+
+    pub(super) fn resolve_components(
+        source: &'a str,
+        rust_code: bool,
+        targets: &MarkerComponents,
+        mut resolve: impl FnMut(&str) -> Option<String>,
+    ) -> MarkerComponents {
+        // Both Blade's comment removal and the slot pass affect which tags
+        // are recognized. Reuse those passes rather than collecting AST tags.
+        let mut views = std::collections::BTreeMap::new();
+        let mut projection = Self::prepare(source.as_bytes(), rust_code);
+        components::lower(&mut projection, Some(targets), &mut |name| {
+            if let Some(view) = views.get(name) {
+                return Option::<String>::clone(view);
+            }
+            let view = resolve(name);
+            views.insert(name.to_owned(), view.clone());
+            view
+        });
+        views
+            .into_iter()
+            .filter_map(|(name, view)| Some((name, crate::loader::MarkerComponent::View(view?))))
+            .collect()
     }
 
     fn apply(&mut self, mut edits: Splices) {

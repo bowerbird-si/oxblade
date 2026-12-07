@@ -15,3 +15,19 @@ final class Wp66ClassProbe extends Illuminate\View\Component
 }
 
 class_alias(Wp66ClassProbe::class, 'App\\View\\Components\\Wp66Class');
+
+
+// Keep the path seeds identical in the mounted and compile-only oracles.
+function wp66RegisterComponentViews(
+    Illuminate\View\Compilers\BladeCompiler $blade,
+    Illuminate\View\Factory $views,
+): void {
+    $root = __DIR__.'/component-views';
+    $views->addLocation($root);
+    $views->addExtension('blade.html', 'blade');
+    $views->addNamespace('wp66-package', $root.'/package@if');
+    $blade->anonymousComponentNamespace('widgets@if', 'ui');
+    $blade->anonymousComponentNamespace('widgets@endif', 'ending');
+    $blade->anonymousComponentPath($root.'/paths@if');
+    $blade->anonymousComponentPath($root.'/paths@endif', 'wp66-path');
+}

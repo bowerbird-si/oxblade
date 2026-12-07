@@ -42,6 +42,61 @@ fn render<'a>(
 }
 
 #[test]
+fn resolved_anonymous_view_controls_component_prefix_without_stale_cache() -> Result<()> {
+    use oxblade::loader::Source;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct SwitchingPackage {
+        package: Arc<AtomicBool>,
+        views: MemoryLoader,
+    }
+
+    impl Loader for SwitchingPackage {
+        fn load(&self, name: &str) -> Result<Source> {
+            if name == "ui::components.alert" && !self.package.load(Ordering::Relaxed) {
+                return self.views.load("missing");
+            }
+            self.views.load(name)
+        }
+
+        fn marker_view_exists(&self, name: &str) -> bool {
+            (name != "ui::components.alert" || self.package.load(Ordering::Relaxed))
+                && self.views.marker_view_exists(name)
+        }
+    }
+
+    let package = Arc::new(AtomicBool::new(false));
+    let env = Environment::builder(SwitchingPackage {
+        package: Arc::clone(&package),
+        views: MemoryLoader::new()
+            .view("page", "<x-ui::alert />")
+            .view("widgets@if.alert.index", "OK")
+            .view("ui::components.alert", "OK"),
+    })
+    .anonymous_component_namespace("widgets@if", "ui")
+    .structural_instrumentation(registration())?
+    .build();
+
+    let enabled = request(RenderBudget::new(Limits::default()));
+    let stock = RequestContext::default();
+    assert_eq!(render(&env, &stock, ValueMap::new())?, "OK");
+    assert_eq!(
+        render(&env, &enabled, ValueMap::new())?,
+        format!("{OPEN}OK")
+    );
+
+    // A package view takes precedence over a registered anonymous namespace.
+    // The caller source is unchanged, so a source-only cache would be stale.
+    package.store(true, Ordering::Relaxed);
+    assert_eq!(render(&env, &enabled, ValueMap::new())?, "OK");
+    assert_eq!(render(&env, &stock, ValueMap::new())?, "OK");
+    Ok(())
+}
+
+#[test]
 fn native_marker_bytes_and_lexical_placement() -> Result<()> {
     let mut differences = Vec::new();
     for &(name, source, expected) in fixtures::FIXTURES {

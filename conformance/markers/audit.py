@@ -21,8 +21,9 @@ with path.open("w") as sites:
         ["php8.4", str(HERE / "trace.php"), "sites"],
         input="".join(json.dumps({
             "authored": "<main>" + php + "</main>",
+            **({"input_deviation": family} if family == "php-halt-compiler-inline-html" else {}),
             **({"rust_equivalent": "<main>" + rust + "</main>"} if paired and rust != php else {}),
-        }) + "\n" for _, rust, php in rows),
+        }) + "\n" for family, rust, php in rows),
         stdout=sites, check=True, encoding="utf-8",
     )
 print(f"seed={seed} native_positions={count}")

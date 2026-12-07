@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     engine::EnvironmentBuilder,
@@ -79,6 +79,7 @@ pub(crate) struct MarkerConfig {
     pub(crate) open: Arc<str>,
     pub(crate) close: Arc<str>,
     pub(crate) components: Arc<MarkerComponents>,
+    pub(crate) namespaces: Arc<BTreeMap<String, String>>,
 }
 
 impl MarkerConfig {
@@ -93,6 +94,11 @@ impl MarkerConfig {
         hash.update(&[self.revision]);
         hash_field(hash, self.open.as_bytes());
         hash_field(hash, self.close.as_bytes());
+        hash.update(&(self.namespaces.len() as u64).to_le_bytes());
+        for (prefix, directory) in self.namespaces.iter() {
+            hash_field(hash, prefix.as_bytes());
+            hash_field(hash, directory.as_bytes());
+        }
         hash.update(&(self.components.len() as u64).to_le_bytes());
         for (tag, component) in self.components.iter() {
             hash_field(hash, tag.as_bytes());
@@ -150,8 +156,9 @@ impl<L: Loader> EnvironmentBuilder<L> {
         }
         config.set_markers(MarkerConfig {
             identity,
-            revision: 6,
+            revision: 7,
             components: Default::default(),
+            namespaces: Default::default(),
             open,
             close,
         });

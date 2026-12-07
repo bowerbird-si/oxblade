@@ -34,7 +34,7 @@ impl<L: Loader> Environment<L> {
         source: &Source,
         sources: &mut SourceMap,
     ) -> Result<Arc<Program>> {
-        if self.extensions.has_unkeyed_source_hook {
+        if self.extensions.has_unkeyed_source_hook || self.marker_component_lookup() {
             return self.compile_source(source, sources);
         }
         let file = sources.next_file_id().ok_or_else(source_limit)?;
@@ -48,7 +48,11 @@ impl<L: Loader> Environment<L> {
     }
 
     pub(crate) fn cached_program(&self, source: &Source, file: FileId) -> Result<Arc<Program>> {
-        if let Some((program, _)) = self.program_hit(source, file) {
+        // The shared loader key sees resolved view names. This outer
+        // source-only cache must not mask a changed anonymous view winner.
+        let cache = !self.marker_component_lookup()
+            || !crate::lexer::may_project_component_tags(&source.text);
+        if cache && let Some((program, _)) = self.program_hit(source, file) {
             return Ok(program);
         }
         u32::try_from(source.text.len()).map_err(|_| source_limit())?;
@@ -62,8 +66,15 @@ impl<L: Loader> Environment<L> {
                 budget: None,
             },
         )?;
-        self.store_program(source, &program, None);
+        if cache {
+            self.store_program(source, &program, None);
+        }
         Ok(program)
+    }
+
+    fn marker_component_lookup(&self) -> bool {
+        let config = &self.directives.compile_config;
+        config.markers().is_some() && config.component_tags_enabled()
     }
 
     fn program_hit(

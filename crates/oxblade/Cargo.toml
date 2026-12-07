@@ -37,6 +37,7 @@ jiff = "1"
 ulid = { version = "1", features = ["serde"], optional = true }
 rust_decimal = { version = "1", optional = true }
 uuid = { version = "1", features = ["serde"], optional = true }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 [dev-dependencies]
 insta.workspace = true

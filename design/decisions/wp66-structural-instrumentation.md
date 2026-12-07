@@ -694,13 +694,30 @@ the projected stream. Attribute echo lowering uses Blade's echo order, Unicode
 `Str::trim` rules and PHP string-aware inline quote escaping. For a registered
 class, use the registration's parameter names to distinguish constructor data
 from extra attributes. The projected class name is a lexical identity, not a
-request to run PHP reflection. Corpus views without project bindings use the
-same anonymous fallback in both input oracles. A generated `@component` or
+request to run PHP reflection. The anonymous lookup checks package and
+registered view namespaces before registered paths, including index and
+repeated-leaf views. The lookup reads metadata, not component source or
+output. Explicit paths use Blade's XXH128 namespace of the registered prefix
+or directory. The resolved view name remains visible to the precompiler, so
+a directory such as `widgets@if` can cause a prefix on the calling tag.
+The shared compilation key includes the resolved names. Custom loaders can
+supply view-existence and path metadata without executing a component.
+Corpus views without project bindings use the same anonymous fallback in
+both input oracles. A generated `@component` or
 `@slot` opener can acquire a marker from directive-like text in its arguments.
 Its ledger entry anchors a prefix to the actual component or slot occurrence.
 A suffix on the generated opener executes inside the capture and is not
 replayed. Generated end directives have no arguments to trigger a write.
 The stock parser, component resolver and output are unchanged.
+
+The named input-only deviation `php-halt-compiler-inline-html` covers
+`<x-ab title="<?php __halt_compiler();it's data" />`. PHP's tokenizer treats
+the remainder as inline HTML and escapes the apostrophe in both attribute
+copies (`it\'s data`). Oxblade keeps the inline PHP range opaque and
+leaves `it's data` unchanged. The lexical fixture pins both spellings,
+excludes only that named row from the input-byte count, and still compares
+its complete marker edit ledger. It cannot change the preceding marker
+writes and does not execute PHP.
 
 The v0.3.3 differential harness runs the same fixture application against the
 published release and this checkout. It compares all conformance cases and the

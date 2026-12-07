@@ -100,7 +100,9 @@ crate root.
   from an argument rather than the statement name. A prefix on a generated
   component or slot directive maps through the preparation ledger to its
   authored tag. The marker cache identity includes the component registration
-  metadata used for that projection. Prefixes before a branch or terminator
+  metadata and source-specific anonymous view names used for that projection.
+  The loader's metadata-only marker lookups must not read or execute
+  component templates. Prefixes before a branch or terminator
   belong to the preceding body. A suffix after a branch header
   belongs to the branch it starts. The renderer writes sites only on the
   selected execution path, keeping capture data marker-free.
