@@ -161,6 +161,14 @@ fn directive_arguments_follow_executed_boundaries() -> crate::error::Result<()> 
             "@yield(/*{{-- @if(false) ) --}}*/'@endif', 'fallback')",
             format!("fallback{CLOSE}"),
         ),
+        (
+            "@yield('@verbatim @endif @endverbatim', 'ok')|",
+            "ok|".to_owned(),
+        ),
+        (
+            "@if(true)yes @endif{{-- @verbatim --}}X{{-- @endverbatim --}}|",
+            format!("{OPEN}yes {CLOSE}|"),
+        ),
         ("@yield('@endif','foo')", format!("foo{CLOSE}")),
         ("@once A @endonce('@if')", format!(" A {OPEN}")),
         ("@once('@endif') A @endonce", format!("{CLOSE} A ")),

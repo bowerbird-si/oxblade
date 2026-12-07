@@ -101,6 +101,16 @@ def main():
             ]
             excluded.append(dict(group=group, project=project, path=path, changes=changes, before=before, after=after))
             excluded_by_group[group] += 1
+    # Record the same corpus at the registered precompiler boundary, without
+    # compiling or evaluating the resulting PHP.
+    pinned = [source for group, _, _, source in rows if group == "pinned"]
+    with (OUT / "trace-corpus-7003-sites.jsonl").open("w") as sites:
+        for i in range(0, len(pinned), 256):
+            subprocess.run(
+                ["php8.4", str(HERE / "trace.php"), "input-corpus"],
+                input="".join(json.dumps(source) + "\n" for source in pinned[i:i + 256]),
+                stdout=sites, check=True, encoding="utf-8",
+            )
     assert counts["pinned"] == 7003
     for group, n in counts.items():
         print(f"{group} total={n} excluded={excluded_by_group[group]}")

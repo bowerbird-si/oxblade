@@ -3091,6 +3091,7 @@ dependencies = [
  "jiff 1.1.0",
  "laravel-rust-format-core",
  "oxblade-macros",
+ "pcre2",
  "regex",
  "rust_decimal",
  "serde",

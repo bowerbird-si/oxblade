@@ -11,5 +11,6 @@
 - Laravel for Rust's MIT-licensed `laravel-rust-format-core` word wrapping is the reference for
   oxblade's wrapping work preflight. The upstream helper still produces the output.
 - The structural marker matcher adapts Livewire 4.4.11 and Laravel Blade 13.39.0
-  statement matching (MIT). [Native precompiler](https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportMorphAwareBladeCompilation/SupportMorphAwareBladeCompilation.php)
+  statement matching and Blade precompiler preparation (MIT). [Native precompiler](https://github.com/livewire/livewire/blob/v4.4.11/src/Features/SupportMorphAwareBladeCompilation/SupportMorphAwareBladeCompilation.php)
   [Blade compiler](https://github.com/laravel/framework/blob/v13.39.0/src/Illuminate/View/Compilers/BladeCompiler.php)
+  [Component and slot compiler](https://github.com/laravel/framework/blob/v13.39.0/src/Illuminate/View/Compilers/ComponentTagCompiler.php)

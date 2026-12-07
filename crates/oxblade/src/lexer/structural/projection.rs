@@ -1,0 +1,191 @@
+//! Laravel Blade 13.39.0 (MIT): prepare compiler text before running precompilers.
+//! These passes operate on bytes, not on the lexer’s executable occurrences.
+
+use std::{borrow::Cow, io::Write as _, ops::Range};
+
+use super::super::{closing_code, find_ascii, skip_horizontal, take_while, word};
+
+mod components;
+
+struct Splice {
+    input: Range<usize>,
+    output: Range<usize>,
+}
+
+#[derive(Default)]
+struct Pass(Vec<Splice>);
+
+impl Pass {
+    fn offset(&self, at: usize) -> usize {
+        let i = self.0.partition_point(|edit| edit.input.start <= at);
+        match i.checked_sub(1).map(|i| &self.0[i]) {
+            Some(edit) if at < edit.input.end => edit.output.start,
+            Some(edit) => edit.output.end + at - edit.input.end,
+            None => at,
+        }
+    }
+
+    fn original_byte(&self, at: usize) -> Option<usize> {
+        let i = self.0.partition_point(|edit| edit.output.start <= at);
+        match i.checked_sub(1).map(|i| &self.0[i]) {
+            Some(edit) if at < edit.output.end => None,
+            Some(edit) => Some(edit.input.end + at - edit.output.end),
+            None => Some(at),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Splices {
+    text: Vec<u8>,
+    pass: Pass,
+    copied: usize,
+}
+
+impl Splices {
+    fn replace(&mut self, source: &[u8], range: Range<usize>, write: impl FnOnce(&mut Vec<u8>)) {
+        self.text
+            .extend_from_slice(&source[self.copied..range.start]);
+        let start = self.text.len();
+        write(&mut self.text);
+        self.pass.0.push(Splice {
+            input: range.clone(),
+            output: start..self.text.len(),
+        });
+        self.copied = range.end;
+    }
+}
+
+pub(super) struct Projection<'a> {
+    pub(super) text: Cow<'a, [u8]>,
+    ledger: Vec<Pass>,
+}
+
+impl<'a> Projection<'a> {
+    pub(super) fn new(source: &'a [u8], rust_code: bool, component_tags: bool) -> Self {
+        let mut projection = Self {
+            text: Cow::Borrowed(source),
+            ledger: Vec::new(),
+        };
+        let mut raw = 0;
+        projection.blocks(b"@verbatim", b"@endverbatim", &mut raw);
+        projection.blocks(b"@php", b"@endphp", &mut raw);
+        if rust_code {
+            projection.code_blocks(&mut raw);
+        }
+        projection.comments();
+        if component_tags {
+            components::lower(&mut projection);
+        }
+        projection
+    }
+
+    fn apply(&mut self, mut edits: Splices) {
+        if !edits.pass.0.is_empty() {
+            edits.text.extend_from_slice(&self.text[edits.copied..]);
+            self.ledger.push(edits.pass);
+            self.text = Cow::Owned(edits.text);
+        }
+    }
+
+    fn blocks(&mut self, open: &[u8], close: &[u8], raw: &mut usize) {
+        let mut edits = Splices::default();
+        let mut cursor = 0;
+        while let Some(start) = find_ascii(&self.text, cursor, open, false) {
+            cursor = start + open.len();
+            if self.text.get(start.wrapping_sub(1)) == Some(&b'@') {
+                continue;
+            }
+            // Blade uses non-greedy, case-sensitive byte regexes with no word
+            // boundary. A closer in a quoted string still terminates a block.
+            let body = if open == b"@verbatim" {
+                take_while(&self.text, cursor, php_space)
+            } else {
+                cursor
+            };
+            let Some(end) = find_ascii(&self.text, body, close, false) else {
+                break;
+            };
+            cursor = end + close.len();
+            if body > start + open.len() {
+                edits.replace(&self.text, start..start + open.len(), |_| {});
+                edits.replace(&self.text, body..cursor, |out| placeholder(out, raw));
+            } else {
+                edits.replace(&self.text, start..cursor, |out| placeholder(out, raw));
+            }
+        }
+        self.apply(edits);
+    }
+
+    // @code is an Oxblade extension, not a Blade spelling. Keep Rust code
+    // opaque like its PHP block counterpart, without consulting lexer tokens.
+    fn code_blocks(&mut self, raw: &mut usize) {
+        let mut edits = Splices::default();
+        let mut cursor = 0;
+        while let Some(start) = find_ascii(&self.text, cursor, b"@code", true) {
+            cursor = start + 5;
+            if self.text.get(start.wrapping_sub(1)) == Some(&b'@')
+                || self
+                    .text
+                    .get(cursor)
+                    .is_some_and(|&byte| word(byte) || byte == b':')
+                || self.text.get(skip_horizontal(&self.text, cursor)) == Some(&b'(')
+            {
+                continue;
+            }
+            let Some(end) = closing_code(&self.text, cursor, b"@endcode") else {
+                break;
+            };
+            cursor = end + 8;
+            edits.replace(&self.text, start..cursor, |out| placeholder(out, raw));
+        }
+        self.apply(edits);
+    }
+
+    fn comments(&mut self) {
+        let mut edits = Splices::default();
+        let mut cursor = 0;
+        while let Some(start) = find_ascii(&self.text, cursor, b"{{--", false)
+            && let Some(close) = find_ascii(&self.text, start + 4, b"--}}", false)
+        {
+            cursor = close + 4;
+            edits.replace(&self.text, start..cursor, |_| {});
+        }
+        self.apply(edits);
+    }
+
+    pub(super) fn offset(&self, authored: usize) -> usize {
+        self.ledger
+            .iter()
+            .fold(authored, |at, pass| pass.offset(at))
+    }
+
+    pub(super) fn original_byte(&self, projected: usize) -> Option<usize> {
+        self.ledger
+            .iter()
+            .rev()
+            .try_fold(projected, |at, pass| pass.original_byte(at))
+    }
+}
+
+fn php_space(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || byte == 11
+}
+
+fn placeholder(out: &mut Vec<u8>, raw: &mut usize) {
+    let _ = write!(out, "@__raw_block_{raw}__@");
+    *raw += 1;
+}
+
+#[test]
+fn raw_projection_preserves_whitespace_origins_and_removes_comments() {
+    let source = b"x{{-- first --}}{{-- second --}}@verbatim \t\r\n z @endverbatimy";
+    let p = Projection::new(source, false, true);
+    assert_eq!(p.text.as_ref(), b"x \t\r\n @__raw_block_0__@y");
+    assert_eq!(p.offset(1), 1);
+    assert_eq!(p.offset(source.len() - 1), p.text.len() - 1);
+    assert_eq!(p.original_byte(0), Some(0));
+    assert_eq!(p.original_byte(1), find_ascii(source, 0, b" \t\r\n", false));
+    assert_eq!(p.original_byte(6), None);
+    assert_eq!(p.original_byte(p.text.len() - 1), Some(source.len() - 1));
+}

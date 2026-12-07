@@ -535,14 +535,35 @@ if (($argv[1] ?? '') === 'precision') {
     exit;
 }
 
-if (($argv[1] ?? '') === 'names') {
+if (in_array($argv[1] ?? '', ['sites', 'input-corpus'], true)) {
+    // Capture at the entry of the registered morph precompiler. The
+    // standalone corpus has no app boot hooks or installed component classes.
+    $app = new Illuminate\Container\Container;
+    Illuminate\Container\Container::setInstance($app);
+    $inputCompiler = new TracingBlade(new Filesystem, sys_get_temp_dir());
+    $app->instance('blade.compiler', $inputCompiler);
+    $inputCompiler->if('disk', static fn ($value) => $value);
+    $prepared = '';
+    SupportMorphAwareBladeCompilation::registerPrecompilers();
+    observeMorphInput($inputCompiler, static function (string $value) use (&$prepared): string {
+        $prepared = $value;
+        return ''; // Don't execute generated PHP or require view dependencies.
+    });
+
     while (($line = fgets(STDIN)) !== false) {
-        $source = '<main>'.json_decode($line, true, flags: JSON_THROW_ON_ERROR).'</main>';
-        $plain->compileString($source);
-        $prepared = $plain->prepared;
-        $error = nativePrecompilerResult(fn () => MarkerPrecompiler::simulate($prepared));
-        echo json_encode($error === null ? [$prepared, MarkerPrecompiler::$edits]
-            : ['native_precompiler_error' => $error], JSON_THROW_ON_ERROR), PHP_EOL;
+        $row = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
+        $source = is_array($row) ? $row['authored'] : $row;
+        $inputCompiler->compileString($source);
+        $error = ($argv[1] === 'sites')
+            ? nativePrecompilerResult(fn () => MarkerPrecompiler::simulate($prepared))
+            : null;
+        echo json_encode([
+            'authored' => $source,
+            'rust_equivalent' => $row['rust_equivalent'] ?? null,
+            'prepared' => $prepared,
+            'edits' => $argv[1] === 'sites' && $error === null ? MarkerPrecompiler::$edits : null,
+            'native_precompiler_error' => $error,
+        ], JSON_THROW_ON_ERROR), PHP_EOL;
     }
     exit;
 }

@@ -1,9 +1,6 @@
-use std::{borrow::Cow, collections::HashMap, io::Write as _};
+use std::collections::HashMap;
 
-use super::{
-    DirectiveTable, Token, TokenKind, echo_delimiters, find_ascii, skip_horizontal, take_while,
-    word,
-};
+use super::{DirectiveTable, Token, TokenKind, echo_delimiters, skip_horizontal, take_while, word};
 use crate::{
     ast::DirectiveName,
     compile::structural::{LiteralMarker, MarkerKind, closer, opens},
@@ -11,7 +8,9 @@ use crate::{
 };
 
 mod precompiler;
+mod projection;
 use precompiler::{Kind, Statement};
+use projection::Projection;
 
 pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
@@ -49,104 +48,6 @@ pub(crate) fn structural_eligibility(
     result
 }
 
-// A deletion has one boundary in the projected text and two in the input.
-struct RemovedComment {
-    start: usize,
-    end: usize,
-    removed_through_end: usize,
-}
-
-struct CommentProjection(Vec<RemovedComment>);
-
-impl CommentProjection {
-    fn strip(text: &mut Vec<u8>) -> Self {
-        let mut comments = Vec::new();
-        let mut read = 0;
-        let mut write = 0;
-        while let Some(start) = find_ascii(text, read, b"{{--", false)
-            && let Some(close) = find_ascii(text, start + 4, b"--}}", false)
-        {
-            text.copy_within(read..start, write);
-            write += start - read;
-            read = close + 4;
-            comments.push(RemovedComment {
-                start,
-                end: read,
-                removed_through_end: read - write,
-            });
-        }
-        if read != 0 {
-            text.copy_within(read.., write);
-            text.truncate(write + text.len() - read);
-        }
-        Self(comments)
-    }
-
-    fn offset(&self, original: usize) -> usize {
-        let count = self.0.partition_point(|comment| comment.start <= original);
-        count.checked_sub(1).map_or(original, |last| {
-            let comment = &self.0[last];
-            original.max(comment.end) - comment.removed_through_end
-        })
-    }
-
-    fn original_byte(&self, projected: usize) -> usize {
-        let count = self
-            .0
-            .partition_point(|comment| comment.end - comment.removed_through_end <= projected);
-        projected
-            + count
-                .checked_sub(1)
-                .map_or(0, |last| self.0[last].removed_through_end)
-    }
-}
-
-fn project_text(source: &str, tokens: &[Token]) -> (Vec<u8>, Vec<usize>) {
-    let mut text = Vec::new();
-    let mut offsets = Vec::with_capacity(tokens.len());
-    // Blade stores verbatim blocks first, then PHP blocks, before
-    // removing comments. Keep their placeholder spellings: a space would
-    // let the statement regex consume arguments on the far side of a block.
-    let mut verbatim = 0;
-    let mut php = tokens
-        .iter()
-        .filter(|token| matches!(token.kind, TokenKind::Verbatim(_)))
-        .count();
-    for token in tokens {
-        offsets.push(text.len());
-        let Some(bytes) = token.span.slice(source).map(str::as_bytes) else {
-            continue;
-        };
-        let index = match &token.kind {
-            TokenKind::Verbatim(body) => {
-                if let Some(body) = body.slice(source) {
-                    let body = body.as_bytes();
-                    text.extend_from_slice(
-                        &body[..take_while(body, 0, |byte| {
-                            byte.is_ascii_whitespace() || byte == 11
-                        })],
-                    );
-                }
-                let index = verbatim;
-                verbatim += 1;
-                index
-            }
-            TokenKind::Php(_) | TokenKind::Code(_) => {
-                let index = php;
-                php += 1;
-                index
-            }
-            _ => {
-                // Echo delimiters stay visible to the precompiler.
-                text.extend_from_slice(bytes);
-                continue;
-            }
-        };
-        let _ = write!(text, "@__raw_block_{index}__@");
-    }
-    (text, offsets)
-}
-
 fn project_segment(
     source: &str,
     tokens: &[Token],
@@ -154,38 +55,32 @@ fn project_segment(
     base: usize,
     result: &mut StructuralEligibility,
 ) {
-    let (mut text, original_offsets) = project_text(source, tokens);
-    // Blade removes comments from the raw-block projection before calling
-    // precompilers. A directive or echo can have swallowed a Comment token,
-    // so work on the whole segment, retaining the authored byte coordinates.
-    let comments = CommentProjection::strip(&mut text);
-    let offsets = if comments.0.is_empty() {
-        Cow::Borrowed(original_offsets.as_slice())
-    } else {
-        Cow::Owned(
-            original_offsets
-                .iter()
-                .map(|&at| comments.offset(at))
-                .collect(),
-        )
-    };
+    let origin = tokens[0].span.start as usize;
+    let end = tokens[tokens.len() - 1].span.end as usize;
+    let projection = Projection::new(
+        &source.as_bytes()[origin..end],
+        true,
+        table.compile_config.component_tags_enabled(),
+    );
+    let text = projection.text.as_ref();
+    let offsets: Vec<_> = tokens
+        .iter()
+        .map(|token| projection.offset(token.span.start as usize - origin))
+        .collect();
     let source_byte = |at| {
-        let token = token_at(&offsets, at);
-        source_byte(
-            &tokens[token],
-            comments.original_byte(at) - original_offsets[token],
-        )
+        let start = (origin + projection.original_byte(at)?) as u32;
+        Some(Span::new(tokens[0].span.file, start, start + 1))
     };
-    let statements = precompiler::discover(&text);
+    let statements = precompiler::discover(text);
     if statements.is_empty() {
         return;
     }
-    let mut tag_text = text.clone();
-    for (token, &start) in tokens.iter().zip(&original_offsets) {
+    let mut tag_text = text.to_vec();
+    for token in tokens {
         if let TokenKind::Echo(_, body) | TokenKind::Directive(_, Some(body)) = token.kind
             && let Some(expression) = tag_text.get_mut(
-                comments.offset(start + (body.start - token.span.start) as usize)
-                    ..comments.offset(start + (body.end - token.span.start) as usize),
+                projection.offset(body.start as usize - origin)
+                    ..projection.offset(body.end as usize - origin),
             )
         {
             mask_rust_comparisons(expression);
@@ -205,13 +100,14 @@ fn project_segment(
         let token = token_at(&offsets, statement.head);
         while next <= token {
             let at = offsets[next];
-            if text.get(at.wrapping_sub(1)).copied().is_some_and(word)
+            if source_byte(at).is_some_and(|byte| byte.start == tokens[next].span.start)
+                && text.get(at.wrapping_sub(1)).copied().is_some_and(word)
                 && let TokenKind::Directive(name, args) = &tokens[next].kind
                 && let Some(kind) = ast_kind(name, args.is_some())
             {
                 let end = offsets.get(next + 1).copied().unwrap_or(text.len());
                 let end = if kind == Kind::Open && args.is_none() {
-                    skip_horizontal(&text, end)
+                    skip_horizontal(text, end)
                 } else {
                     end
                 };
@@ -221,22 +117,28 @@ fn project_segment(
             }
             next += 1;
         }
-        let literal_argument = !statement.escaped
+        let authored = source_byte(statement.head).is_some();
+        let literal_argument = authored
+            && !statement.escaped
             && statement.args.is_some()
             && tokens[token].kind == TokenKind::Text
             && std::str::from_utf8(&text[statement.head + 1..statement.name_end])
                 .is_ok_and(|name| table.resolve(name).is_none());
         in_literal_argument.push(statement.head < literal_argument_end);
         if literal_argument
-            || (!statement.escaped && !pending.is_empty() && tokens[token].kind == TokenKind::Text)
+            || (authored
+                && !statement.escaped
+                && !pending.is_empty()
+                && tokens[token].kind == TokenKind::Text)
         {
-            statement.balance(&text);
+            statement.balance(text);
         }
         if literal_argument {
             literal_argument_end = literal_argument_end.max(statement.end.min(text.len()));
         }
         let mut moved = false;
-        if !statement.escaped
+        if authored
+            && !statement.escaped
             && !pending.is_empty()
             && tokens[token].kind == TokenKind::Text
             && let Some(spelling) = text.get(statement.head..statement.end)
@@ -259,15 +161,18 @@ fn project_segment(
     }
 
     let sites = statement_sites(&tag_text, &statements);
-    let edits = precompiler::edits(&text, &statements, &sites, table);
+    let edits = precompiler::edits(text, &statements, &sites, table);
     let mut last_close = None;
     for edit in edits.sites() {
         let kind = edit.kind;
         let end = edit.matched.end;
         let statement = &statements[edit.index];
         let head = edit.matched.start;
+        let Some(from) = source_byte(head) else {
+            continue;
+        };
         let token = token_at(&offsets, head);
-        if head == offsets[token]
+        if from.start == tokens[token].span.start
             && let TokenKind::Directive(name, args) = &tokens[token].kind
         {
             // Livewire searches the entire statement. An argument can
@@ -280,7 +185,9 @@ fn project_segment(
                 last_close = Some(end);
                 if edit.close_tag_after && !tokens[token].consumes_newline {
                     let len = super::newline_len(&text[end..]);
-                    result.removals.extend((end..end + len).map(source_byte));
+                    result
+                        .removals
+                        .extend((end..end + len).filter_map(source_byte));
                 }
             }
             continue;
@@ -308,8 +215,9 @@ fn project_segment(
             continue;
         }
 
-        let from = source_byte(head);
-        let to = source_byte(end - 1);
+        let Some(to) = source_byte(end - 1) else {
+            continue;
+        };
         let span = Span::new(from.file, from.start, to.end);
         let at = if kind == Kind::Open && !relocated[edit.index] {
             span.start
@@ -326,7 +234,9 @@ fn project_segment(
         if kind == Kind::Close && edit.close_tag_after {
             last_close = Some(end);
             let len = super::newline_len(&text[end..]);
-            result.removals.extend((end..end + len).map(source_byte));
+            result
+                .removals
+                .extend((end..end + len).filter_map(source_byte));
         }
     }
 }
@@ -345,17 +255,6 @@ fn ast_kind(name: &DirectiveName, has_args: bool) -> Option<Kind> {
 
 fn token_at(offsets: &[usize], at: usize) -> usize {
     offsets.partition_point(|&offset| offset <= at) - 1
-}
-
-fn source_byte(token: &Token, relative: usize) -> Span {
-    let source = match token.kind {
-        // Only the leading verbatim whitespace survives into the projected
-        // stream. Its bytes start in the block body, not at the directive.
-        TokenKind::Verbatim(body) => body,
-        _ => token.span,
-    };
-    let at = source.start + relative as u32;
-    Span::new(source.file, at, at + 1)
 }
 
 fn statement_sites(text: &[u8], statements: &[Statement]) -> Vec<precompiler::Site> {
@@ -532,17 +431,8 @@ fn tag_candidate(tail: &[u8]) -> bool {
     tail.first().is_some_and(u8::is_ascii_alphabetic) || echo_delimiters(tail).is_some()
 }
 
-#[cfg(test)]
-fn projected_template(source: &str, table: &DirectiveTable) -> Vec<u8> {
-    let lexed = super::lex(crate::span::FileId(0), source, table, super::Mode::Template);
-    let (mut text, _) = project_text(source, &lexed.tokens);
-    CommentProjection::strip(&mut text);
-    text
-}
-
 #[test]
 fn projects_comments_without_touching_protected_blocks() {
-    let table = DirectiveTable::new();
     for (source, expected) in [
         ("@json{{-- T --}}('x')", "@json('x')"),
         ("@yield('x', {{-- T --}}'y')", "@yield('x', 'y')"),
@@ -553,23 +443,11 @@ fn projects_comments_without_touching_protected_blocks() {
         ("{{-- T --}}{{-- open", "{{-- open"),
     ] {
         assert_eq!(
-            projected_template(source, &table),
+            Projection::new(source.as_bytes(), true, true).text.as_ref(),
             expected.as_bytes(),
             "{source}"
         );
     }
-}
-
-#[test]
-fn projected_comment_offsets_preserve_both_sides_of_adjacent_deletions() {
-    let source = b"x{{-- first --}}{{-- second --}}y";
-    let mut text = source.to_vec();
-    let comments = CommentProjection::strip(&mut text);
-    assert_eq!(text, b"xy");
-    assert_eq!(comments.offset(1), 1);
-    assert_eq!(comments.offset(source.len() - 1), 1);
-    assert_eq!(comments.original_byte(0), 0);
-    assert_eq!(comments.original_byte(1), source.len() - 1);
 }
 
 #[cfg(test)]
@@ -587,22 +465,48 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
     table.register_condition("disk");
     let mut total = 0;
     let mut differences = 0;
+    let mut input_rows = 0;
+    let mut input_differences = 0;
     let mut native_precompiler_errors = 0;
     for line in BufReader::new(File::open(path)?).lines() {
         let row: serde_json::Value = serde_json::from_str(&line?)?;
+        let source = row["prepared"].as_str().ok_or("prepared source")?;
+        let authored = row["authored"].as_str().ok_or("authored source")?;
+        let projected = Projection::new(authored.as_bytes(), false, true);
+        input_rows += 1;
+        if projected.text.as_ref() != source.as_bytes() {
+            input_differences += 1;
+            if input_differences <= 20 {
+                let at = projected
+                    .text
+                    .iter()
+                    .zip(source.bytes())
+                    .position(|(a, b)| *a != b)
+                    .unwrap_or_else(|| projected.text.len().min(source.len()));
+                let snippet = |text: &[u8]| {
+                    String::from_utf8_lossy(
+                        &text[at.saturating_sub(60)..text.len().min(at.saturating_add(100))],
+                    )
+                    .into_owned()
+                };
+                println!(
+                    "INPUT row {input_rows}, byte {at}: Blade {:?}, Oxblade {:?}",
+                    snippet(source.as_bytes()),
+                    snippet(&projected.text)
+                );
+            }
+        }
+        if let Some(rust) = row["rust_equivalent"].as_str() {
+            let projected = Projection::new(rust.as_bytes(), true, true);
+            assert_eq!(projected.text.as_ref(), source.as_bytes(), "{rust:?}");
+        }
         if row["native_precompiler_error"].is_string() {
             native_precompiler_errors += 1;
             continue;
         }
-        let source = row[0].as_str().ok_or("prepared source")?;
-        let expected = row[1].as_array().ok_or("edit ledger")?;
-        if let Some(authored) = row[2].as_str() {
-            assert_eq!(
-                projected_template(authored, &table),
-                source.as_bytes(),
-                "{authored:?}"
-            );
-        }
+        let Some(expected) = row["edits"].as_array() else {
+            continue;
+        };
         let text = source.as_bytes();
         let statements = precompiler::discover(text);
         let sites = statement_sites(text, &statements);
@@ -636,10 +540,12 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
         }
         total += 1;
     }
-    assert!(total > 0);
+    assert!(input_rows > 0);
+    println!("precompiler_input_rows={input_rows} differences={input_differences}");
     println!(
         "edit_ledger_rows={total} differences={differences} native_precompiler_errors={native_precompiler_errors}"
     );
+    assert_eq!(input_differences, 0);
     assert_eq!(differences, 0);
     Ok(())
 }

@@ -252,6 +252,39 @@ def comment_in_token_rows():
                        context.format("@php" + body + "$x = 1; @endphp"))
 
 
+def protected_in_token_rows(*, lexical_only=False):
+    for newline in (" ", "\n", "\r\n", "\r"):
+        for context in ("{}|", "{}\nZ", '<b title="{}">Z</b>'):
+            for family, opening, closing in (
+                ("verbatim", "@verbatim", "@endverbatim"),
+                ("php", "@php", "@endphp"),
+                ("raw-echo", "{!!", "!!}"),
+                ("raw-php", "<?php", "?>"),
+            ):
+                inside = opening + newline + "/* @endif */" + newline + closing
+                argument = context.format(f"@yield('{inside}', 'ok')")
+                # A literal PHP tag splits Blade's inline-HTML token, even
+                # inside a directive argument. Keep that #119 shape in the
+                # lexical matrix rather than requiring a native stock render.
+                if (family == "raw-php") == lexical_only:
+                    yield f"{family}-inside-argument", argument, argument
+                comment = f"{{{{-- {inside} --}}}}"
+                split = f"{{{{-- {opening}{newline} --}}}}X{{{{-- {closing} --}}}}"
+                if not lexical_only:
+                    source = context.format(f"@if(true)yes @endif{comment}")
+                    yield f"{family}-inside-comment", source, source
+                if (family in {"raw-php", "raw-echo"}) == lexical_only:
+                    source = context.format(f"@if(true)yes @endif{split}")
+                    yield f"{family}-across-comments", source, source
+    if lexical_only:
+        return
+    for source in (
+        "@yield('@verbatim @endif @endverbatim', 'ok')|",
+        "@if(true)yes @endif{{-- @verbatim --}}X{{-- @endverbatim --}}|",
+    ):
+        yield "round-15-regression", source, source
+
+
 def rows_for(seed, n):
     if seed == "names":
         return list(directive_name_rows())
@@ -263,6 +296,10 @@ def rows_for(seed, n):
         return list(overlap_rows()) + list(round12_rows())
     if seed == "comment-in-token":
         return list(comment_in_token_rows())
+    if seed == "protected-in-token-sites":
+        return list(protected_in_token_rows(lexical_only=True))
+    if seed == "protected-in-token":
+        return list(protected_in_token_rows())
     if seed == "protected-arguments":
         return list(protected_argument_rows())
     return list(generate(int(seed), n))
@@ -428,14 +465,15 @@ ORACLE_TEMP = re.compile(r"(?<=/)(wp66-)[0-9a-f]{12}(?=/)")
 def normalize_error(error):
     return ORACLE_TEMP.sub(r"\1<oracle>", error) if error is not None else None
 
-def oracle(rows, *, markers=True, strip=False, full=False):
+def oracle(rows, *, markers=True, strip=False, full=False, dump_input=False):
     cases = {f"i{i}": php for i, (_, _, php) in enumerate(rows)}
     proc = subprocess.run(
         ["php8.4", str(ORACLE)], input=json.dumps(cases), check=True,
         encoding="utf-8", stdout=subprocess.PIPE,
         env={**os.environ, "MARKERS": "on" if markers else "off",
              "STRIP_MARKER_SITES": "1" if strip else "",
-             "FULL_RENDER": "1" if full else ""},
+             "FULL_RENDER": "1" if full else "",
+             "DUMP_PRECOMPILER_INPUT": "1" if dump_input else ""},
     )
     lines = proc.stdout.splitlines()
     if len(lines) != len(rows):
@@ -444,10 +482,14 @@ def oracle(rows, *, markers=True, strip=False, full=False):
         id_, result = line.split(" ", 1)
         if id_ != f"i{i}":
             raise SystemExit(f"invalid or out-of-order oracle line {line!r}")
+        extra = {}
+        if dump_input:
+            result, prepared = result.rsplit(" input=", 1)
+            extra["precompiler_input"] = json.loads(prepared)
         if result.startswith(("ERROR ", "PRECOMPILER_ERROR ")):
             category, rest = result.split(" ", 1)
             error, count = rest.rsplit(" calls=", 1)
-            row = dict(rust=rs, native=None, error=error, calls=int(count), **{"class": cls})
+            row = dict(rust=rs, native=None, error=error, calls=int(count), **{"class": cls}, **extra)
             if category == "PRECOMPILER_ERROR":
                 row["native_precompiler_error"] = error
             yield row
@@ -459,13 +501,13 @@ def oracle(rows, *, markers=True, strip=False, full=False):
             # The first opener is literal, so substitute its corresponding
             # Rust source spelling. Compare everything else byte-for-byte.
             html = html.replace("$a<!$b", "a<!b")
-        yield dict(rust=rs, native=html, calls=int(count), **{"class": cls})
+        yield dict(rust=rs, native=html, calls=int(count), **{"class": cls}, **extra)
 
 def record(rows, excluded, *, native_errors=frozenset(), start=0, full=False):
     for i in range(0, len(rows), 2048):
         batch = rows[i:i + 2048]
         for j, (stock, original, marked) in enumerate(zip(
-            oracle(batch, markers=False, full=full), oracle(batch, full=full),
+            oracle(batch, markers=False, full=full), oracle(batch, full=full, dump_input=True),
             oracle(batch, strip=True, full=full), strict=True,
         )):
             index = start + i + j
@@ -494,12 +536,20 @@ if __name__ == "__main__":
     excluded = {json.loads(line)["row"] for line in exclusion_path.read_text().splitlines()}
     native_error_path = OUT / f"trace-{seed}-{n}-native-errors.jsonl"
     native_errors = {json.loads(line)["row"] for line in native_error_path.read_text().splitlines()}
-    changed = disagreements = 0
-    with output.open("w") as file:
+    changed = disagreements = input_differences = 0
+    sites = OUT / f"trace-{seed}-{n}-sites.jsonl"
+    with output.open("w") as file, sites.open() as inputs:
         for row, strip_changed, disagreement in record(rows, excluded, native_errors=native_errors, full=seed in {"arguments", "comment-in-token"}):
             changed += strip_changed
             disagreements += disagreement
+            expected = json.loads(next(inputs))["prepared"]
+            prepared = row.pop("precompiler_input")
+            if expected != prepared:
+                input_differences += 1
+                if input_differences <= 10:
+                    print("MOUNT INPUT", repr(expected), repr(prepared))
             file.write(json.dumps(row) + "\n")
+        assert next(inputs, None) is None
     print(output, collections.Counter(cls for cls, _, _ in rows))
-    print(f"native_strip_changes={changed} cross_check_disagreements={disagreements} native_precompiler_errors={len(native_errors)}")
-    assert disagreements == 0
+    print(f"native_strip_changes={changed} cross_check_disagreements={disagreements} native_precompiler_errors={len(native_errors)} mounted_input_rows={n} mounted_input_differences={input_differences}")
+    assert disagreements == input_differences == 0

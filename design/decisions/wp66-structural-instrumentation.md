@@ -593,8 +593,14 @@ ASCII letter but can match a digit or underscore suffix. Oxblade also records
 these sites on literal spellings without executing them. The early-exit
 instrumentation is case-sensitive, even though Blade executes the exit itself
 case-insensitively. Rust expressions are not searched for additional sites.
-Blade comments are deleted before matching, both for raw-text closing tags and
-for the ASCII word boundary before a directive. An extra `@` escapes a spelling
+Before matching, prepare each authored source chunk independently of the
+stock lexer. Blade stores verbatim blocks first and PHP blocks second, writes
+the numbered raw placeholders, removes Blade comments, then lowers component
+and slot tags. The standalone corpus resolves component tags as anonymous
+without booting upstream apps. Oxblade treats its own block-form `@code` as
+opaque, like a PHP block. The projection ledger maps surviving bytes back to
+authored positions. Injected placeholder or lowering bytes have no executable
+identity. An extra `@` escapes a spelling
 only when the first `@` can start the match. If Blade compiles an earlier
 spelling than the one the precompiler discovers, Oxblade may keep the marker
 at the corresponding literal occurrence. It does not print an executable

@@ -21,6 +21,15 @@ $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 config(['view.compiled' => $dir, 'view.paths' => [$dir], 'app.key' => 'base64:'.base64_encode(str_repeat('x', 32)), 'livewire.smart_wire_keys' => false, 'livewire.inject_morph_markers' => getenv('MARKERS') !== 'off']);
 $app->instance('request', Illuminate\Http\Request::create('https://example.test/'));
 $app->register(Livewire\LivewireServiceProvider::class);
+$dumpInput = getenv('DUMP_PRECOMPILER_INPUT') === '1';
+$precompilerInputs = [];
+if ($dumpInput) {
+    $compiler = app('blade.compiler');
+    observeMorphInput($compiler, static function (string $source, Closure $hook) use ($compiler, &$precompilerInputs): string {
+        $precompilerInputs[$compiler->getPath()] = $source;
+        return $hook($source);
+    });
+}
 class MarkerProbe extends Livewire\Component {
     public static string $file;
     public static int $calls = 0;
@@ -108,21 +117,27 @@ foreach (json_decode(stream_get_contents(STDIN), true) as $key => $source) {
     // compilation or contains a token-sequence change.
     (function () { $this->forElseCounter = 0; })->call(app('blade.compiler'));
     MarkerProbe::$calls = 0;
+    $precompilerInputs = [];
     MarkerProbe::$file = 'case'.md5($key);
     $template = '<main>'.$source.'</main>';
-    file_put_contents($dir.'/'.MarkerProbe::$file.'.blade.php', $template);
+    $path = $dir.'/'.MarkerProbe::$file.'.blade.php';
+    file_put_contents($path, $template);
     try {
         $html = app('livewire')->mount('marker-probe');
         $afterRootAttributes = strpos($html, '>') + 1;
         $output = getenv('FULL_RENDER') === '1'
             ? '<main>'.substr($html, $afterRootAttributes)
             : substr($html, $afterRootAttributes, -7);
-        echo $key, ' ', json_encode($output), ' calls=', MarkerProbe::$calls, PHP_EOL;
+        echo $key, ' ', json_encode($output), ' calls=', MarkerProbe::$calls;
     } catch (Throwable $e) {
         $nativeError = nativePrecompilerError($e);
         echo $key, $nativeError !== null ? ' PRECOMPILER_ERROR ' : ' ERROR ',
-            $nativeError ?? $e->getMessage(), ' calls=', MarkerProbe::$calls, PHP_EOL;
+            $nativeError ?? $e->getMessage(), ' calls=', MarkerProbe::$calls;
     }
+    if ($dumpInput) {
+        echo ' input=', json_encode($precompilerInputs[$path] ?? null, JSON_THROW_ON_ERROR);
+    }
+    echo PHP_EOL;
 }
 foreach (glob($dir.'/*') as $file) if (is_file($file)) unlink($file);
 foreach (glob($dir."/cache/*") as $file) unlink($file);

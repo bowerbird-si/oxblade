@@ -133,3 +133,19 @@ between a directive name and its arguments, inside the arguments, and inside a
 quoted argument. The same batch covers comments in protected PHP blocks and
 their Rust `@code` equivalents. Compare the projected sites and the full renders
 with the same Rust batch tests.
+
+`audit.py` records the authored PHP source, the exact bytes at entry to the
+registered native morph hook, and the edit ledger on every generated row.
+`generate.py` also captures the hook input in the mounted app and checks that
+it agrees with the standalone trace. Run `native_precompiler_sites_batch`
+against every resulting sites file, including the three seeds. The batch
+checks input bytes independently of marker edits and still checks the input
+on a native precompiler error. The corpus audit writes
+`trace-corpus-7003-sites.jsonl` for the same input assertion. Corpus components
+are resolved as anonymous, with no application-specific callbacks or classes.
+
+Run `audit.py protected-in-token` and `generate.py protected-in-token` for
+protected syntax inside directives and comments. Run
+`audit.py protected-in-token-sites` for the additional lexical probes that
+cannot render in both engines, including literal PHP tags that split a Blade
+directive argument ([#119](https://github.com/bowerbird-si/oxblade/issues/119)).
