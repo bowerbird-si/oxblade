@@ -1,0 +1,1 @@
+@foreach([1] as $a)@foreach([1] as $b){{ $loop->parent->iteration }}@endforeach @endforeach

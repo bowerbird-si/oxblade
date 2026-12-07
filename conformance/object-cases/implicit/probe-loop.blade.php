@@ -1,0 +1,1 @@
+@foreach([1] as $v)@php($n = 0)@for($n = 0; $n < (int)is_array($loop); $n++)@endfor{{ $n }}@endforeach

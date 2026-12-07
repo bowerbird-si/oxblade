@@ -1,0 +1,1 @@
+<x-panel><x-slot:fixture-heading>Heading</x-slot:fixture-heading></x-panel>@each('row', [7], 'row')

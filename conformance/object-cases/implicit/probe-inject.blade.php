@@ -1,0 +1,1 @@
+@inject('fixtureClock', 'App\Clock'){{ $fixtureClock }}

@@ -1,0 +1,1 @@
+@auth{{ $auth_user }}@endauth

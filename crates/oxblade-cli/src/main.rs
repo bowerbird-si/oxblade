@@ -127,7 +127,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 }
                 return Ok(());
             }
-            let config = match config {
+            let mut config = match config {
                 Some(path) => load_config(&path)?,
                 None if Path::new("oxblade-migrate.toml").exists() => {
                     load_config(Path::new("oxblade-migrate.toml"))?
@@ -147,6 +147,15 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                         );
                     }
                 }
+            }
+            // Named slots enter a different template through its view data.
+            for path in &files {
+                let input = read(path)?;
+                let input = std::str::from_utf8(&input)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                config
+                    .view_bindings
+                    .extend(input, &config.extensions.rename);
             }
             let sources = if report.is_some() {
                 work::Sources::project(&src)?

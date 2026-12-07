@@ -103,7 +103,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     self.request.user.is_some()
                 };
                 if authenticated && let Some(user) = &self.request.user {
-                    eval.bind("auth_user".into(), user.clone(), false);
+                    eval.bind(crate::implicit::AUTH_USER.into(), user.clone(), false);
                 }
                 authenticated == (condition.kind == Auth)
             }
@@ -140,7 +140,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     self.request.context.get(&key)
                 };
                 if let Some(value) = value.filter(|value| !value.is_null()) {
-                    eval.bind("value".into(), value.clone(), false);
+                    eval.bind(crate::implicit::CONTEXT_VALUE.into(), value.clone(), false);
                     true
                 } else {
                     false
@@ -170,7 +170,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     &field,
                     eval.call_limits(),
                 )? {
-                    eval.bind("message".into(), message, false);
+                    eval.bind(crate::implicit::ERROR_MESSAGE.into(), message, false);
                     true
                 } else {
                     false
@@ -759,9 +759,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     self.fragments.clear();
                 }
                 eval.charge_iteration()?;
-                let data = [("key".to_owned(), key), (item.to_owned(), value)]
-                    .into_iter()
-                    .collect();
+                let data = [
+                    (crate::implicit::EACH_KEY.to_owned(), key),
+                    (item.to_owned(), value),
+                ]
+                .into_iter()
+                .collect();
                 let rendered = eval.with_view(data, true, |eval| {
                     self.named_view(view, &source, eval, span, None)
                 })?;

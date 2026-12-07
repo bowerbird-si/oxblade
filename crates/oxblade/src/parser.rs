@@ -908,6 +908,29 @@ fn opens_block(token: &TokenKind) -> bool {
     }
 }
 
+/// Extract a literal slot name from the shared tag and attribute grammar.
+#[doc(hidden)]
+pub fn static_slot_name(source: &str, tag: &lexer::Tag) -> Option<String> {
+    use crate::ast::{AttributePart, ComponentAttrKind};
+    if let Some(name) = tag.name.strip_prefix("slot:") {
+        return Some(name.to_owned());
+    }
+    let (attrs, _) = attributes(source, tag.attributes);
+    let mut names = attrs.into_iter().filter_map(|attr| match attr.kind {
+        ComponentAttrKind::Literal { name, parts } if name == "name" => {
+            Some(match parts.as_slice() {
+                [AttributePart::Text(name)] => Some(name.clone()),
+                _ => None,
+            })
+        }
+        ComponentAttrKind::Bound { name, .. } if name == "name" => Some(None),
+        ComponentAttrKind::Spread(_) | ComponentAttrKind::Shorthand(_) => Some(None),
+        _ => None,
+    });
+    let name = names.next().flatten()?;
+    names.next().is_none().then_some(name)
+}
+
 fn attributes(source: &str, span: Span) -> (Vec<ComponentAttr>, Vec<Error>) {
     let Some(text) = span.slice(source) else {
         return (

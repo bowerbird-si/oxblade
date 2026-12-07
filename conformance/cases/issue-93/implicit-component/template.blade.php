@@ -1,0 +1,1 @@
+<x-alert type="error" message="shown"><x-slot:label>{{ $component->isError() ? 'error' : 'info' }}</x-slot:label></x-alert>

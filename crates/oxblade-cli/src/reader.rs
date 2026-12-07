@@ -32,6 +32,8 @@ pub(crate) enum Kind<'a> {
     },
     Slot {
         attributes: usize,
+        binding: Option<String>,
+        closing: bool,
     },
     Php(&'a str),
     RawPhp,
@@ -324,7 +326,13 @@ fn component_tags<'a>(source: &'a str, renames: &Renames) -> BTreeMap<usize, (us
             let start = token.span.start as usize;
             let attributes = tag.attributes.start as usize - start;
             let kind = if tag.is_slot() {
-                Kind::Slot { attributes }
+                Kind::Slot {
+                    attributes,
+                    binding: (!tag.closing)
+                        .then(|| oxblade::parser::static_slot_name(source, &tag))
+                        .flatten(),
+                    closing: tag.closing,
+                }
             } else {
                 Kind::Component { attributes }
             };

@@ -34,7 +34,8 @@ def verify(args, work):
     for row in after:
         path = Path(row["file"])
         if not row.get("object_fallback", False):
-            if path.parent.parent.name == "issue-93" and path.parent.name.startswith("switch-"):
+            if (path.parts[0] == "object-cases" and path.name.startswith("probe-")
+                    or path.parent.parent.name == "issue-93" and path.parent.name.startswith("switch-")):
                 raise AssertionError(f"Object-switch regression fixture was not classified: {path}")
             continue
         selected += 1
@@ -57,11 +58,14 @@ def main():
     parser.add_argument("--current", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("sources", type=Path, nargs="*",
-                        default=[Path(__file__).resolve().parent / "cases"])
+                        default=[])
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=args.work_dir) as work:
-        verify(args, Path(work))
+    root = Path(__file__).resolve().parent
+    groups = [args.sources] if args.sources else [[root / "cases"], [root / "object-cases"]]
+    for args.sources in groups:
+        with tempfile.TemporaryDirectory(dir=args.work_dir) as work:
+            verify(args, Path(work))
 
 
 if __name__ == "__main__":

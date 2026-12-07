@@ -191,7 +191,7 @@ impl Migration<'_> {
         let raw = token.raw;
         let result = match &token.kind {
             Kind::Text | Kind::Comment | Kind::Verbatim => return raw.into(),
-            Kind::Component { attributes } | Kind::Slot { attributes } => {
+            Kind::Component { attributes } | Kind::Slot { attributes, .. } => {
                 return self.tag(
                     raw,
                     *attributes,

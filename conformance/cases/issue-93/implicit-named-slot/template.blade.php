@@ -1,0 +1,1 @@
+<x-probe><x-slot:fixture-heading>Heading</x-slot:fixture-heading></x-probe>

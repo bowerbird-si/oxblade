@@ -218,13 +218,35 @@ fn migrate_case(case: &mut Case) -> usize {
 }
 
 fn migrate_case_with_fallback(case: &mut Case) -> (usize, bool) {
-    let config = fixture_config(case);
+    let mut config = fixture_config(case);
+    let entry = case.path.join("template.blade.php");
+    config.view_bindings.extend(
+        &fs::read_to_string(&entry).unwrap(),
+        &config.extensions.rename,
+    );
+    for (directory, views) in std::iter::once((Path::new("views"), &case.views)).chain(
+        case.prepended_views
+            .iter()
+            .map(|(directory, views)| (directory.as_path(), views)),
+    ) {
+        for view in views {
+            let source = fs::read_to_string(
+                case.path
+                    .join(directory)
+                    .join(view.path.with_extension("php")),
+            )
+            .unwrap();
+            config
+                .view_bindings
+                .extend(&source, &config.extensions.rename);
+        }
+    }
     let migrate_view = |path: &Path| {
         let input = fs::read_to_string(path).unwrap();
         let (output, report, _) = migration::migrate(&input, path.to_str().unwrap(), &config);
         (output, report.pending, report.object_fallback)
     };
-    let (template, mut todos, mut fallback) = migrate_view(&case.path.join("template.blade.php"));
+    let (template, mut todos, mut fallback) = migrate_view(&entry);
     case.template = template;
     for (directory, views) in std::iter::once((Path::new("views"), &mut case.views)).chain(
         case.prepended_views
@@ -751,6 +773,47 @@ fn wp72_original_issue_cases_stay_on_the_plain_path() {
         assert_eq!(
             migrate_case_with_fallback(&mut case),
             (0, false),
+            "{}",
+            case.id
+        );
+        assert_eq!(
+            EnvironmentRenderer.render(&case),
+            Ok(case.expected),
+            "{}",
+            case.id
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, ids.len());
+}
+
+#[test]
+fn wp72_implicit_blade_bindings_keep_main_lowering_and_php_output() {
+    let ids = [
+        "attributes",
+        "component",
+        "context-value",
+        "each-key",
+        "errors",
+        "loop",
+        "loop-parent",
+        "message",
+        "named-slot",
+        "session-key",
+        "session-value",
+        "slot",
+    ];
+    let mut checked = 0;
+    for mut case in load_cases(&default_cases_dir()).unwrap() {
+        let Some(binding) = case.id.strip_prefix("issue-93/implicit-") else {
+            continue;
+        };
+        if !ids.contains(&binding) {
+            continue;
+        }
+        assert_eq!(
+            migrate_case_with_fallback(&mut case),
+            (0, true),
             "{}",
             case.id
         );

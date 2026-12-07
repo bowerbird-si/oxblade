@@ -21,6 +21,8 @@ pub(crate) struct Config {
     pub(crate) types: BTreeMap<String, Ty>,
     pub(crate) preset: Option<Preset>,
     pub(crate) extensions: Extensions,
+    #[serde(skip)]
+    pub(crate) view_bindings: crate::object_sources::ViewBindings,
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq, Eq)]

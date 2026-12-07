@@ -321,7 +321,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             std::mem::take(&mut markup.bag)
         };
         data.insert(
-            "attributes".into(),
+            crate::implicit::ATTRIBUTES.into(),
             Value::object(Bag(bag, BagLimits::new(eval))),
         );
         self.component_data.push(Incoming {
@@ -349,9 +349,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 
             let plain_text = self.env.plain_text;
             let default = slot_value(captured, AttributeBag::default(), eval, !plain_text);
-            data.insert("slot".into(), default.clone());
+            data.insert(crate::implicit::SLOT.into(), default.clone());
             if class.is_some() || matches!(target, Target::Prefix(..)) {
-                slots.entry("slot".into()).or_insert(default);
+                slots.entry(crate::implicit::SLOT.into()).or_insert(default);
                 data.extend(slots.clone());
             } else {
                 data.extend(std::mem::take(&mut slots));
@@ -675,7 +675,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .map(|bag| bag.filter(|_, name| !removed.contains(&snake_case(name))))
             .unwrap_or_default();
         eval.bind(
-            "attributes".into(),
+            crate::implicit::ATTRIBUTES.into(),
             Value::object(Bag(attributes, BagLimits::new(eval))),
             false,
         );

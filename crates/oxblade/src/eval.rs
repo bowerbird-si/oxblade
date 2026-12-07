@@ -284,7 +284,7 @@ impl<'a> Evaluator<'a> {
             if let Some(value) = scope.view_value(name) {
                 return Some(Borrowed(value));
             }
-            if name == "loop"
+            if name == crate::implicit::LOOP
                 && let Some(state) = &scope.loop_state
             {
                 return Some(Owned(state.materialize()));
@@ -297,8 +297,8 @@ impl<'a> Evaluator<'a> {
             .map(Borrowed);
         if value.is_none() && self.facts_visible {
             return match name {
-                "user" => self.services.user.as_ref().map(Borrowed),
-                "errors" => self.services.errors.as_ref().map(|bags| {
+                crate::implicit::USER => self.services.user.as_ref().map(Borrowed),
+                crate::implicit::ERRORS => self.services.errors.as_ref().map(|bags| {
                     Owned(crate::render::errors::error_bag(Rc::clone(bags), "default"))
                 }),
                 _ => None,
@@ -344,7 +344,7 @@ impl<'a> Evaluator<'a> {
         if let Some(state) = self.local_loop() {
             return state.child();
         }
-        LoopState::from_parent(self.lookup("loop").unwrap_or(Value::Null))
+        LoopState::from_parent(self.lookup(crate::implicit::LOOP).unwrap_or(Value::Null))
     }
 
     fn local_loop(&self) -> Option<&LoopState<'a>> {
@@ -370,7 +370,7 @@ impl<'a> Evaluator<'a> {
         let Some(scope) = self.scopes.len().checked_sub(1) else {
             return run(self);
         };
-        let name = "component".to_owned();
+        let name = crate::implicit::COMPONENT.to_owned();
         let previous = self.scopes[scope].bindings.insert(
             name.clone(),
             Some(Binding {
@@ -710,7 +710,7 @@ impl<'a> Evaluator<'a> {
                 optional,
             } => {
                 if let ExprKind::Path(path) = &receiver.kind
-                    && matches!(path.as_slice(), [name] if name == "loop")
+                    && matches!(path.as_slice(), [name] if name == crate::implicit::LOOP)
                     && !self.aliases.contains_key("loop")
                     && let Some(state) = self.local_loop()
                 {

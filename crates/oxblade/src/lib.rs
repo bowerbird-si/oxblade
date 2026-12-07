@@ -12,6 +12,8 @@ pub mod data_json;
 pub mod encode;
 pub mod error;
 #[doc(hidden)]
+pub mod implicit;
+#[doc(hidden)]
 pub mod lexer;
 pub mod loader;
 #[doc(hidden)]

@@ -160,12 +160,16 @@ impl Run<'_, '_> {
                             condition_facts(test, false, &mut remaining);
                             condition_facts(test, true, &mut local);
                             match test.kind {
-                                ConditionKind::Error => {
-                                    local.bind("message".into(), Ty::String, false)
-                                }
-                                ConditionKind::Session | ConditionKind::Context => {
-                                    local.bind("value".into(), Ty::Any, false)
-                                }
+                                ConditionKind::Error => local.bind(
+                                    crate::implicit::ERROR_MESSAGE.into(),
+                                    Ty::String,
+                                    false,
+                                ),
+                                ConditionKind::Session | ConditionKind::Context => local.bind(
+                                    crate::implicit::CONTEXT_VALUE.into(),
+                                    Ty::Any,
+                                    false,
+                                ),
                                 _ => {}
                             }
                         }
@@ -193,7 +197,11 @@ impl Run<'_, '_> {
                     let mut local = env.clone();
                     local.loop_depth += 1;
                     local.jump_scopes += 1;
-                    local.bind("loop".into(), Ty::Loop(local.loop_depth), false);
+                    local.bind(
+                        crate::implicit::LOOP.into(),
+                        Ty::Loop(local.loop_depth),
+                        false,
+                    );
                     self.pattern(pattern, &ty, false, &mut local);
                     let mut next = local.clone();
                     self.nodes(body, &mut local);
@@ -681,14 +689,18 @@ impl Run<'_, '_> {
         }
         let mut scope = Environment::default();
         scope.region_isolation = true;
-        scope.bind("errors".into(), Ty::Errors, false);
+        scope.bind(crate::implicit::ERRORS.into(), Ty::Errors, false);
         let user = self
             .config
             .shared
             .bindings
             .get("user")
             .map_or(Ty::Any, |ty| Ty::shape(ty.clone(), Direction::Serialize));
-        scope.bind("user".into(), Ty::Absent(Box::new(user)), false);
+        scope.bind(
+            crate::implicit::USER.into(),
+            Ty::Absent(Box::new(user)),
+            false,
+        );
         scope
     }
 
@@ -850,7 +862,7 @@ impl Run<'_, '_> {
             }
         }
         scope.component_bindings = caller.component_bindings.clone();
-        scope.bind("attributes".into(), Ty::Attributes, false);
+        scope.bind(crate::implicit::ATTRIBUTES.into(), Ty::Attributes, false);
         for decl in props {
             let prop = self.declaration(decl, &mut scope);
             if let Some(binding) = caller.bindings.get(&decl.name) {
@@ -1197,8 +1209,8 @@ impl Run<'_, '_> {
         scope.dynamic_slots = supplied_slots.dynamic;
         scope.untyped = spread;
         scope.helpers = definition.helpers;
-        scope.bind("slot".into(), Ty::Slot, false);
-        scope.bind("attributes".into(), Ty::Attributes, false);
+        scope.bind(crate::implicit::SLOT.into(), Ty::Slot, false);
+        scope.bind(crate::implicit::ATTRIBUTES.into(), Ty::Attributes, false);
         let mut props = BTreeMap::new();
         let mut slots = definition
             .slots
