@@ -8,6 +8,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Add template closures (`oxblade::closures::{ClosureStyle, ClosureParameter, ClosureHeader, ClosureHeaderError, ClosureParser}` and `EnvironmentBuilder::closure_directive`) so packages can register block directives whose body compiles as a callable value returning trusted HTML, sharing the active render's budget, stacks, `@once` keys, and WP66 structural markers, with static checker support (`Environment::configure_checker`) and `[extensions] closures` support in `oxblade migrate`.
 - Add `oxblade_laravel::render_view_marked_with_request_and_values`,
   `render_region_with_request_and_values`, `render_region_marked_with_request_and_values`, and
   `render_region_response_with_request_and_values` so marked view mounts and selected region/island

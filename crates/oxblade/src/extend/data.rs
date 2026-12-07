@@ -7,7 +7,7 @@ use crate::{
     data_json::serialize_model,
     engine::RequestContext,
     error::{Error, Result},
-    eval::Evaluator,
+    eval::Eval,
     library::fault,
     shape::{Direction, Shape, TypeDesc, TypeRegistry},
     value::{Arg, Object, Value, ValueMap},
@@ -17,7 +17,7 @@ use crate::{
 pub struct ViewData<'r, 'a> {
     pub(crate) name: &'r str,
     pub(crate) request: &'r RequestContext<'a>,
-    pub(crate) evaluator: &'r Evaluator<'a>,
+    pub(crate) evaluator: &'r Eval<'a, 'r>,
 }
 
 impl<'a> ViewData<'_, 'a> {
@@ -73,7 +73,7 @@ impl ViewEvent {
     pub(crate) fn run<'a>(
         &self,
         name: &str,
-        evaluator: &Evaluator<'a>,
+        evaluator: &Eval<'a, '_>,
         request: &RequestContext<'a>,
         display: &DisplayHandlers,
     ) -> Result<ValueMap<'a>> {

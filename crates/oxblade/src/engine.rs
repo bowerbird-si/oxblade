@@ -20,7 +20,7 @@ use std::{
 
 use crate::{
     error::{LimitDiagnostic, Result},
-    eval::{Evaluator, Helper, Services},
+    eval::{Eval, Helper, Services},
     lexer::{DirectiveTable, TagNamespace},
     loader::Loader,
     render::Renderer,
@@ -582,6 +582,13 @@ impl RenderBudget {
     /// the budget counters. Put the result in [`RequestContext::budget`].
     pub fn with_render_state(self, state: RenderState) -> Self {
         self.with_extension(state)
+    }
+
+    /// The stack and once store attached to this handle, when there is one.
+    pub(crate) fn render_state(&self) -> Option<&RenderState> {
+        self.extensions
+            .get(&TypeId::of::<RenderState>())
+            .and_then(|value| value.downcast_ref())
     }
 
     pub(crate) fn view_depth(&self) -> usize {
@@ -1401,7 +1408,7 @@ impl<L: Loader> Environment<L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         request: &RequestContext<'a>,
         budget: RenderBudget,
-    ) -> Evaluator<'a> {
+    ) -> Eval<'a, '_> {
         let services = Services {
             helpers: Arc::clone(&self.helpers),
             methods: Arc::clone(&self.methods),
@@ -1415,7 +1422,7 @@ impl<L: Loader> Environment<L> {
             translator: self.translator.clone(),
             locale: request.locale.as_deref().map(Arc::from),
         };
-        Evaluator::configured(
+        Eval::configured(
             layers.into_iter().collect(),
             services,
             budget,

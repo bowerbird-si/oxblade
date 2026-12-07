@@ -58,11 +58,18 @@ impl Translator<'_> {
                         let args = self.arguments(&f.argument_list)?;
                         return Ok(self.typed(format!("{path}({})", join(&args)), Ty::Unknown));
                     }
-                    if self.variables.get(&callable) == Some(&Ty::Callable) {
+                    if let Some(ty @ (Ty::Callable | Ty::TemplateClosure)) =
+                        self.variables.get(&callable)
+                    {
+                        let returns = if *ty == Ty::TemplateClosure {
+                            Ty::Html
+                        } else {
+                            Ty::Unknown
+                        };
                         return Ok(call_value(
                             &callable,
                             &self.arguments(&f.argument_list)?,
-                            Ty::Unknown,
+                            returns,
                         ));
                     }
                     return Err(Issue(

@@ -32,6 +32,8 @@ pub(super) enum Ty {
     Slot,
     Attributes,
     Errors,
+    /// A block that a closure directive bound in the view, with its required argument count.
+    TemplateClosure(usize),
     Paginator(Box<Ty>),
     PageUrls,
     Service(String),
@@ -139,6 +141,7 @@ impl Ty {
                 .map(Self::label)
                 .collect::<Vec<_>>()
                 .join(" | "),
+            Self::TemplateClosure(_) => "template closure".into(),
             Self::Service(name) => name.clone(),
             _ => format!("{self:?}"),
         }

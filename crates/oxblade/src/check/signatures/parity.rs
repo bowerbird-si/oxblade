@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     engine::Environment as RenderEnvironment,
-    eval::Evaluator,
+    eval::Eval,
     library,
     loader::MemoryLoader,
     value::{Arg, Callable, Value},
@@ -54,7 +54,7 @@ fn names() -> BTreeSet<&'static str> {
 fn function_dispatch_and_checker_agree() {
     let names = names();
     let mut differences = Vec::new();
-    let runtime = Evaluator::new([]);
+    let runtime = Eval::new([]);
     for namespace in ["", "str::", "number::", "php::", "arr::", "collection::"] {
         for name in &names {
             if !namespace.is_empty() && name.contains("::") {

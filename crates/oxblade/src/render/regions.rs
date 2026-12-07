@@ -13,16 +13,17 @@ use crate::{
 
 use super::*;
 
-struct Call<'r, 'a> {
-    owner: &'r Program,
+struct Call<'r, 'a, 'h> {
+    owner: &'r Arc<Program>,
+    stock_owner: &'r Arc<Program>,
     body: &'r RegionProgram,
     selection: Option<&'r RegionSelection>,
     state: RegionState,
     directive_source: &'r DirectiveSource<'r>,
-    caller: Option<&'r mut Evaluator<'a>>,
+    caller: Option<&'r mut Eval<'a, 'h>>,
 }
 
-impl<'a, L: Loader> Renderer<'_, 'a, L> {
+impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn prepare_region(
         mut self,
         selection: &RegionSelection,
@@ -70,7 +71,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             if source_revision(&source) != selection.source_revision {
                 return Err(invalid_selection());
             }
-            let program = self.program(&source).map_err(|error| {
+            let compiled = self.program(&source).map_err(|error| {
                 if matches!(
                     error.kind,
                     ErrorKind::Lex | ErrorKind::Parse | ErrorKind::Compile
@@ -82,7 +83,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     error
                 }
             })?;
-            let program = program.for_render(self.structural_render.is_some())?;
+            let program = compiled.for_render(self.structural_render.is_some())?;
             if program.revision != Some((selection.source_revision, selection.revision)) {
                 return Err(invalid_selection());
             }
@@ -100,6 +101,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             self.invoke_region(
                 Call {
                     owner: program,
+                    stock_owner: &compiled,
                     body,
                     selection: Some(selection),
                     state: state.clone(),
@@ -118,15 +120,27 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn inline_region(
         &mut self,
         region: &RegionNode,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &ViewState<'a, '_>,
         out: &mut Buffer,
     ) -> Result<()> {
         let owner = state.program.ok_or_else(invalid_selection)?;
+        let stock_owner = state.stock_program.unwrap_or(owner);
         let regions = owner.regions(true).ok_or_else(invalid_selection)?;
         let entry = regions.index(region.opener).ok_or_else(invalid_selection)?;
         let body = regions.entry(entry).ok_or_else(invalid_selection)?;
         let directive_source = state.directive_source.ok_or_else(invalid_selection)?;
+        if body.closure.is_some() {
+            return self.define_closure(
+                stock_owner,
+                entry,
+                body,
+                directive_source,
+                state,
+                eval,
+                out,
+            );
+        }
         let selection = directive_source.loader_key.and_then(|key| {
             let (source_revision, revision) = owner.revision?;
             let key = self.env.extensions.region_views.get(key)?;
@@ -156,6 +170,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         self.invoke_region(
             Call {
                 owner,
+                stock_owner,
                 body,
                 selection: selection.as_ref(),
                 state: self.region_state.clone().unwrap_or_default(),
@@ -166,9 +181,18 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         )
     }
 
-    fn invoke_region(&mut self, call: Call<'_, 'a>, out: &mut Buffer) -> Result<()> {
-        let syntax = &call.body.syntax;
-        let mode = if call.caller.is_some() {
+    fn invoke_region(&mut self, call: Call<'_, 'a, '_>, out: &mut Buffer) -> Result<()> {
+        let Call {
+            owner,
+            stock_owner,
+            body,
+            selection,
+            state,
+            directive_source,
+            caller,
+        } = call;
+        let syntax = &body.syntax;
+        let mode = if caller.is_some() {
             RegionMode::Inline
         } else {
             RegionMode::Standalone
@@ -199,16 +223,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let marked_writer = self.marker_config.is_some();
             let mut render = |scope, prologue: Option<&mut Prologue<'_, 'a>>, marked| {
                 self.region_body(
-                    (call.owner, mode),
-                    call.body,
-                    call.directive_source,
-                    call.state.clone(),
+                    (owner, stock_owner, mode),
+                    body,
+                    directive_source,
+                    state.clone(),
                     scope,
                     (prologue, marked),
                 )
                 .map_err(|error| self.region_chain(at(error, syntax.opener)))
             };
-            let bound_selection = call.selection.filter(|selection| selection.bound.is_some());
+            let bound_selection = selection.filter(|selection| selection.bound.is_some());
             let unbound = bound_selection.map(|selection| RegionSelection {
                 bound: None,
                 ..selection.clone()
@@ -218,11 +242,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 mode,
                 span: syntax.opener,
                 args: &syntax.args,
-                selection: unbound.as_ref().or(call.selection),
+                selection: unbound.as_ref().or(selection),
                 bound_selection,
-                state: &call.state,
+                state: &state,
                 request,
-                caller: call.caller,
+                caller: caller.map(|caller| caller as &mut dyn crate::region::RegionEvaluator<'a>),
                 render: &mut render,
                 output: DirectiveOutput {
                     text: &mut out.text,
@@ -240,7 +264,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 
     fn region_body(
         &mut self,
-        (owner, mode): (&Program, RegionMode),
+        (owner, stock_owner, mode): (&Arc<Program>, &Arc<Program>, RegionMode),
         body: &RegionProgram,
         directive_source: &DirectiveSource<'_>,
         mut state: RegionState,
@@ -253,7 +277,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         self.budget.charge_expansion(1)?;
         // The package layer is region-local. A zero shared-layer boundary still
         // keeps request facts visible to isolated descendants.
-        let mut eval = self
+        let eval: Eval<'a, 'e> = self
             .env
             .evaluator(
                 [check_owned_layer(scope)?],
@@ -261,6 +285,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 self.budget.clone(),
             )
             .retain_shared_layers(Some(0));
+        let mut eval = self.hosted(eval)?;
         let restored_top_level = if mode == RegionMode::Standalone
             && let Some(top_level) = self.top_level.as_mut()
         {
@@ -301,6 +326,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 out.region_output = true;
                 let mut view = ViewState {
                     program: Some(owner),
+                    stock_program: Some(stock_owner),
                     rows: Some(&body.rows),
                     directive_source: Some(directive_source),
                     ..ViewState::default()
@@ -359,8 +385,167 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         }
         error
     }
+
+    /// Binds the target of a closure directive to a callable value and writes what the
+    /// block leaves where it stands. The scope is copied before the target is bound.
+    #[allow(clippy::too_many_arguments)]
+    fn define_closure<'p>(
+        &mut self,
+        owner: &'p Arc<Program>,
+        entry: usize,
+        body: &'p RegionProgram,
+        directive_source: &'p DirectiveSource<'p>,
+        state: &ViewState<'a, '_>,
+        eval: &mut Eval<'a, '_>,
+        out: &mut Buffer,
+    ) -> Result<()> {
+        let closure = body.closure.as_ref().ok_or_else(invalid_selection)?;
+        self.budget.charge_work(1)?;
+        let captured = eval.snapshot()?;
+        let stack_source = state
+            .stack_source
+            .or_else(|| self.stack_sources.get(&body.syntax.opener.file).copied());
+        eval.bind_in_view(
+            closure.header.target.clone(),
+            Value::object(crate::closures::TemplateClosure {
+                name: closure.header.target.clone(),
+                captured,
+                program: Arc::clone(closure),
+                owner: Arc::clone(owner),
+                entry,
+                source: directive_source.source.clone(),
+                loader_key: directive_source.loader_key.map(Arc::from),
+                stack_source,
+            }),
+        );
+        if !closure.style.at_site.is_empty() {
+            self.write(out, &closure.style.at_site)?;
+        }
+        Ok(())
+    }
+
+    /// Renders one call of a template closure in this renderer and returns its HTML.
+    fn render_closure_body(
+        &mut self,
+        call: crate::closures::BodyCall<'_, 'a>,
+    ) -> Result<Value<'a>> {
+        let closure = call.closure;
+        let span = call.span;
+        let regions = closure.owner.regions(true).ok_or_else(invalid_selection)?;
+        let body = regions.entry(closure.entry).ok_or_else(invalid_selection)?;
+        if self.env.plain_text {
+            return Err(fault(
+                "a template closure cannot be called in a plain-text render",
+            ));
+        }
+        self.budget.charge_work(1)?;
+        self.budget.charge_expansion(1)?;
+        let _depth = self.budget.enter_view(span)?;
+        self.frames.push(Frame {
+            name: format!("@{}", body.syntax.kind),
+            span,
+        });
+        let at_call = |error| match span {
+            Some(span) => at(error, span),
+            None => error,
+        };
+        let result = (|| {
+            let program = &closure.program;
+            let given = call.args.len();
+            let required = program.required();
+            let too_few = || {
+                at_call(fault(format!(
+                    "too few arguments to `{}`: {required} required, {given} given",
+                    closure.name
+                )))
+            };
+            if given < required {
+                return Err(too_few());
+            }
+            let mut eval = closure
+                .captured
+                .with_host(self.closure_host.as_ref().map(Rc::clone));
+            regions.apply_imports(body, &mut eval);
+            // Defaults see the captured scope, not other parameters.
+            let mut defaults = Vec::new();
+            for default in program.defaults.iter().skip(given) {
+                let Some(default) = default else {
+                    return Err(too_few());
+                };
+                defaults.push(eval.eval(default)?);
+            }
+            for (index, parameter) in program.header.parameters.iter().enumerate() {
+                let value = match call.args.get(index) {
+                    Some(value) => value.clone(),
+                    None => defaults[index - given].clone(),
+                };
+                eval.bind(parameter.name.clone(), value, false);
+            }
+            let directive_source =
+                DirectiveSource::new(&closure.source, closure.loader_key.as_deref());
+            let mut view = ViewState {
+                program: Some(&closure.owner),
+                stock_program: Some(&closure.owner),
+                rows: Some(&body.rows),
+                directive_source: Some(&directive_source),
+                stack_source: closure.stack_source,
+                ..ViewState::default()
+            };
+            let mut out = Buffer::default();
+            if !program.style.lead.is_empty() {
+                self.write(&mut out, &program.style.lead)?;
+            }
+            let flow = self.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
+            if flow != Flow::Normal {
+                return Err(fault("break or continue crosses a closure body"));
+            }
+            if !program.style.trail.is_empty() {
+                self.write(&mut out, &program.style.trail)?;
+            }
+            Ok(Value::marked_html(out.prepare(self.request).into_marked()))
+        })();
+        let result = result.map_err(|error| self.region_chain(at_call(error)));
+        self.frames.pop();
+        result
+    }
 }
 
+/// Enters template closures for one render. The evaluators of that render share it.
+pub(super) struct ClosureBodyHost<'e, 'a, L> {
+    env: &'e Environment<L>,
+    request: Rc<RequestContext<'a>>,
+    marker_config: Option<&'e crate::extend::MarkerConfig>,
+    me: std::rc::Weak<dyn crate::closures::ClosureHost<'a> + 'e>,
+}
+
+impl<'e, 'a: 'e, L: Loader> ClosureBodyHost<'e, 'a, L> {
+    /// Creates the host of one render. It holds a weak handle to itself, which it hands to
+    /// the renderer of each closure body.
+    pub(super) fn new(
+        env: &'e Environment<L>,
+        request: RequestContext<'a>,
+        marker_config: Option<&'e crate::extend::MarkerConfig>,
+    ) -> Rc<Self> {
+        Rc::<Self>::new_cyclic(|me| {
+            let me: std::rc::Weak<dyn crate::closures::ClosureHost<'a> + 'e> = me.clone();
+            Self {
+                env,
+                request: Rc::new(request),
+                marker_config,
+                me,
+            }
+        })
+    }
+}
+
+impl<'e, 'a: 'e, L: Loader> crate::closures::ClosureHost<'a> for ClosureBodyHost<'e, 'a, L> {
+    fn enter(&self, call: crate::closures::BodyCall<'_, 'a>) -> Result<Value<'a>> {
+        let mut renderer = Renderer::new(self.env, &self.request);
+        renderer.marker_config = self.marker_config;
+        renderer.closure_host = self.me.upgrade();
+        renderer.render_closure_body(call)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

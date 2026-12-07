@@ -126,7 +126,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn read_included_view(
         &mut self,
         source: &Source,
-        eval: &Evaluator<'a>,
+        eval: &Eval<'a, '_>,
         span: Span,
     ) -> Option<Result<Buffer>> {
         if !self.implicit_budget
@@ -298,7 +298,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         };
         if let ExprKind::Field { receiver, name, .. } = &expr.kind {
             let value = read_name(receiver).map_err(|error| at(error, receiver.span))?;
-            return Evaluator::read_field(&value, name, false, &self.budget)
+            return Eval::read_field(&value, name, false, &self.budget)
                 .and_then(|value| {
                     let value = self.bind_read_value(Cow::Owned(value))?;
                     self.check_read_value(&value)?;

@@ -30,7 +30,7 @@ use crate::{
     },
     engine::{Environment, RequestContext},
     error::{Error, ErrorKind, Frame, LimitDiagnostic, Result},
-    eval::{Evaluator, at, equal},
+    eval::{Eval, at, equal},
     extend::DirectiveSource,
     library::{boolean, fault, php_space},
     loader::{Loader, Source},
@@ -52,6 +52,11 @@ fn echo_value(
 ) -> Result<()> {
     let trusted = value.is_trusted_html();
     if kind == EchoKind::Raw && !trusted && !value.is_null() {
+        if let Value::Object(object) = value
+            && let Some(closure) = object.template_closure()
+        {
+            return Err(closure.not_printed());
+        }
         return Err(fault("raw echo requires trusted HTML"));
     }
     match value {
@@ -178,9 +183,11 @@ impl Buffer {
 #[derive(Default)]
 struct ViewState<'a, 'p> {
     layouts: Vec<Layout<'p>>,
-    program: Option<&'p Program>,
+    program: Option<&'p Arc<Program>>,
+    stock_program: Option<&'p Arc<Program>>,
     rows: Option<&'p HashMap<Span, crate::compile::RowProgram>>,
     directive_source: Option<&'p DirectiveSource<'p>>,
+    stack_source: Option<[u8; 32]>,
     props: Option<components::Markup<'a>>,
 }
 
@@ -191,6 +198,7 @@ struct Layout<'p> {
     span: Span,
 }
 
+use regions::ClosureBodyHost;
 use sections::SectionStore;
 use stacks::{OnceSite, StackContext, StackStore};
 
@@ -226,15 +234,27 @@ pub(crate) struct Renderer<'e, 'a, L> {
     pub(crate) budget: crate::engine::RenderBudget,
     buffers: Vec<Buffer>,
     nesting: usize,
+    /// Enters template closures for this render; `None` until a closure directive needs it.
+    closure_host: Option<Rc<dyn crate::closures::ClosureHost<'a> + 'e>>,
 }
 
 impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn new(env: &'e Environment<L>, request: &'e RequestContext<'a>) -> Self {
         let implicit_budget = request.budget.is_none();
-        let (budget, constrained_budget) =
+        let (mut budget, constrained_budget) =
             env.prepare_budget(request.budget.as_ref(), env.options.limits);
+        // A render with closure directives keeps one stack and once store for the view and
+        // for every closure body it calls.
+        if env.directives.has_closures() && budget.render_state().is_none() {
+            budget = budget.with_render_state(crate::render::stacks::RenderState::new());
+        }
         let work_scope = budget.enter_work_scope();
-        let render_state = request.render_state();
+        let sections = SectionStore::new(
+            request
+                .render_state()
+                .and_then(|state| state.sections(env.plain_text)),
+        );
+        let stacks = StackStore::new(budget.render_state(), env.plain_text);
         Self {
             env,
             request,
@@ -252,10 +272,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             included: HashMap::new(),
             component_targets: HashMap::new(),
             frames: Vec::new(),
-            sections: SectionStore::new(
-                render_state.and_then(|state| state.sections(env.plain_text)),
-            ),
-            stacks: StackStore::new(render_state, env.plain_text),
+            sections,
+            stacks,
             stack_sources: HashMap::new(),
             fragments: IndexMap::new(),
             slots: Vec::new(),
@@ -269,7 +287,31 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             budget,
             buffers: Vec::new(),
             nesting: 0,
+            closure_host: None,
         }
+    }
+
+    /// Creates this render's closure host once, when a closure directive is registered.
+    fn ensure_closure_host(&mut self) -> Result<()> {
+        if self.closure_host.is_some() || !self.env.directives.has_closures() {
+            return Ok(());
+        }
+        self.request.charge_copy(&self.budget)?;
+        let mut request = self.request.clone();
+        request.budget = Some(self.budget.clone());
+        self.closure_host = Some(ClosureBodyHost::new(self.env, request, self.marker_config));
+        Ok(())
+    }
+
+    /// Gives an evaluator this render's closure host, when closure directives are registered.
+    fn hosted(&mut self, mut eval: Eval<'a, 'e>) -> Result<Eval<'a, 'e>> {
+        if self.env.directives.has_closures() {
+            self.ensure_closure_host()?;
+            if let Some(host) = &self.closure_host {
+                eval = eval.with_host(Some(Rc::clone(host)));
+            }
+        }
+        Ok(eval)
     }
 
     fn callback_request_owner(
@@ -403,19 +445,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.programs.insert(source.clone(), program);
             self.plain_sources.push(source.clone());
         }
-        let mut evaluator = self
-            .env
-            .evaluator(layers, self.request, self.budget.clone());
+        let mut evaluator: Eval<'a, 'e> =
+            self.env
+                .evaluator(layers, self.request, self.budget.clone());
         if let Some(top_level) = self.top_level.take() {
             evaluator = evaluator.with_top_level(top_level)?;
         }
+        let evaluator = self.hosted(evaluator)?;
         self.prepare_source(name, source, evaluator, fragment)
     }
 
     fn view(
         &mut self,
         source: &Source,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
@@ -426,7 +469,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         &mut self,
         name: &str,
         source: &Source,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
@@ -438,7 +481,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         name: &str,
         loader_key: Option<&str>,
         source: &Source,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         call: Option<Span>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
@@ -480,7 +523,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         &mut self,
         source: &Source,
         loader_key: Option<&str>,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         props: Option<components::Markup<'a>>,
     ) -> Result<Buffer> {
         let compiled = self.program(source)?;
@@ -490,8 +533,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         let mut state = ViewState {
             layouts: Vec::new(),
             program: Some(program),
+            stock_program: Some(&compiled),
             rows: Some(&program.row_programs),
             directive_source: Some(&directive_source),
+            stack_source: None,
             props,
         };
         let flow = self.nodes(&program.template.nodes, eval, &mut state, &mut output)?;
@@ -513,7 +558,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         mut output: Buffer,
         state: ViewState<'a, '_>,
         layout_separator: bool,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         flow: Flow,
     ) -> Result<Buffer> {
         if flow != Flow::CompleteRegion {
@@ -571,7 +616,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn nodes<'p>(
         &mut self,
         nodes: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -594,7 +639,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn run_nodes<'p, const STRUCTURAL: bool>(
         &mut self,
         nodes: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -647,7 +692,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn scoped_nodes<'p>(
         &mut self,
         nodes: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -696,7 +741,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn before_node<'p>(
         &mut self,
         node: &'p Node,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &ViewState<'a, 'p>,
         out: &mut Buffer,
         plan: Option<&crate::compile::structural::StructuralPlan>,
@@ -746,7 +791,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             &crate::compile::structural::TextPlan,
         )>,
         recipes: &[crate::compile::structural::KeyRecipe],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &ViewState<'a, '_>,
     ) -> Result<()> {
         let start = edits.map_or(span.end as usize - text.len(), |(_, plan)| plan.start);
@@ -818,7 +863,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn node<'p>(
         &mut self,
         node: &'p Node,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -854,7 +899,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn branches<'p>(
         &mut self,
         branches: &'p [crate::ast::Branch],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -911,7 +956,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn leaf<'p>(
         &mut self,
         kind: &'p NodeKind,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -943,7 +988,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn iteration_node<'p>(
         &mut self,
         node: &'p Node,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -969,7 +1014,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     LoopKind::For => StructuralLoop::For,
                 };
                 self.loop_event(state, kind_fact, LoopPhase::Enter, placement.loop_open)?;
-                let can_row_output = !self.structural_effects(state.program)
+                let can_row_output = !self.structural_effects(state.program.map(Arc::as_ref))
                     && !eval.has_shared_budget()
                     && self.nesting < 128;
                 if can_row_output
@@ -1169,7 +1214,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
 
     fn row_output(
         &mut self,
-        eval: &Evaluator<'a>,
+        eval: &Eval<'a, '_>,
         out: &mut Buffer,
         body: &[Node],
         ops: &[RowOp],
@@ -1202,7 +1247,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                             .map_err(|error| at(error, *receiver))?;
                         let result = match field {
                             None => self.echo(out, *kind, item),
-                            Some(field) => Evaluator::read_field(item, field, false, &self.budget)
+                            Some(field) => Eval::read_field(item, field, false, &self.budget)
                                 .and_then(|value| {
                                     eval.check_value(&value)?;
                                     self.echo(out, *kind, &value)
@@ -1219,7 +1264,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn capture_node<'p>(
         &mut self,
         node: &'p Node,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -1249,7 +1294,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     return self.block_directive((name, node.span), args, body, eval, state, out);
                 }
                 BlockKind::Once => {
-                    if self.once_key(args.first(), node.span, eval)? {
+                    if self.once_key(args.first(), node.span, eval, state)? {
                         self.before_body(node.span, state, out)?;
                         let flow = self.scoped_nodes(body, eval, state, out)?;
                         return self.after_body(flow, node.span, state, out);
@@ -1291,7 +1336,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 | BlockKind::Prepend
                 | BlockKind::PrependOnce => {
                     let once = matches!(kind, BlockKind::PushOnce | BlockKind::PrependOnce);
-                    if !once || self.once_key(args.get(1), node.span, eval)? {
+                    if !once || self.once_key(args.get(1), node.span, eval, state)? {
                         return self.capture_stack(
                             args.first(),
                             body,
@@ -1387,7 +1432,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn capture<'p>(
         &mut self,
         nodes: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
     ) -> Result<(Buffer, Flow)> {
         let mut captured = Buffer::default();
@@ -1400,7 +1445,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn capture_marked<'p>(
         &mut self,
         nodes: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
     ) -> Result<(Buffer, Flow)> {
         let mut captured = Buffer::default();
@@ -1418,7 +1463,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn recoverable_capture_marked<'p>(
         &mut self,
         nodes: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
     ) -> Result<(Buffer, Flow)> {
         let Some(rejection) = self
@@ -1512,7 +1557,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         name: Option<&crate::ast::Expr>,
         nodes: &'p [Node],
         prepend: bool,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
     ) -> Result<Flow> {
         let name = name.ok_or_else(|| fault("missing directive argument"))?;
@@ -1559,15 +1604,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         &mut self,
         expr: Option<&crate::ast::Expr>,
         span: Span,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
+        state: &ViewState<'a, '_>,
     ) -> Result<bool> {
         let Some(expr) = expr else {
             let site = if self.stacks.is_shared() {
-                let source = self
-                    .stack_sources
-                    .get(&span.file)
+                let source = state
+                    .stack_source
+                    .or_else(|| self.stack_sources.get(&span.file).copied())
                     .ok_or_else(|| fault("implicit once site has no registered source"))?;
-                OnceSite::Shared(*source, span.start, span.end)
+                OnceSite::Shared(source, span.start, span.end)
             } else {
                 OnceSite::Local(span)
             };

@@ -13,7 +13,8 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use crate::{
     ast::{
-        BinaryOp, Block, CallArgs, Expr, ExprKind, Literal, MapKey, Pattern, PatternKind, UnaryOp,
+        BinaryOp, Block, CallArgs, Expr, ExprKind, Literal, MapKey, Pattern, PatternKind, Stmt,
+        UnaryOp,
     },
     error::{Error, LimitDiagnostic, Result},
     extend::EvaluatedDirectiveArgs,
@@ -34,9 +35,9 @@ struct Binding<'a> {
 
 #[derive(Clone, Default)]
 struct Scope<'a> {
-    bindings: indexmap::IndexMap<String, Option<Binding<'a>>>,
+    bindings: Rc<indexmap::IndexMap<String, Option<Binding<'a>>>>,
     loop_state: Option<LoopState<'a>>,
-    data: ValueMap<'a>,
+    data: Rc<ValueMap<'a>>,
     props: Option<Rc<ValueMap<'a>>>,
 }
 
@@ -87,9 +88,30 @@ enum CodeFlow {
 
 /// An evaluator with lexical bindings and a shared per-render budget.
 #[derive(Clone)]
-pub struct Evaluator<'a> {
-    layers: Vec<ValueMap<'a>>,
-    top_level: ValueMap<'a>,
+pub struct Evaluator<'a>(pub(crate) Eval<'a, 'static>);
+
+impl<'a> Evaluator<'a> {
+    /// Creates an evaluator. Later layers override earlier ones.
+    pub fn new(layers: impl IntoIterator<Item = ValueMap<'a>>) -> Self {
+        Self(Eval::new(layers))
+    }
+
+    /// Evaluates an expression with strict runtime type checking.
+    pub fn eval(&mut self, expr: &Expr) -> Result<Value<'a>> {
+        self.0.eval(expr)
+    }
+
+    /// Executes statements in the current lexical scope.
+    pub fn execute(&mut self, statements: &[Stmt]) -> Result<()> {
+        self.0.execute(statements)
+    }
+}
+
+/// Internal evaluator parameterized by the render lifetime `'h` for template closures.
+#[derive(Clone)]
+pub(crate) struct Eval<'a, 'h> {
+    layers: Vec<Rc<ValueMap<'a>>>,
+    top_level: Rc<ValueMap<'a>>,
     shared_layers: Option<usize>,
     facts_visible: bool,
     scopes: Vec<Scope<'a>>,
@@ -109,11 +131,12 @@ pub struct Evaluator<'a> {
     value_bytes: usize,
     data_depth: usize,
     flow: CodeFlow,
+    host: Option<crate::closures::SharedHost<'a, 'h>>,
 }
 
-impl<'a> Evaluator<'a> {
-    /// Creates an evaluator. Later layers override earlier layers.
-    pub fn new(layers: impl IntoIterator<Item = ValueMap<'a>>) -> Self {
+impl<'a, 'h> Eval<'a, 'h> {
+    /// Creates an evaluator. Later layers override earlier ones.
+    pub(crate) fn new(layers: impl IntoIterator<Item = ValueMap<'a>>) -> Self {
         Self::configured(
             layers.into_iter().collect(),
             Services::default(),
@@ -135,11 +158,12 @@ impl<'a> Evaluator<'a> {
         crate::value::bound_owned_layer(&mut services.session);
         crate::value::bound_owned_layer(&mut services.old_input);
         crate::value::bound_owned_layer(&mut services.context);
+        let layers: Vec<_> = layers.into_iter().map(Rc::new).collect();
         let limits = budget.limits();
         let mut eval = Self {
             layer_count: layers.len(),
             layers,
-            top_level: ValueMap::new(),
+            top_level: Rc::default(),
             shared_layers: None,
             facts_visible: true,
             scopes: vec![Default::default()],
@@ -158,10 +182,11 @@ impl<'a> Evaluator<'a> {
             data_depth: limits.depth,
             aliases: Default::default(),
             flow: CodeFlow::Normal,
+            host: None,
         };
         let bag_limits = crate::render::components::BagLimits::new(&eval);
         for layer in &mut eval.layers {
-            for value in layer.values_mut() {
+            for value in Rc::make_mut(layer).values_mut() {
                 crate::render::components::bind_attribute_bags_infallible(value, &bag_limits);
             }
         }
@@ -181,26 +206,122 @@ impl<'a> Evaluator<'a> {
         eval
     }
 
+    /// Copies this evaluator with another closure host, or with none.
+    ///
+    /// The maps behind the bindings are shared, so the copy is cheap: a map is copied only
+    /// when something later writes through a shared handle.
+    pub(crate) fn with_host<'x>(
+        &self,
+        host: Option<crate::closures::SharedHost<'a, 'x>>,
+    ) -> Eval<'a, 'x> {
+        Eval {
+            layers: self.layers.clone(),
+            top_level: Rc::clone(&self.top_level),
+            shared_layers: self.shared_layers,
+            facts_visible: self.facts_visible,
+            scopes: self.scopes.clone(),
+            spare_scopes: Vec::new(),
+            scope_start: self.scope_start,
+            layer_count: self.layer_count,
+            view_start: self.view_start,
+            undo: self.undo.clone(),
+            undo_start: self.undo_start,
+            services: Rc::clone(&self.services),
+            method_cache: Rc::clone(&self.method_cache),
+            aliases: self.aliases.clone(),
+            budget: self.budget.clone(),
+            shared_budget: self.shared_budget,
+            depth: Rc::clone(&self.depth),
+            expansion: self.expansion,
+            value_bytes: self.value_bytes,
+            data_depth: self.data_depth,
+            flow: self.flow,
+            host,
+        }
+    }
+
+    /// Copies the visible bindings for a template closure and charges the copy.
+    ///
+    /// A definition costs one expansion unit plus one per block binding it retains. A data
+    /// map is charged for its entries once, when it is first shared.
+    pub(crate) fn snapshot(&self) -> Result<Eval<'a, 'static>> {
+        let mut units = 1;
+        let shared = |map: &Rc<ValueMap<'a>>| Rc::strong_count(map) == 1;
+        for scope in &self.scopes[self.scope_start..] {
+            units += scope.bindings.len();
+            if shared(&scope.data) {
+                units += scope.data.len();
+            }
+        }
+        if self.view_start == 0 && shared(&self.top_level) {
+            units += self.top_level.len();
+        }
+        for layer in &self.layers {
+            if shared(layer) {
+                units += layer.len();
+            }
+        }
+        self.budget.charge_expansion(units)?;
+        Ok(self.with_host(None))
+    }
+
+    /// Binds a name until the end of the enclosing view, whatever block it is called from.
+    pub(crate) fn bind_in_view(&mut self, name: String, value: Value<'a>) {
+        if let Some(scope) = self.scopes.get_mut(self.view_start) {
+            Rc::make_mut(&mut scope.bindings).insert(
+                name,
+                Some(Binding {
+                    value,
+                    mutable: false,
+                }),
+            );
+        }
+    }
+
+    /// Calls a template closure through the render's host.
+    fn enter_closure<'v>(
+        &mut self,
+        closure: &crate::closures::TemplateClosure<'a>,
+        args: &'v [Value<'a>],
+        span: Span,
+    ) -> Result<Value<'a>> {
+        let Some(host) = &self.host else {
+            return Err(at(
+                fault(format!(
+                    "captured block `{}` is called outside its render",
+                    closure.name
+                )),
+                span,
+            ));
+        };
+        host.enter(crate::closures::BodyCall {
+            closure,
+            args,
+            span: Some(span),
+        })
+        .map_err(|error| at(error, span))
+    }
+
     fn charge_snapshot(&self) -> Result<()> {
         for layer in &self.layers {
-            for (key, value) in layer {
+            for (key, value) in layer.iter() {
                 self.budget.charge_work(key.len())?;
                 value.charge_copy(&self.budget)?;
             }
         }
-        for (key, value) in &self.top_level {
+        for (key, value) in self.top_level.iter() {
             self.budget.charge_work(key.len())?;
             value.charge_copy(&self.budget)?;
         }
         for scope in &self.scopes {
             self.budget.charge_work(1)?;
-            for (name, binding) in &scope.bindings {
+            for (name, binding) in scope.bindings.iter() {
                 self.budget.charge_work(name.len())?;
                 if let Some(binding) = binding {
                     binding.value.charge_copy(&self.budget)?;
                 }
             }
-            for (key, value) in &scope.data {
+            for (key, value) in scope.data.iter() {
                 self.budget.charge_work(key.len())?;
                 value.charge_copy(&self.budget)?;
             }
@@ -227,12 +348,12 @@ impl<'a> Evaluator<'a> {
         for value in values.values_mut() {
             crate::render::components::bind_attribute_bags_checked(value, &limits)?;
         }
-        self.top_level = std::mem::take(values);
+        self.top_level = Rc::new(std::mem::take(values));
         Ok(())
     }
 
     pub(crate) fn take_top_level(&mut self) -> ValueMap<'a> {
-        std::mem::take(&mut self.top_level)
+        Rc::try_unwrap(std::mem::take(&mut self.top_level)).unwrap_or_else(|rc| (*rc).clone())
     }
 
     pub(crate) fn has_top_level(&self) -> bool {
@@ -280,15 +401,16 @@ impl<'a> Evaluator<'a> {
         }
         let result = self.scoped(|eval| {
             if let Some(scope) = eval.scopes.last_mut() {
-                scope.data = data;
+                scope.data = Rc::new(data);
                 scope.props = props;
             }
             run(eval)
         });
         while self.undo.len() > boundary {
-            if let Some(undo) = self.undo.pop()
+            let undo = self.undo.pop();
+            if let Some(undo) = undo
                 && let Some((_, Some(binding))) =
-                    self.scopes[undo.scope].bindings.get_index_mut(undo.binding)
+                    Rc::make_mut(&mut self.scopes[undo.scope].bindings).get_index_mut(undo.binding)
             {
                 binding.value = undo.value;
             }
@@ -384,15 +506,13 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn bind(&mut self, name: String, value: Value<'a>, mutable: bool) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope
-                .bindings
-                .insert(name, Some(Binding { value, mutable }));
+            Rc::make_mut(&mut scope.bindings).insert(name, Some(Binding { value, mutable }));
         }
     }
 
     pub(crate) fn unset(&mut self, name: &str) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.bindings.insert(name.to_owned(), None);
+            Rc::make_mut(&mut scope.bindings).insert(name.to_owned(), None);
         }
     }
 
@@ -433,7 +553,7 @@ impl<'a> Evaluator<'a> {
             return run(self);
         };
         let name = crate::implicit::COMPONENT.to_owned();
-        let previous = self.scopes[scope].bindings.insert(
+        let previous = Rc::make_mut(&mut self.scopes[scope].bindings).insert(
             name.clone(),
             Some(Binding {
                 value: component,
@@ -442,9 +562,9 @@ impl<'a> Evaluator<'a> {
         );
         let result = run(self);
         if let Some(previous) = previous {
-            self.scopes[scope].bindings.insert(name, previous);
+            Rc::make_mut(&mut self.scopes[scope].bindings).insert(name, previous);
         } else {
-            self.scopes[scope].bindings.shift_remove(&name);
+            Rc::make_mut(&mut self.scopes[scope].bindings).shift_remove(&name);
         }
         result
     }
@@ -589,9 +709,9 @@ impl<'a> Evaluator<'a> {
             .push(self.spare_scopes.pop().unwrap_or_default());
         let result = run(self);
         if let Some(mut scope) = self.scopes.pop() {
-            scope.bindings.clear();
+            scope.bindings = Rc::default();
             scope.loop_state = None;
-            scope.data = ValueMap::new();
+            scope.data = Rc::default();
             scope.props = None;
             self.spare_scopes.push(scope);
         }
@@ -784,7 +904,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Evaluates an expression with strict runtime type checking.
-    pub fn eval(&mut self, expr: &Expr) -> Result<Value<'a>> {
+    pub(crate) fn eval(&mut self, expr: &Expr) -> Result<Value<'a>> {
         self.evaluate(expr, false)
     }
 
@@ -1047,7 +1167,7 @@ impl<'a> Evaluator<'a> {
                     return self.attribute_bag_extension_method(bag, name, args, &operands);
                 }
                 self.check_string_method(name, &value, &operands)?;
-                let operands = Operands(operands);
+                let operands = Operands(operands, self.host.clone());
                 library::method_with_limits(
                     name,
                     &value,
@@ -1174,7 +1294,7 @@ impl<'a> Evaluator<'a> {
                 }
                 self.charge_snapshot()?;
                 Ok(Value::object(Closure {
-                    captured: self.clone(),
+                    captured: self.with_host(None),
                     params: params.clone(),
                     body: (**body).clone(),
                 }))
@@ -1256,6 +1376,11 @@ impl<'a> Evaluator<'a> {
         }
         let callable = self.eval(callee)?;
         let args = self.arguments(&args.values)?;
+        if let Value::Object(callable) = &callable
+            && let Some(closure) = callable.template_closure()
+        {
+            return self.enter_closure(closure, &args, callee.span);
+        }
         if let Value::Object(callable) = callable
             && let Some(result) = callable.call(&args)
         {
@@ -1275,7 +1400,7 @@ impl<'a> Evaluator<'a> {
             self.charge_expansion(entries)?;
             return Ok(Value::html(encoded));
         }
-        let operands = Operands(values);
+        let operands = Operands(values, self.host.clone());
         let mut closures = operands.closures();
         let args = operands.borrow(&mut closures, self.call_limits())?;
         let result = if let Some(clock) = &self.services.clock {
@@ -1705,7 +1830,7 @@ impl<'a> Object<'a> for FieldClosure {
                 .charge_work(2)
                 .map_err(|error| at(error, self.body))?;
             self.depth.set(depth + 1);
-            let result = Evaluator::read_field(item, &self.name, self.optional, &self.budget);
+            let result = Eval::read_field(item, &self.name, self.optional, &self.budget);
             self.depth.set(depth);
             let value = result.map_err(|error| at(error, self.body))?;
             check_value(&value, self.expansion, self.value_bytes)
@@ -1716,7 +1841,7 @@ impl<'a> Object<'a> for FieldClosure {
 }
 
 struct Closure<'a> {
-    captured: Evaluator<'a>,
+    captured: Eval<'a, 'static>,
     params: Vec<Pattern>,
     body: Expr,
 }
@@ -1735,12 +1860,19 @@ impl<'a> Object<'a> for Closure<'a> {
         true
     }
     fn call(&self, args: &[Value<'a>]) -> Option<Result<Value<'a>>> {
+        self.call_in(args, None)
+    }
+    fn call_in(
+        &self,
+        args: &[Value<'a>],
+        host: Option<&Rc<dyn crate::closures::ClosureHost<'a> + '_>>,
+    ) -> Option<Result<Value<'a>>> {
         Some((|| {
             if args.len() < self.params.len() {
                 return Err(fault("too few arguments for closure"));
             }
             self.captured.charge_snapshot()?;
-            let mut env = self.captured.clone();
+            let mut env = self.captured.with_host(host.cloned());
             for (pattern, value) in self.params.iter().zip(args) {
                 env.bind_pattern(pattern, value, false)?;
             }
@@ -1749,31 +1881,37 @@ impl<'a> Object<'a> for Closure<'a> {
     }
 }
 
-struct Callback<'a>(Rc<dyn Object<'a> + 'a>);
+struct Callback<'a, 'h> {
+    object: Rc<dyn Object<'a> + 'a>,
+    host: Option<crate::closures::SharedHost<'a, 'h>>,
+}
 
-impl<'a> Callable<'a> for Callback<'a> {
+impl<'a, 'h> Callable<'a> for Callback<'a, 'h> {
     fn call(&mut self, args: &[Value<'a>]) -> Result<Value<'a>> {
-        self.0
-            .call(args)
+        self.object
+            .call_in(args, self.host.as_ref())
             .unwrap_or_else(|| Err(fault("value is not callable")))
     }
 }
 
-struct Operands<'a>(Vec<Value<'a>>);
+struct Operands<'a, 'h>(Vec<Value<'a>>, Option<crate::closures::SharedHost<'a, 'h>>);
 
-impl<'a> Operands<'a> {
-    fn closures(&self) -> Vec<Option<Callback<'a>>> {
+impl<'a, 'h> Operands<'a, 'h> {
+    fn closures(&self) -> Vec<Option<Callback<'a, 'h>>> {
         self.0
             .iter()
             .map(|value| match value {
-                Value::Object(object) if object.is_callable() => Some(Callback(object.clone())),
+                Value::Object(object) if object.is_callable() => Some(Callback {
+                    object: object.clone(),
+                    host: self.1.clone(),
+                }),
                 _ => None,
             })
             .collect()
     }
     fn borrow<'c>(
         &self,
-        callbacks: &'c mut [Option<Callback<'a>>],
+        callbacks: &'c mut [Option<Callback<'a, 'h>>],
         limits: library::CallLimits<'_>,
     ) -> Result<Vec<Arg<'a, 'c>>> {
         self.0

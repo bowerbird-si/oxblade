@@ -5,7 +5,7 @@ use crate::{
     encode::{JsonKind, JsonValue},
     engine::RenderBudget,
     error::{LimitDiagnostic, Result},
-    eval::Evaluator,
+    eval::Eval,
     library::{boolean, fault, key, string},
     value::{Arg, Object, Value, expansion_error},
 };
@@ -716,7 +716,7 @@ impl Default for BagLimits {
 }
 
 impl BagLimits {
-    pub(crate) fn new(eval: &Evaluator<'_>) -> Self {
+    pub(crate) fn new(eval: &Eval<'_, '_>) -> Self {
         let limits = eval.call_limits();
         Self {
             expansion: limits.expansion,

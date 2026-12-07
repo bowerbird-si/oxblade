@@ -960,6 +960,15 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
                 None,
             ));
         }
+        if self.0.directives.is_closure_directive(name) {
+            return Err(Error::new(
+                ErrorKind::Compile,
+                format!(
+                    "cannot register directive `@{name}`: this name belongs to a closure directive"
+                ),
+                None,
+            ));
+        }
         if self.0.directives.is_block_closer(name) {
             return Err(Error::new(
                 ErrorKind::Compile,
@@ -988,6 +997,15 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
                     ErrorKind::Compile,
                     format!(
                         "cannot register condition `@{name}`: `@{candidate}` belongs to a region"
+                    ),
+                    None,
+                ));
+            }
+            if self.0.directives.is_closure_directive(&candidate) {
+                return Err(Error::new(
+                    ErrorKind::Compile,
+                    format!(
+                        "cannot register condition `@{name}`: `@{candidate}` belongs to a closure directive"
                     ),
                     None,
                 ));

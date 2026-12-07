@@ -16,7 +16,7 @@ use crate::{
     ast::Expr,
     engine::{BudgetIdentity, Environment, EnvironmentBuilder, RenderBudget, RequestContext},
     error::{Error, ErrorKind, LimitDiagnostic, Result},
-    eval::Evaluator,
+    eval::Eval,
     extend::{DirectiveArgs, DirectiveOutput, EvaluatedDirectiveArgs},
     loader::{CompileConfig, Loader, Source},
     render::Renderer,
@@ -27,6 +27,48 @@ use crate::{
 mod descriptor;
 
 pub use descriptor::SelectionDescriptor;
+
+/// What a region callback may ask of an evaluator, whatever render the evaluator is bound to.
+pub(crate) trait RegionEvaluator<'a> {
+    /// Evaluates directive arguments in this scope.
+    fn directive_arguments<'p>(
+        &mut self,
+        expressions: &'p [Expr],
+    ) -> Result<EvaluatedDirectiveArgs<'p, 'a>>;
+    /// Evaluates directive arguments with the caller's shared budget in effect.
+    fn shared_directive_arguments<'p>(
+        &mut self,
+        expressions: &'p [Expr],
+    ) -> Result<EvaluatedDirectiveArgs<'p, 'a>>;
+    /// Binds a name in the current scope.
+    fn bind_overlay(&mut self, name: String, value: Value<'a>);
+    /// Reads a visible binding.
+    fn visible(&self, name: &str) -> Option<Value<'a>>;
+}
+
+impl<'a, 'h> RegionEvaluator<'a> for Eval<'a, 'h> {
+    fn directive_arguments<'p>(
+        &mut self,
+        expressions: &'p [Expr],
+    ) -> Result<EvaluatedDirectiveArgs<'p, 'a>> {
+        Eval::directive_arguments(self, expressions)
+    }
+
+    fn shared_directive_arguments<'p>(
+        &mut self,
+        expressions: &'p [Expr],
+    ) -> Result<EvaluatedDirectiveArgs<'p, 'a>> {
+        self.with_shared_budget(|eval| eval.directive_arguments(expressions))
+    }
+
+    fn bind_overlay(&mut self, name: String, value: Value<'a>) {
+        self.bind(name, value, false);
+    }
+
+    fn visible(&self, name: &str) -> Option<Value<'a>> {
+        self.lookup(name)
+    }
+}
 
 /// A stable identity for a package's compiler extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -547,7 +589,7 @@ pub struct Region<'r, 'a> {
     pub(crate) request: &'r RequestContext<'a>,
     pub(crate) span: Span,
     pub(crate) args: &'r [Expr],
-    pub(crate) caller: Option<&'r mut Evaluator<'a>>,
+    pub(crate) caller: Option<&'r mut dyn RegionEvaluator<'a>>,
     pub(crate) render: &'r mut RenderBody<'r, 'a>,
     pub(crate) output: DirectiveOutput<'r>,
 }
@@ -612,7 +654,7 @@ impl<'r, 'a> Region<'r, 'a> {
             )
         })?;
         caller
-            .with_shared_budget(|eval| eval.directive_arguments(self.args))
+            .shared_directive_arguments(self.args)
             .map(EvaluatedArgs)
     }
 
@@ -674,7 +716,7 @@ impl<'a> EvaluatedArgs<'_, 'a> {
 
 /// A package hook that runs in the fresh body evaluator before any body nodes.
 pub struct RegionPrologue<'r, 'a> {
-    pub(crate) evaluator: &'r mut Evaluator<'a>,
+    pub(crate) evaluator: &'r mut dyn RegionEvaluator<'a>,
     pub(crate) args: &'r [Expr],
     pub(crate) state: &'r mut RegionState,
 }
@@ -690,14 +732,14 @@ impl<'r, 'a> RegionPrologue<'r, 'a> {
     /// Adds or shadows body bindings, including bindings from earlier overlays.
     pub fn overlay(&mut self, data: ValueMap<'a>) -> Result<()> {
         for (name, value) in check_owned_layer(data)? {
-            self.evaluator.bind(name, value, false);
+            self.evaluator.bind_overlay(name, value);
         }
         Ok(())
     }
 
     /// Reads a visible body binding.
     pub fn get(&self, name: &str) -> Option<Value<'a>> {
-        self.evaluator.lookup(name)
+        self.evaluator.visible(name)
     }
 
     /// Replaces the state inherited by invocations inside this body.

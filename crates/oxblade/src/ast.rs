@@ -1050,6 +1050,10 @@ pub enum DirectiveName {
     RegionOpen(String, String),
     /// An application-registered region closer.
     RegionClose(String),
+    /// An application-registered closure opener (opening and closing spellings).
+    ClosureOpen(String, String),
+    /// An application-registered closure closer.
+    ClosureClose(String),
     /// An application-registered single directive.
     Custom(String),
     /// An application-registered block opener and its matching closing name.
@@ -1329,7 +1333,9 @@ impl DirectiveName {
             | Self::EndCustomBlock(name)
             | Self::Condition(name)
             | Self::RegionOpen(name, _)
-            | Self::RegionClose(name) => name.clone(),
+            | Self::RegionClose(name)
+            | Self::ClosureOpen(name, _)
+            | Self::ClosureClose(name) => name.clone(),
             Self::UnlessCondition(name) => format!("unless{name}"),
             Self::ElseCondition(name) => format!("else{name}"),
             Self::EndCondition(name) => format!("end{name}"),

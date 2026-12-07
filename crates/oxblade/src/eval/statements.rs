@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::{
     ast::{AssignOp, BinaryOp, Expr, ExprKind, Stmt, StmtKind},
     error::Result,
@@ -5,11 +7,11 @@ use crate::{
     value::{Object, Value, expansion_error},
 };
 
-use super::{CodeFlow, Evaluator, at, binary, lookup_index};
+use super::{CodeFlow, Eval, at, binary, lookup_index};
 
-impl<'a> Evaluator<'a> {
+impl<'a, 'h> Eval<'a, 'h> {
     /// Executes statements in the current lexical scope.
-    pub fn execute(&mut self, statements: &[Stmt]) -> Result<()> {
+    pub(crate) fn execute(&mut self, statements: &[Stmt]) -> Result<()> {
         self.statements(statements)?;
         if self.flow != CodeFlow::Normal {
             self.flow = CodeFlow::Normal;
@@ -115,6 +117,7 @@ impl<'a> Evaluator<'a> {
             work: Some(&budget),
             ..self.call_limits()
         };
+        let host = self.host.clone();
         let mut result = Value::Null;
         self.update(&name, &keys, |old| {
             let old = old.ok_or_else(|| fault("mutation target does not exist"))?;
@@ -122,7 +125,7 @@ impl<'a> Evaluator<'a> {
                 for arg in &args {
                     arg.charge_copy(&budget)?;
                 }
-                let operands = super::Operands(args.clone());
+                let operands = super::Operands(args.clone(), host);
                 let mut callbacks = operands.closures();
                 let args = operands.borrow(&mut callbacks, call_limits)?;
                 if let Some(updated) =
@@ -281,8 +284,7 @@ impl<'a> Evaluator<'a> {
                 binding.map(|binding| (index, binding))
             })
             .ok_or_else(missing)?;
-        let (_, binding) = self.scopes[scope]
-            .bindings
+        let (_, binding) = Rc::make_mut(&mut self.scopes[scope].bindings)
             .get_index_mut(index)
             .ok_or_else(missing)?;
         let binding = binding

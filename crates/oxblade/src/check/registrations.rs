@@ -109,6 +109,12 @@ impl<L: Loader> Environment<L> {
 
     /// Adds the environment's registered helper and condition signatures to a checker.
     pub fn configure_checker(&self, checker: &mut Checker<'_>) {
+        checker.closures.extend(
+            self.directives
+                .closure_parsers()
+                .iter()
+                .map(|(name, parser)| (name.clone(), parser.clone())),
+        );
         checker.helpers.extend(
             self.extensions
                 .helper_signatures

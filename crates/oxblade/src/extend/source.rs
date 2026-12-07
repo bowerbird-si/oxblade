@@ -25,7 +25,7 @@ pub(crate) fn compile(
     plan_structural: bool,
 ) -> Result<Arc<Program>> {
     let structural = table.compile_config.has_structural();
-    let track_origins = table.has_regions();
+    let track_origins = table.has_bodies();
     let track_revision = track_origins || structural;
     // Structural registration affects cache identity, not diagnostic locations.
     // Do not cache an unplanned checker program under the rendering config.
@@ -144,7 +144,7 @@ pub(crate) fn compile_program(
     table: &DirectiveTable,
     echo: EchoOptions<'_>,
 ) -> Result<Arc<Program>> {
-    let input = (table.has_regions() || table.compile_config.has_structural())
+    let input = (table.has_bodies() || table.compile_config.has_structural())
         .then(|| compile_input(source, &source.text, None));
     compile_prepared(loader, source, file, table, input, None, |table| {
         Program::compile_with_echo_sources(file, &source.text, table, echo)
@@ -244,7 +244,7 @@ fn compile_prepared(
     };
     loader.compile_with_config(prepared, file, config, &mut || {
         let mut program = compile(table)?;
-        if table.has_regions() {
+        if table.has_bodies() {
             program.set_revision((input.raw, input.revision));
         }
         Ok(program)

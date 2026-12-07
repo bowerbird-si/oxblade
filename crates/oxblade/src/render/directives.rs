@@ -8,7 +8,7 @@ use std::{
 use crate::{
     ast::{Condition, ConditionKind, EchoKind, Expr, ExprKind, InlineKind, Literal},
     error::Result,
-    eval::Evaluator,
+    eval::Eval,
     extend::{
         BlockCallback, Body, BodyCapture, DirectiveContext, DirectiveOutput, DirectiveSource,
     },
@@ -120,11 +120,7 @@ fn distinct_capture(mut captured: Buffer) -> Buffer {
 }
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
-    pub(super) fn condition(
-        &self,
-        condition: &Condition,
-        eval: &mut Evaluator<'a>,
-    ) -> Result<bool> {
+    pub(super) fn condition(&self, condition: &Condition, eval: &mut Eval<'a, '_>) -> Result<bool> {
         use ConditionKind::*;
         self.budget.charge_work(1)?;
         let first = condition.args.first();
@@ -239,7 +235,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         kind: &InlineKind,
         args: &'p [Expr],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
         span: Span,
@@ -266,7 +262,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         name: &str,
         args: &'p [Expr],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &ViewState<'a, 'p>,
         out: &mut Buffer,
         span: Span,
@@ -304,7 +300,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         (name, span): (&str, Span),
         args: &'p [Expr],
         nodes: &'p [crate::ast::Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
     ) -> Result<Flow> {
@@ -464,7 +460,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         name: &str,
         args: &[Expr],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         out: &mut Buffer,
         span: Span,
     ) -> Result<()> {
@@ -485,7 +481,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         kind: &InlineKind,
         args: &[Expr],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         out: &mut Buffer,
     ) -> Result<Flow> {
         use InlineKind::*;
@@ -640,7 +636,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         kind: &InlineKind,
         args: &'p [Expr],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
         span: Span,
@@ -718,11 +714,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         Ok(source)
     }
 
-    pub(super) fn layout(
-        &mut self,
-        layout: Layout<'_>,
-        eval: &mut Evaluator<'a>,
-    ) -> Result<Buffer> {
+    pub(super) fn layout(&mut self, layout: Layout<'_>, eval: &mut Eval<'a, '_>) -> Result<Buffer> {
         let span = layout.span;
         (|| {
             let (name, source) = if layout.first {
@@ -745,7 +737,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn required_first_view(
         &self,
         value: &Value<'a>,
-        eval: &Evaluator<'a>,
+        eval: &Eval<'a, '_>,
     ) -> Result<(String, Source)> {
         let entries = eval.entries(value)?;
         let mut bytes = 0usize;
@@ -766,7 +758,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn each(
         &mut self,
         args: &[Expr],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         out: &mut Buffer,
         span: Span,
     ) -> Result<()> {
@@ -807,7 +799,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         (view, item): (&str, &str),
         entries: Vec<(Value<'a>, Value<'a>)>,
         fallback: Option<&str>,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         out: &mut Buffer,
         span: Option<Span>,
     ) -> Result<()> {
@@ -857,7 +849,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn borrowed_name_arg<'p>(
         &self,
         expr: Option<&'p Expr>,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
     ) -> Result<Cow<'p, str>> {
         let expr = required(expr)?;
         if let ExprKind::Literal(Literal::String(text)) = &expr.kind {
@@ -868,7 +860,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         self.name_arg(Some(expr), eval).map(Cow::Owned)
     }
 
-    pub(super) fn name_arg(&self, expr: Option<&Expr>, eval: &mut Evaluator<'a>) -> Result<String> {
+    pub(super) fn name_arg(&self, expr: Option<&Expr>, eval: &mut Eval<'a, '_>) -> Result<String> {
         let value = eval.eval(required(expr)?)?;
         match value {
             Value::Str(text) => Ok(text.into_owned()),
@@ -876,7 +868,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         }
     }
 
-    fn data_arg(&self, expr: Option<&Expr>, eval: &mut Evaluator<'a>) -> Result<ValueMap<'a>> {
+    fn data_arg(&self, expr: Option<&Expr>, eval: &mut Eval<'a, '_>) -> Result<ValueMap<'a>> {
         let Some(expr) = expr else {
             return Ok(ValueMap::new());
         };
@@ -921,7 +913,7 @@ fn required<T>(expr: Option<&T>) -> Result<&T> {
 }
 
 pub(super) fn css_attribute(
-    eval: &mut Evaluator<'_>,
+    eval: &mut Eval<'_, '_>,
     expr: &Expr,
     class: bool,
     wrapper: bool,

@@ -947,6 +947,12 @@ impl Run<'_, '_> {
                 }
                 return *result;
             }
+            if let Ty::TemplateClosure(required) = actual {
+                if required > types.len() {
+                    self.arity("closure", types.len(), required, None, expr.span);
+                }
+                return Ty::Html;
+            }
             self.error("expected-closure", expr.span, "expected a closure argument");
             return Ty::Error;
         };

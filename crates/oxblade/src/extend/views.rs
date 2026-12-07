@@ -276,8 +276,8 @@ impl<L: Loader> Environment<L> {
         let props = check_owned_layer(props)?;
         let request = RequestContext::default();
         let renderer = Renderer::new(self, &request);
-        let mut eval = self.evaluator([], &request, renderer.budget.clone());
-        renderer.render_component(name, props, &mut eval)
+        let eval = self.evaluator([], &request, renderer.budget.clone());
+        renderer.render_component(name, props, eval)
     }
 
     /// Converts typed, serializable view data, applying named display handlers by shape.

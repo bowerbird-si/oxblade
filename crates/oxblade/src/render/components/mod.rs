@@ -15,7 +15,7 @@ use crate::{
     },
     attributes::{AttributeBag, AttributeValue},
     error::{Frame, LimitDiagnostic, Result},
-    eval::Evaluator,
+    eval::Eval,
     library::{fault, key, php_space, string},
     loader::{Loader, Source, component_views, missing_view},
     span::Span,
@@ -56,7 +56,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn component<'p>(
         &mut self,
         component: &'p Component,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
         span: Span,
@@ -103,7 +103,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn projected_component(
         &mut self,
         component: &Component,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         span: Span,
     ) -> Option<Result<Buffer>> {
         if !component.body.is_empty()
@@ -291,7 +291,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         target: Target,
         mut markup: Markup<'a>,
         body: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         (span, ordinal): (Span, Option<u32>),
     ) -> Result<(Buffer, Flow)> {
@@ -506,7 +506,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn render_registered_component(
         &mut self,
         name: &str,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         data: ValueMap<'a>,
         span: Span,
         render: impl FnOnce(&ValueMap<'a>, &mut Output, StackContext<'_>) -> Result<ComponentRender>,
@@ -543,7 +543,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         kind: &BlockKind,
         args: &[Expr],
         body: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         span: Span,
     ) -> Result<(Buffer, Flow)> {
@@ -591,7 +591,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn slot<'p>(
         &mut self,
         slot: &'p Slot,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         _out: &mut Buffer,
     ) -> Result<Flow> {
@@ -616,7 +616,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &mut self,
         args: &[Expr],
         body: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
     ) -> Result<Flow> {
         let name = self.name_arg(args.first(), eval)?;
@@ -641,7 +641,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         name: &str,
         attributes: AttributeBag,
         body: &'p [Node],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
     ) -> Result<Flow> {
         let mut captured = Buffer::default();
@@ -672,7 +672,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn component_aware(
         &self,
         declarations: &[FieldDecl],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
     ) -> Result<()> {
         for field in declarations {
             let name = snake_case(&field.name);
@@ -698,7 +698,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn component_props(
         &self,
         declarations: &[FieldDecl],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, '_>,
     ) -> Result<()> {
         let bag = eval.lookup("attributes");
@@ -750,7 +750,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn component_attributes(
         &self,
         attributes: &[ComponentAttr],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
     ) -> Result<Markup<'a>> {
         let mut bag = AttributeBag::default();
         let mut supplied = ValueMap::new();
@@ -845,7 +845,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn attribute_parts(
         &self,
         parts: &[AttributePart],
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
     ) -> Result<(String, String)> {
         let mut rendered = String::new();
         let mut supplied = String::new();
@@ -1028,7 +1028,7 @@ fn has_actual_content(mut text: &str, limits: crate::library::CallLimits<'_>) ->
     }
 }
 
-fn field_default<'a>(field: &FieldDecl, eval: &mut Evaluator<'a>) -> Result<Value<'a>> {
+fn field_default<'a>(field: &FieldDecl, eval: &mut Eval<'a, '_>) -> Result<Value<'a>> {
     field
         .default
         .as_ref()
@@ -1038,7 +1038,7 @@ fn field_default<'a>(field: &FieldDecl, eval: &mut Evaluator<'a>) -> Result<Valu
 fn slot_value<'a>(
     mut buffer: Buffer,
     attributes: AttributeBag,
-    eval: &Evaluator<'_>,
+    eval: &Eval<'_, '_>,
     budget: &crate::engine::RenderBudget,
     trusted_html: bool,
 ) -> Result<Value<'a>> {

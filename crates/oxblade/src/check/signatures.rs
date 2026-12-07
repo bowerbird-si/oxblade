@@ -959,7 +959,7 @@ impl Run<'_, '_> {
         let mut actual = self.arguments(args, env);
         for (arg, ty) in args.iter().zip(&mut actual) {
             if matches!(operand(arg).kind, ExprKind::Closure { .. })
-                || matches!(self.resolve(ty), Ty::Closure(..))
+                || matches!(self.resolve(ty), Ty::Closure(..) | Ty::TemplateClosure(..))
             {
                 self.error(
                     "argument-type",
@@ -1256,6 +1256,11 @@ impl Run<'_, '_> {
                     &actual,
                     span,
                 )
+            }
+            Ty::TemplateClosure(required) => {
+                self.arguments(args, env);
+                self.arity("closure", args.len(), required, None, span);
+                Ty::Html
             }
             other if other.unknown() => other,
             other => {

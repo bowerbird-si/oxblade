@@ -29,6 +29,8 @@ pub use extend::MarkedHtml;
 pub use oxblade_macros::{component, expose, methods};
 pub use shape::{Html, Shape, Shared, Text, View, view};
 pub mod check;
+/// Template closures: block bodies that a package binds in the view as callable values.
+pub mod closures;
 pub mod collections;
 #[doc(hidden)]
 pub mod compile;

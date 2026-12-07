@@ -8,15 +8,15 @@ use crate::{
 };
 
 use super::{
-    Buffer, Error, Evaluator, Flow, IndexMap, PreparedResponse, Renderer, ViewState, at, fault,
+    Buffer, Error, Eval, Flow, IndexMap, PreparedResponse, Renderer, ViewState, at, fault,
 };
 
-impl<'a, L: Loader> Renderer<'_, 'a, L> {
+impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn render_source(
         self,
         name: &str,
         source: Source,
-        eval: Evaluator<'a>,
+        eval: Eval<'a, 'e>,
         fragment: Option<&str>,
     ) -> Result<String> {
         self.prepare_source(name, source, eval, fragment)
@@ -27,9 +27,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         mut self,
         name: &str,
         source: Source,
-        mut eval: Evaluator<'a>,
+        eval: Eval<'a, 'e>,
         fragment: Option<&str>,
     ) -> Result<PreparedResponse> {
+        let mut eval = self.hosted(eval)?;
         let result = self
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
@@ -43,8 +44,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(crate) fn render_inline_source(
         mut self,
         source: Source,
-        mut eval: Evaluator<'a>,
+        eval: Eval<'a, 'e>,
     ) -> Result<String> {
+        let mut eval = self.hosted(eval)?;
         self.without_structural(|renderer| renderer.view(&source, &mut eval, None, None))
             .map(|buffer| buffer.text)
             .map_err(|error| self.diagnostic(error))
@@ -60,9 +62,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             return Err(LimitDiagnostic::FragmentSelection.error(None));
         }
         let source = self.env.loader.load_entry(name)?;
-        let mut eval = self
-            .env
-            .evaluator(layers, self.request, self.budget.clone());
+        let mut eval = self.hosted(self.env.evaluator(
+            layers,
+            self.request,
+            self.budget.clone(),
+        ))?;
         if let Some(names) = fragments {
             eval.charge_expansion(names.len())?;
         }
@@ -121,8 +125,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         mut self,
         name: &str,
         props: ValueMap<'a>,
-        eval: &mut Evaluator<'a>,
+        eval: Eval<'a, 'e>,
     ) -> Result<String> {
+        let mut eval = self.hosted(eval)?;
+        let eval = &mut eval;
         let span = Span::default();
         self.budget
             .charge_work(1)
@@ -173,9 +179,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<String> {
         let mut out = Buffer::default();
-        let mut eval = self
-            .env
-            .evaluator(layers, self.request, self.budget.clone());
+        let mut eval = self.hosted(self.env.evaluator(
+            layers,
+            self.request,
+            self.budget.clone(),
+        ))?;
         let entries = eval.entries(items)?;
         self.without_structural(|renderer| {
             renderer.each_values((name, binding), entries, empty, &mut eval, &mut out, None)
@@ -195,7 +203,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         error
     }
 
-    pub(super) fn apply_view_events(&self, name: &str, eval: &mut Evaluator<'a>) -> Result<()> {
+    pub(super) fn apply_view_events(&self, name: &str, eval: &mut Eval<'a, '_>) -> Result<()> {
         let extensions = &self.env.extensions;
         if extensions.creators.is_empty() && extensions.composers.is_empty() {
             return Ok(());

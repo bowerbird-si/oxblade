@@ -119,6 +119,57 @@ include_aliases = ["fixtureRow"]
 }
 
 #[test]
+fn registered_closure_directives_translate_their_header() {
+    let config = toml::from_str::<Config>(
+        r#"
+[extensions]
+closures = ["capture"]
+"#,
+    )
+    .unwrap();
+    let input = r#"@capture( $hello, $myName, $greeting = 'Hello', $none = null )
+    {{ $greeting }}, {{ $myName }}!
+@endcapture( $dropped )
+A: {{ $hello('sky', $friendName) }}
+"#;
+    let expected = r#"@capture( hello, my_name, greeting = 'Hello', none = None )
+    {{ php::echo(greeting) }}, {{ php::echo(my_name) }}!
+@endcapture
+A: {{ hello('sky', friend_name) }}
+"#;
+    let (output, report, _) = migration::migrate(input, "capture.blade.php", &config);
+    assert_eq!(report.pending, 0, "{output}");
+    assert_eq!(output, expected);
+    // Anything but a target and plain parameters stays for the author.
+    for (header, word) in [
+        ("strlen($name)", "plain variable names"),
+        ("$greeting = 'Hello'", "not a parameter with a default"),
+        ("$items['key']", "plain variable names"),
+    ] {
+        let input = format!("@capture({header}) x @endcapture\n");
+        let (output, report, _) = migration::migrate(&input, "capture.blade.php", &config);
+        assert_eq!(report.pending, 1, "{output}");
+        assert!(
+            report.todos.iter().any(|todo| todo.message.contains(word)),
+            "{header}: {:?}",
+            report
+                .todos
+                .iter()
+                .map(|todo| todo.message.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+    // Without the registration the directive's arguments stay as written.
+    let plain = toml::from_str::<Config>("").unwrap();
+    let (output, _, _) = migration::migrate(input, "capture.blade.php", &plain);
+    assert!(
+        output.contains("@capture( $hello, $myName, $greeting = 'Hello', $none = null )"),
+        "{output}"
+    );
+    assert!(output.contains("@endcapture( $dropped )"), "{output}");
+}
+
+#[test]
 fn mappings_and_types_control_conversion() {
     let config = toml::from_str::<Config>(
         r#"

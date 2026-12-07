@@ -7,14 +7,14 @@ use crate::{
     value::Value,
 };
 
-use super::{Buffer, Evaluator, Loader, Renderer};
+use super::{Buffer, Eval, Loader, Renderer};
 
 impl<L: Loader> Renderer<'_, '_, L> {
     pub(super) fn debug_directive(
         &mut self,
         abort: bool,
         args: &[Expr],
-        eval: &mut Evaluator<'_>,
+        eval: &mut Eval<'_, '_>,
         out: &mut Buffer,
     ) -> Result<()> {
         let limits = self.budget.limits();

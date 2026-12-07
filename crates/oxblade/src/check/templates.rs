@@ -260,33 +260,10 @@ impl Run<'_, '_> {
                 } => {
                     self.legacy_component(kind, args, body, span, env);
                 }
-                NodeKind::Region(region) => {
-                    if !region.args.is_empty() {
-                        self.unchecked(
-                            "region-opener",
-                            region.opener,
-                            "the package decides whether opener arguments run in the caller, body, or both",
-                        );
-                    }
-                    let mut body = self.isolated_root(true);
-                    if let Some(scope) = self.config.resolver.region_scope(&region.kind) {
-                        for (name, ty) in scope {
-                            body.bind(
-                                name.clone(),
-                                scope.binding_type(name, ty, Direction::Serialize),
-                                false,
-                            );
-                        }
-                    } else {
-                        body.untyped = true;
-                        self.unchecked(
-                            "region-scope",
-                            region.opener,
-                            "region uses package-supplied scope",
-                        );
-                    }
-                    self.nodes(&region.body, &mut body);
-                }
+                NodeKind::Region(region) => match self.config.closures.get(&region.kind) {
+                    Some(parser) => self.template_closure(region, parser, env),
+                    None => self.region(region),
+                },
                 NodeKind::Block { kind, args, body } => {
                     if let BlockKind::Custom(name) = kind
                         && let Some(signature) =
@@ -370,6 +347,120 @@ impl Run<'_, '_> {
                     env.join(&local);
                 }
             }
+        }
+    }
+
+    fn region(&mut self, region: &RegionNode) {
+        if !region.args.is_empty() {
+            self.unchecked(
+                "region-opener",
+                region.opener,
+                "the package decides whether opener arguments run in the caller, body, or both",
+            );
+        }
+        let mut body = self.isolated_root(true);
+        if let Some(scope) = self.config.resolver.region_scope(&region.kind) {
+            for (name, ty) in scope {
+                body.bind(
+                    name.clone(),
+                    scope.binding_type(name, ty, Direction::Serialize),
+                    false,
+                );
+            }
+        } else {
+            body.untyped = true;
+            self.unchecked(
+                "region-scope",
+                region.opener,
+                "region uses package-supplied scope",
+            );
+        }
+        self.nodes(&region.body, &mut body);
+    }
+
+    /// Checks the block of a closure directive: the body once, in the caller's scope with
+    /// the parameters bound, and the target after it as a value that only a call prints.
+    fn template_closure(
+        &mut self,
+        region: &RegionNode,
+        parser: &crate::closures::ClosureParser,
+        env: &mut Environment,
+    ) {
+        let Some(source) = self.config.sources.source(region.opener.file) else {
+            return;
+        };
+        let opener = &source[region.opener.start as usize..region.opener.end as usize];
+        let Some((prefix, arguments)) = opener.split_once('(') else {
+            self.error(
+                "closure-opener",
+                region.opener,
+                format!("`@{}` needs its target in parentheses", region.kind),
+            );
+            return;
+        };
+        let arguments = arguments.strip_suffix(')').unwrap_or(arguments);
+        let trimmed = arguments.trim();
+        // Offsets in the header count bytes from the trimmed text, as the engine's do.
+        let leading = arguments.len() - arguments.trim_start().len();
+        let base = region.opener.start + (prefix.len() + 1 + leading) as u32;
+        let header = match parser.parse(trimmed) {
+            Ok(header) => header,
+            Err(error) => {
+                let at = base + error.offset as u32;
+                self.error(
+                    "closure-opener",
+                    Span::new(region.opener.file, at, at + 1),
+                    error.message,
+                );
+                return;
+            }
+        };
+        let mut body = env.clone();
+        for parameter in &header.parameters {
+            let ty = match &parameter.default {
+                Some(range) => self.closure_default(
+                    source,
+                    Span::new(
+                        region.opener.file,
+                        base + range.start as u32,
+                        base + range.end as u32,
+                    ),
+                    env,
+                ),
+                None => Ty::Any,
+            };
+            body.bind(parameter.name.clone(), ty, false);
+        }
+        if let Err(error) = crate::compile::reject_view_state(&region.body)
+            && let Some(span) = error.span
+        {
+            self.error("closure-view-state", span, error.message);
+        }
+        self.nodes(&region.body, &mut body);
+        let required = header
+            .parameters
+            .iter()
+            .rposition(|parameter| parameter.default.is_none())
+            .map_or(0, |index| index + 1);
+        env.bind(header.target.clone(), Ty::TemplateClosure(required), false);
+    }
+
+    /// Checks a parameter's default in the caller's scope. The parameter has the type of a
+    /// literal default and is unknown otherwise, as template values are dynamic.
+    fn closure_default(&mut self, source: &str, span: Span, env: &mut Environment) -> Ty {
+        let expr = match crate::syntax::parse_expression(source, span) {
+            Ok(expr) => expr,
+            Err(error) => {
+                self.error("closure-default", error.span.unwrap_or(span), error.message);
+                return Ty::Error;
+            }
+        };
+        self.expr(&expr, env);
+        match &expr.kind {
+            ExprKind::Literal(literal) => Ty::literal(literal),
+            ExprKind::List(_) => Ty::list(Ty::Any),
+            ExprKind::Map(_) => Ty::map(Ty::Any, Ty::Any),
+            _ => Ty::Any,
         }
     }
 

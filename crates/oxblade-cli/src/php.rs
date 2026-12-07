@@ -31,6 +31,9 @@ pub(crate) struct Extensions {
     pub(crate) directives: BTreeSet<String>,
     pub(crate) conditions: BTreeSet<String>,
     pub(crate) include_aliases: BTreeSet<String>,
+    /// Block directives whose body a package stores in a callable value, by opener. The
+    /// closer is `end` followed by the opener.
+    pub(crate) closures: BTreeSet<String>,
     pub(crate) rename: Renames,
 }
 
@@ -71,6 +74,9 @@ pub(crate) enum Ty {
     Attributes,
     Date,
     Callable,
+    /// The target of a registered closure directive. Its calls return trusted HTML.
+    #[serde(skip)]
+    TemplateClosure,
     #[serde(skip)]
     OptionalBool,
     #[serde(skip)]

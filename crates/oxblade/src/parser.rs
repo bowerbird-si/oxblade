@@ -475,6 +475,20 @@ impl Parser<'_> {
                     body: body.into(),
                 }))
             }
+            D::ClosureOpen(kind, close) => {
+                // The package parses the opener at compile time. A closer's arguments
+                // are dropped, as Laravel drops what it hands a directive that takes none.
+                let stops = vec![D::ClosureClose(close).into()];
+                let body = self.nodes(stops.clone());
+                let end = self.end(&stops, span)?;
+                Some(NodeKind::Region(RegionNode {
+                    kind,
+                    opener: span,
+                    closer: end.span,
+                    args: Default::default(),
+                    body: body.into(),
+                }))
+            }
             D::Switch => self.switch(span, raw),
             D::Foreach | D::Forelse | D::For => self.iteration(span, raw, name),
             D::While => {
@@ -1017,6 +1031,7 @@ fn opens_block(token: &TokenKind) -> bool {
                 || matches!(
                     name,
                     D::RegionOpen(..)
+                        | D::ClosureOpen(..)
                         | D::Switch
                         | D::Foreach
                         | D::Forelse

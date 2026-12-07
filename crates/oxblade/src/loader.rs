@@ -1,6 +1,7 @@
 //! View source loading contract. Implementations resolve names and namespaces.
 
 use crate::{
+    closures::ClosureStyle,
     engine::RenderBudget,
     error::{Error, ErrorKind, LimitDiagnostic, Result},
     region::Registration,
@@ -48,6 +49,7 @@ struct CompileSettings {
     conditions: BTreeSet<String>,
     component_tags_disabled: bool,
     regions: BTreeMap<String, (String, Registration)>,
+    closures: BTreeMap<String, ClosureRegistration>,
     template_directives: BTreeMap<String, Arc<str>>,
     prepare_hooks: Vec<(&'static str, &'static str)>,
     precompiler_hooks: Vec<(&'static str, &'static str)>,
@@ -94,6 +96,7 @@ impl CompileConfig {
             conditions,
             component_tags_disabled,
             regions,
+            closures,
             template_directives,
             prepare_hooks,
             precompiler_hooks,
@@ -156,6 +159,18 @@ impl CompileConfig {
         // Keep existing descriptors valid when there are no echo source transforms.
         if !echo_source_hooks.is_empty() {
             sequence(&mut hash, echo_source_hooks.iter(), hook);
+        }
+        if !closures.is_empty() {
+            sequence(&mut hash, closures.iter(), |hash, (open, entry)| {
+                hash_field(hash, open.as_bytes());
+                hash_field(hash, entry.close.as_bytes());
+                hash_field(hash, entry.registration.id().as_bytes());
+                hash_field(hash, entry.registration.version().as_bytes());
+                hash.update(&[u8::from(entry.registration.early_completion_allowed())]);
+                hash_field(hash, entry.style.lead.as_bytes());
+                hash_field(hash, entry.style.trail.as_bytes());
+                hash_field(hash, entry.style.at_site.as_bytes());
+            });
         }
         if let Some(markers) = markers {
             markers.hash_selection(&mut hash);
@@ -304,12 +319,46 @@ impl CompileConfig {
     }
 
     pub(crate) fn register_region(&mut self, open: &str, close: &str, registration: Registration) {
-        let regions = &mut Arc::make_mut(&mut self.0).regions;
-        // Only disjoint pairs compile. Later overlapping registrations replace earlier ones.
-        regions.retain(|head, (tail, _)| {
-            head != open && head != close && tail != open && tail != close
-        });
-        regions.insert(open.into(), (close.into(), registration));
+        let config = Arc::make_mut(&mut self.0);
+        // Only disjoint pairs compile. Later overlapping registrations replace earlier ones,
+        // whichever kind of pair registered them.
+        config
+            .regions
+            .retain(|head, (tail, _)| disjoint(head, tail, open, close));
+        config
+            .closures
+            .retain(|head, entry| disjoint(head, &entry.close, open, close));
+        config
+            .regions
+            .insert(open.into(), (close.into(), registration));
+    }
+
+    pub(crate) fn closures(&self) -> &BTreeMap<String, ClosureRegistration> {
+        &self.0.closures
+    }
+
+    pub(crate) fn register_closure(
+        &mut self,
+        open: &str,
+        close: &str,
+        registration: Registration,
+        style: ClosureStyle,
+    ) {
+        let config = Arc::make_mut(&mut self.0);
+        config
+            .regions
+            .retain(|head, (tail, _)| disjoint(head, tail, open, close));
+        config
+            .closures
+            .retain(|head, entry| disjoint(head, &entry.close, open, close));
+        config.closures.insert(
+            open.into(),
+            ClosureRegistration {
+                close: close.into(),
+                registration,
+                style,
+            },
+        );
     }
 
     pub(crate) fn templates(&self) -> &BTreeMap<String, Arc<str>> {
@@ -377,6 +426,18 @@ impl CompileConfig {
     pub(crate) fn disable_component_tags(&mut self) {
         Arc::make_mut(&mut self.0).component_tags_disabled = true;
     }
+}
+
+/// A closure directive pair as far as the compile cache key is concerned.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ClosureRegistration {
+    pub(crate) close: String,
+    pub(crate) registration: Registration,
+    pub(crate) style: ClosureStyle,
+}
+
+fn disjoint(head: &str, tail: &str, open: &str, close: &str) -> bool {
+    head != open && head != close && tail != open && tail != close
 }
 
 /// Resolves a view name to its source. Implementations own namespace and path lookup.

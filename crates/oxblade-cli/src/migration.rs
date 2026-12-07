@@ -319,6 +319,16 @@ impl Migration<'_> {
                             }
                             return raw.into();
                         }
+                        ExtensionDirective::Closure(open) => self.scopes.push(TemplateScope {
+                            closer: format!("end{open}"),
+                            rendered_closer: None,
+                            conditional: false,
+                            exits: Vec::new(),
+                            exhaustive: false,
+                            state: self.translator.scope(),
+                            start: offset,
+                            end: offset + raw.len(),
+                        }),
                         ExtensionDirective::Inline | ExtensionDirective::IncludeAlias => {}
                     }
                 } else if !reader::laravel_directive(&lower) {
@@ -422,6 +432,13 @@ impl Migration<'_> {
                             start: offset,
                             end: offset + raw.len(),
                         });
+                    }
+                    if let Some(ExtensionDirective::Closure(_)) = extension
+                        && let Some(scope) = self.scopes.last_mut()
+                    {
+                        // The target stays callable after the block; the body's own
+                        // variables do not.
+                        scope.state = self.translator.scope();
                     }
                     result.and_then(|code| {
                         self.translator.check_php_calls(&code)?;
@@ -1237,6 +1254,9 @@ fn directive_with_body(
         }
         _ => with_directive_arguments(translator, directive, raw, |t, args| {
             if let Some(extension) = extension {
+                if let ExtensionDirective::Closure(_) = extension {
+                    return closure_header(t, args);
+                }
                 if matches!(extension, ExtensionDirective::IncludeAlias) {
                     return include_directive_args(t, args, 0, false);
                 }
@@ -1246,6 +1266,50 @@ fn directive_with_body(
             }
         }),
     }
+}
+
+/// Translates the header of a closure directive: a target, then parameters that may carry
+/// a default. Each is a plain variable; a default follows the expression rules.
+fn closure_header(t: &mut Translator<'_>, args: &ArgumentList<'_>) -> Result<String> {
+    let mut parts = Vec::new();
+    for (index, argument) in args.arguments.iter().enumerate() {
+        let (target, default) = match argument {
+            Argument::Positional(p) if p.ellipsis.is_none() => match p.value {
+                Expression::Assignment(a) if a.operator.is_assign() => (direct(a.lhs), Some(a.rhs)),
+                value => (direct(value), None),
+            },
+            _ => (None, None),
+        };
+        let Some(target) = target else {
+            return Err(Issue(
+                "closure-header",
+                "give the target and the parameters plain variable names, with defaults as expressions. A type, a reference, unpacking or a named argument needs a port",
+            ));
+        };
+        let target = name(target);
+        if index == 0 {
+            if default.is_some() {
+                return Err(Issue(
+                    "closure-header",
+                    "the target of a closure directive is a variable, not a parameter with a default",
+                ));
+            }
+            // Calls of the target follow the call rules from here on and return HTML.
+            t.variables.insert(target.clone(), Ty::TemplateClosure);
+            t.declared.insert(target.clone());
+        }
+        match default {
+            Some(default) => parts.push(format!("{target} = {}", t.expr(default)?.code)),
+            None => parts.push(target),
+        }
+    }
+    if parts.is_empty() {
+        return Err(Issue(
+            "closure-header",
+            "the closure directive needs its target",
+        ));
+    }
+    Ok(parts.join(", "))
 }
 
 fn with_directive_arguments(
@@ -1684,6 +1748,8 @@ fn fallback_expr_in_attribute(
 enum ExtensionDirective<'a> {
     Inline,
     IncludeAlias,
+    /// A package's block directive whose body becomes a callable value.
+    Closure(&'a str),
     Open(&'a str),
     Branch(&'a str),
     Close,
@@ -1699,6 +1765,15 @@ fn extension_directive<'a>(
     }
     if extensions.include_aliases.contains(name) {
         return Some(IncludeAlias);
+    }
+    if extensions.closures.contains(name) {
+        return Some(Closure(name));
+    }
+    if name
+        .strip_prefix("end")
+        .is_some_and(|open| extensions.closures.contains(open))
+    {
+        return Some(Close);
     }
     if extensions.conditions.contains(name) {
         return Some(Open(name));

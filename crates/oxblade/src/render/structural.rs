@@ -6,7 +6,7 @@ use crate::{
     compile::structural::KeyRecipe,
     engine::RenderBudget,
     error::{Error, Result, structural_loop_limit},
-    eval::{Evaluator, at},
+    eval::{Eval, at},
     extend::{
         FrameFacts, LoopPhase, MountSite, OwnedAttribute, StructuralEvent, StructuralFrame,
         StructuralFrames, StructuralLoop,
@@ -182,7 +182,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         end: usize,
         cursor: &mut usize,
         recipes: &mut std::iter::Peekable<std::slice::Iter<'r, KeyRecipe>>,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &ViewState<'_, '_>,
         out: &mut Buffer,
     ) -> Result<()> {
@@ -211,7 +211,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     fn evaluate_recipe(
         &self,
         recipe: &KeyRecipe,
-        eval: &mut Evaluator<'a>,
+        eval: &mut Eval<'a, '_>,
         state: &ViewState<'_, '_>,
     ) -> Result<()> {
         let Some(name) = self.key_attribute() else {

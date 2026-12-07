@@ -52,6 +52,24 @@ pub trait Object<'a>: Debug {
         None
     }
 
+    /// Calls a callable object, handing over the render an engine closure needs.
+    ///
+    /// Only closures written in a template use the host: they keep none of their own and take
+    /// the one of the call they run in. Other objects get [`Self::call`].
+    #[doc(hidden)]
+    fn call_in(
+        &self,
+        args: &[Value<'a>],
+        _host: Option<&Rc<dyn crate::closures::ClosureHost<'a> + '_>>,
+    ) -> Option<crate::error::Result<Value<'a>>> {
+        self.call(args)
+    }
+
+    /// The template closure this object is, when the engine created it.
+    #[doc(hidden)]
+    fn template_closure(&self) -> Option<&crate::closures::TemplateClosure<'a>> {
+        None
+    }
     /// Indicates whether this object can be passed as a closure.
     fn is_callable(&self) -> bool {
         false

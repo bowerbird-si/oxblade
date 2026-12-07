@@ -5,6 +5,7 @@
 
 use crate::{
     ast::{DirectiveName, EchoKind},
+    closures::{ClosureParser, ClosureStyle},
     error::{Error, ErrorKind, LimitDiagnostic},
     loader::CompileConfig,
     span::{FileId, Span},
@@ -29,6 +30,8 @@ pub(crate) use structural::{
 #[derive(Clone, Debug, Default)]
 pub struct DirectiveTable {
     block_ends: HashSet<String>,
+    closure_parsers: BTreeMap<String, ClosureParser>,
+    closure_closers: HashSet<String>,
     pub(crate) compile_config: CompileConfig,
     region_closers: HashSet<String>,
 }
@@ -91,6 +94,10 @@ impl DirectiveTable {
         self.compile_config.regions().contains_key(name) || self.region_closers.contains(name)
     }
 
+    pub(crate) fn is_closure_directive(&self, name: &str) -> bool {
+        self.compile_config.closures().contains_key(name) || self.closure_closers.contains(name)
+    }
+
     pub(crate) fn register_region(
         &mut self,
         open: &str,
@@ -110,6 +117,37 @@ impl DirectiveTable {
         !self.compile_config.regions().is_empty()
     }
 
+    pub(crate) fn register_closure(
+        &mut self,
+        open: &str,
+        close: &str,
+        registration: crate::region::Registration,
+        style: ClosureStyle,
+        parser: ClosureParser,
+    ) {
+        self.compile_config
+            .register_closure(open, close, registration, style);
+        let closures = self.compile_config.closures();
+        self.closure_parsers
+            .retain(|name, _| closures.contains_key(name));
+        self.closure_closers = closures.values().map(|entry| entry.close.clone()).collect();
+        self.closure_parsers.insert(open.to_owned(), parser);
+    }
+
+    pub(crate) fn closure_parsers(&self) -> &BTreeMap<String, ClosureParser> {
+        &self.closure_parsers
+    }
+
+    /// Whether a closure directive pair is registered.
+    pub(crate) fn has_closures(&self) -> bool {
+        !self.closure_parsers.is_empty()
+    }
+
+    /// Whether a region or closure pair is registered. Both compile bodies to sub-programs.
+    pub(crate) fn has_bodies(&self) -> bool {
+        self.has_regions() || self.has_closures()
+    }
+
     /// Looks up a directive without its leading @, respecting the registration's case rules.
     pub fn resolve(&self, name: &str) -> Option<DirectiveName> {
         use DirectiveName::*;
@@ -118,6 +156,12 @@ impl DirectiveTable {
         }
         if self.region_closers.contains(name) {
             return Some(RegionClose(name.into()));
+        }
+        if let Some(entry) = self.compile_config.closures().get(name) {
+            return Some(ClosureOpen(name.into(), entry.close.clone()));
+        }
+        if self.closure_closers.contains(name) {
+            return Some(ClosureClose(name.into()));
         }
         if self.compile_config.inline_directives().contains_key(name) {
             return Some(Custom(name.to_owned()));
@@ -156,9 +200,10 @@ impl DirectiveTable {
                 .get(name)
                 .copied()
                 .unwrap_or(false),
+            Php => arguments,
+            ClosureOpen(..) | ClosureClose(_) => false,
             Class | Style | Extends | ExtendsFirst | Switch | Verbatim | Endverbatim | Endphp
             | Endcode => false,
-            Php => arguments,
             _ => true,
         }
     }

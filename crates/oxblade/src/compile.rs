@@ -6,7 +6,7 @@ mod regions;
 mod slots;
 pub(crate) mod structural;
 
-pub(crate) use regions::{RegionProgram, Regions};
+pub(crate) use regions::{RegionProgram, Regions, reject_view_state};
 
 pub(crate) mod read_only;
 
@@ -40,7 +40,7 @@ pub struct Program {
     pub(crate) read_only: bool,
     pub(crate) read_only_layout: Option<usize>,
     pub(crate) projected_component: bool,
-    framed: Option<Box<Result<Program>>>,
+    framed: Option<Result<Arc<Program>>>,
     pub(crate) row_programs: std::collections::HashMap<crate::span::Span, RowProgram>,
 }
 
@@ -101,21 +101,21 @@ impl Program {
             let mut parsed = parser::parse_prepared(file, source, &tokens, Vec::new(), echo, true);
             parsed.1 = program.echo_spans.clone();
             let sites = lexer::structural_eligibility(source, &tokens, directives, echo.memo);
-            program.framed = Some(Box::new(
+            program.framed = Some(
                 Self::from_parsed(source, directives, &tokens, parsed, Some(sites)).map(
                     |mut framed| {
                         framed.inline_regions = program.regions.clone();
-                        framed
+                        Arc::new(framed)
                     },
                 ),
-            ));
+            );
         }
         Ok(program)
     }
 
-    pub(crate) fn for_render(&self, frames: bool) -> Result<&Self> {
+    pub(crate) fn for_render(self: &Arc<Self>, frames: bool) -> Result<&Arc<Self>> {
         if let (true, Some(framed)) = (frames, &self.framed) {
-            framed.as_ref().as_ref().map_err(Clone::clone)
+            framed.as_ref().map_err(Clone::clone)
         } else {
             Ok(self)
         }
@@ -131,7 +131,9 @@ impl Program {
 
     pub(crate) fn set_revision(&mut self, revision: ([u8; 32], [u8; 32])) {
         self.revision = Some(revision);
-        if let Some(Ok(framed)) = self.framed.as_deref_mut() {
+        if let Some(Ok(framed)) = self.framed.as_mut()
+            && let Some(framed) = Arc::get_mut(framed)
+        {
             framed.revision = Some(revision);
         }
     }
@@ -156,11 +158,14 @@ impl Program {
         let mut row_programs = std::collections::HashMap::new();
         slots::compile(&parsed.template.nodes, &mut row_programs);
         Ok(Self {
-            regions: if directives.has_regions()
+            regions: if directives.has_bodies()
                 && tokens.iter().any(|token| {
                     matches!(
                         token.kind,
-                        TokenKind::Directive(DirectiveName::RegionOpen(..), _)
+                        TokenKind::Directive(
+                            DirectiveName::RegionOpen(..) | DirectiveName::ClosureOpen(..),
+                            _
+                        )
                     )
                 }) {
                 Some(Arc::new(Regions::compile(
