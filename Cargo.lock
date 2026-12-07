@@ -3124,6 +3124,7 @@ dependencies = [
  "mago-database",
  "mago-span",
  "mago-syntax",
+ "mago-syntax-core",
  "oxblade",
  "oxblade-conformance",
  "serde",

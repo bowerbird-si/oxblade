@@ -16,6 +16,8 @@ mod calls;
 mod flow;
 #[path = "../../crates/oxblade-cli/src/lang_parser.rs"]
 mod lang_parser;
+#[path = "../../crates/oxblade-cli/src/object_sources.rs"]
+mod object_sources;
 #[path = "../../crates/oxblade-cli/src/migration.rs"]
 mod migration;
 #[path = "../../crates/oxblade-cli/src/php.rs"]

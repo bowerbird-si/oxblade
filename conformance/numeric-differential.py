@@ -190,7 +190,7 @@ def successful(result):
 
 def migrate(binary, tree, config, output, report):
     successful(run([binary, "migrate", tree, "--config", config, "--out", output, "--report", report]))
-    return {entry["file"]: entry["pending"]
+    return {entry["file"]: entry
             for entry in json.loads(report.read_bytes())["files"]}
 
 
@@ -253,32 +253,43 @@ def verify(args, work):
     changes = []
     regressions = []
     matrix_increases = []
+    compatibility = set()
+    object_views = 0
+    byte_failures = []
     for profile, indexes in by_profile.items():
         group = work / profile
         config = group / "oxblade.toml"
         decl = f'x = "{profile}"\ny = "{profile}"\n' if profile != "untyped" else ""
         config.write_text('[types]\nflag = "bool"\n' + decl)
-        before, after = [
+        after, baseline_main = [
             migrate(binary, group / "input", config, group / label, group / f"{label}.json")
-            for binary, label in ((args.baseline, "baseline"), (args.current, "current"))
+            for binary, label in ((args.current, "current"), (args.main, "main"))
         ]
+        before = (baseline_main if args.baseline == args.main else
+                  migrate(args.baseline, group / "input", config, group / "baseline", group / "baseline.json"))
         for i in indexes:
             case = suite[i]
             name = case["id"]
             paths = [f"{folder}/{name}.blade.php" for folder in ("entries", "components")]
-            case["baseline"] = [before[path] for path in paths]
-            case["pending"] = [after[path] for path in paths]
+            case["baseline"] = [before[path]["pending"] for path in paths]
+            case["pending"] = [after[path]["pending"] for path in paths]
             for path in paths:
-                if before[path] != after[path]:
-                    delta = (i, path, before[path], after[path])
+                if after[path].get("object_fallback", False):
+                    object_views += 1
+                    compatibility.add(i)
+                    target = Path(path).with_suffix(".html")
+                    if (group / "current" / target).read_bytes() != (group / "main" / target).read_bytes():
+                        byte_failures.append((i, "object template differs from main", path))
+                prior = baseline_main[path]["pending"]
+                now = after[path]["pending"]
+                if prior != now:
+                    delta = (i, path, prior, now)
                     changes.append(delta)
-                    if before[path] < after[path]:
+                    if prior < now:
                         # The systematic matrix deliberately includes shapes
                         # the old migrator converted incorrectly. Raw marker
                         # counts are evidence, not an oracle for those rows.
                         (matrix_increases if case.get("matrix") else regressions).append(delta)
-    compatibility = {i for i, case in enumerate(suite)
-                     if case["family"].startswith("object-legacy/")}
     rendered = [i for i, case in enumerate(suite)
                 if i not in compatibility and not any(case["pending"])]
     # Generate a PHP reference for the fixed 300 cases, even if a case is pending today.
@@ -345,25 +356,14 @@ def verify(args, work):
             render_jobs.extend((tree, indexes[i:i+48]) for i in range(0, len(indexes), 48))
         mismatches = [failure for shard in pool.map(lambda job: render_shard(*job), render_jobs)
                       for failure in shard]
-    for i in sorted(compatibility):
-        case = suite[i]
-        if case["baseline"] != case["pending"]:
-            mismatches.append((i, "legacy marker count changed",
-                               f"{case['baseline']} -> {case['pending']}"))
-        elif not any(case["pending"]) and not expected[i][1]:
-            def outcome(label):
-                tree = work / case["profile"] / label
-                result = run([args.renderer, "render", tree / "entries" / f'{case["id"]}.blade.html',
-                              tree, ""])
-                diagnostic = result.stderr.decode(errors="replace").partition(" at ")[0]
-                return result.returncode, result.stdout, diagnostic
-            before, after = outcome("baseline"), outcome("current")
-            if before != after:
-                mismatches.append((i, "legacy render behavior changed", f"{before!r} -> {after!r}"))
+    mismatches.extend(byte_failures)
+    for i, case in enumerate(suite):
+        if case["family"].startswith("object-legacy/") and i not in compatibility:
+            mismatches.append((i, "object-source probe did not take main's path", case["id"]))
     for i in sorted(oracle_only):
         if i not in rendered and expected[i][1]:
             mismatches.append((i, "PHP oracle failed for a required reference", expected[i][1]))
-        elif i not in rendered and suite[i]["family"].startswith(("round5/", "round6/", "round7/")):
+        elif i not in rendered and i not in compatibility and suite[i]["family"].startswith(("round5/", "round6/", "round7/")):
             mismatches.append((i, "expected a clean migration", str(suite[i]["pending"])))
     for i, path, old, new in changes:
         print(f"pending {path} {suite[i]['family']} {suite[i]['profile']}: {old} -> {new}")
@@ -377,7 +377,8 @@ def verify(args, work):
           f"{len(changes)} file deltas, {len(regressions)} increases, "
           f"{len(rendered)} converted/rendered, {len(mismatches)} mismatches, "
           f"{len(matrix_increases)} diagnostic matrix increases, "
-          f"{len(compatibility)} v0.3.3 compatibility checks")
+          f"{object_views} object-bearing files checked byte-for-byte against main "
+          f"({len(compatibility)} snippets)")
     if regressions or mismatches:
         return 1
     if args.write_regression:
@@ -395,7 +396,8 @@ def verify(args, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path, help="Optional v0.3.3 binary for the frozen subset counters")
+    parser.add_argument("--main", type=Path, required=True, help="Pinned origin/main migrator")
     parser.add_argument("--current", type=Path, required=True)
     parser.add_argument("--renderer", type=Path, required=True)
     parser.add_argument("--php", default=os.environ.get("PHP_BIN", "php8.4"))
@@ -411,7 +413,9 @@ def main():
     if args.matrix_only and args.write_regression:
         parser.error("--matrix-only cannot replace the fixed numeric regression subset")
     args.work_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("baseline", "current", "renderer"):
+    if args.baseline is None:
+        args.baseline = args.main
+    for name in ("baseline", "current", "main", "renderer"):
         setattr(args, name, getattr(args, name).resolve())
     with tempfile.TemporaryDirectory(dir=args.work_dir.resolve(), prefix="numeric-") as work:
         return verify(args, Path(work))

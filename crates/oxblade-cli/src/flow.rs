@@ -134,6 +134,9 @@ impl Translator<'_> {
     }
 
     pub(crate) fn keep_opaque_escapes(&self, paths: &[Scope]) {
+        if !self.wp72() {
+            return;
+        }
         let mut widening = self.widening.borrow_mut();
         for var in paths.iter().flat_map(|path| &path.locals) {
             if !self.locals.contains(var)
@@ -183,7 +186,8 @@ impl Translator<'_> {
                 }
             }
             let at = |path: &Scope| path.variables.get(var).copied().unwrap_or(Ty::Unknown);
-            let tracked = |ty: Ty| ty.is_numeric() || matches!(ty, Ty::None | Ty::Array);
+            let tracked =
+                |ty: Ty| ty.is_numeric() || self.wp72() && matches!(ty, Ty::None | Ty::Array);
             if numeric_only
                 && !self.widening.borrow().hoisted.contains(var)
                 && !self.variables.get(var).copied().is_some_and(tracked)
@@ -252,7 +256,7 @@ impl Translator<'_> {
         control.continues.extend(bottom);
         if entry.reachable {
             for var in &entry.declared {
-                if !control.fresh.contains(var) && !control.continues.is_empty() {
+                if self.wp72() && !control.fresh.contains(var) && !control.continues.is_empty() {
                     let first = entry.write_shape(var);
                     let mut widening = self.widening.borrow_mut();
                     let carried = widening.loop_shapes.entry(control.offset).or_default();
@@ -265,7 +269,8 @@ impl Translator<'_> {
                         widening.revision += 1;
                     }
                 }
-                if !control.fresh.contains(var)
+                if self.wp72()
+                    && !control.fresh.contains(var)
                     && entry.unset.contains(var)
                     && !entry.locals.contains(var)
                     && self.uses_local_slot(var)
@@ -289,10 +294,9 @@ impl Translator<'_> {
                 };
                 if control.fresh.contains(var)
                     || !(entered.is_numeric()
-                        || matches!(
-                            entered,
-                            Ty::String | Ty::None | Ty::List | Ty::Map | Ty::Array
-                        ))
+                        || entered == Ty::String
+                        || self.wp72()
+                            && matches!(entered, Ty::None | Ty::List | Ty::Map | Ty::Array))
                 {
                     continue;
                 }

@@ -85,6 +85,9 @@ pub(super) fn arithmetic<'a>(name: &str, args: Args<'_, 'a, '_>) -> Result<Value
 
 /// Advance a converted PHP increment/decrement without treating strings as addition.
 pub(super) fn advance<'a>(increment: bool, args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    if matches!(args.value(0)?, Value::Object(_)) {
+        return Err(args.invalid(0, "a PHP scalar"));
+    }
     let kind = operand(args, 0)?;
     let delta = if increment { 1 } else { -1 };
     if let Some(number) = number(kind, args.limits)? {
@@ -161,7 +164,7 @@ fn operand<'s>(args: Args<'s, '_, '_>, index: usize) -> Result<PhpKind<'s>> {
                 Some(n) => PhpKind::Int(n),
                 None => PhpKind::Float(n.as_f64()?),
             },
-            Value::Object(_) => return None,
+            Value::Object(object) => return scalar(object.underlying()?),
             value => PhpKind::String(value.as_str()?),
         })
     }
@@ -379,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn new_numeric_helpers_reject_object_and_collection_representations() {
+    fn advance_rejects_object_and_collection_representations() {
         #[derive(Debug)]
         struct Model(Value<'static>);
 
@@ -398,12 +401,8 @@ mod tests {
             Value::List(vec![Value::Int(1)]),
             Value::object(Model(Value::Int(3))),
         ] {
-            assert!(call("pos", [operand.clone()]).is_err());
-            assert!(call("add", [operand.clone(), Value::Int(1)]).is_err());
-            let update = [Arg::Value(operand.clone())];
+            let update = [Arg::Value(operand)];
             assert!(advance(true, Args::new("inc", &update)).is_err());
-            let cmp = [Arg::Value(operand), Arg::Value(Value::Int(1))];
-            assert!(spaceship(Args::new("spaceship", &cmp)).is_err());
         }
     }
 

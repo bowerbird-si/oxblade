@@ -14,8 +14,8 @@ use crate::{
     flow::{BladeJumps, Control, Jump, Scope},
     php::{
         BindingWidening, Config, Extensions, Issue, Result, Translator, Ty, UNSUPPORTED, Value,
-        check_php_calls, closure_arity, direct, has_offset_receiver, identifier, literal_string,
-        name, parse, ungroup,
+        closure_arity, direct, has_offset_receiver, identifier, literal_string, name, parse,
+        ungroup,
     },
     reader::{self, Kind, Token},
     renames::DirectiveRename,
@@ -28,10 +28,11 @@ pub(crate) fn migrate(
     path: &str,
     config: &Config,
 ) -> (String, FileReport, Vec<CallSite>) {
+    let object_bearing = crate::object_sources::object_bearing(source, config);
     let widening = std::rc::Rc::new(std::cell::RefCell::new(BindingWidening::default()));
     loop {
         let before = widening.borrow().revision;
-        let result = migrate_pass(source, path, config, widening.clone());
+        let result = migrate_pass(source, path, config, object_bearing, widening.clone());
         if widening.borrow().revision == before {
             return result;
         }
@@ -42,6 +43,7 @@ fn migrate_pass(
     source: &str,
     path: &str,
     config: &Config,
+    object_bearing: bool,
     widening: std::rc::Rc<std::cell::RefCell<BindingWidening>>,
 ) -> (String, FileReport, Vec<CallSite>) {
     let mut migration = Migration {
@@ -50,9 +52,10 @@ fn migrate_pass(
             .match_indices('\n')
             .map(|(index, _)| index + 1)
             .collect(),
-        translator: Translator::new(config),
+        translator: Translator::new(config, object_bearing),
         report: FileReport {
             file: path.into(),
+            object_fallback: object_bearing,
             ..FileReport::default()
         },
         scopes: Vec::new(),
@@ -256,7 +259,7 @@ impl Migration<'_> {
                     } else {
                         value.echo()
                     };
-                    check_php_calls(&code)?;
+                    self.translator.check_php_calls(&code)?;
                     let replacement = preserve_padding(arg, &code);
                     Ok(replace(
                         raw,
@@ -339,7 +342,7 @@ impl Migration<'_> {
                     return raw.into();
                 }
                 if let Some(args) = args {
-                    if extension.is_none() && lower == "endfor" {
+                    if self.translator.wp72() && extension.is_none() && lower == "endfor" {
                         if self.scope_boundary(&lower).as_deref() == Some("endwhile") {
                             self.report.converted += 1;
                             // Laravel's closer discards its operands.
@@ -398,7 +401,8 @@ impl Migration<'_> {
                             self.translator.reachable &= header.nonempty != Some(false);
                         }
                         let mut entry = initialized.unwrap_or(previous);
-                        if lower == "if"
+                        if self.translator.wp72()
+                            && lower == "if"
                             && result.is_ok()
                             && raw[args.clone()].trim().eq_ignore_ascii_case("true")
                         {
@@ -417,7 +421,7 @@ impl Migration<'_> {
                         });
                     }
                     result.and_then(|code| {
-                        check_php_calls(&code)?;
+                        self.translator.check_php_calls(&code)?;
                         if let Some(jump) = blade_jump(&lower) {
                             let depth = code.parse::<usize>().ok();
                             self.translator
@@ -429,7 +433,7 @@ impl Migration<'_> {
                             &preserve_padding(&raw[args.clone()], &code),
                         );
                         if let Some(init) = &header.for_init {
-                            check_php_calls(init)?;
+                            self.translator.check_php_calls(init)?;
                             opening.replace_range(1..1 + name.len(), "while");
                             opening = format!("@code {init} @endcode") + "{{-- --}}" + &opening;
                         }
@@ -452,7 +456,11 @@ impl Migration<'_> {
                         && closer != lower
                     {
                         self.report.converted += 1;
-                        return replace(raw, 1..1 + name.len(), &closer);
+                        return if self.translator.wp72() {
+                            replace(raw, 1..1 + name.len(), &closer)
+                        } else {
+                            format!("@{closer}")
+                        };
                     }
                     if matches!(lower.as_str(), "auth" | "guest" | "production" | "once")
                         && let Some(closer) = scope_closer(&lower)
@@ -529,7 +537,7 @@ impl Migration<'_> {
                     Ok(join(&t.arguments_with_maps(args, Some(&translation.maps))?))
                 })
                 .and_then(|code| {
-                    check_php_calls(&code)?;
+                    self.translator.check_php_calls(&code)?;
                     Ok(code)
                 });
             match result {
@@ -668,7 +676,7 @@ impl Migration<'_> {
                 self.translator.line = self.line(offset + start);
                 let result =
                     expression(&mut self.translator, value, |t, e| t.expr(e)).and_then(|value| {
-                        check_php_calls(&value.code)?;
+                        self.translator.check_php_calls(&value.code)?;
                         Ok(value)
                     });
                 match result {
@@ -795,7 +803,7 @@ impl Migration<'_> {
             let mut translator = Translator {
                 source: &wrapped,
                 origin: offset + body_start,
-                ..Translator::new(self.translator.config)
+                ..Translator::new(self.translator.config, self.translator.object_bearing)
             };
             translator.restore(state.clone());
             translator.outer_for_counters = self
@@ -834,7 +842,7 @@ impl Migration<'_> {
                             Some(BladeJumps::new(depth, translator.jump_flag(stamp, true)));
                     }
                     translator.statement(statement, 1).and_then(|code| {
-                        check_php_calls(&code)?;
+                        self.translator.check_php_calls(&code)?;
                         Ok(code)
                     })
                 };
@@ -1006,7 +1014,7 @@ impl Migration<'_> {
             let value = expression(&mut self.translator, &opening.raw[args.clone()], |t, e| {
                 t.expr(e)
             })?;
-            check_php_calls(&value.code)?;
+            self.translator.check_php_calls(&value.code)?;
             let mut operands = Vec::new();
             for (position, arg_start, raw) in &cases {
                 self.translator.line = self.line(position + arg_start);
@@ -1017,7 +1025,7 @@ impl Migration<'_> {
                 .all(|operand| operand.ty == value.ty && matches!(value.ty, Ty::Int | Ty::Bool))
             {
                 for ((pos, _, _), operand) in cases.iter().zip(operands) {
-                    check_php_calls(&operand.code)?;
+                    self.translator.check_php_calls(&operand.code)?;
                     self.case_operands.insert(*pos, operand.code);
                 }
                 return Ok((None, value.code));
@@ -1037,7 +1045,7 @@ impl Migration<'_> {
             } else {
                 discriminant.push_str("{ -1 }");
             }
-            check_php_calls(&discriminant)?;
+            self.translator.check_php_calls(&discriminant)?;
             for (i, (pos, _, _)) in cases.iter().enumerate() {
                 self.case_operands.insert(*pos, i.to_string());
             }
@@ -1143,7 +1151,7 @@ fn with_php<T>(
 ) -> Result<T> {
     let mut local = Translator {
         source,
-        ..Translator::new(translator.config)
+        ..Translator::new(translator.config, translator.object_bearing)
     };
     local.restore(translator.scope());
     local.mutable = translator.mutable.clone();
@@ -1572,7 +1580,7 @@ fn mutable_bindings(source: &str) -> BTreeSet<String> {
     mutable
 }
 
-fn attr_end(raw: &str, mut pos: usize, quote: char) -> usize {
+pub(crate) fn attr_end(raw: &str, mut pos: usize, quote: char) -> usize {
     while pos < raw.len() {
         let tail = &raw[pos..];
         if tail.starts_with(quote) {

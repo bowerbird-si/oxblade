@@ -59,12 +59,20 @@ impl Translator<'_> {
         // when the outer array is still a dense list.
         let legacy_php_keys = collection.ty.is_php_collection();
         let php_keys = legacy_php_keys
-            || collection.write_shape.proven_plain()
+            || self.wp72()
+                && collection.write_shape.proven_plain()
                 && (collection.ty == Ty::Array
                     || collection.ty == Ty::Map && collection.write_shape.may_have_integer_keys()
                     || collection.write_shape.from_offset);
         let declared = self.declared.clone();
         let target = node.target.value();
+        // Under the existing lowering, parse the pattern before checking
+        // group shape, and before parsing the key.
+        let existing_pattern = if self.wp72() {
+            None
+        } else {
+            Some(self.pattern(target)?)
+        };
         let source = self.raw(node);
         self.loop_header.nonempty = match ungroup(node.expression) {
             Expression::Array(a)
@@ -92,18 +100,28 @@ impl Translator<'_> {
         }
         let mut element = collection.write_shape.member(None);
         element.from_offset = true;
-        let key_name = node.target.key().and_then(direct).map(name);
-        let plain_element =
-            element.proven_plain() && (legacy_php_keys || collection.write_shape.proven_plain());
-        let value = if direct(target).is_some() {
-            let value = self.pattern(target)?;
-            self.bind_path(&value, &format!("{}[]", collection.code));
-            self.write_shapes.insert(value.clone(), element);
-            let ty = group.unwrap_or_else(|| literal_items(node.expression));
-            if ty != Ty::Unknown {
-                self.variables.insert(value.clone(), ty);
+        let key_name = self
+            .wp72()
+            .then(|| node.target.key().and_then(direct).map(name))
+            .flatten();
+        let plain_element = self.wp72()
+            && element.proven_plain()
+            && (legacy_php_keys || collection.write_shape.proven_plain());
+        let direct_value = direct(target).is_some();
+        let value = if direct_value || existing_pattern.is_some() {
+            let value = match existing_pattern {
+                Some(pattern) => pattern,
+                None => self.pattern(target)?,
+            };
+            if direct_value {
+                self.bind_path(&value, &format!("{}[]", collection.code));
+                self.write_shapes.insert(value.clone(), element);
+                let ty = group.unwrap_or_else(|| literal_items(node.expression));
+                if ty != Ty::Unknown {
+                    self.variables.insert(value.clone(), ty);
+                }
             }
-            if plain_element || key_name.as_deref() == Some(value.as_str()) {
+            if !self.wp72() || plain_element || key_name.as_deref() == Some(value.as_str()) {
                 self.foreach_pattern(&value, &declared, source, key_name.as_deref())
             } else {
                 value
@@ -357,7 +375,9 @@ impl Translator<'_> {
             }
             _ => return Err(invalid()),
         };
-        if self.declared.contains(&variable) && !self.widening.borrow().legacy_for.contains(&offset)
+        if self.wp72()
+            && self.declared.contains(&variable)
+            && !self.widening.borrow().legacy_for.contains(&offset)
         {
             self.loop_header.for_counter = Some(variable.clone());
             {
@@ -407,7 +427,9 @@ impl Translator<'_> {
         } else {
             format!("({range}).step_by({step})")
         };
-        self.locals.insert(variable.clone());
+        if self.wp72() {
+            self.locals.insert(variable.clone());
+        }
         self.loop_header.fresh.insert(variable.clone());
         self.shadowed.insert(variable.clone());
         self.variables.insert(variable.clone(), Ty::Int);
@@ -465,7 +487,9 @@ impl Translator<'_> {
             return self.write_index(&base, &key);
         }
         let value = self.expr(expr)?;
-        if let Some(raw) = direct(expr) {
+        if self.wp72()
+            && let Some(raw) = direct(expr)
+        {
             let var = name(raw);
             if self.uses_local_slot(&var) {
                 let slot = Self::local_slot(&var);
@@ -494,7 +518,7 @@ impl Translator<'_> {
     }
 
     fn write_counter(&self, var: &str) {
-        if self.shadowed.contains(var) {
+        if self.wp72() && self.shadowed.contains(var) {
             let mut widening = self.widening.borrow_mut();
             if widening.hoisted.insert(var.to_owned()) {
                 widening.revision += 1;
@@ -512,7 +536,9 @@ impl Translator<'_> {
             .unwrap_or(Ty::Unknown);
         if self.declared.contains(var)
             && before != ty
-            && (before.is_numeric() || ty.is_numeric() || before == Ty::None || ty == Ty::None)
+            && (before.is_numeric()
+                || ty.is_numeric()
+                || self.wp72() && (before == Ty::None || ty == Ty::None))
         {
             let mut widening = self.widening.borrow_mut();
             if widening.flexible.insert(var.to_owned()) {
@@ -539,7 +565,8 @@ impl Translator<'_> {
             let var = name(raw);
             self.write_counter(&var);
             let assign = a.operator.is_assign();
-            if !value.write_shape.proven_plain()
+            if self.wp72()
+                && !value.write_shape.proven_plain()
                 && let Some((offset, _)) = self
                     .active_for_counters()
                     .find(|(_, counter)| *counter == var)
@@ -626,21 +653,33 @@ impl Translator<'_> {
         if !a.operator.is_assign() {
             return Err(UNSUPPORTED);
         }
-        match ungroup(a.lhs) {
-            Expression::ArrayAccess(_) => self.php_array_write(a.lhs, false, a.rhs, &value),
+        let target = if self.wp72() { ungroup(a.lhs) } else { a.lhs };
+        match target {
+            Expression::ArrayAccess(_) if self.wp72() => {
+                self.php_array_write(a.lhs, false, a.rhs, &value)
+            }
+            Expression::ArrayAccess(access) => {
+                let base = self.write_target(access.array, &mut String::new(), "{}")?;
+                let key = self.expr(access.index)?;
+                self.native_index_assignment(&base, &key, &value)
+            }
             Expression::ArrayAppend(append) => {
-                if direct(append.array).is_some_and(|raw| {
-                    let var = name(raw);
-                    self.declared.contains(&var)
-                        && self.variables.get(&var) == Some(&Ty::List)
-                        && self
-                            .write_shapes
-                            .get(&var)
-                            .is_some_and(|shape| shape.plain_value && !shape.caller)
-                }) {
+                if !self.wp72()
+                    || direct(append.array).is_some_and(|raw| {
+                        let var = name(raw);
+                        self.declared.contains(&var)
+                            && self.variables.get(&var) == Some(&Ty::List)
+                            && self
+                                .write_shapes
+                                .get(&var)
+                                .is_some_and(|shape| shape.plain_value && !shape.caller)
+                    })
+                {
                     let mut setup = String::new();
                     let list = self.write_target(append.array, &mut setup, "[]")?;
-                    if let Some(raw) = direct(append.array) {
+                    if self.wp72()
+                        && let Some(raw) = direct(append.array)
+                    {
                         let var = name(raw);
                         let mut shape = self.write_shapes.get(&var).cloned().unwrap_or_default();
                         shape.set_member(None, value.write_shape.clone());
@@ -653,7 +692,13 @@ impl Translator<'_> {
                 }
                 self.php_array_write(append.array, true, a.rhs, &value)
             }
-            Expression::List(_) | Expression::Array(_) => self.destructure(a, &value),
+            Expression::List(_) | Expression::Array(_) if self.wp72() => {
+                self.destructure(a, &value)
+            }
+            Expression::List(_) | Expression::Array(_) => {
+                let binding = self.pattern(target)?;
+                Ok(format!("let {binding} = {}", value.code))
+            }
             _ => Err(UNSUPPORTED),
         }
     }
@@ -798,6 +843,20 @@ impl Translator<'_> {
         Ok((Value::new(var, self.binding_type(var)), setup))
     }
 
+    fn native_index_assignment(&self, base: &Value, key: &Value, value: &Value) -> Result<String> {
+        if base.ty == Ty::Map && key.ty == Ty::String {
+            // PHP associative writes can add a key to an inferred record.
+            return Ok(format!(
+                "{}.insert({}, {})",
+                base.wrap(90),
+                key.code,
+                value.code
+            ));
+        }
+        let target = self.write_index(base, key)?;
+        Ok(format!("{} = {}", target.code, value.code))
+    }
+
     fn legacy_offset_write(
         &mut self,
         var: &str,
@@ -807,19 +866,13 @@ impl Translator<'_> {
     ) -> Result<String> {
         let (mut base, setup) = self.legacy_write_root(var)?;
         for (i, key) in keys.iter().rev().enumerate() {
-            if !append && i + 1 == keys.len() && base.ty == Ty::Map && key.ty == Ty::String {
-                return Ok(with_write_setup(
-                    &setup,
-                    format!("{}.insert({}, {})", base.wrap(90), key.code, value.code),
-                ));
+            if !append && i + 1 == keys.len() {
+                let write = self.native_index_assignment(&base, key, value)?;
+                return Ok(with_write_setup(&setup, write));
             }
             base = self.write_index(&base, key)?;
         }
-        let write = if append {
-            format!("{}.push({})", base.wrap(90), value.code)
-        } else {
-            format!("{} = {}", base.code, value.code)
-        };
+        let write = format!("{}.push({})", base.wrap(90), value.code);
         Ok(with_write_setup(&setup, write))
     }
 
@@ -979,16 +1032,22 @@ impl Translator<'_> {
             let var = name(raw);
             self.write_counter(&var);
             if self.uses_local_slot(&var) {
-                let helper = if increment { "inc" } else { "dec" };
+                let value = match (self.wp72(), increment) {
+                    (true, true) => format!("php::inc({})", target.code),
+                    (true, false) => format!("php::dec({})", target.code),
+                    (false, true) => format!("php::add({}, 1)", target.code),
+                    (false, false) => format!("php::sub({}, 1)", target.code),
+                };
                 self.assign_type(&var, target.ty);
-                return Ok(self.store_local(&var, &format!("php::{helper}({})", target.code)));
+                return Ok(self.store_local(&var, &value));
             }
             if target.ty == Ty::Number {
                 let helper = if increment { "add" } else { "sub" };
                 return Ok(format!("{0} = php::{helper}({0}, 1)", target.code));
             }
         }
-        if matches!(ungroup(operand), Expression::ArrayAccess(_))
+        if self.wp72()
+            && matches!(ungroup(operand), Expression::ArrayAccess(_))
             && let Ok(OffsetPath { root, keys, path }) = self.offset_path(operand)
         {
             let mut receiver = self.binding_shape(&root);
@@ -1128,7 +1187,7 @@ impl Translator<'_> {
             None => 1,
         };
         let code_depth = self.controls.len();
-        if explicit || level > code_depth {
+        if self.wp72() && (explicit || level > code_depth) {
             let entry_shapes = code_depth
                 .checked_sub(level)
                 .and_then(|target| self.controls.get(target))
@@ -1257,9 +1316,11 @@ impl Translator<'_> {
         let mut code = String::new();
         let indent = "    ".repeat(depth);
         for var in hoisted {
-            let incoming = self.local_value(var.clone(), true)?.write_shape;
+            if self.wp72() {
+                let incoming = self.local_value(var.clone(), true)?.write_shape;
+                self.write_shapes.insert(var.clone(), incoming);
+            }
             code.push_str(&format!("let mut {var}: Any = {var} ?? None;\n{indent}"));
-            self.write_shapes.insert(var.clone(), incoming);
             self.declared.insert(var);
         }
         if depth == 1

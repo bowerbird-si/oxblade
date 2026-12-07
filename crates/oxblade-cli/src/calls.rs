@@ -414,7 +414,8 @@ impl Translator<'_> {
         };
         // Filament's Action getter returns an array by value. The
         // registered view-model method has the same outer-array contract.
-        let extra_attributes = normal == "get_extra_attributes"
+        let extra_attributes = self.wp72()
+            && normal == "get_extra_attributes"
             && args.is_empty()
             && direct(ungroup(object)).is_some_and(|raw| name(raw) == "action")
             && receiver.ty == Ty::Unknown;
@@ -673,7 +674,8 @@ impl Translator<'_> {
                 let subject = if let [field] = args
                     && field.ty == Ty::String
                 {
-                    let helper = if receiver.write_shape.member(None).proven_plain() {
+                    let helper = if self.wp72() && receiver.write_shape.member(None).proven_plain()
+                    {
                         "php::data_get"
                     } else {
                         "data_get"
@@ -1179,7 +1181,8 @@ impl Translator<'_> {
                 return Ok(method_value(list, "rev", &[], Ty::List).with_write_shape(shape));
             }
             ("array_reverse", [array])
-                if array.write_shape.proven_plain()
+                if self.wp72()
+                    && array.write_shape.proven_plain()
                     && (matches!(array.ty, Ty::Array | Ty::Map)
                         || array.write_shape.array_or_empty) =>
             {
@@ -1233,7 +1236,8 @@ impl Translator<'_> {
                 ));
             }
             ("data_get", [target, path] | [target, path, _])
-                if target.write_shape.proven_plain()
+                if self.wp72()
+                    && target.write_shape.proven_plain()
                     && args
                         .get(2)
                         .is_none_or(|value| value.write_shape.proven_plain())

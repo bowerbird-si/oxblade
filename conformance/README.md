@@ -102,8 +102,9 @@ render differences.
 ## Generated numeric differential
 
 `numeric-differential.py` generates 23,566 small templates from a fixed seed. It
-compares pending markers per input file against the v0.3.3 migrator and renders
-every clean current migration against PHP 8.4. A render error is a mismatch.
+compares pending markers against the pinned main migrator. Object-bearing
+templates must match main byte-for-byte. The remaining clean migrations
+must render and match PHP 8.4, and a render error is a mismatch.
 Generated components explicitly initialize local arrays that the harness never
 supplies. Fixtures for unproven caller writes separately pin the v0.3.3 render
 error and converted source. The 87 numeric and flow families include PHP and
@@ -128,21 +129,18 @@ and computed destructures from variables, lookups, match arms and fallbacks.
 The matrix runs the PHP oracle even for pending conversions and expects the
 exact deprecation for false-to-array writes. It reports marker increases
 separately because an older clean result is not proof of correct output.
-The named round-5, round-6 and round-7 regression cases must convert cleanly.
-The deep multibyte byte write must stay pending.
-The matrix crosses newly enabled value paths with empty collections, nonempty
-collections and model-like objects. Its 75 explicit compatibility rows check
-the original marker count or compare the release and current render outcomes,
-including the diagnostic on a visible failure. Ordinary clean migrations
-still have to render and match PHP.
+The named plain round-5, round-6 and round-7 regression cases must convert
+cleanly. The deep multibyte byte write stays pending. The 75 explicit
+object-source probes exercise the same whole-template fallback as the
+object-bearing cases elsewhere in the seed.
 
 
-Build the v0.3.3 and current CLI executables in separate Cargo target directories.
+Build the pinned main and current CLI executables in separate Cargo target directories.
 Build the `oxblade-conformance` corpus example with the `render` feature, then run:
 
 ```sh
 python3 -B conformance/numeric-differential.py \
-  --baseline target/release-033/debug/oxblade \
+  --main target/main-baseline/debug/oxblade \
   --current target/debug/oxblade \
   --renderer target/debug/examples/corpus \
   --work-dir target
@@ -150,7 +148,11 @@ python3 -B conformance/numeric-differential.py \
 
 Override the seed with `--seed 0x89D` or `--seed 0xD170` to exercise different
 orders of the same matrix.
-A successful run with the default seed and
+Run `object-differential.py --main … --current … --work-dir target`
+to compare compiled migration text, skeletons and diagnostics across all
+conformance fixtures.
+
+A successful run with the default seed, a v0.3.3 `--baseline` binary, and
 `--write-regression crates/oxblade-cli/tests/fixtures/wp67-numeric-regressions.json`
 refreshes the fixed 300-case subset. The normal CLI test suite checks the stored
 PHP bytes, the per-file pending budgets, and the static checker without running PHP.

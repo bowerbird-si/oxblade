@@ -24,6 +24,8 @@ pub(crate) struct Report {
 
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct FileReport {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) object_fallback: bool,
     pub(crate) file: String,
     pub(crate) converted: usize,
     pub(crate) pending: usize,

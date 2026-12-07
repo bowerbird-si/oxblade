@@ -204,7 +204,13 @@ pub(crate) fn data_get<'a>(
     limits: CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
     limits.charge_work(path.len())?;
-    data_get_segments(value, &path.split('.').collect::<Vec<_>>(), depth, limits)
+    data_get_path(
+        value,
+        &path.split('.').collect::<Vec<_>>(),
+        depth,
+        limits,
+        false,
+    )
 }
 
 pub(crate) fn data_get_segments<'a>(
@@ -213,11 +219,22 @@ pub(crate) fn data_get_segments<'a>(
     depth: usize,
     limits: CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
+    data_get_path(value, path, depth, limits, true)
+}
+
+fn data_get_path<'a>(
+    value: &Value<'a>,
+    path: &[&str],
+    depth: usize,
+    limits: CallLimits<'_>,
+    strict_endpoints: bool,
+) -> Result<Option<Value<'a>>> {
     fn descend<'a>(
         value: &Value<'a>,
         path: &[&str],
         depth: usize,
         limits: CallLimits<'_>,
+        strict_endpoints: bool,
     ) -> Result<Option<Value<'a>>> {
         let mut current = Cow::Borrowed(value);
         for (i, segment) in path.iter().enumerate() {
@@ -228,7 +245,8 @@ pub(crate) fn data_get_segments<'a>(
                     let flatten = rest.contains(&"*");
                     let mut found = Vec::new();
                     for child in values(&current, limits)? {
-                        let hit = descend(&child, rest, depth, limits)?.unwrap_or(Value::Null);
+                        let hit = descend(&child, rest, depth, limits, strict_endpoints)?
+                            .unwrap_or(Value::Null);
                         if !flatten {
                             found.push(hit);
                         } else if is_collection(&hit) {
@@ -238,7 +256,7 @@ pub(crate) fn data_get_segments<'a>(
                     return Ok(Some(Value::List(found)));
                 }
                 "*" => return Ok(None),
-                "{first}" | "{last}" if !is_collection(&current) => {
+                "{first}" | "{last}" if strict_endpoints && !is_collection(&current) => {
                     // Laravel's Arr::from rejects a scalar when resolving
                     // these selectors, even when a default was supplied.
                     return Err(error("data_get endpoint selectors require an array"));
@@ -255,7 +273,7 @@ pub(crate) fn data_get_segments<'a>(
         limits.charge_copy(&current)?;
         Ok(Some(current.scalar()))
     }
-    descend(value, path, depth, limits)
+    descend(value, path, depth, limits, strict_endpoints)
 }
 
 pub(super) fn get_path<'a>(

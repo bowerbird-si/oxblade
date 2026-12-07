@@ -9,6 +9,7 @@ mod lang;
 mod lang_parser;
 mod merge;
 mod migration;
+mod object_sources;
 mod php;
 mod proxies;
 mod reader;

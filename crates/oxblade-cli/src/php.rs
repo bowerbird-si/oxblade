@@ -185,7 +185,7 @@ impl Ty {
 pub(crate) struct Issue(pub(crate) &'static str, pub(crate) &'static str);
 pub(crate) type Result<T> = std::result::Result<T, Issue>;
 /// Validate paths in generated code, skipping quoted literals.
-pub(crate) fn check_php_calls(code: &str) -> Result<()> {
+fn check_php_calls(code: &str, wp72: bool) -> Result<()> {
     let source = code.as_bytes();
     let mut at = 0;
     while let Some(&next) = source.get(at) {
@@ -212,7 +212,21 @@ pub(crate) fn check_php_calls(code: &str) -> Result<()> {
             let open = source[end..]
                 .iter()
                 .find(|byte| !byte.is_ascii_whitespace());
-            if open == Some(&b'(') && !oxblade::library::has_php_function(&code[at..end]) {
+            let function = &code[at..end];
+            if open == Some(&b'(')
+                && (!oxblade::library::has_php_function(function)
+                    || !wp72
+                        && matches!(
+                            function,
+                            "php::inc"
+                                | "php::dec"
+                                | "php::array_set"
+                                | "php::array_append"
+                                | "php::data_get"
+                                | "php::destructure_get"
+                                | "php::array_reverse"
+                        ))
+            {
                 return Err(Issue(
                     "php-function",
                     "map the PHP call in [helpers] or pass its result from the view model. The oxblade runtime does not provide this function",
@@ -645,6 +659,7 @@ pub(crate) struct BindingWidening {
 }
 
 pub(crate) struct Translator<'a> {
+    pub(crate) object_bearing: bool,
     pub(crate) config: &'a Config,
     pub(crate) variables: BTreeMap<String, Ty>,
     pub(crate) write_shapes: BTreeMap<String, WriteShape>,
@@ -774,8 +789,9 @@ pub(crate) fn direct<'a>(e: &Expression<'a>) -> Option<&'a str> {
 }
 
 impl<'a> Translator<'a> {
-    pub(crate) fn new(config: &'a Config) -> Self {
+    pub(crate) fn new(config: &'a Config, object_bearing: bool) -> Self {
         Self {
+            object_bearing,
             config,
             variables: config.types.clone(),
             write_shapes: BTreeMap::new(),
@@ -800,6 +816,15 @@ impl<'a> Translator<'a> {
             source: "",
             origin: 0,
         }
+    }
+
+    /// Enable WP72's new lowerings only when the classifier found no object sources.
+    pub(crate) fn wp72(&self) -> bool {
+        !self.object_bearing
+    }
+
+    pub(crate) fn check_php_calls(&self, code: &str) -> Result<()> {
+        check_php_calls(code, self.wp72())
     }
 
     pub(crate) fn raw(&self, node: &impl HasSpan) -> &'a str {
@@ -1594,7 +1619,7 @@ impl<'a> Translator<'a> {
                 }
             }
             Spaceship(_) => {
-                if !left.write_shape.is_plain() || !right.write_shape.is_plain() {
+                if self.wp72() && (!left.write_shape.is_plain() || !right.write_shape.is_plain()) {
                     return Ok(Value::new(
                         format!("{}.cmp({}) as i8", left.wrap(90), right.code),
                         Ty::Int,
@@ -1625,8 +1650,7 @@ impl<'a> Translator<'a> {
                 }
                 let op = self.raw(&b.operator);
                 if (left.ty != right.ty || !matches!(left.ty, Ty::Int | Ty::Float))
-                    && left.write_shape.is_plain()
-                    && right.write_shape.is_plain()
+                    && (!self.wp72() || left.write_shape.is_plain() && right.write_shape.is_plain())
                 {
                     return Ok(Value::new(
                         format!("php::rel('{op}', {}, {})", left.code, right.code),

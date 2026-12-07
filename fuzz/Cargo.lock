@@ -713,6 +713,7 @@ dependencies = [
  "mago-database",
  "mago-span",
  "mago-syntax",
+ "mago-syntax-core",
  "oxblade",
  "serde",
  "serde_json",
