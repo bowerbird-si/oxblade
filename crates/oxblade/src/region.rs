@@ -258,8 +258,30 @@ impl RegionEntry {
         state: &RegionState,
         request: &RequestContext<'a>,
     ) -> Result<String> {
-        self.prepare(environment, selection, state, request, false)
+        self.prepare(environment, selection, state, request, false, None)
             .map(crate::engine::PreparedResponse::into_clean_text)
+    }
+
+    /// Consumes the opaque entry and renders only the selected region with top-level native values.
+    #[doc(hidden)]
+    pub fn __adapter_render_with_top_level<'a, L: Loader>(
+        self,
+        environment: &Environment<L>,
+        selection: &RegionSelection,
+        state: &RegionState,
+        top_level: ValueMap<'a>,
+        request: &RequestContext<'a>,
+    ) -> Result<String> {
+        let top_level = crate::value::check_owned_layer(top_level)?;
+        self.prepare(
+            environment,
+            selection,
+            state,
+            request,
+            false,
+            Some(top_level),
+        )
+        .map(crate::engine::PreparedResponse::into_clean_text)
     }
 
     /// Prepares a precharged selected region for an explicit HTTP response.
@@ -271,7 +293,28 @@ impl RegionEntry {
         state: &RegionState,
         request: &RequestContext<'a>,
     ) -> Result<crate::engine::PreparedResponse> {
-        self.prepare(environment, selection, state, request, true)
+        self.prepare(environment, selection, state, request, true, None)
+    }
+
+    /// Prepares a precharged selected region for an explicit HTTP response with top-level native values.
+    #[doc(hidden)]
+    pub fn __adapter_prepare_response_with_top_level<'a, L: Loader>(
+        self,
+        environment: &Environment<L>,
+        selection: &RegionSelection,
+        state: &RegionState,
+        top_level: ValueMap<'a>,
+        request: &RequestContext<'a>,
+    ) -> Result<crate::engine::PreparedResponse> {
+        let top_level = crate::value::check_owned_layer(top_level)?;
+        self.prepare(
+            environment,
+            selection,
+            state,
+            request,
+            true,
+            Some(top_level),
+        )
     }
 
     /// Enters a precharged selected region to produce deferred marker sites.
@@ -292,6 +335,32 @@ impl RegionEntry {
             .map(crate::engine::PreparedResponse::into_marked)
     }
 
+    /// Enters a precharged selected region with top-level native values to produce deferred marker sites.
+    #[doc(hidden)]
+    pub fn __adapter_render_marked_with_top_level<'a, L: Loader>(
+        self,
+        environment: &Environment<L>,
+        selection: &RegionSelection,
+        state: &RegionState,
+        top_level: ValueMap<'a>,
+        request: &RequestContext<'a>,
+    ) -> Result<crate::MarkedHtml> {
+        let top_level = crate::value::check_owned_layer(top_level)?;
+        if environment.is_plain_text() {
+            return Err(crate::library::fault(
+                "cannot render marked HTML in plain text",
+            ));
+        }
+        self.__adapter_prepare_response_with_top_level(
+            environment,
+            selection,
+            state,
+            top_level,
+            request,
+        )
+        .map(crate::engine::PreparedResponse::into_marked)
+    }
+
     fn prepare<'a, L: Loader>(
         self,
         environment: &Environment<L>,
@@ -299,6 +368,7 @@ impl RegionEntry {
         state: &RegionState,
         request: &RequestContext<'a>,
         response: bool,
+        top_level: Option<ValueMap<'a>>,
     ) -> Result<crate::engine::PreparedResponse> {
         if request.budget.is_none() {
             return Err(Error::new(
@@ -308,7 +378,8 @@ impl RegionEntry {
             ));
         }
         let budget = self.request_budget(request)?;
-        environment.prepare_precharged_region(selection, state, request, budget, response)
+        environment
+            .prepare_precharged_region(selection, state, request, budget, response, top_level)
     }
 }
 
@@ -852,6 +923,7 @@ impl<L: Loader> Environment<L> {
         request: &RequestContext<'a>,
         budget: RenderBudget,
         response: bool,
+        top_level: Option<ValueMap<'a>>,
     ) -> Result<crate::engine::PreparedResponse> {
         let mut limits = self.limits();
         limits.expansion = limits
@@ -860,7 +932,7 @@ impl<L: Loader> Environment<L> {
             .ok_or_else(|| LimitDiagnostic::Expansion.error(None))?;
         let budget = self.render_budget(Some(&budget.with_ceiling(limits)), limits);
         let request = RegionEntry::copy_request(request, budget)?;
-        let renderer = Renderer::new(self, &request);
+        let renderer = Renderer::new(self, &request).with_top_level(top_level);
         let renderer = if response {
             renderer.response_mode()?
         } else {

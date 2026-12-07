@@ -261,6 +261,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 self.budget.clone(),
             )
             .retain_shared_layers(Some(0));
+        if mode == RegionMode::Standalone
+            && let Some(top_level) = self.top_level.take()
+        {
+            eval = eval.with_top_level(top_level)?;
+        }
         let regions = owner
             .regions(mode == RegionMode::Inline)
             .ok_or_else(invalid_selection)?;

@@ -18,6 +18,7 @@ const BOUNDARIES: &[(&str, &str, usize)] = &[
     (ENGINE, ".render_layers(", 1),
     (ENGINE, ".render_marked_layers(", 1),
     (ENGINE, ".__adapter_render_layers_with_top_level(", 1), // Explicit caller-supplied top-level native values (#100).
+    (ENGINE, ".__adapter_render_marked_layers_with_top_level(", 1), // Explicit caller-supplied top-level native values on marked views.
     (ENGINE, ".render_layers_without_bound_region_selections(", 1),
     (ENGINE, ".with_html(", 1), // Reserved mail transport marker, not a local.
     ("trust.rs", ".with_html(", 1), // Reserved provenance marker, not a local.
@@ -45,8 +46,9 @@ const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
         ENGINE,
         "render_template",
         // Audited: enters RouteAliasScope (#120), handles RenderMode::Marked (#130), and passes caller-supplied
-        // top_level values to __adapter_render_layers_with_top_level (#100) without injecting adapter-owned keys.
-        "1f8fd5fb5890a160d9cfcf850e18e7e31d2716f61a8bc84147907a89bfc19fee",
+        // top_level values to __adapter_render_layers_with_top_level, __adapter_render_marked_layers_with_top_level,
+        // and RegionEntry::__adapter_*_with_top_level without injecting adapter-owned keys.
+        "f0b6de8e3dd4d7a04282f93dba80b68a7584e57c1d2490a7f104fbd806e231cb",
     ),
     (
         ENGINE,

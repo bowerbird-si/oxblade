@@ -30,9 +30,11 @@ pub use finder::FinderLoader;
 pub use nested::{
     RenderedView, check_region_selection, check_region_selection_with_budget,
     remint_region_selection, remint_region_selection_with_budget,
-    render_region_marked_with_request, render_region_response_with_request,
-    render_region_with_request, render_view_marked_with_request, render_view_with_request,
-    render_view_with_request_and_values,
+    render_region_marked_with_request, render_region_marked_with_request_and_values,
+    render_region_response_with_request, render_region_response_with_request_and_values,
+    render_region_with_request, render_region_with_request_and_values,
+    render_view_marked_with_request, render_view_marked_with_request_and_values,
+    render_view_with_request, render_view_with_request_and_values,
 };
 pub use packages::{BladeExtensions, register_blade_extensions, try_register_blade_extensions};
 pub use provider::{BladeServiceProvider, InjectedServices};

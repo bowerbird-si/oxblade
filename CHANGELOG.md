@@ -6,6 +6,14 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Added
+
+- Add `oxblade_laravel::render_view_marked_with_request_and_values`,
+  `render_region_with_request_and_values`, `render_region_marked_with_request_and_values`, and
+  `render_region_response_with_request_and_values` so marked view mounts and selected region/island
+  re-renders can pass top-level native values (such as `AttributeBag`) without leaking into nested
+  views, components, or inline regions.
+
 ## [0.3.6] - 2026-12-07
 
 ### Added

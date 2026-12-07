@@ -489,6 +489,7 @@ impl BladeEngine {
         config: &Config,
         selected: SelectedRegion<'_, '_>,
         mode: RenderMode,
+        native_values: Option<ValueMap<'static>>,
     ) -> laravel::Result<RenderProduct> {
         let loader = FinderLoader::without_root(
             finder,
@@ -514,7 +515,7 @@ impl BladeEngine {
             framework: None,
             replay: None,
             inherited_budget: None,
-            native_values: None,
+            native_values,
             capture: None,
             selected: Some(selected),
             bind_region_selections: true,
@@ -876,22 +877,63 @@ impl BladeEngine {
             facts
                 .set(prepared)
                 .map_err(|_| fault("Blade helper facts are already prepared"))?;
+            let top_level = native_values
+                .filter(|values| !values.is_empty())
+                .map(oxblade::value::__rebind_static_layer)
+                .transpose()
+                .map_err(diagnose)?;
             if mode == RenderMode::Marked {
-                return selected
-                    .entry
-                    .render_marked(&env, selected.selection, selected.state, &request)
+                let marked = match top_level {
+                    Some(top_level) => selected.entry.__adapter_render_marked_with_top_level(
+                        &env,
+                        selected.selection,
+                        selected.state,
+                        top_level,
+                        &request,
+                    ),
+                    None => selected.entry.render_marked(
+                        &env,
+                        selected.selection,
+                        selected.state,
+                        &request,
+                    ),
+                };
+                return marked
                     .map(RenderProduct::Marked)
                     .map_err(|error| diagnose(error).into());
             }
             let rendered = if mode == RenderMode::Response {
-                selected
-                    .entry
-                    .__adapter_prepare_response(&env, selected.selection, selected.state, &request)
-                    .and_then(response_body_text)
+                match top_level {
+                    Some(top_level) => selected.entry.__adapter_prepare_response_with_top_level(
+                        &env,
+                        selected.selection,
+                        selected.state,
+                        top_level,
+                        &request,
+                    ),
+                    None => selected.entry.__adapter_prepare_response(
+                        &env,
+                        selected.selection,
+                        selected.state,
+                        &request,
+                    ),
+                }
+                .and_then(response_body_text)
             } else {
-                selected
-                    .entry
-                    .render(&env, selected.selection, selected.state, &request)
+                match top_level {
+                    Some(top_level) => selected.entry.__adapter_render_with_top_level(
+                        &env,
+                        selected.selection,
+                        selected.state,
+                        top_level,
+                        &request,
+                    ),
+                    None => {
+                        selected
+                            .entry
+                            .render(&env, selected.selection, selected.state, &request)
+                    }
+                }
             }
             .map_err(diagnose)?;
             return Ok(output(Html::raw(rendered)));
@@ -1012,9 +1054,15 @@ impl BladeEngine {
             if plain_text || mail != MailFormat::Html || operation.is_some() {
                 return Err(diagnose(fault("this view cannot produce marked HTML")).into());
             }
-            let marked = env
-                .render_marked_layers(name, layers, &request, block)
-                .map_err(diagnose)?;
+            let marked = if let Some(values) = native_values.filter(|values| !values.is_empty()) {
+                let top_level = oxblade::value::__rebind_static_layer(values).map_err(diagnose)?;
+                env.__adapter_render_marked_layers_with_top_level(
+                    name, layers, top_level, &request, block,
+                )
+            } else {
+                env.render_marked_layers(name, layers, &request, block)
+            }
+            .map_err(diagnose)?;
             #[cfg(feature = "mail")]
             if status.used_mail_layout.get() && block.is_none() {
                 return Err(

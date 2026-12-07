@@ -179,6 +179,27 @@ pub fn render_view_with_request_and_values(
     render_explicit_view(view, request, RenderMode::Value, Some(values))?.value()
 }
 
+/// Renders a named Blade view with top-level native values and deferred response marker sites.
+///
+/// Combines [`render_view_marked_with_request`] and [`render_view_with_request_and_values`]:
+/// supplied native values (such as an [`oxblade::attributes::AttributeBag`]) are layered over the
+/// view's JSON data strictly for this top-level render while recording deferred response marker
+/// sites when registered and requested.
+///
+/// # Errors
+///
+/// Returns the same errors as [`render_view_marked_with_request`], or a render error if a supplied
+/// native value exceeds the owned-data depth limit.
+pub fn render_view_marked_with_request_and_values(
+    view: &View,
+    request: &RequestContext<'_>,
+    values: ValueMap<'static>,
+) -> laravel::Result<MarkedHtml> {
+    let values = oxblade::value::__check_owned_layer(values)
+        .map_err(|error| TemplateError::new(&error.message, view.name()).caused_by(error))?;
+    render_explicit_view(view, request, RenderMode::Marked, Some(values))?.marked()
+}
+
 fn render_explicit_view(
     view: &View,
     request: &RequestContext<'_>,
@@ -236,7 +257,29 @@ pub fn render_region_with_request(
     state: &RegionState,
     request: &RequestContext<'_>,
 ) -> laravel::Result<RenderedView> {
-    render_selected(selection, state, request, RenderMode::Value)?.value()
+    render_selected(selection, state, request, RenderMode::Value, None)?.value()
+}
+
+/// Renders only the selected region as a marker-free value with top-level native values.
+///
+/// Works like [`render_region_with_request`], layering supplied native values (such as an
+/// [`oxblade::attributes::AttributeBag`]) over the region callback's body scope for this selected
+/// region only. Nested `@include`s, components, layouts, and nested inline regions do not
+/// implicitly inherit these values unless passed explicitly.
+///
+/// # Errors
+///
+/// Returns the same errors as [`render_region_with_request`], or a render error if a supplied
+/// native value exceeds the owned-data depth limit.
+pub fn render_region_with_request_and_values(
+    selection: &RegionSelection,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+    values: ValueMap<'static>,
+) -> laravel::Result<RenderedView> {
+    let values = oxblade::value::__check_owned_layer(values)
+        .map_err(|error| TemplateError::new(&error.message, "<Blade region>").caused_by(error))?;
+    render_selected(selection, state, request, RenderMode::Value, Some(values))?.value()
 }
 
 /// Renders the selected region with deferred response marker sites.
@@ -249,7 +292,26 @@ pub fn render_region_marked_with_request(
     state: &RegionState,
     request: &RequestContext<'_>,
 ) -> laravel::Result<MarkedHtml> {
-    render_selected(selection, state, request, RenderMode::Marked)?.marked()
+    render_selected(selection, state, request, RenderMode::Marked, None)?.marked()
+}
+
+/// Renders the selected region with top-level native values and deferred response marker sites.
+///
+/// Combines [`render_region_marked_with_request`] and [`render_region_with_request_and_values`].
+///
+/// # Errors
+///
+/// Returns the same errors as [`render_region_marked_with_request`], or a render error if a
+/// supplied native value exceeds the owned-data depth limit.
+pub fn render_region_marked_with_request_and_values(
+    selection: &RegionSelection,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+    values: ValueMap<'static>,
+) -> laravel::Result<MarkedHtml> {
+    let values = oxblade::value::__check_owned_layer(values)
+        .map_err(|error| TemplateError::new(&error.message, "<Blade region>").caused_by(error))?;
+    render_selected(selection, state, request, RenderMode::Marked, Some(values))?.marked()
 }
 
 /// Renders the selected region as a terminal HTTP response, not an HTML value.
@@ -266,7 +328,42 @@ pub fn render_region_response_with_request(
 ) -> laravel::Result<laravel::http::Response> {
     use laravel::http::IntoResponse as _;
     Ok(
-        match render_selected(selection, state, request, RenderMode::Response)?.value()? {
+        match render_selected(selection, state, request, RenderMode::Response, None)?.value()? {
+            RenderedView::Html(html) => html.into_response(),
+            RenderedView::PlainText(text) => text.into_response(),
+        },
+    )
+}
+
+/// Renders the selected region as a terminal HTTP response with top-level native values.
+///
+/// Combines [`render_region_response_with_request`] and [`render_region_with_request_and_values`]:
+/// supplied native values are visible only to the selected region's body while preserving response
+/// instrumentation and marker finalization.
+///
+/// # Errors
+///
+/// Returns the same errors as [`render_region_response_with_request`], or a render error if a
+/// supplied native value exceeds the owned-data depth limit.
+pub fn render_region_response_with_request_and_values(
+    selection: &RegionSelection,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+    values: ValueMap<'static>,
+) -> laravel::Result<laravel::http::Response> {
+    use laravel::http::IntoResponse as _;
+    let values = oxblade::value::__check_owned_layer(values)
+        .map_err(|error| TemplateError::new(&error.message, "<Blade region>").caused_by(error))?;
+    Ok(
+        match render_selected(
+            selection,
+            state,
+            request,
+            RenderMode::Response,
+            Some(values),
+        )?
+        .value()?
+        {
             RenderedView::Html(html) => html.into_response(),
             RenderedView::PlainText(text) => text.into_response(),
         },
@@ -278,6 +375,7 @@ fn render_selected(
     state: &RegionState,
     request: &RequestContext<'_>,
     mode: RenderMode,
+    values: Option<ValueMap<'static>>,
 ) -> laravel::Result<RenderProduct> {
     require_application()?;
     let config = laravel::config();
@@ -306,6 +404,7 @@ fn render_selected(
             entry,
         },
         mode,
+        values,
     )
 }
 

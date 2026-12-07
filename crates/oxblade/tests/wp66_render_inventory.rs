@@ -19,13 +19,13 @@ fn render_entry(signature: &Signature) -> bool {
     let name = signature.ident.to_string();
     name.starts_with("render")
         || name.starts_with("__adapter_render")
+        || name.starts_with("__adapter_prepare")
         || matches!(
             name.as_str(),
             "nest"
                 | "fragments"
                 | "fragments_if"
                 | "markdown_mail"
-                | "__adapter_prepare_response"
                 | "__adapter_finalize_response"
                 | "into_response"
                 | "into_response_with_extension"

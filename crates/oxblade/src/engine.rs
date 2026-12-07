@@ -1246,6 +1246,31 @@ impl<L: Loader> Environment<L> {
         })
     }
 
+    /// Renders a marked view with additional native values visible only to the top-level view.
+    #[doc(hidden)]
+    pub fn __adapter_render_marked_layers_with_top_level<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        top_level: ValueMap<'a>,
+        request: &RequestContext<'a>,
+        fragment: Option<&str>,
+    ) -> Result<crate::extend::MarkedHtml> {
+        let top_level = crate::value::check_owned_layer(top_level)?;
+        if self.is_plain_text() {
+            return Err(crate::library::fault(
+                "cannot render marked HTML in plain text",
+            ));
+        }
+        self.with_view_layers(name, layers, request, |renderer, layers| {
+            renderer
+                .response_mode()?
+                .with_top_level(Some(top_level))
+                .render_prepared(name, layers, fragment)
+                .map(PreparedResponse::into_marked)
+        })
+    }
+
     /// Prepares a terminal response with the request's structural options.
     ///
     /// Use [`__adapter_finalize_response`] at an explicit HTTP boundary. Use

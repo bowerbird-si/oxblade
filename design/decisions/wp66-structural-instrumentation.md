@@ -961,9 +961,13 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade-laravel/src/engine.rs markdown_mail` | Setup or non-template output |
 | `crates/oxblade-laravel/src/nested.rs <Engine for RegisteredBlade>::render` | Delegates to the framework engine |
 | `crates/oxblade-laravel/src/nested.rs render_region_marked_with_request` | Typed selected-region emitter |
+| `crates/oxblade-laravel/src/nested.rs render_region_marked_with_request_and_values` | Typed selected-region emitter |
 | `crates/oxblade-laravel/src/nested.rs render_region_response_with_request` | Explicit response boundary |
+| `crates/oxblade-laravel/src/nested.rs render_region_response_with_request_and_values` | Explicit response boundary |
 | `crates/oxblade-laravel/src/nested.rs render_region_with_request` | Clean value |
+| `crates/oxblade-laravel/src/nested.rs render_region_with_request_and_values` | Clean value |
 | `crates/oxblade-laravel/src/nested.rs render_view_marked_with_request` | Typed view emitter |
+| `crates/oxblade-laravel/src/nested.rs render_view_marked_with_request_and_values` | Typed view emitter |
 | `crates/oxblade-laravel/src/nested.rs render_view_with_request` | Clean value |
 | `crates/oxblade-laravel/src/nested.rs render_view_with_request_and_values` | Clean value |
 | `crates/oxblade-laravel/src/pagination/integration.rs PaginationRuntime::render_links` | Clean value |
@@ -984,6 +988,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/check/diagnostics.rs render` | Setup or non-template output |
 | `crates/oxblade/src/engine.rs __adapter_prepare_response` | Adapter emitter (prepares a view response) |
 | `crates/oxblade/src/engine.rs __adapter_render_layers_with_top_level` | Clean value |
+| `crates/oxblade/src/engine.rs __adapter_render_marked_layers_with_top_level` | Typed view emitter |
 | `crates/oxblade/src/engine.rs render_budget` | Setup or non-template output |
 | `crates/oxblade/src/engine.rs render_fragment_layers` | Clean value |
 | `crates/oxblade/src/engine.rs render_fragments_if` | Clean value |
@@ -1007,6 +1012,9 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/extend/views.rs render_unless` | Clean value |
 | `crates/oxblade/src/extend/views.rs render_when` | Clean value |
 | `crates/oxblade/src/region.rs __adapter_prepare_response` | Adapter emitter (prepares a region response) |
+| `crates/oxblade/src/region.rs __adapter_prepare_response_with_top_level` | Adapter emitter (prepares a region response) |
+| `crates/oxblade/src/region.rs __adapter_render_marked_with_top_level` | Typed precharged region emitter |
+| `crates/oxblade/src/region.rs __adapter_render_with_top_level` | Clean value |
 | `crates/oxblade/src/region.rs render_body_marked` | Typed island-body emitter |
 | `crates/oxblade/src/region.rs render_body_plain` | Clean value |
 | `crates/oxblade/src/region.rs render_body` | Clean value |
