@@ -13,12 +13,18 @@ ROOT = HERE.parents[1]
 OUT = ROOT / "target/wp66-native"
 ORACLE = HERE / "native.php"
 
-# Every conditional opener and closer in the pinned precompiler, plus the
-# registered condition. Keep the matrix separate from random sample size.
-CONDITIONS = (
-    "if", "unless", "error", "isset", "empty", "auth", "guest", "switch",
-    "foreach", "forelse", "while", "for", "disk",
-)
+# Take the Cartesian-product inventories from the code that recognizes
+# them. "disk" is the custom condition installed by both oracle runners.
+REGISTERED_CONDITIONS = ("disk",)
+PORT = (ROOT / "crates/oxblade/src/lexer/structural/precompiler.rs").read_text()
+AST = (ROOT / "crates/oxblade/src/ast.rs").read_text()
+CONDITIONS = (*re.findall(r'b"([a-z]+)"', PORT.split("const OPEN:", 1)[1].split("];", 1)[0]),
+              *REGISTERED_CONDITIONS)
+BUILTINS = AST.split("pub(crate) fn builtin(", 1)[1].split("_ => return None", 1)[0]
+REGISTRY = (*re.findall(r'"([a-z]+)" => Self::', BUILTINS),
+            *(prefix + name for name in REGISTERED_CONDITIONS
+              for prefix in ("", "unless", "else", "end")))
+
 NAME_FAMILIES = {
     "name-suffix-digit": "2",
     "name-suffix-underscore": "_foo",
@@ -42,55 +48,85 @@ def directive_name_rows():
                             source = context.format("@" + variant + suffix + args)
                             yield family, source, source
 
+def marker_spellings():
+    for name in (*CONDITIONS, *("end" + name for name in CONDITIONS), "break", "continue"):
+        for variant in dict.fromkeys(name_variants(name)):
+            for at in ("@", "@@"):
+                yield at + variant + ("(true)" if name == "empty" else "")
+
+
 def argument_site_rows():
-    # Keep lexical coverage independent of whether the two engines allow
-    # arguments on this directive (e.g. @endif) or can render it standalone.
-    ast = (ROOT / "crates/oxblade/src/ast.rs").read_text()
-    builtins = ast.split("pub(crate) fn builtin(", 1)[1].split("_ => return None", 1)[0]
-    names = re.findall(r'"([a-z]+)" => Self::', builtins)
-    names += ["disk", "unlessdisk", "elsedisk", "enddisk"]
-    for outer in names:
-        for inner in (*CONDITIONS, *("end" + name for name in CONDITIONS), "break", "continue"):
-            for args in ("('@{}')", "(nested('@{}', ')'))"):
-                statement = "@" + outer + args.format(inner)
-                for context in ("{}|Z", "@{}|Z", '<b title="{}">Z</b>'):
-                    source = context.format(statement)
+    # Keep lexical coverage independent of the two runtimes' argument and
+    # nesting grammars. Check both raw rewrites even for invalid templates.
+    for outer in REGISTRY:
+        contexts = ["{}|Z", "@{}|Z", '<b title="{}">Z</b>']
+        if outer == "endverbatim":
+            contexts.append("@verbatim V {}|Z")
+        elif outer == "verbatim":
+            contexts.append("{} V @endverbatim|Z")
+        for inner in marker_spellings():
+            for context in contexts:
+                for probe in (f"@{outer}('{inner}')", f"@{outer}(nested('{inner}', ')'))",
+                              f"@{outer}(true){inner}", f"@{outer}{inner}"):
+                    source = context.format(probe)
                     yield "directive-argument-site", source, source
 
+
 def directive_argument_rows():
-    # Executable pairs for argument forms shared by both engines. In
-    # contrast to the site matrix, these exercise the lexer-to-AST
-    # projection and require actual matching stock output.
-    expected_forms = (
-        "@json('{d}')", "@js('{d}')", "@method('{d}')",
-        "@class(['{d}'])", "@style(['{d}'])",
-        *("@"+name+"('{d}' == '{d}')" for name in
-          ("checked", "selected", "disabled", "readonly", "required")),
-        "@yield('{d}', 'fallback')", "@stack('{d}')",
-        "@section('{d}','X')@yield('{d}')",
-        "@push('{d}')X @endpush|@stack('{d}')", "@prepend('{d}')X @endprepend|@stack('{d}')",
-        "@includeIf('{d}')", "@includeWhen(false,'{d}')", "@includeUnless(true,'{d}')",
-        "@if('{d}' == '{d}') A @endif",
-        "@unless('{d}' == '') A @endunless",
-        "@empty('{d}') A @endempty",
-        "@switch('{d}')@case('x')X @break @default Y @endswitch",
-        "@if(true) A @elseif('{d}' == '{d}') B @endif",
-        "@if(false) A @elseif('{d}' == '{d}') B @endif",
-        "@if(true) A @endif('{d}')",
-        "@if(false) A @endif('{d}')",
-        "@production A @endproduction('{d}')",
-        "@foreach(n in rows) A @endforeach('{d}')",
-        "@forelse(n in []) A @empty B @endforelse('{d}')",
-        "@switch('a')@case('a') A @case('{d}') B @endswitch('{d}')",
-        "@unlessdisk('{d}' == '') A @enddisk",
-        "@foreach(n in rows) A @continue('{d}' == '') B @endforeach",
-        "@foreach(n in rows) A @break('{d}' == '{d}') B @endforeach",
-    )
-    for name in CONDITIONS:
-        directive = "@" + name + ("(true)" if name == "empty" else "")
-        for form in expected_forms:
-            source = form.format(d=directive)
-            yield "directive-argument-open", source, source.replace("n in rows", "$rows as $n").replace("n in []", "[] as $n")
+    from argument_fixtures import ARGUMENTS, AFTER, AFTER_CLOSER, NON_PORTABLE
+    assert set(ARGUMENTS) | set(NON_PORTABLE) == set(REGISTRY)
+    assert not set(ARGUMENTS) & set(NON_PORTABLE)
+    assert set(AFTER) <= set(REGISTRY)
+    # Safe operands for real nested blocks, in Rust and PHP respectively.
+    # This map supplies syntax, not the inventory: adding a native opener
+    # without its fixture will fail instead of silently omitting rows.
+    operands = {
+        "if": ("true", "true"), "unless": ("false", "false"),
+        "error": ("'fixture'", "'fixture'"), "isset": ("a", "$a"),
+        "empty": ("[]", "[]"), "auth": ("'web'", "'web'"), "guest": ("'web'", "'web'"),
+        "switch": ("'a'", "'a'"), "foreach": ("n in rows", "$rows as $n"),
+        "forelse": ("n in rows", "$rows as $n"), "while": ("false", "false"),
+        "for": ("n in [1]", "$n = 0; $n < 1; $n++"), "disk": ("true", "true"),
+    }
+    assert set(operands) == set(CONDITIONS)
+    for name in REGISTRY:
+        for fixture in ARGUMENTS.get(name, ()):
+            for inner in marker_spellings():
+                yield (f"inside-{name}", *(source.replace("MARKER", inner) for source in fixture))
+        for fixture in AFTER.get(name, ()):
+            for inner in marker_spellings():
+                if inner.startswith("@@"):
+                    yield (f"after-escaped-{name}", *(source.replace("MARKER", inner) for source in fixture))
+            for base in CONDITIONS:
+                for variant in dict.fromkeys(name_variants(base)):
+                    if base in REGISTERED_CONDITIONS and variant != base:
+                        # Both registries are case-sensitive for custom names.
+                        bodies = (f"@{variant}(true)",) * 2
+                    else:
+                        body = "@case('a') M " if base == "switch" else " M "
+                        if base == "forelse":
+                            body += "@empty E "
+                        bodies = tuple(f"@{variant}({arg}){body}@end{base}" for arg in operands[base])
+                    yield (f"after-open-{name}", *(source.replace("MARKER", fragment)
+                                                  for source, fragment in zip(fixture, bodies, strict=True)))
+        for fixture in AFTER_CLOSER.get(name, ()):
+            for base in CONDITIONS:
+                # The wrapper may not have ordinary output before its first case.
+                for variant in dict.fromkeys(name_variants("end" + base)):
+                    if base in REGISTERED_CONDITIONS and variant != "end" + base:
+                        wrapped = (source.replace("MARKER", "@" + variant) for source in fixture)
+                    else:
+                        indent = "@case('a')" if base == "switch" else ""
+                        # @forelse needs its @empty branch before the closer,
+                        # so place the host in the empty branch.
+                        indent += "@empty " if base == "forelse" else ""
+                        wrapper_operands = ("n in []", "[] as $n") if base == "forelse" else operands[base]
+                        wrapped = (
+                            f"@{base}({arg}){indent}" + source.replace("MARKER", "@" + variant)
+                            for source, arg in zip(fixture, wrapper_operands, strict=True)
+                        )
+                    yield f"after-close-{name}", *wrapped
+
 
 def rows_for(seed, n):
     if seed == "names":
@@ -262,13 +298,14 @@ ORACLE_TEMP = re.compile(r"(?<=/)(wp66-)[0-9a-f]{12}(?=/)")
 def normalize_error(error):
     return ORACLE_TEMP.sub(r"\1<oracle>", error) if error is not None else None
 
-def oracle(rows, *, markers=True, strip=False):
+def oracle(rows, *, markers=True, strip=False, full=False):
     cases = {f"i{i}": php for i, (_, _, php) in enumerate(rows)}
     proc = subprocess.run(
         ["php8.4", str(ORACLE)], input=json.dumps(cases), check=True,
         encoding="utf-8", stdout=subprocess.PIPE,
         env={**os.environ, "MARKERS": "on" if markers else "off",
-             "STRIP_MARKER_SITES": "1" if strip else ""},
+             "STRIP_MARKER_SITES": "1" if strip else "",
+             "FULL_RENDER": "1" if full else ""},
     )
     lines = proc.stdout.splitlines()
     if len(lines) != len(rows):
@@ -290,11 +327,12 @@ def oracle(rows, *, markers=True, strip=False):
             html = html.replace("$a<!$b", "a<!b")
         yield dict(rust=rs, native=html, calls=int(count), **{"class": cls})
 
-def record(rows, excluded, *, start=0):
+def record(rows, excluded, *, start=0, full=False):
     for i in range(0, len(rows), 2048):
         batch = rows[i:i + 2048]
         for j, (stock, original, marked) in enumerate(zip(
-            oracle(batch, markers=False), oracle(batch), oracle(batch, strip=True), strict=True,
+            oracle(batch, markers=False, full=full), oracle(batch, full=full),
+            oracle(batch, strip=True, full=full), strict=True,
         )):
             index = start + i + j
             changed = (stock["native"], normalize_error(stock.get("error")), stock["calls"]) != (
@@ -303,7 +341,7 @@ def record(rows, excluded, *, start=0):
             disagreement = changed and index not in excluded
             if disagreement:
                 print("CROSS-CHECK", index, repr(batch[j]), stock, marked, flush=True)
-            yield {**original, "stock": stock["native"]}, changed, disagreement
+            yield {**original, "stock": stock["native"], "full": full}, changed, disagreement
 
 if __name__ == "__main__":
     seed = sys.argv[1]
@@ -315,7 +353,7 @@ if __name__ == "__main__":
     excluded = {json.loads(line)["row"] for line in exclusion_path.read_text().splitlines()}
     changed = disagreements = 0
     with output.open("w") as file:
-        for row, strip_changed, disagreement in record(rows, excluded):
+        for row, strip_changed, disagreement in record(rows, excluded, full=seed == "arguments"):
             changed += strip_changed
             disagreements += disagreement
             file.write(json.dumps(row) + "\n")

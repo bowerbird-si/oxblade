@@ -10,7 +10,7 @@ seed = sys.argv[1]
 OUT.mkdir(parents=True, exist_ok=True)
 rows = rows_for(seed, int(sys.argv[2]) if len(sys.argv) > 2 else 0)
 count = len(rows)
-if seed in {"names", "argument-sites"}:
+if seed in {"names", "arguments", "argument-sites"}:
     # Save native rewrite positions for the independent Rust matcher test.
     path = OUT / f"trace-{seed}-{count}-sites.jsonl"
     with path.open("w") as sites:

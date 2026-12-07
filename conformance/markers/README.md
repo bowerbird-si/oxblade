@@ -72,11 +72,22 @@ comparison family only, the oracle replaces the single literal `$a<!$b`
 spelling with its authored Rust spelling `a<!b` before comparing bytes.
 Generated data and audit reports stay under `target/wp66-native`.
 
-The directive-argument site matrix places native opener, closer and exit
-spellings inside every recognized directive's arguments, including lexical
-forms that cannot render by themselves. A separate batch uses executable
-PHP/Rust pairs to check that open markers reach the correct AST node or
-branch without changing the stock render.
+The directive-argument site matrix takes its outer names from oxblade's
+directive registry and its opener and closer names from the ported
+precompiler. It tests original, uppercase, title-case and mixed-case names,
+with and without an escape, both inside arguments and directly after the
+statement. It covers lexical forms even when the runtimes cannot execute
+them: for example, an unpaired closer, a statement before the first
+`@case`, or a Rust-only directive.
+
+The executable matrix supplies paired arguments and the necessary branch
+or block contexts. Both engines render those pairs, with and without
+markers, and compare the entire response after removing Livewire's generated
+root attributes. This preserves significant trailing bytes, including
+Blade's layout footer newline. The native precompiler is also checked at
+the source coordinates of every executable example. Capture bodies are not
+replayed into the test output. Preserving marker sites through a capture is
+a separate work package.
 
 ```sh
 python3 -B conformance/markers/audit.py argument-sites
@@ -85,5 +96,6 @@ python3 -B conformance/markers/generate.py arguments
 ```
 
 Use the reported counts in the filenames and run `native_precompiler_sites_batch`
-against `trace-argument-sites-*-sites.jsonl` and `native_marker_batch` against
-the corresponding `native-arguments-*.jsonl` and `trace-arguments-*-exclusions.jsonl`.
+against both `trace-argument-sites-*-sites.jsonl` and
+`trace-arguments-*-sites.jsonl`. Run `native_marker_batch` against
+`native-arguments-*.jsonl` and `trace-arguments-*-exclusions.jsonl`.

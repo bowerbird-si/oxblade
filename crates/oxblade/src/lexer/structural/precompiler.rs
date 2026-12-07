@@ -402,9 +402,17 @@ pub(super) fn placements(
                 .rposition(|&byte| !php_trim(byte))
                 .map_or(0, |at| at + 1)];
             let end = full.start + trimmed.len();
-            if subject.get(end).copied().is_some_and(word)
-                && (overlapping.is_some() || !rewritten.contains_key(&end))
-            {
+            // The closer pattern refuses an existing guard immediately
+            // after the match. A neighboring exit may already have lowered
+            // to exactly that guard during the backwards pass.
+            let after = if overlapping.is_none() {
+                rewritten
+                    .get(&end)
+                    .map_or(&subject[end..], |edit| edit.bytes.as_ref())
+            } else {
+                &subject[end..]
+            };
+            if after.first().copied().is_some_and(word) || after.starts_with(CLOSE_GUARD) {
                 continue;
             }
             end

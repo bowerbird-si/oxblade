@@ -809,6 +809,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 {
                     return Ok(None);
                 }
+                self.before_body(branch.span, state, out)?;
                 let flow = self.nodes(&branch.body, eval, state, out)?;
                 self.after_body(flow, branch.span, state, out).map(Some)
             })?;
@@ -817,6 +818,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             }
         }
         Ok(Flow::Normal)
+    }
+
+    fn before_body(
+        &mut self,
+        anchor: Span,
+        state: &ViewState<'_, '_>,
+        out: &mut Buffer,
+    ) -> Result<()> {
+        if let Some(config) = self.marker_config
+            && let Some(span) = state.program.and_then(|p| p.structural.body_close(anchor))
+        {
+            self.marker(out, &config.close, span)?;
+        }
+        Ok(())
     }
 
     fn after_body(
@@ -972,6 +987,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 if let Some(first) = selected.or(default) {
                     for arm in &arms[first..] {
+                        self.before_body(arm.span, state, out)?;
                         let flow = self.scoped_nodes(&arm.body, eval, state, out)?;
                         match self.after_body(flow, arm.span, state, out)? {
                             Flow::Normal => {}
@@ -1070,7 +1086,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 BlockKind::Once => {
                     if self.once_key(args.first(), node.span, eval)? {
-                        return self.scoped_nodes(body, eval, state, out);
+                        self.before_body(node.span, state, out)?;
+                        let flow = self.scoped_nodes(body, eval, state, out)?;
+                        return self.after_body(flow, node.span, state, out);
                     }
                 }
                 BlockKind::Fragment => {

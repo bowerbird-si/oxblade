@@ -64,7 +64,6 @@ pub(crate) type StructuralSites = std::collections::HashMap<Span, Boundaries>;
 pub(crate) struct Boundaries {
     pub opener: usize,
     pub closer: Option<usize>,
-    pub transition: Option<usize>,
 }
 
 pub(crate) fn parse_prepared(
@@ -237,7 +236,6 @@ impl Parser<'_> {
                 self.boundaries = Some(Boundaries {
                     opener: self.at - 1,
                     closer: None,
-                    transition: None,
                 });
             }
             if let Some(node) = self.node(token) {
@@ -279,17 +277,15 @@ impl Parser<'_> {
         if stops.iter().any(|stop| self.matches(stop)) {
             let at = self.at;
             let token = self.advance();
+            // The final consumed directive is a terminator even when it
+            // normally emits no marker. Livewire can classify its arguments.
             if let Some(site) = &mut self.boundaries
-                && let Some(Token {
-                    kind: TokenKind::Directive(name, raw),
-                    ..
-                }) = &token
+                && matches!(
+                    token.as_ref().map(|token| &token.kind),
+                    Some(TokenKind::Directive(..))
+                )
             {
-                if crate::compile::structural::closer(name) {
-                    site.closer = Some(at);
-                } else if *name == D::Empty && raw.is_none() {
-                    site.transition = Some(at);
-                }
+                site.closer = Some(at);
             }
             return token;
         }
@@ -573,16 +569,13 @@ impl Parser<'_> {
             let final_else = test.is_none();
             branches.push(Branch { test, body, span });
             if final_else {
-                if self.end(&[close], opening).is_some() {
-                    self.record_structural_closer();
-                }
+                self.end(&[close], opening);
                 break;
             }
             let Some(marker) = self.end(&stops, opening) else {
                 break;
             };
             if close.matches(&marker, self.source) {
-                self.record_structural_closer();
                 break;
             }
             let TokenKind::Directive(name, raw) = marker.kind else {
@@ -614,12 +607,6 @@ impl Parser<'_> {
             };
         }
         NodeKind::Conditional(branches)
-    }
-
-    fn record_structural_closer(&mut self) {
-        if let Some(boundaries) = &mut self.boundaries {
-            boundaries.closer = Some(self.at - 1);
-        }
     }
 
     fn iteration(&mut self, span: Span, args: Option<Span>, name: D) -> Option<NodeKind> {

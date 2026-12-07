@@ -130,6 +130,7 @@ fn stock_and_registered_renders_match_the_marker_fixtures() {
                 path: "child.blade.html".into(),
                 template: "<textarea>".into(),
             }],
+            prepended_views: Vec::new(),
             data: [
                 ("rows".into(), json!([1])),
                 ("a".into(), json!(1)),
@@ -160,6 +161,7 @@ fn registered_but_off_expansion_preserves_the_published_error_location() -> Resu
         path: Default::default(),
         template: "@demo()".into(),
         views: Vec::new(),
+        prepended_views: Vec::new(),
         data: Default::default(),
         setup: [("register".into(), serde_json::json!("differential-demo"))]
             .into_iter()

@@ -77,6 +77,7 @@ pub(crate) struct StructuralPlan {
     sites: HashMap<Span, Placement>,
     text_edits: HashMap<Span, Vec<TextEdit>>,
     tail_opens: HashMap<Span, Span>,
+    body_closes: HashMap<Span, Span>,
 }
 
 impl fmt::Debug for StructuralPlan {
@@ -90,7 +91,10 @@ impl fmt::Debug for StructuralPlan {
 
 impl StructuralPlan {
     pub(crate) fn is_empty(&self) -> bool {
-        self.sites.is_empty() && self.text_edits.is_empty() && self.tail_opens.is_empty()
+        self.sites.is_empty()
+            && self.text_edits.is_empty()
+            && self.tail_opens.is_empty()
+            && self.body_closes.is_empty()
     }
 
     pub(crate) fn text_edits(&self, node: &Node) -> &[TextEdit] {
@@ -99,6 +103,10 @@ impl StructuralPlan {
 
     pub(crate) fn tail_open(&self, branch: Span) -> Option<Span> {
         self.tail_opens.get(&branch).copied()
+    }
+
+    pub(crate) fn body_close(&self, anchor: Span) -> Option<Span> {
+        self.body_closes.get(&anchor).copied()
     }
 
     pub(crate) fn placement(&self, node: &Node) -> Placement {
@@ -111,6 +119,7 @@ pub(super) struct Planner<'a> {
     tokens: &'a [Token],
     eligible: Vec<bool>,
     prefixes: std::collections::HashSet<Span>,
+    suffixes: std::collections::HashSet<Span>,
     edits: Vec<TextEdit>,
     plan: StructuralPlan,
 }
@@ -148,6 +157,11 @@ impl<'a> Planner<'a> {
                 .iter()
                 .zip(eligibility.prefixes)
                 .filter_map(|(token, prefix)| prefix.then_some(token.span))
+                .collect(),
+            suffixes: tokens
+                .iter()
+                .zip(eligibility.suffixes)
+                .filter_map(|(token, suffix)| suffix.then_some(token.span))
                 .collect(),
             edits,
             plan: StructuralPlan::default(),
@@ -203,7 +217,7 @@ impl<'a> Planner<'a> {
                 } else {
                     None
                 },
-                close: site.closer.and_then(eligible),
+                close: None,
                 exit: None,
             },
             _ => Placement::default(),
@@ -212,13 +226,20 @@ impl<'a> Planner<'a> {
             placement.open = Some(opener.span);
         }
         let closer = site.closer.map(|i| self.tokens[i].span);
+        let suffix = |span| self.suffixes.contains(&span).then_some(span);
+        placement.close = closer.and_then(suffix);
         let mut tail = |anchor, next: Option<Span>| {
             if let Some(span) = next.filter(|span| self.prefixes.contains(span)) {
                 self.plan.tail_opens.insert(anchor, span);
             }
         };
-        // Prefixes before a branch or closer run in the body immediately
-        // before that token, not after control returns to the parent block.
+        let mut body_close = |anchor, span| {
+            if let Some(span) = suffix(span) {
+                self.plan.body_closes.insert(anchor, span);
+            }
+        };
+        // Prefixes before a branch or closer run in the preceding body.
+        // Suffixes after a branch header run only in the selected branch.
         match &node.kind {
             NodeKind::Conditional(branches) => {
                 for (index, branch) in branches.iter().enumerate() {
@@ -226,6 +247,7 @@ impl<'a> Planner<'a> {
                         branch.span,
                         branches.get(index + 1).map(|next| next.span).or(closer),
                     );
+                    body_close(branch.span, branch.span);
                 }
             }
             NodeKind::Switch { arms, .. } => {
@@ -234,9 +256,20 @@ impl<'a> Planner<'a> {
                         arm.span,
                         arms.get(index + 1).map(|next| next.span).or(closer),
                     );
+                    body_close(arm.span, arm.span);
                 }
             }
             NodeKind::While { .. } | NodeKind::Loop { .. } => tail(identity, closer),
+            NodeKind::Block {
+                kind: crate::ast::BlockKind::Once,
+                ..
+            } => {
+                tail(identity, closer);
+                body_close(identity, opener.span);
+            }
+            _ if closer.is_none() => placement.close = suffix(opener.span),
+            // Section, stack, component and other capture bodies are kept
+            // marker-free until the capture can preserve out-of-band sites.
             _ => {}
         }
         if placement.open.is_some() || placement.close.is_some() || placement.exit.is_some() {

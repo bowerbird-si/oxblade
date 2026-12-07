@@ -26,6 +26,10 @@ class MarkerProbe extends Livewire\Component {
     public function render() { return view(static::$file, ['a'=>1, 'b'=>2, 'rows'=>[1], 'probe'=>static function () { ++self::$calls; return 'outside'; }]); }
 }
 app('livewire')->component('marker-probe', MarkerProbe::class);
+$app->instance('env', 'production');
+config(['session.driver' => 'array']);
+$app['request']->setLaravelSession(app('session')->driver());
+app('view')->share('errors', new Illuminate\Support\ViewErrorBag);
 app('blade.compiler')->if('disk', static fn ($value) => $value);
 // Keep the bytes of real marker writes distinguishable until view evaluation
 // completes. Strip at the same boundary where the stock engine applies ltrim,
@@ -93,15 +97,24 @@ if (getenv('STRIP_MARKER_SITES') === '1') {
 }
 // Only used by the included-view boundary probe.
 file_put_contents($dir.'/wp66-trim-partial.blade.php', '@if(true) A @endif');
+file_put_contents($dir.'/matrix-view.blade.php', 'P');
+file_put_contents($dir.'/matrix-layout.blade.php', '');
 foreach (json_decode(stream_get_contents(STDIN), true) as $key => $source) {
     Livewire\trigger('flush-state');
+    // Keep compile-time loop IDs independent even if a generated row fails
+    // compilation or contains a token-sequence change.
+    (function () { $this->forElseCounter = 0; })->call(app('blade.compiler'));
     MarkerProbe::$calls = 0;
     MarkerProbe::$file = 'case'.md5($key);
     $template = '<main>'.$source.'</main>';
     file_put_contents($dir.'/'.MarkerProbe::$file.'.blade.php', $template);
     try {
         $html = app('livewire')->mount('marker-probe');
-        echo $key, ' ', json_encode(substr($html, strpos($html, '>') + 1, -7)), ' calls=', MarkerProbe::$calls, PHP_EOL;
+        $afterRootAttributes = strpos($html, '>') + 1;
+        $output = getenv('FULL_RENDER') === '1'
+            ? '<main>'.substr($html, $afterRootAttributes)
+            : substr($html, $afterRootAttributes, -7);
+        echo $key, ' ', json_encode($output), ' calls=', MarkerProbe::$calls, PHP_EOL;
     } catch (Throwable $e) {
         echo $key, ' ERROR ', $e->getMessage(), ' calls=', MarkerProbe::$calls, PHP_EOL;
     }

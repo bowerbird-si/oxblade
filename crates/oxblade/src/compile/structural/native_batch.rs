@@ -37,7 +37,9 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
     let env = Environment::builder(
         MemoryLoader::new()
             .view("page", source)
-            .view("partial", "@if(true) A @endif"),
+            .view("partial", "@if(true) A @endif")
+            .view("matrix-view", "P")
+            .view("matrix-layout", ""),
     )
     .options(Options {
         limits,
@@ -54,6 +56,8 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
         }),
     )
     .condition("disk", |value: bool| value)?
+    .authentication(Arc::new(|_| Ok(Value::Bool(false))))
+    .authorization(Arc::new(|_| Ok(Value::Bool(false))))
     .structural_instrumentation(
         StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
     )?
@@ -70,6 +74,7 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
         }
         let request = RequestContext {
             budget: Some(RenderBudget::new(limits).with_extension(flags)),
+            environment: "production".into(),
             ..RequestContext::default()
         };
         let output = env
@@ -145,6 +150,45 @@ fn strip_preserves_authored_marker_comments() -> crate::error::Result<()> {
 }
 
 #[test]
+fn directive_arguments_follow_executed_boundaries() -> crate::error::Result<()> {
+    for (source, expected) in [
+        ("@json('@endif')", format!(r#""@endif"{CLOSE}"#)),
+        ("@yield('@endif','foo')", format!("foo{CLOSE}")),
+        ("@once A @endonce('@if')", format!(" A {OPEN}")),
+        ("@once('@endif') A @endonce", format!("{CLOSE} A ")),
+        (
+            "@once('k') A @endonce|@once('k') B @endonce('@if')",
+            " A |".to_owned(),
+        ),
+        (
+            "@if(false) A @elseif('@endif' == '@endif') B @endif",
+            format!("{OPEN}{CLOSE} B {CLOSE}"),
+        ),
+        (
+            "@if(true) A @elseif('@endif' == '@endif') B @endif",
+            format!("{OPEN} A {CLOSE}"),
+        ),
+        (
+            "@class(['@endif'])\nZ",
+            format!(r#"class="@endif"{CLOSE}Z"#),
+        ),
+        (
+            "@section('s') A @endsection('@endif')|@yield('s')",
+            format!("{CLOSE}| A "),
+        ),
+    ] {
+        let comparison = compare(&format!("<main>{source}</main>"))?;
+        assert!(comparison.invariant, "{source}");
+        assert_eq!(
+            comparison.actual?,
+            format!("<main>{expected}</main>"),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a batch recorded from Livewire 4.4.11"]
 fn native_marker_batch() -> Result<(), Box<dyn std::error::Error>> {
     let path = env::var("OXBLADE_NATIVE_MARKER_BATCH")?;
@@ -180,9 +224,25 @@ fn native_marker_batch() -> Result<(), Box<dyn std::error::Error>> {
         invariant_failures += usize::from(!invariant);
         let family = row["class"].as_str().ok_or("family")?;
         let native_stock = row.get("stock").ok_or("missing native stock result")?;
-        let stock_matches = native_stock.as_str().is_some_and(
-            |html| matches!(&stock, Ok(stock) if stock == &format!("<main>{html}</main>")),
-        );
+        let full_render = row["full"].as_bool().unwrap_or(false);
+        let recorded = |html: &str| {
+            if full_render {
+                html.to_owned()
+            } else {
+                format!("<main>{html}</main>")
+            }
+        };
+        let stock_matches = native_stock
+            .as_str()
+            .is_some_and(|html| matches!(&stock, Ok(stock) if stock == &recorded(html)));
+        // The executable argument matrix supplies portable pairs. An invalid
+        // fixture or stock mismatch must not silently reduce its coverage.
+        if full_render {
+            assert!(
+                stock_matches,
+                "argument fixture {family} {source:?}: native stock={native_stock}, rust={stock:?}"
+            );
+        }
         if native_stock.is_null() {
             native_stock_errors += 1;
         } else if !stock_matches {
@@ -201,9 +261,7 @@ fn native_marker_batch() -> Result<(), Box<dyn std::error::Error>> {
             *eligible_stock_mismatches.entry(family.into()).or_default() += 1;
             continue;
         }
-        let expected = row["native"]
-            .as_str()
-            .map(|html| format!("<main>{html}</main>"));
+        let expected = row["native"].as_str().map(recorded);
         compared += 1;
         if !matches!((&actual, &expected), (Ok(actual), Some(expected)) if actual == expected) {
             differences += 1;

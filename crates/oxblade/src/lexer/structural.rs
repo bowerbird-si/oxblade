@@ -13,6 +13,7 @@ use precompiler::{Kind, Statement};
 pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
     pub(crate) prefixes: Vec<bool>,
+    pub(crate) suffixes: Vec<bool>,
     pub(crate) literal_markers: Vec<(u32, LiteralMarker)>,
     pub(crate) removals: Vec<Span>,
 }
@@ -27,6 +28,7 @@ pub(crate) fn structural_eligibility(
     let mut result = StructuralEligibility {
         directives: vec![false; tokens.len()],
         prefixes: vec![false; tokens.len()],
+        suffixes: vec![false; tokens.len()],
         literal_markers: Vec::new(),
         removals: Vec::new(),
     };
@@ -150,14 +152,20 @@ fn project_segment(
         if head == offsets[token]
             && let TokenKind::Directive(name, args) = &tokens[token].kind
         {
-            // Livewire searches the entire statement. An opener spelling
-            // inside an argument can prefix even a non-structural directive.
-            // Unlike a close or exit, that write runs before the directive.
+            // Livewire searches the entire statement. An argument can
+            // trigger a write before or after even a non-structural directive.
             let canonical = ast_kind(name, args.is_some());
             result.directives[base + token] = canonical == Some(kind);
             result.prefixes[base + token] = kind == Kind::Open && canonical != Some(kind);
-            if kind == Kind::Close && result.directives[base + token] {
+            if kind == Kind::Close {
+                result.suffixes[base + token] = true;
                 last_close = Some(end);
+                if !tokens[token].consumes_newline {
+                    let len = super::newline_len(&text[end..]);
+                    result
+                        .removals
+                        .extend((end..end + len).map(|at| source_byte(tokens, &offsets, at)));
+                }
             }
             continue;
         }
@@ -415,8 +423,16 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
     let mut total = 0;
     let mut differences = 0;
     for line in BufReader::new(File::open(path)?).lines() {
-        let (source, expected): (String, Vec<(usize, usize, String)>) =
+        let (source, mut expected): (String, Vec<(usize, usize, String)>) =
             serde_json::from_str(&line?)?;
+        // A prefix writes at the head, not at the end of the matched
+        // text. The native match may include a guard inserted by an inner
+        // match, whereas the Rust end is mapped back to authored bytes.
+        for (start, end, kind) in &mut expected {
+            if kind == "open" {
+                *end = *start;
+            }
+        }
         let text = source.as_bytes();
         let statements = precompiler::discover(text);
         let outside = outside_tags(text, &statements);
@@ -428,7 +444,13 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
                     Kind::Close => "close",
                     Kind::Exit => "exit",
                 };
-                (statements[site.index].head, site.end, name.to_owned())
+                let start = statements[site.index].head;
+                let end = if site.kind == Kind::Open {
+                    start
+                } else {
+                    site.end
+                };
+                (start, end, name.to_owned())
             })
             .collect();
         if actual != expected {
