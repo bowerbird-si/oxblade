@@ -924,6 +924,29 @@ pub(super) fn extract_marked_slot<'b>(
     Some((&slot.content, ledger))
 }
 
+pub(super) fn slot_parts<'b>(
+    value: &'b Value<'_>,
+) -> Option<(
+    &'b str,
+    bool,
+    Option<&'b crate::render::marked::MarkerLedger>,
+)> {
+    if let Value::Object(object) = value
+        && let Some(slot) = object
+            .as_any()
+            .and_then(|any| any.downcast_ref::<SlotValue>())
+    {
+        return Some((&slot.content, slot.trusted_html, slot.markers.as_deref()));
+    }
+    if let Some((content, ledger)) = crate::render::marked::extract_marked_html(value) {
+        return Some((content, true, Some(ledger)));
+    }
+    if let Value::Html(html) = value {
+        return Some((html.as_ref(), true, None));
+    }
+    None
+}
+
 impl<'a> Object<'a> for SlotValue {
     fn type_name(&self) -> &'static str {
         "slot"

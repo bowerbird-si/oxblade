@@ -351,6 +351,14 @@ impl<'r> StackContext<'r> {
         self.capturing.get()
     }
 
+    pub(crate) fn budget(&self) -> &'r RenderBudget {
+        self.budget
+    }
+
+    pub(crate) fn marked(&self) -> bool {
+        self.marked
+    }
+
     /// Captures output for a named `@stack`, with the same ordering as `@push`.
     ///
     /// Write untrusted text with [`DirectiveOutput::escaped`].

@@ -87,6 +87,34 @@ impl MarkedHtml {
         self.ledger.is_some()
     }
 
+    pub(crate) fn from_slot(
+        content: &str,
+        ledger: Option<&MarkerLedger>,
+        budget: &RenderBudget,
+        marked: bool,
+    ) -> Result<Self> {
+        let keep = marked && !strip_for_conformance(Some(budget));
+        let ledger = keep
+            .then_some(ledger)
+            .flatten()
+            .filter(|ledger| !ledger.is_empty());
+        let site_work = ledger.map_or(0, |ledger| ledger.edits.len().saturating_mul(2));
+        let bytes = ledger.map_or(content.len(), |ledger| {
+            content.len().max(ledger.output_len(content.len()))
+        });
+        budget.charge_work(content.len().saturating_add(site_work))?;
+        budget.charge_output(bytes)?;
+        let ledger = ledger.map(|ledger| {
+            let mut cloned = ledger.clone();
+            cloned.break_boundary();
+            Box::new(cloned)
+        });
+        Ok(Self {
+            html: Html::new(content.to_owned()),
+            ledger,
+        })
+    }
+
     pub(crate) fn write_to(
         self,
         text: &mut String,

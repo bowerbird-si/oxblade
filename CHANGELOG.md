@@ -8,6 +8,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
+- Add `Slots::marked` and `Slots::names` so direct class and prefix component callbacks can enumerate and forward captured default and named slots as budgeted `MarkedHtml` carriers (preserving WP66 structural markers in marked renders while keeping `Slots::text` and clean renders marker-free).
 - Add template closures (`oxblade::closures::{ClosureStyle, ClosureParameter, ClosureHeader, ClosureHeaderError, ClosureParser}` and `EnvironmentBuilder::closure_directive`) so packages can register block directives whose body compiles as a callable value returning trusted HTML, sharing the active render's budget, stacks, `@once` keys, and WP66 structural markers, with static checker support (`Resolver::closure_parser`, `Environment::closure_parser`, and `blade:check`) and `[extensions] closures` support in `oxblade migrate`.
 - Add `oxblade_laravel::render_view_marked_with_request_and_values`,
   `render_region_with_request_and_values`, `render_region_marked_with_request_and_values`, and

@@ -231,23 +231,63 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
 
     /// Reads the rendered default and named slots.
     pub fn slots(&self) -> Slots<'cx, 'a> {
-        Slots(self.slots)
+        Slots {
+            slots: self.slots,
+            budget: self.stacks.budget(),
+            marked: self.stacks.marked(),
+        }
     }
 }
 
 /// Access to rendered component slots by name.
-pub struct Slots<'cx, 'a>(&'cx ValueMap<'a>);
+pub struct Slots<'cx, 'a> {
+    slots: &'cx ValueMap<'a>,
+    budget: &'cx crate::engine::RenderBudget,
+    marked: bool,
+}
 
 impl Slots<'_, '_> {
+    /// Iterates over the normalized names of all captured slots (`"slot"` and named slots).
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.slots.keys().map(String::as_str)
+    }
+
     /// Returns the rendered slot contents, or an empty string if it was omitted.
     ///
     /// Plain-text renders return unescaped text. Use an escaped writer when forwarding
     /// it into HTML.
     pub fn text(&self, name: &str) -> String {
-        self.0
+        self.slots
             .get(snake_case(name).as_ref())
             .and_then(|value| value.display().ok())
             .unwrap_or_default()
+    }
+
+    /// Returns the rendered slot contents as a forwardable [`MarkedHtml`](crate::MarkedHtml)
+    /// carrier, or `None` if the slot was omitted.
+    ///
+    /// Structural marker sites survive only when the active render writes markers and the
+    /// slot is trusted HTML. Clean value renders and unmarked captures receive clean
+    /// [`MarkedHtml`](crate::MarkedHtml) with no marker sites. Charges copy work and output
+    /// bytes against the active render's budget before cloning.
+    ///
+    /// # Errors
+    ///
+    /// Returns a render error when called in a plain-text render, or a limit error when
+    /// copying the slot exceeds the active render's work or output budget.
+    pub fn marked(&self, name: &str) -> Result<Option<crate::MarkedHtml>> {
+        let Some(value) = self.slots.get(snake_case(name).as_ref()) else {
+            return Ok(None);
+        };
+        let Some((content, trusted_html, ledger)) = super::slot_parts(value) else {
+            return Err(crate::library::fault("slot value is not trusted HTML"));
+        };
+        if !trusted_html {
+            return Err(crate::library::fault(
+                "a plain-text slot is not trusted HTML",
+            ));
+        }
+        crate::MarkedHtml::from_slot(content, ledger, self.budget, self.marked).map(Some)
     }
 }
 

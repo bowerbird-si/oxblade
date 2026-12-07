@@ -901,3 +901,161 @@ fn marked_html_value_replays_through_echoes_static_objects_and_captures() {
         assert_eq!(marked_err.message, plain_err.message);
     }
 }
+
+#[test]
+fn direct_prefix_slots_marked_forwards_markers_and_enforces_budgets() {
+    use oxblade::{
+        extend::MarkedResponse,
+        value::{Value, ValueMap},
+    };
+
+    let child_env = Arc::new(
+        Environment::builder(MemoryLoader::new().view(
+            "child",
+            "<article><header>{{ page_header }}</header>{{ slot }}</article>",
+        ))
+        .structural_instrumentation(registration())
+        .unwrap()
+        .build(),
+    );
+
+    let slot_fragments: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_names: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clean_text: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let child_for_cb = Arc::clone(&child_env);
+    let fragments_for_cb = Arc::clone(&slot_fragments);
+    let names_for_cb = Arc::clone(&seen_names);
+    let text_for_cb = Arc::clone(&seen_clean_text);
+
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "<main><x-ox-panel><x-slot:pageHeader>@if(true)<h1>H</h1>@endif</x-slot:pageHeader> @if(true)<b>slot</b>@endif</x-ox-panel></main>",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .component_prefix("ox", move |_, _, context, output| {
+        let slots = context.slots();
+        *names_for_cb.lock().unwrap() = slots.names().map(str::to_owned).collect();
+        assert!(slots.marked("missing")?.is_none());
+
+        // `text()` stays clean even inside marked renders.
+        *text_for_cb.lock().unwrap() = vec![slots.text("slot"), slots.text("pageHeader")];
+
+        let default_slot = slots.marked("slot")?.expect("default slot present");
+        let header_slot = slots.marked("pageHeader")?.expect("named slot present");
+
+        // Record finalized slotFragments using the active budget when present.
+        if let Some(budget) = context.request().budget.as_ref() {
+            let mut recorded = Vec::new();
+            for (label, carrier) in [
+                ("slot", default_slot.forward_copy(budget)?),
+                ("page_header", header_slot.forward_copy(budget)?),
+            ] {
+                let mut resp = MarkedResponse::new(budget);
+                resp.write_marked(carrier)?;
+                let wire = String::from_utf8(resp.into_response().into_response_bytes()).unwrap();
+                recorded.push((label.to_owned(), wire));
+            }
+            *fragments_for_cb.lock().unwrap() = recorded;
+        }
+
+        // Forward both slots as Value::marked_html into the child's marked render.
+        let top_level = ValueMap::from([
+            ("slot".into(), Value::marked_html(default_slot)),
+            ("page_header".into(), Value::marked_html(header_slot)),
+        ]);
+        let child_rendered = child_for_cb.__adapter_render_marked_layers_with_top_level(
+            "child",
+            [],
+            top_level,
+            context.request(),
+            None,
+        )?;
+        output.write_marked(child_rendered)?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    // 1. Marked response preserves markers in both the child render and slotFragments.
+    let on_req = marked_request(RenderBudget::new(Limits::default()));
+    let marked = render_marked(&env, "page", &on_req, None).unwrap();
+    let expected_marked = format!(
+        "<main><article><header>{OPEN}<h1>H</h1>{CLOSE}</header>{OPEN}<b>slot</b>{CLOSE}</article></main>"
+    );
+    assert_eq!(marked, expected_marked);
+    assert_eq!(
+        *seen_names.lock().unwrap(),
+        vec!["page_header".to_owned(), "slot".to_owned()]
+    );
+    assert_eq!(
+        *seen_clean_text.lock().unwrap(),
+        vec!["<b>slot</b>".to_owned(), "<h1>H</h1>".to_owned()]
+    );
+    assert_eq!(
+        *slot_fragments.lock().unwrap(),
+        vec![
+            ("slot".to_owned(), format!("{OPEN}<b>slot</b>{CLOSE}")),
+            ("page_header".to_owned(), format!("{OPEN}<h1>H</h1>{CLOSE}")),
+        ]
+    );
+
+    // 2. Clean value render (even with StructuralRender::markers(true)) strips all marker sites.
+    slot_fragments.lock().unwrap().clear();
+    let clean_value = env.render_layers("page", [], &on_req, None).unwrap();
+    let expected_clean = "<main><article><header><h1>H</h1></header><b>slot</b></article></main>";
+    assert_eq!(clean_value, expected_clean);
+    assert_eq!(
+        *slot_fragments.lock().unwrap(),
+        vec![
+            ("slot".to_owned(), "<b>slot</b>".to_owned()),
+            ("page_header".to_owned(), "<h1>H</h1>".to_owned()),
+        ]
+    );
+
+    // 3. Markers-off response stays clean.
+    let off = render_marked(&env, "page", &RequestContext::default(), None).unwrap();
+    assert_eq!(off, expected_clean);
+
+    // 4. Plain-text render rejects `Slots::marked`.
+    let plain_env =
+        Environment::builder(MemoryLoader::new().view("plain", "<x-ox-panel>hello</x-ox-panel>"))
+            .plain_text(true)
+            .component_prefix("ox", |_, _, context, _| {
+                let _ = context.slots().marked("slot")?;
+                Ok(PrefixComponentRender::Direct)
+            })
+            .build();
+    let err = plain_env.render("plain", Default::default()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Render, "{err}");
+    assert!(
+        err.to_string()
+            .contains("plain-text slot is not trusted HTML"),
+        "{err}"
+    );
+
+    // 5. WP63 output and work budgets are enforced before cloning the slot.
+    let budget_env = Environment::builder(MemoryLoader::new().view(
+        "big",
+        "<x-ox-panel>@if(true)<b>12345678901234567890</b>@endif</x-ox-panel>",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .component_prefix("ox", |_, _, context, output| {
+        let slot = context.slots().marked("slot")?.unwrap();
+        output.write_marked(slot)?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    let tight_output = marked_request(RenderBudget::new(Limits {
+        output: 90,
+        ..Limits::default()
+    }));
+    let err = render_marked(&budget_env, "big", &tight_output, None).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "{err}");
+
+    let tight_work = marked_request(RenderBudget::new(Limits::default()).with_work_limit(80));
+    let err = render_marked(&budget_env, "big", &tight_work, None).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "{err}");
+}
