@@ -668,19 +668,31 @@ impl Loader for FilesystemLoader {
     }
 
     fn marker_anonymous_path_view(&self, tag: &str) -> Option<String> {
-        for (root, prefix, hash) in &self.marker_paths {
+        for (index, (_, prefix, hash)) in self.marker_paths.iter().enumerate() {
             let local = match tag.split_once("::") {
                 Some((namespace, local)) if namespace == prefix => local,
                 Some(_) => continue,
                 None => tag,
             };
+            if self.marker_paths[..index]
+                .iter()
+                .any(|(_, seen_prefix, seen_hash)| seen_prefix == prefix && seen_hash == hash)
+            {
+                continue;
+            }
             let leaf = local.rsplit('.').next().unwrap_or(local);
             for name in [
                 local.to_owned(),
                 format!("{local}.index"),
                 format!("{local}.{leaf}"),
             ] {
-                if relative_view(&name).is_ok_and(|relative| root.join(relative).is_file()) {
+                if let Ok(relative) = relative_view(&name)
+                    && self
+                        .marker_paths
+                        .iter()
+                        .filter(|(_, _, candidate_hash)| candidate_hash == hash)
+                        .any(|(root, _, _)| root.join(&relative).is_file())
+                {
                     return Some(format!("{hash:032x}::{name}"));
                 }
             }
@@ -842,4 +854,60 @@ pub fn read_region_file(path: &Path, budget: &RenderBudget) -> Result<Option<Sou
 /// Constructs a missing-view diagnostic without including the requested name.
 pub fn missing_view(_name: &str) -> crate::error::Error {
     crate::error::Error::new(crate::error::ErrorKind::Load, "view not found", None)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_anonymous_path_view_checks_all_shared_prefix_roots_per_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        fs::create_dir_all(first.join("panel")).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        fs::write(first.join("panel/index.blade.html"), "FIRST-INDEX").unwrap();
+        fs::write(second.join("panel.blade.html"), "SECOND-DIRECT").unwrap();
+
+        let loader = FilesystemLoader::new(dir.path())
+            .prefixed_anonymous_path("ui", first.clone())
+            .prefixed_anonymous_path("ui", second.clone());
+        let hash = xxhash_rust::xxh3::xxh3_128(b"ui");
+
+        assert_eq!(
+            loader.marker_anonymous_path_view("ui::panel"),
+            Some(format!("{hash:032x}::panel"))
+        );
+        assert_eq!(
+            loader.marker_anonymous_path_view("panel"),
+            Some(format!("{hash:032x}::panel"))
+        );
+        let source = loader.find_component("ui::panel").unwrap().unwrap();
+        assert_eq!(&*source.text, "SECOND-DIRECT");
+    }
+
+    #[test]
+    fn marker_anonymous_path_view_keeps_distinct_unprefixed_hashes_in_path_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        fs::create_dir_all(first.join("panel")).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        fs::write(first.join("panel/index.blade.html"), "FIRST-INDEX").unwrap();
+        fs::write(second.join("panel.blade.html"), "SECOND-DIRECT").unwrap();
+
+        let loader = FilesystemLoader::new(dir.path())
+            .anonymous_path(&first)
+            .anonymous_path(&second);
+        let first_hash = xxhash_rust::xxh3::xxh3_128(first.to_string_lossy().as_bytes());
+
+        assert_eq!(
+            loader.marker_anonymous_path_view("panel"),
+            Some(format!("{first_hash:032x}::panel.index"))
+        );
+        let source = loader.find_component("panel").unwrap().unwrap();
+        assert_eq!(&*source.text, "FIRST-INDEX");
+    }
 }

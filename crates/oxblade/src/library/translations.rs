@@ -2,7 +2,7 @@ use laravel_rust_format_core::{PhpNumber, php};
 
 use crate::{
     error::{LimitDiagnostic, Result},
-    translate::{EMPTY, MIN_MATCHER_STATES, Number, TranslationLine, Translator},
+    translate::{EMPTY, MIN_MATCHER_STATES, Number, TranslationValue, Translator},
     value::Value,
 };
 
@@ -106,12 +106,16 @@ fn translate<'a>(
                 limits.work,
             )
             .map(Value::string),
-        None => {
-            match translator.get_metered(message, &replace, locale, limits.output, limits.work)? {
-                TranslationLine::Text(text) => Ok(Value::string(text)),
-                TranslationLine::Trusted(text) => Ok(Value::html(text)),
-            }
-        }
+        None => translator
+            .get_value_metered(
+                message,
+                &replace,
+                locale,
+                limits.output,
+                limits.expansion,
+                limits.work,
+            )
+            .map(TranslationValue::into_value),
     }
 }
 

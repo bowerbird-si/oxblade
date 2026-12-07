@@ -21,8 +21,8 @@ pub(super) struct Table {
 pub(super) enum Line<'a> {
     /// A string.
     Text(&'a str),
-    /// A non-empty array or object: Laravel returns it as it is, and a template cannot print it.
-    Table,
+    /// A non-empty array or object: Laravel returns it as a structured array.
+    Table(&'a Value),
     /// Nothing, an empty array or object, or another scalar: Laravel looks at the next locale.
     Missing,
 }
@@ -121,7 +121,7 @@ impl Table {
         };
         match arr_get(lines, item) {
             Some(Value::String(text)) => Line::Text(text),
-            Some(value) if is_table(value) => Line::Table,
+            Some(value) if is_table(value) => Line::Table(value),
             _ => Line::Missing,
         }
     }
@@ -137,7 +137,7 @@ fn is_safe_path_segment(name: &str) -> bool {
 }
 
 /// Whether Laravel would return the value as an array: a non-empty array or object.
-fn is_table(value: &Value) -> bool {
+pub(super) fn is_table(value: &Value) -> bool {
     matches!(value, Value::Array(items) if !items.is_empty())
         || matches!(value, Value::Object(entries) if !entries.is_empty())
 }
@@ -406,13 +406,13 @@ mod tests {
         assert_eq!(lookup("a.b"), Line::Text("literal"));
         // A number is not a line.
         assert_eq!(lookup("list.0.x"), Line::Missing);
-        assert_eq!(lookup("a"), Line::Table);
-        assert_eq!(lookup("list"), Line::Table);
-        assert_eq!(lookup("list.0"), Line::Table);
+        assert!(matches!(lookup("a"), Line::Table(_)));
+        assert!(matches!(lookup("list"), Line::Table(_)));
+        assert!(matches!(lookup("list.0"), Line::Table(_)));
         assert_eq!(lookup("list.01.x"), Line::Missing);
         assert_eq!(lookup("list.2"), Line::Missing);
         // Empty keys are keys.
-        assert_eq!(lookup(""), Line::Table);
+        assert!(matches!(lookup(""), Line::Table(_)));
         assert_eq!(lookup("."), Line::Text("blank"));
         assert_eq!(lookup(".."), Line::Missing);
         assert_eq!(lookup("n"), Line::Missing);
@@ -423,7 +423,10 @@ mod tests {
             Line::Missing,
             "a string has no keys below it"
         );
-        assert_eq!(table.group("messages", "en", None), Line::Table);
+        assert!(matches!(
+            table.group("messages", "en", None),
+            Line::Table(_)
+        ));
         assert_eq!(table.group("missing", "en", Some("a")), Line::Missing);
         assert_eq!(table.group("*", "en", Some("a")), Line::Missing);
     }

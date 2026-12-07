@@ -71,3 +71,34 @@ async fn adapter_uses_configured_fallback_and_request_locale_without_leaking_it(
     );
     assert_eq!(app.scope(async || render()).await, english);
 }
+
+#[tokio::test]
+async fn adapter_forwards_structured_translation_groups_and_keeps_pagination_defaults() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/editor.blade.html",
+        "@foreach((k, v) in trans('editor', {'name': 'ada'})){{ k }}={{ v }};@endforeach|{{ __('pagination.previous') }}",
+    );
+    write(
+        root.path(),
+        "lang/en/editor.json",
+        r#"{"title":"Editor :name","save":"Save"}"#,
+    );
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_env("APP_LOCALE", "en")
+        .with_env("APP_FALLBACK_LOCALE", "en")
+        .with_config(|config, env| {
+            config.set(TranslationConfig::from_env(env));
+        })
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .create();
+    let rendered = app
+        .scope(async || view("editor", ()).render().unwrap().into_string())
+        .await;
+    assert_eq!(rendered, "title=Editor ada;save=Save;|&laquo; Previous");
+}

@@ -295,6 +295,27 @@ fn deviation_escaped_closer_keeps_the_markers_off_compile_error() -> Result<()> 
     assert_eq!(off.kind, ErrorKind::Parse);
     assert_eq!(off.to_string(), on.to_string());
     assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    // Stripping Blade comments before directive scanning restores Laravel's
+    // markers-off compile errors for comment-adjacent directives as well.
+    for source in [
+        "@if(true)@endif{{-- c --}}@if(true)@endif",
+        "@if(true)@endif{{--c--}}@@endif",
+        "@if(true)@endif{{--c--}}@@endif (foo)",
+    ] {
+        let env = Environment::builder(MemoryLoader::new().view("page", source))
+            .structural_instrumentation(registration())?
+            .build();
+        let off = render(&env, &RequestContext::default(), ValueMap::new()).unwrap_err();
+        let on = render(
+            &env,
+            &request(RenderBudget::new(Limits::default())),
+            ValueMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(off.kind, ErrorKind::Parse, "{source}");
+        assert_eq!(off.to_string(), on.to_string(), "{source}");
+    }
     Ok(())
 }
 
@@ -308,7 +329,7 @@ fn registered_conditions_follow_native_opener_and_closer_rules() -> Result<()> {
         ),
         (
             "@disk(false)X@enddisk| @enddisk{{--c--}}\nZ",
-            format!("{OPEN}{CLOSE}Z"),
+            format!("{OPEN}| @enddisk{CLOSE}Z"),
         ),
         ("@unlessdisk(false)X @enddisk", format!("X {CLOSE}")),
         (
@@ -1957,5 +1978,35 @@ fn property_parse_consumed_newline_never_reconsumed_across_random_splices() -> R
             "double newline consumption seed={seed} template={template:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn shared_prefix_anonymous_component_paths_project_the_winning_candidate_view() -> Result<()> {
+    use oxblade::loader::FilesystemLoader;
+
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    std::fs::create_dir_all(first.join("panel")).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::write(root.path().join("page.blade.html"), "<x-ui::panel />").unwrap();
+    std::fs::write(first.join("panel/index.blade.html"), "FIRST-INDEX").unwrap();
+    std::fs::write(second.join("panel.blade.html"), "SECOND-DIRECT").unwrap();
+
+    // Laravel puts both directories in the same xxh128("ui") view namespace, so candidate
+    // `panel` in `second` wins over `panel.index` in `first` for both rendering and projection.
+    let loader = FilesystemLoader::new(root.path())
+        .namespace("ui", &first)
+        .namespace("ui", &second);
+    let env = Environment::builder(loader)
+        .structural_instrumentation(registration())?
+        .build();
+    let enabled = request(RenderBudget::new(Limits::default()));
+    assert_eq!(render(&env, &enabled, ValueMap::new())?, "SECOND-DIRECT");
+    assert_eq!(
+        render(&env, &RequestContext::default(), ValueMap::new())?,
+        "SECOND-DIRECT"
+    );
     Ok(())
 }

@@ -177,7 +177,7 @@ fn helper(name: &str) -> Option<Builtin> {
         "__" | "trans" => a(
             1,
             vec![String, Ty::map(String, Any), String.optional()],
-            String,
+            Translation,
         ),
         "trans_choice" => a(
             2,
@@ -513,7 +513,7 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
         };
     }
     Some(match receiver {
-        String => return string_method(name),
+        String | Translation => return string_method(name),
         Html if !native_string_only(name) => return string_method(name),
         Int | Float => match name {
             "abs" | "floor" | "ceil" => a(0, vec![], receiver.clone()),
@@ -738,6 +738,7 @@ pub(super) fn printable(ty: &Ty) -> bool {
         | Ty::String
         | Ty::Text
         | Ty::Html
+        | Ty::Translation
         | Ty::Date
         | Ty::Slot
         | Ty::Attributes
@@ -832,6 +833,12 @@ impl Run<'_, '_> {
                 list: false,
                 item: *item,
                 map_key: Some(*key),
+                positions: None,
+            },
+            Ty::Translation => Collection {
+                list: true,
+                item: Ty::Translation,
+                map_key: Some(Ty::String),
                 positions: None,
             },
             Ty::Record(fields) => Collection {

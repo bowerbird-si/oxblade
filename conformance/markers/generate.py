@@ -338,7 +338,11 @@ def component_rows(*, lexical_only):
             "component-anonymous-namespace": ("ui::alert", "ending::panel", "ui::group.item"),
             "component-package-namespace": ("wp66-package::panel",),
             "component-anonymous-path": (
-                "wp66-loose", "wp66-path::wp66-repeat", "wp66-path::wp66-prefixed", "wp66-order",
+                "wp66-loose",
+                "wp66-path::wp66-repeat",
+                "wp66-path::wp66-prefixed",
+                "wp66-path::wp66-shared",
+                "wp66-order",
             ),
         }.items():
             for tag in tags:

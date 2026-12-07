@@ -23,10 +23,14 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use indexmap::IndexMap;
 use laravel_rust_format_core::{PhpNumber, php};
 use serde_json::Value;
 
-use crate::error::{Error, ErrorKind, LimitDiagnostic, Result};
+use crate::{
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
+    value::{MAX_OWNED_DATA_DEPTH, Value as RuntimeValue, expansion_error, owned_data_depth_error},
+};
 use table::{Line, Table};
 
 pub use selector::MessageSelector;
@@ -116,6 +120,62 @@ pub enum TranslationLine {
     Trusted(&'static str),
 }
 
+/// A translation value returned to the template evaluator.
+///
+/// In addition to plain text and trusted static markup, Laravel's `trans()` and `__()` return
+/// structured maps or lists when a key names a whole translation group or a nested object.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum TranslationValue {
+    /// Ordinary text, escaped in a Blade escaped echo.
+    Text(String),
+    /// An explicitly trusted static line supplied by the application's translator.
+    Trusted(&'static str),
+    /// A null leaf inside a structured translation.
+    Null,
+    /// A boolean leaf inside a structured translation.
+    Bool(bool),
+    /// A signed 64-bit integer leaf inside a structured translation.
+    Int(i64),
+    /// A 64-bit floating-point leaf inside a structured translation.
+    Float(f64),
+    /// An insertion-ordered translation map (a whole group or nested object).
+    Map(IndexMap<String, TranslationValue>),
+    /// A structured translation list.
+    List(Vec<TranslationValue>),
+}
+
+impl From<TranslationLine> for TranslationValue {
+    fn from(line: TranslationLine) -> Self {
+        match line {
+            TranslationLine::Text(text) => Self::Text(text),
+            TranslationLine::Trusted(text) => Self::Trusted(text),
+        }
+    }
+}
+
+impl TranslationValue {
+    pub(crate) fn into_value<'a>(self) -> RuntimeValue<'a> {
+        match self {
+            Self::Text(text) => RuntimeValue::string(text),
+            Self::Trusted(text) => RuntimeValue::html(text),
+            Self::Null => RuntimeValue::Null,
+            Self::Bool(value) => RuntimeValue::Bool(value),
+            Self::Int(value) => RuntimeValue::Int(value),
+            Self::Float(value) => RuntimeValue::Float(value),
+            Self::Map(entries) => RuntimeValue::Map(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, value.into_value()))
+                    .collect(),
+            ),
+            Self::List(items) => {
+                RuntimeValue::List(items.into_iter().map(Self::into_value).collect())
+            }
+        }
+    }
+}
+
 /// Laravel's translator contract, as far as templates use it.
 ///
 /// `replace` holds the `(name, value)` pairs of Laravel's `$replace` array, in its order. A `locale`
@@ -203,6 +263,38 @@ pub trait Translator {
             work.charge_work(line.len())?;
         }
         Ok(line)
+    }
+
+    /// Looks up a translation value for a template with an output byte limit.
+    ///
+    /// Unlike [`get_for_template`](Self::get_for_template), this can return structured maps or
+    /// lists when `key` names a whole translation group or a nested object, matching Laravel's
+    /// `Lang::get()`. The default delegates to [`get_for_template`](Self::get_for_template).
+    fn get_value_for_template(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<TranslationValue> {
+        self.get_for_template(key, replace, locale, max_bytes)
+            .map(TranslationValue::from)
+    }
+
+    /// Looks up a template translation value with the active evaluation budget.
+    #[doc(hidden)]
+    fn get_value_metered(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        max_expansion: usize,
+        work: Option<&crate::engine::RenderBudget>,
+    ) -> Result<TranslationValue> {
+        let value = self.get_value_for_template(key, replace, locale, max_bytes)?;
+        meter_translation_value(&value, max_bytes, max_expansion, work)?;
+        Ok(value)
     }
 
     /// Laravel's `Lang::has()`: whether a translation exists for `key` in the locale or, when it
@@ -330,7 +422,7 @@ impl JsonTranslator {
     fn exists(&self, key: &str, locale: Option<&str>, fallback: bool) -> bool {
         let resolved = self.resolve(key, locale, fallback);
         matches!(resolved.source, LineSource::Json)
-            || !matches!(resolved.text, Some(text) if text == key)
+            || !matches!(resolved.value, ResolvedValue::Text(ref text) if text == key)
     }
 
     /// Laravel's `Translator::choice`.
@@ -351,7 +443,7 @@ impl JsonTranslator {
             self.fallback_locale()
         };
         let resolved = self.resolve(key, locale, true);
-        let line = resolved.text.as_deref().unwrap_or(key);
+        let line = resolved.text_or(key);
         if let Some(work) = work {
             work.charge_work(line.len())?;
         }
@@ -376,23 +468,45 @@ impl JsonTranslator {
         work: Option<&crate::engine::RenderBudget>,
     ) -> Result<String> {
         let resolved = self.resolve(key, locale, true);
-        replacements::make(
-            resolved.text.as_deref().unwrap_or(key),
-            replace,
-            max_bytes,
-            work,
-        )
-        .map(Cow::into_owned)
+        replacements::make(resolved.text_or(key), replace, max_bytes, work).map(Cow::into_owned)
     }
 
-    /// `Translator::get` for one locale, as far as a string can hold the result: `text` is `None`
-    /// where Laravel returns an array.
+    fn translated_value(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        max_expansion: usize,
+        work: Option<&crate::engine::RenderBudget>,
+    ) -> Result<TranslationValue> {
+        let resolved = self.resolve(key, locale, true);
+        match resolved.value {
+            ResolvedValue::Text(text) => replacements::make(&text, replace, Some(max_bytes), work)
+                .map(|text| TranslationValue::Text(text.into_owned())),
+            ResolvedValue::Table(value) => {
+                let mut budget = MaterializeBudget {
+                    remaining_bytes: max_bytes,
+                    remaining_expansion: max_expansion,
+                    work,
+                };
+                materialize_value(value, replace, MAX_OWNED_DATA_DEPTH, &mut budget)
+            }
+        }
+    }
+
+    /// `Translator::get` for one locale, keeping structured tables intact for template values.
     fn resolve<'a>(&'a self, key: &'a str, locale: Option<&str>, fallback: bool) -> Resolved<'a> {
         let locale = self.locale_or_default(locale);
         // JSON translations are checked for the requested locale only: they never fall back.
         if let Some(value) = self.table.json_line(locale, key) {
+            let value = if table::is_table(value) {
+                ResolvedValue::Table(value)
+            } else {
+                ResolvedValue::Text(json_text(value).unwrap_or(Cow::Borrowed(key)))
+            };
             return Resolved {
-                text: Some(json_text(value).unwrap_or(Cow::Borrowed(key))),
+                value,
                 source: LineSource::Json,
             };
         }
@@ -402,14 +516,14 @@ impl JsonTranslator {
                 match self.table.group(group, locale, item) {
                     Line::Text(line) => {
                         return Resolved {
-                            text: Some(Cow::Borrowed(line)),
+                            value: ResolvedValue::Text(Cow::Borrowed(line)),
                             source: LineSource::Group,
                         };
                     }
                     // Laravel returns the array and stops looking.
-                    Line::Table => {
+                    Line::Table(value) => {
                         return Resolved {
-                            text: None,
+                            value: ResolvedValue::Table(value),
                             source: LineSource::Group,
                         };
                     }
@@ -418,7 +532,7 @@ impl JsonTranslator {
             }
         }
         Resolved {
-            text: Some(Cow::Borrowed(key)),
+            value: ResolvedValue::Text(Cow::Borrowed(key)),
             source: LineSource::Missing,
         }
     }
@@ -507,6 +621,28 @@ impl Translator for JsonTranslator {
         self.choose(key, number, replace, locale, Some(max_bytes), work)
     }
 
+    fn get_value_for_template(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<TranslationValue> {
+        self.translated_value(key, replace, locale, max_bytes, usize::MAX, None)
+    }
+
+    fn get_value_metered(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        max_expansion: usize,
+        work: Option<&crate::engine::RenderBudget>,
+    ) -> Result<TranslationValue> {
+        self.translated_value(key, replace, locale, max_bytes, max_expansion, work)
+    }
+
     fn has(&self, key: &str, locale: Option<&str>) -> bool {
         self.exists(key, locale, true)
     }
@@ -514,9 +650,185 @@ impl Translator for JsonTranslator {
 
 /// What Laravel's `Translator::get` returns for one lookup.
 struct Resolved<'a> {
-    /// The text, or `None` where Laravel returns an array.
-    text: Option<Cow<'a, str>>,
+    value: ResolvedValue<'a>,
     source: LineSource,
+}
+
+impl<'a> Resolved<'a> {
+    fn text_or<'b>(&'b self, fallback: &'b str) -> &'b str {
+        match &self.value {
+            ResolvedValue::Text(text) => text.as_ref(),
+            ResolvedValue::Table(_) => fallback,
+        }
+    }
+}
+
+enum ResolvedValue<'a> {
+    Text(Cow<'a, str>),
+    Table(&'a Value),
+}
+
+struct MaterializeBudget<'a> {
+    remaining_bytes: usize,
+    remaining_expansion: usize,
+    work: Option<&'a crate::engine::RenderBudget>,
+}
+
+impl MaterializeBudget<'_> {
+    fn charge_work(&self, amount: usize) -> Result<()> {
+        self.work
+            .map_or(Ok(()), |budget| budget.charge_work(amount))
+    }
+
+    fn deduct_bytes(&mut self, bytes: usize) -> Result<()> {
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| LimitDiagnostic::TranslationOutput.error(None))?;
+        Ok(())
+    }
+
+    fn charge_bytes(&mut self, bytes: usize) -> Result<()> {
+        self.deduct_bytes(bytes)?;
+        self.charge_work(bytes)
+    }
+
+    fn charge_entries(&mut self, count: usize) -> Result<()> {
+        self.remaining_expansion = self
+            .remaining_expansion
+            .checked_sub(count)
+            .ok_or_else(expansion_error)?;
+        self.charge_work(count)
+    }
+}
+
+fn materialize_value(
+    value: &Value,
+    replace: &[(&str, &str)],
+    remaining_depth: usize,
+    budget: &mut MaterializeBudget<'_>,
+) -> Result<TranslationValue> {
+    match value {
+        Value::Object(entries) => {
+            let next_depth = remaining_depth
+                .checked_sub(1)
+                .ok_or_else(owned_data_depth_error)?;
+            budget.charge_entries(entries.len())?;
+            let mut map = IndexMap::with_capacity(entries.len());
+            for (key, item) in entries {
+                budget.charge_bytes(key.len())?;
+                let value = materialize_value(item, replace, next_depth, budget)?;
+                map.insert(key.clone(), value);
+            }
+            Ok(TranslationValue::Map(map))
+        }
+        Value::Array(items) => {
+            let next_depth = remaining_depth
+                .checked_sub(1)
+                .ok_or_else(owned_data_depth_error)?;
+            budget.charge_entries(items.len())?;
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                list.push(materialize_value(item, replace, next_depth, budget)?);
+            }
+            Ok(TranslationValue::List(list))
+        }
+        Value::String(text) => {
+            if replace.is_empty() {
+                budget.charge_bytes(text.len())?;
+                Ok(TranslationValue::Text(text.clone()))
+            } else {
+                let replaced =
+                    replacements::make(text, replace, Some(budget.remaining_bytes), budget.work)?;
+                budget.deduct_bytes(replaced.len())?;
+                Ok(TranslationValue::Text(replaced.into_owned()))
+            }
+        }
+        // Laravel's `getLine` runs `array_walk_recursive` + `makeReplacements`. When `$replace` is
+        // empty, `makeReplacements` returns leaves unchanged; otherwise `strtr` coerces scalars.
+        Value::Null if replace.is_empty() => {
+            budget.charge_work(1)?;
+            Ok(TranslationValue::Null)
+        }
+        Value::Bool(flag) if replace.is_empty() => {
+            budget.charge_work(1)?;
+            Ok(TranslationValue::Bool(*flag))
+        }
+        Value::Number(number) if replace.is_empty() => {
+            budget.charge_work(1)?;
+            Ok(match number.as_i64() {
+                Some(int) => TranslationValue::Int(int),
+                None => TranslationValue::Float(number.as_f64().unwrap_or(f64::NAN)),
+            })
+        }
+        Value::Null | Value::Bool(false) => {
+            budget.charge_work(1)?;
+            Ok(TranslationValue::Text(String::new()))
+        }
+        Value::Bool(true) => {
+            let replaced =
+                replacements::make("1", replace, Some(budget.remaining_bytes), budget.work)?;
+            budget.deduct_bytes(replaced.len())?;
+            Ok(TranslationValue::Text(replaced.into_owned()))
+        }
+        Value::Number(number) => {
+            let text = php::echo(php_number(number));
+            let replaced =
+                replacements::make(&text, replace, Some(budget.remaining_bytes), budget.work)?;
+            budget.deduct_bytes(replaced.len())?;
+            Ok(TranslationValue::Text(replaced.into_owned()))
+        }
+    }
+}
+
+fn meter_translation_value(
+    value: &TranslationValue,
+    max_bytes: usize,
+    max_expansion: usize,
+    work: Option<&crate::engine::RenderBudget>,
+) -> Result<()> {
+    let mut budget = MaterializeBudget {
+        remaining_bytes: max_bytes,
+        remaining_expansion: max_expansion,
+        work,
+    };
+    meter_walk(value, MAX_OWNED_DATA_DEPTH, &mut budget)
+}
+
+fn meter_walk(
+    value: &TranslationValue,
+    remaining_depth: usize,
+    budget: &mut MaterializeBudget<'_>,
+) -> Result<()> {
+    match value {
+        TranslationValue::Text(text) => budget.charge_bytes(text.len()),
+        TranslationValue::Trusted(text) => budget.charge_bytes(text.len()),
+        TranslationValue::Null
+        | TranslationValue::Bool(_)
+        | TranslationValue::Int(_)
+        | TranslationValue::Float(_) => budget.charge_work(1),
+        TranslationValue::Map(entries) => {
+            let next_depth = remaining_depth
+                .checked_sub(1)
+                .ok_or_else(owned_data_depth_error)?;
+            budget.charge_entries(entries.len())?;
+            for (key, item) in entries {
+                budget.charge_bytes(key.len())?;
+                meter_walk(item, next_depth, budget)?;
+            }
+            Ok(())
+        }
+        TranslationValue::List(items) => {
+            let next_depth = remaining_depth
+                .checked_sub(1)
+                .ok_or_else(owned_data_depth_error)?;
+            budget.charge_entries(items.len())?;
+            for item in items {
+                meter_walk(item, next_depth, budget)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 enum LineSource {
@@ -987,7 +1299,13 @@ mod tests {
         let translator = app(Some("en"));
         assert_eq!(render(&translator), "JSON Ana");
         fn assert_shared<T: Send + Sync>() {}
-        assert_shared::<JsonTranslator>();
+        fn assert_unwind_safe<
+            T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+        >() {
+        }
+        assert_unwind_safe::<JsonTranslator>();
+        assert_unwind_safe::<TranslationLine>();
+        assert_unwind_safe::<TranslationValue>();
         assert_shared::<Box<dyn Translator + Send + Sync>>();
         assert_eq!(Number::from(3usize), Number::Int(3));
         assert_eq!(
@@ -995,5 +1313,177 @@ mod tests {
             Number::Float(18446744073709551616.0)
         );
         assert_eq!(Number::from(2.5_f32), Number::Float(2.5));
+    }
+
+    #[test]
+    fn get_value_returns_structured_groups_nested_maps_and_replaces_leaves() {
+        let translator = with_files(
+            &[
+                (
+                    "en/editor.json",
+                    r#"{"z_first": "First :name", "a_second": "Second :Name", "nested": {"b": "EN B :NAME", "a": "EN A :name", "count": 42, "flag": true, "off": false, "nil": null, "empty": [], "list": ["item :name", 7]}}"#,
+                ),
+                (
+                    "nl/editor.json",
+                    r#"{"title": "Bewerker :name", "empty_sub": []}"#,
+                ),
+                (
+                    "en/settings.json",
+                    r#"{"language_select": {"nl": "Dutch (:code)", "en": "English (:Code)"}}"#,
+                ),
+            ],
+            "nl",
+            Some("en"),
+        );
+
+        // Whole group preserves insertion order and does not merge with fallback.
+        let nl = translator
+            .get_value_for_template("editor", &[("name", "ada")], None, usize::MAX)
+            .expect("group map");
+        let TranslationValue::Map(nl_map) = nl else {
+            panic!("expected map, got {nl:?}");
+        };
+        assert_eq!(
+            nl_map.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["title", "empty_sub"]
+        );
+        assert_eq!(
+            nl_map["title"],
+            TranslationValue::Text("Bewerker ada".into())
+        );
+        assert_eq!(nl_map["empty_sub"], TranslationValue::List(Vec::new()));
+
+        // Nested map in fallback locale with replacements applied recursively.
+        let langs = translator
+            .get_value_for_template(
+                "settings.language_select",
+                &[("code", "iso")],
+                None,
+                usize::MAX,
+            )
+            .expect("nested map");
+        let TranslationValue::Map(lang_map) = langs else {
+            panic!("expected map, got {langs:?}");
+        };
+        assert_eq!(
+            lang_map.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["nl", "en"]
+        );
+        assert_eq!(lang_map["nl"], TranslationValue::Text("Dutch (iso)".into()));
+        assert_eq!(
+            lang_map["en"],
+            TranslationValue::Text("English (Iso)".into())
+        );
+
+        // Native scalar types stay intact when `replace` is empty.
+        let raw_nested = translator
+            .get_value_for_template("editor.nested", &[], Some("en"), usize::MAX)
+            .expect("raw nested map");
+        let TranslationValue::Map(raw) = raw_nested else {
+            panic!("expected map");
+        };
+        assert_eq!(raw["count"], TranslationValue::Int(42));
+        assert_eq!(raw["flag"], TranslationValue::Bool(true));
+        assert_eq!(raw["off"], TranslationValue::Bool(false));
+        assert_eq!(raw["nil"], TranslationValue::Null);
+        assert_eq!(raw["empty"], TranslationValue::List(Vec::new()));
+
+        // Non-empty `replace` coerces non-array leaves as Laravel's `array_walk_recursive` does.
+        let replaced_nested = translator
+            .get_value_for_template("editor.nested", &[("name", "ada")], Some("en"), usize::MAX)
+            .expect("replaced nested map");
+        let TranslationValue::Map(rep) = replaced_nested else {
+            panic!("expected map");
+        };
+        assert_eq!(rep["b"], TranslationValue::Text("EN B ADA".into()));
+        assert_eq!(rep["a"], TranslationValue::Text("EN A ada".into()));
+        assert_eq!(rep["count"], TranslationValue::Text("42".into()));
+        assert_eq!(rep["flag"], TranslationValue::Text("1".into()));
+        assert_eq!(rep["off"], TranslationValue::Text(String::new()));
+        assert_eq!(rep["nil"], TranslationValue::Text(String::new()));
+        assert_eq!(rep["empty"], TranslationValue::List(Vec::new()));
+        assert_eq!(
+            rep["list"],
+            TranslationValue::List(vec![
+                TranslationValue::Text("item ada".into()),
+                TranslationValue::Text("7".into()),
+            ])
+        );
+
+        // Missing key returns the key with replacements applied.
+        assert_eq!(
+            translator
+                .get_value_for_template("missing :name", &[("name", "ada")], None, usize::MAX)
+                .expect("missing key"),
+            TranslationValue::Text("missing ada".into())
+        );
+    }
+
+    #[test]
+    fn get_value_metered_enforces_bytes_expansion_and_work_limits() {
+        use crate::engine::{Limits, RenderBudget};
+
+        let translator = with_files(
+            &[(
+                "en/editor.json",
+                r#"{"a": "alpha", "b": "beta", "c": "gamma"}"#,
+            )],
+            "en",
+            None,
+        );
+
+        let bytes_err = translator
+            .get_value_metered("editor", &[], None, 8, 100, None)
+            .unwrap_err();
+        assert_eq!(bytes_err.kind, ErrorKind::Limit);
+        assert_eq!(
+            bytes_err.limit_kind(),
+            Some(crate::error::LimitKind::Output)
+        );
+
+        let exp_err = translator
+            .get_value_metered("editor", &[], None, 1024, 2, None)
+            .unwrap_err();
+        assert_eq!(exp_err.kind, ErrorKind::Limit);
+        assert_eq!(
+            exp_err.limit_kind(),
+            Some(crate::error::LimitKind::Expansion)
+        );
+
+        let budget = RenderBudget::new(Limits::default()).with_work_limit(5);
+        let work_err = translator
+            .get_value_metered("editor", &[], None, 1024, 100, Some(&budget))
+            .unwrap_err();
+        assert_eq!(work_err.kind, ErrorKind::Limit);
+        assert_eq!(work_err.limit_kind(), Some(crate::error::LimitKind::Work));
+
+        // Default trait implementation forwards Trusted lines and meters custom maps.
+        struct CustomMapTranslator;
+        impl Translator for CustomMapTranslator {
+            fn get(&self, key: &str, _: &[(&str, &str)], _: Option<&str>) -> String {
+                key.to_owned()
+            }
+            fn choice(&self, key: &str, _: Number, _: &[(&str, &str)], _: Option<&str>) -> String {
+                key.to_owned()
+            }
+            fn has(&self, _: &str, _: Option<&str>) -> bool {
+                true
+            }
+            fn get_for_template(
+                &self,
+                _: &str,
+                _: &[(&str, &str)],
+                _: Option<&str>,
+                _: usize,
+            ) -> Result<TranslationLine> {
+                Ok(TranslationLine::Trusted("<b>trusted</b>"))
+            }
+        }
+        assert_eq!(
+            CustomMapTranslator
+                .get_value_metered("k", &[], None, 100, 0, None)
+                .expect("default forwards Trusted"),
+            TranslationValue::Trusted("<b>trusted</b>")
+        );
     }
 }

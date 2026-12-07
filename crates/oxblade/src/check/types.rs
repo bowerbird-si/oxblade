@@ -15,6 +15,7 @@ pub(super) enum Ty {
     String,
     Text,
     Html,
+    Translation,
     Date,
     Option(Box<Ty>),
     Absent(Box<Ty>),
@@ -619,6 +620,7 @@ impl Run<'_, '_> {
                 found.into_iter().reduce(union)
             }
             Ty::Map(key, value) if self.fits(&Ty::String, &key) => Some(*value),
+            Ty::Translation => Some(Ty::Translation),
             Ty::Loop(depth) => match name {
                 "index" | "iteration" | "remaining" | "count" | "depth" => Some(Ty::Int),
                 "first" | "last" | "even" | "odd" => Some(Ty::Bool),
@@ -697,6 +699,7 @@ impl Run<'_, '_> {
             (Ty::Option(actual), Ty::Option(expected)) => self.fits_inner(actual, expected, seen),
             (actual, Ty::Option(expected)) => self.fits_inner(actual, expected, seen),
             (Ty::String | Ty::Int | Ty::Float | Ty::Null, Ty::Text) => true,
+            (Ty::Translation, Ty::String | Ty::Text | Ty::List(..) | Ty::Map(..)) => true,
             (Ty::Option(inner), Ty::Text) => self.fits_inner(inner, &Ty::Text, seen),
             (Ty::ListLiteral(values), Ty::List(inner, len)) => {
                 len.is_none_or(|len| len == values.len())

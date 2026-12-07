@@ -128,3 +128,91 @@ fn matcher_construction_is_bounded_even_when_most_keys_are_unused() {
     assert!(error.message.contains("translation matcher"));
     assert!(error.span.is_some());
 }
+
+#[test]
+fn trans_and_dunder_return_structured_groups_and_reject_direct_echo() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("en")).unwrap();
+    std::fs::create_dir_all(dir.path().join("nl")).unwrap();
+    std::fs::write(
+        dir.path().join("en/editor.json"),
+        r#"{"first": "EN First :name", "second": "EN Second :Name"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("nl/editor.json"),
+        r#"{"title": "Bewerker :name", "save": "Opslaan"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("en/settings.json"),
+        r#"{"language_select": {"nl": "Nederlands", "en": "English"}}"#,
+    )
+    .unwrap();
+    let translator = JsonTranslator::load(dir.path(), "nl")
+        .unwrap()
+        .with_fallback("en");
+
+    let env = Environment::builder(Template(
+        "@foreach((k, v) in trans('editor', {'name': 'ada'})){{ k }}={{ v }};@endforeach|@foreach((k, v) in __('settings.language_select')){{ k }}={{ v }};@endforeach|{{ trans('missing.group') }}",
+    ))
+    .translator(translator.clone())
+    .build();
+    assert_eq!(
+        env.render("test", ValueMap::new()).unwrap(),
+        "title=Bewerker ada;save=Opslaan;|nl=Nederlands;en=English;|missing.group"
+    );
+
+    // Echoing a translation map via {{ ... }} or @lang(...) must fail at render time.
+    for source in ["{{ trans('editor') }}", "@lang('editor')"] {
+        let env = Environment::builder(Template(source))
+            .translator(translator.clone())
+            .build();
+        let error = env.render("test", ValueMap::new()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Render, "{source}");
+        assert!(error.message.contains("cannot be printed"), "{error}");
+    }
+}
+
+#[test]
+fn checker_allows_iterating_and_indexing_translations_while_rejecting_raw_echo() {
+    use oxblade::{
+        check::{Checker, Scope},
+        lexer::DirectiveTable,
+        parser::parse,
+        shape::TypeRegistry,
+        span::SourceMap,
+    };
+
+    let source = r#"
+        @foreach((k, v) in trans('editor'))
+            {{ k }}: {{ v }}
+        @endforeach
+        {{ __('settings.language_select')['en'] ?? '' }}
+        {{ trans('messages.welcome').len() }}
+    "#;
+    let mut sources = SourceMap::new();
+    let file = sources.add("translation.blade.html", source).unwrap();
+    let parsed = parse(file, source, &DirectiveTable::new());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let registry = TypeRegistry::default();
+    let checker = Checker::new(&registry, &sources, &());
+    let report = checker.check(&parsed.template, &Scope::new());
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+
+    // Raw echo of a translation still requires trusted HTML.
+    let raw = "{!! __('messages.welcome') !!}";
+    let mut sources = SourceMap::new();
+    let file = sources.add("raw.blade.html", raw).unwrap();
+    let parsed = parse(file, raw, &DirectiveTable::new());
+    let checker = Checker::new(&registry, &sources, &());
+    let report = checker.check(&parsed.template, &Scope::new());
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .map(|d| d.code)
+            .collect::<Vec<_>>(),
+        ["untrusted-html"]
+    );
+}

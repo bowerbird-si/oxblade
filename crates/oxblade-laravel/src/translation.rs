@@ -10,7 +10,7 @@ use oxblade::{
     engine::EnvironmentBuilder,
     error::{LimitDiagnostic, Result},
     loader::Loader,
-    translate::{JsonTranslator, Number, TranslationLine, Translator},
+    translate::{JsonTranslator, Number, TranslationLine, TranslationValue, Translator},
 };
 
 const LOCALE: &str = "oxblade.locale";
@@ -206,6 +206,50 @@ impl Translator for ApplicationTranslator {
             return self.get_for_template(key, replace, locale, max_bytes);
         }
         self.0.get_metered(key, replace, locale, max_bytes, work)
+    }
+
+    fn get_value_for_template(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<TranslationValue> {
+        if let Some(default) = self.pagination_default(key, locale) {
+            if default.len() > max_bytes {
+                return Err(LimitDiagnostic::TranslationOutput.error(None));
+            }
+            if replace.is_empty() {
+                return Ok(TranslationValue::Trusted(default));
+            }
+            return Ok(TranslationValue::Text(default.to_owned()));
+        }
+        self.0
+            .get_value_for_template(key, replace, locale, max_bytes)
+    }
+
+    fn get_value_metered(
+        &self,
+        key: &str,
+        replace: &[(&str, &str)],
+        locale: Option<&str>,
+        max_bytes: usize,
+        max_expansion: usize,
+        work: Option<&oxblade::engine::RenderBudget>,
+    ) -> Result<TranslationValue> {
+        if self.pagination_default(key, locale).is_some() {
+            let value = self.get_value_for_template(key, replace, locale, max_bytes)?;
+            if let Some(work) = work {
+                work.charge_work(match &value {
+                    TranslationValue::Text(text) => text.len(),
+                    TranslationValue::Trusted(text) => text.len(),
+                    _ => 0,
+                })?;
+            }
+            return Ok(value);
+        }
+        self.0
+            .get_value_metered(key, replace, locale, max_bytes, max_expansion, work)
     }
 
     fn choice_metered(

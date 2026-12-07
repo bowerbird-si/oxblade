@@ -9,7 +9,10 @@ use crate::{
     loader::CompileConfig,
     span::{FileId, Span},
 };
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
 
 mod ends;
 mod structural;
@@ -276,11 +279,38 @@ impl Tag {
     }
 
     /// The original name of a custom namespaced tag, before prefix resolution.
-    pub(crate) fn source_namespace_name<'a>(&self, source: &'a str, span: Span) -> Option<&'a str> {
+    pub(crate) fn source_namespace_name<'a>(
+        &self,
+        source: &'a str,
+        span: Span,
+    ) -> Option<Cow<'a, str>> {
         let start = span.start.checked_add(if self.closing { 2 } else { 1 })?;
-        let name = Span::new(span.file, start, self.attributes.start).slice(source)?;
+        let raw = Span::new(span.file, start, self.attributes.start).slice(source)?;
+        let name = strip_closed_comments(raw);
         (!name.starts_with("x-") && !name.starts_with("x:")).then_some(name)
     }
+}
+
+fn strip_closed_comments(text: &str) -> Cow<'_, str> {
+    let Some(mut comment) = text.find("{{--") else {
+        return Cow::Borrowed(text);
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    while let Some(close) = text[comment + 4..].find("--}}") {
+        let end = comment + 4 + close + 4;
+        out.push_str(&text[copied..comment]);
+        copied = end;
+        let Some(next) = text[copied..].find("{{--") else {
+            break;
+        };
+        comment = copied + next;
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
 }
 
 /// Lexer results. Diagnostics are recoverable where tokens can still be identified.
@@ -325,7 +355,9 @@ pub fn lex(file: FileId, source: &str, table: &DirectiveTable, mode: Mode) -> Le
     let mut lexer = Lexer {
         file,
         source,
+        compact_source: Cow::Borrowed(source),
         masked: source.as_bytes().to_vec(),
+        removed_comments: Vec::new(),
         table,
         mode,
         tokens: BTreeMap::new(),
@@ -335,6 +367,9 @@ pub fn lex(file: FileId, source: &str, table: &DirectiveTable, mode: Mode) -> Le
     lexer.raw_blocks("php", TokenKind::Php, true);
     lexer.raw_blocks("code", TokenKind::Code, true);
     lexer.comments();
+    if mode == Mode::Template {
+        lexer.strip_comments();
+    }
     if table.compile_config.component_tags_enabled() {
         lexer.tags();
     }
@@ -342,10 +377,20 @@ pub fn lex(file: FileId, source: &str, table: &DirectiveTable, mode: Mode) -> Le
     lexer.finish()
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RemovedComment {
+    /// Byte offset in the comment-stripped buffer where this comment stood.
+    compact: usize,
+    /// Total removed comment bytes up to and including this comment.
+    cumulative: usize,
+}
+
 struct Lexer<'a> {
     file: FileId,
     source: &'a str,
+    compact_source: Cow<'a, str>,
     masked: Vec<u8>,
+    removed_comments: Vec<RemovedComment>,
     table: &'a DirectiveTable,
     mode: Mode,
     tokens: BTreeMap<usize, Token>,
@@ -357,7 +402,42 @@ impl Lexer<'_> {
         Span::new(self.file, start as u32, end as u32)
     }
 
-    fn add(&mut self, start: usize, end: usize, kind: TokenKind, whole_tag: bool) {
+    fn to_orig_start(&self, compact: usize) -> usize {
+        if self.removed_comments.is_empty() {
+            return compact;
+        }
+        let index = self
+            .removed_comments
+            .partition_point(|removed| removed.compact <= compact);
+        compact
+            + index
+                .checked_sub(1)
+                .map_or(0, |index| self.removed_comments[index].cumulative)
+    }
+
+    fn to_orig_end(&self, compact: usize) -> usize {
+        if self.removed_comments.is_empty() {
+            return compact;
+        }
+        let index = self
+            .removed_comments
+            .partition_point(|removed| removed.compact < compact);
+        compact
+            + index
+                .checked_sub(1)
+                .map_or(0, |index| self.removed_comments[index].cumulative)
+    }
+
+    fn orig_span(&self, start: usize, end: usize) -> Span {
+        if start == end {
+            let at = self.to_orig_end(start);
+            self.span(at, at)
+        } else {
+            self.span(self.to_orig_start(start), self.to_orig_end(end))
+        }
+    }
+
+    fn insert_token(&mut self, start: usize, end: usize, kind: TokenKind, whole_tag: bool) {
         let span = self.span(start, end);
         if self
             .tokens
@@ -382,12 +462,126 @@ impl Lexer<'_> {
                 consumes_newline: whole_tag,
             },
         );
+    }
+
+    fn add(&mut self, start: usize, end: usize, kind: TokenKind, whole_tag: bool) {
+        self.insert_token(start, end, kind, whole_tag);
         self.masked[start..end].fill(b' ');
+    }
+
+    fn add_compact(&mut self, start: usize, end: usize, kind: TokenKind, whole_tag: bool) {
+        self.masked[start..end].fill(b' ');
+        let orig_start = self.to_orig_start(start);
+        let orig_end = self.to_orig_end(end);
+        self.insert_token(orig_start, orig_end, kind, whole_tag);
+    }
+
+    fn add_escaped_compact(
+        &mut self,
+        span_start: usize,
+        span_end: usize,
+        head_start: usize,
+        head_end: usize,
+        arguments: Option<Span>,
+    ) {
+        self.masked[span_start..span_end].fill(b' ');
+        if self.removed_comments.is_empty() {
+            let head = self.span(head_start, head_end);
+            self.insert_token(
+                span_start,
+                span_end,
+                TokenKind::Escaped { head, arguments },
+                false,
+            );
+            return;
+        }
+        let first_break = self
+            .removed_comments
+            .partition_point(|removed| removed.compact <= head_start);
+        let end_break = self
+            .removed_comments
+            .partition_point(|removed| removed.compact < head_end);
+        if first_break == end_break {
+            let head = self.orig_span(head_start, head_end);
+            self.insert_token(
+                self.to_orig_start(span_start),
+                self.to_orig_end(span_end),
+                TokenKind::Escaped { head, arguments },
+                false,
+            );
+            return;
+        }
+        // Comments split the escaped text itself: keep those Comment tokens intact and emit the
+        // leading escaped piece (plus a trailing escaped piece if whitespace before `(` is dropped).
+        let first_at = self.removed_comments[first_break].compact;
+        let first_head = self.orig_span(head_start, first_at);
+        self.insert_token(
+            self.to_orig_start(span_start),
+            self.to_orig_end(first_at),
+            TokenKind::Escaped {
+                head: first_head,
+                arguments: None,
+            },
+            false,
+        );
+        if head_end < span_end {
+            let last_at = self.removed_comments[end_break - 1].compact;
+            let tail_head = self.orig_span(last_at, head_end);
+            self.insert_token(
+                self.to_orig_start(last_at),
+                self.to_orig_end(span_end),
+                TokenKind::Escaped {
+                    head: tail_head,
+                    arguments: None,
+                },
+                false,
+            );
+        }
     }
 
     fn error(&mut self, start: usize, end: usize, message: impl Into<String>) {
         self.errors
             .push(Error::new(ErrorKind::Lex, message, self.span(start, end)));
+    }
+
+    fn error_compact(&mut self, start: usize, end: usize, message: impl Into<String>) {
+        self.errors.push(Error::new(
+            ErrorKind::Lex,
+            message,
+            self.orig_span(start, end),
+        ));
+    }
+
+    fn strip_comments(&mut self) {
+        let comment_spans: Vec<(usize, usize)> = self
+            .tokens
+            .values()
+            .filter(|token| token.kind == TokenKind::Comment)
+            .map(|token| (token.span.start as usize, token.span.end as usize))
+            .collect();
+        if comment_spans.is_empty() {
+            return;
+        }
+        let mut compact_masked = Vec::with_capacity(self.masked.len());
+        let mut compact_source = String::with_capacity(self.source.len());
+        let mut removed = Vec::with_capacity(comment_spans.len());
+        let mut copied = 0;
+        let mut cumulative = 0;
+        for (orig_start, orig_end) in comment_spans {
+            compact_masked.extend_from_slice(&self.masked[copied..orig_start]);
+            compact_source.push_str(&self.source[copied..orig_start]);
+            cumulative += orig_end - orig_start;
+            removed.push(RemovedComment {
+                compact: compact_source.len(),
+                cumulative,
+            });
+            copied = orig_end;
+        }
+        compact_masked.extend_from_slice(&self.masked[copied..]);
+        compact_source.push_str(&self.source[copied..]);
+        self.masked = compact_masked;
+        self.compact_source = Cow::Owned(compact_source);
+        self.removed_comments = removed;
     }
 
     fn raw_blocks(&mut self, name: &str, token: fn(Span) -> TokenKind, whole_tag: bool) {
@@ -475,18 +669,18 @@ impl Lexer<'_> {
             } {
                 continue;
             }
-            let local = &self.source[name_start..name_end];
+            let local = &self.compact_source[name_start..name_end];
             let name =
                 prefix.map_or_else(|| local.to_owned(), |prefix| format!("{prefix}-{local}"));
             let tag = Tag {
                 name,
-                attributes: self.span(name_end, attrs_end),
+                attributes: self.orig_span(name_end, attrs_end),
                 closing,
                 self_closing,
             };
             let whole_tag = closing || (self_closing && !tag.is_slot());
             start = end_at + 1;
-            self.add(at, start, TokenKind::Tag(tag), whole_tag);
+            self.add_compact(at, start, TokenKind::Tag(tag), whole_tag);
         }
     }
 
@@ -508,11 +702,14 @@ impl Lexer<'_> {
             .table
             .compile_config
             .tag_namespaces()
-            .get(self.source.get(at..end)?)?;
+            .get(self.compact_source.get(at..end)?)?;
         Some((end + 1, Some(prefix)))
     }
 
     fn statements(&mut self) {
+        // Snapshot the buffer after raw blocks, comment stripping, and component tags, before any
+        // statements are masked. Laravel's `\B@` scan runs once over this exact phase output.
+        let pre_statement = self.masked.clone();
         let mut start = 0;
         let mut statement_offset = 0;
         let mut statement_end = 0;
@@ -537,12 +734,12 @@ impl Lexer<'_> {
             if php_open > 0 {
                 let body = start + php_open;
                 let close = php_end(&self.masked, body);
-                let body_end = close.unwrap_or(self.source.len());
+                let body_end = close.unwrap_or(self.masked.len());
                 let end = close.map_or(body_end, |close| close + 2);
-                self.add(
+                self.add_compact(
                     start,
                     end,
-                    TokenKind::RawPhp(self.span(body, body_end)),
+                    TokenKind::RawPhp(self.orig_span(body, body_end)),
                     close.is_some(),
                 );
                 start = end;
@@ -562,27 +759,22 @@ impl Lexer<'_> {
                     || echo_end(&self.masked, body, close, opaque),
                 ) {
                     let end = end_at + close.len();
-                    let kind = if escaped {
-                        TokenKind::Escaped {
-                            head: self.span(body_at, end),
-                            arguments: None,
-                        }
+                    if escaped {
+                        self.add_escaped_compact(start, end, body_at, end, None);
                     } else {
-                        TokenKind::Echo(kind, self.span(body, end_at))
-                    };
-                    self.add(start, end, kind, false);
+                        let body_span = self.orig_span(body, end_at);
+                        self.add_compact(start, end, TokenKind::Echo(kind, body_span), false);
+                    }
                     start = end;
                 } else {
-                    self.error(start, body, "unclosed echo");
+                    self.error_compact(start, body, "unclosed echo");
                     start = body;
                 }
                 continue;
             }
             if escaped
                 && start >= statement_end
-                && !self
-                    .source
-                    .as_bytes()
+                && !pre_statement
                     .get(start.wrapping_sub(1))
                     .is_some_and(|byte| word(*byte))
             {
@@ -606,7 +798,7 @@ impl Lexer<'_> {
             return (candidate + 1, candidate + 1);
         }
 
-        let name = self.table.resolve(&self.source[name_at..name_end]);
+        let name = self.table.resolve(&self.compact_source[name_at..name_end]);
         let args_at = skip_horizontal(&self.masked, name_end);
         let mut end = name_end;
         let has_args = if self.masked.get(args_at) == Some(&b'(') {
@@ -619,7 +811,7 @@ impl Lexer<'_> {
                 true
             } else {
                 if !escaped && name.is_some() {
-                    self.error(args_at, args_at + 1, "unclosed directive arguments");
+                    self.error_compact(args_at, args_at + 1, "unclosed directive arguments");
                 }
                 false
             }
@@ -645,19 +837,19 @@ impl Lexer<'_> {
         *offset = start + (match_end - candidate);
         let shift = candidate - start;
         if escaped {
-            let head = self.span(start + 1, name_end - shift);
             // The echo pass still sees the arguments of an escaped statement. Skip only
             // the head and the whitespace Blade removes before the opening parenthesis.
             let (prefix_end, arguments) = match (self.mode, has_args) {
                 (Mode::Template, true) => (args_at, None),
-                (Mode::Lossless, true) => (end, Some(self.span(args_at, end))),
+                (Mode::Lossless, true) => (end, Some(self.orig_span(args_at, end))),
                 (_, false) => (end, None),
             };
-            self.add(
+            self.add_escaped_compact(
                 start,
                 prefix_end - shift,
-                TokenKind::Escaped { head, arguments },
-                false,
+                start + 1,
+                name_end - shift,
+                arguments,
             );
             return (
                 if start == candidate {
@@ -669,9 +861,9 @@ impl Lexer<'_> {
             );
         }
         if let Some(name) = name {
-            let arguments = has_args.then(|| self.span(args_at + 1 - shift, end - 1 - shift));
+            let arguments = has_args.then(|| self.orig_span(args_at + 1 - shift, end - 1 - shift));
             let whole_tag = self.table.whole_tag(&name, has_args);
-            self.add(
+            self.add_compact(
                 start,
                 end - shift,
                 TokenKind::Directive(name, arguments),

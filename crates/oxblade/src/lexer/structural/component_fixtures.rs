@@ -25,7 +25,8 @@ impl ComponentFixtures {
             filesystem: FilesystemLoader::new(&root)
                 .namespace("wp66-package", root.join("package@if"))
                 .anonymous_path(root.join("paths@if"))
-                .prefixed_anonymous_path("wp66-path", root.join("paths@endif")),
+                .prefixed_anonymous_path("wp66-path", root.join("paths@endif"))
+                .prefixed_anonymous_path("wp66-path", root.join("paths@endif-second")),
         }
     }
 

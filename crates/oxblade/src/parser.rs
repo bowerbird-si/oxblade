@@ -147,7 +147,9 @@ impl Stop {
                         || (tag.name == "slot" && expected.starts_with("slot:")))
             }
             (Self::NamespaceTag(expected), TokenKind::Tag(tag)) => {
-                tag.closing && tag.source_namespace_name(source, token.span) == Some(expected)
+                tag.closing
+                    && tag.source_namespace_name(source, token.span).as_deref()
+                        == Some(expected.as_str())
             }
             _ => false,
         }
@@ -359,7 +361,7 @@ impl Parser<'_> {
             TokenKind::Tag(tag) => {
                 let name = tag
                     .source_namespace_name(self.source, span)
-                    .map_or_else(|| format!("x-{}", tag.name), str::to_owned);
+                    .map_or_else(|| format!("x-{}", tag.name), std::borrow::Cow::into_owned);
                 self.error(span, format!("unexpected closing tag </{name}>"));
                 return None;
             }
@@ -392,13 +394,20 @@ impl Parser<'_> {
         if args.is_none() {
             let at = Span::new(opening.file, opening.end, opening.end);
             let mut end = opening.end;
-            while self
-                .source
-                .as_bytes()
-                .get(end as usize)
-                .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-            {
-                end += 1;
+            loop {
+                let rest = self.source.as_bytes().get(end as usize..).unwrap_or(&[]);
+                if rest
+                    .first()
+                    .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+                {
+                    end += 1;
+                } else if rest.starts_with(b"{{--")
+                    && let Some(close) = self.source[end as usize + 4..].find("--}}")
+                {
+                    end += (close + 8) as u32;
+                } else {
+                    break;
+                }
             }
             let lex_error = self.source.as_bytes().get(end as usize) == Some(&b'(')
                 && self.lex_error_offsets.contains(&(at.file, end));
@@ -824,7 +833,7 @@ impl Parser<'_> {
         if !tag.self_closing {
             let stop = tag.source_namespace_name(self.source, span).map_or_else(
                 || Stop::Tag(tag.name.clone()),
-                |name| Stop::NamespaceTag(name.to_owned()),
+                |name| Stop::NamespaceTag(name.into_owned()),
             );
             let stops = vec![stop];
             let prefix = slot.then(|| space(span.file, span.end));

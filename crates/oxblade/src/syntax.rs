@@ -13,32 +13,72 @@ pub fn parse_expression(source: &str, span: Span) -> Result<Expr> {
     parse_with(source, span, |parser| parser.expr(0))
 }
 
-/// Parse a Blade echo after removing the comments that Blade compiles away first.
+/// Parse a Blade echo after removing the comments that Blade compiles away first and trimming
+/// Laravel's echo whitespace (including invisible Unicode characters such as U+200B and U+FEFF).
 pub(crate) fn parse_echo_expression(source: &str, span: Span) -> Result<Expr> {
     let source_text = echo_text(source, span)?;
-    let Some((compact, mut removed)) = without_comments(source_text) else {
-        return parse_expression(source, span);
+    let (text, removed) = match without_comments(source_text) {
+        Some((compact, mut removed)) => {
+            for (position, _) in &mut removed {
+                *position += span.start;
+            }
+            (Cow::Owned(compact), removed)
+        }
+        None => (Cow::Borrowed(source_text), Vec::new()),
     };
-    for (position, _) in &mut removed {
-        *position += span.start;
+    let trimmed_start = text.trim_start_matches(echo_whitespace);
+    let lead = text.len() - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end_matches(echo_whitespace);
+    let trimmed_span = Span::new(
+        span.file,
+        span.start + lead as u32,
+        span.start + (lead + trimmed.len()) as u32,
+    );
+    let mut parser = Parser::new(trimmed, trimmed_span, None);
+    if !removed.is_empty() {
+        remap_comment_tokens(&mut parser.tokens, &removed);
     }
+    let expression = parser.expr(0)?;
+    parser.expect("")?;
+    Ok(expression)
+}
 
-    let mut parser = Parser::new(&compact, span, None);
+fn echo_whitespace(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\0' | '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2060}'..='\u{2065}'
+                | '\u{206a}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{1d159}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0020}'
+        )
+}
+
+fn remap_comment_tokens(tokens: &mut [Token<'_>], removed: &[(u32, u32)]) {
     let account_for_comments = |offset, inclusive| {
         let index = removed.partition_point(|&(position, _)| {
             position < offset || (inclusive && position == offset)
         });
         offset + index.checked_sub(1).map_or(0, |index| removed[index].1)
     };
-    for token in &mut parser.tokens {
+    for token in tokens {
         if token.kind != Kind::End {
             token.span.start = account_for_comments(token.span.start, true);
             token.span.end = account_for_comments(token.span.end, false);
         }
     }
-    let expression = parser.expr(0)?;
-    parser.expect("")?;
-    Ok(expression)
 }
 
 /// The source of an echo as its expression sees it: the Blade comments compiled away first are left out.
@@ -241,14 +281,24 @@ pub fn parse_import(source: &str, span: Span) -> Result<String> {
     })
 }
 
-fn parse_with<'a, T>(
-    source: &'a str,
+fn parse_with<T>(
+    source: &str,
     span: Span,
-    parse: impl FnOnce(&mut Parser<'a, '_>) -> Result<T>,
+    parse: impl for<'a> FnOnce(&mut Parser<'a, '_>) -> Result<T>,
 ) -> Result<T> {
     let source = span
         .slice(source)
         .ok_or_else(|| Error::new(ErrorKind::Syntax, "invalid expression range", span))?;
+    if let Some((compact, mut removed)) = without_comments(source) {
+        for (position, _) in &mut removed {
+            *position += span.start;
+        }
+        let mut parser = Parser::new(&compact, span, None);
+        remap_comment_tokens(&mut parser.tokens, &removed);
+        let value = parse(&mut parser)?;
+        parser.expect("")?;
+        return Ok(value);
+    }
     let mut parser = Parser::new(source, span, None);
     let value = parse(&mut parser)?;
     parser.expect("")?;

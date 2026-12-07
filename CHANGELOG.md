@@ -35,6 +35,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   `html()->...` fluent builder chains under `html-builder`, and directs PHP runtime
   queries such as `ini_get(...)` to `[helpers]` and `[shared]` mappings in
   `oxblade-migrate.toml` (#98).
+- Return structured maps and lists from `trans()` and `__()` when a key names a whole
+  translation group or nested object, matching Laravel's `Lang::get()`. Add the
+  `#[non_exhaustive]` `TranslationValue` enum and defaulted `Translator::get_value_for_template`
+  method (forwarded by `JsonTranslator` and `ApplicationTranslator`) without breaking
+  `TranslationLine` or existing translators (#105).
 
 ### Changed
 
@@ -65,6 +70,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   `php::spaceship` and `php::rel` when both operands are proven plain, and keeps loose
   equality against explicit collections pending, preventing silent mismatches on
   `Stringable` and `Collection` operands (#123).
+- Strip Blade comments before component-tag and directive scanning in template mode so
+  comment-adjacent word boundaries (`x{{-- c --}}@csrf`), comment-split directive and
+  component tag names (`@space{{-- c --}}less`, `<x-{{--name--}}ab />`), comment-split
+  `@` escapes, repeated-closer comment endings (`{{-- c --}} -- -- }}`), and Laravel
+  echo whitespace trimming (including `U+200B` and `U+FEFF`) match Laravel's Blade
+  compiler phase order (deliberate Blade parity fix; #115, #119).
+- Check every registered anonymous-component directory sharing a prefix hash for each
+  candidate view name before advancing to `.index` or repeated-leaf candidates in WP66
+  marker projection (#129).
 
 ## [0.3.5] - 2026-12-07
 

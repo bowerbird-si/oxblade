@@ -518,6 +518,15 @@ impl Run<'_, '_> {
             }
             Ty::List(element, length) => (None, length, *element, false),
             Ty::Map(k, v) => return self.map_index(key, &k, *v, expr.span, guarded),
+            Ty::Translation => {
+                return self.map_index(
+                    key,
+                    &Ty::Union(vec![Ty::Int, Ty::String]),
+                    Ty::Translation,
+                    expr.span,
+                    guarded,
+                );
+            }
             Ty::PageUrls => {
                 return self.map_index(key, &Ty::Int, Ty::String, expr.span, guarded);
             }
@@ -681,12 +690,17 @@ impl Run<'_, '_> {
             Eq | Ne => matching,
             Lt | Le | Gt | Ge => {
                 matching
-                    && (matches!(a, Ty::Int | Ty::Float | Ty::String | Ty::Date) || a.unknown())
+                    && (matches!(
+                        a,
+                        Ty::Int | Ty::Float | Ty::String | Ty::Translation | Ty::Date
+                    ) || a.unknown())
             }
             Add => {
                 matching
-                    && (matches!(a, Ty::Int | Ty::Float | Ty::String) || a.unknown())
-                    && (matches!(b, Ty::Int | Ty::Float | Ty::String) || b.unknown())
+                    && (matches!(a, Ty::Int | Ty::Float | Ty::String | Ty::Translation)
+                        || a.unknown())
+                    && (matches!(b, Ty::Int | Ty::Float | Ty::String | Ty::Translation)
+                        || b.unknown())
             }
             Sub | Mul | Div | Rem => {
                 matching
@@ -778,6 +792,7 @@ impl Run<'_, '_> {
                 items.into_iter().reduce(union).unwrap_or(Ty::Infer),
             ),
             Ty::Map(key, value) => (*key, *value),
+            Ty::Translation => (Ty::Union(vec![Ty::Int, Ty::String]), Ty::Translation),
             Ty::Record(fields) => (
                 Ty::String,
                 fields.into_values().reduce(union).unwrap_or(Ty::Infer),

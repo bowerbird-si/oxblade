@@ -1,0 +1,5 @@
+<ul>@foreach((key, label) in trans('editor', {'name': 'ada'}))<li>{{ key }}={{ label }}</li>@endforeach</ul>
+<ul>@foreach((key, label) in __('editor.nested', {'name': 'ada'}, 'en'))<li>{{ key }}={{ label }}</li>@endforeach</ul>
+<ul>@foreach((code, label) in trans('settings.language_select', {'code': 'iso'}))<li>{{ code }}={{ label }}</li>@endforeach</ul>
+<ul>@foreach((index, label) in trans('settings.list', {'name': 'ada'}))<li>{{ index }}={{ label }}</li>@endforeach</ul>
+<p>{{ trans('settings.missing :name', {'name': 'ada'}) }}</p>

@@ -30,4 +30,5 @@ function wp66RegisterComponentViews(
     $blade->anonymousComponentNamespace('widgets@endif', 'ending');
     $blade->anonymousComponentPath($root.'/paths@if');
     $blade->anonymousComponentPath($root.'/paths@endif', 'wp66-path');
+    $blade->anonymousComponentPath($root.'/paths@endif-second', 'wp66-path');
 }
