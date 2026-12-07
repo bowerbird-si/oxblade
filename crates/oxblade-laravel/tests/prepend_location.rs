@@ -1200,3 +1200,76 @@ async fn consoles_collect_view_literals_even_among_dynamic_arguments() {
         assert_console_agreement(&app, failures).await;
     }
 }
+
+#[tokio::test]
+async fn consoles_try_component_and_view_resolution_for_each_literal() {
+    const DYNAMIC: &str = r#"<x-dynamic-component :component="if true { 'external::badge' } else { 'external::other' }" />"#;
+
+    for (source, files, failures, rendered) in [
+        (
+            DYNAMIC,
+            &[("components/badge", "badge"), ("components/other", "other")][..],
+            &[][..],
+            Some("badge"),
+        ),
+        (
+            DYNAMIC,
+            &[("components/badge", "{{"), ("components/other", "other")][..],
+            &["external/components/badge.blade.html"][..],
+            None,
+        ),
+        (
+            DYNAMIC,
+            &[
+                ("components/badge/index", "{{"),
+                ("components/other", "other"),
+            ][..],
+            &["external/components/badge/index.blade.html"][..],
+            None,
+        ),
+        (
+            "@component('external::badge')@endcomponent",
+            &[("badge", "legacy"), ("components/badge", "{{")][..],
+            &["external/components/badge.blade.html"][..],
+            Some("legacy"),
+        ),
+        (
+            "@include('external::badge')",
+            &[("badge", "{{"), ("components/badge", "{{")][..],
+            &[
+                "external/badge.blade.html",
+                "external/components/badge.blade.html",
+            ][..],
+            None,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "resources/views/page.blade.html", source);
+        for (name, contents) in files {
+            write(
+                root.path(),
+                &format!("external/{name}.blade.html"),
+                contents,
+            );
+        }
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(|providers| {
+                providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+            })
+            .with_views(|views, _| {
+                views.namespace("external", "external");
+            })
+            .create();
+        app.scope(async || {
+            let actual = view("page", ()).render();
+            if let Some(expected) = rendered {
+                assert_eq!(actual.unwrap().as_str(), expected);
+            } else {
+                assert!(actual.unwrap_err().to_string().contains(failures[0]));
+            }
+        })
+        .await;
+        assert_console_agreement(&app, failures).await;
+    }
+}

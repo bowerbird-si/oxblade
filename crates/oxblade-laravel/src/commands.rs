@@ -937,6 +937,22 @@ struct TracePass<'a> {
 }
 
 impl TracePass<'_> {
+    // Keep the literal resolver list here. A literal may denote both a view and a
+    // component, so do not stop at the first kind of match. Every lookup uses the
+    // live nested finder, including its named mail and pagination fallbacks.
+    // Registered class views are already seeded by check_views_with_classes.
+    fn resolve_literal(&self, trace: &DependencyTrace, live: &LiveViews<'_>, name: &str) {
+        trace.resolve(live, name);
+        if let Some(alias) = self.templates.env.registered_component_alias(name) {
+            trace.resolve(live, alias);
+        }
+        // Reuse render-order candidates for namespaces, the components prefix and
+        // index views. For discovery, even a lower-priority existing file counts.
+        for candidate in self.templates.env.anonymous_component_candidates(name) {
+            trace.resolve(live, &candidate);
+        }
+    }
+
     fn inspect(&self, name: &str, template: &Template, sources: &SourceMap) {
         // A computed operand does not erase any literals around it. Resolve those
         // candidates for discovery only, leaving the checker's diagnostics unchanged.
@@ -944,9 +960,7 @@ impl TracePass<'_> {
             literals::visit(
                 &template.nodes,
                 &|name| self.templates.include_alias(name).is_some(),
-                &mut |name| {
-                    trace.resolve(live, name);
-                },
+                &mut |name| self.resolve_literal(trace, live, name),
             );
         }
         Checker::new(&self.registry, sources, &self.templates)
