@@ -212,13 +212,16 @@ impl Compiler<'_> {
             )));
         };
         let text = args.slice(self.source).unwrap_or_default();
-        let base = args.start + (text.len() - text.trim_start().len()) as u32;
+        let trimmed = text.trim();
+        let base = args
+            .start
+            .saturating_add((text.len() - text.trim_start().len()) as u32);
         let parser = self
             .directives
             .closure_parsers()
             .get(&region.kind)
             .ok_or_else(|| invalid("missing closure parser".to_owned()))?;
-        let header = parser.parse(text.trim()).map_err(|error| {
+        let header = parser.parse(trimmed).map_err(|error| {
             let at = base.saturating_add(error.offset as u32);
             Error::new(
                 ErrorKind::Compile,
@@ -234,6 +237,15 @@ impl Compiler<'_> {
                     .default
                     .as_ref()
                     .map(|range| {
+                        if range.start > range.end
+                            || range.end > trimmed.len()
+                            || !trimmed.is_char_boundary(range.start)
+                            || !trimmed.is_char_boundary(range.end)
+                        {
+                            return Err(invalid(
+                                "closure default range is outside the opener".to_owned(),
+                            ));
+                        }
                         let start = base.saturating_add(range.start as u32);
                         let end = base.saturating_add(range.end as u32);
                         syntax::parse_expression(

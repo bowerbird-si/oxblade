@@ -61,6 +61,17 @@ impl Translator<'_> {
                     if let Some(ty @ (Ty::Callable | Ty::TemplateClosure)) =
                         self.variables.get(&callable)
                     {
+                        if *ty == Ty::TemplateClosure
+                            && f.argument_list
+                                .arguments
+                                .iter()
+                                .any(|argument| matches!(argument, Argument::Named(_)))
+                        {
+                            return Err(Issue(
+                                "closure-call",
+                                "pass positional arguments to a template closure; named call arguments need a port",
+                            ));
+                        }
                         let returns = if *ty == Ty::TemplateClosure {
                             Ty::Html
                         } else {

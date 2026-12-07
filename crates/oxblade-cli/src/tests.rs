@@ -159,6 +159,27 @@ A: {{ hello('sky', friend_name) }}
                 .collect::<Vec<_>>()
         );
     }
+    // Named call arguments on a template closure leave a TODO.
+    let named_call = "@capture($hello, $name, $greeting = 'Hi') {{ $greeting }} {{ $name }} @endcapture\n{{ $hello(greeting: 'Yo', name: 'sky') }}\n";
+    let (output, report, _) = migration::migrate(named_call, "capture.blade.php", &config);
+    assert_eq!(report.pending, 1, "{output}");
+    assert!(
+        report
+            .todos
+            .iter()
+            .any(|todo| todo.message.contains("named call arguments")),
+        "{output}"
+    );
+    // A failing header does not bind the target for later calls.
+    let bad_header = "@capture($hello, &$bad) x @endcapture\n{{ $hello() }}\n";
+    let (output, report, _) = migration::migrate(bad_header, "capture.blade.php", &config);
+    assert_eq!(report.pending, 2, "{output}");
+    assert!(
+        report.todos.iter().any(
+            |todo| todo.message.contains("unknown-helper") || todo.message.contains("callable")
+        ),
+        "{output}"
+    );
     // Without the registration the directive's arguments stay as written.
     let plain = toml::from_str::<Config>("").unwrap();
     let (output, _, _) = migration::migrate(input, "capture.blade.php", &plain);

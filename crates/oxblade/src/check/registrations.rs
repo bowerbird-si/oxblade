@@ -74,6 +74,11 @@ impl<L: Loader> Environment<L> {
         self.extensions.directive_signatures.get(name)
     }
 
+    /// Returns the opener parser for a registered closure directive, if `name` is one.
+    pub fn closure_parser(&self, name: &str) -> Option<&crate::closures::ClosureParser> {
+        self.directives.closure_parsers().get(name)
+    }
+
     /// Returns the view that a registered include directive targets.
     pub fn registered_include_alias(&self, name: &str) -> Option<&str> {
         self.aliases.get(name).map(String::as_str)
@@ -109,12 +114,6 @@ impl<L: Loader> Environment<L> {
 
     /// Adds the environment's registered helper and condition signatures to a checker.
     pub fn configure_checker(&self, checker: &mut Checker<'_>) {
-        checker.closures.extend(
-            self.directives
-                .closure_parsers()
-                .iter()
-                .map(|(name, parser)| (name.clone(), parser.clone())),
-        );
         checker.helpers.extend(
             self.extensions
                 .helper_signatures

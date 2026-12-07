@@ -61,6 +61,14 @@ pub struct ClosureHeaderError {
     pub offset: usize,
 }
 
+impl std::fmt::Display for ClosureHeaderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClosureHeaderError {}
+
 /// A package's parser for one closure directive's opener text.
 ///
 /// [`EnvironmentBuilder::closure_directive`](crate::engine::EnvironmentBuilder::closure_directive)
@@ -143,6 +151,7 @@ pub trait ClosureHost<'a> {
 #[doc(hidden)]
 pub struct TemplateClosure<'a> {
     pub(crate) name: String,
+    pub(crate) host_id: u64,
     pub(crate) captured: Eval<'a, 'static>,
     pub(crate) program: Arc<ClosureProgram>,
     pub(crate) owner: Arc<Program>,

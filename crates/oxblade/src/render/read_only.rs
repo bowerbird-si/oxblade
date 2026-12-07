@@ -63,6 +63,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     .loader
                     .load(name)
                     .map_err(|error| at(error, node.span))?;
+                self.register_stack_source(&source, program.template.span.file);
                 self.plain_sources.push(source.clone());
                 self.programs.insert(source.clone(), Arc::clone(&program));
                 self.frames.push(Frame {
@@ -75,11 +76,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 {
                     self.read_child(&layout_source, &parent.template.nodes, &lookup, node.span)
                 } else {
-                    let mut eval = self.env.evaluator(
+                    let mut eval = self.hosted(self.env.evaluator(
                         first.into_iter().chain(rest),
                         request,
                         self.budget.clone(),
-                    );
+                    ))?;
                     eval.with_view(ValueMap::new(), false, |eval| {
                         self.named_view(name, &layout_source, eval, Some(node.span), None)
                     })

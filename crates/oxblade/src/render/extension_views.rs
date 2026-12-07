@@ -109,9 +109,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<IndexMap<String, String>> {
         let source = self.env.loader.load_entry(name)?;
-        let mut eval = self
-            .env
-            .evaluator(layers, self.request, self.budget.clone());
+        let mut eval = self.hosted(self.env.evaluator(
+            layers,
+            self.request,
+            self.budget.clone(),
+        ))?;
         self.without_structural(|renderer| {
             renderer.named_view(name, &source, &mut eval, None, None)
         })

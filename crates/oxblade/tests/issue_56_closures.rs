@@ -835,13 +835,32 @@ fn closure_names_collide_with_every_other_directive_kind() {
 #[test]
 fn the_checker_knows_closure_blocks() {
     use oxblade::{
-        check::{Checker, DiagnosticKind, Scope},
+        ast::Template,
+        check::{Checker, ComponentDefinition, DiagnosticKind, Resolver, Scope},
+        closures::ClosureParser,
         loader::Source,
         shape::TypeRegistry,
         span::SourceMap,
     };
 
+    struct ClosureResolver<'e>(&'e Environment<MemoryLoader>);
+
+    impl Resolver for ClosureResolver<'_> {
+        fn include(&self, _: &str) -> Option<&Template> {
+            None
+        }
+
+        fn component(&self, _: &str) -> Option<ComponentDefinition<'_>> {
+            None
+        }
+
+        fn closure_parser(&self, kind: &str) -> Option<&ClosureParser> {
+            self.0.closure_parser(kind)
+        }
+    }
+
     let env = engine();
+    let resolver = ClosureResolver(&env);
     let errors = |text: &str| {
         let mut sources = SourceMap::new();
         let parsed = env
@@ -849,7 +868,7 @@ fn the_checker_knows_closure_blocks() {
             .unwrap();
         assert!(parsed.errors.is_empty(), "{text}: {:?}", parsed.errors);
         let types = TypeRegistry::default();
-        let mut checker = Checker::new(&types, &sources, &());
+        let mut checker = Checker::new(&types, &sources, &resolver);
         env.configure_checker(&mut checker);
         let report = checker.check(&parsed.template, &Scope::new());
         report
@@ -938,6 +957,25 @@ fn the_checker_knows_closure_blocks() {
     assert_eq!(
         errors(direct_arity),
         ["argument-count: `closure` expects at least 3 arguments, received 2"]
+    );
+    // Arguments in a closure call are checked only once (no duplicate diagnostics).
+    let single_diag = "@capture(hello, a){{ a }}@endcapture\n{{ hello(missing_arg) }}\n";
+    let found = errors(single_diag);
+    assert_eq!(found.len(), 1, "{found:?}");
+    // A closure defined inside `@if`, `@foreach`, or `@once` stays visible after the block.
+    for block in [
+        "@if (true)\n@capture(hello, x){{ x }}@endcapture\n@endif\n{{ hello(1) }}\n",
+        "@foreach (i in [1])\n@capture(hello, x){{ x }}@endcapture\n@endforeach\n{{ hello(1) }}\n",
+        "@once\n@capture(hello, x){{ x }}@endcapture\n@endonce\n{{ hello(1) }}\n",
+    ] {
+        assert!(errors(block).is_empty(), "{block:?}: {:?}", errors(block));
+    }
+    // `@break` inside a closure body inside an outer loop is flagged by the checker too.
+    let break_err =
+        "@foreach (i in [1])\n@capture(hello) @break @endcapture\n{{ hello() }}\n@endforeach\n";
+    assert!(
+        !errors(break_err).is_empty(),
+        "expected checker error for @break inside closure body"
     );
 }
 
@@ -1109,4 +1147,232 @@ fn marked_renders_replay_markers_from_closure_bodies_and_strip_in_clean_paths() 
         )
     );
     assert_eq!(marked.replace(OPEN, "").replace(CLOSE, ""), clean);
+}
+
+#[test]
+fn implicit_once_works_in_entry_views_closures_and_nested_regions() {
+    let env = builder(
+        MemoryLoader::new()
+            .view("top_once", "@once<p>top</p>@endonce\n")
+            .view(
+                "closure_once",
+                "@capture(c)@once<i>once</i>@endonce @endcapture\n{{ c() }}{{ c() }}\n",
+            )
+            .view(
+                "region_in_closure",
+                "@capture(c)\n@box\n@once<b>r</b>@endonce\n@endbox\n@endcapture\n{{ c() }}{{ c() }}\n",
+            ),
+    )
+    .region_fn(
+        "box",
+        "endbox",
+        REG,
+        |region: &mut oxblade::region::Region<'_, '_>| {
+            let body = region.render_body(Default::default(), |_| Ok(()))?;
+            region.out().raw(body.html().as_str())
+        },
+    )
+    .unwrap()
+    .build();
+
+    // Even a view without `@capture` succeeds with implicit `@once` when closures are registered.
+    assert_eq!(
+        env.render("top_once", Default::default()).unwrap(),
+        "<p>top</p>"
+    );
+    // A closure in the entry view works without any preceding `@include`.
+    assert_eq!(
+        env.render("closure_once", Default::default()).unwrap(),
+        format!("<i>once</i> {TRAIL}{}\n", captured(" "))
+    );
+    // A region nested inside a closure body inherits `stack_source` for implicit `@once`.
+    assert_eq!(
+        env.render("region_in_closure", Default::default()).unwrap(),
+        format!("<b>r</b>{TRAIL}{}\n", captured("\n"))
+    );
+}
+
+#[test]
+fn read_only_layout_fallback_render_sections_and_expression_calls_keep_host() {
+    let env = builder(
+        MemoryLoader::new()
+            .view(
+                "layout",
+                "@capture(wrap, s)[{{ s }}]@endcapture\n{{ wrap('L') }}|@yield('content')",
+            )
+            .view(
+                "child",
+                "@extends('layout')\n@section('content')hi @endsection\n",
+            )
+            .view(
+                "sec",
+                "@capture(wrap, s)[{{ s }}]@endcapture\n@section('a'){{ wrap('S') }}@endsection\n",
+            ),
+    )
+    .build();
+
+    assert_eq!(
+        env.render("child", Default::default()).unwrap(),
+        format!("[L]{TRAIL}|hi ")
+    );
+    let sections = env.render_sections("sec", Default::default()).unwrap();
+    assert_eq!(
+        sections.get("a").map(String::as_str),
+        Some(captured("[S]").as_str())
+    );
+
+    // Direct expression-closure call and `retain` forward the closure host.
+    assert_eq!(
+        text(concat!(
+            "@capture(hello, name){{ name }}@endcapture\n",
+            "@let(f = |x| hello(x))\n",
+            "A: {{ f('sky') }}|B: {{ (|x| hello(x))('sea') }}\n",
+            "@code\n",
+            "    let mut items = ['a', '', 'b'];\n",
+            "    items.retain(|x| !x.is_empty() && !str::trim(hello(x)).is_empty());\n",
+            "@endcode\n",
+            "C: {{ items.join(',') }}\n"
+        ))
+        .unwrap(),
+        format!("A: {}|B: {}\nC: a,b\n", captured("sky"), captured("sea"))
+    );
+}
+
+#[test]
+fn shadowing_nested_closures_and_component_props_work() {
+    // Defining a closure inside a block shadows a local `@let` of the same name.
+    assert_eq!(
+        text(concat!(
+            "@if (true)\n",
+            "    @let(f = 1)\n",
+            "    @capture(f) ok @endcapture\n",
+            "    A: {{ f() }}\n",
+            "@endif\n",
+            "B: {{ f() }}\n"
+        ))
+        .unwrap(),
+        format!("A: {}\nB: {}\n", captured(" ok "), captured(" ok "))
+    );
+    // Nested `@capture` inside a closure defined inside `@if` shadows captured outer locals.
+    assert_eq!(
+        text(concat!(
+            "@if (true)\n",
+            "    @let(inner = 42)\n",
+            "    @capture(outer)\n",
+            "        @capture(inner) nested @endcapture\n",
+            "        {{ inner() }}\n",
+            "    @endcapture\n",
+            "@endif\n",
+            "A: {{ outer() }}\n"
+        ))
+        .unwrap(),
+        format!(
+            "A: {}\n",
+            captured(&format!(
+                "\n        {SITE}\n        {}\n    ",
+                captured(" nested ")
+            ))
+        )
+    );
+    // Passing a template closure via `:prop` and `:$prop` into a component works.
+    let env = builder(MemoryLoader::new().view(
+        "components.card",
+        "@props(render)\n<section>{{ render('sky') }}</section>",
+    ))
+    .build();
+    assert_eq!(
+        env.render_str(
+            "@capture(render, who)Hi {{ who }}@endcapture\n<x-card :render=\"render\" />|<x-card :$render />",
+            Default::default()
+        )
+        .unwrap(),
+        format!(
+            "<section>{}</section>|<section>{}</section>",
+            captured("Hi sky"),
+            captured("Hi sky")
+        )
+    );
+}
+
+#[test]
+fn cross_render_closure_smuggling_is_rejected_and_bounds_are_checked() {
+    // Use a custom host Object<'a> (local lifetime) that captures the TemplateClosure
+    // in render 1 and replays it in render 2 on the same environment.
+    #[derive(Debug)]
+    struct Stash<'a>(std::rc::Rc<std::cell::RefCell<Option<Value<'a>>>>);
+    impl<'a> oxblade::value::Object<'a> for Stash<'a> {
+        fn type_name(&self) -> &'static str {
+            "stash"
+        }
+        fn method(
+            &self,
+            name: &str,
+            args: Vec<oxblade::value::Arg<'a, '_>>,
+        ) -> Option<oxblade::error::Result<Value<'a>>> {
+            match name {
+                "put" => {
+                    if let [oxblade::value::Arg::Value(v)] = args.as_slice() {
+                        *self.0.borrow_mut() = Some(v.clone());
+                    }
+                    Some(Ok(Value::Null))
+                }
+                "get" => Some(Ok(self.0.borrow().clone().unwrap_or(Value::Null))),
+                _ => None,
+            }
+        }
+    }
+
+    let env = engine();
+    let cell: std::rc::Rc<std::cell::RefCell<Option<Value<'_>>>> = Default::default();
+    let mut d1 = ValueMap::new();
+    d1.insert("stash".into(), Value::object(Stash(cell.clone())));
+    env.render_str(
+        "@capture(secret) ok @endcapture\n@let(list = [secret])\n{{ stash.put(list) }}",
+        d1,
+    )
+    .unwrap();
+
+    let mut d2 = ValueMap::new();
+    d2.insert("stash".into(), Value::object(Stash(cell.clone())));
+    let error = env.render_str("{{ stash.get()[0]() }}", d2).unwrap_err();
+    assert!(
+        error.to_string().contains("called outside its render"),
+        "{error}"
+    );
+
+    // A parser returning an out-of-bounds default range produces a clean compile error, never panics.
+    let bad_env = Environment::builder(MemoryLoader::new())
+        .closure_directive("badcap", "endbadcap", REG, style("", "", ""), |_| {
+            Ok(ClosureHeader {
+                target: "f".into(),
+                target_offset: 0,
+                parameters: vec![ClosureParameter {
+                    name: "x".into(),
+                    offset: 0,
+                    default: Some(0..999),
+                }],
+            })
+        })
+        .unwrap()
+        .build();
+    let error = bad_env
+        .render_str("@badcap(f) ok @endbadcap", Default::default())
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Compile, "{error}");
+    assert!(error.to_string().contains("outside the opener"), "{error}");
+
+    // Snapshot & closure definition work is metered against the work budget.
+    let metered = builder(MemoryLoader::new().view(
+        "metered",
+        "@foreach(i in [1,2,3,4,5,6,7,8,9,10])@capture(f, x) ok @endcapture\n@endforeach{{ f(1) }}",
+    ))
+    .build();
+    let request = oxblade::engine::RequestContext {
+        budget: Some(oxblade::engine::RenderBudget::new(Limits::default()).with_work_limit(50)),
+        ..oxblade::engine::RequestContext::default()
+    };
+    let error = metered
+        .render_layers("metered", [], &request, None)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
 }

@@ -305,6 +305,7 @@ pub(super) struct Environment {
     next_id: usize,
     unsets: BTreeSet<usize>,
     writes: BTreeMap<usize, (usize, Option<Ty>)>,
+    pub(super) view_closures: BTreeMap<String, usize>,
 }
 
 impl Environment {
@@ -336,6 +337,11 @@ impl Environment {
                 model: false,
             },
         );
+    }
+
+    pub(super) fn bind_view_closure(&mut self, name: String, required: usize) {
+        self.bind(name.clone(), Ty::TemplateClosure(required), false);
+        self.view_closures.insert(name, required);
     }
 
     pub(super) fn bind_model(&mut self, name: &str, ty: Ty) {
@@ -404,6 +410,16 @@ impl Environment {
         }
         self.unsets
             .extend(branch.unsets.iter().filter(|id| **id <= self.next_id));
+        for (name, &required) in &branch.view_closures {
+            if self.view_closures.get(name) != Some(&required)
+                || !matches!(
+                    self.bindings.get(name).map(|binding| &binding.ty),
+                    Some(Ty::TemplateClosure(current)) if *current == required
+                )
+            {
+                self.bind_view_closure(name.clone(), required);
+            }
+        }
     }
 
     pub(super) fn forget_loop_mutations(&mut self, before: &Self, after: &Self) -> bool {

@@ -1258,7 +1258,6 @@ impl Run<'_, '_> {
                 )
             }
             Ty::TemplateClosure(required) => {
-                self.arguments(args, env);
                 self.arity("closure", args.len(), required, None, span);
                 Ty::Html
             }

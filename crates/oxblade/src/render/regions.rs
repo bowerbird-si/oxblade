@@ -1,4 +1,7 @@
-use std::mem;
+use std::{
+    mem,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::{
     ast::RegionNode,
@@ -20,6 +23,7 @@ struct Call<'r, 'a, 'h> {
     selection: Option<&'r RegionSelection>,
     state: RegionState,
     directive_source: &'r DirectiveSource<'r>,
+    stack_source: Option<[u8; 32]>,
     caller: Option<&'r mut Eval<'a, 'h>>,
 }
 
@@ -106,6 +110,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     selection: Some(selection),
                     state: state.clone(),
                     directive_source: &DirectiveSource::new(&source, Some(key)),
+                    stack_source: None,
                     caller: None,
                 },
                 &mut out,
@@ -175,6 +180,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 selection: selection.as_ref(),
                 state: self.region_state.clone().unwrap_or_default(),
                 directive_source,
+                stack_source: state.stack_source,
                 caller: Some(eval),
             },
             out,
@@ -189,6 +195,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             selection,
             state,
             directive_source,
+            stack_source,
             caller,
         } = call;
         let syntax = &body.syntax;
@@ -226,6 +233,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     (owner, stock_owner, mode),
                     body,
                     directive_source,
+                    stack_source,
                     state.clone(),
                     scope,
                     (prologue, marked),
@@ -262,11 +270,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn region_body(
         &mut self,
         (owner, stock_owner, mode): (&Arc<Program>, &Arc<Program>, RegionMode),
         body: &RegionProgram,
         directive_source: &DirectiveSource<'_>,
+        stack_source: Option<[u8; 32]>,
         mut state: RegionState,
         scope: ValueMap<'a>,
         (prologue, marked): (Option<&mut Prologue<'_, 'a>>, bool),
@@ -329,6 +339,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     stock_program: Some(stock_owner),
                     rows: Some(&body.rows),
                     directive_source: Some(directive_source),
+                    stack_source,
                     ..ViewState::default()
                 };
                 let flow = renderer.nodes(&body.syntax.body, &mut eval, &mut view, &mut out)?;
@@ -401,6 +412,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     ) -> Result<()> {
         let closure = body.closure.as_ref().ok_or_else(invalid_selection)?;
         self.budget.charge_work(1)?;
+        self.ensure_closure_host()?;
         let captured = eval.snapshot()?;
         let stack_source = state
             .stack_source
@@ -409,6 +421,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             closure.header.target.clone(),
             Value::object(crate::closures::TemplateClosure {
                 name: closure.header.target.clone(),
+                host_id: self.closure_host_id,
                 captured,
                 program: Arc::clone(closure),
                 owner: Arc::clone(owner),
@@ -417,7 +430,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 loader_key: directive_source.loader_key.map(Arc::from),
                 stack_source,
             }),
-        );
+        )?;
         if !closure.style.at_site.is_empty() {
             self.write(out, &closure.style.at_site)?;
         }
@@ -474,10 +487,15 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 };
                 defaults.push(eval.eval(default)?);
             }
+            eval.enter_closure_scope();
+            let mut defaults = defaults.into_iter();
             for (index, parameter) in program.header.parameters.iter().enumerate() {
                 let value = match call.args.get(index) {
-                    Some(value) => value.clone(),
-                    None => defaults[index - given].clone(),
+                    Some(value) => {
+                        value.charge_copy(&self.budget)?;
+                        value.clone()
+                    }
+                    None => defaults.next().ok_or_else(too_few)?,
                 };
                 eval.bind(parameter.name.clone(), value, false);
             }
@@ -510,11 +528,15 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 }
 
+static NEXT_CLOSURE_HOST_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Enters template closures for one render. The evaluators of that render share it.
 pub(super) struct ClosureBodyHost<'e, 'a, L> {
+    id: u64,
     env: &'e Environment<L>,
     request: Rc<RequestContext<'a>>,
     marker_config: Option<&'e crate::extend::MarkerConfig>,
+    mint_bound_region_selections: bool,
     me: std::rc::Weak<dyn crate::closures::ClosureHost<'a> + 'e>,
 }
 
@@ -525,24 +547,40 @@ impl<'e, 'a: 'e, L: Loader> ClosureBodyHost<'e, 'a, L> {
         env: &'e Environment<L>,
         request: RequestContext<'a>,
         marker_config: Option<&'e crate::extend::MarkerConfig>,
+        mint_bound_region_selections: bool,
     ) -> Rc<Self> {
+        let id = NEXT_CLOSURE_HOST_ID.fetch_add(1, Ordering::Relaxed);
         Rc::<Self>::new_cyclic(|me| {
             let me: std::rc::Weak<dyn crate::closures::ClosureHost<'a> + 'e> = me.clone();
             Self {
+                id,
                 env,
                 request: Rc::new(request),
                 marker_config,
+                mint_bound_region_selections,
                 me,
             }
         })
+    }
+
+    pub(super) fn id(&self) -> u64 {
+        self.id
     }
 }
 
 impl<'e, 'a: 'e, L: Loader> crate::closures::ClosureHost<'a> for ClosureBodyHost<'e, 'a, L> {
     fn enter(&self, call: crate::closures::BodyCall<'_, 'a>) -> Result<Value<'a>> {
+        if call.closure.host_id != self.id {
+            return Err(fault(format!(
+                "captured block `{}` is called outside its render",
+                call.closure.name
+            )));
+        }
         let mut renderer = Renderer::new(self.env, &self.request);
         renderer.marker_config = self.marker_config;
+        renderer.mint_bound_region_selections = self.mint_bound_region_selections;
         renderer.closure_host = self.me.upgrade();
+        renderer.closure_host_id = self.id;
         renderer.render_closure_body(call)
     }
 }

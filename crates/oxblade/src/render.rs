@@ -236,6 +236,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     nesting: usize,
     /// Enters template closures for this render; `None` until a closure directive needs it.
     closure_host: Option<Rc<dyn crate::closures::ClosureHost<'a> + 'e>>,
+    closure_host_id: u64,
 }
 
 impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
@@ -288,6 +289,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             buffers: Vec::new(),
             nesting: 0,
             closure_host: None,
+            closure_host_id: 0,
         }
     }
 
@@ -299,7 +301,14 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         self.request.charge_copy(&self.budget)?;
         let mut request = self.request.clone();
         request.budget = Some(self.budget.clone());
-        self.closure_host = Some(ClosureBodyHost::new(self.env, request, self.marker_config));
+        let host = ClosureBodyHost::new(
+            self.env,
+            request,
+            self.marker_config,
+            self.mint_bound_region_selections,
+        );
+        self.closure_host_id = host.id();
+        self.closure_host = Some(host);
         Ok(())
     }
 
@@ -442,6 +451,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             {
                 return self.render_read_only(source, program, layers);
             }
+            self.register_stack_source(&source, program.template.span.file);
             self.programs.insert(source.clone(), program);
             self.plain_sources.push(source.clone());
         }
@@ -596,21 +606,25 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.plain_sources.push(source.clone());
             result?
         };
-        if self.stacks.is_shared() {
-            let file = program.template.span.file;
-            let mut identity = crate::region::source_revision(source);
-            if let Some(prepared) = self.sources.source(file)
-                && prepared != source.text.as_ref()
-            {
-                let mut digest = blake3::Hasher::new();
-                digest.update(&identity);
-                digest.update(prepared.as_bytes());
-                identity = *digest.finalize().as_bytes();
-            }
-            self.stack_sources.insert(file, identity);
-        }
+        self.register_stack_source(source, program.template.span.file);
         self.programs.insert(source.clone(), Arc::clone(&program));
         Ok(program)
+    }
+
+    pub(super) fn register_stack_source(&mut self, source: &Source, file: FileId) {
+        if !self.stacks.is_shared() {
+            return;
+        }
+        let mut identity = crate::region::source_revision(source);
+        if let Some(prepared) = self.sources.source(file)
+            && prepared != source.text.as_ref()
+        {
+            let mut digest = blake3::Hasher::new();
+            digest.update(&identity);
+            digest.update(prepared.as_bytes());
+            identity = *digest.finalize().as_bytes();
+        }
+        self.stack_sources.insert(file, identity);
     }
 
     fn nodes<'p>(

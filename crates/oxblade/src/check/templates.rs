@@ -260,7 +260,8 @@ impl Run<'_, '_> {
                 } => {
                     self.legacy_component(kind, args, body, span, env);
                 }
-                NodeKind::Region(region) => match self.config.closures.get(&region.kind) {
+                NodeKind::Region(region) => match self.config.resolver.closure_parser(&region.kind)
+                {
                     Some(parser) => self.template_closure(region, parser, env),
                     None => self.region(region),
                 },
@@ -389,8 +390,10 @@ impl Run<'_, '_> {
         let Some(source) = self.config.sources.source(region.opener.file) else {
             return;
         };
-        let opener = &source[region.opener.start as usize..region.opener.end as usize];
-        let Some((prefix, arguments)) = opener.split_once('(') else {
+        let Some(opener) = region.opener.slice(source) else {
+            return;
+        };
+        let Some((args_offset, arguments)) = opener_arguments(opener) else {
             self.error(
                 "closure-opener",
                 region.opener,
@@ -398,35 +401,55 @@ impl Run<'_, '_> {
             );
             return;
         };
-        let arguments = arguments.strip_suffix(')').unwrap_or(arguments);
         let trimmed = arguments.trim();
         // Offsets in the header count bytes from the trimmed text, as the engine's do.
         let leading = arguments.len() - arguments.trim_start().len();
-        let base = region.opener.start + (prefix.len() + 1 + leading) as u32;
+        let base = region
+            .opener
+            .start
+            .saturating_add((args_offset + leading) as u32);
         let header = match parser.parse(trimmed) {
             Ok(header) => header,
             Err(error) => {
-                let at = base + error.offset as u32;
+                let at = base.saturating_add(error.offset as u32);
                 self.error(
                     "closure-opener",
-                    Span::new(region.opener.file, at, at + 1),
+                    Span::new(region.opener.file, at, at.saturating_add(1)),
                     error.message,
                 );
                 return;
             }
         };
         let mut body = env.clone();
+        body.jump_scopes = 0;
+        body.code_loops = 0;
+        body.view_closures.clear();
         for parameter in &header.parameters {
             let ty = match &parameter.default {
-                Some(range) => self.closure_default(
-                    source,
-                    Span::new(
-                        region.opener.file,
-                        base + range.start as u32,
-                        base + range.end as u32,
-                    ),
-                    env,
-                ),
+                Some(range) => {
+                    if range.start > range.end
+                        || range.end > trimmed.len()
+                        || !trimmed.is_char_boundary(range.start)
+                        || !trimmed.is_char_boundary(range.end)
+                    {
+                        self.error(
+                            "closure-default",
+                            region.opener,
+                            "closure default range is outside the opener",
+                        );
+                        Ty::Error
+                    } else {
+                        self.closure_default(
+                            source,
+                            Span::new(
+                                region.opener.file,
+                                base.saturating_add(range.start as u32),
+                                base.saturating_add(range.end as u32),
+                            ),
+                            env,
+                        )
+                    }
+                }
                 None => Ty::Any,
             };
             body.bind(parameter.name.clone(), ty, false);
@@ -442,7 +465,7 @@ impl Run<'_, '_> {
             .iter()
             .rposition(|parameter| parameter.default.is_none())
             .map_or(0, |index| index + 1);
-        env.bind(header.target.clone(), Ty::TemplateClosure(required), false);
+        env.bind_view_closure(header.target.clone(), required);
     }
 
     /// Checks a parameter's default in the caller's scope. The parameter has the type of a
@@ -1929,6 +1952,39 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
         ranges.push((start, source.len()));
     }
     ranges
+}
+
+/// Extracts the byte offset after `(` and the inner argument slice from a closure directive opener,
+/// skipping `@<name>`, ASCII whitespace, and any intervening Blade comments `{{-- ... --}}`.
+fn opener_arguments(opener: &str) -> Option<(usize, &str)> {
+    let bytes = opener.as_bytes();
+    let mut index = usize::from(bytes.first() == Some(&b'@'));
+    while let Some(&byte) = bytes.get(index) {
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    loop {
+        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        if opener[index..].starts_with("{{--") {
+            let end = opener[index + 4..].find("--}}")?;
+            index += 4 + end + 4;
+            continue;
+        }
+        break;
+    }
+    if bytes.get(index) != Some(&b'(') {
+        return None;
+    }
+    let start = index + 1;
+    let arguments = opener[start..]
+        .strip_suffix(')')
+        .unwrap_or(&opener[start..]);
+    Some((start, arguments))
 }
 
 #[cfg(test)]

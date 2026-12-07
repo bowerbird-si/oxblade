@@ -29,7 +29,7 @@ pub(crate) use operators::equal;
 
 #[derive(Clone, Debug)]
 struct Binding<'a> {
-    value: Value<'a>,
+    value: Rc<Value<'a>>,
     mutable: bool,
 }
 
@@ -53,7 +53,7 @@ impl<'a> Scope<'a> {
 struct Undo<'a> {
     scope: usize,
     binding: usize,
-    value: Value<'a>,
+    value: Rc<Value<'a>>,
 }
 
 /// An application helper that can borrow runtime values.
@@ -112,6 +112,7 @@ impl<'a> Evaluator<'a> {
 pub(crate) struct Eval<'a, 'h> {
     layers: Vec<Rc<ValueMap<'a>>>,
     top_level: Rc<ValueMap<'a>>,
+    top_level_visible: bool,
     shared_layers: Option<usize>,
     facts_visible: bool,
     scopes: Vec<Scope<'a>>,
@@ -164,6 +165,7 @@ impl<'a, 'h> Eval<'a, 'h> {
             layer_count: layers.len(),
             layers,
             top_level: Rc::default(),
+            top_level_visible: true,
             shared_layers: None,
             facts_visible: true,
             scopes: vec![Default::default()],
@@ -217,6 +219,7 @@ impl<'a, 'h> Eval<'a, 'h> {
         Eval {
             layers: self.layers.clone(),
             top_level: Rc::clone(&self.top_level),
+            top_level_visible: self.top_level_visible,
             shared_layers: self.shared_layers,
             facts_visible: self.facts_visible,
             scopes: self.scopes.clone(),
@@ -224,8 +227,8 @@ impl<'a, 'h> Eval<'a, 'h> {
             scope_start: self.scope_start,
             layer_count: self.layer_count,
             view_start: self.view_start,
-            undo: self.undo.clone(),
-            undo_start: self.undo_start,
+            undo: Vec::new(),
+            undo_start: 0,
             services: Rc::clone(&self.services),
             method_cache: Rc::clone(&self.method_cache),
             aliases: self.aliases.clone(),
@@ -242,40 +245,61 @@ impl<'a, 'h> Eval<'a, 'h> {
 
     /// Copies the visible bindings for a template closure and charges the copy.
     ///
-    /// A definition costs one expansion unit plus one per block binding it retains. A data
-    /// map is charged for its entries once, when it is first shared.
+    /// A definition costs one expansion and work unit plus one per block binding it retains.
+    /// A data map is charged for its entries once, when it is first shared.
     pub(crate) fn snapshot(&self) -> Result<Eval<'a, 'static>> {
-        let mut units = 1;
+        let mut units = 1usize;
         let shared = |map: &Rc<ValueMap<'a>>| Rc::strong_count(map) == 1;
         for scope in &self.scopes[self.scope_start..] {
-            units += scope.bindings.len();
+            units = units.saturating_add(scope.bindings.len());
             if shared(&scope.data) {
-                units += scope.data.len();
+                units = units.saturating_add(scope.data.len());
             }
         }
-        if self.view_start == 0 && shared(&self.top_level) {
-            units += self.top_level.len();
+        if self.top_level_visible && shared(&self.top_level) {
+            units = units.saturating_add(self.top_level.len());
         }
         for layer in &self.layers {
             if shared(layer) {
-                units += layer.len();
+                units = units.saturating_add(layer.len());
             }
         }
+        self.budget.charge_work(units)?;
         self.budget.charge_expansion(units)?;
         Ok(self.with_host(None))
     }
 
+    /// Starts a fresh view-base scope for a closure body without hiding captured `top_level` data.
+    pub(crate) fn enter_closure_scope(&mut self) {
+        self.view_start = self.scopes.len();
+        self.scopes.push(Scope::default());
+    }
+
     /// Binds a name until the end of the enclosing view, whatever block it is called from.
-    pub(crate) fn bind_in_view(&mut self, name: String, value: Value<'a>) {
+    pub(crate) fn bind_in_view(&mut self, name: String, value: Value<'a>) -> Result<()> {
         if let Some(scope) = self.scopes.get_mut(self.view_start) {
+            if Rc::strong_count(&scope.bindings) > 1 {
+                self.budget.charge_work(scope.bindings.len())?;
+            }
             Rc::make_mut(&mut scope.bindings).insert(
-                name,
+                name.clone(),
                 Some(Binding {
-                    value,
+                    value: Rc::new(value),
                     mutable: false,
                 }),
             );
         }
+        if let Some(inner) = self.scopes.get_mut(self.view_start + 1..) {
+            for scope in inner {
+                if scope.bindings.contains_key(&name) {
+                    if Rc::strong_count(&scope.bindings) > 1 {
+                        self.budget.charge_work(scope.bindings.len())?;
+                    }
+                    Rc::make_mut(&mut scope.bindings).shift_remove(&name);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Calls a template closure through the render's host.
@@ -387,6 +411,7 @@ impl<'a, 'h> Eval<'a, 'h> {
     ) -> T {
         let start = self.scopes.len();
         let view_start = std::mem::replace(&mut self.view_start, start);
+        let top_level_visible = std::mem::replace(&mut self.top_level_visible, false);
         let scope_start = self.scope_start;
         let layer_count = self.layer_count;
         let facts_visible = self.facts_visible;
@@ -419,6 +444,7 @@ impl<'a, 'h> Eval<'a, 'h> {
         self.scope_start = scope_start;
         self.layer_count = layer_count;
         self.facts_visible = facts_visible;
+        self.top_level_visible = top_level_visible;
         self.view_start = view_start;
         self.aliases = aliases;
         self.flow = flow;
@@ -458,7 +484,9 @@ impl<'a, 'h> Eval<'a, 'h> {
         use std::borrow::Cow::{Borrowed, Owned};
         for scope in self.scopes[self.scope_start..].iter().rev() {
             if let Some(binding) = scope.bindings.get(name) {
-                return binding.as_ref().map(|binding| Borrowed(&binding.value));
+                return binding
+                    .as_ref()
+                    .map(|binding| Borrowed(binding.value.as_ref()));
             }
             if let Some(value) = scope.view_value(name) {
                 return Some(Borrowed(value));
@@ -469,7 +497,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                 return Some(Owned(state.materialize()));
             }
         }
-        if self.view_start == 0
+        if self.top_level_visible
             && let Some(value) = self.top_level.get(name)
         {
             return Some(Borrowed(value));
@@ -506,7 +534,13 @@ impl<'a, 'h> Eval<'a, 'h> {
 
     pub(crate) fn bind(&mut self, name: String, value: Value<'a>, mutable: bool) {
         if let Some(scope) = self.scopes.last_mut() {
-            Rc::make_mut(&mut scope.bindings).insert(name, Some(Binding { value, mutable }));
+            Rc::make_mut(&mut scope.bindings).insert(
+                name,
+                Some(Binding {
+                    value: Rc::new(value),
+                    mutable,
+                }),
+            );
         }
     }
 
@@ -556,7 +590,7 @@ impl<'a, 'h> Eval<'a, 'h> {
         let previous = Rc::make_mut(&mut self.scopes[scope].bindings).insert(
             name.clone(),
             Some(Binding {
-                value: component,
+                value: Rc::new(component),
                 mutable: false,
             }),
         );
@@ -1382,7 +1416,7 @@ impl<'a, 'h> Eval<'a, 'h> {
             return self.enter_closure(closure, &args, callee.span);
         }
         if let Value::Object(callable) = callable
-            && let Some(result) = callable.call(&args)
+            && let Some(result) = callable.call_in(&args, self.host.as_ref())
         {
             return result;
         }

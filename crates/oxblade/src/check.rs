@@ -177,6 +177,11 @@ pub trait Resolver {
         None
     }
 
+    /// Returns the opener parser for a registered closure directive, if `kind` is one.
+    fn closure_parser(&self, _kind: &str) -> Option<&crate::closures::ClosureParser> {
+        None
+    }
+
     /// Whether debug directives execute in the checked environment.
     fn debug_directives(&self) -> bool {
         true
@@ -277,8 +282,6 @@ pub struct Checker<'a> {
     pub methods: BTreeMap<(String, String), Signature>,
     /// Registered condition signatures.
     pub conditions: BTreeMap<String, Signature>,
-    /// Registered closure directive openers with their parsers, keyed by opener.
-    pub closures: BTreeMap<String, crate::closures::ClosureParser>,
     /// Paginator shape references and the serialized type of their items.
     pub paginators: BTreeMap<String, TypeDesc>,
     /// Emit warnings for unread fields of each supplied root scope.
@@ -304,7 +307,6 @@ impl<'a> Checker<'a> {
             helpers: BTreeMap::new(),
             methods: BTreeMap::new(),
             conditions: BTreeMap::new(),
-            closures: BTreeMap::new(),
             paginators: BTreeMap::new(),
             constants: Scope::new(),
             warn_unused_fields: true,

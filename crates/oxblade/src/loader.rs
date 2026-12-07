@@ -161,6 +161,7 @@ impl CompileConfig {
             sequence(&mut hash, echo_source_hooks.iter(), hook);
         }
         if !closures.is_empty() {
+            hash_field(&mut hash, b"closures");
             sequence(&mut hash, closures.iter(), |hash, (open, entry)| {
                 hash_field(hash, open.as_bytes());
                 hash_field(hash, entry.close.as_bytes());

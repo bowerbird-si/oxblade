@@ -161,6 +161,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 // Converting an object or collection can fail or call an object hook.
                 // Primitive conversions only produce the attribute bag's unused text.
                 if !value.is_marked_html()
+                    && !matches!(&value, Value::Object(object) if object.template_closure().is_some())
                     && matches!(
                         value,
                         Value::Object(_)
@@ -782,10 +783,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     }
                     ComponentAttrKind::Bound { name, value } => {
                         let value = eval.eval(value)?;
-                        bag.insert_bound(
-                            attribute_name(name)?,
-                            BagLimits::new(eval).value(&value)?,
-                        );
+                        let attr_name = attribute_name(name)?;
+                        if !matches!(&value, Value::Object(object) if object.template_closure().is_some())
+                        {
+                            bag.insert_bound(attr_name, BagLimits::new(eval).value(&value)?);
+                        }
                         literals.remove(name);
                         supplied.insert(name.clone(), value);
                     }
@@ -793,10 +795,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         let value = eval
                             .lookup(name)
                             .ok_or_else(|| fault(format!("undefined variable `{name}`")))?;
-                        bag.insert_bound(
-                            attribute_name(name)?,
-                            BagLimits::new(eval).value(&value)?,
-                        );
+                        let attr_name = attribute_name(name)?;
+                        if !matches!(&value, Value::Object(object) if object.template_closure().is_some())
+                        {
+                            bag.insert_bound(attr_name, BagLimits::new(eval).value(&value)?);
+                        }
                         literals.remove(name);
                         supplied.insert(name.clone(), value);
                     }

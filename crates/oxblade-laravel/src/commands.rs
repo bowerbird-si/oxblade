@@ -422,6 +422,10 @@ impl Resolver for Templates<'_> {
         self.env.region_scope(kind)
     }
 
+    fn closure_parser(&self, kind: &str) -> Option<&oxblade::closures::ClosureParser> {
+        self.env.closure_parser(kind)
+    }
+
     fn debug_directives(&self) -> bool {
         self.env.debug_directives_enabled()
     }

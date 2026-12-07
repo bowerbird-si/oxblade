@@ -125,7 +125,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                 for arg in &args {
                     arg.charge_copy(&budget)?;
                 }
-                let operands = super::Operands(args.clone(), host);
+                let operands = super::Operands(args.clone(), host.clone());
                 let mut callbacks = operands.closures();
                 let args = operands.borrow(&mut callbacks, call_limits)?;
                 if let Some(updated) =
@@ -190,7 +190,11 @@ impl<'a, 'h> Eval<'a, 'h> {
                 ("list", "retain", [Value::Object(callback)]) => {
                     let mut list = Vec::new();
                     for (_, item) in old.entries(limit)? {
-                        if retain(callback.as_ref(), std::slice::from_ref(&item))? {
+                        if retain(
+                            callback.as_ref(),
+                            std::slice::from_ref(&item),
+                            host.as_ref(),
+                        )? {
                             list.push(item);
                         }
                     }
@@ -212,7 +216,11 @@ impl<'a, 'h> Eval<'a, 'h> {
                     for (field, item) in old.entries(limit)? {
                         field.charge_copy(&budget)?;
                         item.charge_copy(&budget)?;
-                        if retain(callback.as_ref(), &[field.clone(), item.clone()])? {
+                        if retain(
+                            callback.as_ref(),
+                            &[field.clone(), item.clone()],
+                            host.as_ref(),
+                        )? {
                             map.insert(key(&field)?, item);
                         }
                     }
@@ -292,13 +300,13 @@ impl<'a, 'h> Eval<'a, 'h> {
             .filter(|binding| binding.mutable)
             .ok_or_else(missing)?;
         let updated = replace(
-            Some(&binding.value),
+            Some(binding.value.as_ref()),
             keys,
             self.expansion,
             &self.budget,
             change,
         )?;
-        let previous = std::mem::replace(&mut binding.value, updated);
+        let previous = std::mem::replace(&mut binding.value, Rc::new(updated));
         if scope < self.view_start
             && !self.undo[self.undo_start..]
                 .iter()
@@ -314,10 +322,14 @@ impl<'a, 'h> Eval<'a, 'h> {
     }
 }
 
-fn retain<'a>(object: &dyn Object<'a>, args: &[Value<'a>]) -> Result<bool> {
+fn retain<'a>(
+    object: &dyn Object<'a>,
+    args: &[Value<'a>],
+    host: Option<&crate::closures::SharedHost<'a, '_>>,
+) -> Result<bool> {
     boolean(
         &object
-            .call(args)
+            .call_in(args, host)
             .ok_or_else(|| fault("retain requires a closure"))??,
     )
 }

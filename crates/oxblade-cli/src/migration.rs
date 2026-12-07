@@ -433,7 +433,8 @@ impl Migration<'_> {
                             end: offset + raw.len(),
                         });
                     }
-                    if let Some(ExtensionDirective::Closure(_)) = extension
+                    if result.is_ok()
+                        && let Some(ExtensionDirective::Closure(_)) = extension
                         && let Some(scope) = self.scopes.last_mut()
                     {
                         // The target stays callable after the block; the body's own
@@ -1272,6 +1273,7 @@ fn directive_with_body(
 /// a default. Each is a plain variable; a default follows the expression rules.
 fn closure_header(t: &mut Translator<'_>, args: &ArgumentList<'_>) -> Result<String> {
     let mut parts = Vec::new();
+    let mut target_name = None;
     for (index, argument) in args.arguments.iter().enumerate() {
         let (target, default) = match argument {
             Argument::Positional(p) if p.ellipsis.is_none() => match p.value {
@@ -1294,21 +1296,22 @@ fn closure_header(t: &mut Translator<'_>, args: &ArgumentList<'_>) -> Result<Str
                     "the target of a closure directive is a variable, not a parameter with a default",
                 ));
             }
-            // Calls of the target follow the call rules from here on and return HTML.
-            t.variables.insert(target.clone(), Ty::TemplateClosure);
-            t.declared.insert(target.clone());
+            target_name = Some(target.clone());
         }
         match default {
             Some(default) => parts.push(format!("{target} = {}", t.expr(default)?.code)),
             None => parts.push(target),
         }
     }
-    if parts.is_empty() {
+    let Some(target_name) = target_name else {
         return Err(Issue(
             "closure-header",
             "the closure directive needs its target",
         ));
-    }
+    };
+    // Calls of the target follow the call rules from here on and return HTML.
+    t.variables.insert(target_name.clone(), Ty::TemplateClosure);
+    t.declared.insert(target_name);
     Ok(parts.join(", "))
 }
 
