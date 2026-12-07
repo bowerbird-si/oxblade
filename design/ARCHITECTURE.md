@@ -97,8 +97,11 @@ crate root.
   The same compiler walk lowers opt-in structural marker placements from parser
   token boundaries into a private occurrence-indexed plan. The public AST and
   checker scopes do not acquire marker nodes. A precompiler match may come
-  from an argument rather than the statement name. Prefixes before a branch
-  or terminator belong to the preceding body. A suffix after a branch header
+  from an argument rather than the statement name. A prefix on a generated
+  component or slot directive maps through the preparation ledger to its
+  authored tag. The marker cache identity includes the component registration
+  metadata used for that projection. Prefixes before a branch or terminator
+  belong to the preceding body. A suffix after a branch header
   belongs to the branch it starts. The renderer writes sites only on the
   selected execution path, keeping capture data marker-free.
   Template expansions go through the same loader hook, passing the prepared text and a compiler

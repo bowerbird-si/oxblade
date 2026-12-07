@@ -19,6 +19,26 @@ use crate::{
 const OPEN: &str = "<!--[if BLOCK]><![endif]-->";
 const CLOSE: &str = "<!--[if ENDBLOCK]><![endif]-->";
 
+#[derive(serde::Deserialize, crate::Shape)]
+struct Wp66Class {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    foo_bar: String,
+}
+
+#[crate::component("wp66-class")]
+impl Wp66Class {
+    fn render(
+        &self,
+        _cx: &crate::extend::ComponentContext<'_, '_>,
+        _out: &mut crate::extend::Output,
+    ) -> crate::error::Result<()> {
+        let _ = (&self.title, &self.foo_bar);
+        Ok(())
+    }
+}
+
 struct Comparison {
     actual: crate::error::Result<String>,
     stock: crate::error::Result<String>,
@@ -39,7 +59,14 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
             .view("page", source)
             .view("partial", "@if(true) A @endif")
             .view("matrix-view", "P")
-            .view("matrix-layout", ""),
+            .view("matrix-layout", "")
+            .view("components.ab", "")
+            .view("components.card", "")
+            .view("components.wp66-class-view", "")
+            .view("components.wp66-panel", "{{ title }}|{{ slot }}"),
+    )
+    .components(
+        crate::render::components::components().filter(|component| component.name == "wp66-class"),
     )
     .options(Options {
         limits,
@@ -244,6 +271,70 @@ fn argument_beyond_pcre_limits_still_renders_markers() -> crate::error::Result<(
     assert_eq!(
         comparison.actual?,
         format!("<main>{literal}{CLOSE}|</main>")
+    );
+    Ok(())
+}
+
+#[test]
+fn generated_component_head_is_an_execution_anchor() -> crate::error::Result<()> {
+    for (source, expected) in [
+        (r#"<x-ab title="x@if" />"#, OPEN.to_owned()),
+        (r#"<x-ab title="x@if">slot</x-ab>"#, OPEN.to_owned()),
+        (r#"<x-wp66-class title="x@if" />"#, OPEN.to_owned()),
+        (r#"<x-wp66-class data-title="x@if" />"#, String::new()),
+        (
+            r#"@if(false)<x-ab title="x@if" />@endif"#,
+            format!("{OPEN}{CLOSE}"),
+        ),
+    ] {
+        let source = format!("<main>{source}</main>");
+        let result = compare(&source)?;
+        assert_eq!(result.stock?, "<main></main>");
+        assert_eq!(
+            result.actual?,
+            format!("<main>{expected}</main>"),
+            "{source}"
+        );
+        assert!(result.invariant);
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_slot_head_stays_inside_the_component_capture() -> crate::error::Result<()> {
+    let source = r#"<main><x-wp66-panel><x-slot:title data-name="x@if">S</x-slot:title>|T</x-wp66-panel></main>"#;
+    let result = compare(source)?;
+    assert_eq!(result.stock?, "<main>S||T</main>");
+    assert_eq!(result.actual?, "<main>S||T</main>");
+    assert!(result.invariant);
+    Ok(())
+}
+
+#[test]
+fn component_alias_uses_the_class_registry_before_aliases() -> crate::error::Result<()> {
+    let source = r#"<main><x-wp66-alias data-title="x@if" /></main>"#;
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .components(
+            crate::render::components::components()
+                .filter(|component| component.name == "wp66-class"),
+        )
+        .alias_component("components.ab", "wp66-class")
+        .alias_component("wp66-class", "wp66-alias")
+        .structural_instrumentation(
+            StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
+        )?
+        .build();
+    let request = RequestContext {
+        budget: Some(
+            RenderBudget::new(Limits::default())
+                .with_extension(StructuralRender::new().markers(true)),
+        ),
+        ..RequestContext::default()
+    };
+    let prepared = env.__adapter_prepare_response("page", [ValueMap::new()], &request, None)?;
+    assert_eq!(
+        crate::engine::__adapter_finalize_response(prepared).into_response_bytes(),
+        b"<main></main>"
     );
     Ok(())
 }

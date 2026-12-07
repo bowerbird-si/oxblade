@@ -6,10 +6,22 @@ use std::{borrow::Cow, io::Write as _, ops::Range};
 use super::super::{closing_code, find_ascii, skip_horizontal, take_while, word};
 
 mod components;
+pub(crate) use components::{camel as component_parameter, class_identity};
+
+use crate::loader::MarkerComponents;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeneratedTag {
+    ComponentOpen,
+    ComponentEnd,
+    SlotOpen,
+    SlotEnd,
+}
 
 struct Splice {
     input: Range<usize>,
     output: Range<usize>,
+    generated: Option<(usize, GeneratedTag)>,
 }
 
 #[derive(Default)]
@@ -51,8 +63,23 @@ impl Splices {
         self.pass.0.push(Splice {
             input: range.clone(),
             output: start..self.text.len(),
+            generated: None,
         });
         self.copied = range.end;
+    }
+
+    fn tag(
+        &mut self,
+        source: &[u8],
+        range: Range<usize>,
+        relative: usize,
+        kind: GeneratedTag,
+        write: impl FnOnce(&mut Vec<u8>),
+    ) {
+        self.replace(source, range, write);
+        if let Some(edit) = self.pass.0.last_mut() {
+            edit.generated = Some((edit.output.start + relative, kind));
+        }
     }
 }
 
@@ -62,7 +89,12 @@ pub(super) struct Projection<'a> {
 }
 
 impl<'a> Projection<'a> {
-    pub(super) fn new(source: &'a [u8], rust_code: bool, component_tags: bool) -> Self {
+    pub(super) fn new(
+        source: &'a [u8],
+        rust_code: bool,
+        component_tags: bool,
+        targets: Option<&MarkerComponents>,
+    ) -> Self {
         let mut projection = Self {
             text: Cow::Borrowed(source),
             ledger: Vec::new(),
@@ -75,7 +107,7 @@ impl<'a> Projection<'a> {
         }
         projection.comments();
         if component_tags {
-            components::lower(&mut projection);
+            components::lower(&mut projection, targets);
         }
         projection
     }
@@ -160,6 +192,27 @@ impl<'a> Projection<'a> {
             .fold(authored, |at, pass| pass.offset(at))
     }
 
+    // A replacement isn't an authored byte. Only explicitly generated
+    // directive heads may borrow the execution anchor of the replaced tag.
+    pub(super) fn generated_tag(&self, mut at: usize) -> Option<(usize, GeneratedTag)> {
+        let mut passes = self.ledger.iter().rev();
+        while let Some(pass) = passes.next() {
+            let i = pass.0.partition_point(|edit| edit.output.start <= at);
+            if let Some(edit) = i.checked_sub(1).map(|i| &pass.0[i])
+                && at < edit.output.end
+            {
+                let (head, kind) = edit.generated?;
+                if at != head {
+                    return None;
+                }
+                let start = passes.try_fold(edit.input.start, |at, pass| pass.original_byte(at))?;
+                return Some((start, kind));
+            }
+            at = pass.original_byte(at)?;
+        }
+        None
+    }
+
     pub(super) fn original_byte(&self, projected: usize) -> Option<usize> {
         self.ledger
             .iter()
@@ -180,7 +233,7 @@ fn placeholder(out: &mut Vec<u8>, raw: &mut usize) {
 #[test]
 fn raw_projection_preserves_whitespace_origins_and_removes_comments() {
     let source = b"x{{-- first --}}{{-- second --}}@verbatim \t\r\n z @endverbatimy";
-    let p = Projection::new(source, false, true);
+    let p = Projection::new(source, false, true, None);
     assert_eq!(p.text.as_ref(), b"x \t\r\n @__raw_block_0__@y");
     assert_eq!(p.offset(1), 1);
     assert_eq!(p.offset(source.len() - 1), p.text.len() - 1);

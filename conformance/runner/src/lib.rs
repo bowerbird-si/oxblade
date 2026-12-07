@@ -106,6 +106,28 @@ fn render_fixture_layers<'a>(
     }
 }
 
+// The shared fixture adapter also compiles against v0.3.3, which has no
+// echo-source registration. Keep the current engine call on this side.
+#[cfg(feature = "render")]
+fn register_fixture_echo_source<L: oxblade::loader::Loader>(
+    builder: oxblade::engine::EnvironmentBuilder<L>,
+    unused: bool,
+) -> oxblade::engine::EnvironmentBuilder<L> {
+    use oxblade::region::Registration;
+    if unused {
+        builder.echo_source(
+            Registration::new("conformance.unused-echo-source", "1"),
+            |_| Ok(None),
+        )
+    } else {
+        builder.echo_source(Registration::new("fixture.echo", "1"), |source| {
+            // The migration CLI wraps the untyped variable in `php::echo`.
+            let rewritten = matches!(source.trim(), "echo_source" | "php::echo(echo_source)");
+            Ok(rewritten.then(|| "'ECHO_SOURCE_REWRITTEN'".to_owned()))
+        })
+    }
+}
+
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -149,3 +149,13 @@ protected syntax inside directives and comments. Run
 `audit.py protected-in-token-sites` for the additional lexical probes that
 cannot render in both engines, including literal PHP tags that split a Blade
 directive argument ([#119](https://github.com/bowerbird-si/oxblade/issues/119)).
+
+Run `audit.py component-tags` and `generate.py component-tags` for component-call
+boundaries with anonymous and class-based targets. The mounted class fixture
+uses a real Blade constructor. Rust gets the same parameter names from its
+component registration. The separate `audit.py component-tag-sites` batch
+checks input and edits even for non-portable forms, including inline PHP,
+quoted PHP close tags, Unicode echo trimming, short and escaped bindings,
+event attributes, and slot-name combinations. Slot markers inside a forwarded
+component capture are still suppressed under design A, so the lexical batch
+checks their input without requiring replay of the captured write.

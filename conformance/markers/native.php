@@ -5,6 +5,7 @@ if (!$autoload || !is_file($autoload)) {
 }
 require $autoload;
 require_once __DIR__.'/precompiler-error.php';
+require_once __DIR__.'/component-fixtures.php';
 if (
     Composer\InstalledVersions::getReference('livewire/livewire') !== '53f6c77b796cd7eb310300875afa877cfdf86bf5'
     || Composer\InstalledVersions::getPrettyVersion('laravel/framework') !== 'v13.39.0'
@@ -111,6 +112,14 @@ if (getenv('STRIP_MARKER_SITES') === '1') {
 file_put_contents($dir.'/wp66-trim-partial.blade.php', '@if(true) A @endif');
 file_put_contents($dir.'/matrix-view.blade.php', 'P');
 file_put_contents($dir.'/matrix-layout.blade.php', '');
+mkdir($dir.'/components');
+mkdir($dir.'/app');
+file_put_contents($dir.'/composer.json', json_encode(['autoload' => ['psr-4' => ['App\\' => 'app/']]]));
+foreach (['ab', 'card', 'wp66-class-view'] as $name) {
+    file_put_contents($dir.'/components/'.$name.'.blade.php', '');
+}
+file_put_contents($dir.'/components/wp66-panel.blade.php', '{{ $title }}|{{ $slot }}');
+app('blade.compiler')->component('App\View\Components\Wp66Class', 'wp66-class');
 foreach (json_decode(stream_get_contents(STDIN), true) as $key => $source) {
     Livewire\trigger('flush-state');
     // Keep compile-time loop IDs independent even if a generated row fails
@@ -141,4 +150,7 @@ foreach (json_decode(stream_get_contents(STDIN), true) as $key => $source) {
 }
 foreach (glob($dir.'/*') as $file) if (is_file($file)) unlink($file);
 foreach (glob($dir."/cache/*") as $file) unlink($file);
+foreach (glob($dir.'/components/*') as $file) unlink($file);
+rmdir($dir.'/components');
+rmdir($dir.'/app');
 rmdir($dir."/cache"); rmdir($dir);

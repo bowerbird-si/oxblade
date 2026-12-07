@@ -56,6 +56,19 @@ struct CompileSettings {
     markers: Option<crate::extend::MarkerConfig>,
 }
 
+// Blade needs a class name and a constructor parameter set before lowering a
+// component tag. These are projection identities, not callable PHP classes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MarkerComponent {
+    Class {
+        name: String,
+        parameters: BTreeSet<String>,
+    },
+    View(String),
+}
+
+pub(crate) type MarkerComponents = BTreeMap<String, MarkerComponent>;
+
 impl CompileConfig {
     // Unlike Rust's Hash stream, this digest is independent of platform and toolchain.
     pub(crate) fn selection_identity(&self) -> [u8; 32] {
@@ -155,6 +168,12 @@ impl CompileConfig {
 
     pub(crate) fn markers(&self) -> Option<&crate::extend::MarkerConfig> {
         self.0.markers.as_ref()
+    }
+
+    pub(crate) fn set_marker_components(&mut self, components: MarkerComponents) {
+        if let Some(markers) = &mut Arc::make_mut(&mut self.0).markers {
+            markers.components = Arc::new(components);
+        }
     }
 
     pub(crate) fn set_markers(&mut self, markers: crate::extend::MarkerConfig) {

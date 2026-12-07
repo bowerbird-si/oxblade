@@ -371,10 +371,7 @@ fn with_configured_fixture<'case, T>(
             .map_err(|error| error.to_string())?;
     }
     if std::env::var_os("OXBLADE_CONFORMANCE_UNUSED_ECHO_SOURCE").is_some() {
-        builder = builder.echo_source(
-            oxblade::region::Registration::new("conformance.unused-echo-source", "1"),
-            |_| Ok(None),
-        );
+        builder = crate::register_fixture_echo_source(builder, true);
     }
     if let Some(work_limit) = work_limit {
         builder = builder.work_limit(work_limit);

@@ -1,13 +1,20 @@
-//! Anonymous component and slot lowering from Laravel 13.39.0's
-//! ComponentTagCompiler (MIT). PHP class resolution is not part of Oxblade's
-//! compiler. The corpus oracle uses the same anonymous, non-executing lookup.
+//! Component and slot lowering from Laravel 13.39.0's ComponentTagCompiler (MIT).
+//! Resolve classes from Oxblade's registration metadata, never from PHP or by
+//! executing a component. The corpus oracle supplies an anonymous fallback.
 
-use std::{io::Write as _, sync::LazyLock};
+use std::{collections::HashSet, io::Write as _, sync::LazyLock};
 
 use indexmap::IndexMap;
 use pcre2::bytes::{Captures, Regex};
 
-use super::{Projection, Splices};
+use super::{GeneratedTag, Projection, Splices};
+use crate::{
+    lexer::{
+        comment_end,
+        structural::precompiler::{heredoc_end, next_php_open, quoted_end},
+    },
+    loader::{MarkerComponent, MarkerComponents},
+};
 
 const BAG: &str = r"\{\{\s*\$attributes(?:[^}]+?)?\s*\}\}";
 const ATTR: &str = r#"(?<attributes>(?:\s+(?:
@@ -16,6 +23,7 @@ const ATTR: &str = r#"(?<attributes>(?:\s+(?:
 ))*\s*)"#;
 const PAREN: &str = r"(?(DEFINE)(?<paren>\((?:(?>[^()]+)|(?&paren))*\)))";
 const VALUE: &str = r#"(?:"[^"]+"|'[^']+'|[^\s>]+)"#;
+const BEGIN: &str = "##BEGIN-COMPONENT-CLASS##";
 const END: &str = " @endComponentClass##END-COMPONENT-CLASS##";
 
 fn attributes(slot: bool) -> String {
@@ -52,7 +60,7 @@ static OPENING: LazyLock<Option<Regex>> = LazyLock::new(|| {
 static CLOSING: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"</\s*x[-:][\w\-:.]*\s*>").ok());
 
-pub(super) fn lower(projection: &mut Projection<'_>) {
+pub(super) fn lower(projection: &mut Projection<'_>, targets: Option<&MarkerComponents>) {
     if !projection
         .text
         .windows(2)
@@ -60,32 +68,54 @@ pub(super) fn lower(projection: &mut Projection<'_>) {
     {
         return;
     }
-    pass(projection, &SLOT, slot);
-    pass(projection, &END_SLOT, |_, out| {
+    pass(projection, &SLOT, 1, GeneratedTag::SlotOpen, slot);
+    pass(projection, &END_SLOT, 1, GeneratedTag::SlotEnd, |_, out| {
         out.extend_from_slice(b" @endslot")
     });
-    pass(projection, &SELF_CLOSING, |tag, out| {
-        component(tag, out);
-        out.extend_from_slice(b"\n@endComponentClass##END-COMPONENT-CLASS##");
-    });
-    pass(projection, &OPENING, component);
-    pass(projection, &CLOSING, |_, out| {
-        out.extend_from_slice(END.as_bytes())
-    });
+    pass(
+        projection,
+        &SELF_CLOSING,
+        BEGIN.len(),
+        GeneratedTag::ComponentOpen,
+        |tag, out| {
+            component(tag, out, targets);
+            out.extend_from_slice(b"\n@endComponentClass##END-COMPONENT-CLASS##");
+        },
+    );
+    pass(
+        projection,
+        &OPENING,
+        BEGIN.len(),
+        GeneratedTag::ComponentOpen,
+        |tag, out| component(tag, out, targets),
+    );
+    pass(
+        projection,
+        &CLOSING,
+        1,
+        GeneratedTag::ComponentEnd,
+        |_, out| out.extend_from_slice(END.as_bytes()),
+    );
 }
 
 fn pass(
     projection: &mut Projection<'_>,
     pattern: &Option<Regex>,
+    head: usize,
+    kind: GeneratedTag,
     render: impl Fn(&Captures<'_>, &mut Vec<u8>),
 ) {
     let Some(pattern) = pattern else { return };
     let mut edits = Splices::default();
     for captures in pattern.captures_iter(&projection.text).flatten() {
         if let Some(full) = captures.get(0) {
-            edits.replace(&projection.text, full.start()..full.end(), |out| {
-                render(&captures, out)
-            });
+            edits.tag(
+                &projection.text,
+                full.start()..full.end(),
+                head,
+                kind,
+                |out| render(&captures, out),
+            );
         }
     }
     projection.apply(edits);
@@ -102,12 +132,13 @@ fn slot(tag: &Captures<'_>, out: &mut Vec<u8>) {
         .map(unquote)
         .filter(non_empty)
         .unwrap_or("'slot'");
-    let mut attributes = parse_attributes(named(tag, "attributes").unwrap_or(""));
+    let mut bound_keys = HashSet::new();
+    let mut attributes = parse_attributes(named(tag, "attributes").unwrap_or(""), &mut bound_keys);
     if inline.is_some() {
         if let Some(value) = name {
-            attributes.extend(parse_attributes(&format!("name={value}")));
+            merge_slot_attrs(&mut attributes, &format!("name={value}"), &mut bound_keys);
         } else if let Some(value) = bound {
-            attributes.extend(parse_attributes(&format!(":name={value}")));
+            merge_slot_attrs(&mut attributes, &format!(":name={value}"), &mut bound_keys);
         }
     }
     let name_value = if inline.is_some() && name_value.contains('-') {
@@ -120,56 +151,126 @@ fn slot(tag: &Captures<'_>, out: &mut Vec<u8>) {
     let _ = write!(out, " @slot({name_value}, null, [");
     write_attrs(
         out,
-        attributes.iter().map(|(key, attr)| (key.as_str(), attr)),
-        true,
+        attributes
+            .iter()
+            .map(|(key, attr)| (key.as_str(), attr.as_str())),
+        Some(&bound_keys),
     );
     out.extend_from_slice(b"]) ");
 }
 
-const CLASS: &str = r"Illuminate\View\AnonymousComponent";
+// The slot callback uses array_merge only when an inline slot name
+// also has a name attribute, so only that path renumbers integer keys.
+fn merge_slot_attrs(attrs: &mut IndexMap<String, String>, name: &str, bound: &mut HashSet<String>) {
+    let extra = parse_attributes(name, bound);
+    let mut index = 0;
+    *attrs = std::mem::take(attrs)
+        .into_iter()
+        .chain(extra)
+        .map(|(key, value)| {
+            let digits = key.strip_prefix('-').unwrap_or(&key);
+            if key == "0"
+                || (digits.starts_with(|c| matches!(c, '1'..='9')) && key.parse::<i64>().is_ok())
+            {
+                let key = index.to_string();
+                index += 1;
+                (key, value)
+            } else {
+                (key, value)
+            }
+        })
+        .collect();
+}
 
-fn component(tag: &Captures<'_>, out: &mut Vec<u8>) {
+const ANONYMOUS: &str = r"Illuminate\View\AnonymousComponent";
+const DYNAMIC: &str = r"Illuminate\View\DynamicComponent";
+
+fn component(tag: &Captures<'_>, out: &mut Vec<u8>, targets: Option<&MarkerComponents>) {
     let name = tag
         .get(1)
         .and_then(|m| std::str::from_utf8(m.as_bytes()).ok())
         .unwrap_or("");
-    let attrs = parse_attributes(named(tag, "attributes").unwrap_or(""));
-    let data: IndexMap<_, _> = attrs.iter().map(|(key, attr)| (camel(key), attr)).collect();
-    let _ = write!(
-        out,
-        "##BEGIN-COMPONENT-CLASS##@component('{CLASS}', '{name}', ['view' => "
-    );
-    if name.starts_with("mail::") {
-        let _ = write!(
-            out,
-            r"$__env->getContainer()->make(Illuminate\View\Factory::class)->make('{name}')"
-        );
-    } else {
-        let _ = write!(out, "'components.{name}'");
+    let mut bound_keys = HashSet::new();
+    let attrs = parse_attributes(named(tag, "attributes").unwrap_or(""), &mut bound_keys);
+    let target = targets.and_then(|targets| targets.get(name));
+    let class = match target {
+        Some(MarkerComponent::Class { name, .. }) => name.as_str(),
+        None if name == "dynamic-component" => DYNAMIC,
+        _ => ANONYMOUS,
+    };
+    let is_parameter = |key: &str| match target {
+        Some(MarkerComponent::Class { parameters, .. }) => parameters.contains(&camel(key)),
+        _ => class != DYNAMIC || camel(key) == "component",
+    };
+    let data: IndexMap<_, _> = attrs
+        .iter()
+        .filter(|(key, _)| is_parameter(key))
+        .map(|(key, attr)| (camel(key), attr))
+        .collect();
+    let _ = write!(out, "{BEGIN}@component('{class}', '{name}', [");
+    if class == ANONYMOUS {
+        out.extend_from_slice(b"'view' => ");
+        if name.starts_with("mail::") {
+            let _ = write!(
+                out,
+                r"$__env->getContainer()->make(Illuminate\View\Factory::class)->make('{name}')"
+            );
+        } else if let Some(MarkerComponent::View(view)) = target {
+            let _ = write!(out, "'{view}'");
+        } else {
+            let _ = write!(out, "'components.{name}'");
+        }
+        out.extend_from_slice(b",'data' => [");
     }
-    out.extend_from_slice(b",'data' => [");
     write_attrs(
         out,
-        data.iter().map(|(key, attr)| (key.as_str(), *attr)),
-        false,
+        data.iter().map(|(key, attr)| (key.as_str(), attr.as_str())),
+        None,
     );
+    if class == ANONYMOUS {
+        out.push(b']');
+    }
     let _ = write!(
         out,
-        r"]])
+        r"])
 <?php if (isset($attributes) && $attributes instanceof Illuminate\View\ComponentAttributeBag): ?>
-<?php $attributes = $attributes->except(\{CLASS}::ignoredParameterNames()); ?>
+<?php $attributes = $attributes->except(\{class}::ignoredParameterNames()); ?>
 <?php endif; ?>
 <?php $component->withAttributes(["
     );
     write_attrs(
         out,
-        attrs.iter().map(|(key, attr)| (key.as_str(), attr)),
-        true,
+        attrs
+            .iter()
+            .filter(|(key, _)| class == ANONYMOUS || !is_parameter(key))
+            .map(|(key, attr)| (key.as_str(), attr.as_str())),
+        (class != DYNAMIC).then_some(&bound_keys),
     );
     out.extend_from_slice(b"]); ?>");
 }
 
-fn camel(s: &str) -> String {
+pub(crate) fn class_identity(tag: &str) -> String {
+    let studly = |segment: &str| {
+        let camel = camel(segment);
+        let mut chars = camel.chars();
+        chars
+            .next()
+            .into_iter()
+            .flat_map(char::to_uppercase)
+            .chain(chars)
+            .collect::<String>()
+    };
+    format!(
+        "App\\View\\Components\\{}",
+        tag.split(['.', ':'])
+            .filter(|piece| !piece.is_empty())
+            .map(studly)
+            .collect::<Vec<_>>()
+            .join("\\"),
+    )
+}
+
+pub(crate) fn camel(s: &str) -> String {
     let mut first_word = true;
     let mut out = String::new();
     for word in s.split(['-', '_', ' ']).filter(|word| !word.is_empty()) {
@@ -197,11 +298,6 @@ fn unquote(s: &str) -> &str {
     } else {
         s
     }
-}
-
-struct Attribute {
-    bound: bool,
-    value: String,
 }
 
 fn transform(
@@ -242,7 +338,7 @@ static ARG: LazyLock<Option<Regex>> =
 static NUMERIC: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$").ok());
 
-fn parse_attributes(input: &str) -> IndexMap<String, Attribute> {
+fn parse_attributes(input: &str, bound_keys: &mut HashSet<String>) -> IndexMap<String, String> {
     let input = transform(input, &SHORT, |m| {
         let name = named(m, "name").unwrap_or("");
         format!(r#" :{name}="${name}""#)
@@ -266,7 +362,6 @@ fn parse_attributes(input: &str) -> IndexMap<String, Attribute> {
     let Some(pattern) = ARG.as_ref() else {
         return IndexMap::new();
     };
-    let mut bound_keys = std::collections::HashSet::new();
     let mut result = IndexMap::new();
     for m in pattern.captures_iter(input.as_bytes()).flatten() {
         let Some(raw_name) = named(&m, "name") else {
@@ -274,7 +369,11 @@ fn parse_attributes(input: &str) -> IndexMap<String, Attribute> {
         };
         let raw_value = named(&m, "value");
         let bound = raw_name.starts_with("bind:") || raw_value.is_none();
-        let name = raw_name.strip_prefix("bind:").unwrap_or(raw_name);
+        let name = if raw_value.is_none() {
+            raw_name.trim_start_matches("bind:")
+        } else {
+            raw_name.strip_prefix("bind:").unwrap_or(raw_name)
+        };
         if bound {
             bound_keys.insert(name.to_owned());
         }
@@ -289,32 +388,21 @@ fn parse_attributes(input: &str) -> IndexMap<String, Attribute> {
         } else {
             format!("'{}'", attribute_echoes(raw))
         };
-        result.insert(
-            name.to_owned(),
-            Attribute {
-                bound: false,
-                value,
-            },
-        );
-    }
-    for (name, attr) in &mut result {
-        attr.bound = bound_keys.contains(name);
+        result.insert(name.to_owned(), value);
     }
     result
 }
 
 fn write_attrs<'a>(
     out: &mut Vec<u8>,
-    attrs: impl Iterator<Item = (&'a str, &'a Attribute)>,
-    escape: bool,
+    attrs: impl Iterator<Item = (&'a str, &'a str)>,
+    bound_keys: Option<&HashSet<String>>,
 ) {
-    for (i, (name, attr)) in attrs.enumerate() {
+    for (i, (name, value)) in attrs.enumerate() {
         if i != 0 {
             out.push(b',');
         }
-        let value = &attr.value;
-        if escape
-            && attr.bound
+        if bound_keys.is_some_and(|keys| keys.contains(name))
             && value != "true"
             && !NUMERIC
                 .as_ref()
@@ -343,8 +431,62 @@ static ECHOES: LazyLock<[Option<Regex>; 3]> = LazyLock::new(|| {
         .ok()
     })
 });
-static INLINE_OR_PHP: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?is)<\?(?:=|php(?=\s|$)).*?(?:\?>|$)|(?<quote>')").ok());
+// Stringable::trim delegates to Str::trim, whose /u whitespace class
+// also includes the Laravel invisible-character list and NUL.
+fn echo_whitespace(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\0' | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2060}'..='\u{2065}' | '\u{206a}'..='\u{206f}' | '\u{2800}'
+                | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{1d159}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0020}'
+        )
+}
+
+fn escape_inline_quotes(input: &str) -> String {
+    let mut out = String::new();
+    let mut html = 0;
+    let bytes = input.as_bytes();
+    while let Some(code) = next_php_open(&bytes[html..]) {
+        let code = html + code;
+        // The recognized open-tag bytes never contain single quotes.
+        out.push_str(&input[html..code].replace('\'', "\\'"));
+        html = php_end(bytes, code);
+        out.push_str(&input[code..html]);
+    }
+    out.push_str(&input[html..].replace('\'', "\\'"));
+    out
+}
+
+fn php_end(text: &[u8], mut at: usize) -> usize {
+    while let Some(&next) = text.get(at) {
+        let tail = &text[at..];
+        if tail.starts_with(b"?>") {
+            return at + 2;
+        }
+        if matches!(next, b'\'' | b'"' | b'`') {
+            at = quoted_end(text, at).map_or(text.len(), |end| end + 1);
+        } else if tail.starts_with(b"<<<")
+            && let Some(end) = heredoc_end(tail)
+        {
+            at += end;
+        } else if !tail.starts_with(b"#[")
+            && let Some(end) = comment_end(text, at, true)
+        {
+            if !tail.starts_with(b"/*")
+                && let Some(close) = text[at..end].windows(2).position(|pair| pair == b"?>")
+            {
+                return at + close + 2;
+            }
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+    text.len()
+}
 
 fn attribute_echoes(input: &str) -> String {
     let mut result = input.to_owned();
@@ -361,10 +503,14 @@ fn attribute_echoes(input: &str) -> String {
                     whole[1..].to_owned()
                 };
             }
-            let arg = named(m, "arg")
-                .unwrap_or("")
-                .trim_matches([' ', '\t', '\r', '\n', '\0', '\x0b']);
-            let arg = arg.strip_suffix(';').unwrap_or(arg);
+            let captured = named(m, "arg").unwrap_or("");
+            let arg = captured.trim_matches(echo_whitespace);
+            // The semicolon test is on the capture, not the trimmed value.
+            let arg = if captured.ends_with(';') {
+                arg.strip_suffix(';').unwrap_or(arg)
+            } else {
+                arg
+            };
             let line = named(m, "line").unwrap_or("");
             if kind == 0 {
                 format!("<?php echo {arg}; ?>{line}{line}")
@@ -373,15 +519,24 @@ fn attribute_echoes(input: &str) -> String {
             }
         });
     }
-    result = transform(&result, &INLINE_OR_PHP, |m| {
-        if named(m, "quote").is_some() {
-            "\\'".to_owned()
-        } else {
-            m.get(0)
-                .and_then(|s| std::str::from_utf8(s.as_bytes()).ok())
-                .unwrap_or("")
-                .to_owned()
-        }
-    });
-    result.replace("<?php echo ", "'.").replace("; ?>", ".'")
+    escape_inline_quotes(&result)
+        .replace("<?php echo ", "'.")
+        .replace("; ?>", ".'")
+}
+
+#[test]
+fn attribute_echoes_keep_php_quotes_and_trim_like_blade() {
+    for (input, expected) in [
+        ("{{ '?>' }}", "'.e('?>').'"),
+        ("{{ \u{a0}1\u{a0} }}", "'.e(1).'"),
+        ("{{ \u{200b}1\u{feff} }}", "'.e(1).'"),
+        ("{{ 1;\u{a0} }}", "'.e(1;).'"),
+        ("<?= '?>' ?>it's HTML", "<?= '?>' ?>it\\'s HTML"),
+        (
+            "<?php /* ?> */ echo '?>'; ?>it's HTML",
+            "<?php /* ?> */ echo '?>'.'it\\'s HTML",
+        ),
+    ] {
+        assert_eq!(attribute_echoes(input), expected, "{input:?}");
+    }
 }

@@ -5,6 +5,7 @@ if (!$autoload || !is_file($autoload)) {
 }
 require $autoload;
 require_once __DIR__.'/precompiler-error.php';
+require_once __DIR__.'/component-fixtures.php';
 
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\View\Compilers\BladeCompiler;
@@ -17,11 +18,21 @@ if (
     throw new LogicException('Expected Livewire 4.4.11 and Laravel 13.39.0');
 }
 
+class ProjectionBlade extends BladeCompiler
+{
+    protected function compileComponentTags($source)
+    {
+        // The pinned corpus does not install its applications. Use Blade's
+        // normal tag lowering with unresolved components treated as anonymous.
+        return (new CorpusComponentTags([], [], $this))->compile($source);
+    }
+}
+
 // Use Laravel's own compiler and statement cursor. Replace each recognized
 // statement by an index at the actual replacement site, not the regex hit.
 // Unknown statements still advance the cursor. An escape of an unknown
 // name changes literal output but not a directive token.
-final class TracingBlade extends BladeCompiler
+final class TracingBlade extends ProjectionBlade
 {
     private const MARKER_BEGIN = '<?php if(\Livewire\Mechanisms\ExtendBlade\ExtendBlade::isRenderingLivewireComponent()): ?>';
     private const MARKER_END = '<?php endif; ?>';
@@ -156,13 +167,6 @@ final class TracingBlade extends BladeCompiler
     public function origin(int $position): int
     {
         return MarkerPrecompiler::origin($position, $this->edits);
-    }
-
-    protected function compileComponentTags($source)
-    {
-        // The pinned corpus does not install its applications. Use Blade's
-        // normal tag lowering with unresolved components treated as anonymous.
-        return (new CorpusComponentTags([], [], $this))->compile($source);
     }
 
     protected function compileStatement($match)
@@ -394,7 +398,11 @@ final class CorpusComponentTags extends Illuminate\View\Compilers\ComponentTagCo
 {
     public function componentClass(string $component)
     {
-        return 'components.'.$component;
+        return match ($component) {
+            'wp66-class' => 'App\View\Components\Wp66Class',
+            'dynamic-component' => Illuminate\View\DynamicComponent::class,
+            default => 'components.'.$component,
+        };
     }
 }
 
@@ -503,7 +511,7 @@ if (($argv[1] ?? '') === 'precision') {
     $files = new Filesystem;
     $app = new Illuminate\Container\Container;
     Illuminate\Container\Container::setInstance($app);
-    $native = new BladeCompiler($files, sys_get_temp_dir());
+    $native = new ProjectionBlade($files, sys_get_temp_dir());
     $native->if('disk', static fn ($value) => $value);
     $app->instance('blade.compiler', $native);
     MarkerPrecompiler::simulate(''); // Set the same two flags as the mount oracle.

@@ -5,7 +5,6 @@ use oxblade::{
     engine::EnvironmentBuilder,
     error::{Error, ErrorKind, Result},
     loader::Loader,
-    region::Registration,
     value::{Arg, Object, Value},
 };
 use serde_json::{Map, Value as Json};
@@ -164,7 +163,7 @@ struct Composed {
 }
 
 fn register_extensions<L: Loader>(builder: EnvironmentBuilder<L>) -> Result<EnvironmentBuilder<L>> {
-    Ok(builder
+    let builder = builder
         .directive("pair", "{{ {0} }}:{{ {1} }}")?
         .directive_fn("badge", |args, out, _| {
             out.raw("<b>")?;
@@ -172,12 +171,8 @@ fn register_extensions<L: Loader>(builder: EnvironmentBuilder<L>) -> Result<Envi
             out.raw("</b>")
         })?
         .prepare_source(|source| source.replace("WP14_ORIGINAL", "WP14_PREPARED"))
-        .precompiler(|source| source.replace("WP14_PREPARED", "WP14_COMPILED"))
-        .echo_source(Registration::new("fixture.echo", "1"), |source| {
-            // The migration CLI wraps the untyped variable in `php::echo`.
-            let rewritten = matches!(source.trim(), "echo_source" | "php::echo(echo_source)");
-            Ok(rewritten.then(|| "'ECHO_SOURCE_REWRITTEN'".to_owned()))
-        })
+        .precompiler(|source| source.replace("WP14_PREPARED", "WP14_COMPILED"));
+    Ok(crate::register_fixture_echo_source(builder, false)
         .stringable("amount", |value| {
             format!("<{}>", value.display().unwrap_or_default())
         })

@@ -129,7 +129,7 @@ impl Statement {
     }
 }
 
-fn quoted_end(text: &[u8], start: usize) -> Option<usize> {
+pub(super) fn quoted_end(text: &[u8], start: usize) -> Option<usize> {
     let mut quote = text[start];
     let mut at = start + 1;
     let mut enclosing = Vec::new();
@@ -174,7 +174,7 @@ fn quoted_end(text: &[u8], start: usize) -> Option<usize> {
 // The parenthesis check only needs to know which bytes are punctuation
 // tokens. Labels and indentation here are PHP byte identifiers, not a
 // Blade statement name or a Rust identifier.
-fn heredoc_end(tail: &[u8]) -> Option<usize> {
+pub(super) fn heredoc_end(tail: &[u8]) -> Option<usize> {
     static LABEL: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(concat!(
             r#"(?-u:\A<<<[ \t]*(?:'([a-zA-Z_\x80-\xff][a-zA-Z_0-9\x80-\xff]*)'"#,
@@ -205,7 +205,7 @@ fn heredoc_end(tail: &[u8]) -> Option<usize> {
     Some(tail.len())
 }
 
-fn next_php_open(text: &[u8]) -> Option<usize> {
+pub(super) fn next_php_open(text: &[u8]) -> Option<usize> {
     for (at, _) in text
         .windows(2)
         .enumerate()
@@ -218,7 +218,9 @@ fn next_php_open(text: &[u8]) -> Option<usize> {
         if tail
             .get(..3)
             .is_some_and(|bytes| bytes.eq_ignore_ascii_case(b"php"))
-            && tail.get(3).is_none_or(u8::is_ascii_whitespace)
+            && tail
+                .get(3)
+                .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
         {
             return Some(at + 5);
         }

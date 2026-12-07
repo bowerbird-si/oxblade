@@ -1515,9 +1515,51 @@ impl<L: Loader> EnvironmentBuilder<L> {
         self
     }
 
+    fn install_marker_components(&mut self) {
+        use crate::loader::{MarkerComponent, MarkerComponents};
+
+        if self.0.directives.compile_config.markers().is_none() {
+            return;
+        }
+        let mut components: MarkerComponents = self
+            .0
+            .components
+            .iter()
+            .map(|(tag, component)| {
+                (
+                    tag.clone(),
+                    MarkerComponent::Class {
+                        name: crate::lexer::class_identity(tag),
+                        parameters: component.marker_parameters(),
+                    },
+                )
+            })
+            .collect();
+        // A runtime alias looks up its target in the class registry
+        // directly, even if another alias also uses that target as a tag.
+        let aliases: Vec<_> = self
+            .0
+            .component_aliases
+            .iter()
+            .map(|(alias, target)| {
+                let target = components
+                    .get(target)
+                    .cloned()
+                    .unwrap_or_else(|| MarkerComponent::View(target.clone()));
+                (alias.clone(), target)
+            })
+            .collect();
+        components.extend(aliases);
+        self.0
+            .directives
+            .compile_config
+            .set_marker_components(components);
+    }
+
     /// Builds the environment.
     pub fn build(mut self) -> Environment<L> {
         self.install_condition_check();
+        self.install_marker_components();
         self.0
     }
 }

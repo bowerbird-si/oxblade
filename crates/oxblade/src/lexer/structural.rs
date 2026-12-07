@@ -10,7 +10,8 @@ use crate::{
 mod precompiler;
 mod projection;
 use precompiler::{Kind, Statement};
-use projection::Projection;
+use projection::{GeneratedTag, Projection};
+pub(crate) use projection::{class_identity, component_parameter};
 
 pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
@@ -61,6 +62,10 @@ fn project_segment(
         &source.as_bytes()[origin..end],
         true,
         table.compile_config.component_tags_enabled(),
+        table
+            .compile_config
+            .markers()
+            .map(|markers| markers.components.as_ref()),
     );
     let text = projection.text.as_ref();
     let offsets: Vec<_> = tokens
@@ -169,6 +174,22 @@ fn project_segment(
         let statement = &statements[edit.index];
         let head = edit.matched.start;
         let Some(from) = source_byte(head) else {
+            if kind == Kind::Open
+                && let Some((
+                    at,
+                    generated @ (GeneratedTag::ComponentOpen | GeneratedTag::SlotOpen),
+                )) = projection.generated_tag(head)
+                && let Ok(token) =
+                    tokens.binary_search_by_key(&(origin + at), |token| token.span.start as usize)
+                && let TokenKind::Tag(tag) = &tokens[token].kind
+                && !tag.closing
+                && tag.is_slot() == (generated == GeneratedTag::SlotOpen)
+            {
+                result.prefixes[base + token] = true;
+            }
+            // A close inserted after a generated opening executes inside its
+            // component/slot capture. The generated end has no arguments
+            // that can trigger a morph write.
             continue;
         };
         let token = token_at(&offsets, head);
@@ -443,7 +464,9 @@ fn projects_comments_without_touching_protected_blocks() {
         ("{{-- T --}}{{-- open", "{{-- open"),
     ] {
         assert_eq!(
-            Projection::new(source.as_bytes(), true, true).text.as_ref(),
+            Projection::new(source.as_bytes(), true, true, None)
+                .text
+                .as_ref(),
             expected.as_bytes(),
             "{source}"
         );
@@ -463,6 +486,13 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
     let path = env::var("OXBLADE_NATIVE_MARKER_SITES")?;
     let mut table = DirectiveTable::new();
     table.register_condition("disk");
+    let targets = crate::loader::MarkerComponents::from([(
+        "wp66-class".to_owned(),
+        crate::loader::MarkerComponent::Class {
+            name: class_identity("wp66-class"),
+            parameters: ["title".to_owned(), "fooBar".to_owned()].into(),
+        },
+    )]);
     let mut total = 0;
     let mut differences = 0;
     let mut input_rows = 0;
@@ -472,7 +502,7 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
         let row: serde_json::Value = serde_json::from_str(&line?)?;
         let source = row["prepared"].as_str().ok_or("prepared source")?;
         let authored = row["authored"].as_str().ok_or("authored source")?;
-        let projected = Projection::new(authored.as_bytes(), false, true);
+        let projected = Projection::new(authored.as_bytes(), false, true, Some(&targets));
         input_rows += 1;
         if projected.text.as_ref() != source.as_bytes() {
             input_differences += 1;
@@ -497,7 +527,7 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if let Some(rust) = row["rust_equivalent"].as_str() {
-            let projected = Projection::new(rust.as_bytes(), true, true);
+            let projected = Projection::new(rust.as_bytes(), true, true, None);
             assert_eq!(projected.text.as_ref(), source.as_bytes(), "{rust:?}");
         }
         if row["native_precompiler_error"].is_string() {

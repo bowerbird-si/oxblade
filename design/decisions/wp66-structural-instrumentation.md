@@ -689,6 +689,19 @@ tokens are masked, and oxblade retains its own condition and
 exit-depth semantics. Neither the destination of a capture nor the bytes
 produced by an echo affect this plan.
 
+Component tags follow Blade's slot, self-closing, opening and closing passes on
+the projected stream. Attribute echo lowering uses Blade's echo order, Unicode
+`Str::trim` rules and PHP string-aware inline quote escaping. For a registered
+class, use the registration's parameter names to distinguish constructor data
+from extra attributes. The projected class name is a lexical identity, not a
+request to run PHP reflection. Corpus views without project bindings use the
+same anonymous fallback in both input oracles. A generated `@component` or
+`@slot` opener can acquire a marker from directive-like text in its arguments.
+Its ledger entry anchors a prefix to the actual component or slot occurrence.
+A suffix on the generated opener executes inside the capture and is not
+replayed. Generated end directives have no arguments to trigger a write.
+The stock parser, component resolver and output are unchanged.
+
 The v0.3.3 differential harness runs the same fixture application against the
 published release and this checkout. It compares all conformance cases and the
 marker fixture seeds without registration and with registration under default,

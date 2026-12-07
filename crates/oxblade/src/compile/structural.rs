@@ -351,7 +351,8 @@ mod tests {
                 tokens[1].span.end -= 1;
                 tokens[2].span.start -= 1;
                 tokens[2].span.end -= 1;
-                Program::compile_tokens(file, PREPARED, &directives, &tokens).map(Arc::new)
+                Program::compile_tokens(file, PREPARED, &directives, &tokens, Default::default())
+                    .map(Arc::new)
             }
         }
 

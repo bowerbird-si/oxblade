@@ -285,7 +285,74 @@ def protected_in_token_rows(*, lexical_only=False):
         yield "round-15-regression", source, source
 
 
+def component_rows(*, lexical_only):
+    # The mounted app uses empty component views to expose writes at the call
+    # boundary, and a panel that actually forwards its named and default slots.
+    # The lexical batch can also ask questions about invalid PHP/Rust pairs.
+    attributes = {
+        "literal-directive": ('title="x@if"', 'title="x@endif"', 'title="x@if2"'),
+        "extra-directive": ('data-title="x@if"', 'data-title="x@endif"'),
+        "echo": ("""title="{{ 1 }}" """, """title="{{ 'a' }}" """,
+                 """title="{!! 'a' !!}" """, """title="@{{ 1 }}" """),
+        "php-close-quoted": ("""title="{{ '?>' }}" """, """title="a'{{ '?>' }}'b" """,
+                             """title='{{ "?>" }}' """),
+        "echo-trim": tuple('title="{{'+space+'1'+space+'}}"'
+                           for space in ("\u00a0", "\u2003", "\u200b", "\ufeff")),
+        "colon": (':foo-bar="1" ::class="active"', ':title="true" ::title="x@if"'),
+        "event": ('@click="open = !open"', '@click.stop="x@if"'),
+        "quotes": ("""title="don't" """, """title='has "quotes"' """, 'title=""', 'title=bare'),
+        "attribute-directive": ("""@class(['box' => true])""", """@style(['color: red'])"""),
+    }
+    lexical = {
+        "literal-php": (
+            """title="<?= '?>' ?>it's HTML" """,
+            """title="<?php /* ?> */ echo '?>'; ?>all's good" """,
+            """title="<?php // ?>it's HTML" """,
+            """title="<?php echo `?>`; ?>it's HTML" """,
+            """title="<?php\f echo '?>'; ?>it's HTML" """,
+            """title="<? echo '?>'; ?>it's HTML" """,
+            """title="<?php echo <<<TEXT\r\n?>'inside\r\nTEXT; ?>it's HTML" """,
+            """title="<?php echo <<<'TEXT'\n?>'inside\nTEXT; ?>it's HTML" """,
+            """title='{{ "${functionCall("?>")}" }}' """,
+        ),
+        "attr-bag-short": ("""{{ $attributes }} :$foo""", """{{ $attributes->only('title') }}"""),
+        "echo-semicolon": ("""title="{{ 1; }}" """, """title="{{ 1;\u00a0 }}" """),
+        "echo-lexical": ("""title="{{{ '?>' }}}" """, """title="@{{{ '?>' }}}" """,
+                         """title="{{ 'a\\' }}\r\n'" """),
+        "binding-details": (':title="0" :foo-bar="10.0e2" bind:bind:foo-bar',
+                            '::title bind:::title="2" title="replacement"'),
+        "attr-keys": ('%%data="x@if" 00="a" 0="b" 1="c"', 'foo-bar="a" foo_bar="x@if"'),
+    }
+    for family, attrs in (lexical if lexical_only else attributes).items():
+        for attr in attrs:
+            for tag in ("ab", "card", "wp66-class"):
+                for shape in (f'<x-{tag} {attr.strip()} />', f'<x:{tag} {attr.strip()}>body</x:{tag}>'):
+                    yield family, shape, shape
+    if lexical_only:
+        for slot in ("<x-slot:my-title name='other' 8='eight' :other='false'>S</x-slot:my-title>",
+                     '<x-slot:my-title name="" :name="1">S</x-slot>',
+                     '<x-slot:my-title bind:name="false" name="overwritten">S</x-slot>',
+                     '<x-slot:0>S</x-slot:0>', '<x-wp66-panel><x-slot:title>S</x-slot:title>T</x-wp66-panel>',
+                     '<x-wp66-panel><x-slot:title data-name="x@if">S</x-slot:title>|T</x-wp66-panel>',
+                     '<x-slot title="x@if" />',
+                     """<x-dynamic-component :component="'ab'" :other="foo()" />"""):
+            yield "slot-or-dynamic-lexical", slot, slot
+    else:
+        for slot in ("<x-slot:title>S</x-slot:title>", "<x-slot name='title'>S</x-slot>",
+                     """<x-slot :name="'title'">S</x-slot>"""):
+            source = f"<x-wp66-panel>{slot}|T</x-wp66-panel>"
+            yield "slot", source, source
+        for source in ('@if(false)<x-ab title="x@if" />@endif|',
+                       '@if(true)<x-ab title="x@if" />@endif|',
+                       '<x-ab title="x@if" /> <x-ab title="x@if" />',
+                       '<x-ab title="x@if">{{--hidden--}}</x-ab>|',
+                       '<x-{{--name--}}ab title="x@if" />'):
+            yield "component-anchor", source, source
+
+
 def rows_for(seed, n):
+    if seed in {"component-tags", "component-tag-sites"}:
+        return list(component_rows(lexical_only=seed == "component-tag-sites"))
     if seed == "names":
         return list(directive_name_rows())
     if seed == "argument-sites":

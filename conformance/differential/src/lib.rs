@@ -27,6 +27,7 @@ fn has_release_baseline(case: &Case) -> bool {
         && !case.id.starts_with("issue-31/converted-")
         && !case.id.starts_with("issue-93/")
         && case.id != "wp49/strict-arithmetic"
+        && case.id != "extensions/echo-source"
 }
 
 // The shared adapter's own tests also run against v0.3.3 in this crate.
@@ -42,8 +43,8 @@ fn renders_work_and_checker_errors_match_the_published_corpus() -> Result<(), St
     let cases = oxblade_conformance::load_cases(&default_cases_dir())?;
     for case in &cases {
         if !has_release_baseline(case) {
-            // These fixtures exercise shared sections, numeric lowering or
-            // migration helpers added since v0.3.3. Still check every
+            // These fixtures exercise shared sections, echo-source transforms,
+            // numeric lowering or migration helpers added since v0.3.3. Check every
             // registration mode against today's unregistered render.
             let baseline = oxblade_conformance::EnvironmentRenderer.render(case);
             assert!(baseline.is_ok(), "{}: {baseline:?}", case.id);
@@ -246,6 +247,14 @@ fn minimum_work(
 #[cfg(test)]
 fn is_work_limit(error: &str) -> bool {
     error.starts_with("Limit:") && error.contains("work")
+}
+
+#[cfg(test)]
+fn register_fixture_echo_source<L: oxblade::loader::Loader>(
+    builder: oxblade::engine::EnvironmentBuilder<L>,
+    _unused: bool,
+) -> oxblade::engine::EnvironmentBuilder<L> {
+    builder
 }
 
 #[cfg(test)]

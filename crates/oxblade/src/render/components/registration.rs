@@ -59,6 +59,45 @@ impl RegisteredComponent {
             schema: Arc::new(ComponentSchema { types, shape }),
         }
     }
+    pub(crate) fn marker_parameters(&self) -> std::collections::BTreeSet<String> {
+        fn collect(
+            out: &mut std::collections::BTreeSet<String>,
+            shape: &TypeDesc,
+            types: &TypeRegistry,
+            depth: usize,
+        ) {
+            if depth >= 64 {
+                return;
+            }
+            match shape {
+                TypeDesc::Ref(name) => {
+                    if let Some(ty) = types.get(name, Direction::Deserialize) {
+                        collect(out, &ty.ty, types, depth + 1);
+                    }
+                }
+                TypeDesc::Struct(fields) => {
+                    for field in fields {
+                        if field.flatten {
+                            collect(out, &field.ty, types, depth + 1);
+                        } else {
+                            out.extend(
+                                std::iter::once(field.name)
+                                    .chain(field.aliases.iter().copied())
+                                    .map(crate::lexer::component_parameter),
+                            );
+                        }
+                    }
+                }
+                TypeDesc::Option(ty) | TypeDesc::Display { ty, .. } => {
+                    collect(out, ty, types, depth + 1)
+                }
+                _ => {}
+            }
+        }
+        let mut names = Default::default();
+        collect(&mut names, &self.schema.shape, &self.schema.types, 0);
+        names
+    }
 }
 
 inventory::collect!(ComponentRegistration);

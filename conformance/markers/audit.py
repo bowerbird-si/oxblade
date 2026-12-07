@@ -26,7 +26,7 @@ with path.open("w") as sites:
         stdout=sites, check=True, encoding="utf-8",
     )
 print(f"seed={seed} native_positions={count}")
-if seed in {"argument-sites", "protected-in-token-sites"}:
+if seed in {"argument-sites", "protected-in-token-sites", "component-tag-sites"}:
     sys.exit(0)
 
 trace = subprocess.run(

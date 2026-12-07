@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::{
     engine::EnvironmentBuilder,
     error::{Error, ErrorKind, Result},
-    loader::Loader,
+    loader::{Loader, MarkerComponent, MarkerComponents},
     region::Registration,
 };
 
@@ -78,6 +78,7 @@ pub(crate) struct MarkerConfig {
     revision: u8,
     pub(crate) open: Arc<str>,
     pub(crate) close: Arc<str>,
+    pub(crate) components: Arc<MarkerComponents>,
 }
 
 impl MarkerConfig {
@@ -92,6 +93,24 @@ impl MarkerConfig {
         hash.update(&[self.revision]);
         hash_field(hash, self.open.as_bytes());
         hash_field(hash, self.close.as_bytes());
+        hash.update(&(self.components.len() as u64).to_le_bytes());
+        for (tag, component) in self.components.iter() {
+            hash_field(hash, tag.as_bytes());
+            match component {
+                MarkerComponent::Class { name, parameters } => {
+                    hash.update(&[0]);
+                    hash_field(hash, name.as_bytes());
+                    hash.update(&(parameters.len() as u64).to_le_bytes());
+                    for parameter in parameters {
+                        hash_field(hash, parameter.as_bytes());
+                    }
+                }
+                MarkerComponent::View(view) => {
+                    hash.update(&[1]);
+                    hash_field(hash, view.as_bytes());
+                }
+            }
+        }
     }
 }
 
@@ -131,7 +150,8 @@ impl<L: Loader> EnvironmentBuilder<L> {
         }
         config.set_markers(MarkerConfig {
             identity,
-            revision: 5,
+            revision: 6,
+            components: Default::default(),
             open,
             close,
         });
