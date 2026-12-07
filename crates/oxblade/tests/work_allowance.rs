@@ -1,8 +1,10 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 use oxblade::{
-    engine::{Environment, Limits, RenderBudget, RequestContext, SharedBudget},
-    error::{Error, ErrorKind},
+    engine::{
+        Environment, Limits, RECOMMENDED_WORK_LIMIT, RenderBudget, RequestContext, SharedBudget,
+    },
+    error::{Error, ErrorKind, LimitKind},
     extend::PrefixComponentRender,
     loader::MemoryLoader,
     value::{Value, ValueMap},
@@ -1244,5 +1246,439 @@ fn wrap_work_tracks_inserted_separator_bytes_not_unused_separator_length() {
         // for the difference. Keep the rendered length decimal width the same
         // to avoid counting the final displayed number as extra work.
         assert_eq!(spent(512) - spent(400), breaks * 112, "{expression}");
+    }
+}
+
+#[test]
+fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering() {
+    use std::time::{Duration, Instant};
+
+    let mib = 1 << 20;
+    let same = "a".repeat(mib);
+    let distinct = "a".repeat(mib);
+    let source = json!({
+        "s": same,
+        "t": distinct,
+        "early_diff": format!("{}b{}", "a".repeat(5_000), "a".repeat(mib - 5_001)),
+    });
+
+    // (a) Default unlimited work limit: pointer-eq makes 100,000 comparisons of a 1 MiB string
+    // finish promptly instead of spending ~380 seconds scanning 100 GiB byte-by-byte.
+    let template = "@for(i in 0..100000)@if(s == s)@endif{{-- --}}@endfor";
+    let unlimited = Environment::builder(MemoryLoader::new().view("page", template)).build();
+    let started = Instant::now();
+    assert_eq!(unlimited.render_json("page", &source).unwrap(), "");
+    let self_eq_elapsed = started.elapsed();
+    eprintln!("issue-113 unlimited 100k x 1MiB self-eq: {self_eq_elapsed:?}");
+    assert!(
+        self_eq_elapsed < Duration::from_secs(5),
+        "100k self-comparisons of a 1 MiB string took {self_eq_elapsed:?}"
+    );
+
+    // (b) Finite work limits (both 1 MiB and RECOMMENDED_WORK_LIMIT): pointer-eq still charges
+    // exact byte-weighted work and fails promptly with LimitKind::Work.
+    for (label, limit) in [
+        ("1 MiB work limit", mib),
+        ("recommended work limit", RECOMMENDED_WORK_LIMIT),
+    ] {
+        let limited = Environment::builder(MemoryLoader::new().view("page", template))
+            .work_limit(limit)
+            .build();
+        let started = Instant::now();
+        let error = limited.render_json("page", &source).unwrap_err();
+        let elapsed = started.elapsed();
+        eprintln!("issue-113 {label} 1MiB self-eq: {elapsed:?}");
+        work_error(label, error.clone());
+        assert_eq!(error.limit_kind(), Some(LimitKind::Work), "{label}");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "{label} took {elapsed:?}"
+        );
+    }
+
+    // (c) Distinct-allocation 1 MiB strings compare at memcmp speed when unlimited and fail
+    // promptly under a small or 1 MiB work limit, while preserving exact mismatch work accounting.
+    let distinct_template = "@for(i in 0..200)@if(s == t)@endif{{-- --}}@endfor";
+    let unlimited_distinct =
+        Environment::builder(MemoryLoader::new().view("page", distinct_template)).build();
+    let started = Instant::now();
+    assert_eq!(unlimited_distinct.render_json("page", &source).unwrap(), "");
+    let distinct_elapsed = started.elapsed();
+    eprintln!("issue-113 unlimited 200 x 1MiB distinct-eq: {distinct_elapsed:?}");
+    assert!(
+        distinct_elapsed < Duration::from_secs(1),
+        "200 distinct 1 MiB comparisons took {distinct_elapsed:?}"
+    );
+
+    for (label, limit) in [("small work limit", 8_192), ("1 MiB work limit", mib)] {
+        let limited_distinct =
+            Environment::builder(MemoryLoader::new().view("page", distinct_template))
+                .work_limit(limit)
+                .build();
+        let started = Instant::now();
+        let error = limited_distinct.render_json("page", &source).unwrap_err();
+        let elapsed = started.elapsed();
+        eprintln!("issue-113 {label} distinct-eq: {elapsed:?}");
+        work_error(label, error.clone());
+        assert_eq!(error.limit_kind(), Some(LimitKind::Work), "{label}");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "{label} took {elapsed:?}"
+        );
+    }
+
+    // Exact mismatch accounting: mismatch at byte 5,000 charges 5,001 comparison work units
+    // (succeeds at 6,000, fails at 4,500) rather than scanning or charging all 1 MiB.
+    let mismatch_env = |limit| {
+        Environment::builder(MemoryLoader::new().view("page", "{{ s == early_diff }}"))
+            .work_limit(limit)
+            .build()
+    };
+    assert_eq!(
+        mismatch_env(6_000).render_json("page", &source).unwrap(),
+        "false"
+    );
+    let mismatch_err = mismatch_env(4_500)
+        .render_json("page", &source)
+        .unwrap_err();
+    work_error("mismatch at byte 5000", mismatch_err.clone());
+    assert_eq!(mismatch_err.limit_kind(), Some(LimitKind::Work));
+
+    // Exact byte-weighted charge for pointer-equal vs distinct-equal: both spend the exact same
+    // work units for equal 1 MiB strings.
+    let measure = |expr: &str| {
+        let env =
+            Environment::builder(MemoryLoader::new().view("page", format!("{{{{ {expr} }}}}")))
+                .build();
+        let budget = RenderBudget::new(Limits::default()).with_work_limit(2 * mib);
+        let request = RequestContext {
+            budget: Some(budget.clone()),
+            ..Default::default()
+        };
+        let fields = source
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::Json(v)))
+            .collect();
+        assert_eq!(
+            env.render_layers("page", [fields], &request, None).unwrap(),
+            "true"
+        );
+        2 * mib - budget.remaining_work()
+    };
+    assert_eq!(measure("s == s"), measure("s == t"));
+    assert!(measure("s == s") >= mib);
+}
+
+#[derive(Debug)]
+struct DeepEntries {
+    depth: usize,
+    deep_key: bool,
+}
+
+impl DeepEntries {
+    fn nested_list<'a>(depth: usize) -> Value<'a> {
+        let mut value = Value::Int(1);
+        for _ in 0..depth {
+            value = Value::List(vec![value]);
+        }
+        value
+    }
+}
+
+impl<'a> oxblade::value::Object<'a> for DeepEntries {
+    fn type_name(&self) -> &'static str {
+        "DeepEntries"
+    }
+
+    fn entries(&self, _limit: usize) -> oxblade::error::Result<Vec<(Value<'a>, Value<'a>)>> {
+        let deep = Self::nested_list(self.depth);
+        if self.deep_key {
+            Ok(vec![(deep, Value::string("ok"))])
+        } else {
+            Ok(vec![(Value::string("ok"), deep)])
+        }
+    }
+}
+
+#[test]
+fn keyed_tuple_loop_binding_and_borrowed_row_output_enforce_owned_depth_when_unlimited() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("tuple_loop", "@foreach((k, v) in items){{ k }}@endforeach")
+            .view(
+                "borrowed_rows",
+                "@foreach(item in user){{ item }}@endforeach",
+            ),
+    )
+    .build();
+
+    // Unlimited budget: keyed tuple loop_binding must still reject owned values deeper than 128.
+    for (label, deep_key) in [("deep value", false), ("deep key", true)] {
+        let data = ValueMap::from([(
+            "items".into(),
+            Value::object(DeepEntries {
+                depth: 130,
+                deep_key,
+            }),
+        )]);
+        let err = env.render("tuple_loop", data).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Limit, "{label}: {err}");
+        assert_eq!(
+            err.limit_kind(),
+            Some(LimitKind::NestingDepth),
+            "{label}: {err}"
+        );
+        assert!(
+            err.message
+                .starts_with("owned render data depth limit exceeded"),
+            "{label}: {err}"
+        );
+    }
+
+    // Unlimited budget: borrowed row_output on injected Value::List must still reject depth > 128.
+    let request = RequestContext {
+        user: Some(DeepEntries::nested_list(130)),
+        ..Default::default()
+    };
+    let err = env
+        .render_layers("borrowed_rows", [ValueMap::new()], &request, None)
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "borrowed_rows: {err}");
+    assert_eq!(
+        err.limit_kind(),
+        Some(LimitKind::NestingDepth),
+        "borrowed_rows: {err}"
+    );
+    assert!(
+        err.message
+            .starts_with("owned render data depth limit exceeded"),
+        "borrowed_rows: {err}"
+    );
+}
+
+#[test]
+fn text_work_compare_small_remaining_budget_on_1mib_strings() {
+    use std::time::{Duration, Instant};
+
+    let mib = 1 << 20;
+    let a = "a".repeat(mib);
+    let b = format!("{}b{}", "a".repeat(4096), "a".repeat(mib - 4097));
+    let source = json!({ "a": a, "b": b });
+
+    for expr in ["a == b", "a < b"] {
+        let env =
+            Environment::builder(MemoryLoader::new().view("page", format!("{{{{ {expr} }}}}")))
+                .build();
+        // Measure overhead of evaluating `a` and `b` before string comparison by using a short mismatch.
+        let short_source = json!({ "a": "x", "b": "y" });
+        let probe = RenderBudget::new(Limits::default()).with_work_limit(1000);
+        let probe_req = RequestContext {
+            budget: Some(probe.clone()),
+            ..Default::default()
+        };
+        let short_fields = short_source
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::Json(v)))
+            .collect();
+        env.render_layers("page", [short_fields], &probe_req, None)
+            .unwrap();
+        // Subtract the 1-byte comparison charge and echo/display overhead so the remaining
+        // budget entering `text_work::compare` is tiny (0 or 10).
+        let setup_work = 1000 - probe.remaining_work();
+
+        for extra in [0usize, 10] {
+            let cap = setup_work.saturating_sub(5) + extra;
+            let budget = RenderBudget::new(Limits::default()).with_work_limit(cap);
+            let request = RequestContext {
+                budget: Some(budget.clone()),
+                ..Default::default()
+            };
+            let fields = source
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::Json(v)))
+                .collect();
+            let started = Instant::now();
+            let err = env
+                .render_layers("page", [fields], &request, None)
+                .unwrap_err();
+            let elapsed = started.elapsed();
+            work_error(&format!("{expr} extra={extra}"), err.clone());
+            assert_eq!(err.limit_kind(), Some(LimitKind::Work));
+            assert!(
+                elapsed < Duration::from_millis(200),
+                "{expr} extra={extra} took {elapsed:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn optimized_collection_and_loop_paths_enforce_finite_work_limits() {
+    let rows_json: Vec<serde_json::Value> = (0..64)
+        .map(|i| {
+            json!({
+                "id": i,
+                "group": format!("g{}", i % 4),
+                "sub": format!("s{}", i % 2),
+                "name": format!("item_{i:02}"),
+                "score": (64 - i) as f64,
+                "active": i % 2 == 0,
+            })
+        })
+        .collect();
+    let json_source = json!({
+        "rows": rows_json,
+        "nums": (0..64).rev().collect::<Vec<i64>>(),
+        "pairs": (0..64).map(|i| json!([format!("g{}", i % 4), 64 - i])).collect::<Vec<_>>(),
+    });
+
+    let owned_rows = Value::List(
+        (0..64)
+            .map(|i| {
+                Value::Map(ValueMap::from([
+                    ("id".into(), Value::Int(i)),
+                    ("group".into(), Value::string(format!("g{}", i % 4))),
+                    ("sub".into(), Value::string(format!("s{}", i % 2))),
+                    ("name".into(), Value::string(format!("item_{i:02}"))),
+                    ("score".into(), Value::Float((64 - i) as f64)),
+                    ("active".into(), Value::Bool(i % 2 == 0)),
+                ]))
+            })
+            .collect(),
+    );
+    let owned_nums = Value::List((0..64).rev().map(Value::Int).collect());
+    let owned_pairs = Value::List(
+        (0..64)
+            .map(|i| {
+                Value::List(vec![
+                    Value::string(format!("g{}", i % 4)),
+                    Value::Int(64 - i),
+                ])
+            })
+            .collect(),
+    );
+
+    let cases = [
+        ("filter_list no closure", "{{ rows.filter().len() }}", 50),
+        (
+            "filter_list closure",
+            "{{ rows.filter(|r| r.active).len() }}",
+            120,
+        ),
+        ("where_list bool", "{{ rows.where('active').len() }}", 120),
+        (
+            "where_list compare",
+            "{{ rows.where('id', '>', 10).len() }}",
+            120,
+        ),
+        ("sort_list ints", "{{ nums.sort().len() }}", 120),
+        (
+            "sort_list SimpleField int",
+            "{{ rows.sort_by('id').len() }}",
+            120,
+        ),
+        (
+            "sort_list SimpleField float",
+            "{{ rows.sort_by('score').len() }}",
+            120,
+        ),
+        (
+            "sort_list SimpleField str",
+            "{{ rows.sort_by('name').len() }}",
+            120,
+        ),
+        (
+            "sort_list multi selector",
+            "{{ rows.sort_by(['group', 'id']).len() }}",
+            120,
+        ),
+        (
+            "sort_list closure",
+            "{{ rows.sort_by(|r| r.id).len() }}",
+            120,
+        ),
+        (
+            "sort_list SimpleField list fallback",
+            "{{ pairs.sort_by('1').len() }}",
+            120,
+        ),
+        (
+            "group_by_list SimpleField",
+            "{{ rows.group_by('group').len() }}",
+            120,
+        ),
+        (
+            "group_by_list multi path",
+            "{{ rows.group_by(['group', 'sub']).len() }}",
+            120,
+        ),
+        (
+            "group_by_list closure",
+            "{{ rows.group_by(|r| r.group).len() }}",
+            120,
+        ),
+        (
+            "group_by_list identity",
+            "{{ nums.group_by(None).len() }}",
+            120,
+        ),
+        (
+            "group_by_list SimpleField list fallback",
+            "{{ pairs.group_by('0').len() }}",
+            120,
+        ),
+        (
+            "take_entries owned list",
+            "@foreach((k, v) in rows.filter()){{ k }}@endforeach",
+            150,
+        ),
+        (
+            "take_entries owned map",
+            "@foreach((k, v) in rows.group_by('group')){{ k }}@endforeach",
+            150,
+        ),
+        (
+            "borrowed row_output",
+            "@foreach(row in rows){{ row.name }}@endforeach",
+            150,
+        ),
+    ];
+
+    for (label, template, small_limit) in cases {
+        let loader = || MemoryLoader::new().view("page", template);
+        let limited = Environment::builder(loader())
+            .work_limit(small_limit)
+            .build();
+        let unlimited = Environment::builder(loader()).build();
+
+        // JSON array receiver.
+        let json_err = limited.render_json("page", &json_source).unwrap_err();
+        work_error(&format!("json {label}"), json_err.clone());
+        assert_eq!(json_err.limit_kind(), Some(LimitKind::Work), "json {label}");
+        let json_ok = unlimited.render_json("page", &json_source).unwrap();
+
+        // Owned Value::List receiver.
+        let make_owned = || {
+            ValueMap::from([
+                ("rows".into(), owned_rows.clone()),
+                ("nums".into(), owned_nums.clone()),
+                ("pairs".into(), owned_pairs.clone()),
+            ])
+        };
+        let owned_err = limited.render("page", make_owned()).unwrap_err();
+        work_error(&format!("owned {label}"), owned_err.clone());
+        assert_eq!(
+            owned_err.limit_kind(),
+            Some(LimitKind::Work),
+            "owned {label}"
+        );
+        let owned_ok = unlimited.render("page", make_owned()).unwrap();
+        assert_eq!(owned_ok, json_ok, "parity for {label}");
     }
 }

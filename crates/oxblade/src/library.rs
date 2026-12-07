@@ -42,11 +42,19 @@ impl CallLimits<'_> {
         }
     }
 
+    #[inline]
+    pub(crate) fn has_work_limit(self) -> bool {
+        self.work
+            .is_some_and(crate::engine::RenderBudget::has_work_limit)
+    }
+
+    #[inline]
     pub(crate) fn charge_work(self, amount: usize) -> Result<()> {
         self.work
             .map_or(Ok(()), |budget| budget.charge_work(amount))
     }
 
+    #[inline]
     pub(crate) fn charge_copy(self, value: &Value<'_>) -> Result<()> {
         match self.work {
             Some(budget) => value.charge_copy(budget),
@@ -54,12 +62,14 @@ impl CallLimits<'_> {
         }
     }
 
+    #[inline]
     pub(crate) fn equal_text(self, a: &str, b: &str) -> Result<bool> {
         if a.len() != b.len() {
+            self.charge_work(1)?;
             return Ok(false);
         }
-        if self.work.is_none() {
-            return Ok(a == b);
+        if !self.has_work_limit() {
+            return Ok(std::ptr::eq(a.as_ptr(), b.as_ptr()) || a == b);
         }
         Ok(text_work::compare(a.as_bytes(), b.as_bytes(), self)?.is_eq())
     }

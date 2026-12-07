@@ -117,12 +117,47 @@ pub(super) fn collection<'a>(keyed: bool, rows: impl IntoIterator<Item = Row<'a>
     }
 }
 
-pub(super) fn key(value: &Value<'_>) -> Result<String> {
-    match normalized(value) {
-        Value::Str(s) => Ok(s.into_owned()),
-        Value::Int(n) => Ok(n.to_string()),
+#[inline]
+pub(super) fn json_scalar<'a>(value: &'a Json) -> Value<'a> {
+    match value {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Number(n) => n.as_i64().map_or_else(
+            || Value::Float(n.as_f64().unwrap_or(f64::INFINITY)),
+            Value::Int,
+        ),
+        Json::String(s) => Value::Str(Cow::Borrowed(s.as_str())),
+        other => Value::Json(other),
+    }
+}
+
+#[inline]
+pub(super) fn clone_list_item<'a>(item: &Value<'a>) -> Value<'a> {
+    match item {
+        Value::Json(json) => json_scalar(json),
+        other => other.clone(),
+    }
+}
+
+pub(super) fn key_cow<'v>(value: &'v Value<'_>) -> Result<Cow<'v, str>> {
+    match value {
+        Value::Str(s) => Ok(Cow::Borrowed(s.as_ref())),
+        Value::Json(Json::String(s)) => Ok(Cow::Borrowed(s.as_str())),
+        Value::Int(n) => Ok(Cow::Owned(n.to_string())),
+        Value::Json(Json::Number(n)) if n.is_i64() => {
+            Ok(Cow::Owned(n.as_i64().unwrap_or_default().to_string()))
+        }
+        Value::Object(_) => match normalized(value) {
+            Value::Str(s) => Ok(Cow::Owned(s.into_owned())),
+            Value::Int(n) => Ok(Cow::Owned(n.to_string())),
+            _ => Err(error("collection keys must be strings or integers")),
+        },
         _ => Err(error("collection keys must be strings or integers")),
     }
+}
+
+pub(super) fn key(value: &Value<'_>) -> Result<String> {
+    key_cow(value).map(Cow::into_owned)
 }
 
 pub(super) fn keys(value: &Value<'_>, limits: CallLimits<'_>) -> Result<Vec<String>> {
@@ -133,23 +168,39 @@ pub(super) fn keys(value: &Value<'_>, limits: CallLimits<'_>) -> Result<Vec<Stri
     }
 }
 
+#[inline]
 pub(super) fn integer(value: &Value<'_>) -> Result<i64> {
-    match normalized(value) {
-        Value::Int(n) => Ok(n),
+    match value {
+        Value::Int(n) => Ok(*n),
+        Value::Json(Json::Number(n)) if n.is_i64() => Ok(n.as_i64().unwrap_or_default()),
+        Value::Object(_) => match normalized(value) {
+            Value::Int(n) => Ok(n),
+            _ => Err(error("expected an integer")),
+        },
         _ => Err(error("expected an integer")),
     }
 }
 
 pub(super) fn string<'a>(value: &Value<'a>) -> Result<std::borrow::Cow<'a, str>> {
-    match normalized(value) {
-        Value::Str(s) => Ok(s),
+    match value {
+        Value::Str(s) => Ok(s.clone()),
+        Value::Json(Json::String(s)) => Ok(Cow::Borrowed(s.as_str())),
+        Value::Object(_) => match normalized(value) {
+            Value::Str(s) => Ok(s),
+            _ => Err(error("expected a string")),
+        },
         _ => Err(error("expected a string")),
     }
 }
 
+#[inline]
 pub(super) fn boolean(value: &Value<'_>) -> Result<bool> {
-    match normalized(value) {
-        Value::Bool(b) => Ok(b),
+    match value {
+        Value::Bool(b) | Value::Json(Json::Bool(b)) => Ok(*b),
+        Value::Object(_) => match normalized(value) {
+            Value::Bool(b) => Ok(b),
+            _ => Err(error("collection predicates must return a bool")),
+        },
         _ => Err(error("collection predicates must return a bool")),
     }
 }
@@ -196,6 +247,82 @@ pub(super) fn get_key<'a>(
         .transpose()
 }
 
+pub(super) enum CompiledPath<'p> {
+    SimpleField(&'p str),
+    Segments(Vec<&'p str>),
+}
+
+impl<'p> CompiledPath<'p> {
+    pub(super) fn compile(path: &'p str) -> Self {
+        if !path.contains('.')
+            && !matches!(
+                path,
+                "*" | "{first}" | "{last}" | "\\*" | "\\{first}" | "\\{last}"
+            )
+        {
+            Self::SimpleField(path)
+        } else {
+            Self::Segments(path.split('.').collect())
+        }
+    }
+
+    #[inline]
+    pub(super) fn get<'a>(
+        &self,
+        value: &Value<'a>,
+        depth: usize,
+        limits: CallLimits<'_>,
+    ) -> Result<Option<Value<'a>>> {
+        match self {
+            Self::SimpleField(field) => get_simple_field(value, field, limits),
+            Self::Segments(segments) => {
+                if limits.has_work_limit() {
+                    let path_len = segments
+                        .iter()
+                        .fold(segments.len().saturating_sub(1), |acc, seg| {
+                            acc.saturating_add(seg.len())
+                        });
+                    limits.charge_work(path_len)?;
+                }
+                data_get_path(value, segments, depth, limits, false)
+            }
+        }
+    }
+}
+
+#[inline]
+pub(super) fn get_simple_field<'a>(
+    value: &Value<'a>,
+    field: &str,
+    limits: CallLimits<'_>,
+) -> Result<Option<Value<'a>>> {
+    let tracked = limits.has_work_limit();
+    match value {
+        Value::Json(Json::Object(fields)) => {
+            if tracked {
+                limits.charge_work(1 + field.len().saturating_mul(2))?;
+            }
+            Ok(fields.get(field).map(json_scalar))
+        }
+        Value::Map(fields) => {
+            if tracked {
+                limits.charge_work(1 + field.len().saturating_mul(2))?;
+            }
+            let Some(found) = fields.get(field) else {
+                return Ok(None);
+            };
+            limits.charge_copy(unwrapped(found))?;
+            Ok(Some(found.scalar()))
+        }
+        _ => {
+            if tracked {
+                limits.charge_work(field.len())?;
+            }
+            Ok(get_key(value, field, limits)?.map(|v| v.scalar()))
+        }
+    }
+}
+
 /// Laravel's data_get descends each path segment and does not prefer a literal dotted key.
 pub(crate) fn data_get<'a>(
     value: &Value<'a>,
@@ -203,14 +330,7 @@ pub(crate) fn data_get<'a>(
     depth: usize,
     limits: CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
-    limits.charge_work(path.len())?;
-    data_get_path(
-        value,
-        &path.split('.').collect::<Vec<_>>(),
-        depth,
-        limits,
-        false,
-    )
+    CompiledPath::compile(path).get(value, depth, limits)
 }
 
 pub(crate) fn data_get_segments<'a>(
@@ -415,22 +535,22 @@ pub(super) fn any_match<T>(
     Ok(false)
 }
 
+pub(super) fn unwrapped<'v, 'a>(mut value: &'v Value<'a>) -> &'v Value<'a> {
+    while let Value::Object(object) = value {
+        let Some(inner) = object.underlying() else {
+            break;
+        };
+        value = inner;
+    }
+    value
+}
+
 pub(super) fn compare(
     a: &Value<'_>,
     b: &Value<'_>,
     depth: usize,
     limits: CallLimits<'_>,
 ) -> Result<Ordering> {
-    fn unwrapped<'v, 'a>(mut value: &'v Value<'a>) -> &'v Value<'a> {
-        while let Value::Object(object) = value {
-            let Some(inner) = object.underlying() else {
-                break;
-            };
-            value = inner;
-        }
-        value
-    }
-
     limits.charge_work(1)?;
     let (a, b) = (unwrapped(a), unwrapped(b));
     if is_list(a) && is_list(b) {
@@ -543,6 +663,24 @@ impl<'a, 'c> Args<'a, 'c, '_> {
             self.call(i, &[])
         } else {
             self.value(i)
+        }
+    }
+
+    pub(super) fn is_list_arg(&self, i: usize) -> bool {
+        matches!(self.0.get(i), Some(Arg::Value(v)) if is_list(unwrapped(v)))
+    }
+
+    pub(super) fn selector_key(&self, i: usize) -> Result<Option<Cow<'_, str>>> {
+        match self.0.get(i) {
+            None => Ok(None),
+            Some(Arg::Value(v)) => {
+                if is_null(v) {
+                    return Ok(None);
+                }
+                self.1.charge_copy(v)?;
+                key_cow(v).map(Some)
+            }
+            Some(Arg::Closure(_)) => Err(error("expected a value, received a closure")),
         }
     }
 

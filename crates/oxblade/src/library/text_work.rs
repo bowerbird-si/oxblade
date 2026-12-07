@@ -5,14 +5,35 @@ use crate::error::Result;
 use super::CallLimits;
 
 pub(crate) fn compare(a: &[u8], b: &[u8], limits: CallLimits<'_>) -> Result<Ordering> {
-    if limits.work.is_none() {
+    if !limits.has_work_limit() {
+        if std::ptr::eq(a.as_ptr(), b.as_ptr()) {
+            return Ok(a.len().cmp(&b.len()));
+        }
         return Ok(a.cmp(b));
     }
-    for (a, b) in a.iter().zip(b) {
-        limits.charge_work(1)?;
-        match a.cmp(b) {
-            Ordering::Equal => {}
-            other => return Ok(other),
+    let min_len = a.len().min(b.len());
+    if std::ptr::eq(a.as_ptr(), b.as_ptr()) {
+        limits.charge_work(min_len)?;
+        return Ok(a.len().cmp(&b.len()));
+    }
+    // Compare in page-sized chunks at memcmp speed while keeping exact
+    // byte-weighted work accounting and bounded overshoot on small budgets.
+    const CHUNK: usize = 4096;
+    let mut offset = 0;
+    while offset < min_len {
+        let step = limits.work.map_or(CHUNK, |budget| {
+            budget.remaining_work().saturating_add(1).min(CHUNK)
+        });
+        let end = offset.saturating_add(step).min(min_len);
+        let ac = &a[offset..end];
+        let bc = &b[offset..end];
+        if ac == bc {
+            limits.charge_work(end - offset)?;
+            offset = end;
+        } else {
+            let mismatch = ac.iter().zip(bc).position(|(x, y)| x != y).unwrap_or(0);
+            limits.charge_work(mismatch + 1)?;
+            return Ok(ac[mismatch].cmp(&bc[mismatch]));
         }
     }
     Ok(a.len().cmp(&b.len()))
@@ -36,6 +57,9 @@ pub(crate) fn all_bytes(
     limits: CallLimits<'_>,
     pred: impl Fn(u8) -> bool,
 ) -> Result<bool> {
+    if !limits.has_work_limit() {
+        return Ok(text.bytes().all(pred));
+    }
     for byte in text.bytes() {
         limits.charge_work(1)?;
         if !pred(byte) {
@@ -155,7 +179,7 @@ pub(crate) fn find(text: &str, needle: &str, limits: CallLimits<'_>) -> Result<O
     if needle.len() > text.len() {
         return Ok(None);
     }
-    if limits.work.is_none() {
+    if !limits.has_work_limit() {
         return Ok(text.find(needle));
     }
     // A hit at position zero doesn't need a search table or a haystack scan.
@@ -169,7 +193,7 @@ pub(crate) fn rfind(text: &str, needle: &str, limits: CallLimits<'_>) -> Result<
     if needle.len() > text.len() {
         return Ok(None);
     }
-    if limits.work.is_none() {
+    if !limits.has_work_limit() {
         return Ok(text.rfind(needle));
     }
     if affix(text, needle, true, limits)? {
@@ -205,7 +229,7 @@ pub(crate) fn split<'s>(
 // The evaluator checks the legacy value ceiling for growing replacements.
 // Charge the actual scan and each fragment of the replacement separately.
 pub(crate) fn replace(text: &str, from: &str, to: &str, limits: CallLimits<'_>) -> Result<String> {
-    if limits.work.is_none() {
+    if !limits.has_work_limit() {
         return Ok(text.replace(from, to));
     }
     let mut output = String::new();
@@ -232,4 +256,62 @@ pub(crate) fn replace(text: &str, from: &str, to: &str, limits: CallLimits<'_>) 
         })?;
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compare;
+    use crate::{
+        engine::{Limits, RenderBudget},
+        error::{ErrorKind, LimitKind},
+        library::CallLimits,
+    };
+    use std::cmp::Ordering;
+
+    #[test]
+    fn compare_bounds_chunk_size_to_remaining_work_budget() {
+        let mib = 1 << 20;
+        let a = vec![b'a'; mib];
+        let mut b = vec![b'a'; mib];
+        b[4096] = b'b';
+
+        for remaining in [0usize, 10] {
+            let budget = RenderBudget::new(Limits::default()).with_work_limit(remaining);
+            let limits = CallLimits {
+                work: Some(&budget),
+                ..CallLimits::default()
+            };
+            let err = compare(&a, &b, limits).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Limit, "remaining={remaining}");
+            assert_eq!(
+                err.limit_kind(),
+                Some(LimitKind::Work),
+                "remaining={remaining}"
+            );
+            assert_eq!(budget.remaining_work(), remaining, "remaining={remaining}");
+        }
+
+        // Mismatch within the small remaining budget succeeds with exact byte accounting.
+        let mut early = a.clone();
+        early[5] = b'b';
+        let budget = RenderBudget::new(Limits::default()).with_work_limit(10);
+        let limits = CallLimits {
+            work: Some(&budget),
+            ..CallLimits::default()
+        };
+        assert_eq!(compare(&a, &early, limits).unwrap(), Ordering::Less);
+        assert_eq!(budget.remaining_work(), 4);
+
+        // Mismatch at byte 10 requires 11 work units and fails with remaining=10.
+        let mut at_boundary = a.clone();
+        at_boundary[10] = b'b';
+        let budget = RenderBudget::new(Limits::default()).with_work_limit(10);
+        let limits = CallLimits {
+            work: Some(&budget),
+            ..CallLimits::default()
+        };
+        let err = compare(&a, &at_boundary, limits).unwrap_err();
+        assert_eq!(err.limit_kind(), Some(LimitKind::Work));
+        assert_eq!(budget.remaining_work(), 10);
+    }
 }

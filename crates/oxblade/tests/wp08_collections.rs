@@ -377,3 +377,344 @@ fn evaluates_collection_calls_through_the_template_expression_library() {
     let mut evaluator = Evaluator::new([]);
     assert_eq!(encode(&evaluator.eval(&expr).unwrap()), json!(10));
 }
+
+#[test]
+fn sort_keys_edge_cases() {
+    use oxblade::value::ValueMap;
+
+    // 1. NaN for len == 1 succeeds (no pairwise comparison required), while len >= 2 errors.
+    let single_nan = Value::List(vec![Value::Float(f64::NAN)]);
+    for op in ["sort", "sort_desc"] {
+        let out = method(op, &single_nan, vec![]).unwrap().unwrap();
+        let Value::List(items) = out else {
+            panic!("expected list for {op}");
+        };
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0], Value::Float(f) if f.is_nan()));
+    }
+    let single_nan_row = Value::List(vec![Value::Map(ValueMap::from([
+        ("id".into(), Value::string("only")),
+        ("v".into(), Value::Float(f64::NAN)),
+    ]))]);
+    for op in ["sort_by", "sort_by_desc"] {
+        let out = method(op, &single_nan_row, vec![Arg::Value(Value::string("v"))])
+            .unwrap()
+            .unwrap();
+        let Value::List(items) = out else {
+            panic!("expected list for {op}");
+        };
+        assert_eq!(items.len(), 1);
+    }
+
+    let two_with_nan = Value::List(vec![Value::Float(1.0), Value::Float(f64::NAN)]);
+    for op in ["sort", "sort_desc"] {
+        let err = method(op, &two_with_nan, vec![]).unwrap().unwrap_err();
+        assert_eq!(err.message, "cannot order NaN", "{op}");
+    }
+    let two_rows_with_nan = Value::List(vec![
+        Value::Map(ValueMap::from([("v".into(), Value::Float(1.0))])),
+        Value::Map(ValueMap::from([("v".into(), Value::Float(f64::NAN))])),
+    ]);
+    for op in ["sort_by", "sort_by_desc"] {
+        let err = method(op, &two_rows_with_nan, vec![Arg::Value(Value::string("v"))])
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.message, "cannot order NaN", "{op}");
+    }
+
+    // 2. -0.0 vs +0.0 stability in both ascending and descending sort_by.
+    let row = |id: &'static str, v: f64| {
+        Value::Map(ValueMap::from([
+            ("id".into(), Value::string(id)),
+            ("v".into(), Value::Float(v)),
+        ]))
+    };
+    let signed_zeros = Value::List(vec![
+        row("pos_one", 1.0),
+        row("neg_zero_a", -0.0),
+        row("pos_zero", 0.0),
+        row("neg_zero_b", -0.0),
+        row("neg_one", -1.0),
+    ]);
+    let ids = |value: Value<'_>| -> Vec<String> {
+        let Value::List(items) = value else {
+            panic!("expected list");
+        };
+        items
+            .into_iter()
+            .map(|item| item.field("id").unwrap().display().unwrap())
+            .collect()
+    };
+    let asc = method(
+        "sort_by",
+        &signed_zeros,
+        vec![Arg::Value(Value::string("v"))],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        ids(asc),
+        vec!["neg_one", "neg_zero_a", "pos_zero", "neg_zero_b", "pos_one"]
+    );
+    let desc = method(
+        "sort_by_desc",
+        &signed_zeros,
+        vec![Arg::Value(Value::string("v"))],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        ids(desc),
+        vec!["pos_one", "neg_zero_a", "pos_zero", "neg_zero_b", "neg_one"]
+    );
+
+    // 3. Mixed Int/Float errors regardless of whether Int or Float appears first.
+    for mixed in [
+        Value::List(vec![Value::Int(1), Value::Float(2.5)]),
+        Value::List(vec![Value::Float(2.5), Value::Int(1)]),
+    ] {
+        for op in ["sort", "sort_desc"] {
+            let err = method(op, &mixed, vec![]).unwrap().unwrap_err();
+            assert_eq!(
+                err.message, "collection ordering requires values of the same ordered type",
+                "{op}"
+            );
+        }
+    }
+    for mixed_rows in [
+        Value::List(vec![
+            Value::Map(ValueMap::from([("v".into(), Value::Int(1))])),
+            Value::Map(ValueMap::from([("v".into(), Value::Float(2.5))])),
+        ]),
+        Value::List(vec![
+            Value::Map(ValueMap::from([("v".into(), Value::Float(2.5))])),
+            Value::Map(ValueMap::from([("v".into(), Value::Int(1))])),
+        ]),
+    ] {
+        for op in ["sort_by", "sort_by_desc"] {
+            let err = method(op, &mixed_rows, vec![Arg::Value(Value::string("v"))])
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(
+                err.message, "collection ordering requires values of the same ordered type",
+                "{op}"
+            );
+        }
+    }
+}
+
+#[derive(serde::Serialize, oxblade::Shape)]
+struct TaggedRow {
+    name: String,
+    group: String,
+    rank: i64,
+    #[shape(display = "tags")]
+    tags: Vec<String>,
+}
+
+#[derive(serde::Serialize, oxblade::Shape, oxblade::View)]
+#[view("display_collections")]
+struct DisplayCollectionsModel {
+    items: Vec<TaggedRow>,
+    #[shape(display = "selectors")]
+    sort_selectors: Vec<Vec<String>>,
+    #[shape(display = "selectors")]
+    group_selectors: Vec<String>,
+}
+
+#[test]
+fn display_value_wrapped_selectors_and_group_labels() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let template = "\
+sorted={{ items.sort_by(sort_selectors).pluck('name').join(',') }}|\
+grouped={{ json(items.group_by(group_selectors).map(|g| g.keys())) }}|\
+tags={{ json(items.group_by('tags').map(|g| g.pluck('name'))) }}|\
+closure_tags={{ json(items.group_by(|r| r.tags).map(|g| g.pluck('name'))) }}";
+
+    let env = Environment::builder(MemoryLoader::new().view("display_collections", template))
+        .stringable("selectors", |_| "selectors".into())
+        .stringable("tags", |_| "tags".into())
+        .build();
+
+    let model = DisplayCollectionsModel {
+        items: vec![
+            TaggedRow {
+                name: "b".into(),
+                group: "g1".into(),
+                rank: 1,
+                tags: vec!["red".into(), "warm".into()],
+            },
+            TaggedRow {
+                name: "a".into(),
+                group: "g1".into(),
+                rank: 2,
+                tags: vec!["blue".into()],
+            },
+            TaggedRow {
+                name: "c".into(),
+                group: "g2".into(),
+                rank: 3,
+                tags: vec!["red".into()],
+            },
+        ],
+        sort_selectors: vec![
+            vec!["group".into(), "asc".into()],
+            vec!["rank".into(), "desc".into()],
+        ],
+        group_selectors: vec!["group".into(), "name".into()],
+    };
+
+    let rendered = env.render_model(&model).unwrap();
+    assert_eq!(
+        rendered,
+        "sorted=a,b,c|\
+grouped={\"g1\":[\"b\",\"a\"],\"g2\":[\"c\"]}|\
+tags={\"red\":[\"b\",\"c\"],\"warm\":[\"b\"],\"blue\":[\"a\"]}|\
+closure_tags={\"red\":[\"b\",\"c\"],\"warm\":[\"b\"],\"blue\":[\"a\"]}"
+    );
+}
+
+#[derive(Debug)]
+struct RecordObject {
+    kind: &'static str,
+    score: i64,
+}
+
+impl<'a> Object<'a> for RecordObject {
+    fn type_name(&self) -> &'static str {
+        "RecordObject"
+    }
+
+    fn field(&self, name: &str) -> Option<Value<'a>> {
+        match name {
+            "kind" => Some(Value::string(self.kind)),
+            "score" => Some(Value::Int(self.score)),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn simple_field_fast_path_on_lists_and_objects() {
+    // SimpleField on JSON list of lists (index '0' / '1').
+    let json_rows = json!([["b", 2], ["a", 3], ["b", 1]]);
+    assert_eq!(
+        invoke("sort_by", &json_rows, vec![data(&json!("1"))]).unwrap(),
+        json!([["b", 1], ["b", 2], ["a", 3]])
+    );
+    assert_eq!(
+        invoke("group_by", &json_rows, vec![data(&json!("0"))]).unwrap(),
+        json!({"b": [["b", 2], ["b", 1]], "a": [["a", 3]]})
+    );
+    assert_eq!(
+        invoke(
+            "where",
+            &json_rows,
+            vec![data(&json!("0")), data(&json!("b"))]
+        )
+        .unwrap(),
+        json!([["b", 2], ["b", 1]])
+    );
+    assert_eq!(
+        invoke("pluck", &json_rows, vec![data(&json!("1"))]).unwrap(),
+        json!([2, 3, 1])
+    );
+
+    // SimpleField on owned Value::List of Value::List.
+    let owned_rows = Value::List(vec![
+        Value::List(vec![Value::string("b"), Value::Int(2)]),
+        Value::List(vec![Value::string("a"), Value::Int(3)]),
+        Value::List(vec![Value::string("b"), Value::Int(1)]),
+    ]);
+    assert_eq!(
+        encode(
+            &method("sort_by", &owned_rows, vec![Arg::Value(Value::string("1"))])
+                .unwrap()
+                .unwrap()
+        ),
+        json!([["b", 1], ["b", 2], ["a", 3]])
+    );
+    assert_eq!(
+        encode(
+            &method(
+                "group_by",
+                &owned_rows,
+                vec![Arg::Value(Value::string("0"))]
+            )
+            .unwrap()
+            .unwrap()
+        ),
+        json!({"b": [["b", 2], ["b", 1]], "a": [["a", 3]]})
+    );
+
+    // SimpleField on Value::List of custom Value::Object implementing Object::field.
+    let objects = Value::List(vec![
+        Value::object(RecordObject {
+            kind: "beta",
+            score: 20,
+        }),
+        Value::object(RecordObject {
+            kind: "alpha",
+            score: 30,
+        }),
+        Value::object(RecordObject {
+            kind: "beta",
+            score: 10,
+        }),
+    ]);
+    let sorted = method(
+        "sort_by",
+        &objects,
+        vec![Arg::Value(Value::string("score"))],
+    )
+    .unwrap()
+    .unwrap();
+    let sorted_scores = method("pluck", &sorted, vec![Arg::Value(Value::string("score"))])
+        .unwrap()
+        .unwrap();
+    assert_eq!(encode(&sorted_scores), json!([10, 20, 30]));
+
+    let grouped = method(
+        "group_by",
+        &objects,
+        vec![Arg::Value(Value::string("kind"))],
+    )
+    .unwrap()
+    .unwrap();
+    let Value::Map(groups) = grouped else {
+        panic!("expected map from group_by");
+    };
+    assert_eq!(groups.keys().collect::<Vec<_>>(), vec!["beta", "alpha"]);
+    assert_eq!(
+        encode(
+            &method(
+                "pluck",
+                &groups["beta"],
+                vec![Arg::Value(Value::string("score"))]
+            )
+            .unwrap()
+            .unwrap()
+        ),
+        json!([20, 10])
+    );
+
+    let filtered = method(
+        "where",
+        &objects,
+        vec![
+            Arg::Value(Value::string("kind")),
+            Arg::Value(Value::string("beta")),
+        ],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        encode(
+            &method("pluck", &filtered, vec![Arg::Value(Value::string("score"))])
+                .unwrap()
+                .unwrap()
+        ),
+        json!([20, 10])
+    );
+}

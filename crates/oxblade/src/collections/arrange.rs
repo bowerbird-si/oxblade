@@ -4,7 +4,8 @@ use crate::{
     library::{CallLimits, data_depth_error},
     value::{Value, expansion_error},
 };
-use std::cmp::Ordering;
+use serde_json::Value as Json;
+use std::{borrow::Cow, cmp::Ordering};
 
 pub(super) fn stable_sort<T>(
     items: &mut [T],
@@ -79,6 +80,12 @@ pub(super) fn run<'a>(
     receiver: &Value<'a>,
     args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
+    if is_list(receiver)
+        && matches!(name, "sort" | "sort_desc" | "sort_by" | "sort_by_desc")
+        && !(name == "sort" && args.has_closure(0))
+    {
+        return sort_list(name, receiver, args);
+    }
     let mut input = rows(receiver, args.1)?;
     let keyed = is_map(receiver);
     let len = input.len();
@@ -433,46 +440,77 @@ fn sort<'a>(
         "sort_by" | "sort_by_desc" => {
             regular(args, 1)?;
             let descending = descending || args.bool(2, false)?;
-            let selectors = if !args.has_closure(0) && is_list(&args.value(0)?) {
+            let selectors = if !args.has_closure(0) && args.is_list_arg(0) {
                 Some(sort_selectors(&args.value(0)?, descending, limits)?)
             } else {
                 None
             };
             input = match selectors.as_deref() {
+                None if !args.has_closure(0) => {
+                    if input.is_empty() {
+                        input
+                    } else {
+                        let selector_key = args.selector_key(0)?;
+                        let compiled = selector_key.as_deref().map(CompiledPath::compile);
+                        sort_selected(
+                            input,
+                            |row| match &compiled {
+                                None => {
+                                    limits.charge_copy(&row.1)?;
+                                    Ok(normalized(&row.1))
+                                }
+                                Some(path) => path
+                                    .get(&row.1, depth, limits)
+                                    .map(|v| v.unwrap_or(Value::Null)),
+                            },
+                            |a, b| compare_direction(a, b, descending, depth, limits),
+                        )?
+                    }
+                }
                 None => sort_selected(
                     input,
                     |row| args.selector(0, row),
                     |a, b| compare_direction(a, b, descending, depth, limits),
                 )?,
-                Some([(path, descending)]) => sort_selected(
-                    input,
-                    |row| {
-                        data_get(&row.1, path, depth, limits)
-                            .map(|value| value.unwrap_or(Value::Null))
-                    },
-                    |a, b| compare_direction(a, b, *descending, depth, limits),
-                )?,
-                Some(selectors) => sort_selected(
-                    input,
-                    |row| {
-                        selectors
-                            .iter()
-                            .map(|(path, _)| {
-                                data_get(&row.1, path, depth, limits)
-                                    .map(|value| value.unwrap_or(Value::Null))
-                            })
-                            .collect::<Result<Vec<_>>>()
-                    },
-                    |a, b| {
-                        for ((a, b), (_, descending)) in a.iter().zip(b).zip(selectors) {
-                            let order = compare_direction(a, b, *descending, depth, limits)?;
-                            if !order.is_eq() {
-                                return Ok(order);
+                Some([(path, descending)]) => {
+                    let compiled = CompiledPath::compile(path);
+                    sort_selected(
+                        input,
+                        |row| {
+                            compiled
+                                .get(&row.1, depth, limits)
+                                .map(|value| value.unwrap_or(Value::Null))
+                        },
+                        |a, b| compare_direction(a, b, *descending, depth, limits),
+                    )?
+                }
+                Some(selectors) => {
+                    let compiled: Vec<_> = selectors
+                        .iter()
+                        .map(|(path, desc)| (CompiledPath::compile(path), *desc))
+                        .collect();
+                    sort_selected(
+                        input,
+                        |row| {
+                            compiled
+                                .iter()
+                                .map(|(path, _)| {
+                                    path.get(&row.1, depth, limits)
+                                        .map(|value| value.unwrap_or(Value::Null))
+                                })
+                                .collect::<Result<Vec<_>>>()
+                        },
+                        |a, b| {
+                            for ((a, b), (_, descending)) in a.iter().zip(b).zip(&compiled) {
+                                let order = compare_direction(a, b, *descending, depth, limits)?;
+                                if !order.is_eq() {
+                                    return Ok(order);
+                                }
                             }
-                        }
-                        Ok(Ordering::Equal)
-                    },
-                )?,
+                            Ok(Ordering::Equal)
+                        },
+                    )?
+                }
             };
         }
         "sort_keys_using" => stable_sort(&mut input, |(a, _), (b, _)| {
@@ -579,4 +617,403 @@ fn sort_selectors(
             }
         })
         .collect()
+}
+
+enum SortKeys<'a> {
+    Empty,
+    Int(Vec<(i64, usize)>),
+    Float(Vec<(f64, usize)>),
+    Bool(Vec<(bool, usize)>),
+    Str(Vec<(Cow<'a, str>, usize)>),
+    Null(usize),
+    General(Vec<(Value<'a>, usize)>),
+}
+
+impl<'a> SortKeys<'a> {
+    #[inline]
+    fn push(&mut self, key: Value<'a>, idx: usize, cap: usize) {
+        match (self, key) {
+            (slot @ Self::Empty, Value::Int(n)) => {
+                let mut v = Vec::with_capacity(cap);
+                v.push((n, idx));
+                *slot = Self::Int(v);
+            }
+            (slot @ Self::Empty, Value::Float(f)) => {
+                let mut v = Vec::with_capacity(cap);
+                v.push((f, idx));
+                *slot = Self::Float(v);
+            }
+            (slot @ Self::Empty, Value::Bool(b)) => {
+                let mut v = Vec::with_capacity(cap);
+                v.push((b, idx));
+                *slot = Self::Bool(v);
+            }
+            (slot @ Self::Empty, Value::Str(s)) => {
+                let mut v = Vec::with_capacity(cap);
+                v.push((s, idx));
+                *slot = Self::Str(v);
+            }
+            (slot @ Self::Empty, Value::Null) => {
+                *slot = Self::Null(1);
+            }
+            (slot @ Self::Empty, other) => {
+                let mut v = Vec::with_capacity(cap);
+                v.push((other, idx));
+                *slot = Self::General(v);
+            }
+            (Self::Int(v), Value::Int(n)) => v.push((n, idx)),
+            (Self::Float(v), Value::Float(f)) => v.push((f, idx)),
+            (Self::Bool(v), Value::Bool(b)) => v.push((b, idx)),
+            (Self::Str(v), Value::Str(s)) => v.push((s, idx)),
+            (Self::Null(count), Value::Null) => *count += 1,
+            (Self::General(v), other) => v.push((other, idx)),
+            (slot, other) => {
+                let mut general = Vec::with_capacity(cap);
+                match std::mem::replace(slot, Self::Empty) {
+                    Self::Empty => {}
+                    Self::Int(v) => general.extend(v.into_iter().map(|(k, i)| (Value::Int(k), i))),
+                    Self::Float(v) => {
+                        general.extend(v.into_iter().map(|(k, i)| (Value::Float(k), i)))
+                    }
+                    Self::Bool(v) => {
+                        general.extend(v.into_iter().map(|(k, i)| (Value::Bool(k), i)))
+                    }
+                    Self::Str(v) => general.extend(v.into_iter().map(|(k, i)| (Value::Str(k), i))),
+                    Self::Null(count) => general.extend((0..count).map(|i| (Value::Null, i))),
+                    Self::General(v) => general = v,
+                }
+                general.push((other, idx));
+                *slot = Self::General(general);
+            }
+        }
+    }
+
+    fn sort_indices(
+        self,
+        descending: bool,
+        depth: usize,
+        limits: CallLimits<'_>,
+    ) -> Result<Option<Vec<usize>>> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::Null(count) => {
+                charge_sort_work(count, limits)?;
+                Ok(None)
+            }
+            Self::Int(mut keys) => {
+                charge_sort_work(keys.len(), limits)?;
+                if descending {
+                    keys.sort_by_key(|a| std::cmp::Reverse(a.0));
+                } else {
+                    keys.sort_by_key(|&(k, _)| k);
+                }
+                Ok(Some(keys.into_iter().map(|(_, idx)| idx).collect()))
+            }
+            Self::Bool(mut keys) => {
+                charge_sort_work(keys.len(), limits)?;
+                if descending {
+                    keys.sort_by_key(|a| std::cmp::Reverse(a.0));
+                } else {
+                    keys.sort_by_key(|&(k, _)| k);
+                }
+                Ok(Some(keys.into_iter().map(|(_, idx)| idx).collect()))
+            }
+            Self::Float(mut keys) => {
+                charge_sort_work(keys.len(), limits)?;
+                if keys.len() >= 2 && keys.iter().any(|(f, _)| f.is_nan()) {
+                    return Err(error("cannot order NaN"));
+                }
+                if descending {
+                    keys.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+                } else {
+                    keys.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
+                }
+                Ok(Some(keys.into_iter().map(|(_, idx)| idx).collect()))
+            }
+            Self::Str(mut keys) => {
+                if limits.has_work_limit() && keys.len() >= 2 {
+                    stable_sort(&mut keys, |(a, _), (b, _)| {
+                        let (left, right) = if descending { (b, a) } else { (a, b) };
+                        limits.charge_work(1)?;
+                        crate::library::text_work::compare(
+                            left.as_bytes(),
+                            right.as_bytes(),
+                            limits,
+                        )
+                    })?;
+                } else if descending {
+                    keys.sort_by(|a, b| b.0.cmp(&a.0));
+                } else {
+                    keys.sort_by(|a, b| a.0.cmp(&b.0));
+                }
+                Ok(Some(keys.into_iter().map(|(_, idx)| idx).collect()))
+            }
+            Self::General(mut keys) => {
+                stable_sort(&mut keys, |(a, _), (b, _)| {
+                    compare_direction(a, b, descending, depth, limits)
+                })?;
+                Ok(Some(keys.into_iter().map(|(_, idx)| idx).collect()))
+            }
+        }
+    }
+}
+
+fn charge_sort_work(len: usize, limits: CallLimits<'_>) -> Result<()> {
+    if len < 2 || !limits.has_work_limit() {
+        return Ok(());
+    }
+    let log = (usize::BITS - len.leading_zeros()) as usize;
+    limits.charge_work(len.saturating_mul(log))
+}
+
+fn materialize_list<'a>(receiver: &Value<'a>, indices: Option<Vec<usize>>) -> Value<'a> {
+    match (receiver, indices) {
+        (Value::Json(Json::Array(items)), Some(indices)) => {
+            let mut out = Vec::with_capacity(indices.len());
+            for idx in indices {
+                out.push(json_scalar(&items[idx]));
+            }
+            Value::List(out)
+        }
+        (Value::Json(Json::Array(items)), None) => {
+            Value::List(items.iter().map(json_scalar).collect())
+        }
+        (Value::List(items), Some(indices)) => {
+            let mut out = Vec::with_capacity(indices.len());
+            for idx in indices {
+                out.push(clone_list_item(&items[idx]));
+            }
+            Value::List(out)
+        }
+        (Value::List(items), None) => Value::List(items.iter().map(clone_list_item).collect()),
+        _ => Value::List(Vec::new()),
+    }
+}
+
+fn extract_list_keys<'a>(
+    receiver: &Value<'a>,
+    compiled: Option<&CompiledPath<'_>>,
+    depth: usize,
+    limits: CallLimits<'_>,
+) -> Result<SortKeys<'a>> {
+    let len = size(receiver);
+    let mut keys = SortKeys::Empty;
+    match (receiver, compiled) {
+        (Value::List(items), Some(CompiledPath::SimpleField(field))) => {
+            let tracked = limits.has_work_limit();
+            let field_work = 1 + field.len().saturating_mul(2);
+            for (idx, item) in items.iter().enumerate() {
+                let key = match item {
+                    Value::Json(Json::Object(fields)) => {
+                        if tracked {
+                            limits.charge_work(field_work)?;
+                        }
+                        fields.get(*field).map_or(Value::Null, json_scalar)
+                    }
+                    Value::Map(fields) => {
+                        if tracked {
+                            limits.charge_work(field_work)?;
+                        }
+                        match fields.get(*field) {
+                            Some(found) => {
+                                limits.charge_copy(unwrapped(found))?;
+                                found.scalar()
+                            }
+                            None => Value::Null,
+                        }
+                    }
+                    _ => {
+                        if tracked {
+                            limits.charge_work(field.len())?;
+                        }
+                        get_key(item, field, limits)?.map_or(Value::Null, |v| v.scalar())
+                    }
+                };
+                keys.push(key, idx, len);
+            }
+        }
+        (Value::Json(Json::Array(items)), Some(CompiledPath::SimpleField(field))) => {
+            let tracked = limits.has_work_limit();
+            let field_work = 1 + field.len().saturating_mul(2);
+            for (idx, item) in items.iter().enumerate() {
+                let key = match item {
+                    Json::Object(fields) => {
+                        if tracked {
+                            limits.charge_work(field_work)?;
+                        }
+                        fields.get(*field).map_or(Value::Null, json_scalar)
+                    }
+                    _ => {
+                        if tracked {
+                            limits.charge_work(field.len())?;
+                        }
+                        get_key(&Value::Json(item), field, limits)?
+                            .map_or(Value::Null, |v| v.scalar())
+                    }
+                };
+                keys.push(key, idx, len);
+            }
+        }
+        (Value::List(items), Some(path)) => {
+            for (idx, item) in items.iter().enumerate() {
+                let key = path.get(item, depth, limits)?.unwrap_or(Value::Null);
+                keys.push(key, idx, len);
+            }
+        }
+        (Value::Json(Json::Array(items)), Some(path)) => {
+            for (idx, item) in items.iter().enumerate() {
+                let v = json_scalar(item);
+                let key = path.get(&v, depth, limits)?.unwrap_or(Value::Null);
+                keys.push(key, idx, len);
+            }
+        }
+        (Value::List(items), None) => {
+            for (idx, item) in items.iter().enumerate() {
+                limits.charge_copy(item)?;
+                keys.push(normalized(item), idx, len);
+            }
+        }
+        (Value::Json(Json::Array(items)), None) => {
+            for (idx, item) in items.iter().enumerate() {
+                keys.push(json_scalar(item), idx, len);
+            }
+        }
+        _ => {}
+    }
+    Ok(keys)
+}
+
+fn into_sort_key<'a>(value: Value<'a>, limits: CallLimits<'_>) -> Result<Value<'a>> {
+    if let Value::Object(object) = &value
+        && let Some(inner) = object.underlying()
+    {
+        let inner = unwrapped(inner);
+        limits.charge_copy(inner)?;
+        return Ok(inner.scalar());
+    }
+    Ok(value.into_scalar())
+}
+
+fn sort_list<'a>(
+    name: &str,
+    receiver: &Value<'a>,
+    args: &mut Args<'a, '_, '_>,
+) -> Result<Value<'a>> {
+    let limits = args.1;
+    let depth = limits.data_depth();
+    if let Some(budget) = limits.work {
+        receiver.charge_entries_work(budget)?;
+    }
+    let len = size(receiver);
+    match name {
+        "sort" | "sort_desc" => {
+            regular(args, 0)?;
+            let descending = name == "sort_desc";
+            if len <= 1 {
+                return Ok(materialize_list(receiver, None));
+            }
+            let keys = extract_list_keys(receiver, None, depth, limits)?;
+            let indices = keys.sort_indices(descending, depth, limits)?;
+            Ok(materialize_list(receiver, indices))
+        }
+        "sort_by" | "sort_by_desc" => {
+            regular(args, 1)?;
+            let descending = name == "sort_by_desc" || args.bool(2, false)?;
+            if !args.has_closure(0) && args.is_list_arg(0) {
+                let selectors = sort_selectors(&args.value(0)?, descending, limits)?;
+                if len == 0 {
+                    return Ok(Value::List(Vec::new()));
+                }
+                if let [(path, desc)] = selectors.as_slice() {
+                    let compiled = CompiledPath::compile(path);
+                    let keys = extract_list_keys(receiver, Some(&compiled), depth, limits)?;
+                    let indices = keys.sort_indices(*desc, depth, limits)?;
+                    return Ok(materialize_list(receiver, indices));
+                }
+                let compiled: Vec<_> = selectors
+                    .iter()
+                    .map(|(path, desc)| (CompiledPath::compile(path), *desc))
+                    .collect();
+                let mut decorated: Vec<(Vec<Value<'a>>, usize)> = Vec::with_capacity(len);
+                match receiver {
+                    Value::List(items) => {
+                        for (idx, item) in items.iter().enumerate() {
+                            let row_keys = compiled
+                                .iter()
+                                .map(|(path, _)| {
+                                    path.get(item, depth, limits)
+                                        .map(|v| v.unwrap_or(Value::Null))
+                                })
+                                .collect::<Result<Vec<_>>>()?;
+                            decorated.push((row_keys, idx));
+                        }
+                    }
+                    Value::Json(Json::Array(items)) => {
+                        for (idx, item) in items.iter().enumerate() {
+                            let v = json_scalar(item);
+                            let row_keys = compiled
+                                .iter()
+                                .map(|(path, _)| {
+                                    path.get(&v, depth, limits)
+                                        .map(|v| v.unwrap_or(Value::Null))
+                                })
+                                .collect::<Result<Vec<_>>>()?;
+                            decorated.push((row_keys, idx));
+                        }
+                    }
+                    _ => {}
+                }
+                stable_sort(&mut decorated, |(a, _), (b, _)| {
+                    for ((a, b), (_, desc)) in a.iter().zip(b).zip(&compiled) {
+                        let order = compare_direction(a, b, *desc, depth, limits)?;
+                        if !order.is_eq() {
+                            return Ok(order);
+                        }
+                    }
+                    Ok(Ordering::Equal)
+                })?;
+                let indices = decorated.into_iter().map(|(_, idx)| idx).collect();
+                return Ok(materialize_list(receiver, Some(indices)));
+            }
+            if len == 0 {
+                return Ok(Value::List(Vec::new()));
+            }
+            let keys = if args.has_closure(0) {
+                let callback = args.closure(0)?;
+                let mut keys = SortKeys::Empty;
+                let mut pair = [Value::Null, Value::Null];
+                match receiver {
+                    Value::List(items) => {
+                        for (idx, item) in items.iter().enumerate() {
+                            let v = clone_list_item(item);
+                            limits.charge_copy(&v)?;
+                            pair[0] = v;
+                            pair[1] = Value::Int(idx as i64);
+                            let selected = callback.call(&pair)?;
+                            keys.push(into_sort_key(selected, limits)?, idx, len);
+                        }
+                    }
+                    Value::Json(Json::Array(items)) => {
+                        for (idx, item) in items.iter().enumerate() {
+                            let v = json_scalar(item);
+                            limits.charge_copy(&v)?;
+                            pair[0] = v;
+                            pair[1] = Value::Int(idx as i64);
+                            let selected = callback.call(&pair)?;
+                            keys.push(into_sort_key(selected, limits)?, idx, len);
+                        }
+                    }
+                    _ => {}
+                }
+                keys
+            } else {
+                let selector_key = args.selector_key(0)?;
+                let compiled = selector_key.as_deref().map(CompiledPath::compile);
+                extract_list_keys(receiver, compiled.as_ref(), depth, limits)?
+            };
+            let indices = keys.sort_indices(descending, depth, limits)?;
+            Ok(materialize_list(receiver, indices))
+        }
+        _ => Err(error("unknown collection ordering operation")),
+    }
 }

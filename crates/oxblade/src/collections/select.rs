@@ -1,5 +1,6 @@
 use super::support::*;
 use crate::{error::Result, value::Value};
+use serde_json::Value as Json;
 
 pub(super) fn relation<'a>(
     a: &Value<'a>,
@@ -215,6 +216,15 @@ pub(super) fn run<'a>(
         }
         _ => {}
     }
+    if is_list(receiver) {
+        match name {
+            "filter" | "where_by" => return filter_list(receiver, args),
+            "where" | "where_strict" if !args.has_closure(0) => {
+                return where_list(receiver, args);
+            }
+            _ => {}
+        }
+    }
     let mut input = rows(receiver, limits)?;
     let keyed = is_map(receiver);
     match name {
@@ -339,4 +349,111 @@ pub(super) fn run<'a>(
         }
     }
     Ok(collection(keyed, selected))
+}
+
+fn filter_list<'a>(receiver: &Value<'a>, args: &mut Args<'a, '_, '_>) -> Result<Value<'a>> {
+    let limits = args.1;
+    if let Some(budget) = limits.work {
+        receiver.charge_entries_work(budget)?;
+    }
+    if !args.has_closure(0) {
+        return Ok(Value::List(match receiver {
+            Value::Json(Json::Array(items)) => items
+                .iter()
+                .filter(|item| !item.is_null())
+                .map(json_scalar)
+                .collect(),
+            Value::List(items) => items
+                .iter()
+                .filter(|item| !is_null(item))
+                .map(clone_list_item)
+                .collect(),
+            _ => Vec::new(),
+        }));
+    }
+    let callback = args.closure(0)?;
+    let mut pair = [Value::Null, Value::Null];
+    match receiver {
+        Value::Json(Json::Array(items)) => {
+            let mut selected = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let v = json_scalar(item);
+                limits.charge_copy(&v)?;
+                pair[0] = v;
+                pair[1] = Value::Int(i as i64);
+                if boolean(&callback.call(&pair)?)? {
+                    selected.push(std::mem::replace(&mut pair[0], Value::Null));
+                }
+            }
+            Ok(Value::List(selected))
+        }
+        Value::List(items) => {
+            let mut selected = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let v = clone_list_item(item);
+                limits.charge_copy(&v)?;
+                pair[0] = v;
+                pair[1] = Value::Int(i as i64);
+                if boolean(&callback.call(&pair)?)? {
+                    selected.push(std::mem::replace(&mut pair[0], Value::Null));
+                }
+            }
+            Ok(Value::List(selected))
+        }
+        _ => Ok(Value::List(Vec::new())),
+    }
+}
+
+fn where_list<'a>(receiver: &Value<'a>, args: &Args<'a, '_, '_>) -> Result<Value<'a>> {
+    let limits = args.1;
+    if let Some(budget) = limits.work {
+        receiver.charge_entries_work(budget)?;
+    }
+    let len = size(receiver);
+    if len == 0 {
+        return Ok(Value::List(Vec::new()));
+    }
+    let depth = limits.data_depth();
+    let selector_key = args.selector_key(0)?;
+    let compiled = selector_key.as_deref().map(CompiledPath::compile);
+    let n = args.0.len();
+    let (operator, rhs) = if n == 1 {
+        (None, Value::Null)
+    } else if n == 2 {
+        (Some(std::borrow::Cow::Borrowed("==")), args.value(1)?)
+    } else {
+        (Some(string(&args.value(1)?)?), args.value(2)?)
+    };
+    let mut selected = Vec::new();
+    let mut check_item = |item: Value<'a>| -> Result<()> {
+        let left = match &compiled {
+            None => {
+                limits.charge_copy(&item)?;
+                normalized(&item)
+            }
+            Some(path) => path.get(&item, depth, limits)?.unwrap_or(Value::Null),
+        };
+        let keep = match &operator {
+            None => boolean(&left)?,
+            Some(op) => relation(&left, op, &rhs, depth, limits)?,
+        };
+        if keep {
+            selected.push(item);
+        }
+        Ok(())
+    };
+    match receiver {
+        Value::Json(Json::Array(items)) => {
+            for item in items {
+                check_item(json_scalar(item))?;
+            }
+        }
+        Value::List(items) => {
+            for item in items {
+                check_item(clone_list_item(item))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(Value::List(selected))
 }

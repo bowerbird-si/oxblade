@@ -42,6 +42,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   and fresh application context warm-up) into a single private `core_compat` module while
   switching embedded views to public `laravel::embed::Embedded` and replacing the warm-up
   nonce with a local non-secret generator (#118).
+- Speed up string equality and ordered comparisons with O(1) pointer equality and
+  chunked `memcmp`-speed scans while preserving exact byte-weighted work accounting
+  and prompt `LimitKind::Work` enforcement under finite work limits (#113).
+- Optimize collection pipelines (`filter`, `where`, `sort`, `sort_by`, `group_by`,
+  `pluck`, `key_by`, `count_by`) with pre-compiled field selectors, direct list fast
+  paths, homogeneous typed sort keys, zero-allocation group-key hits, and borrowed
+  loop iteration.
+- Fold the default local work counter into `RenderBudget` and fast-path untracked
+  unlimited work checks without atomic operations.
 
 ### Fixed
 

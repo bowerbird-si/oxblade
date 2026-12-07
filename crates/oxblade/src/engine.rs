@@ -12,7 +12,9 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release,
+        },
     },
 };
 
@@ -92,6 +94,7 @@ struct SharedCounters {
     iterations: AtomicUsize,
     expansion: AtomicUsize,
     work: AtomicUsize,
+    has_work_limit: AtomicBool,
 }
 
 impl SharedBudget {
@@ -104,6 +107,7 @@ impl SharedBudget {
                 iterations: AtomicUsize::new(limits.iterations),
                 expansion: AtomicUsize::new(limits.expansion),
                 work: AtomicUsize::new(DEFAULT_WORK_LIMIT),
+                has_work_limit: AtomicBool::new(false),
             }),
             None,
         )
@@ -118,6 +122,7 @@ impl SharedBudget {
             return self.clone();
         }
         let _transaction = shared_work_transaction();
+        self.0.has_work_limit.store(true, Release);
         let floor = self.0.work.load(Relaxed).saturating_sub(work);
         Self(Arc::clone(&self.0), self.1.max(Some(floor)))
     }
@@ -180,17 +185,22 @@ struct BudgetCounters {
     expansion: Cell<usize>,
     depth: Cell<usize>,
     shared: Option<SharedBudget>,
+    work_remaining: Cell<usize>,
+    work_tracked: Cell<bool>,
 }
 
 #[derive(Clone, Debug)]
 struct WorkCounter {
-    local: Rc<Cell<usize>>,
+    local: Rc<BudgetCounters>,
     floor: Option<usize>,
     shared: Option<SharedBudget>,
 }
 
 #[derive(Clone, Debug)]
-struct WorkMeter(Rc<[WorkCounter]>);
+enum WorkMeter {
+    Single(Rc<BudgetCounters>),
+    Custom(Rc<[WorkCounter]>),
+}
 
 thread_local! {
     static AMBIENT_WORK: std::cell::RefCell<Option<WorkMeter>> = const { std::cell::RefCell::new(None) };
@@ -206,50 +216,109 @@ impl Drop for WorkScope {
 }
 
 impl WorkMeter {
+    #[inline]
+    fn is_untracked(&self) -> bool {
+        match self {
+            Self::Single(counter) => {
+                !counter.work_tracked.get()
+                    && counter.shared.as_ref().is_none_or(|shared| {
+                        shared.1.is_none() && !shared.0.has_work_limit.load(Acquire)
+                    })
+            }
+            Self::Custom(counters) => counters.iter().all(|counter| {
+                counter.floor.is_none()
+                    && !counter.local.work_tracked.get()
+                    && counter.shared.as_ref().is_none_or(|shared| {
+                        shared.1.is_none() && !shared.0.has_work_limit.load(Acquire)
+                    })
+            }),
+        }
+    }
+
+    fn to_counters(&self) -> Vec<WorkCounter> {
+        match self {
+            Self::Single(counter) => vec![WorkCounter {
+                local: Rc::clone(counter),
+                floor: None,
+                shared: counter.shared.clone(),
+            }],
+            Self::Custom(counters) => counters.to_vec(),
+        }
+    }
+
     fn narrow(&self, allowance: usize) -> Self {
         // A shared balance can recover after a rejected charge. Only a
         // permanent local bound can make this narrowing unnecessary.
-        if allowance == DEFAULT_WORK_LIMIT
-            || self.0.iter().any(|counter| {
-                counter
-                    .floor
-                    .is_some_and(|floor| allowance >= counter.local.get().saturating_sub(floor))
-            })
-        {
+        if allowance == DEFAULT_WORK_LIMIT {
             return self.clone();
         }
-        let mut counters = self.0.to_vec();
-        for counter in &mut counters {
-            counter.floor = counter
-                .floor
-                .max(Some(counter.local.get().saturating_sub(allowance)));
+        match self {
+            Self::Single(counter) => {
+                counter.work_tracked.set(true);
+                let floor = counter.work_remaining.get().saturating_sub(allowance);
+                Self::Custom(Rc::from([WorkCounter {
+                    local: Rc::clone(counter),
+                    floor: Some(floor),
+                    shared: counter.shared.clone(),
+                }]))
+            }
+            Self::Custom(counters) => {
+                for counter in counters.iter() {
+                    counter.local.work_tracked.set(true);
+                }
+                if counters.iter().any(|counter| {
+                    counter.floor.is_some_and(|floor| {
+                        allowance >= counter.local.work_remaining.get().saturating_sub(floor)
+                    })
+                }) {
+                    return self.clone();
+                }
+                let mut next = counters.to_vec();
+                for counter in &mut next {
+                    counter.floor = counter.floor.max(Some(
+                        counter.local.work_remaining.get().saturating_sub(allowance),
+                    ));
+                }
+                Self::Custom(next.into())
+            }
         }
-        Self(counters.into())
     }
 
     fn remaining(&self) -> usize {
-        self.0
-            .iter()
-            .map(|counter| {
-                let local = counter.floor.map_or(DEFAULT_WORK_LIMIT, |floor| {
-                    counter.local.get().saturating_sub(floor)
-                });
-                counter.shared.as_ref().map_or(local, |shared| {
-                    shared.1.map_or(local, |floor| {
-                        local.min(shared.0.work.load(Relaxed).saturating_sub(floor))
+        match self {
+            Self::Single(counter) => counter
+                .shared
+                .as_ref()
+                .map_or(DEFAULT_WORK_LIMIT, |shared| {
+                    shared.1.map_or(DEFAULT_WORK_LIMIT, |floor| {
+                        shared.0.work.load(Relaxed).saturating_sub(floor)
+                    })
+                }),
+            Self::Custom(counters) => counters
+                .iter()
+                .map(|counter| {
+                    let local = counter.floor.map_or(DEFAULT_WORK_LIMIT, |floor| {
+                        counter.local.work_remaining.get().saturating_sub(floor)
+                    });
+                    counter.shared.as_ref().map_or(local, |shared| {
+                        shared.1.map_or(local, |floor| {
+                            local.min(shared.0.work.load(Relaxed).saturating_sub(floor))
+                        })
                     })
                 })
-            })
-            .min()
-            .unwrap_or(0)
+                .min()
+                .unwrap_or(0),
+        }
     }
 
     fn combine(&self, parent: &Self) -> Self {
-        if Rc::ptr_eq(&self.0, &parent.0) {
-            return self.clone();
+        match (self, parent) {
+            (Self::Single(a), Self::Single(b)) if Rc::ptr_eq(a, b) => return self.clone(),
+            (Self::Custom(a), Self::Custom(b)) if Rc::ptr_eq(a, b) => return self.clone(),
+            _ => {}
         }
-        let mut counters = parent.0.to_vec();
-        for supplied in self.0.iter() {
+        let mut counters = parent.to_counters();
+        for supplied in self.to_counters() {
             if let Some(inherited) = counters
                 .iter_mut()
                 .find(|counter| Rc::ptr_eq(&counter.local, &supplied.local))
@@ -263,7 +332,7 @@ impl WorkMeter {
                     }
                 }
             } else {
-                counters.push(supplied.clone());
+                counters.push(supplied);
             }
         }
         // Keep only one atomic debit per pool, with the strictest floor.
@@ -279,85 +348,155 @@ impl WorkMeter {
                 tail[0].shared = None;
             }
         }
-        Self(counters.into())
+        Self::Custom(counters.into())
     }
 
+    #[inline]
     fn charge(&self, amount: usize) -> Result<()> {
         if amount == 0 {
             return Ok(());
         }
-        let error = || LimitDiagnostic::Work.error(None);
-        if let [counter] = self.0.as_ref()
-            && counter.shared.is_none()
-        {
-            let left = counter.local.get();
-            if counter
-                .floor
-                .is_some_and(|floor| amount > left.saturating_sub(floor))
-            {
-                return Err(error());
+        match self {
+            Self::Single(counter) if counter.shared.is_none() => {
+                if !counter.work_tracked.get() {
+                    return Ok(());
+                }
+                counter
+                    .work_remaining
+                    .set(counter.work_remaining.get().saturating_sub(amount));
+                Ok(())
             }
-            counter.local.set(left.saturating_sub(amount));
+            Self::Custom(counters) => {
+                if let [counter] = counters.as_ref()
+                    && counter.shared.is_none()
+                {
+                    if counter.floor.is_none() && !counter.local.work_tracked.get() {
+                        return Ok(());
+                    }
+                    let left = counter.local.work_remaining.get();
+                    if counter
+                        .floor
+                        .is_some_and(|floor| amount > left.saturating_sub(floor))
+                    {
+                        return Err(LimitDiagnostic::Work.error(None));
+                    }
+                    counter
+                        .local
+                        .work_remaining
+                        .set(left.saturating_sub(amount));
+                    return Ok(());
+                }
+                self.charge_slow(amount)
+            }
+            Self::Single(_) => self.charge_slow(amount),
+        }
+    }
+
+    #[cold]
+    fn charge_slow(&self, amount: usize) -> Result<()> {
+        if self.is_untracked() {
             return Ok(());
         }
-        if self.0.iter().any(|counter| {
-            counter
-                .floor
-                .is_some_and(|floor| amount > counter.local.get().saturating_sub(floor))
-        }) {
-            return Err(error());
-        }
-        // Only commit the local debits once every shared debit succeeds. Other
-        // threads can conservatively reject while a partial debit is visible.
-        let _transaction = self
-            .0
-            .iter()
-            .filter(|counter| {
-                counter
-                    .shared
-                    .as_ref()
-                    .is_some_and(|shared| shared.1.is_some())
-            })
-            .nth(1)
-            .map(|_| shared_work_transaction());
-        for (index, counter) in self.0.iter().enumerate() {
-            if let Some(shared) = &counter.shared
-                && let Some(floor) = shared.1
-                && shared
-                    .0
-                    .work
-                    .try_update(Relaxed, Relaxed, |left| {
-                        left.checked_sub(amount)
-                            .filter(|remaining| *remaining >= floor)
-                    })
-                    .is_err()
-            {
-                for earlier in &self.0[..index] {
-                    if let Some(shared) = &earlier.shared
-                        && shared.1.is_some()
-                    {
-                        shared.0.work.fetch_add(amount, Relaxed);
+        let error = || LimitDiagnostic::Work.error(None);
+        match self {
+            Self::Single(counter) => {
+                if let Some(shared) = &counter.shared {
+                    if let Some(floor) = shared.1 {
+                        if shared
+                            .0
+                            .work
+                            .try_update(Relaxed, Relaxed, |left| {
+                                left.checked_sub(amount)
+                                    .filter(|remaining| *remaining >= floor)
+                            })
+                            .is_err()
+                        {
+                            return Err(error());
+                        }
+                    } else {
+                        let _ = shared
+                            .0
+                            .work
+                            .try_update(Relaxed, Relaxed, |left| Some(left.saturating_sub(amount)));
                     }
                 }
-                return Err(error());
+                counter
+                    .work_remaining
+                    .set(counter.work_remaining.get().saturating_sub(amount));
+                Ok(())
+            }
+            Self::Custom(counters) => {
+                if counters.iter().any(|counter| {
+                    counter.floor.is_some_and(|floor| {
+                        amount > counter.local.work_remaining.get().saturating_sub(floor)
+                    })
+                }) {
+                    return Err(error());
+                }
+                // Only commit the local debits once every shared debit succeeds. Other
+                // threads can conservatively reject while a partial debit is visible.
+                let _transaction = counters
+                    .iter()
+                    .filter(|counter| {
+                        counter
+                            .shared
+                            .as_ref()
+                            .is_some_and(|shared| shared.1.is_some())
+                    })
+                    .nth(1)
+                    .map(|_| shared_work_transaction());
+                for (index, counter) in counters.iter().enumerate() {
+                    if let Some(shared) = &counter.shared
+                        && let Some(floor) = shared.1
+                        && shared
+                            .0
+                            .work
+                            .try_update(Relaxed, Relaxed, |left| {
+                                left.checked_sub(amount)
+                                    .filter(|remaining| *remaining >= floor)
+                            })
+                            .is_err()
+                    {
+                        for earlier in &counters[..index] {
+                            if let Some(shared) = &earlier.shared
+                                && shared.1.is_some()
+                            {
+                                shared.0.work.fetch_add(amount, Relaxed);
+                            }
+                        }
+                        return Err(error());
+                    }
+                }
+                for counter in counters.iter() {
+                    // Unrestricted counters still record work, but saturation cannot
+                    // fail a debit. Commit these only after every finite pool accepts.
+                    if let Some(shared) = &counter.shared
+                        && shared.1.is_none()
+                    {
+                        let _ = shared
+                            .0
+                            .work
+                            .try_update(Relaxed, Relaxed, |left| Some(left.saturating_sub(amount)));
+                    }
+                    counter
+                        .local
+                        .work_remaining
+                        .set(counter.local.work_remaining.get().saturating_sub(amount));
+                }
+                Ok(())
             }
         }
-        for counter in self.0.iter() {
-            // Unrestricted counters still record work, but saturation cannot
-            // fail a debit. Commit these only after every finite pool accepts.
-            if let Some(shared) = &counter.shared
-                && shared.1.is_none()
-            {
-                let _ = shared
-                    .0
-                    .work
-                    .try_update(Relaxed, Relaxed, |left| Some(left.saturating_sub(amount)));
-            }
-            counter
-                .local
-                .set(counter.local.get().saturating_sub(amount));
+    }
+
+    #[cfg(test)]
+    fn local_remaining_values(&self) -> Vec<usize> {
+        match self {
+            Self::Single(counter) => vec![counter.work_remaining.get()],
+            Self::Custom(counters) => counters
+                .iter()
+                .map(|counter| counter.local.work_remaining.get())
+                .collect(),
         }
-        Ok(())
     }
 }
 
@@ -376,22 +515,21 @@ impl RenderBudget {
     }
 
     fn local(limits: Limits, shared: Option<SharedBudget>) -> Self {
+        let counters = Rc::new(BudgetCounters {
+            limits,
+            output: Cell::new(limits.output),
+            iterations: Cell::new(limits.iterations),
+            expansion: Cell::new(limits.expansion),
+            depth: Cell::new(0),
+            shared,
+            work_remaining: Cell::new(DEFAULT_WORK_LIMIT),
+            work_tracked: Cell::new(false),
+        });
         Self {
-            counters: Rc::new(BudgetCounters {
-                limits,
-                output: Cell::new(limits.output),
-                iterations: Cell::new(limits.iterations),
-                expansion: Cell::new(limits.expansion),
-                depth: Cell::new(0),
-                shared: shared.clone(),
-            }),
+            work: WorkMeter::Single(Rc::clone(&counters)),
+            counters,
             extensions: Rc::default(),
             ceiling: None,
-            work: WorkMeter(Rc::from([WorkCounter {
-                local: Rc::new(Cell::new(DEFAULT_WORK_LIMIT)),
-                floor: None,
-                shared,
-            }])),
             region_facts: None,
         }
     }
@@ -524,8 +662,14 @@ impl RenderBudget {
 
     /// Charges work done by an adapter while preparing a render.
     #[doc(hidden)]
+    #[inline]
     pub fn charge_work(&self, amount: usize) -> Result<()> {
         self.work.charge(amount)
+    }
+
+    #[inline]
+    pub(crate) fn has_work_limit(&self) -> bool {
+        !self.work.is_untracked()
     }
 
     // Both handles use the same counters. Intersect their original floors
@@ -1697,22 +1841,12 @@ mod work_meter_tests {
         assert!(combined.charge(2).is_ok());
         let first_atomic = first.0.work.load(Relaxed);
         let second_atomic = second.0.work.load(Relaxed);
-        let locals: Vec<_> = combined
-            .0
-            .iter()
-            .map(|counter| counter.local.get())
-            .collect();
+        let locals = combined.local_remaining_values();
         assert_eq!(second_root.remaining_work(), 0);
         assert!(combined.charge(1).is_err());
         assert_eq!(first.0.work.load(Relaxed), first_atomic);
         assert_eq!(second.0.work.load(Relaxed), second_atomic);
-        assert!(
-            combined
-                .0
-                .iter()
-                .zip(locals)
-                .all(|(counter, before)| counter.local.get() == before)
-        );
+        assert_eq!(combined.local_remaining_values(), locals);
         assert_eq!(first_root.remaining_work(), 8);
     }
 }

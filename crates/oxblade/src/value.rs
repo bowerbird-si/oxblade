@@ -173,6 +173,13 @@ impl Value<'_> {
         &self,
         budget: &crate::engine::RenderBudget,
     ) -> crate::error::Result<()> {
+        if !budget.has_work_limit() {
+            return if self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
+                Ok(())
+            } else {
+                Err(owned_data_depth_error())
+            };
+        }
         self.charge_owned_walk(budget, MAX_OWNED_DATA_DEPTH, true)
     }
 
@@ -180,6 +187,13 @@ impl Value<'_> {
         &self,
         budget: &crate::engine::RenderBudget,
     ) -> crate::error::Result<()> {
+        if !budget.has_work_limit() {
+            return if self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
+                Ok(())
+            } else {
+                Err(owned_data_depth_error())
+            };
+        }
         self.charge_owned_walk(budget, MAX_OWNED_DATA_DEPTH, false)
     }
 
@@ -245,6 +259,9 @@ impl Value<'_> {
         match self {
             Self::List(_) | Self::Map(_) => self.charge_copy(budget),
             Self::Json(serde_json::Value::Object(fields)) => {
+                if !budget.has_work_limit() {
+                    return Ok(());
+                }
                 budget.charge_work(fields.len())?;
                 for key in fields.keys() {
                     budget.charge_work(key.len())?;
@@ -436,6 +453,27 @@ impl<'a> Value<'a> {
                 .underlying()
                 .map_or_else(|| self.clone(), Self::scalar),
             value => value.clone(),
+        }
+    }
+
+    /// Consumes a value and normalizes JSON scalars and underlying objects without cloning owned values.
+    pub(crate) fn into_scalar(self) -> Self {
+        match self {
+            Self::Json(serde_json::Value::Null) => Self::Null,
+            Self::Json(serde_json::Value::Bool(value)) => Self::Bool(*value),
+            Self::Json(serde_json::Value::Number(value)) => value.as_i64().map_or_else(
+                || Self::Float(value.as_f64().unwrap_or(f64::INFINITY)),
+                Self::Int,
+            ),
+            Self::Json(serde_json::Value::String(value)) => Self::string(value.as_str()),
+            Self::Object(object) => {
+                if let Some(inner) = object.underlying() {
+                    inner.scalar()
+                } else {
+                    Self::Object(object)
+                }
+            }
+            value => value,
         }
     }
 

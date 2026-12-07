@@ -297,7 +297,7 @@ impl<'a> Evaluator<'a> {
         register(tree, "", &mut self.aliases);
     }
 
-    fn path_name<'b>(&self, path: &'b [String]) -> std::borrow::Cow<'b, str> {
+    pub(crate) fn path_name<'b>(&self, path: &'b [String]) -> std::borrow::Cow<'b, str> {
         match path {
             [name] if !self.aliases.contains_key(name) => std::borrow::Cow::Borrowed(name),
             _ => std::borrow::Cow::Owned(self.resolve_path(path)),
@@ -544,6 +544,42 @@ impl<'a> Evaluator<'a> {
         Ok(entries)
     }
 
+    pub(crate) fn take_entries(&self, value: Value<'a>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+        value.charge_entries_work(&self.budget)?;
+        let limit = self.expansion_limit();
+        match value {
+            Value::List(values) => {
+                if values.len() > limit {
+                    return Err(expansion_error());
+                }
+                self.charge_expansion(values.len())?;
+                Ok(values
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, item)| (Value::Int(index as i64), item))
+                    .collect())
+            }
+            Value::Map(values) => {
+                if values.len() > limit {
+                    return Err(expansion_error());
+                }
+                self.charge_expansion(values.len())?;
+                Ok(values
+                    .into_iter()
+                    .map(|(key, item)| (Value::string(key), item))
+                    .collect())
+            }
+            other => {
+                let entries = other.entries(limit)?;
+                if matches!(other, Value::Object(_)) {
+                    self.budget.charge_work(entries.len())?;
+                }
+                self.charge_expansion(entries.len())?;
+                Ok(entries)
+            }
+        }
+    }
+
     pub(crate) fn expansion_limit(&self) -> usize {
         if self.shared_budget {
             self.budget.remaining_expansion()
@@ -605,6 +641,57 @@ impl<'a> Evaluator<'a> {
         value: Value<'a>,
         keyed: bool,
     ) -> Result<()> {
+        if let PatternKind::Binding(name) = &pattern.kind {
+            if let Err(error) = value.charge_copy(&self.budget) {
+                value.discard_deep_owned();
+                return Err(error);
+            }
+            self.bind(name.clone(), value, false);
+            return Ok(());
+        }
+        if keyed
+            && let PatternKind::Tuple(items) = &pattern.kind
+            && let [
+                Pattern {
+                    kind: PatternKind::Binding(key_name),
+                    ..
+                },
+                Pattern {
+                    kind: PatternKind::Binding(value_name),
+                    ..
+                },
+            ] = items.as_slice()
+        {
+            if 2 > self.expansion_limit() {
+                key.discard_deep_owned();
+                value.discard_deep_owned();
+                return Err(expansion_error());
+            }
+            if let Err(error) = self.charge_expansion(2) {
+                key.discard_deep_owned();
+                value.discard_deep_owned();
+                return Err(error);
+            }
+            let check = if self.budget.has_work_limit() {
+                self.budget
+                    .charge_work(1)
+                    .and_then(|()| key.charge_copy(&self.budget))
+                    .and_then(|()| value.charge_copy(&self.budget))
+                    .and_then(|()| key.charge_copy(&self.budget))
+                    .and_then(|()| value.charge_copy(&self.budget))
+            } else {
+                key.charge_copy(&self.budget)
+                    .and_then(|()| value.charge_copy(&self.budget))
+            };
+            if let Err(error) = check {
+                key.discard_deep_owned();
+                value.discard_deep_owned();
+                return Err(error);
+            }
+            self.bind(key_name.clone(), key, false);
+            self.bind(value_name.clone(), value, false);
+            return Ok(());
+        }
         let value =
             if keyed && matches!(&pattern.kind, PatternKind::Tuple(items) if items.len() == 2) {
                 Value::List(vec![key, value])
@@ -655,7 +742,7 @@ impl<'a> Evaluator<'a> {
         result.map_err(|error| at(error, expr.span))
     }
 
-    fn check_borrowed_receiver(&self, receiver: &Expr, value: &Value<'a>) -> Result<()> {
+    pub(crate) fn check_borrowed_receiver(&self, receiver: &Expr, value: &Value<'a>) -> Result<()> {
         if self.depth.get() >= 48 {
             return Err(LimitDiagnostic::ExpressionDepth.error(receiver.span));
         }
@@ -676,6 +763,7 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn read_field(
         receiver: &Value<'a>,
         name: &str,
@@ -685,24 +773,35 @@ impl<'a> Evaluator<'a> {
         if nullable && receiver.is_null() {
             return Ok(Value::Null);
         }
-        if let Some(result) = crate::formatting::property(name, receiver) {
+        if matches!(receiver, Value::Object(_))
+            && let Some(result) = crate::formatting::property(name, receiver)
+        {
             return result;
         }
         budget.charge_work(name.len())?;
-        if let Value::Map(fields) = receiver
-            && let Some(value) = fields.get(name)
-        {
-            value.charge_copy(budget)?;
-            return Ok(value.clone());
-        }
-        if let Some(value) = receiver.field(name) {
-            return Ok(value);
-        }
-        if !matches!(receiver.type_name(), "map") && !matches!(receiver, Value::Object(_)) {
-            return Err(fault(format!(
-                "cannot read field `{name}` on {}",
-                receiver.type_name()
-            )));
+        match receiver {
+            Value::Json(serde_json::Value::Object(fields)) => {
+                if let Some(value) = fields.get(name) {
+                    return Ok(Value::Json(value));
+                }
+            }
+            Value::Map(fields) => {
+                if let Some(value) = fields.get(name) {
+                    value.charge_copy(budget)?;
+                    return Ok(value.clone());
+                }
+            }
+            Value::Object(object) => {
+                if let Some(value) = object.field(name) {
+                    return Ok(value);
+                }
+            }
+            _ => {
+                return Err(fault(format!(
+                    "cannot read field `{name}` on {}",
+                    receiver.type_name()
+                )));
+            }
         }
         if nullable {
             return Ok(Value::Null);

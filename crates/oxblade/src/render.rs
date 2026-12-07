@@ -955,12 +955,57 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     LoopKind::For => StructuralLoop::For,
                 };
                 self.loop_event(state, kind_fact, LoopPhase::Enter, placement.loop_open)?;
-                let value = eval.eval(iterable)?;
-                if !self.structural_effects(state.program)
-                    && let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
+                let can_row_output = !self.structural_effects(state.program)
                     && !eval.has_shared_budget()
+                    && self.nesting < 128;
+                if can_row_output
+                    && let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
                     && !eval.has_alias(&row.name)
-                    && self.nesting < 128
+                    && let crate::ast::ExprKind::Path(path) = &iterable.kind
+                {
+                    let name = eval.path_name(path);
+                    if let Some(borrowed) = eval.lookup_ref(&name) {
+                        match &*borrowed {
+                            Value::Json(serde_json::Value::Array(items)) if !items.is_empty() => {
+                                eval.check_borrowed_receiver(iterable, &borrowed)?;
+                                eval.check_expansion(items.len())?;
+                                if self.budget.has_work_limit() {
+                                    self.budget
+                                        .charge_work(name.len())
+                                        .map_err(|error| at(error, iterable.span))?;
+                                }
+                                return self.row_output(
+                                    eval,
+                                    out,
+                                    body,
+                                    &row.output,
+                                    items.iter().map(Value::Json),
+                                );
+                            }
+                            Value::List(items) if !items.is_empty() => {
+                                eval.check_borrowed_receiver(iterable, &borrowed)?;
+                                eval.check_expansion(items.len())?;
+                                if self.budget.has_work_limit() {
+                                    self.budget
+                                        .charge_work(name.len())
+                                        .and_then(|()| borrowed.charge_copy(&self.budget))
+                                        .and_then(|()| borrowed.charge_copy(&self.budget))
+                                        .map_err(|error| at(error, iterable.span))?;
+                                } else {
+                                    borrowed
+                                        .charge_copy(&self.budget)
+                                        .map_err(|error| at(error, iterable.span))?;
+                                }
+                                return self.row_output(eval, out, body, &row.output, items.iter());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let value = eval.eval(iterable)?;
+                if can_row_output
+                    && let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
+                    && !eval.has_alias(&row.name)
                 {
                     match &value {
                         Value::Json(serde_json::Value::Array(items)) if !items.is_empty() => {
@@ -976,18 +1021,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         Value::List(items) if !items.is_empty() => {
                             eval.check_expansion(items.len())?;
                             value.charge_copy(&self.budget)?;
-                            return self.row_output(
-                                eval,
-                                out,
-                                body,
-                                &row.output,
-                                items.iter().cloned(),
-                            );
+                            return self.row_output(eval, out, body, &row.output, items.iter());
                         }
                         _ => {}
                     }
                 }
-                let entries = eval.entries(&value)?;
+                let entries = eval.take_entries(value)?;
                 let count = entries.len();
                 if count == 0
                     && let Some(empty) = empty
@@ -1132,9 +1171,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         out: &mut Buffer,
         body: &[Node],
         ops: &[RowOp],
-        items: impl Iterator<Item = Value<'a>>,
+        items: impl Iterator<Item = impl std::borrow::Borrow<Value<'a>>>,
     ) -> Result<Flow> {
         for item in items {
+            let item = item.borrow();
             eval.charge_iteration()?;
             for op in ops {
                 match op {
@@ -1156,11 +1196,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         self.budget
                             .charge_work(1 + usize::from(field.is_some()))
                             .map_err(|error| at(error, *expression))?;
-                        eval.check_value(&item)
+                        eval.check_value(item)
                             .map_err(|error| at(error, *receiver))?;
                         let result = match field {
-                            None => self.echo(out, *kind, &item),
-                            Some(field) => Evaluator::read_field(&item, field, false, &self.budget)
+                            None => self.echo(out, *kind, item),
+                            Some(field) => Evaluator::read_field(item, field, false, &self.budget)
                                 .and_then(|value| {
                                     eval.check_value(&value)?;
                                     self.echo(out, *kind, &value)
