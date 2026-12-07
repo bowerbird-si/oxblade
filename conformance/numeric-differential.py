@@ -42,7 +42,7 @@ BODIES = {
     "arithmetic": '{{ $x + $y }}|{{ $x - $y }}|{{ $x * $y }}',
     "division": '{{ $x / $y }}|{{ X_MOD % Y_MOD }}',
     "rounding": '{{ floor($x / $y) }}|{{ ceil($x / $y) }}|{{ round($x + $y, 1) }}',
-    "comparison": '{{ $x <=> $y }}|{{ $x < $y }}|{{ $x <= $y }}|{{ $x > $y }}|{{ $x >= $y }}|{{ $x == $y }}|{{ $x != $y }}|{{ $x === $y }}',
+    "comparison": '{{ X_CMP <=> Y_CMP }}|{{ X_CMP < Y_CMP }}|{{ X_CMP <= Y_CMP }}|{{ X_CMP > Y_CMP }}|{{ X_CMP >= Y_CMP }}|{{ $x == $y }}|{{ $x != $y }}|{{ $x === $y }}',
     "match": '{{ floor(match($flag) {true => +$x, default => 1.5}) }}',
     "ternary": '{{ ceil($flag ? +$x : 1.5) }}|{{ abs($flag ? 2 : 1.5) }}',
     "coalesce": '{{ floor((+$x) ?? 1.5) }}|{{ ($flag ? +$x : null) ?? 1.5 }}',
@@ -137,8 +137,15 @@ def cases(seed, matrix_only=False):
                     # their diagnostics or silently dropping any generated case.
                     x_value, y_value = Decimal(xs[x]), Decimal(ys[y])
                     x_whole, y_whole = x_value == int(x_value), y_value == int(y_value)
+                    # Untyped caller inputs may hold PHP objects, so ordering
+                    # operators require proven-plain operands (#123). Keep raw
+                    # $x/$y for typed profiles and for == / != / ===.
+                    x_cmp = "(+$x)" if profile == "untyped" else "$x"
+                    y_cmp = "(+$y)" if profile == "untyped" else "$y"
                     snippet = (body.replace("X_MOD", "$x" if x_whole else "(int)$x")
                                .replace("Y_MOD", "$y" if y_whole else "(int)$y")
+                               .replace("X_CMP", x_cmp)
+                               .replace("Y_CMP", y_cmp)
                                .replace("TRUNCATE_N", "" if x_whole else "$n = (int)$n; "))
                     yield {
                         "profile": profile,

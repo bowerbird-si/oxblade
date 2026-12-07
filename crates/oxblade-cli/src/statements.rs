@@ -1448,7 +1448,21 @@ impl Translator<'_> {
     fn if_statement(&mut self, node: &If<'_>, depth: usize) -> Result<String> {
         let arms = if_arms(node);
         let top_level = depth == 1 && !self.nested_scope;
-        let hoisted = definite_if_assignments(&arms, top_level)
+        let plain = definite_if_assignments(&arms, false);
+        let mut candidates = plain.clone();
+        if top_level {
+            let legacy_escapes = &self.widening.borrow().legacy_escapes;
+            for var in definite_if_assignments(&arms, true) {
+                if !plain.contains(&var)
+                    && (legacy_escapes.contains(&var)
+                        || (!self.wp72() && self.escaped.contains(&var)))
+                {
+                    continue;
+                }
+                candidates.insert(var);
+            }
+        }
+        let hoisted = candidates
             .difference(&self.declared)
             .cloned()
             .collect::<Vec<_>>();

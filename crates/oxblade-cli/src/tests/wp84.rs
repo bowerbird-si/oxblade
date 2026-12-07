@@ -511,6 +511,98 @@ fn issue_98_simple_php_assignment_blocks_convert_and_render() {
 }
 
 #[test]
+fn issue_98_exhaustive_if_else_coalesce_does_not_clobber_escaped_assignment() {
+    // Scenario A (plain template, wp72 enabled): earlier conditional opaque assignment puts
+    // `title` into `legacy_escapes`; the later exhaustive if/else with `??=` must not hoist
+    // `let mut title: Any = title ?? None;` and must stay pending.
+    for scenario_a in [
+        "@if ($pre) @php $title = $obj; @endphp @endif\n\
+         @php if ($cond) { $title ??= 'Heimdall'; } else { $title = 'Other'; } @endphp{{ $title }}",
+        "@if ($pre) @php $title = $obj; @endphp @endif\n\
+         @php if ($cond) { $title ??= 'Heimdall'; } else { $title = 'Other'; } $out = $title; @endphp{{ $out }}",
+    ] {
+        let (output, report, _) =
+            migration::migrate(scenario_a, "scenario_a.blade.php", &Config::default());
+        assert!(!report.object_fallback, "{scenario_a} -> {output}");
+        assert_eq!(report.pending, 1, "{scenario_a} -> {output}");
+        assert!(
+            !output.contains("let mut title: Any = title ?? None;"),
+            "{scenario_a} -> {output}"
+        );
+    }
+
+    // Scenario B (object-bearing template, !wp72): without a downstream read of `$title`,
+    // skipping coalesce-only hoisting leaves the if/else pending instead of clobbering the
+    // earlier escaped conditional assignment.
+    let scenario_b_pending = "@php $c = collect([]); @endphp\n\
+        @if ($pre) @php $title = $obj; @endphp @endif\n\
+        @php if ($cond) { $title ??= 'Heimdall'; } else { $title = 'Other'; } @endphp";
+    let (output, report, _) = migration::migrate(
+        scenario_b_pending,
+        "scenario_b_pending.blade.php",
+        &Config::default(),
+    );
+    assert!(report.object_fallback, "{output}");
+    assert_eq!(report.pending, 1, "{output}");
+    assert!(
+        !output.contains("let mut title: Any = title ?? None;"),
+        "{output}"
+    );
+
+    // Scenario B with a trailing `{{ $title }}`: skipping coalesce-only hoisting in Pass 1 lets
+    // `{{ $title }}` hoist `_oxblade_local_title` so Pass 2 preserves the escaped assignment.
+    let scenario_b_trailing = "@php $c = collect([]); @endphp\n\
+        @if ($pre) @php $title = $obj; @endphp @endif\n\
+        @php if ($cond) { $title ??= 'Heimdall'; } else { $title = 'Other'; } @endphp{{ $title }}";
+    let (output, report, _) = migration::migrate(
+        scenario_b_trailing,
+        "scenario_b_trailing.blade.php",
+        &Config::default(),
+    );
+    assert!(report.object_fallback, "{output}");
+    assert_eq!(report.pending, 0, "{output}");
+    assert!(
+        !output.contains("let mut title: Any = title ?? None;"),
+        "{output}"
+    );
+    assert!(output.contains("_oxblade_local_title"), "{output}");
+    let env = Environment::builder(MemoryLoader::new().view("page", output)).build();
+    assert_eq!(
+        env.render_json(
+            "page",
+            &serde_json::json!({ "pre": true, "cond": true, "obj": "FromPre" })
+        )
+        .unwrap()
+        .trim(),
+        "FromPre"
+    );
+    assert_eq!(
+        env.render_json(
+            "page",
+            &serde_json::json!({ "pre": false, "cond": true, "title": "Caller" })
+        )
+        .unwrap()
+        .trim(),
+        "Caller"
+    );
+    assert_eq!(
+        env.render_json("page", &serde_json::json!({ "pre": false, "cond": true }))
+            .unwrap()
+            .trim(),
+        "Heimdall"
+    );
+    assert_eq!(
+        env.render_json(
+            "page",
+            &serde_json::json!({ "pre": true, "cond": false, "obj": "FromPre" })
+        )
+        .unwrap()
+        .trim(),
+        "Other"
+    );
+}
+
+#[test]
 fn issue_98_html_builder_chains_use_dedicated_pending_category() {
     for input in [
         "{{ html()->form('POST', '/items')->open() }}",
