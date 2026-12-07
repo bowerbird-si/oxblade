@@ -65,7 +65,6 @@ impl CallLimits<'_> {
     #[inline]
     pub(crate) fn equal_text(self, a: &str, b: &str) -> Result<bool> {
         if a.len() != b.len() {
-            self.charge_work(1)?;
             return Ok(false);
         }
         if !self.has_work_limit() {

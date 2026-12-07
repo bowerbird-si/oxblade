@@ -80,7 +80,8 @@ pub(super) fn run<'a>(
     receiver: &Value<'a>,
     args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
-    if is_list(receiver)
+    if !args.1.has_work_limit()
+        && is_list(receiver)
         && matches!(name, "sort" | "sort_desc" | "sort_by" | "sort_by_desc")
         && !(name == "sort" && args.has_closure(0))
     {
@@ -440,13 +441,13 @@ fn sort<'a>(
         "sort_by" | "sort_by_desc" => {
             regular(args, 1)?;
             let descending = descending || args.bool(2, false)?;
-            let selectors = if !args.has_closure(0) && args.is_list_arg(0) {
+            let selectors = if !args.has_closure(0) && args.is_list_arg(0)? {
                 Some(sort_selectors(&args.value(0)?, descending, limits)?)
             } else {
                 None
             };
             input = match selectors.as_deref() {
-                None if !args.has_closure(0) => {
+                None if !args.has_closure(0) && !limits.has_work_limit() => {
                     if input.is_empty() {
                         input
                     } else {
@@ -919,7 +920,7 @@ fn sort_list<'a>(
         "sort_by" | "sort_by_desc" => {
             regular(args, 1)?;
             let descending = name == "sort_by_desc" || args.bool(2, false)?;
-            if !args.has_closure(0) && args.is_list_arg(0) {
+            if !args.has_closure(0) && args.is_list_arg(0)? {
                 let selectors = sort_selectors(&args.value(0)?, descending, limits)?;
                 if len == 0 {
                     return Ok(Value::List(Vec::new()));

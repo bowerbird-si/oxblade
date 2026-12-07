@@ -274,7 +274,13 @@ impl<'p> CompiledPath<'p> {
         limits: CallLimits<'_>,
     ) -> Result<Option<Value<'a>>> {
         match self {
-            Self::SimpleField(field) => get_simple_field(value, field, limits),
+            Self::SimpleField(field) if !limits.has_work_limit() => {
+                get_simple_field(value, field, limits)
+            }
+            Self::SimpleField(field) => {
+                limits.charge_work(field.len())?;
+                data_get_path(value, &[*field], depth, limits, false)
+            }
             Self::Segments(segments) => {
                 if limits.has_work_limit() {
                     let path_len = segments
@@ -666,8 +672,12 @@ impl<'a, 'c> Args<'a, 'c, '_> {
         }
     }
 
-    pub(super) fn is_list_arg(&self, i: usize) -> bool {
-        matches!(self.0.get(i), Some(Arg::Value(v)) if is_list(unwrapped(v)))
+    pub(super) fn is_list_arg(&self, i: usize) -> Result<bool> {
+        if self.1.has_work_limit() {
+            Ok(is_list(&self.value(i)?))
+        } else {
+            Ok(matches!(self.0.get(i), Some(Arg::Value(v)) if is_list(unwrapped(v))))
+        }
     }
 
     pub(super) fn selector_key(&self, i: usize) -> Result<Option<Cow<'_, str>>> {

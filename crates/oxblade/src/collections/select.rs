@@ -216,7 +216,7 @@ pub(super) fn run<'a>(
         }
         _ => {}
     }
-    if is_list(receiver) {
+    if !limits.has_work_limit() && is_list(receiver) {
         match name {
             "filter" | "where_by" => return filter_list(receiver, args),
             "where" | "where_strict" if !args.has_closure(0) => {

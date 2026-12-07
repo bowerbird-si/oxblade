@@ -959,6 +959,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     && !eval.has_shared_budget()
                     && self.nesting < 128;
                 if can_row_output
+                    && !self.budget.has_work_limit()
                     && let Some(row) = state.rows.and_then(|rows| rows.get(&node.span))
                     && !eval.has_alias(&row.name)
                     && let crate::ast::ExprKind::Path(path) = &iterable.kind
@@ -969,11 +970,6 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                             Value::Json(serde_json::Value::Array(items)) if !items.is_empty() => {
                                 eval.check_borrowed_receiver(iterable, &borrowed)?;
                                 eval.check_expansion(items.len())?;
-                                if self.budget.has_work_limit() {
-                                    self.budget
-                                        .charge_work(name.len())
-                                        .map_err(|error| at(error, iterable.span))?;
-                                }
                                 return self.row_output(
                                     eval,
                                     out,
@@ -985,17 +981,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                             Value::List(items) if !items.is_empty() => {
                                 eval.check_borrowed_receiver(iterable, &borrowed)?;
                                 eval.check_expansion(items.len())?;
-                                if self.budget.has_work_limit() {
-                                    self.budget
-                                        .charge_work(name.len())
-                                        .and_then(|()| borrowed.charge_copy(&self.budget))
-                                        .and_then(|()| borrowed.charge_copy(&self.budget))
-                                        .map_err(|error| at(error, iterable.span))?;
-                                } else {
-                                    borrowed
-                                        .charge_copy(&self.budget)
-                                        .map_err(|error| at(error, iterable.span))?;
-                                }
+                                borrowed
+                                    .charge_copy(&self.budget)
+                                    .map_err(|error| at(error, iterable.span))?;
                                 return self.row_output(eval, out, body, &row.output, items.iter());
                             }
                             _ => {}

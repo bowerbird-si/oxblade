@@ -1269,7 +1269,6 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
     let started = Instant::now();
     assert_eq!(unlimited.render_json("page", &source).unwrap(), "");
     let self_eq_elapsed = started.elapsed();
-    eprintln!("issue-113 unlimited 100k x 1MiB self-eq: {self_eq_elapsed:?}");
     assert!(
         self_eq_elapsed < Duration::from_secs(5),
         "100k self-comparisons of a 1 MiB string took {self_eq_elapsed:?}"
@@ -1287,7 +1286,6 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
         let started = Instant::now();
         let error = limited.render_json("page", &source).unwrap_err();
         let elapsed = started.elapsed();
-        eprintln!("issue-113 {label} 1MiB self-eq: {elapsed:?}");
         work_error(label, error.clone());
         assert_eq!(error.limit_kind(), Some(LimitKind::Work), "{label}");
         assert!(
@@ -1304,7 +1302,6 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
     let started = Instant::now();
     assert_eq!(unlimited_distinct.render_json("page", &source).unwrap(), "");
     let distinct_elapsed = started.elapsed();
-    eprintln!("issue-113 unlimited 200 x 1MiB distinct-eq: {distinct_elapsed:?}");
     assert!(
         distinct_elapsed < Duration::from_secs(1),
         "200 distinct 1 MiB comparisons took {distinct_elapsed:?}"
@@ -1318,7 +1315,6 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
         let started = Instant::now();
         let error = limited_distinct.render_json("page", &source).unwrap_err();
         let elapsed = started.elapsed();
-        eprintln!("issue-113 {label} distinct-eq: {elapsed:?}");
         work_error(label, error.clone());
         assert_eq!(error.limit_kind(), Some(LimitKind::Work), "{label}");
         assert!(

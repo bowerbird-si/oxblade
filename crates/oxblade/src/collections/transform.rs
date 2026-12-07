@@ -15,7 +15,7 @@ pub(super) fn run<'a>(
         _ => {}
     }
     let limits = args.1;
-    if name == "group_by" && is_list(receiver) {
+    if !limits.has_work_limit() && name == "group_by" && is_list(receiver) {
         return group_by_list(receiver, args);
     }
     let input = rows(receiver, limits)?;
@@ -108,7 +108,7 @@ pub(super) fn run<'a>(
         }
         "key_by" => {
             let mut out = map();
-            if !args.has_closure(0) && !input.is_empty() {
+            if !limits.has_work_limit() && !args.has_closure(0) && !input.is_empty() {
                 let depth = limits.data_depth();
                 let selector_key = args.selector_key(0)?;
                 let compiled = selector_key.as_deref().map(CompiledPath::compile);
@@ -132,7 +132,7 @@ pub(super) fn run<'a>(
         }
         "group_by" => {
             let preserve = args.bool(1, false)?;
-            if !args.has_closure(0) && args.is_list_arg(0) {
+            if !args.has_closure(0) && args.is_list_arg(0)? {
                 group_paths(
                     &input,
                     &values(&args.value(0)?, limits)?,
@@ -140,7 +140,7 @@ pub(super) fn run<'a>(
                     args.1.data_depth(),
                     limits,
                 )?
-            } else if !args.has_closure(0) && !input.is_empty() {
+            } else if !limits.has_work_limit() && !args.has_closure(0) && !input.is_empty() {
                 let depth = limits.data_depth();
                 let selector_key = args.selector_key(0)?;
                 let compiled = selector_key.as_deref().map(CompiledPath::compile);
@@ -167,7 +167,7 @@ pub(super) fn run<'a>(
         }
         "count_by" => {
             let mut counts = indexmap::IndexMap::<String, usize>::new();
-            if !args.has_closure(0) && !input.is_empty() {
+            if !limits.has_work_limit() && !args.has_closure(0) && !input.is_empty() {
                 let depth = limits.data_depth();
                 let selector_key = args.selector_key(0)?;
                 let compiled = selector_key.as_deref().map(CompiledPath::compile);
@@ -570,7 +570,7 @@ fn push_group_value<'a>(
 fn group_by_list<'a>(receiver: &Value<'a>, args: &mut Args<'a, '_, '_>) -> Result<Value<'a>> {
     let limits = args.1;
     let _preserve = args.bool(1, false)?;
-    if !args.has_closure(0) && args.is_list_arg(0) {
+    if !args.has_closure(0) && args.is_list_arg(0)? {
         let input = rows(receiver, limits)?;
         return group_paths(
             &input,

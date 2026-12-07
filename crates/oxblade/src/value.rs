@@ -169,16 +169,54 @@ impl Value<'_> {
         }
     }
 
+    fn check_owned_untracked(&self, remaining: usize) -> crate::error::Result<()> {
+        match self {
+            Self::List(items) => {
+                let next = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                for item in items {
+                    item.check_owned_untracked(next)?;
+                }
+                Ok(())
+            }
+            Self::Map(fields) => {
+                let next = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                for value in fields.values() {
+                    value.check_owned_untracked(next)?;
+                }
+                Ok(())
+            }
+            Self::Object(object) => {
+                if let Some(any) = object.as_any() {
+                    if let Some(rejected) = any.downcast_ref::<RejectedOwnedData>() {
+                        return Err(rejected.0.clone());
+                    }
+                    if let Some(bag) = any.downcast_ref::<crate::attributes::AttributeBag>()
+                        && !bag.depth_within(remaining)
+                    {
+                        return Err(owned_data_depth_error());
+                    }
+                    if let Some(bag) = any.downcast_ref::<crate::render::components::Bag>()
+                        && !bag.0.depth_within(remaining)
+                    {
+                        return Err(owned_data_depth_error());
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn charge_copy(
         &self,
         budget: &crate::engine::RenderBudget,
     ) -> crate::error::Result<()> {
         if !budget.has_work_limit() {
-            return if self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
-                Ok(())
-            } else {
-                Err(owned_data_depth_error())
-            };
+            return self.check_owned_untracked(MAX_OWNED_DATA_DEPTH);
         }
         self.charge_owned_walk(budget, MAX_OWNED_DATA_DEPTH, true)
     }
@@ -188,11 +226,7 @@ impl Value<'_> {
         budget: &crate::engine::RenderBudget,
     ) -> crate::error::Result<()> {
         if !budget.has_work_limit() {
-            return if self.owned_depth_within(MAX_OWNED_DATA_DEPTH) {
-                Ok(())
-            } else {
-                Err(owned_data_depth_error())
-            };
+            return self.check_owned_untracked(MAX_OWNED_DATA_DEPTH);
         }
         self.charge_owned_walk(budget, MAX_OWNED_DATA_DEPTH, false)
     }
