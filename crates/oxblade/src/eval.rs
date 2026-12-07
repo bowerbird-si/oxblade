@@ -1040,7 +1040,8 @@ impl<'a> Evaluator<'a> {
                     return parse_number(&value, args);
                 }
                 let operands = self.arguments(&args.values)?;
-                if let Some(bag) = crate::render::components::Bag::extract(&value)
+                if !self.services.attribute_bag_methods.is_empty()
+                    && let Some(bag) = crate::render::components::Bag::extract(&value)
                     && !crate::render::components::is_native_attribute_bag_method(name)
                 {
                     return self.attribute_bag_extension_method(bag, name, args, &operands);

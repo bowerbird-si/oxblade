@@ -268,81 +268,111 @@ fn non_bags_cross_env_isolation_and_direct_object_method_never_leak_extensions()
     assert!(env_a.render_str("{{ map.tag() }}", data).is_err());
     assert_eq!(calls_a.load(Ordering::SeqCst), 0);
 
-    // Capture a bag constructed inside env_a and pass it into env_b and env_plain.
-    let captured = Arc::new(std::sync::Mutex::new(None::<AttributeBag>));
-    let slot = Arc::clone(&captured);
-    let env_capture = Environment::builder(
-        MemoryLoader::new().view("components.box", "{{ capture(attributes) }}"),
-    )
+    // Pass a live component Bag produced inside env_a (carrying env_a's wide BagLimits)
+    // directly into env_b (B's handler + B's tight budget) and env_plain (no registration).
+    let cb_render = Arc::clone(&calls_b);
+    let env_b_render = Arc::new(
+        Environment::builder(
+            MemoryLoader::new()
+                .view("tag", "{{ bag.tag() }}")
+                .view("render_it", "{{ bag.render_it() }}"),
+        )
+        .attribute_bag_method(AttributeBagMethod::new(
+            "tag",
+            str_sig(vec![], TypeDesc::String),
+            move |_, _, _| {
+                cb_render.fetch_add(1, Ordering::SeqCst);
+                Ok(Value::string("from-B"))
+            },
+        ))
+        .unwrap()
+        .attribute_bag_method(AttributeBagMethod::new(
+            "render_it",
+            str_sig(vec![], TypeDesc::Html),
+            |bag, _, ctx| {
+                let (k, v) = bag.all().first().unwrap();
+                ctx.render_entry(k, v)
+                    .map(|h| Value::html(h.as_str().to_owned()))
+            },
+        ))
+        .unwrap()
+        .build(),
+    );
+    let env_plain_arc = Arc::new(env_plain);
+    let env_b_for_helper = Arc::clone(&env_b_render);
+    let env_plain_for_helper = Arc::clone(&env_plain_arc);
+    let ca_bridge = Arc::clone(&calls_a);
+    let env_bridge = Environment::builder(MemoryLoader::new().view(
+        "components.box",
+        "{{ attributes.tag() }}|{{ forward_to_b(attributes) }}",
+    ))
     .attribute_bag_method(AttributeBagMethod::new(
         "tag",
         str_sig(vec![], TypeDesc::String),
-        |_, _, _| Ok(Value::string("from-capture")),
+        move |_, _, _| {
+            ca_bridge.fetch_add(1, Ordering::SeqCst);
+            Ok(Value::string("from-A"))
+        },
     ))
     .unwrap()
     .helper(
-        "capture",
+        "forward_to_b",
         Arc::new(move |args| {
-            let bag = args[0].as_any_bag_for_test().expect("expected native bag");
-            *slot.lock().unwrap() = Some(bag);
-            Ok(Value::Null)
+            let mut forwarded = ValueMap::new();
+            forwarded.insert("bag".into(), args[0].clone());
+            let from_b = env_b_for_helper.render("tag", forwarded.clone())?;
+            // Env B enforces B's active budget (not env_a's wide BagLimits on the live Bag).
+            let tight_b = RequestContext {
+                budget: Some(RenderBudget::new(Limits {
+                    output: 2,
+                    ..Limits::default()
+                })),
+                ..RequestContext::default()
+            };
+            let limit_err = env_b_for_helper
+                .render_layers("render_it", [forwarded.clone()], &tight_b, None)
+                .unwrap_err();
+            assert_eq!(
+                limit_err.kind,
+                ErrorKind::Limit,
+                "env B must enforce B's active budget on a bag from env A: {limit_err}"
+            );
+            // Env without the registration reports ordinary unknown-method error.
+            let plain_err = env_plain_for_helper
+                .render_str("{{ bag.tag() }}", forwarded)
+                .unwrap_err();
+            assert!(
+                plain_err
+                    .to_string()
+                    .contains("invalid attribute bag method `tag`"),
+                "unexpected plain-env error: {plain_err}"
+            );
+            Ok(Value::string(from_b))
         }),
     )
     .build();
-    let _ = env_capture;
-
-    // Directly pass an AttributeBag from env_a's context into env_b and env_plain.
-    let mut bag_data = ValueMap::new();
-    let bag = AttributeBag::new(Attributes::from([(
-        "id".into(),
-        AttributeValue::Text("x".into()),
-    )]));
-    bag_data.insert("bag".into(), Value::object(bag.clone()));
 
     assert_eq!(
-        env_a
-            .render_str("{{ bag.tag() }}", bag_data.clone())
+        env_bridge
+            .render_str(r#"<x-box id="x" />"#, ValueMap::new())
             .unwrap(),
-        "from-A"
-    );
-    assert_eq!(
-        env_b
-            .render_str("{{ bag.tag() }}", bag_data.clone())
-            .unwrap(),
-        "from-B"
+        "from-A|from-B"
     );
     assert_eq!(calls_a.load(Ordering::SeqCst), 1);
     assert_eq!(calls_b.load(Ordering::SeqCst), 1);
 
-    let err = env_plain
-        .render_str("{{ bag.tag() }}", bag_data)
-        .unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("invalid attribute bag method `tag`"),
-        "unexpected error: {err}"
-    );
-
     // Direct Object::method outside evaluation never dispatches extensions.
+    let bag = AttributeBag::new(Attributes::from([(
+        "id".into(),
+        AttributeValue::Text("x".into()),
+    )]));
     let obj_err = bag.method("tag", vec![]).unwrap().unwrap_err();
     assert!(
         obj_err
             .to_string()
             .contains("invalid attribute bag method `tag`")
     );
-}
-
-trait TestBagExt {
-    fn as_any_bag_for_test(&self) -> Option<AttributeBag>;
-}
-
-impl TestBagExt for Value<'_> {
-    fn as_any_bag_for_test(&self) -> Option<AttributeBag> {
-        let Value::Object(obj) = self else {
-            return None;
-        };
-        obj.as_any()?.downcast_ref::<AttributeBag>().cloned()
-    }
+    let _ = env_b;
 }
 
 #[test]
@@ -354,7 +384,8 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
         MemoryLoader::new()
             .view("has_k", "{{ bag.has('k') }}")
             .view("missing_ext", "{{ bag.missing_ext() }}")
-            .view("custom", "{{ bag.long_custom_name() }}"),
+            .view("custom", "{{ bag.long_custom_name() }}")
+            .view("absent_same_len", "{{ bag.absent_same_len0() }}"),
     )
     .attribute_bag_method(AttributeBagMethod::new(
         "long_custom_name",
@@ -372,7 +403,8 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
         MemoryLoader::new()
             .view("has_k", "{{ bag.has('k') }}")
             .view("missing_ext", "{{ bag.missing_ext() }}")
-            .view("custom", "{{ bag.long_custom_name() }}"),
+            .view("custom", "{{ bag.long_custom_name() }}")
+            .view("absent_same_len", "{{ bag.absent_same_len0() }}"),
     )
     .build();
 
@@ -482,6 +514,25 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
+    // Same-length absent method also fails at probe with ErrorKind::Limit (never unknown-method).
+    let b_starve_miss = RenderBudget::new(Limits::default())
+        .with_work_limit(pre_probe_work + "absent_same_len0".len());
+    let err = render_req(
+        &env,
+        "absent_same_len",
+        data.clone(),
+        &RequestContext {
+            budget: Some(b_starve_miss),
+            ..RequestContext::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::Limit,
+        "expected limit error on absent-method probe: {err}"
+    );
+
     // Exact budget for pre_probe + probe (1 + 16) -> fails at dispatch (+1) before callback!
     let b_starve_dispatch = RenderBudget::new(Limits::default())
         .with_work_limit(pre_probe_work + 1 + "long_custom_name".len());
@@ -571,8 +622,42 @@ fn runtime_validates_args_trust_semantics_and_render_entry_edge_cases() {
                         ctx.render_entry("bad name", &AttributeValue::Text("x".into()))?
                     }
                     "array" => {
-                        ctx.render_entry("data-a", &AttributeValue::Array(Attributes::new()))?
+                        let mut big = Attributes::new();
+                        for i in 0..200 {
+                            big.insert(format!("k{i}"), AttributeValue::Integer(i));
+                        }
+                        ctx.render_entry("data-a", &AttributeValue::Array(big))?
                     }
+                    "prepended_true" => ctx.render_entry(
+                        "wire:navigate",
+                        &AttributeValue::Prepended(Box::new(AttributeValue::Bool(true))),
+                    )?,
+                    "prepended_false" => ctx.render_entry(
+                        "disabled",
+                        &AttributeValue::Prepended(Box::new(AttributeValue::Bool(false))),
+                    )?,
+                    "prepended_null" => ctx.render_entry(
+                        "id",
+                        &AttributeValue::Prepended(Box::new(AttributeValue::Null)),
+                    )?,
+                    "prepended_text" => ctx.render_entry(
+                        "data-p",
+                        &AttributeValue::Prepended(Box::new(AttributeValue::Text("hi".into()))),
+                    )?,
+                    "escapable_true" => ctx.render_entry(
+                        "data-e",
+                        &AttributeValue::Escapable {
+                            text: "  a&b\"'c  ".into(),
+                            escape: true,
+                        },
+                    )?,
+                    "escapable_padded" => ctx.render_entry(
+                        "data-e",
+                        &AttributeValue::Escapable {
+                            text: format!("{}x\"y{}", " ".repeat(4096), " ".repeat(4096)),
+                            escape: true,
+                        },
+                    )?,
                     "deep_prepended" => {
                         let mut v = AttributeValue::Text("leaf".into());
                         for _ in 0..200 {
@@ -675,6 +760,124 @@ fn runtime_validates_args_trust_semantics_and_render_entry_edge_cases() {
         env.render_str("{{ bag.render_cases('quoted') }}", data.clone())
             .unwrap(),
         r#"data-q="a &quot;b&quot;""#
+    );
+    // Prepended and Escapable parity with AttributeBag::to_html.
+    for (case, key, attr) in [
+        (
+            "prepended_true",
+            "wire:navigate",
+            AttributeValue::Prepended(Box::new(AttributeValue::Bool(true))),
+        ),
+        (
+            "prepended_false",
+            "disabled",
+            AttributeValue::Prepended(Box::new(AttributeValue::Bool(false))),
+        ),
+        (
+            "prepended_null",
+            "id",
+            AttributeValue::Prepended(Box::new(AttributeValue::Null)),
+        ),
+        (
+            "prepended_text",
+            "data-p",
+            AttributeValue::Prepended(Box::new(AttributeValue::Text("hi".into()))),
+        ),
+        (
+            "escapable_true",
+            "data-e",
+            AttributeValue::Escapable {
+                text: "  a&b\"'c  ".into(),
+                escape: true,
+            },
+        ),
+    ] {
+        let expected = AttributeBag::new(Attributes::from([(key.into(), attr)]))
+            .to_html()
+            .unwrap();
+        assert_eq!(
+            env.render_str(
+                &format!("{{{{ bag.render_cases('{case}') }}}}"),
+                data.clone()
+            )
+            .unwrap(),
+            expected,
+            "render_entry must match AttributeBag::to_html for {case}"
+        );
+    }
+    assert_eq!(
+        env.render_str("{{ bag.render_cases('escapable_padded') }}", data.clone())
+            .unwrap(),
+        r#"data-e="x&quot;y""#
+    );
+    // Whitespace-padded Escapable rejects tightly bounded output without over-allocating.
+    let env_padded = Environment::builder(
+        MemoryLoader::new().view("p", "{{ bag.render_cases('escapable_padded') }}"),
+    )
+    .attribute_bag_method(AttributeBagMethod::new(
+        "render_cases",
+        str_sig(vec![TypeDesc::String], TypeDesc::Html),
+        |_, _, ctx| {
+            ctx.render_entry(
+                "data-e",
+                &AttributeValue::Escapable {
+                    text: format!("{}x\"y{}", " ".repeat(4096), " ".repeat(4096)),
+                    escape: true,
+                },
+            )
+            .map(|h| Value::html(h.as_str().to_owned()))
+        },
+    ))
+    .unwrap()
+    .build();
+    let err = env_padded
+        .render_layers(
+            "p",
+            [data.clone()],
+            &RequestContext {
+                budget: Some(RenderBudget::new(Limits {
+                    output: 12,
+                    ..Limits::default()
+                })),
+                ..RequestContext::default()
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit);
+    // Deep Prepended charges work as it descends before hitting the depth cap.
+    let deep_env = Environment::builder(MemoryLoader::new().view("d", "{{ bag.deep() }}"))
+        .attribute_bag_method(AttributeBagMethod::new(
+            "deep",
+            str_sig(vec![], TypeDesc::Html),
+            |_, _, ctx| {
+                let mut v = AttributeValue::Text("leaf".into());
+                for _ in 0..200 {
+                    v = AttributeValue::Prepended(Box::new(v));
+                }
+                ctx.render_entry("data-p", &v)
+                    .map(|h| Value::html(h.as_str().to_owned()))
+            },
+        ))
+        .unwrap()
+        .build();
+    let deep_budget = RenderBudget::new(Limits::default()).with_work_limit(10_000);
+    assert!(
+        deep_env
+            .render_layers(
+                "d",
+                [data.clone()],
+                &RequestContext {
+                    budget: Some(deep_budget.clone()),
+                    ..RequestContext::default()
+                },
+                None,
+            )
+            .is_err()
+    );
+    assert!(
+        10_000 - deep_budget.remaining_work() >= 128,
+        "deep Prepended traversal must meter visited wrappers"
     );
     assert!(
         env.render_str("{{ bag.render_cases('bad_name') }}", data.clone())
@@ -802,6 +1005,145 @@ fn checker_validates_registered_bag_methods_without_executing_callbacks() {
             .any(|d| d.kind == DiagnosticKind::Error && d.code == "unknown-method"),
         "expected unknown-method when unconfigured, got: {:#?}",
         absent.diagnostics
+    );
+
+    // Parity checker cases: variadic has/has_any/missing, mixed integer+string only_props/except_props, None prefixes.
+    let parity_ok = check_src(
+        "{{ attributes.has('id', 'data-x') }}\
+         {{ attributes.has_any('a', 'b') }}\
+         {{ attributes.missing('a', 'b') }}\
+         {{ attributes.only_props({[0]: 'fooBar', 'dataX': 'default'}) }}\
+         {{ attributes.except_props({[0]: 'fooBar', 'dataX': 'default'}) }}\
+         {{ attributes.where_starts_with(None).where_doesnt_start_with(None).that_start_with(None) }}",
+        true,
+    );
+    let parity_errors: Vec<_> = parity_ok
+        .diagnostics
+        .iter()
+        .filter(|d| d.kind == DiagnosticKind::Error)
+        .collect();
+    assert!(
+        parity_errors.is_empty(),
+        "expected no parity checker errors, got: {parity_errors:#?}"
+    );
+
+    // Variadic has with list as first arg must be rejected by checker (matches runtime).
+    let bad_variadic = check_src("{{ attributes.has(['id'], 'data-x') }}", true);
+    assert!(
+        bad_variadic
+            .diagnostics
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::Error && d.code == "argument-type"),
+        "expected argument-type for has(['id'], 'data-x'), got: {:#?}",
+        bad_variadic.diagnostics
+    );
+
+    // Nominal TypeDesc::Ref("oxblade::attributes::AttributeBag") cannot hijack bag extensions via checker.methods.
+    let mut sources = SourceMap::new();
+    let parsed = env
+        .parse_source(
+            &Source::new("nominal.blade.html", "{{ fake.wire('model') }}"),
+            &mut sources,
+        )
+        .unwrap();
+    let mut checker = Checker::new(&types, &sources, &());
+    env.configure_checker(&mut checker);
+    let mut scope = Scope::new();
+    scope.insert(
+        "fake".into(),
+        TypeDesc::Ref("oxblade::attributes::AttributeBag"),
+    );
+    let nominal = checker.check(&parsed.template, &scope);
+    assert!(
+        nominal
+            .diagnostics
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::Error && d.code == "unknown-method"),
+        "nominal Ref matching ATTRIBUTE_BAG_RECEIVER must not dispatch bag extensions: {:#?}",
+        nominal.diagnostics
+    );
+}
+
+#[test]
+fn compiled_program_cache_is_shared_across_environments_with_different_bag_methods() {
+    use std::{collections::HashMap, sync::Mutex};
+
+    use oxblade::{
+        compile::Program,
+        loader::{CompileConfig, Loader},
+        span::FileId,
+    };
+
+    type CacheMap = HashMap<(String, FileId, CompileConfig), Arc<Program>>;
+
+    #[derive(Clone, Default)]
+    struct SharedCacheLoader {
+        inner: MemoryLoader,
+        compiles: Arc<AtomicUsize>,
+        programs: Arc<Mutex<CacheMap>>,
+    }
+
+    impl Loader for SharedCacheLoader {
+        fn load(&self, name: &str) -> oxblade::error::Result<Source> {
+            self.inner.load(name)
+        }
+
+        fn compile_with_config(
+            &self,
+            source: &Source,
+            file: FileId,
+            config: &CompileConfig,
+            compile: &mut dyn FnMut() -> oxblade::error::Result<Program>,
+        ) -> oxblade::error::Result<Arc<Program>> {
+            assert!(
+                config.is_default(),
+                "attribute bag methods must not partition CompileConfig"
+            );
+            let key = (source.name.to_string(), file, config.clone());
+            if let Some(cached) = self.programs.lock().unwrap().get(&key) {
+                return Ok(Arc::clone(cached));
+            }
+            self.compiles.fetch_add(1, Ordering::SeqCst);
+            let program = Arc::new(compile()?);
+            self.programs
+                .lock()
+                .unwrap()
+                .insert(key, Arc::clone(&program));
+            Ok(program)
+        }
+    }
+
+    let compiles = Arc::new(AtomicUsize::new(0));
+    let loader = SharedCacheLoader {
+        inner: MemoryLoader::new().view("page", "{{ bag.label() }}"),
+        compiles: Arc::clone(&compiles),
+        programs: Arc::default(),
+    };
+    let env_a = Environment::builder(loader.clone())
+        .attribute_bag_method(AttributeBagMethod::new(
+            "label",
+            str_sig(vec![], TypeDesc::String),
+            |_, _, _| Ok(Value::string("A")),
+        ))
+        .unwrap()
+        .build();
+    let env_b = Environment::builder(loader)
+        .attribute_bag_method(AttributeBagMethod::new(
+            "label",
+            str_sig(vec![], TypeDesc::String),
+            |_, _, _| Ok(Value::string("B")),
+        ))
+        .unwrap()
+        .build();
+
+    let mut data = ValueMap::new();
+    data.insert("bag".into(), Value::object(AttributeBag::default()));
+    assert_eq!(env_a.render("page", data.clone()).unwrap(), "A");
+    assert_eq!(env_b.render("page", data).unwrap(), "B");
+    assert_eq!(
+        compiles.load(Ordering::SeqCst),
+        1,
+        "different bag method tables must reuse the same CompileConfig cache entry"
     );
 }
 

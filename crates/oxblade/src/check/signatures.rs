@@ -580,7 +580,7 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             "only" | "except" => a(1, vec![attribute_keys().optional()], Attributes),
             "only_props" | "except_props" => a(
                 1,
-                vec![Union(vec![keys(), Ty::map(String, Any)])],
+                vec![Union(vec![keys(), Ty::map(Union(vec![Int, String]), Any)])],
                 Attributes,
             ),
             "where_starts_with" | "where_doesnt_start_with" | "that_start_with" => {
@@ -1280,10 +1280,12 @@ impl Run<'_, '_> {
     ) -> Ty {
         let values = &args.values;
         let registered = match ty {
-            Ty::Nominal(TypeDesc::Ref(id), _) => {
+            Ty::Nominal(TypeDesc::Ref(id), _) if *id != crate::check::ATTRIBUTE_BAG_RECEIVER => {
                 self.config.methods.get(&(id.to_string(), name.to_owned()))
             }
-            Ty::Service(id) => self.config.methods.get(&(id.clone(), name.to_owned())),
+            Ty::Service(id) if id != crate::check::ATTRIBUTE_BAG_RECEIVER => {
+                self.config.methods.get(&(id.clone(), name.to_owned()))
+            }
             _ => None,
         };
         if let Some(sig) = registered {

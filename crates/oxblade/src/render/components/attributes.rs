@@ -331,8 +331,11 @@ fn dispatch_bag_method<'a>(
                         .into_iter()
                         .map(|(k, v)| {
                             let k = string(&k)?;
+                            limits.charge_work(1usize.saturating_add(k.len()))?;
                             if crate::attributes::is_numeric_css_key(k) {
-                                string(&v).map(str::to_owned)
+                                let prop = string(&v)?;
+                                limits.charge_work(prop.len())?;
+                                Ok(prop.to_owned())
                             } else {
                                 Ok(k.to_owned())
                             }
@@ -354,21 +357,29 @@ fn dispatch_bag_method<'a>(
                 with_bag(filtered)
             }
             ("has" | "has_any" | "missing", [Arg::Value(first), rest @ ..]) => {
-                let keys = if rest.is_empty() {
-                    limits.keys(first)?
-                } else {
-                    let mut keys = Vec::with_capacity(1 + rest.len());
-                    keys.push(string(first)?.to_owned());
-                    for arg in rest {
-                        let Arg::Value(value) = arg else {
-                            return Err(fault("expected string attribute key"));
-                        };
-                        keys.push(string(value)?.to_owned());
-                    }
-                    keys
-                };
+                if rest.is_empty() {
+                    let keys = limits.keys(first)?;
+                    limits.charge_work(bag.all().len())?;
+                    let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
+                    return Ok(Value::Bool(match name {
+                        "has" => bag.has(&keys),
+                        "has_any" => bag.has_any(&keys),
+                        _ => bag.missing(&keys),
+                    }));
+                }
+                let mut keys = Vec::with_capacity(1 + rest.len());
+                let first = string(first)?;
+                limits.charge_work(1usize.saturating_add(first.len()))?;
+                keys.push(first);
+                for arg in rest {
+                    let Arg::Value(value) = arg else {
+                        return Err(fault("expected string attribute key"));
+                    };
+                    let key = string(value)?;
+                    limits.charge_work(1usize.saturating_add(key.len()))?;
+                    keys.push(key);
+                }
                 limits.charge_work(bag.all().len())?;
-                let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
                 return Ok(Value::Bool(match name {
                     "has" => bag.has(&keys),
                     "has_any" => bag.has_any(&keys),

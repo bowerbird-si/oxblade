@@ -635,46 +635,9 @@ pub(crate) fn render_single_entry(
 ) -> crate::error::Result<String> {
     budget.charge_work(1usize.saturating_add(key.len()))?;
     validate_name(key).map_err(|error| crate::library::fault(error.to_string()))?;
-    if !value.depth_within(crate::value::MAX_OWNED_DATA_DEPTH) {
-        return Err(crate::value::owned_data_depth_error());
+    if matches!(value, AttributeValue::Null | AttributeValue::Bool(false)) {
+        return Ok(String::new());
     }
-    let mut current = value;
-    while let AttributeValue::Prepended(inner) = current {
-        budget.charge_work(1)?;
-        current = inner;
-    }
-    match current {
-        AttributeValue::Null | AttributeValue::Bool(false) => return Ok(String::new()),
-        AttributeValue::Array(_) => {
-            return Err(crate::library::fault(
-                AttributeError::ArrayAsText.to_string(),
-            ));
-        }
-        AttributeValue::Text(text)
-        | AttributeValue::Html(text)
-        | AttributeValue::Stringable(text) => {
-            budget.charge_work(text.len())?;
-        }
-        AttributeValue::Escapable { text, escape } => {
-            budget.charge_work(text.len())?;
-            if *escape && php_trim(text).len() > max_bytes {
-                return Err(LimitDiagnostic::AttributeOutput.error(None));
-            }
-        }
-        AttributeValue::Bool(true)
-        | AttributeValue::Integer(_)
-        | AttributeValue::Float(_)
-        | AttributeValue::Prepended(_) => {}
-    }
-    let text = match current {
-        AttributeValue::Bool(true) if key == "x-data" || key.starts_with("wire:") => {
-            Cow::Borrowed("")
-        }
-        AttributeValue::Bool(true) => Cow::Borrowed(key),
-        other => other
-            .php_string()
-            .map_err(|error| crate::library::fault(error.to_string()))?,
-    };
     let mut html = String::new();
     let mut push = |part: &str| -> crate::error::Result<()> {
         if part.len() > max_bytes.saturating_sub(html.len()) {
@@ -684,6 +647,64 @@ pub(crate) fn render_single_entry(
         html.push_str(part);
         Ok(())
     };
+    if matches!(value, AttributeValue::Bool(true)) {
+        let text = if key == "x-data" || key.starts_with("wire:") {
+            ""
+        } else {
+            key
+        };
+        push(key)?;
+        push("=\"")?;
+        crate::encode::escape_attribute_parts(php_trim(text), &mut push)?;
+        push("\"")?;
+        return Ok(html);
+    }
+    let mut current = value;
+    let mut remaining_depth = crate::value::MAX_OWNED_DATA_DEPTH;
+    while let AttributeValue::Prepended(inner) = current {
+        remaining_depth = remaining_depth
+            .checked_sub(1)
+            .ok_or_else(crate::value::owned_data_depth_error)?;
+        budget.charge_work(1)?;
+        current = inner;
+    }
+    match current {
+        AttributeValue::Array(_) => {
+            return Err(crate::library::fault(
+                AttributeError::ArrayAsText.to_string(),
+            ));
+        }
+        AttributeValue::Escapable { text, escape: true } => {
+            budget.charge_work(text.len())?;
+            push(key)?;
+            push("=\"")?;
+            crate::encode::escape_parts(php_trim(text), true, &mut push)?;
+            push("\"")?;
+            return Ok(html);
+        }
+        AttributeValue::Text(text)
+        | AttributeValue::Html(text)
+        | AttributeValue::Stringable(text)
+        | AttributeValue::Escapable {
+            text,
+            escape: false,
+        } => {
+            budget.charge_work(text.len())?;
+            push(key)?;
+            push("=\"")?;
+            crate::encode::escape_attribute_parts(php_trim(text), &mut push)?;
+            push("\"")?;
+            return Ok(html);
+        }
+        AttributeValue::Null
+        | AttributeValue::Bool(_)
+        | AttributeValue::Integer(_)
+        | AttributeValue::Float(_)
+        | AttributeValue::Prepended(_) => {}
+    }
+    let text = current
+        .php_string()
+        .map_err(|error| crate::library::fault(error.to_string()))?;
     push(key)?;
     push("=\"")?;
     crate::encode::escape_attribute_parts(php_trim(&text), &mut push)?;

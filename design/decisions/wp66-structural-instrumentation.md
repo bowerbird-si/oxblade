@@ -1001,6 +1001,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/engine.rs render` | Clean value |
 | `crates/oxblade/src/extend.rs render` | Clean value |
 | `crates/oxblade/src/extend.rs write_marked` | Typed splice into a response writer, clean write inside a capture |
+| `crates/oxblade/src/extend/bag_methods.rs render_entry` | Clean value |
 | `crates/oxblade/src/extend/views.rs nest` | Clean value |
 | `crates/oxblade/src/extend/views.rs render_component` | Clean value |
 | `crates/oxblade/src/extend/views.rs render_each_layers` | Clean value |
