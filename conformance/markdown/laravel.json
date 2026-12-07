@@ -3235,5 +3235,307 @@
         "<table>\n<thead>\n<tr>\n<th>abc</th>\n<th>def</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>bar</td>\n<td></td>\n</tr>\n<tr>\n<td>bar</td>\n<td>baz</td>\n</tr>\n</tbody>\n</table>",
         "<table>\n<thead>\n<tr>\n<th>abc</th>\n<th>def</th>\n</tr>\n</thead>\n</table>",
         "# <strong>Heading</strong>\n0 1 kept\n"
-    ]
+    ],
+    "mail_table_cells": {
+        "code-1-header": {
+            "input": "| `a\\|b` | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><code>a|b</code></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "code-1-body": {
+            "input": "| H | Extra |\n|---|---|\n| `a\\|b` | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>a|b</code></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "html-attribute-1-header": {
+            "input": "| <i title=\"a\\|b\">x</i> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><i title=\"a|b\">x</i></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "html-attribute-1-body": {
+            "input": "| H | Extra |\n|---|---|\n| <i title=\"a\\|b\">x</i> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><i title=\"a|b\">x</i></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "link-destination-1-header": {
+            "input": "| [x](https://example.test/a\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%7Cb\">x</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "link-destination-1-body": {
+            "input": "| H | Extra |\n|---|---|\n| [x](https://example.test/a\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%7Cb\">x</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "image-destination-1-header": {
+            "input": "| ![x](https://example.test/a\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><img src=\"https://example.test/a%7Cb\" alt=\"x\" /></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "image-destination-1-body": {
+            "input": "| H | Extra |\n|---|---|\n| ![x](https://example.test/a\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><img src=\"https://example.test/a%7Cb\" alt=\"x\" /></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "autolink-1-header": {
+            "input": "| <https://example.test/a\\|b> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%7Cb\">https://example.test/a|b</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "autolink-1-body": {
+            "input": "| H | Extra |\n|---|---|\n| <https://example.test/a\\|b> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%7Cb\">https://example.test/a|b</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "emphasis-1-header": {
+            "input": "| **a\\|b** | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><strong>a|b</strong></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "emphasis-1-body": {
+            "input": "| H | Extra |\n|---|---|\n| **a\\|b** | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><strong>a|b</strong></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "code-2-header": {
+            "input": "| `a\\\\|b` | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><code>a\\|b</code></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "code-2-body": {
+            "input": "| H | Extra |\n|---|---|\n| `a\\\\|b` | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>a\\|b</code></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "html-attribute-2-header": {
+            "input": "| <i title=\"a\\\\|b\">x</i> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><i title=\"a\\|b\">x</i></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "html-attribute-2-body": {
+            "input": "| H | Extra |\n|---|---|\n| <i title=\"a\\\\|b\">x</i> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><i title=\"a\\|b\">x</i></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "link-destination-2-header": {
+            "input": "| [x](https://example.test/a\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%7Cb\">x</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "link-destination-2-body": {
+            "input": "| H | Extra |\n|---|---|\n| [x](https://example.test/a\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%7Cb\">x</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "image-destination-2-header": {
+            "input": "| ![x](https://example.test/a\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><img src=\"https://example.test/a%7Cb\" alt=\"x\" /></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "image-destination-2-body": {
+            "input": "| H | Extra |\n|---|---|\n| ![x](https://example.test/a\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><img src=\"https://example.test/a%7Cb\" alt=\"x\" /></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "autolink-2-header": {
+            "input": "| <https://example.test/a\\\\|b> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%7Cb\">https://example.test/a\\|b</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "autolink-2-body": {
+            "input": "| H | Extra |\n|---|---|\n| <https://example.test/a\\\\|b> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%7Cb\">https://example.test/a\\|b</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "emphasis-2-header": {
+            "input": "| **a\\\\|b** | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><strong>a|b</strong></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "emphasis-2-body": {
+            "input": "| H | Extra |\n|---|---|\n| **a\\\\|b** | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><strong>a|b</strong></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "code-3-header": {
+            "input": "| `a\\\\\\|b` | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><code>a\\\\|b</code></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "code-3-body": {
+            "input": "| H | Extra |\n|---|---|\n| `a\\\\\\|b` | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>a\\\\|b</code></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "html-attribute-3-header": {
+            "input": "| <i title=\"a\\\\\\|b\">x</i> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><i title=\"a\\\\|b\">x</i></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "html-attribute-3-body": {
+            "input": "| H | Extra |\n|---|---|\n| <i title=\"a\\\\\\|b\">x</i> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><i title=\"a\\\\|b\">x</i></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "link-destination-3-header": {
+            "input": "| [x](https://example.test/a\\\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%7Cb\">x</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "link-destination-3-body": {
+            "input": "| H | Extra |\n|---|---|\n| [x](https://example.test/a\\\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%7Cb\">x</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "image-destination-3-header": {
+            "input": "| ![x](https://example.test/a\\\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><img src=\"https://example.test/a%5C%7Cb\" alt=\"x\" /></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "image-destination-3-body": {
+            "input": "| H | Extra |\n|---|---|\n| ![x](https://example.test/a\\\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><img src=\"https://example.test/a%5C%7Cb\" alt=\"x\" /></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "autolink-3-header": {
+            "input": "| <https://example.test/a\\\\\\|b> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%5C%7Cb\">https://example.test/a\\\\|b</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "autolink-3-body": {
+            "input": "| H | Extra |\n|---|---|\n| <https://example.test/a\\\\\\|b> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%5C%7Cb\">https://example.test/a\\\\|b</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "emphasis-3-header": {
+            "input": "| **a\\\\\\|b** | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><strong>a\\|b</strong></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "emphasis-3-body": {
+            "input": "| H | Extra |\n|---|---|\n| **a\\\\\\|b** | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><strong>a\\|b</strong></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "code-4-header": {
+            "input": "| `a\\\\\\\\|b` | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><code>a\\\\\\|b</code></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "code-4-body": {
+            "input": "| H | Extra |\n|---|---|\n| `a\\\\\\\\|b` | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>a\\\\\\|b</code></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "html-attribute-4-header": {
+            "input": "| <i title=\"a\\\\\\\\|b\">x</i> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><i title=\"a\\\\\\|b\">x</i></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "html-attribute-4-body": {
+            "input": "| H | Extra |\n|---|---|\n| <i title=\"a\\\\\\\\|b\">x</i> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><i title=\"a\\\\\\|b\">x</i></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "link-destination-4-header": {
+            "input": "| [x](https://example.test/a\\\\\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%7Cb\">x</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "link-destination-4-body": {
+            "input": "| H | Extra |\n|---|---|\n| [x](https://example.test/a\\\\\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%7Cb\">x</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "image-destination-4-header": {
+            "input": "| ![x](https://example.test/a\\\\\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><img src=\"https://example.test/a%5C%7Cb\" alt=\"x\" /></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "image-destination-4-body": {
+            "input": "| H | Extra |\n|---|---|\n| ![x](https://example.test/a\\\\\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><img src=\"https://example.test/a%5C%7Cb\" alt=\"x\" /></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "autolink-4-header": {
+            "input": "| <https://example.test/a\\\\\\\\|b> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%5C%5C%7Cb\">https://example.test/a\\\\\\|b</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "autolink-4-body": {
+            "input": "| H | Extra |\n|---|---|\n| <https://example.test/a\\\\\\\\|b> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%5C%5C%7Cb\">https://example.test/a\\\\\\|b</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "emphasis-4-header": {
+            "input": "| **a\\\\\\\\|b** | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><strong>a\\|b</strong></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "emphasis-4-body": {
+            "input": "| H | Extra |\n|---|---|\n| **a\\\\\\\\|b** | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><strong>a\\|b</strong></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "code-5-header": {
+            "input": "| `a\\\\\\\\\\|b` | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><code>a\\\\\\\\|b</code></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "code-5-body": {
+            "input": "| H | Extra |\n|---|---|\n| `a\\\\\\\\\\|b` | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>a\\\\\\\\|b</code></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "html-attribute-5-header": {
+            "input": "| <i title=\"a\\\\\\\\\\|b\">x</i> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><i title=\"a\\\\\\\\|b\">x</i></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "html-attribute-5-body": {
+            "input": "| H | Extra |\n|---|---|\n| <i title=\"a\\\\\\\\\\|b\">x</i> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><i title=\"a\\\\\\\\|b\">x</i></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "link-destination-5-header": {
+            "input": "| [x](https://example.test/a\\\\\\\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%5C%7Cb\">x</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "link-destination-5-body": {
+            "input": "| H | Extra |\n|---|---|\n| [x](https://example.test/a\\\\\\\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%5C%7Cb\">x</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "image-destination-5-header": {
+            "input": "| ![x](https://example.test/a\\\\\\\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><img src=\"https://example.test/a%5C%5C%7Cb\" alt=\"x\" /></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "image-destination-5-body": {
+            "input": "| H | Extra |\n|---|---|\n| ![x](https://example.test/a\\\\\\\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><img src=\"https://example.test/a%5C%5C%7Cb\" alt=\"x\" /></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "autolink-5-header": {
+            "input": "| <https://example.test/a\\\\\\\\\\|b> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%5C%5C%5C%7Cb\">https://example.test/a\\\\\\\\|b</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "autolink-5-body": {
+            "input": "| H | Extra |\n|---|---|\n| <https://example.test/a\\\\\\\\\\|b> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%5C%5C%5C%7Cb\">https://example.test/a\\\\\\\\|b</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "emphasis-5-header": {
+            "input": "| **a\\\\\\\\\\|b** | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><strong>a\\\\|b</strong></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "emphasis-5-body": {
+            "input": "| H | Extra |\n|---|---|\n| **a\\\\\\\\\\|b** | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><strong>a\\\\|b</strong></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "code-6-header": {
+            "input": "| `a\\\\\\\\\\\\|b` | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><code>a\\\\\\\\\\|b</code></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "code-6-body": {
+            "input": "| H | Extra |\n|---|---|\n| `a\\\\\\\\\\\\|b` | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>a\\\\\\\\\\|b</code></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "html-attribute-6-header": {
+            "input": "| <i title=\"a\\\\\\\\\\\\|b\">x</i> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><i title=\"a\\\\\\\\\\|b\">x</i></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "html-attribute-6-body": {
+            "input": "| H | Extra |\n|---|---|\n| <i title=\"a\\\\\\\\\\\\|b\">x</i> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><i title=\"a\\\\\\\\\\|b\">x</i></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "link-destination-6-header": {
+            "input": "| [x](https://example.test/a\\\\\\\\\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%5C%7Cb\">x</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "link-destination-6-body": {
+            "input": "| H | Extra |\n|---|---|\n| [x](https://example.test/a\\\\\\\\\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%5C%7Cb\">x</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "image-destination-6-header": {
+            "input": "| ![x](https://example.test/a\\\\\\\\\\\\|b) | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><img src=\"https://example.test/a%5C%5C%7Cb\" alt=\"x\" /></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "image-destination-6-body": {
+            "input": "| H | Extra |\n|---|---|\n| ![x](https://example.test/a\\\\\\\\\\\\|b) | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><img src=\"https://example.test/a%5C%5C%7Cb\" alt=\"x\" /></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "autolink-6-header": {
+            "input": "| <https://example.test/a\\\\\\\\\\\\|b> | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><a href=\"https://example.test/a%5C%5C%5C%5C%5C%7Cb\">https://example.test/a\\\\\\\\\\|b</a></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "autolink-6-body": {
+            "input": "| H | Extra |\n|---|---|\n| <https://example.test/a\\\\\\\\\\\\|b> | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://example.test/a%5C%5C%5C%5C%5C%7Cb\">https://example.test/a\\\\\\\\\\|b</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "emphasis-6-header": {
+            "input": "| **a\\\\\\\\\\\\|b** | tail |\n|---|---|",
+            "expected": "<table>\n<thead>\n<tr>\n<th><strong>a\\\\|b</strong></th>\n<th>tail</th>\n</tr>\n</thead>\n</table>\n"
+        },
+        "emphasis-6-body": {
+            "input": "| H | Extra |\n|---|---|\n| **a\\\\\\\\\\\\|b** | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><strong>a\\\\|b</strong></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "mixed-cell": {
+            "input": "| H | Extra |\n|---|---|\n| `` ` a\\\\|b `` <i title='x\\\\|y'>**z\\\\|w**</i> [label](https://example.test/a\\\\|b \"x\\\\|y\") | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>` a\\|b</code> <i title='x\\|y'><strong>z|w</strong></i> <a href=\"https://example.test/a%7Cb\" title=\"x|y\">label</a></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "literal-marker": {
+            "input": "| H | Extra |\n|---|---|\n| +oxbladepipe0+ &#43;oxbladepipe1&#43; `a\\\\|b` | tail |",
+            "expected": "<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>+oxbladepipe0+ +oxbladepipe1+ <code>a\\|b</code></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        },
+        "non-table": {
+            "input": "`a\\\\|b` <i title=\"a\\\\|b\">x</i> <https://example.test/a\\\\|b>\n\n| H | Extra |\n|---|---|\n| `a\\\\|b` | tail |",
+            "expected": "<p><code>a\\\\|b</code> <i title=\"a\\\\|b\">x</i> <a href=\"https://example.test/a%5C%5C%7Cb\">https://example.test/a\\\\|b</a></p>\n<table>\n<thead>\n<tr>\n<th>H</th>\n<th>Extra</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>a\\|b</code></td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n"
+        }
+    }
 }

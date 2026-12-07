@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use comrak::html::ChildRendering;
@@ -23,16 +24,22 @@ pub fn parse_markdown(input: &str) -> String {
     } else {
         Cow::Borrowed(input)
     };
-    let document = parse_document(&arena, &input, &options);
-    let corrected = if input.contains(r"\\|") {
-        normalize_table_pipes(&input, document)
-    } else {
-        None
-    };
-    let corrected_arena = Arena::new();
-    let document = corrected.as_deref().map_or(document, |source| {
-        parse_document(&corrected_arena, source, &options)
-    });
+    let mut document = parse_document(&arena, &input, &options);
+    if input.contains(r"\\|")
+        && let Some((corrected, marker)) = normalize_table_pipes(&input, document)
+    {
+        document = parse_document(&arena, &corrected, &options);
+        for cell in document
+            .descendants()
+            .filter(|node| matches!(node.data().value, NodeValue::TableCell))
+        {
+            for node in cell.descendants() {
+                map_inline_fields(&mut node.data_mut().value, |field| {
+                    field.contains(&marker).then(|| field.replace(&marker, "|"))
+                });
+            }
+        }
+    }
     let mut html = String::new();
     // Writing to a String is infallible.
     let _ = MailFormatter::format_document(document, &options, &mut html);
@@ -42,16 +49,72 @@ pub fn parse_markdown(input: &str) -> String {
     html
 }
 
-// League treats a pipe as escaped even after an even run of backslashes.
-// In table source, make that run odd so Comrak consumes the escape while
-// keeping the same inline text. Only rewrite lines already parsed as rows.
-fn normalize_table_pipes(input: &str, document: comrak::nodes::Node<'_>) -> Option<String> {
+fn map_inline_fields(value: &mut NodeValue, mut map: impl FnMut(&str) -> Option<String>) {
+    fn apply<T: AsRef<str> + From<String>>(
+        value: &mut T,
+        map: &mut impl FnMut(&str) -> Option<String>,
+    ) {
+        if let Some(replacement) = map(value.as_ref()) {
+            *value = replacement.into();
+        }
+    }
+
+    match value {
+        NodeValue::Text(text) => apply(text, &mut map),
+        NodeValue::HtmlInline(text) => apply(text, &mut map),
+        NodeValue::Code(code) => apply(&mut code.literal, &mut map),
+        NodeValue::Link(link) | NodeValue::Image(link) => {
+            apply(&mut link.url, &mut map);
+            apply(&mut link.title, &mut map);
+        }
+        _ => {}
+    }
+}
+
+fn table_pipe_marker(input: &str, document: comrak::nodes::Node<'_>) -> String {
+    const PREFIX: &str = "+oxbladepipe";
+    let mut in_use = HashSet::new();
+    let mut reserve = |text: &str| {
+        for (start, prefix) in text.match_indices(PREFIX) {
+            let suffix = &text[start + prefix.len()..];
+            let end = suffix.bytes().take_while(u8::is_ascii_digit).count();
+            if suffix.as_bytes().get(end) == Some(&b'+')
+                && let Ok(id) = suffix[..end].parse::<usize>()
+            {
+                in_use.insert(id);
+            }
+        }
+    };
+    reserve(input);
+    // Character references can spell a marker without its literal source bytes.
+    for node in document.descendants() {
+        map_inline_fields(&mut node.data_mut().value, |field| {
+            reserve(field);
+            None
+        });
+    }
+    let mut id = 0;
+    while in_use.contains(&id) {
+        id += 1;
+    }
+    format!("{PREFIX}{id}+")
+}
+
+// Hide the pipe from the table scanner while removing exactly one backslash,
+// as League does. The marker has escapable punctuation at both ends, so the
+// inline parser handles the remaining backslashes in their own context. For
+// example, plain text consumes an escape; code and raw HTML keep it.
+fn normalize_table_pipes(
+    input: &str,
+    document: comrak::nodes::Node<'_>,
+) -> Option<(String, String)> {
     let mut rows = document.descendants().filter_map(|node| {
         let data = node.data();
         matches!(data.value, NodeValue::TableRow(_)).then_some(data.sourcepos.start.line)
     });
     let mut next_row = rows.next()?;
     let mut corrected = String::new();
+    let mut marker = None;
     let mut offset = 0;
     let mut copied = 0;
     for (index, line) in input.split_inclusive('\n').enumerate() {
@@ -66,7 +129,9 @@ fn normalize_table_pipes(input: &str, document: comrak::nodes::Node<'_>) -> Opti
                 if byte == b'|' && backslashes != 0 && backslashes.is_multiple_of(2) {
                     let escape = offset + column - 1;
                     corrected.push_str(&input[copied..escape]);
-                    copied = escape + 1;
+                    corrected
+                        .push_str(marker.get_or_insert_with(|| table_pipe_marker(input, document)));
+                    copied = escape + 2;
                 }
                 backslashes = 0;
             }
@@ -77,11 +142,9 @@ fn normalize_table_pipes(input: &str, document: comrak::nodes::Node<'_>) -> Opti
         }
         offset += line.len();
     }
-    if copied == 0 {
-        return None;
-    }
+    let marker = marker?;
     corrected.push_str(&input[copied..]);
-    Some(corrected)
+    Some((corrected, marker))
 }
 
 create_formatter!(MailFormatter, {
