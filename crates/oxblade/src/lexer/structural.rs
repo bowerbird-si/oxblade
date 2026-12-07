@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, io::Write as _};
 
 use super::{DirectiveTable, Token, TokenKind, echo_delimiters, skip_horizontal, take_while, word};
 use crate::{
@@ -55,21 +55,46 @@ fn project_segment(
 ) {
     let mut text = Vec::new();
     let mut offsets = Vec::with_capacity(tokens.len());
+    // Blade stores verbatim blocks first, then PHP blocks, before
+    // removing comments. Keep their placeholder spellings: a space would
+    // let the statement regex consume arguments on the far side of a block.
+    let mut verbatim = 0;
+    let mut php = tokens
+        .iter()
+        .filter(|token| matches!(token.kind, TokenKind::Verbatim(_)))
+        .count();
     for token in tokens {
         offsets.push(text.len());
         let Some(bytes) = token.span.slice(source).map(str::as_bytes) else {
             continue;
         };
-        match &token.kind {
-            TokenKind::Comment => {}
-            TokenKind::Verbatim(_)
-            | TokenKind::Php(_)
-            | TokenKind::RawPhp(_)
-            | TokenKind::Code(_) => {
-                text.push(b' ');
+        let index = match &token.kind {
+            TokenKind::Comment => continue,
+            TokenKind::Verbatim(body) => {
+                if let Some(body) = body.slice(source) {
+                    let body = body.as_bytes();
+                    text.extend_from_slice(
+                        &body[..take_while(body, 0, |byte| {
+                            byte.is_ascii_whitespace() || byte == 11
+                        })],
+                    );
+                }
+                let index = verbatim;
+                verbatim += 1;
+                index
             }
-            _ => text.extend_from_slice(bytes),
-        }
+            TokenKind::Php(_) | TokenKind::Code(_) => {
+                let index = php;
+                php += 1;
+                index
+            }
+            _ => {
+                // Raw echoes are present verbatim when the precompiler runs.
+                text.extend_from_slice(bytes);
+                continue;
+            }
+        };
+        let _ = write!(text, "@__raw_block_{index}__@");
     }
     let statements = precompiler::discover(&text);
     if statements.is_empty() {
@@ -249,9 +274,14 @@ fn token_at(offsets: &[usize], at: usize) -> usize {
 
 fn source_byte(tokens: &[Token], offsets: &[usize], at: usize) -> Span {
     let token = token_at(offsets, at);
-    let span = tokens[token].span;
-    let at = span.start + (at - offsets[token]) as u32;
-    Span::new(span.file, at, at + 1)
+    let source = match tokens[token].kind {
+        // Only the leading verbatim whitespace survives into the projected
+        // stream. Its bytes start in the block body, not at the directive.
+        TokenKind::Verbatim(body) => body,
+        _ => tokens[token].span,
+    };
+    let at = source.start + (at - offsets[token]) as u32;
+    Span::new(source.file, at, at + 1)
 }
 
 fn statement_sites(text: &[u8], statements: &[Statement]) -> Vec<precompiler::Site> {

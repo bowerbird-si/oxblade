@@ -118,3 +118,11 @@ run the same two Rust batch tests against the resulting site and render files.
 The five families cover unknown calls, arrays, quoted parentheses and brackets,
 more than one overlap, and LF, CRLF and CR boundaries. Cases whose token sequence
 changes remain visible in the trace and precision checks.
+
+Run `audit.py protected-arguments` and `generate.py protected-arguments`
+for directive-like names followed by parentheses across a verbatim block,
+Blade comment, PHP block (Rust `@code` equivalent), or raw echo. Check the
+site and render batches as above. Blade deletes comments, gives verbatim and
+PHP blocks raw placeholders, and leaves raw echo delimiters visible to the
+precompiler. The four families check those distinct boundaries, including
+adjacent and spaced parentheses, attributes, and CRLF.

@@ -132,13 +132,19 @@ pub fn __adapter_finalize_response(response: PreparedResponse) -> FinalizedRespo
 struct Buffer {
     text: String,
     parents: Vec<usize>,
+    // Allocated only when the buffer receives a marker or a strip edit.
+    markers: Option<Box<MarkerLedger>>,
+    // Only the active region body writes directly to this buffer. Captures and
+    // separately rendered views always start with this flag unset.
+    region_output: bool,
+}
+
+#[derive(Default, Clone)]
+struct MarkerLedger {
     sites: Vec<(usize, Arc<str>)>,
     // Output edits that undo instrumentation for the conformance comparison.
     #[cfg(any(test, feature = "conformance-markers"))]
     strip_edits: Vec<StripEdit>,
-    // Only the active region body writes directly to this buffer. Captures and
-    // separately rendered views always start with this flag unset.
-    region_output: bool,
 }
 
 #[cfg(any(test, feature = "conformance-markers"))]
@@ -148,16 +154,8 @@ struct StripEdit {
     restore: Option<char>,
 }
 
-impl Buffer {
-    fn trim_view(&mut self) {
-        #[cfg(any(test, feature = "conformance-markers"))]
-        self.record_stock_trim();
-        let start = self.text.len() - self.text.trim_start_matches(php_space).len();
-        let start = self.sites.first().map_or(start, |(at, _)| start.min(*at));
-        if start == 0 {
-            return;
-        }
-        self.text.drain(..start);
+impl MarkerLedger {
+    fn rebase_trim(&mut self, start: usize) {
         for (at, _) in &mut self.sites {
             *at -= start;
         }
@@ -166,13 +164,10 @@ impl Buffer {
             edit.range =
                 edit.range.start.saturating_sub(start)..edit.range.end.saturating_sub(start);
         }
-        for position in &mut self.parents {
-            *position = position.saturating_sub(start);
-        }
     }
 
     #[cfg(any(test, feature = "conformance-markers"))]
-    fn record_stock_trim(&mut self) {
+    fn record_stock_trim(&mut self, output: &str) {
         if self.strip_edits.is_empty() {
             return;
         }
@@ -182,7 +177,7 @@ impl Buffer {
         let mut cursor = 0;
         let mut consumed = 0;
         for edit in &self.strip_edits {
-            let text = &self.text[cursor..edit.range.start];
+            let text = &output[cursor..edit.range.start];
             let trim = text.len() - text.trim_start_matches(php_space).len();
             cursor += trim;
             if trim < text.len() {
@@ -192,7 +187,7 @@ impl Buffer {
             consumed += 1;
         }
         if consumed == self.strip_edits.len() {
-            cursor = self.text.len() - self.text[cursor..].trim_start_matches(php_space).len();
+            cursor = output.len() - output[cursor..].trim_start_matches(php_space).len();
         }
         if cursor != 0 || consumed != 0 {
             self.strip_edits.splice(
@@ -205,72 +200,112 @@ impl Buffer {
         }
     }
 
-    fn finish(self, request: &RequestContext<'_>) -> String {
-        self.prepare(request).into_clean_text()
+    #[cfg(any(test, feature = "conformance-markers"))]
+    fn restore_stock_text(&self, text: &str) -> String {
+        let mut clean = String::new();
+        let mut cursor = 0;
+        for edit in &self.strip_edits {
+            clean.push_str(&text[cursor..edit.range.start]);
+            clean.extend(edit.restore);
+            cursor = edit.range.end;
+        }
+        clean.push_str(&text[cursor..]);
+        clean
+    }
+}
+
+impl Buffer {
+    fn marker_ledger(&mut self) -> &mut MarkerLedger {
+        self.markers.get_or_insert_with(Box::default)
+    }
+
+    fn marker_bytes(&self) -> usize {
+        self.markers.as_deref().map_or(0, |ledger| {
+            ledger.sites.iter().map(|(_, marker)| marker.len()).sum()
+        })
+    }
+
+    fn trim_view(&mut self) {
+        let mut start = self.text.len() - self.text.trim_start_matches(php_space).len();
+        if let Some(ledger) = &mut self.markers {
+            #[cfg(any(test, feature = "conformance-markers"))]
+            ledger.record_stock_trim(&self.text);
+            if let Some((at, _)) = ledger.sites.first() {
+                start = start.min(*at);
+            }
+            ledger.rebase_trim(start);
+        }
+        if start == 0 {
+            return;
+        }
+        self.text.drain(..start);
+        for position in &mut self.parents {
+            *position = position.saturating_sub(start);
+        }
+    }
+
+    fn finish(self) -> String {
+        debug_assert!(
+            self.markers.is_none(),
+            "captures do not record response sites"
+        );
+        self.text
     }
 
     fn prepare(self, _request: &RequestContext<'_>) -> PreparedResponse {
         #[cfg(any(test, feature = "conformance-markers"))]
-        if !self.strip_edits.is_empty()
+        if let Some(ledger) = self.markers.as_deref()
+            && !ledger.strip_edits.is_empty()
             && _request
                 .extension::<crate::extend::StructuralRender>()
                 .is_some_and(|flags| flags.strip_for_conformance)
         {
-            let mut clean = String::new();
-            let mut cursor = 0;
-            for edit in self.strip_edits {
-                clean.push_str(&self.text[cursor..edit.range.start]);
-                clean.extend(edit.restore);
-                cursor = edit.range.end;
-            }
-            clean.push_str(&self.text[cursor..]);
             return PreparedResponse {
-                text: clean,
+                text: ledger.restore_stock_text(&self.text),
                 sites: Vec::new(),
             };
         }
         PreparedResponse {
             text: self.text,
-            sites: self.sites,
+            sites: self.markers.map_or_else(Vec::new, |ledger| ledger.sites),
         }
     }
 
-    #[cfg(any(test, feature = "conformance-markers"))]
-    fn extend_strip_edits(&mut self, edits: impl IntoIterator<Item = StripEdit>, offset: usize) {
-        self.strip_edits.extend(edits.into_iter().map(|mut edit| {
+    fn append_ledger(&mut self, mut other: Box<MarkerLedger>, offset: usize) {
+        for (at, _) in &mut other.sites {
+            *at += offset;
+        }
+        #[cfg(any(test, feature = "conformance-markers"))]
+        for edit in &mut other.strip_edits {
             edit.range = edit.range.start + offset..edit.range.end + offset;
-            edit
-        }));
+        }
+        if let Some(ledger) = &mut self.markers {
+            ledger.sites.append(&mut other.sites);
+            #[cfg(any(test, feature = "conformance-markers"))]
+            ledger.strip_edits.append(&mut other.strip_edits);
+        } else {
+            self.markers = Some(other);
+        }
     }
 
     fn append(&mut self, other: Self) {
         let offset = self.text.len();
         self.text.push_str(&other.text);
-        self.sites.extend(
-            other
-                .sites
-                .into_iter()
-                .map(|(at, marker)| (at + offset, marker)),
-        );
         self.parents
             .extend(other.parents.into_iter().map(|pos| pos + offset));
-        #[cfg(any(test, feature = "conformance-markers"))]
-        self.extend_strip_edits(other.strip_edits, offset);
+        if let Some(ledger) = other.markers {
+            self.append_ledger(ledger, offset);
+        }
     }
 
     fn append_reusing(&mut self, mut other: Self, buffers: &mut Vec<Self>) {
         let offset = self.text.len();
         self.text.push_str(&other.text);
-        self.sites.extend(
-            other
-                .sites
-                .drain(..)
-                .map(|(at, marker)| (at + offset, marker)),
-        );
         self.parents
             .extend(other.parents.drain(..).map(|pos| pos + offset));
-        #[cfg(any(test, feature = "conformance-markers"))]
-        self.extend_strip_edits(other.strip_edits.drain(..), offset);
+        if let Some(ledger) = other.markers.take() {
+            self.append_ledger(ledger, offset);
+        }
         other.text.clear();
         // Keep only small reusable buffers. Large captures are charged but should not
         // pin their peak capacity for the rest of the render.
@@ -647,9 +682,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             return Ok(Flow::CompleteRegion);
         }
         for node in nodes {
-            let flow = self
-                .instrumented_node(node, eval, state, out)
-                .map_err(|error| at(error, node.span))?;
+            let flow = if let Some(config) = self.marker_config {
+                self.instrumented_node(node, eval, state, out, config)
+            } else {
+                self.node(node, eval, state, out)
+            }
+            .map_err(|error| at(error, node.span))?;
             // A successful node handled any rejection raised while it ran.
             if let Some(rejection) = &self.completion_rejection {
                 rejection.clear();
@@ -680,47 +718,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
+        config: &crate::extend::MarkerConfig,
     ) -> Result<Flow> {
-        let Some(config) = self.marker_config else {
-            return self.node(node, eval, state, out);
-        };
         if let NodeKind::Text(text) = &node.kind
             && let Some(program) = state.program
-            && let edits = program.structural.text_edits(node)
-            && !edits.is_empty()
+            && let Some(edits) = program.structural.text_edits(node)
         {
-            let start = node.span.end as usize - text.len();
-            let mut cursor = 0;
-            for edit in edits {
-                let before = (edit.span.start as usize).saturating_sub(start);
-                if before > cursor {
-                    self.write(out, &text[cursor..before])?;
-                }
-                if let Some(marker) = edit.marker {
-                    let bytes = match marker.kind {
-                        MarkerKind::Open => &config.open,
-                        MarkerKind::Close => &config.close,
-                    };
-                    self.marker(out, bytes, marker.span)?;
-                } else {
-                    #[cfg(any(test, feature = "conformance-markers"))]
-                    {
-                        let after = edit.span.end as usize - start;
-                        if before.max(cursor) < after {
-                            let at = out.text.len();
-                            // The lexer records each consumed line-ending byte
-                            // separately so a source comment can split CRLF.
-                            out.strip_edits.push(StripEdit {
-                                range: at..at,
-                                restore: Some(char::from(text.as_bytes()[before])),
-                            });
-                        }
-                    }
-                }
-                cursor = cursor.max(edit.span.end as usize - start);
-            }
-            self.write(out, &text[cursor..])?;
-            return Ok(Flow::Normal);
+            return self.instrumented_text(out, config, text, edits);
         }
         let placement = state.program.map_or_else(Default::default, |program| {
             program.structural.placement(node)
@@ -740,16 +744,58 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(flow)
     }
 
+    fn instrumented_text(
+        &mut self,
+        out: &mut Buffer,
+        config: &crate::extend::MarkerConfig,
+        text: &str,
+        plan: &crate::compile::structural::TextPlan,
+    ) -> Result<Flow> {
+        let start = plan.start;
+        let mut cursor = 0;
+        for (span, marker) in plan.edits() {
+            let before = (span.start as usize).saturating_sub(start);
+            if before > cursor {
+                self.write(out, &text[cursor..before])?;
+            }
+            if let Some(marker) = marker {
+                let bytes = match marker.kind {
+                    MarkerKind::Open => &config.open,
+                    MarkerKind::Close => &config.close,
+                };
+                self.marker(out, bytes, marker.span)?;
+            } else {
+                #[cfg(any(test, feature = "conformance-markers"))]
+                {
+                    let after = span.end as usize - start;
+                    if before.max(cursor) < after {
+                        let at = out.text.len();
+                        // The lexer records each consumed line-ending byte
+                        // separately so a source comment can split CRLF.
+                        out.marker_ledger().strip_edits.push(StripEdit {
+                            range: at..at,
+                            restore: Some(char::from(text.as_bytes()[before])),
+                        });
+                    }
+                }
+            }
+            cursor = cursor.max(span.end as usize - start);
+        }
+        self.write(out, &text[cursor..])?;
+        Ok(Flow::Normal)
+    }
+
     fn marker(&mut self, out: &mut Buffer, text: &Arc<str>, span: Span) -> Result<()> {
         self.budget
             .charge_work(text.len().saturating_add(1))
             .and_then(|()| self.charge(text.len()))
             .map_err(|error| at(error, span))?;
-        out.sites.push((out.text.len(), Arc::clone(text)));
+        let end = out.text.len();
+        let ledger = out.marker_ledger();
+        ledger.sites.push((end, Arc::clone(text)));
         #[cfg(any(test, feature = "conformance-markers"))]
         {
-            let end = out.text.len();
-            out.strip_edits.push(StripEdit {
+            ledger.strip_edits.push(StripEdit {
                 range: end..end,
                 restore: None,
             });
@@ -1236,14 +1282,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn append(&mut self, out: &mut Buffer, buffer: Buffer) -> Result<()> {
-        self.charge(
-            buffer.text.len()
-                + buffer
-                    .sites
-                    .iter()
-                    .map(|(_, marker)| marker.len())
-                    .sum::<usize>(),
-        )?;
+        self.charge(buffer.text.len() + buffer.marker_bytes())?;
         out.append_reusing(buffer, &mut self.buffers);
         Ok(())
     }

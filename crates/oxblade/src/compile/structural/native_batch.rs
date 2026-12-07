@@ -189,6 +189,38 @@ fn directive_arguments_follow_executed_boundaries() -> crate::error::Result<()> 
 }
 
 #[test]
+fn protected_blocks_preserve_native_argument_boundaries() -> crate::error::Result<()> {
+    for (source, expected) in [
+        (
+            "@endif2@verbatim HELLO @endverbatim(x)",
+            format!("@endif2{CLOSE} HELLO (x)"),
+        ),
+        (
+            "@endif2@verbatim HELLO @endverbatim(true)x",
+            format!("@endif2{CLOSE} HELLO (true)x"),
+        ),
+        ("@endif2{{-- HELLO --}}(x)", format!("@endif2(x){CLOSE}")),
+        (
+            "@endif2@code let _unused = 1; @endcode(x)",
+            format!("@endif2{CLOSE}(x)"),
+        ),
+        (
+            "@endif2{!! nl2br('HELLO') !!}(x)",
+            format!("@endif2{CLOSE}HELLO(x)"),
+        ),
+    ] {
+        let comparison = compare(&format!("<main>{source}</main>"))?;
+        assert!(comparison.invariant, "{source}");
+        assert_eq!(
+            comparison.actual?,
+            format!("<main>{expected}</main>"),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn argument_beyond_pcre_limits_still_renders_markers() -> crate::error::Result<()> {
     let literal = format!("@unknown('{}@endif')", "x".repeat(32 * 1024));
     let comparison = compare(&format!("<main>{literal}|</main>"))?;

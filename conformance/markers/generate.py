@@ -182,6 +182,30 @@ def round12_rows():
     source = "@unknown('" + "x" * 32768 + "@endif')|"
     yield "pcre-limit", source, source
 
+def protected_argument_rows():
+    blocks = {
+        "verbatim": ("@verbatim HELLO @endverbatim",) * 2,
+        "comment": ("{{-- HELLO --}}",) * 2,
+        "php": ("@code let _unused = 1; @endcode", "@php $unused = 1; @endphp"),
+        "raw-echo": ("{!! nl2br('HELLO') !!}",) * 2,
+    }
+    for family, pair in blocks.items():
+        variants = [pair]
+        if family == "verbatim":
+            variants += [("@verbatim" + newline + " HELLO @endverbatim",) * 2
+                         for newline in ("\n", "\r\n", "\r")]
+        for block_pair in variants:
+            yield from protected_argument_contexts(family, block_pair)
+
+
+def protected_argument_contexts(family, pair):
+    for name in ("@endif2", "@endif_foo", "@endunless2", "@if2"):
+        for args in ("(x)", "(true)x", " (x)", "\t(nested(')'))"):
+            for context in ("{}|", "{}\r\nZ", "Q {}|", '<b title="{}">Z</b>'):
+                yield (f"protected-argument-{family}",
+                       *(context.format(name + block + args) for block in pair))
+
+
 def rows_for(seed, n):
     if seed == "names":
         return list(directive_name_rows())
@@ -191,6 +215,8 @@ def rows_for(seed, n):
         return list(directive_argument_rows())
     if seed == "overlaps":
         return list(overlap_rows()) + list(round12_rows())
+    if seed == "protected-arguments":
+        return list(protected_argument_rows())
     return list(generate(int(seed), n))
 
 def generate(seed, n):

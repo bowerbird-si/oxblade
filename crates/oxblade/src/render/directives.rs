@@ -207,28 +207,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             | Extends | ExtendsFirst => self.include(kind, args, eval, state, out, span)?,
             Each => self.each(args, eval, out, span)?,
             Custom(name) if self.env.extensions.function_directives.contains_key(name) => {
-                let args = eval.directive_arguments(args)?;
-                let directive = &self.env.extensions.function_directives[name];
-                let mut output = crate::extend::DirectiveOutput {
-                    text: &mut out.text,
-                    parents: &mut out.parents,
-                    budget: &self.budget,
-                    double_encode: self.env.options.double_encode,
-                };
-                let context = DirectiveContext {
-                    opener: directive_opener(state, span)?,
-                    request: self.callback_request(self.region_state.is_some())?,
-                    region_state: self.region_state.as_ref(),
-                    region_completion: self.region_completion.as_deref(),
-                    completion_rejection: self.completion_rejection.as_deref(),
-                    region_output: out.region_output,
-                    span,
-                    helper_call: &|name, values| eval.function(name, values),
-                    stacks: self.stack_context(0),
-                    plain_text: self.env.plain_text,
-                    body_has_deferred_parent: false,
-                };
-                directive(args.as_args(), &mut output, &context)?;
+                self.inline_callback(name, args, eval, state, out, span)?;
             }
             Custom(name) if self.env.aliases.contains_key(name) => {
                 self.include_alias(name, args, eval, out, span)?;
@@ -236,6 +215,41 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             _ => return self.emit_inline(kind, args, eval, out),
         }
         Ok(Flow::Normal)
+    }
+
+    // Keep callback state out of the inline dispatch frame, which stays
+    // live across recursive includes.
+    fn inline_callback<'p>(
+        &mut self,
+        name: &str,
+        args: &'p [Expr],
+        eval: &mut Evaluator<'a>,
+        state: &ViewState<'a, 'p>,
+        out: &mut Buffer,
+        span: Span,
+    ) -> Result<()> {
+        let args = eval.directive_arguments(args)?;
+        let directive = &self.env.extensions.function_directives[name];
+        let mut output = crate::extend::DirectiveOutput {
+            text: &mut out.text,
+            parents: &mut out.parents,
+            budget: &self.budget,
+            double_encode: self.env.options.double_encode,
+        };
+        let context = DirectiveContext {
+            opener: directive_opener(state, span)?,
+            request: self.callback_request(self.region_state.is_some())?,
+            region_state: self.region_state.as_ref(),
+            region_completion: self.region_completion.as_deref(),
+            completion_rejection: self.completion_rejection.as_deref(),
+            region_output: out.region_output,
+            span,
+            helper_call: &|name, values| eval.function(name, values),
+            stacks: self.stack_context(0),
+            plain_text: self.env.plain_text,
+            body_has_deferred_parent: false,
+        };
+        directive(args.as_args(), &mut output, &context)
     }
 
     pub(super) fn block_directive<'p>(

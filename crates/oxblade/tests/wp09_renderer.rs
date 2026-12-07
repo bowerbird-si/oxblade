@@ -160,6 +160,26 @@ fn filesystem_loader_resolves_package_views_and_rejects_traversal() {
 
 #[test]
 fn recursive_includes_stop_at_the_default_depth_without_panicking() {
+    check_recursive_include_depth_limit();
+}
+
+// This stack budget is calibrated for the hosted CI target. The portable
+// test above still checks the default thread stack.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn recursive_includes_fit_the_stock_stack_budget() {
+    // Main needed 1,632 KiB for 64 nested views in an unoptimized build.
+    // Leave 128 KiB for toolchain and platform variance.
+    std::thread::Builder::new()
+        .name("recursive-includes-small-stack".to_owned())
+        .stack_size(1_760 * 1_024)
+        .spawn(check_recursive_include_depth_limit)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_recursive_include_depth_limit() {
     let engine = Environment::builder(Views(&[(
         "recursive",
         "@if (true)@include('recursive')@endif",

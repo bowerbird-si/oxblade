@@ -73,7 +73,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         let full_len = full.text.len();
-        let full = full.finish(self.request);
+        let full = full.finish();
         let result = (|| {
             let mut output = String::new();
             let mut append = |text: &str, original_len| {
@@ -162,7 +162,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if flow != Flow::Normal {
             return Err(fault("component flow exceeds enclosing loop depth"));
         }
-        Ok(out.finish(self.request))
+        Ok(out.finish())
     }
 
     pub(crate) fn render_each(

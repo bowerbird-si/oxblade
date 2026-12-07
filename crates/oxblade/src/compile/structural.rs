@@ -65,9 +65,20 @@ pub(crate) struct LiteralMarker {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct TextEdit {
-    pub(crate) span: Span,
-    pub(crate) marker: Option<LiteralMarker>,
+struct TextEdit {
+    span: Span,
+    marker: Option<LiteralMarker>,
+}
+
+pub(crate) struct TextPlan {
+    pub(crate) start: usize,
+    edits: Vec<TextEdit>,
+}
+
+impl TextPlan {
+    pub(crate) fn edits(&self) -> impl Iterator<Item = (Span, Option<LiteralMarker>)> + '_ {
+        self.edits.iter().map(|edit| (edit.span, edit.marker))
+    }
 }
 
 // Coordinates in the prepared source identify occurrences. Expansion appends
@@ -75,7 +86,7 @@ pub(crate) struct TextEdit {
 #[derive(Default)]
 pub(crate) struct StructuralPlan {
     sites: HashMap<Span, Placement>,
-    text_edits: HashMap<Span, Vec<TextEdit>>,
+    text_edits: HashMap<Span, TextPlan>,
     tail_opens: HashMap<Span, Span>,
     body_closes: HashMap<Span, Span>,
 }
@@ -97,8 +108,8 @@ impl StructuralPlan {
             && self.body_closes.is_empty()
     }
 
-    pub(crate) fn text_edits(&self, node: &Node) -> &[TextEdit] {
-        self.text_edits.get(&node.span).map_or(&[], Vec::as_slice)
+    pub(crate) fn text_edits(&self, node: &Node) -> Option<&TextPlan> {
+        self.text_edits.get(&node.span)
     }
 
     pub(crate) fn tail_open(&self, branch: Span) -> Option<Span> {
@@ -173,7 +184,6 @@ impl<'a> Planner<'a> {
         if let NodeKind::Text(text) = &node.kind
             && text.len() <= (identity.end - identity.start) as usize
         {
-            let start = identity.end as usize - text.len();
             // The marker at a text token's end still belongs to that token.
             let first = self.edits.partition_point(|edit| {
                 edit.span.start < identity.start
@@ -183,22 +193,37 @@ impl<'a> Planner<'a> {
                 edit.span.start < identity.end
                     || (edit.span.start == identity.end && edit.marker.is_some())
             });
-            let kept: Vec<_> = self.edits[first..last]
-                .iter()
-                .filter(|edit| {
-                    let before_open = edit.marker.is_some_and(|marker| {
-                        marker.kind == MarkerKind::Open && edit.span.start == marker.span.start
-                    });
-                    (if before_open {
-                        edit.span.start >= identity.start && edit.span.start < identity.end
-                    } else {
-                        edit.span.end > identity.start
-                    }) && edit.span.end as usize >= start
-                })
-                .copied()
-                .collect();
-            if !kept.is_empty() {
-                self.plan.text_edits.insert(identity, kept);
+            if first < last {
+                // Verbatim text starts inside the token; ordinary and escaped
+                // text end at the token boundary.
+                let start = self
+                    .tokens
+                    .binary_search_by_key(&identity.start, |token| token.span.start)
+                    .ok()
+                    .and_then(|index| match self.tokens[index].kind {
+                        crate::lexer::TokenKind::Verbatim(body) => Some(body.start as usize),
+                        _ => None,
+                    })
+                    .unwrap_or(identity.end as usize - text.len());
+                let kept: Vec<_> = self.edits[first..last]
+                    .iter()
+                    .filter(|edit| {
+                        let before_open = edit.marker.is_some_and(|marker| {
+                            marker.kind == MarkerKind::Open && edit.span.start == marker.span.start
+                        });
+                        (if before_open {
+                            edit.span.start >= identity.start && edit.span.start < identity.end
+                        } else {
+                            edit.span.end > identity.start
+                        }) && edit.span.end as usize >= start
+                    })
+                    .copied()
+                    .collect();
+                if !kept.is_empty() {
+                    self.plan
+                        .text_edits
+                        .insert(identity, TextPlan { start, edits: kept });
+                }
             }
         }
         let Some(site) = self.sites.remove(&identity) else {
