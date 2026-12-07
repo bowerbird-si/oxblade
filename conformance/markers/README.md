@@ -44,8 +44,16 @@ flag-on bytes after stripping only the native precompiler's recorded writes
 and restoring any new marker-boundary newline consumption. The strip runs at
 each view's output boundary, reapplying Laravel's normal leading trim. Authored
 marker-shaped comments are left alone. A strip difference without an exclusion fails the run. The Rust test checks
-the oxblade strip invariant before applying any differential exclusion. The
-full native marker comparison requires exact markers-off bytes to match
+the oxblade strip invariant before applying any differential exclusion.
+The Rust planner and the PHP trace record the same edit ledger, in application
+order. Each record includes the authored match and splice, the ranges immediately
+before and after the edit, the replacement bytes, and whether the edit ends with
+a PHP close tag. The site batch compares the entire ledger against edits observed
+from Livewire. The native strip identifies each surviving write from that ledger
+and checks PHP tokens at the recorded boundaries. It does not treat every
+recognized Blade directive as ending with a close tag.
+
+The full native marker comparison requires exact markers-off bytes to match
 between engines. Report baseline mismatches by family separately from
 token and capture exclusions. Known stock lexer differences remain tracked
 in [#119](https://github.com/bowerbird-si/oxblade/issues/119). Literal
@@ -99,3 +107,9 @@ Use the reported counts in the filenames and run `native_precompiler_sites_batch
 against both `trace-argument-sites-*-sites.jsonl` and
 `trace-arguments-*-sites.jsonl`. Run `native_marker_batch` against
 `native-arguments-*.jsonl` and `trace-arguments-*-exclusions.jsonl`.
+
+To verify overlaps, run `audit.py overlaps` and `generate.py overlaps`, then
+run the same two Rust batch tests against the resulting site and render files.
+The five families cover unknown calls, arrays, quoted parentheses and brackets,
+more than one overlap, and LF, CRLF and CR boundaries. Cases whose token sequence
+changes remain visible in the trace and precision checks.

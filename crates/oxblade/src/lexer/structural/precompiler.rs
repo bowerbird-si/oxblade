@@ -287,28 +287,50 @@ pub(super) fn classify(spelling: &[u8], table: &DirectiveTable) -> Option<Kind> 
 const OPEN_GUARD: &[u8] = br"<?php if(\Livewire\Mechanisms\ExtendBlade\ExtendBlade::isRenderingLivewireComponent()): ?><!--[if BLOCK]><![endif]--><?php endif; ?>";
 const CLOSE_GUARD: &[u8] = br"<?php if(\Livewire\Mechanisms\ExtendBlade\ExtendBlade::isRenderingLivewireComponent()): ?><!--[if ENDBLOCK]><![endif]--><?php endif; ?>";
 
+/// A splice in application order. The match and splice have authored
+/// anchors, but the input/output ranges belong to the subject immediately
+/// before/after this edit. In an overlap they need not have the same end.
 #[derive(Debug)]
-pub(super) struct Match {
+pub(super) struct Edit {
     pub(super) index: usize,
     pub(super) kind: Kind,
-    pub(super) end: usize,
+    pub(super) matched: Range<usize>,
+    pub(super) source: Range<usize>,
+    pub(super) input: Range<usize>,
+    pub(super) output: Range<usize>,
+    pub(super) bytes: Cow<'static, [u8]>,
+    pub(super) close_tag_after: bool,
+}
+
+#[derive(Default)]
+pub(super) struct EditList {
+    pub(super) applied: Vec<Edit>,
+    // Indices of writes still present in the rewritten stream.
+    surviving: Vec<usize>,
+}
+
+impl EditList {
+    pub(super) fn sites(&self) -> impl Iterator<Item = &Edit> {
+        self.surviving.iter().map(|&index| &self.applied[index])
+    }
 }
 
 struct Rewrite {
     end: usize,
-    bytes: Cow<'static, [u8]>,
+    bytes: Vec<u8>,
+    writes: Vec<(usize, usize)>,
 }
 
 /// Livewire visits the initial preg_match_all offsets in reverse. Never run
 /// the regex again over earlier matches or over Blade echo sub-tokens.
-pub(super) fn placements(
+pub(super) fn edits(
     text: &[u8],
     statements: &[Statement],
     outside: &[bool],
     table: &DirectiveTable,
-) -> Vec<Match> {
+) -> EditList {
     let mut rewritten = BTreeMap::<usize, Rewrite>::new();
-    let mut output = Vec::new();
+    let mut output = EditList::default();
     let mut i = statements.len();
     while i != 0 {
         i -= 1;
@@ -320,9 +342,8 @@ pub(super) fn placements(
 
         let mut statement = raw.clone();
         statement.balance(text);
-        // Usually neither the regex match nor its expansion reaches a later
-        // rewrite. Build a mutable-subject view only for the overlap case,
-        // keeping a mapping back to authored source for the renderer.
+        // Earlier positions are unchanged during the backwards pass. Build
+        // a view of the mutated suffix only if this match can reach a splice.
         let mut overlapping = None;
         if rewritten
             .range(raw.head..)
@@ -344,29 +365,26 @@ pub(super) fn placements(
             overlapping = Some((suffix, relative));
         }
 
-        let (subject, full, initial_end, name, args) =
-            if let Some((suffix, relative)) = &overlapping {
-                if suffix.bytes.get(..raw.end - raw.head) != Some(&text[raw.head..raw.end]) {
-                    // Insertion points can affect the bytes the original regex
-                    // captured. Livewire's anchored recheck then fails.
-                    continue;
-                }
-                (
-                    suffix.bytes.as_slice(),
-                    0..relative.end,
-                    raw.end - raw.head,
-                    &text[raw.head + 1..raw.name_end],
-                    relative.args.as_ref(),
-                )
-            } else {
-                (
-                    text,
-                    statement.head..statement.end,
-                    raw.end,
-                    &text[raw.head + 1..raw.name_end],
-                    statement.args.as_ref(),
-                )
-            };
+        let (subject, full, initial_end, args) = if let Some((suffix, relative)) = &overlapping {
+            if suffix.bytes.get(..raw.end - raw.head) != Some(&text[raw.head..raw.end]) {
+                // Insertion points can affect the bytes the original regex
+                // captured. Livewire's anchored recheck then fails.
+                continue;
+            }
+            (
+                suffix.bytes.as_slice(),
+                0..relative.end,
+                raw.end - raw.head,
+                relative.args.as_ref(),
+            )
+        } else {
+            (
+                text,
+                statement.head..statement.end,
+                raw.end,
+                statement.args.as_ref(),
+            )
+        };
 
         // For each raw ')' extension, Livewire may delete the preceding
         // regex match and step the reverse cursor back. It tests the whole
@@ -397,18 +415,15 @@ pub(super) fn placements(
         };
         let end = if kind == Kind::Close {
             // PHP's rtrim excludes form feed but includes NUL.
-            let trimmed = &spelling[..spelling
+            let size = spelling
                 .iter()
                 .rposition(|&byte| !php_trim(byte))
-                .map_or(0, |at| at + 1)];
-            let end = full.start + trimmed.len();
-            // The closer pattern refuses an existing guard immediately
-            // after the match. A neighboring exit may already have lowered
-            // to exactly that guard during the backwards pass.
+                .map_or(0, |at| at + 1);
+            let end = full.start + size;
             let after = if overlapping.is_none() {
                 rewritten
                     .get(&end)
-                    .map_or(&subject[end..], |edit| edit.bytes.as_ref())
+                    .map_or(&subject[end..], |edit| edit.bytes.as_slice())
             } else {
                 &subject[end..]
             };
@@ -419,42 +434,108 @@ pub(super) fn placements(
         } else {
             full.end
         };
-        let end = if let Some((suffix, _)) = &overlapping {
-            let Some(end) = suffix.original_end(end) else {
-                continue;
-            };
-            end
-        } else {
-            end
-        };
-        let (start, replace_end, bytes) = match kind {
-            Kind::Open => (raw.head, raw.head, Cow::Borrowed(OPEN_GUARD)),
-            Kind::Close => (end, end, Cow::Borrowed(CLOSE_GUARD)),
+        let anchor = overlapping.as_ref().map_or_else(
+            || Boundary::authored(end),
+            |(suffix, _)| suffix.boundaries[end],
+        );
+        let absolute_end = end + overlapping.as_ref().map_or(0, |_| raw.head);
+        let (source, input, bytes) = match kind {
+            Kind::Open => (
+                raw.head..raw.head,
+                raw.head..raw.head,
+                Cow::Borrowed(OPEN_GUARD),
+            ),
+            Kind::Close => (
+                anchor.at..anchor.at,
+                absolute_end..absolute_end,
+                Cow::Borrowed(CLOSE_GUARD),
+            ),
             Kind::Exit => {
+                let name = &text[raw.head + 1..raw.name_end];
                 let args = args.map(|range| &subject[range.clone()]);
-                (raw.head, end, Cow::Owned(exit_replacement(name, args)))
+                (
+                    raw.head..anchor.at,
+                    raw.head..absolute_end,
+                    Cow::Owned(exit_replacement(name, args)),
+                )
             }
         };
-        let bytes = if start == replace_end
-            && let Some(later) = rewritten.get(&start)
-            && later.end == start
-        {
-            // At a shared boundary the earlier rewrite is to the left.
-            Cow::Owned([bytes.as_ref(), later.bytes.as_ref()].concat())
-        } else {
-            bytes
+        let edit = Edit {
+            index,
+            kind,
+            matched: raw.head..anchor.at,
+            output: input.start..input.start + bytes.len(),
+            input,
+            source,
+            close_tag_after: bytes.ends_with(b"?>"),
+            bytes,
         };
-        rewritten.insert(
-            start,
-            Rewrite {
-                end: replace_end,
-                bytes,
-            },
-        );
-        output.push(Match { index, kind, end });
+        apply(&mut rewritten, &edit, anchor, output.applied.len());
+        output.applied.push(edit);
     }
-    output.reverse();
+    output.surviving = rewritten
+        .into_values()
+        .flat_map(|rewrite| rewrite.writes.into_iter().map(|(_, index)| index))
+        .collect();
     output
+}
+
+// Sparse mutable subject. Two nested matches can share an authored anchor
+// but have different boundaries inside the generated bytes there.
+fn apply(rewritten: &mut BTreeMap<usize, Rewrite>, edit: &Edit, anchor: Boundary, index: usize) {
+    debug_assert_eq!(edit.input.start, edit.output.start);
+    debug_assert_eq!(edit.output.len(), edit.bytes.len());
+    let start = edit.source.start;
+    if edit.kind == Kind::Exit {
+        let trailing = anchor.rewrite.and_then(|(key, offset)| {
+            rewritten.remove(&key).map(|mut other| {
+                other.bytes.drain(..offset);
+                other.writes.retain_mut(|(at, _)| {
+                    if *at < offset {
+                        return false;
+                    }
+                    *at = (*at - offset) + edit.output.len();
+                    true
+                });
+                other
+            })
+        });
+        let keys: Vec<_> = rewritten
+            .range(start..edit.source.end)
+            .map(|(&at, _)| at)
+            .collect();
+        for key in keys {
+            rewritten.remove(&key);
+        }
+        let mut bytes = edit.bytes.to_vec();
+        let mut writes = vec![(0, index)];
+        let mut end = edit.source.end;
+        if let Some(trailing) = trailing {
+            end = trailing.end;
+            bytes.extend(trailing.bytes);
+            writes.extend(trailing.writes);
+        }
+        rewritten.insert(start, Rewrite { end, bytes, writes });
+    } else {
+        let (at, offset) = if edit.kind == Kind::Close {
+            anchor.rewrite.unwrap_or((start, 0))
+        } else {
+            (start, 0)
+        };
+        let rewrite = rewritten.entry(at).or_insert_with(|| Rewrite {
+            end: at,
+            bytes: Vec::new(),
+            writes: Vec::new(),
+        });
+        rewrite
+            .bytes
+            .splice(offset..offset, edit.bytes.iter().copied());
+        let next = rewrite.writes.partition_point(|&(at, _)| at < offset);
+        for (at, _) in &mut rewrite.writes[next..] {
+            *at += edit.output.len();
+        }
+        rewrite.writes.insert(next, (offset, index));
+    }
 }
 
 fn php_trim(byte: u8) -> bool {
@@ -488,36 +569,67 @@ fn exit_replacement(name: &[u8], args: Option<&[u8]>) -> Vec<u8> {
     bytes
 }
 
-struct Suffix {
-    bytes: Vec<u8>,
-    origins: Vec<Option<usize>>,
+#[derive(Clone, Copy)]
+struct Boundary {
+    at: usize,
+    rewrite: Option<(usize, usize)>,
 }
 
-impl Suffix {
-    fn original_end(&self, end: usize) -> Option<usize> {
-        self.origins
-            .get(end.checked_sub(1)?)
-            .copied()
-            .flatten()
-            .map(|at| at + 1)
+impl Boundary {
+    fn authored(at: usize) -> Self {
+        Self { at, rewrite: None }
     }
+}
+
+struct Suffix {
+    bytes: Vec<u8>,
+    boundaries: Vec<Boundary>,
 }
 
 fn rewritten_suffix(text: &[u8], from: usize, edits: &BTreeMap<usize, Rewrite>) -> Suffix {
     let mut bytes = Vec::new();
-    let mut origins = Vec::new();
+    let mut boundaries = vec![Boundary::authored(from)];
     let mut cursor = from;
     for (&at, edit) in edits.range(from..) {
-        if at < cursor {
-            continue;
-        }
         bytes.extend_from_slice(&text[cursor..at]);
-        origins.extend((cursor..at).map(Some));
+        boundaries.extend((cursor + 1..=at).map(Boundary::authored));
         bytes.extend_from_slice(&edit.bytes);
-        origins.extend(std::iter::repeat_n(None, edit.bytes.len()));
+        boundaries.extend((1..=edit.bytes.len()).map(|offset| Boundary {
+            at: if offset == edit.bytes.len() {
+                edit.end
+            } else {
+                at
+            },
+            rewrite: Some((at, offset)),
+        }));
         cursor = edit.end;
     }
     bytes.extend_from_slice(&text[cursor..]);
-    origins.extend((cursor..text.len()).map(Some));
-    Suffix { bytes, origins }
+    boundaries.extend((cursor + 1..=text.len()).map(Boundary::authored));
+    Suffix { bytes, boundaries }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_suffixes_record_the_mutated_subject_boundary() {
+        let text = b"@unknown(')@endif')|";
+        let statements = discover(text);
+        let edits = edits(text, &statements, &[true, true], &DirectiveTable::new());
+        let [inner, outer] = edits.applied.as_slice() else {
+            panic!("expected both the inner and outer suffix")
+        };
+
+        assert_eq!(inner.matched, 11..17);
+        assert_eq!(inner.source, 17..17);
+        assert_eq!(inner.output, 17..17 + CLOSE_GUARD.len());
+        assert_eq!(outer.matched, 0..19);
+        assert_eq!(outer.source, 19..19);
+        let outer_at = 19 + CLOSE_GUARD.len();
+        assert_eq!(outer.input, outer_at..outer_at);
+        assert_eq!(outer.output, outer_at..outer_at + CLOSE_GUARD.len());
+        assert!(edits.sites().all(|edit| edit.close_tag_after));
+    }
 }

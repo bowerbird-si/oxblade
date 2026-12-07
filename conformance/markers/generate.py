@@ -128,6 +128,47 @@ def directive_argument_rows():
                     yield f"after-close-{name}", *wrapped
 
 
+def overlap_rows():
+    """Exercise literal and executable matches with a ')' before an inner @."""
+    names = tuple(dict.fromkeys(marker_spellings()))
+    for inner in names:
+        if inner.lstrip("@").lower() in {"break", "continue"}:
+            # Early exits have their own trace rows in the argument matrix.
+            # Outside a loop PHP rejects these at script compile time, before
+            # the mount oracle can turn the failure into a row.
+            continue
+        for quote in ("'", '"'):
+            for outer in ("unknown", "unknown_2", "unknown::helper"):
+                for tail in ("|", "Z"):
+                    row = f"@{outer}({quote}){inner}{quote}){tail}"
+                    yield "overlap-unknown", row, row
+            for outer in ("unknown", "class", "style", "json"):
+                row = f"@{outer}([{quote}){inner}{quote}])|"
+                yield "overlap-array", row, row
+            for brackets in ("[)]", "[(())]", "][)](", "[x) y]"):
+                row = f"@unknown({quote}{brackets}{inner}{quote})|"
+                yield "overlap-string", row, row
+
+    closers = ("@endif", "@endunless", "@endif2", "@endif(x)", "@endif_foo")
+    for first in closers:
+        for second in closers:
+            for between in (" ) ", " [)] ", " / ", " ) {{-- removed --}}"):
+                row = f"@unknown('){first}{between}{second}')|"
+                yield "overlap-multiple", row, row
+        for newline in ("\n", "\r\n", "\r"):
+            rows = (
+                f"@unknown('){first}{newline}'){newline}|",
+                f"@unknown('){first}'){{-- space --}}{newline}|",
+                f"@unknown('){first}\r{{-- split --}}\n'){newline}|",
+                f"@class(['){first}']){newline}|",
+                f"@class(['{first}']){newline}|",
+                f"@style(['{first}']){newline}|",
+                f"@json('{first}'){newline}|",
+            )
+            for row in rows:
+                yield "overlap-newline", row, row
+
+
 def rows_for(seed, n):
     if seed == "names":
         return list(directive_name_rows())
@@ -135,6 +176,8 @@ def rows_for(seed, n):
         return list(argument_site_rows())
     if seed == "arguments":
         return list(directive_argument_rows())
+    if seed == "overlaps":
+        return list(overlap_rows())
     return list(generate(int(seed), n))
 
 def generate(seed, n):

@@ -1021,6 +1021,42 @@ fn livewire_literal_suffixes_and_mixed_case_loop_exits() -> Result<()> {
 }
 
 #[test]
+fn overlapping_precompiler_writes_follow_native_newline_boundaries() -> Result<()> {
+    for newline in ["\n", "\r\n", "\r"] {
+        let cases = [
+            (
+                format!("@unknown(')@endif{newline}'){newline}|"),
+                "@unknown(')@endif»')»|",
+            ),
+            (
+                format!(r#"@unknown([") @endif(x){newline}"]){newline}|"#),
+                r#"@unknown([") @endif(x)»"])»|"#,
+            ),
+            ("@unknown(')@endif')Z".to_owned(), "@unknown(')@endif»')Z"),
+            (
+                format!("@class(['@endif']){newline}|"),
+                r#"class="@endif"»|"#,
+            ),
+        ];
+        for (source, expected) in cases {
+            let env = Environment::builder(MemoryLoader::new().view("page", source.as_str()))
+                .structural_instrumentation(registration())?
+                .build();
+            assert_eq!(
+                render(
+                    &env,
+                    &request(RenderBudget::new(Limits::default())),
+                    ValueMap::new()
+                )?,
+                expected.replace('»', CLOSE),
+                "{source:?}",
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn response_capture_does_not_inherit_markers_from_a_rebuilt_region_request() -> Result<()> {
     use std::sync::Arc;
 

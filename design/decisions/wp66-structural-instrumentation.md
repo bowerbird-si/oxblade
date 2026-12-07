@@ -602,6 +602,15 @@ directive as Blade source, move literal content across execution boundaries,
 or apply marker-induced escape changes. Generated chunks keep their
 independently lexed directive boundaries.
 
+Livewire balances a lazy match against the subject as rewritten by later
+matches. The planner retains the resulting insertions and replacements in
+application order, with authored anchors and byte ranges before and after each
+splice. A suffix on a literal argument and a suffix on its enclosing statement
+can both survive. The native oracle traces the same splice records and
+checks the entire ledger against the port, including the closing-tag boundary.
+A directive such as `@class` can end in a literal quote rather than a PHP close
+tag, so it does not consume the following stock newline.
+
 The token-sequence exclusion is a change in which directive occurrences
 Blade compiles. The differential applies the pinned precompiler and follows
 Blade's actual replacement cursor in the stock and instrumented forms.

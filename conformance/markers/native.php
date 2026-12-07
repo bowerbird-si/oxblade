@@ -64,31 +64,33 @@ if (getenv('STRIP_MARKER_SITES') === '1') {
         if ($marked->markerSites === []) {
             return $source;
         }
-        $stockDirectiveEnds = [];
-        foreach ($plain->sequence($template) as $token) {
-            if ($token[0] === 'directive') {
-                $stockDirectiveEnds[$token[3][1]] = true;
-            }
-        }
-        $edits = [];
+        $plain->traceCloseTags = true;
+        $plain->sequence($template);
+        $closeTags = [];
         $at = 0;
         foreach (token_get_all($source) as $token) {
             $bytes = is_array($token) ? $token[1] : $token;
-            if (is_array($token) && $token[0] === T_CLOSE_TAG
-                && isset($marked->markerSites[$at + 2])) {
-                [$offset, $marker] = $marked->markerSites[$at + 2];
-                // A stock directive might already consume the newline at this
-                // position. Restore only consumption introduced by a marker.
-                $newline = strlen($bytes) > 2 && !isset($stockDirectiveEnds[$marked->origin($at + 2)])
-                    ? substr($bytes, 2)
-                    : '';
-                $id = count(StrippingMarkerEngine::$restores);
-                $identity = "<!--oxblade-marker-$nonce-$id-->";
-                StrippingMarkerEngine::$restores[$identity] = $newline;
-                $edits[] = [$offset, strlen($marker), $identity];
+            if (is_array($token) && $token[0] === T_CLOSE_TAG) {
+                $closeTags[$at + 2] = substr($bytes, 2);
             }
             $at += strlen($bytes);
         }
+        $edits = [];
+        foreach ($marked->markerSites as $guardEnd => $site) {
+            // A guard inside a PHP string is not a PHP close tag. A real
+            // close tag may consume a newline after an insertion or a
+            // replacement, but restore it only if stock would keep it.
+            $end = $site['close_tag_after'];
+            $newline = $end !== null && array_key_exists($end, $closeTags)
+                && !isset($plain->closeTags[$marked->origin($end)])
+                ? $closeTags[$end]
+                : '';
+            $id = count(StrippingMarkerEngine::$restores);
+            $identity = "<!--oxblade-marker-$nonce-$id-->";
+            StrippingMarkerEngine::$restores[$identity] = $newline;
+            $edits[] = [$site['offset'], $site['length'], $identity];
+        }
+        usort($edits, static fn ($a, $b) => $a[0] <=> $b[0]);
         foreach (array_reverse($edits) as [$offset, $length, $identity]) {
             $source = substr_replace($source, $identity, $offset, $length);
         }

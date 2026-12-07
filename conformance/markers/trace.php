@@ -32,41 +32,41 @@ final class TracingBlade extends BladeCompiler
     public string $prepared = '';
     public array $markerSites = [];
 
-    private array $origins = [];
+    public bool $traceCloseTags = false;
+    public array $closeTags = [];
+    private array $edits = [];
     private array $inlineOffsets = [];
     private array $loweredExits = [];
     private int $inlineIndex = 0;
     private int $inlineStart = 0;
     private array $replacements = [];
+    private array $statementCloseTags = [];
 
-    public function positions(string $prepared, array $edits): string
+    public function positions(string $prepared, array $edits, ?string $original = null): string
     {
         $this->prepared = $prepared;
-        $this->markerSites = [];
-        $this->origins = $this->inlineOffsets = $this->loweredExits = [];
+        $this->markerSites = $this->closeTags = [];
+        $this->edits = $edits;
+        $this->inlineOffsets = $this->loweredExits = [];
         $this->inlineIndex = 0;
-        $cursor = $shift = 0;
-        foreach (array_reverse($edits) as [$at, $old, $head, $kept, $tail]) {
-            if ($cursor < $at) {
-                $this->origins[] = [$cursor + $shift, $at + $shift, $shift];
+        $exits = [];
+        // Each range is in the subject at the time of the operation. In
+        // particular, a suffix can be placed *after* an earlier injection,
+        // even though the start of its match lies before that injection.
+        foreach (array_reverse($edits) as $edit) {
+            [$from, $to] = self::projectRange($edit['output'], $exits);
+            $exits[] = [$edit['input'], $edit['output']];
+            if ($edit['kind'] === 'exit' && $from < $to) {
+                [$start, $end] = $edit['match_source'];
+                $spelling = rtrim(substr($original ?? $prepared, $start, $end - $start), " \t");
+                $this->loweredExits[] = [$from, [$start, $start + strlen($spelling)]];
             }
-            if ($kept === $old) {
-                $start = $at + $shift + strlen($head);
-                $this->origins[] = [$start, $start + strlen($old), $shift + strlen($head)];
-            } else {
-                $this->loweredExits[] = [$at, $at + strlen(rtrim($old, " \t"))];
+            if ($from < $to) {
+                $this->recordMarkerSites($edit, $from, $to);
             }
-            // The kept slice is authored unless Livewire lowered an exit.
-            // Never infer site identity from the bytes of that authored slice.
-            $this->recordMarkerSites($head, $at + $shift);
-            if ($kept !== $old) {
-                $this->recordMarkerSites($kept, $at + $shift + strlen($head));
-            }
-            $this->recordMarkerSites($tail, $at + $shift + strlen($head.$kept));
-            $cursor = $at + strlen($old);
-            $shift += strlen($head.$kept.$tail) - strlen($old);
         }
-        $this->origins[] = [$cursor + $shift, strlen($prepared), $shift];
+        usort($this->loweredExits, static fn ($a, $b) => $a[0] <=> $b[0]);
+        $this->loweredExits = array_column($this->loweredExits, 1);
         $at = 0;
         foreach (token_get_all($prepared) as $token) {
             if (is_array($token) && $token[0] === T_INLINE_HTML) {
@@ -77,16 +77,41 @@ final class TracingBlade extends BladeCompiler
         return $prepared;
     }
 
-    private function recordMarkerSites(string $injected, int $at): void
+    private static function projectRange(array $range, array $edits): array
     {
-        foreach ([self::OPEN_MARKER, self::CLOSE_MARKER] as $guarded) {
-            if (($position = strpos($injected, $guarded)) !== false) {
-                $offset = $at + $position;
-                $this->markerSites[$offset + strlen($guarded)] = [
-                    $offset + strlen(self::MARKER_BEGIN),
-                    substr($guarded, strlen(self::MARKER_BEGIN), -strlen(self::MARKER_END)),
-                ];
+        // Later edits may move or overwrite a write. Neither the authored
+        // match range nor the sum of changes before its head identifies it.
+        foreach (array_reverse($edits) as [[$start, $end], [, $outEnd]]) {
+            if ($range[0] >= $end) {
+                $delta = $outEnd - $end;
+                $range = [$range[0] + $delta, $range[1] + $delta];
+            } elseif ($range[1] > $start) {
+                return [0, 0];
             }
+        }
+        return $range;
+    }
+
+    private function recordMarkerSites(array $edit, int $at, int $end): void
+    {
+        $injected = $edit['bytes'];
+        // Only identify the guard owned by this edit. A lowered exit may
+        // also contain authored bytes resembling a marker in its argument.
+        if (str_starts_with($injected, self::OPEN_MARKER)) {
+            $position = 0;
+            $guarded = self::OPEN_MARKER;
+        } else {
+            $guarded = self::CLOSE_MARKER;
+            $position = strrpos($injected, $guarded);
+        }
+        if ($position !== false) {
+            $offset = $at + $position;
+            $after = $offset + strlen($guarded);
+            $this->markerSites[$after] = [
+                'offset' => $offset + strlen(self::MARKER_BEGIN),
+                'length' => strlen($guarded) - strlen(self::MARKER_BEGIN.self::MARKER_END),
+                'close_tag_after' => $edit['close_tag_after'] ? $end : null,
+            ];
         }
     }
 
@@ -115,10 +140,12 @@ final class TracingBlade extends BladeCompiler
                 }
                 $start = $this->inlineStart + $original;
                 $end = $start + strlen(rtrim($search, " \t"));
-                $this->statements[(int)$sentinel[1]][] = [
-                    $this->origin($start),
-                    $this->origin($end - 1) + 1,
-                ];
+                $id = (int) $sentinel[1];
+                $sourceEnd = $this->origin($end - 1) + 1;
+                $this->statements[$id][] = [$this->origin($start), $sourceEnd];
+                if (!empty($this->statementCloseTags[$id])) {
+                    $this->closeTags[$sourceEnd] = true;
+                }
             }
             $this->replacements[] = [$at, strlen($replace), strlen($replace) - strlen($search)];
         }
@@ -127,12 +154,7 @@ final class TracingBlade extends BladeCompiler
 
     public function origin(int $position): int
     {
-        foreach ($this->origins as [$start, $end, $shift]) {
-            if ($position >= $start && $position < $end) {
-                return $position - $shift;
-            }
-        }
-        throw new RuntimeException("Unmapped directive byte at $position");
+        return MarkerPrecompiler::origin($position, $this->edits);
     }
 
     protected function compileComponentTags($source)
@@ -160,6 +182,16 @@ final class TracingBlade extends BladeCompiler
         if ($escaped) {
             // Escaped statement arguments can still contain Blade echos.
             return $trace.parent::compileStatement($match);
+        }
+        if ($this->traceCloseTags) {
+            // Trace the real stock replacement, not the sentinel. Some
+            // directives finish with literal bytes (e.g. @class's quote)
+            // or defer all code to the footer (e.g. @extends).
+            $compiled = parent::compileStatement($match);
+            $tokens = token_get_all($compiled);
+            $last = end($tokens);
+            $this->statementCloseTags[array_key_last($this->statements)] =
+                is_array($last) && $last[0] === T_CLOSE_TAG;
         }
         return $trace.($match[3] === null ? $match[2] : '');
     }
@@ -214,7 +246,8 @@ final class TracingBlade extends BladeCompiler
 
     public function sequence(string $source): array
     {
-        $this->statements = [];
+        $this->statements = $this->statementCloseTags = [];
+        $this->forElseCounter = 0;
         $out = [];
         $php = null;
         $compiled = str_replace(
@@ -273,7 +306,9 @@ function captureSites(array $sequence, array $edits): bool
         'endpush', 'endpushif', 'endpushonce', 'endprepend', 'endprependonce',
         'endcomponent', 'endcomponentfirst', 'endcomponentclass', 'endcomponentslot', 'endslot', 'endfragment', 'endcapture', 'endlang'], true);
     $active = 0;
-    $sites = array_column(array_reverse($edits), 0);
+    $sites = array_column($edits, 'match_source');
+    $sites = array_column($sites, 0);
+    sort($sites);
     $site = 0;
     foreach ($sequence as $token) {
         if ($token[0] !== 'directive' || !isset($token[3][0])) {
@@ -371,9 +406,41 @@ final class MarkerPrecompiler extends SupportMorphAwareBladeCompilation
         $output = parent::replaceMatchIfNotInsideAHtmlTag($template, $position, $pattern, $found, $prefix, $suffix);
         if ($output !== $template) {
             preg_match($pattern, substr($template, $position), $match);
-            self::$edits[] = [$position, $match[0], $prefix, $found, $suffix];
+            $end = $position + strlen($match[0]);
+            [$at, $removed, $bytes, $kind] = match (true) {
+                $prefix !== '' => [$position, 0, $prefix, 'open'],
+                $suffix !== '' => [$end, 0, $suffix, 'close'],
+                default => [$position, strlen($match[0]), $found, 'exit'],
+            };
+            $matchSource = [self::origin($position, self::$edits), self::origin($end - 1, self::$edits, true)];
+            $source = $kind === 'exit' ? $matchSource : array_fill(0, 2,
+                $kind === 'open' ? $matchSource[0] : $matchSource[1]);
+            self::$edits[] = [
+                'match_source' => $matchSource,
+                'source' => $source,
+                'input' => [$at, $at + $removed],
+                'output' => [$at, $at + strlen($bytes)],
+                'kind' => $kind,
+                'bytes' => $bytes,
+                'close_tag_after' => str_ends_with($bytes, '?>'),
+            ];
         }
         return $output;
+    }
+
+    public static function origin(int $position, array $edits, bool $after = false): int
+    {
+        for ($i = count($edits) - 1; $i >= 0; --$i) {
+            [[$start, $end], [, $outEnd]] = [$edits[$i]['input'], $edits[$i]['output']];
+            if ($position >= $outEnd) {
+                $position -= $outEnd - $end;
+            } elseif ($position >= $start) {
+                // A rewritten byte has an authored anchor but no authored
+                // identity. Only surviving directive bytes are traced.
+                return $edits[$i]['source'][(int) ($after && $position + 1 === $outEnd)];
+            }
+        }
+        return $position + (int) $after;
     }
 
     public static function simulate(string $source): string
@@ -402,7 +469,7 @@ $marked->if('disk', static fn ($value) => $value);
 $plain->precompiler(fn ($source) => $plain->positions($source, []));
 $marked->precompiler(function ($source) use ($marked) {
     $prepared = MarkerPrecompiler::simulate($source);
-    return $marked->positions($prepared, MarkerPrecompiler::$edits);
+    return $marked->positions($prepared, MarkerPrecompiler::$edits, $source);
 });
 
 if (defined('OXBLADE_TRACE_LIBRARY')) {
@@ -447,12 +514,7 @@ if (($argv[1] ?? '') === 'names') {
         $plain->compileString($source);
         $prepared = $plain->prepared;
         MarkerPrecompiler::simulate($prepared);
-        $placements = [];
-        foreach (array_reverse(MarkerPrecompiler::$edits) as [$at, $old, $head, $kept, $tail]) {
-            $kind = $head !== '' ? 'open' : ($tail !== '' ? 'close' : 'exit');
-            $placements[] = [$at, $at + strlen($old), $kind];
-        }
-        echo json_encode([$prepared, $placements], JSON_THROW_ON_ERROR), PHP_EOL;
+        echo json_encode([$prepared, MarkerPrecompiler::$edits], JSON_THROW_ON_ERROR), PHP_EOL;
     }
     exit;
 }

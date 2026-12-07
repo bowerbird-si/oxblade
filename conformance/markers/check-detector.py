@@ -28,6 +28,9 @@ CASES = [
     ("@if(true)X@endif| @endif\rZ", False),
     ("@if(true)X@endif| @endif\r{{-- --}}\nZ", False),
     ("@if(true)X@endif| @endif", False),
+    ("@unknown(')@endif')|", False),
+    ("@class(['@endif'])\n|", False),
+    ("@json(')@endif')|", True),
 ]
 
 def invoke(script, data, **env):
@@ -74,6 +77,9 @@ cases = {
     "authored-marker-with-site": "@if(true)<!--[if BLOCK]><![endif]--> @endif",
     "literal-names": "@iF2(x) @EnDiF_foo",
     "letter-suffix": "@ifExtra(x) @endifExtra",
+    "overlap": "@unknown(')@endif')|",
+    "overlap-inner-only": "@unknown(')@endif')Z",
+    "class-lf": "@class(['@endif'])\n|",
 }
 
 def recorded(mode, strip=""):
@@ -111,6 +117,12 @@ assert old["authored-marker-with-site"] == stripped["authored-marker-with-site"]
 assert native["literal-names"] == OPEN+"@iF2(x) @EnDiF_foo"+CLOSE
 assert stripped["literal-names"] == old["literal-names"]
 assert native["letter-suffix"] == old["letter-suffix"] == stripped["letter-suffix"]
+assert native["overlap"] == "@unknown(')@endif"+CLOSE+"')"+CLOSE+"|"
+assert native["overlap-inner-only"] == "@unknown(')@endif"+CLOSE+"')Z"
+assert native["class-lf"] == 'class="@endif"'+CLOSE+"|"
+assert old["class-lf"] == 'class="@endif"\n|'
+for case in ("overlap", "overlap-inner-only", "class-lf"):
+    assert old[case] == stripped[case]
 for name in ["Break", "BREAK", "bReAk", "bREAK", "BReAk", "brEAK",
              "Continue", "CONTINUE", "cOnTiNuE", "cONTINUE", "COnTiNuE", "coNTINUE"]:
     # Blade executes the exit case-insensitively. Livewire does not add its

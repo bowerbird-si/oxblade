@@ -90,6 +90,8 @@ fn project_segment(
     let mut pending = HashMap::<(&[u8], Kind), usize>::new();
     let mut next = 0;
     let mut relocated = Vec::with_capacity(statements.len());
+    let mut in_literal_argument = Vec::with_capacity(statements.len());
+    let mut literal_argument_end = 0;
     for raw in &statements {
         let mut statement = raw.clone();
         // Blade's replacement cursor can use an earlier spelling which was
@@ -115,8 +117,19 @@ fn project_segment(
             }
             next += 1;
         }
-        if !statement.escaped && !pending.is_empty() && tokens[token].kind == TokenKind::Text {
+        let literal_argument = !statement.escaped
+            && statement.args.is_some()
+            && tokens[token].kind == TokenKind::Text
+            && std::str::from_utf8(&text[statement.head + 1..statement.name_end])
+                .is_ok_and(|name| table.resolve(name).is_none());
+        in_literal_argument.push(statement.head < literal_argument_end);
+        if literal_argument
+            || (!statement.escaped && !pending.is_empty() && tokens[token].kind == TokenKind::Text)
+        {
             statement.balance(&text);
+        }
+        if literal_argument {
+            literal_argument_end = literal_argument_end.max(statement.end.min(text.len()));
         }
         let mut moved = false;
         if !statement.escaped
@@ -142,12 +155,13 @@ fn project_segment(
     }
 
     let outside = outside_tags(&tag_text, &statements);
+    let edits = precompiler::edits(&text, &statements, &outside, table);
     let mut last_close = None;
-    for precompiler::Match { index, kind, end } in
-        precompiler::placements(&text, &statements, &outside, table)
-    {
-        let statement = &statements[index];
-        let head = statement.head;
+    for edit in edits.sites() {
+        let kind = edit.kind;
+        let end = edit.matched.end;
+        let statement = &statements[edit.index];
+        let head = edit.matched.start;
         let token = token_at(&offsets, head);
         if head == offsets[token]
             && let TokenKind::Directive(name, args) = &tokens[token].kind
@@ -160,7 +174,7 @@ fn project_segment(
             if kind == Kind::Close {
                 result.suffixes[base + token] = true;
                 last_close = Some(end);
-                if !tokens[token].consumes_newline {
+                if edit.close_tag_after && !tokens[token].consumes_newline {
                     let len = super::newline_len(&text[end..]);
                     result
                         .removals
@@ -180,7 +194,8 @@ fn project_segment(
         let adjacent_escape = kind == Kind::Close
             && last_close == head.checked_sub(1)
             && text.get(head.wrapping_sub(1)) == Some(&b'@');
-        let literal = tokens[token].kind == TokenKind::Text && (relocated[index] || unknown);
+        let literal = tokens[token].kind == TokenKind::Text
+            && (relocated[edit.index] || unknown || in_literal_argument[edit.index]);
         if !literal
             && !(adjacent_escape
                 && matches!(
@@ -194,7 +209,7 @@ fn project_segment(
         let from = source_byte(tokens, &offsets, head);
         let to = source_byte(tokens, &offsets, end - 1);
         let span = Span::new(from.file, from.start, to.end);
-        let at = if kind == Kind::Open && !relocated[index] {
+        let at = if kind == Kind::Open && !relocated[edit.index] {
             span.start
         } else {
             span.end
@@ -206,7 +221,7 @@ fn project_segment(
                 kind: marker_kind,
             },
         ));
-        if kind == Kind::Close {
+        if kind == Kind::Close && edit.close_tag_after {
             last_close = Some(end);
             let len = super::newline_len(&text[end..]);
             result
@@ -423,34 +438,30 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
     let mut total = 0;
     let mut differences = 0;
     for line in BufReader::new(File::open(path)?).lines() {
-        let (source, mut expected): (String, Vec<(usize, usize, String)>) =
-            serde_json::from_str(&line?)?;
-        // A prefix writes at the head, not at the end of the matched
-        // text. The native match may include a guard inserted by an inner
-        // match, whereas the Rust end is mapped back to authored bytes.
-        for (start, end, kind) in &mut expected {
-            if kind == "open" {
-                *end = *start;
-            }
-        }
+        let (source, expected): (String, Vec<serde_json::Value>) = serde_json::from_str(&line?)?;
         let text = source.as_bytes();
         let statements = precompiler::discover(text);
         let outside = outside_tags(text, &statements);
-        let actual: Vec<_> = precompiler::placements(text, &statements, &outside, &table)
-            .into_iter()
-            .map(|site| {
-                let name = match site.kind {
+        let edits = precompiler::edits(text, &statements, &outside, &table);
+        let actual: Vec<_> = edits
+            .applied
+            .iter()
+            .map(|edit| {
+                let name = match edit.kind {
                     Kind::Open => "open",
                     Kind::Close => "close",
                     Kind::Exit => "exit",
                 };
-                let start = statements[site.index].head;
-                let end = if site.kind == Kind::Open {
-                    start
-                } else {
-                    site.end
-                };
-                (start, end, name.to_owned())
+                let pair = |range: &std::ops::Range<usize>| [range.start, range.end];
+                serde_json::json!({
+                    "match_source": pair(&edit.matched),
+                    "source": pair(&edit.source),
+                    "input": pair(&edit.input),
+                    "output": pair(&edit.output),
+                    "kind": name,
+                    "bytes": String::from_utf8_lossy(&edit.bytes),
+                    "close_tag_after": edit.close_tag_after,
+                })
             })
             .collect();
         if actual != expected {
