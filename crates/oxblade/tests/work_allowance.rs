@@ -1264,7 +1264,7 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
 
     // (a) Default unlimited work limit: pointer-eq makes 100,000 comparisons of a 1 MiB string
     // finish promptly instead of spending ~380 seconds scanning 100 GiB byte-by-byte.
-    let template = "@for(i in 0..100000)@if(s == s)@endif{{-- --}}@endfor";
+    let template = "@for(i in 0..100000)@if(s == s)@endif\n@endfor";
     let unlimited = Environment::builder(MemoryLoader::new().view("page", template)).build();
     let started = Instant::now();
     assert_eq!(unlimited.render_json("page", &source).unwrap(), "");
@@ -1296,7 +1296,7 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
 
     // (c) Distinct-allocation 1 MiB strings compare at memcmp speed when unlimited and fail
     // promptly under a small or 1 MiB work limit, while preserving exact mismatch work accounting.
-    let distinct_template = "@for(i in 0..200)@if(s == t)@endif{{-- --}}@endfor";
+    let distinct_template = "@for(i in 0..200)@if(s == t)@endif\n@endfor";
     let unlimited_distinct =
         Environment::builder(MemoryLoader::new().view("page", distinct_template)).build();
     let started = Instant::now();

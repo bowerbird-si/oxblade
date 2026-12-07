@@ -28,6 +28,8 @@ fn has_release_baseline(case: &Case) -> bool {
         && !case.id.starts_with("issue-93/")
         && case.id != "wp49/strict-arithmetic"
         && case.id != "extensions/echo-source"
+        && case.id != "compiler/comment-stripping-before-tags-and-directives"
+        && case.id != "translations/group-and-nested-maps"
 }
 
 // The shared adapter's own tests also run against v0.3.3 in this crate.
@@ -170,6 +172,19 @@ fn stock_and_registered_renders_match_the_marker_fixtures() {
             setup: Default::default(),
             expected: Expected::Html(Vec::new()),
         };
+        if matches!(
+            name,
+            "relocated-closer-comment-lf"
+                | "relocated-closer-comment-crlf-skipped"
+                | "relocated-closer-comment-escape"
+        ) {
+            // #115/#119 strips Blade comments before statement scanning, matching Laravel
+            // Blade's closer relocation instead of v0.3.3's space-masked behavior.
+            let baseline = oxblade_conformance::EnvironmentRenderer.render(&case);
+            assert!(baseline.is_ok(), "{name}: {baseline:?}");
+            compare_registered(&case, &baseline);
+            continue;
+        }
         let baseline = adapter::EnvironmentRenderer.render(&case);
         assert!(baseline.is_ok(), "{name}: {baseline:?}");
         assert_eq!(

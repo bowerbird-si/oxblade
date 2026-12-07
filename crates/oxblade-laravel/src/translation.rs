@@ -238,15 +238,7 @@ impl Translator for ApplicationTranslator {
         work: Option<&oxblade::engine::RenderBudget>,
     ) -> Result<TranslationValue> {
         if self.pagination_default(key, locale).is_some() {
-            let value = self.get_value_for_template(key, replace, locale, max_bytes)?;
-            if let Some(work) = work {
-                work.charge_work(match &value {
-                    TranslationValue::Text(text) => text.len(),
-                    TranslationValue::Trusted(text) => text.len(),
-                    _ => 0,
-                })?;
-            }
-            return Ok(value);
+            return self.get_value_for_template(key, replace, locale, max_bytes);
         }
         self.0
             .get_value_metered(key, replace, locale, max_bytes, max_expansion, work)
