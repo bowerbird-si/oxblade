@@ -77,10 +77,12 @@ BODIES = {
 }
 
 
+# The generated component does not receive these locals from its caller.
+# Initialize them to the PHP default explicitly so the migrator can prove it.
 FLOW_BODIES = {
-    "conditional-index-write": '@if($flag)@php($n = [5])@endif @php($n[0] = 4){{ $n[0] }}',
+    "conditional-index-write": '@php($n = null)@if($flag)@php($n = [5])@endif @php($n[0] = 4){{ $n[0] }}',
     "conditional-nested-index-write": '@if($flag)@php($n = [[5]])@else @php($n = [[6]])@endif @php($n[0][0] = 4){{ $n[0][0] }}',
-    "conditional-append": '@if($flag)@php($n = [5])@endif @php($n[] = 4){{ count($n) }}',
+    "conditional-append": '@php($n = null)@if($flag)@php($n = [5])@endif @php($n[] = 4){{ count($n) }}',
     "nullable-loop-carried": '@php($n = null)@foreach([1, 2] as $i){{ $n === null ? 1 : 0 }}@php($n = $i)@endforeach',
     "nullable-guarded-back-edge": '@php($n = null)@foreach([1, 2, 3] as $i){{ $n !== null ? 1 : 0 }}@if($flag)@php($n = "2")@continue @endif @php($n = null)@endforeach',
     "foreach-key-value-alias": '@php($i = 5)@foreach([6, 7] as $i => $i){{ $i }}|@endforeach{{ $i }}',
@@ -92,8 +94,8 @@ FLOW_BODIES = {
     "for-new-counter-zero-or-more": '@for($i = (int)!$flag; $i < 1; $i++)<i>{{ $i }}</i>@endfor{{ $i }}',
     "for-counter-break-continue": '@php($i = 8)@for($i = 6; $i > 0; $i -= 2)@if($flag)@break @endif @continue @endfor{{ $i }}',
     "php-for-counter-reused": '@php $i = 8; for ($i = 1; $i <= 5; $i += 2) { if ($flag) { break; } continue; } @endphp\n{{ $i }}',
-    "conditional-index-json-shape": '@if($flag)@php($n = [5])@endif @php($n[0] = 4)@json($n)',
-    "conditional-nested-autovivification": '@if($flag)@php($n = [[5]])@endif @php($n[0][0] = 4)@json($n)',
+    "conditional-index-json-shape": '@php($n = null)@if($flag)@php($n = [5])@endif @php($n[0] = 4)@json($n)',
+    "conditional-nested-autovivification": '@php($n = null)@if($flag)@php($n = [[5]])@endif @php($n[0][0] = 4)@json($n)',
     "sparse-array-write": '@php($n = [5])@php($n[$flag ? 3 : 1] = 4)@json($n)',
     "for-body-mutated": '@for($i = 0; $i < 4; $i++){{ $i }}@php($i++)@endfor',
     "for-body-mutated-closer-args": '@for($i = 0; $i < 4; $i++){{ $i }}@php($i++)@endfor()',
@@ -104,15 +106,15 @@ FLOW_BODIES = {
     "destructured-counter": '@for($i = 0; $i < 4; $i++){{ $i }}@php([$i] = [3])@endfor',
     "destructured-existing-locals": '@php($a = 1)@php($b = 2)@if(true)@php(list($a, $b) = [$b, $a])@endif{{ $a }}{{ $b }}',
     "indexed-list-retains-type": '@php($a = [1, 2])@php($a[0] = 4)@json(array_reverse($a))',
-    "conditional-nested-append": '@if($flag)@php($a = [[5]])@endif @php($a[0][] = 4)@json($a)',
-    "first-indexed-write": '@php($a[0] = 4)@json($a)',
+    "conditional-nested-append": '@php($a = null)@if($flag)@php($a = [[5]])@endif @php($a[0][] = 4)@json($a)',
+    "first-indexed-write": '@php($a = null)@php($a[0] = 4)@json($a)',
     "nested-string-offset": "@php($a = ['xy'])@php($a[0][$flag ? 0 : 1] = 'z')@json($a)",
     "nested-named-write": '@php($a = ["wrapper" => null])@php($a["wrapper"]["value"] = +$x)@json($a)',
     "nested-named-coalesce": '@php $a = $flag ? ["wrapper" => ["class" => "wide"]] : []; $a["wrapper"]["class"] = $a["wrapper"]["class"] ?? "narrow"; $a["wrapper"]["class"] = $a["wrapper"]["class"]." required"; @endphp\n@json($a)',
     "nested-named-conditional": '@php $a = $flag ? ["wrapper" => ["class" => "wide"]] : []; if (!isset($a["wrapper"]["class"])) { $a["wrapper"]["class"] = "narrow"; } @endphp\n@json($a)',
     "nested-named-foreach": '@php $a = $flag ? [["value" => +$x]] : ["item" => ["value" => +$y]]; foreach ($a as $k => $v) { $a[$k]["class"] = $v["class"] ?? "wide"; } @endphp\n@json($a)',
     "nested-named-attribute-keys": '@php $a = ["attrs" => [2 => "ignored", "name" => "field"], "obj" => json_decode(\'{"2":"object"}\')]; $a["attrs"]["class"] = $flag ? "wide" : "narrow"; @endphp\n@foreach($a["attrs"] as $k => $v)@if(is_string($k)){{ $k }}={{ $v }}|@endif @endforeach @foreach($a["obj"] as $k => $v)@if(is_string($k)){{ $k }}={{ $v }}@endif @endforeach',
-    "nested-named-first-loop-write": '@php $seen = ""; foreach ([0, 1] as $i) { $seen = $seen.($a[0]["value"] ?? "none")."|"; $a[$i]["value"] = $flag ? +$x : +$y; } @endphp\n@json($a)|{{ $seen }}',
+    "nested-named-first-loop-write": '@php $seen = ""; $a = null; foreach ([0, 1] as $i) { $seen = $seen.($a[0]["value"] ?? "none")."|"; $a[$i]["value"] = $flag ? +$x : +$y; } @endphp\n@json($a)|{{ $seen }}',
 }
 
 MATRIX = tuple(matrix())
@@ -238,11 +240,14 @@ def verify(args, work):
         case["id"] = name
         case["entry"] = label
         case["component"] = component_blade
-        for tree in (source, work / case["profile"] / "input"):
-            for folder, text in (("entries", label), ("components", component_blade)):
-                target = tree / folder / f"{name}.blade.php"
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(text)
+        group = work / case["profile"] / "input"
+        for folder, text in (("entries", label), ("components", component_blade)):
+            shared = source / folder / f"{name}.blade.php"
+            target = group / folder / f"{name}.blade.php"
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shared.write_text(text)
+            os.link(shared, target)
         by_profile[case["profile"]].append(i)
 
     changes = []
@@ -294,19 +299,53 @@ def verify(args, work):
             expected_bytes, php_error = expected[i]
             if php_error:
                 return i, "PHP oracle failed", php_error
-            result = run([args.renderer, "render", tree / "entries" / f'{case["id"]}.blade.html',
-                          tree, ""])
+            try:
+                result = run([args.renderer, "render", tree / "entries" / f'{case["id"]}.blade.html',
+                              tree, ""])
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                return i, "Clean migration failed to render", str(exc)
             if result.returncode:
-                return i, "Rust render failed", result.stderr.decode(errors="replace")
+                error = result.stderr.decode(errors="replace")
+                return i, "Clean migration failed to render", error or f"exit status {result.returncode}"
             if expected_bytes != result.stdout:
                 return i, f"expected {expected_bytes!r}", f"got {result.stdout!r}"
             return None
 
-        mismatches = [failure for failure in pool.map(render, rendered) if failure is not None]
+        def render_shard(tree, indexes):
+            # Keep each view in its own scope. If a batch fails, bisect
+            # until a standalone render supplies the actual diagnostic.
+            if len(indexes) == 1:
+                return [failure] if (failure := render(indexes[0])) is not None else []
+            entry = tree / f"shard-{indexes[0]}-{len(indexes)}.blade.html"
+            entry.write_text("".join(
+                f"<!--wp67:{i:04}-->@includeIsolated('entries.p{i:04}')" for i in indexes
+            ))
+            try:
+                result = run([args.renderer, "render", entry, tree, ""])
+                if result.returncode == 0:
+                    fields = re.split(rb"<!--wp67:(\d+)-->", result.stdout)
+                    if not fields[0] and [int(i) for i in fields[1::2]] == indexes:
+                        differences = (i for i, data in zip(indexes, fields[2::2], strict=True)
+                                       if data != expected[i][0] or expected[i][1])
+                        return [failure for i in differences if (failure := render(i)) is not None]
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            finally:
+                entry.unlink()
+            mid = len(indexes) // 2
+            return render_shard(tree, indexes[:mid]) + render_shard(tree, indexes[mid:])
+
+        render_jobs = []
+        for profile in PROFILES:
+            tree = work / profile / "current"
+            indexes = [i for i in rendered if suite[i]["profile"] == profile]
+            render_jobs.extend((tree, indexes[i:i+48]) for i in range(0, len(indexes), 48))
+        mismatches = [failure for shard in pool.map(lambda job: render_shard(*job), render_jobs)
+                      for failure in shard]
     for i in sorted(oracle_only):
         if i not in rendered and expected[i][1]:
             mismatches.append((i, "PHP oracle failed for a required reference", expected[i][1]))
-        elif i not in rendered and suite[i]["family"].startswith(("round5/", "round6/")):
+        elif i not in rendered and suite[i]["family"].startswith(("round5/", "round6/", "round7/")):
             mismatches.append((i, "expected a clean migration", str(suite[i]["pending"])))
     for i, path, old, new in changes:
         print(f"pending {path} {suite[i]['family']} {suite[i]['profile']}: {old} -> {new}")

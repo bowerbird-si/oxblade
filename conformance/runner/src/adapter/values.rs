@@ -176,7 +176,7 @@ impl<'a> Object<'a> for Ordered<'a> {
 }
 
 pub(super) fn register_methods<'a>(data: &mut ValueMap<'a>) {
-    for name in ["city", "mission", "user"] {
+    for name in ["city", "mission", "user", "action"] {
         if let Some(value) = data.get_mut(name) {
             *value = Value::object(MethodReceiver {
                 name,
@@ -202,6 +202,7 @@ impl<'a> Object<'a> for MethodReceiver<'a> {
             ("city", "score_for", [Arg::Value(key)]) => {
                 self.data.field(key.as_str()?).unwrap_or(Value::Null)
             }
+            ("action", "get_extra_attributes", []) => self.data.clone(),
             ("mission", "label", []) => self.data.field("name").unwrap_or(Value::Null),
             ("user", "is_admin", []) => self.data.field("admin").unwrap_or(Value::Bool(false)),
             _ => return None,

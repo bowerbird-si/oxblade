@@ -263,6 +263,9 @@ pub(crate) struct WriteShape {
     plain_children: bool,
     pub(crate) non_ascii: bool,
     pub(crate) from_offset: bool,
+    /// May still be a PHP object supplied by another template.
+    pub(crate) caller: bool,
+    pub(crate) caller_items: bool,
     fields: BTreeMap<Option<String>, Self>,
 }
 
@@ -295,6 +298,21 @@ impl WriteShape {
         }
     }
 
+    pub(crate) fn caller() -> Self {
+        Self {
+            caller: true,
+            caller_items: true,
+            ..Self::plain()
+        }
+    }
+
+    pub(crate) fn unknown_projection(&self) -> Self {
+        let mut item = self.member(None);
+        item.caller |= self.caller;
+        item.from_offset = true;
+        item
+    }
+
     pub(crate) fn array_with_unknown_items() -> Self {
         Self {
             array_or_empty: true,
@@ -308,10 +326,13 @@ impl WriteShape {
     }
 
     fn implicit_child(&self) -> Self {
-        if self.plain_children {
-            Self::plain()
-        } else {
-            Self::default()
+        Self {
+            plain_value: self.plain_children,
+            plain_children: self.plain_children,
+            caller: self.caller || self.caller_items,
+            caller_items: self.caller || self.caller_items,
+            non_ascii: self.non_ascii,
+            ..Self::default()
         }
     }
 
@@ -340,6 +361,8 @@ impl WriteShape {
             plain_children: self.plain_children && other.plain_children,
             non_ascii: self.non_ascii || other.non_ascii,
             from_offset: self.from_offset || other.from_offset,
+            caller: self.caller || other.caller,
+            caller_items: self.caller_items || other.caller_items,
             fields,
         }
     }
@@ -378,6 +401,7 @@ impl WriteShape {
         if depth == 0 {
             self.plain_children &= self.fields.values().all(Self::is_plain);
             self.non_ascii |= self.has_hazard(|shape| shape.non_ascii);
+            self.caller_items |= self.has_hazard(|shape| shape.caller || shape.caller_items);
             self.fields.clear();
         } else {
             self.fields = self
@@ -600,6 +624,9 @@ pub(crate) struct Translator<'a> {
     pub(crate) config: &'a Config,
     pub(crate) variables: BTreeMap<String, Ty>,
     pub(crate) write_shapes: BTreeMap<String, WriteShape>,
+    // v0.3.3 bound loop and destructured patterns immutably, even when
+    // the same name was used by an earlier mutable local.
+    pub(crate) legacy_patterns: BTreeSet<String>,
     pub(crate) reachable: bool,
     pub(crate) locals: BTreeSet<String>,
     pub(crate) escaped: BTreeSet<String>,
@@ -726,6 +753,7 @@ impl<'a> Translator<'a> {
             config,
             variables: config.types.clone(),
             write_shapes: BTreeMap::new(),
+            legacy_patterns: BTreeSet::new(),
             reachable: true,
             locals: BTreeSet::new(),
             escaped: BTreeSet::new(),
@@ -842,7 +870,48 @@ impl<'a> Translator<'a> {
         }
     }
 
-    fn local_value(&mut self, key: String, quiet: bool) -> Result<Value> {
+    pub(crate) fn binding_type(&self, key: &str) -> Ty {
+        self.variables.get(key).copied().unwrap_or(match key {
+            "attributes" => Ty::Attributes,
+            "slot" => Ty::Html,
+            _ => Ty::Unknown,
+        })
+    }
+
+    pub(crate) fn binding_shape(&self, key: &str) -> WriteShape {
+        if self.uses_local_slot(key) && self.locals.contains(key) && self.unset.contains(key) {
+            let shape = self.write_shapes.get(key).cloned().unwrap_or_default();
+            return shape.join(&WriteShape::caller());
+        }
+        let ty = self.binding_type(key);
+        self.write_shapes.get(key).cloned().unwrap_or_else(|| {
+            let mut shape = WriteShape::new(ty);
+            if !self.shadowed.contains(key)
+                && (!self.declared.contains(key)
+                    || self.unset.contains(key) && !self.locals.contains(key))
+            {
+                if !ty.is_php_collection() {
+                    shape.plain_value = true;
+                    shape.plain_children = true;
+                }
+                let scalar = matches!(
+                    ty,
+                    Ty::Bool
+                        | Ty::Int
+                        | Ty::Float
+                        | Ty::Number
+                        | Ty::OptionalBool
+                        | Ty::OptionalFloat
+                        | Ty::String
+                );
+                shape.caller = !scalar && !shape.array_or_empty;
+                shape.caller_items = !scalar && ty != Ty::None;
+            }
+            shape
+        })
+    }
+
+    pub(crate) fn local_value(&mut self, key: String, quiet: bool) -> Result<Value> {
         if key.is_empty() {
             return Err(UNSUPPORTED);
         }
@@ -856,27 +925,8 @@ impl<'a> Translator<'a> {
                 widening.revision += 1;
             }
         }
-        let ty = self
-            .variables
-            .get(&key)
-            .copied()
-            .unwrap_or(match key.as_str() {
-                "attributes" => Ty::Attributes,
-                "slot" => Ty::Html,
-                _ => Ty::Unknown,
-            });
-        let shape = self.write_shapes.get(&key).cloned().unwrap_or_else(|| {
-            let mut shape = WriteShape::new(ty);
-            if !ty.is_php_collection()
-                && !self.shadowed.contains(&key)
-                && (!self.declared.contains(&key)
-                    || self.unset.contains(&key) && !self.locals.contains(&key))
-            {
-                shape.plain_value = true;
-                shape.plain_children = true;
-            }
-            shape
-        });
+        let ty = self.binding_type(&key);
+        let shape = self.binding_shape(&key);
         if self.uses_local_slot(&key) && self.locals.contains(&key) {
             let slot = Self::local_slot(&key);
             if self.unset.contains(&key) {
@@ -887,7 +937,7 @@ impl<'a> Translator<'a> {
                     format!("(if {slot}.is_empty() {{ {fallback} }} else {{ {slot}[0] }})"),
                     Ty::PhpValue,
                 )
-                .with_write_shape(shape.join(&WriteShape::plain())));
+                .with_write_shape(shape));
             }
             return Ok(Value::new(format!("{slot}[0]"), ty).with_write_shape(shape));
         }

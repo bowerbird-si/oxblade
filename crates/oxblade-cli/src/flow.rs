@@ -10,6 +10,7 @@ type Types = BTreeMap<String, Ty>;
 pub(crate) struct Scope {
     pub(crate) variables: Types,
     pub(crate) write_shapes: BTreeMap<String, WriteShape>,
+    pub(crate) legacy_patterns: BTreeSet<String>,
     pub(crate) declared: BTreeSet<String>,
     pub(crate) reachable: bool,
     pub(crate) locals: BTreeSet<String>,
@@ -32,7 +33,7 @@ impl Scope {
                     .get(var)
                     .is_none_or(|ty| !ty.is_php_collection())
             {
-                WriteShape::plain()
+                WriteShape::caller()
             } else {
                 WriteShape::default()
             }
@@ -108,6 +109,7 @@ impl Translator<'_> {
         Scope {
             variables: self.variables.clone(),
             write_shapes: self.write_shapes.clone(),
+            legacy_patterns: self.legacy_patterns.clone(),
             declared: self.declared.clone(),
             reachable: self.reachable,
             locals: self.locals.clone(),
@@ -120,6 +122,7 @@ impl Translator<'_> {
     pub(crate) fn restore(&mut self, state: Scope) {
         self.variables = state.variables;
         self.write_shapes = state.write_shapes;
+        self.legacy_patterns = state.legacy_patterns;
         self.declared = state.declared;
         self.reachable = state.reachable;
         self.locals = state.locals;

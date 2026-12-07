@@ -206,8 +206,18 @@ foreach ($pairs as $key => [$x, $y]) {
     let (output, file, _) = migration::migrate(input, "code.blade.php", &Config::default());
     assert_eq!(file.pending, 0);
     assert!(output.contains("let mut items = [];"), "{output}");
-    assert!(output.contains("for (key, [x, y]) in pairs {"), "{output}");
-    assert!(output.contains("items.push({ x, [key]: y });"), "{output}");
+    assert!(
+        output.contains("for (key, _oxblade_foreach_row) in pairs {"),
+        "{output}"
+    );
+    assert!(
+        output.contains("php::destructure_get(_oxblade_foreach_row, 0)"),
+        "{output}"
+    );
+    assert!(
+        output.contains("items.push({ x: _oxblade_local_x[0], [key]: _oxblade_local_y[0] });"),
+        "{output}"
+    );
     assert!(
         output.contains("php::loose_eq(_oxblade_switch_"),
         "{output}"

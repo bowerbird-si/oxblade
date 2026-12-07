@@ -111,6 +111,19 @@ function fixtureMap(array $pairs): array
 /** Receiver fixtures for the spec's example of registering methods on view-model types. */
 function fixtureMethods(array $data): array
 {
+    if (isset($data['action'])) {
+        $data['action'] = new readonly class ($data['action'])
+        {
+            public function __construct(private array $attributes) {}
+
+            public function getExtraAttributes(): array
+            {
+                return $this->attributes;
+            }
+        };
+        return $data;
+    }
+
     $data['city'] = new readonly class ($data['city'])
     {
         public function __construct(private array $scores) {}

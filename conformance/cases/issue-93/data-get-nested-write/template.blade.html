@@ -1,0 +1,5 @@
+@code
+    let mut a: Any = php::data_get({ v: [{ x: 1 }] }, 'v');
+    a = php::array_set(a ?? None, [0, 'x'], 7);
+@endcode
+{{ php::echo(php::offset_get(php::offset_get(a, 0), 'x')) }}

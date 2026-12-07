@@ -13,6 +13,13 @@ use crate::{
     },
 };
 
+struct OffsetPath {
+    root: String,
+    // Traversed from the leaf, then emitted from the root.
+    keys: Vec<Value>,
+    path: Vec<Option<String>>,
+}
+
 #[derive(Default)]
 pub(crate) struct LoopHeader {
     pub(crate) fresh: BTreeSet<String>,
@@ -54,7 +61,7 @@ impl Translator<'_> {
             || collection.ty == Ty::Map && collection.write_shape.may_have_integer_keys()
             || collection.write_shape.from_offset;
         let declared = self.declared.clone();
-        let value = self.pattern(node.target.value())?;
+        let target = node.target.value();
         let source = self.raw(node);
         self.loop_header.nonempty = match ungroup(node.expression) {
             Expression::Array(a)
@@ -82,26 +89,82 @@ impl Translator<'_> {
         }
         let mut element = collection.write_shape.member(None);
         element.from_offset = true;
-        if direct(node.target.value()).is_some() {
+        let key_name = node.target.key().and_then(direct).map(name);
+        let value = if direct(target).is_some() {
+            let value = self.pattern(target)?;
             self.bind_path(&value, &format!("{}[]", collection.code));
             self.write_shapes.insert(value.clone(), element);
             let ty = group.unwrap_or_else(|| literal_items(node.expression));
             if ty != Ty::Unknown {
                 self.variables.insert(value.clone(), ty);
             }
-        } else {
-            for target in computed_targets(self, node.target.value(), &[])? {
+            self.foreach_pattern(&value, &declared, source, key_name.as_deref())
+        } else if positional_array(node.expression).is_some_and(|rows| {
+            rows.iter().all(|row| {
+                matches!(row, ArrayElement::Value(row)
+                if positional_targets(target, row.value, &[], &mut Vec::new()).is_ok())
+            })
+        }) {
+            let value = self.pattern(target)?;
+            for target in computed_targets(self, target, &[])? {
                 self.write_shapes
                     .insert(target.var, element.project(&target.keys));
             }
-        }
-        let key_name = node.target.key().and_then(direct).map(name);
-        let value = self.foreach_pattern(&value, &declared, source, key_name.as_deref());
+            self.foreach_pattern(&value, &declared, source, key_name.as_deref())
+        } else {
+            // PHP binds destructured foreach entries by key; Rust's list
+            // pattern requires a packed list in iteration order.
+            let targets = computed_targets(self, target, &[])?;
+            if !distinct_targets(targets.iter().map(|target| &target.var)) {
+                return Err(UNSUPPORTED);
+            }
+            let row = self.fresh_binding("_oxblade_foreach_row");
+            let mut prefixes = BTreeMap::<Vec<String>, String>::new();
+            for target in targets {
+                let mut expression = row.clone();
+                for (i, key) in target.codes.iter().enumerate() {
+                    let access = format!("php::destructure_get({expression}, {key})");
+                    if i + 1 == target.codes.len() {
+                        expression = access;
+                    } else {
+                        let prefix = target.codes[..=i].to_vec();
+                        let name = prefixes.entry(prefix).or_insert_with(|| {
+                            let name = format!("{row}_{}", self.loop_header.bindings.len());
+                            self.loop_header
+                                .bindings
+                                .push(format!("let {name} = {access};"));
+                            name
+                        });
+                        expression.clone_from(name);
+                    }
+                }
+                if key_name.as_deref() == Some(target.var.as_str()) {
+                    // PHP reads this offset before overwriting the local
+                    // with the key. Keep the read and its diagnostics.
+                    self.loop_header.bindings.push(format!("{expression};"));
+                    continue;
+                }
+                let var = target.var;
+                let mut code = String::new();
+                self.store_destructured(
+                    &mut code,
+                    &var,
+                    Ty::Unknown,
+                    element.project(&target.keys),
+                    &expression,
+                );
+                self.loop_header.fresh.insert(var);
+                self.loop_header.bindings.push(code);
+            }
+            row
+        };
         let pattern = match node.target.key() {
             Some(key) => {
                 let key_pattern = self.pattern(key)?;
                 if direct(key).is_some() {
                     self.bind_path(&key_pattern, &format!("{}[#]", collection.code));
+                    self.write_shapes
+                        .insert(key_pattern.clone(), WriteShape::plain());
                     if collection.ty == Ty::List {
                         self.variables.insert(key_pattern.clone(), Ty::Int);
                     }
@@ -344,6 +407,7 @@ impl Translator<'_> {
                 let n = name(bytes(v.name)?);
                 self.variables.insert(n.clone(), Ty::Unknown);
                 self.write_shapes.remove(&n);
+                self.legacy_patterns.insert(n.clone());
                 self.declared.insert(n.clone());
                 Ok(n)
             }
@@ -536,7 +600,7 @@ impl Translator<'_> {
                         && self
                             .write_shapes
                             .get(&var)
-                            .is_some_and(|shape| shape.plain_value)
+                            .is_some_and(|shape| shape.plain_value && !shape.caller)
                 }) {
                     let mut setup = String::new();
                     let list = self.write_target(append.array, &mut setup, "[]")?;
@@ -642,6 +706,7 @@ impl Translator<'_> {
         shape: WriteShape,
         expression: &str,
     ) {
+        self.legacy_patterns.insert(var.to_owned());
         self.write_counter(var);
         if !self.declared.contains(var) {
             let mut widening = self.widening.borrow_mut();
@@ -663,13 +728,47 @@ impl Translator<'_> {
         }
     }
 
-    fn php_array_write(
+    // Keep v0.3.3's native assignment for caller-derived values. A
+    // slot, a coalesced root or array_set would make an unsupported
+    // write appear to succeed on a copy of a shared PHP object (#122).
+    fn legacy_write_root(&mut self, var: &str) -> Result<(Value, String)> {
+        let setup = if self.legacy_patterns.contains(var) {
+            // Keep the old read-only binding even when PHP's binding
+            // lifetime now requires a mutable local or a view-wide slot.
+            let value = self.local_value(var.into(), false)?;
+            format!("let {var} = {}; ", value.code)
+        } else {
+            String::new()
+        };
+        Ok((Value::new(var, self.binding_type(var)), setup))
+    }
+
+    fn legacy_offset_write(
         &mut self,
-        target: &Expression<'_>,
+        var: &str,
+        keys: &[Value],
         append: bool,
-        rhs: &Expression<'_>,
         value: &Value,
     ) -> Result<String> {
+        let (mut base, setup) = self.legacy_write_root(var)?;
+        for (i, key) in keys.iter().rev().enumerate() {
+            if !append && i + 1 == keys.len() && base.ty == Ty::Map && key.ty == Ty::String {
+                return Ok(with_write_setup(
+                    &setup,
+                    format!("{}.insert({}, {})", base.wrap(90), key.code, value.code),
+                ));
+            }
+            base = self.write_index(&base, key)?;
+        }
+        let write = if append {
+            format!("{}.push({})", base.wrap(90), value.code)
+        } else {
+            format!("{} = {}", base.code, value.code)
+        };
+        Ok(with_write_setup(&setup, write))
+    }
+
+    fn offset_path(&mut self, target: &Expression<'_>) -> Result<OffsetPath> {
         let mut keys = Vec::new();
         let mut path = Vec::new();
         let mut root = target;
@@ -683,9 +782,26 @@ impl Translator<'_> {
         let Some(raw) = direct(root) else {
             return Err(UNSUPPORTED);
         };
-        let var = name(raw);
-        let array = self.optional_expr(root)?;
-        let mut receiver = array.write_shape.clone();
+        Ok(OffsetPath {
+            root: name(raw),
+            keys,
+            path,
+        })
+    }
+
+    fn php_array_write(
+        &mut self,
+        target: &Expression<'_>,
+        append: bool,
+        rhs: &Expression<'_>,
+        value: &Value,
+    ) -> Result<String> {
+        let OffsetPath {
+            root: var,
+            keys,
+            mut path,
+        } = self.offset_path(target)?;
+        let mut receiver = self.binding_shape(&var);
         let receiver_depth = if append {
             path.len()
         } else {
@@ -698,16 +814,23 @@ impl Translator<'_> {
             )
         };
         for key in &path[..receiver_depth] {
+            if receiver.caller {
+                return self.legacy_offset_write(&var, &keys, append, value);
+            }
             if !receiver.plain_value {
                 return Err(object_write());
             }
             receiver = receiver.member(key.as_deref());
+        }
+        if receiver.caller {
+            return self.legacy_offset_write(&var, &keys, append, value);
         }
         if !receiver.plain_value
             || (receiver_depth != 0 || receiver.from_offset) && !receiver.is_plain()
         {
             return Err(object_write());
         }
+        let array = self.local_value(var.clone(), true)?;
         if array.ty == Ty::String || receiver.non_ascii {
             return Err(Issue(
                 "string-offset",
@@ -795,6 +918,24 @@ impl Translator<'_> {
             if target.ty == Ty::Number {
                 let helper = if increment { "add" } else { "sub" };
                 return Ok(format!("{0} = php::{helper}({0}, 1)", target.code));
+            }
+        }
+        if matches!(ungroup(operand), Expression::ArrayAccess(_))
+            && let Ok(OffsetPath { root, keys, path }) = self.offset_path(operand)
+        {
+            let mut receiver = self.binding_shape(&root);
+            let caller = path[..path.len() - 1].iter().any(|key| {
+                let caller = receiver.caller;
+                receiver = receiver.member(key.as_deref());
+                caller
+            }) || receiver.caller;
+            if caller {
+                let (mut base, setup) = self.legacy_write_root(&root)?;
+                for key in keys.iter().rev() {
+                    base = self.write_index(&base, key)?;
+                }
+                let op = if increment { "+=" } else { "-=" };
+                return Ok(with_write_setup(&setup, format!("{} {op} 1", base.code)));
             }
         }
         let mut setup = String::new();
@@ -1028,7 +1169,9 @@ impl Translator<'_> {
         let mut code = String::new();
         let indent = "    ".repeat(depth);
         for var in hoisted {
+            let incoming = self.local_value(var.clone(), true)?.write_shape;
             code.push_str(&format!("let mut {var}: Any = {var} ?? None;\n{indent}"));
+            self.write_shapes.insert(var.clone(), incoming);
             self.declared.insert(var);
         }
         if depth == 1

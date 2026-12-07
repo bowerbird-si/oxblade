@@ -1,0 +1,1 @@
+@let(mut _oxblade_local_x: Any = [])@let(mut _oxblade_local_y: Any = [])@foreach(_oxblade_foreach_row in [{ [1]: 2, [0]: 1 }])@code _oxblade_local_x = [php::destructure_get(_oxblade_foreach_row, 0)];  _oxblade_local_y = [php::destructure_get(_oxblade_foreach_row, 1)];  @endcode{{-- --}}{{ php::echo(_oxblade_local_x[0]) }}|{{ php::echo(_oxblade_local_y[0]) }}@endforeach

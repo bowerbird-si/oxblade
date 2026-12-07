@@ -1,0 +1,1 @@
+@php($c = collect(['x' => 1]))@php($field = 'bag')@each('child', [[$c]], $field)|{{ $c['x'] }}

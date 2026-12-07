@@ -101,9 +101,12 @@ render differences.
 
 ## Generated numeric differential
 
-`numeric-differential.py` generates 23,487 small templates from a fixed seed. It
+`numeric-differential.py` generates 23,491 small templates from a fixed seed. It
 compares pending markers per input file against the v0.3.3 migrator and renders
-every clean current migration against PHP 8.4. The 87 numeric and flow families include PHP and
+every clean current migration against PHP 8.4. A render error is a mismatch.
+Generated components explicitly initialize local arrays that the harness never
+supplies. Fixtures for unproven caller writes separately pin the v0.3.3 render
+error and converted source. The 87 numeric and flow families include PHP and
 Blade early exits, numbered jumps across nested loops, switch fall-through,
 `match` within loops, guarded directives, loop binding reuse, first assignments
 on only some paths, indexed writes, aliased foreach bindings, nullable loop
@@ -111,7 +114,7 @@ locals, and for counters read after exhaustion or an early exit. The PHP side us
 existing Laravel oracle with batches of isolated views. Fractional modulo
 operands are explicitly cast where PHP would otherwise emit a deprecation.
 
-The additional 1,215 write cases in `write_matrix.py` cross PHP-valid receiver,
+The additional 1,219 write cases in `write_matrix.py` cross PHP-valid receiver,
 write, and observation combinations. These cover positional, associative,
 sparse, nested and copied arrays, object handles, strings, false, null and
 missing values. Array observations check JSON shape, count, reverse, keys,
@@ -125,7 +128,8 @@ and computed destructures from variables, lookups, match arms and fallbacks.
 The matrix runs the PHP oracle even for pending conversions and expects the
 exact deprecation for false-to-array writes. It reports marker increases
 separately because an older clean result is not proof of correct output.
-The named round-5 and round-6 regression cases must convert cleanly.
+The named round-5, round-6 and round-7 regression cases must convert cleanly.
+The deep multibyte byte write must stay pending.
 
 Build the v0.3.3 and current CLI executables in separate Cargo target directories.
 Build the `oxblade-conformance` corpus example with the `render` feature, then run:

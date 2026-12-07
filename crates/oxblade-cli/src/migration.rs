@@ -388,13 +388,21 @@ impl Migration<'_> {
                             });
                             self.translator.reachable &= header.nonempty != Some(false);
                         }
+                        let mut entry = initialized.unwrap_or(previous);
+                        if lower == "if"
+                            && result.is_ok()
+                            && raw[args.clone()].trim().eq_ignore_ascii_case("true")
+                        {
+                            // The fallthrough cannot retain a caller binding.
+                            entry.reachable = false;
+                        }
                         self.scopes.push(TemplateScope {
                             closer: closer.into(),
                             rendered_closer: header.for_init.as_ref().map(|_| "endwhile"),
                             conditional: !loop_closer(closer),
                             exits: Vec::new(),
                             exhaustive: false,
-                            state: initialized.unwrap_or(previous),
+                            state: entry,
                             start: offset,
                             end: offset + raw.len(),
                         });

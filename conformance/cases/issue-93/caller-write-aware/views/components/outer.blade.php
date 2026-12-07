@@ -1,0 +1,1 @@
+@props(['bag'])<x-middle />

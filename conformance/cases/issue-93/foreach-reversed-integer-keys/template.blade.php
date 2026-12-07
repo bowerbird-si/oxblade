@@ -1,0 +1,1 @@
+@foreach([[1 => 2, 0 => 1]] as [$x, $y]){{ $x }}|{{ $y }}@endforeach

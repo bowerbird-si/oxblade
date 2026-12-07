@@ -57,7 +57,9 @@ def array_cases():
         "copied-map": ("$a = ['box'=>['start'=>1]]; $b = $a['box'];", "$b", "'start'", "'new'", 0),
         "root-null": ("$a = null;", "$a", "0", "6", 0),
         "nested-null": ("$a = [null];", "$a[0]", "0", "6", 0),
-        "root-unset": ("", "$a", "0", "6", 0),
+        # No caller supplies $a. Express the missing root as its PHP
+        # default; unproven view inputs keep their old write semantics.
+        "root-conditional-null": ("$a = $flag ? null : [];", "$a", "0", "6", 0),
         "nested-unset": ("$a = [];", "$a[0]", "0", "6", 0),
         "root-false": ("$a = false;", "$a", "0", "6", 0),
         "nested-false": ("$a = [false];", "$a[0]", "0", "6", 0),
@@ -204,6 +206,18 @@ def computed_destructures():
            + block("[$a,$b]=$rows[$i];") + pair + end, False)
 
 
+def approved_render_regressions():
+    yield ("round7/foreach-reordered-keys",
+           "@foreach([[1 => 2, 0 => 1]] as [$left, $right]){{ $left }}|{{ $right }}@endforeach", False)
+    yield ("round7/foreach-nested-keyed",
+           "@foreach([['row' => [1 => 2, 0 => 1]]] as ['row' => [$left, $right]])"
+           "{{ $left }}|{{ $right }}@endforeach", False)
+    yield ("round7-deep-bytes", block("$a = [[[[['é']]]]]; $a[0][0][0][0][0][0] = 'x'; "
+           "$a[0][0][0][0][0][1] = 'y';") + "{{ $a[0][0][0][0][0] }}", False)
+    yield ("round7/data-get-nested-write", block("$a = data_get(['v' => [['x' => 1]]], 'v'); "
+           "$a[0]['x'] = 7;") + "{{ $a[0]['x'] }}", False)
+
+
 def matrix():
     yield from array_cases()
     yield from string_cases()
@@ -212,3 +226,4 @@ def matrix():
     yield from regressions()
     yield from handle_flows()
     yield from computed_destructures()
+    yield from approved_render_regressions()

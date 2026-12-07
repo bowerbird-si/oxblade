@@ -163,8 +163,8 @@ EXPECTED
 <a href="#{{ icon }}">{{ label }}</a>
 @endforeach
 GENERATED (0 TODOs)
-@foreach ([label, icon] in tabs)
-<a href="#{{ php::echo(icon) }}">{{ php::echo(label) }}</a>
+@let(mut _oxblade_local_icon: Any = [])@let(mut _oxblade_local_label: Any = [])@foreach (_oxblade_foreach_row in tabs)@code _oxblade_local_label = [php::destructure_get(_oxblade_foreach_row, 0)];  _oxblade_local_icon = [php::destructure_get(_oxblade_foreach_row, 1)];  @endcode{{-- --}}
+<a href="#{{ php::echo(_oxblade_local_icon[0]) }}">{{ php::echo(_oxblade_local_label[0]) }}</a>
 @endforeach
 
 15.0 for, while, break and continue

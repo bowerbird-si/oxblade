@@ -203,6 +203,16 @@ pub(crate) fn data_get<'a>(
     depth: usize,
     limits: CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
+    limits.charge_work(path.len())?;
+    data_get_segments(value, &path.split('.').collect::<Vec<_>>(), depth, limits)
+}
+
+pub(crate) fn data_get_segments<'a>(
+    value: &Value<'a>,
+    path: &[&str],
+    depth: usize,
+    limits: CallLimits<'_>,
+) -> Result<Option<Value<'a>>> {
     fn descend<'a>(
         value: &Value<'a>,
         path: &[&str],
@@ -240,8 +250,7 @@ pub(crate) fn data_get<'a>(
         limits.charge_copy(&current)?;
         Ok(Some(current.scalar()))
     }
-    limits.charge_work(path.len())?;
-    descend(value, &path.split('.').collect::<Vec<_>>(), depth, limits)
+    descend(value, path, depth, limits)
 }
 
 pub(super) fn get_path<'a>(

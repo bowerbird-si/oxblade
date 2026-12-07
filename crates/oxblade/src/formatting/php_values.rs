@@ -56,6 +56,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             let entries = array_entries(args)?;
             php_array(entries.into_iter().filter(|(_, value)| php_truth(value)))
         };
+        "data_get" => 2..=3, php_data_get(args);
         "offset_get" | "offset_coalesce" | "offset_isset" | "offset_empty" | "destructure_get" => 2..=2, {
             let mode = match name {
                 "offset_get" => Offset::Read,
@@ -539,6 +540,56 @@ fn collection_pluck<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
                 .collect::<Result<_>>()?,
         ))
     }
+}
+
+fn php_data_get<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
+    let source = args.value(0)?;
+    let limits = args.limits;
+    let depth = limits.data_depth();
+    let path = args.value(1)?;
+    let found = if path.is_null() {
+        limits.charge_copy(source)?;
+        return Ok(source.clone());
+    } else if let Some(path) = path.as_str() {
+        limits.check_bytes(Some(path.len()))?;
+        crate::collections::data_get(source, path, depth, limits)?
+    } else if matches!(
+        path,
+        Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
+    ) {
+        if let Some(work) = limits.work {
+            path.charge_entries_work(work)?;
+        }
+        let entries = path.entries(limits.expansion)?;
+        let keys = entries
+            .iter()
+            .take_while(|(_, value)| !value.is_null())
+            .map(|(_, value)| match value.scalar() {
+                Value::Int(index) => Ok(index.to_string()),
+                value => value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| args.invalid(1, "an array of string or integer keys")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
+        crate::collections::data_get_segments(source, &keys, depth, limits)?
+    } else {
+        let path = match path.scalar() {
+            Value::Int(index) => index.to_string(),
+            _ => return Err(args.invalid(1, "a string, integer, null or array of keys")),
+        };
+        crate::collections::data_get_segments(source, &[&path], depth, limits)?
+    };
+    if let Some(value) = found {
+        return Ok(value);
+    }
+    if args.len() == 3 {
+        let fallback = args.value(2)?;
+        limits.charge_copy(fallback)?;
+        return Ok(fallback.clone());
+    }
+    Ok(Value::Null)
 }
 
 fn project<'a>(value: &Value<'a>, path: &str, limits: CallLimits<'_>) -> Result<Value<'a>> {

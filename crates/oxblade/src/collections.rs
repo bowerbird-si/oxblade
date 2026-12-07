@@ -39,7 +39,7 @@ mod support;
 mod transform;
 
 use support::Args;
-pub(crate) use support::{data_get, equal_collection, is_collection, size};
+pub(crate) use support::{data_get, data_get_segments, equal_collection, is_collection, size};
 
 /// Dispatches a collection method for a list, map, or borrowed JSON collection.
 ///

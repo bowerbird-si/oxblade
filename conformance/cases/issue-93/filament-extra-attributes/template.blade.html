@@ -1,0 +1,5 @@
+@code
+    let mut action_attributes: Any = action.get_extra_attributes();
+    action_attributes = php::array_set(action_attributes ?? None, ['aria-describedby'], php::trim(format('{} group result', php::strval(php::offset_coalesce(action_attributes ?? None, 'aria-describedby') ?? ''))));
+@endcode
+{{ php::echo(php::offset_get(action_attributes, 'aria-describedby')) }}|{{ php::echo(php::offset_get(action.get_extra_attributes(), 'aria-describedby')) }}

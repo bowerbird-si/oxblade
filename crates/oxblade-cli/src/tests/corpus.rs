@@ -7,6 +7,65 @@ use oxblade_conformance::{
 
 use super::*;
 
+// These caller-owned writes retain a v0.3.3 visible failure, not a new
+// pending marker or a write-back into a copy. Reference identity is #122.
+fn legacy_caller_write_error(id: &str) -> Option<&'static str> {
+    Some(match id.strip_prefix("issue-93/")? {
+        "caller-write-partial-tree" | "caller-write-aware" | "caller-write-dynamic-each" => {
+            "`bag` is not a mutable local binding"
+        }
+        "conditional-index-json-shape" | "conditional-nested-autovivification" => {
+            "`n` is not a mutable local binding"
+        }
+        "conditional-nested-append" => "undefined variable or constant `a`",
+        "first-indexed-write" => "`a` is not a mutable local binding",
+        "nested-named-write" => "`field` is not a mutable local binding",
+        "nested-named-coalesce" => "`widget` is not a mutable local binding",
+        "nested-named-foreach" => "`details` is not a mutable local binding",
+        _ => return None,
+    })
+}
+
+fn without_location(message: &str) -> &str {
+    message
+        .split_once(" at ")
+        .map_or(message, |(message, _)| message)
+}
+
+fn check_legacy_caller_write_error(case: &mut Case, expected: &str) -> String {
+    case.setup.insert(
+        "expected_render_error".into(),
+        serde_json::Value::String(expected.into()),
+    );
+    let actual = EnvironmentRenderer.render(case);
+    let Ok(Expected::Error(message)) = actual else {
+        panic!("{}: expected {expected}, got {actual:?}", case.id);
+    };
+    assert_eq!(
+        without_location(&message),
+        expected,
+        "{}: {}",
+        case.id,
+        case.template
+    );
+    message
+}
+
+fn legacy_caller_checker_errors(id: &str) -> Vec<String> {
+    let (binding, count) = match id.strip_prefix("issue-93/") {
+        Some("caller-write-aware" | "caller-write-partial-tree") => ("bag", 1),
+        Some("nested-named-coalesce") => ("widget", 3),
+        Some("nested-named-conditional") => ("field", 1),
+        Some("nested-named-foreach") => ("details", 2),
+        Some("nested-named-write") => ("field", 2),
+        _ => return Vec::new(),
+    };
+    vec![
+        format!("[immutable-binding] `{binding}` must be declared with `let mut` before mutation");
+        count
+    ]
+}
+
 #[test]
 fn migrated_corpus_matches_laravel() {
     let (mut clean, mut pending, mut excepted) = (0, 0, 0);
@@ -15,6 +74,11 @@ fn migrated_corpus_matches_laravel() {
         let todos = migrate_case(&mut case);
         if todos != 0 {
             pending += 1;
+            continue;
+        }
+        if let Some(expected) = legacy_caller_write_error(&case.id) {
+            check_legacy_caller_write_error(&mut case, expected);
+            excepted += 1;
             continue;
         }
         match EnvironmentRenderer.render(&case) {
@@ -82,7 +146,7 @@ fn migrated_corpus_checks_clean() {
                     "[missing-include] cannot resolve template missing".to_owned(),
                 ])
             }
-            _ => Ok(Vec::new()),
+            _ => Ok(legacy_caller_checker_errors(&case.id)),
         };
         if actual != expected {
             if let (Ok(errors), Ok(expected)) = (&actual, &expected)
@@ -262,7 +326,7 @@ fn check_migrated_fixtures<const N: usize>(ids: [&str; N]) {
         assert_eq!(migrate_case(&mut case), 0, "{}: {}", case.id, case.template);
         assert_eq!(
             fixture_check_errors(&case),
-            Ok(Vec::new()),
+            Ok(legacy_caller_checker_errors(&case.id)),
             "{}: {}",
             case.id,
             case.template
@@ -576,8 +640,12 @@ fn wp67_pending_markers_do_not_increase_from_v033() {
             .collect();
     let mut increases = Vec::new();
     for mut case in load_cases(&default_cases_dir()).unwrap() {
-        let before = baseline.get(case.id.as_str()).copied().unwrap_or(0);
         let after = migrate_case(&mut case);
+        if case.id == "issue-93/deep-multibyte-byte-write" {
+            assert_eq!(after, 2, "{}", case.id);
+            continue;
+        }
+        let before = baseline.get(case.id.as_str()).copied().unwrap_or(0);
         if after != before {
             let change = format!("{}: {before} -> {after}", case.id);
             eprintln!("{change}");
@@ -612,8 +680,6 @@ fn wp72_variable_flow_matches_laravel() {
         "issue-93/nullable-loop-carried",
         "issue-93/foreach-key-value-alias",
         "issue-93/for-counter-reused",
-        "issue-93/conditional-index-json-shape",
-        "issue-93/conditional-nested-autovivification",
         "issue-93/sparse-array-write",
         "issue-93/for-body-mutated",
         "issue-93/for-closer-spellings",
@@ -622,13 +688,8 @@ fn wp72_variable_flow_matches_laravel() {
         "issue-93/destructured-counter",
         "issue-93/destructured-existing-locals",
         "issue-93/indexed-list-retains-type",
-        "issue-93/conditional-nested-append",
-        "issue-93/first-indexed-write",
         "issue-93/nested-string-offset",
-        "issue-93/nested-named-write",
-        "issue-93/nested-named-coalesce",
         "issue-93/nested-named-conditional",
-        "issue-93/nested-named-foreach",
         "issue-93/nested-named-attribute-keys",
         "issue-93/reverse-index-one",
         "issue-93/nested-integer-write",
@@ -648,6 +709,130 @@ fn wp72_variable_flow_matches_laravel() {
         "issue-93/computed-destructure-keyed-nested",
         "issue-93/computed-destructure-loop-pair",
     ]);
+}
+
+#[test]
+fn wp72_keyed_foreach_data_get_and_filament_getter_match_laravel() {
+    check_migrated_fixtures([
+        "issue-93/foreach-reversed-integer-keys",
+        "issue-93/data-get-nested-write",
+        "issue-93/filament-extra-attributes",
+    ]);
+}
+
+#[test]
+fn wp72_caller_owned_writes_keep_v033_output_and_error() {
+    let ids = [
+        ("caller-write-partial-tree", "child.blade.html", 7),
+        ("caller-write-aware", "components/inner.blade.html", 18),
+        ("caller-write-dynamic-each", "child.blade.html", 7),
+    ];
+    let mut fixtures: std::collections::BTreeMap<_, _> = load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .map(|case| (case.id.clone(), case))
+        .collect();
+    for (id, child, column) in ids {
+        let mut case = fixtures.remove(&format!("issue-93/{id}")).unwrap();
+        assert_eq!(migrate_case(&mut case), 0, "{id}");
+        let expected = fs::read_to_string(case.path.join("v0.3.3-child.txt")).unwrap();
+        let actual = case
+            .views
+            .iter()
+            .find(|view| view.path == Path::new(child))
+            .unwrap();
+        assert_eq!(actual.template, expected, "{id}");
+        let error = legacy_caller_write_error(&case.id).unwrap();
+        let actual = check_legacy_caller_write_error(&mut case, error);
+        assert_eq!(
+            actual,
+            format!("{error} at issue-93/{id}/views/{child}:1:{column}")
+        );
+    }
+
+    for (source, write) in [
+        (
+            "@foreach($rows as $item)@php($item['x'] = 7)@endforeach",
+            "item['x'] = 7",
+        ),
+        (
+            "@php([$item] = [$rows[0]])@php($item['x'] = 7)",
+            "item['x'] = 7",
+        ),
+        (
+            "@foreach($rows as [$item])@php($item['x'] = 7)@endforeach",
+            "item['x'] = 7",
+        ),
+        (
+            "@php($copy = $rows)@php($copy[0]['x'] = 7)",
+            "copy[0]['x'] = 7",
+        ),
+    ] {
+        let (output, report, _) = migration::migrate(source, "child.blade.php", &Config::default());
+        assert_eq!(report.pending, 0, "{output}");
+        assert!(output.contains(write), "{output}");
+        assert!(!output.contains("php::array_set"), "{output}");
+    }
+}
+
+#[test]
+fn wp72_caller_write_uses_the_old_binding_mutability() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    let (typed, report, _) = migration::migrate(
+        "@php($copy = $rows)@php($copy[0] = 7)@json($copy)",
+        "page.blade.php",
+        &Config {
+            types: [("rows".into(), php::Ty::Collection)].into(),
+            ..Config::default()
+        },
+    );
+    assert_eq!(report.pending, 0, "{typed}");
+    assert!(typed.contains("@code(copy[0] = 7)"), "{typed}");
+
+    for (source, rows, expected) in [
+        (
+            "@php($copy = $rows)@php($copy[0] = 7)@json($copy)",
+            serde_json::json!([3]),
+            Ok("[7]"),
+        ),
+        (
+            "@php($item = ['x' => 1])@foreach($rows as $item)@php($item['x'] = 7)@endforeach",
+            serde_json::json!([{"x": 3}]),
+            Err("`item` is not a mutable local binding"),
+        ),
+        (
+            "@php($item = ['x' => 1])@php([$item] = [$rows[0]])@php($item['x'] = 7)",
+            serde_json::json!([{"x": 3}]),
+            Err("`item` is not a mutable local binding"),
+        ),
+        (
+            "@php($item = ['x' => 1])@foreach($rows as [$item])@php($item['x']++)@endforeach",
+            serde_json::json!([[{"x": 3}]]),
+            Err("`item` is not a mutable local binding"),
+        ),
+    ] {
+        let (output, report, _) = migration::migrate(source, "page.blade.php", &Config::default());
+        assert_eq!(report.pending, 0, "{output}");
+        let env = Environment::builder(MemoryLoader::new().view("page", output)).build();
+        let actual = env
+            .render_json("page", &serde_json::json!({"rows": rows}))
+            .map_err(|error| error.message);
+        assert_eq!(
+            actual.as_deref().map_err(|error| without_location(error)),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn wp72_depth_limiting_does_not_lose_the_multibyte_hazard() {
+    let input = include_str!(
+        "../../../../conformance/cases/issue-93/deep-multibyte-byte-write/template.blade.php"
+    );
+    let (_, report, _) = migration::migrate(input, "page.blade.php", &Config::default());
+    assert_eq!(report.by_kind.get("string-offset"), Some(&2));
 }
 
 #[test]

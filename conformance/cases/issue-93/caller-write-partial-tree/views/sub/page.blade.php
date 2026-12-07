@@ -1,0 +1,1 @@
+@php($c = collect(['x' => 1]))@include('child', ['bag' => [$c]])|{{ $c['x'] }}

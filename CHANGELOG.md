@@ -39,9 +39,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   `oxblade-location-N::` view names resolve as fallbacks any more. Use unqualified
   lookup with `BladeEngine::location()`, or `prepend_location()` for overrides.
 - Restore computed destructuring in migrated loops, including nested and keyed
-  bindings from array locals. Require proven plain-value receivers for offset
-  writes so a helper or binding cannot hide PHP object handle mutation (#93).
-
+  bindings from array locals. Enable PHP-aware offset writes only for proven
+  receivers and retain the existing lowering for ambiguous caller-owned
+  writes (#93, #122).
+- Bind migrated foreach destructuring by PHP key, retain deep string-byte
+  write guards, and register `php::data_get` for migrated lookups (#93).
 - `#[oxblade::component]` no longer generates an unnecessary mutable binding for components with
   no exposed fields (#114).
 

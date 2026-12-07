@@ -1,0 +1,1 @@
+@php($c = collect(['x' => 1]))<x-outer :bag="[$c]" />|{{ $c['x'] }}

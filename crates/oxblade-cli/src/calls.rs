@@ -412,6 +412,12 @@ impl Translator<'_> {
             _ if receiver.ty == Ty::String => Ty::String,
             _ => Ty::Unknown,
         };
+        // Filament's Action getter returns an array by value. The
+        // registered view-model method has the same outer-array contract.
+        let extra_attributes = normal == "get_extra_attributes"
+            && args.is_empty()
+            && direct(ungroup(object)).is_some_and(|raw| name(raw) == "action")
+            && receiver.ty == Ty::Unknown;
         let receiver = if normal == "implode" && args.len() == 2 {
             let field = args.remove(0);
             let projection = if field.code.starts_with('|') {
@@ -442,7 +448,14 @@ impl Translator<'_> {
         let prefix = if negated { "!" } else { "" };
         let code = format!("{prefix}{receiver}{arrow}{method}({})", join(&args));
         let ty = if arrow == "?." { ty.nullable() } else { ty };
-        Ok(self.typed(code, ty).at(if negated { 80 } else { 100 }))
+        let result = self.typed(code, ty).at(if negated { 80 } else { 100 });
+        Ok(if extra_attributes {
+            let mut shape = WriteShape::array_with_unknown_items();
+            shape.caller_items = true;
+            result.with_write_shape(shape)
+        } else {
+            result
+        })
     }
 
     fn collection_method(
@@ -660,7 +673,7 @@ impl Translator<'_> {
                 let subject = if let [field] = args
                     && field.ty == Ty::String
                 {
-                    format!("data_get({item}, {})", field.code)
+                    format!("php::data_get({item}, {})", field.code)
                 } else {
                     item.clone()
                 };
@@ -1188,6 +1201,27 @@ impl Translator<'_> {
                     Ty::Bool,
                 ));
             }
+            ("data_get", [target, _] | [target, _, _])
+                if target.write_shape.is_plain()
+                    && args.get(2).is_none_or(|value| {
+                        value.write_shape.is_plain() || value.ty.is_php_collection()
+                    }) =>
+            {
+                let mut shape = if let Some(Argument::Positional(path)) = list.arguments.get(1)
+                    && let Some(path) = literal_string(ungroup(path.value))
+                    && path.split('.').all(identifier)
+                {
+                    target
+                        .write_shape
+                        .project(&path.split('.').map(str::to_owned).collect::<Vec<_>>())
+                } else {
+                    target.write_shape.unknown_projection()
+                };
+                if let Some(default) = args.get(2) {
+                    shape = shape.join(&default.write_shape);
+                }
+                return Ok(call_value("php::data_get", &args, Ty::Unknown).with_write_shape(shape));
+            }
             ("array_map", [callback, receiver]) => {
                 let callback = if let Some(Argument::Positional(p)) = list.arguments.first()
                     && closure_arity(p.value).is_some_and(|arity| arity <= 1)
@@ -1292,10 +1326,7 @@ impl Translator<'_> {
             || matches!(
                 helper.as_str(),
                 "asset" | "vendor_asset" | "secure_asset" | "route" | "url" | "secure_url"
-            ) && !args.is_empty()
-            || helper == "data_get"
-                && args.first().is_some_and(|v| v.write_shape.is_plain())
-                && args.get(2).is_none_or(|v| v.write_shape.is_plain());
+            ) && !args.is_empty();
         let result = call_value(&helper, &args, ty);
         Ok(if plain { result.prove_plain() } else { result })
     }

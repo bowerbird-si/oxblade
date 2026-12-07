@@ -1,0 +1,1 @@
+@code(bag[0]['x'] = 7){{ php::echo(php::offset_get(php::offset_get(bag, 0), 'x')) }}
