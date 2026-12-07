@@ -673,7 +673,12 @@ impl Translator<'_> {
                 let subject = if let [field] = args
                     && field.ty == Ty::String
                 {
-                    format!("php::data_get({item}, {})", field.code)
+                    let helper = if receiver.write_shape.member(None).proven_plain() {
+                        "php::data_get"
+                    } else {
+                        "data_get"
+                    };
+                    format!("{helper}({item}, {})", field.code)
                 } else {
                     item.clone()
                 };
@@ -827,6 +832,14 @@ impl Translator<'_> {
                 result
                     .with_collection_path(receiver)
                     .with_collection_items(item_ty)
+            }
+            "keys" if args.is_empty() => {
+                let mut shape = WriteShape::plain();
+                shape.array_or_empty = true;
+                result.with_write_shape(shape)
+            }
+            "get" | "offset_get" if args.len() == 1 => {
+                result.with_write_shape(receiver.write_shape.unknown_projection())
             }
             "pluck" => {
                 let item_ty = original_arg(0)
@@ -1147,18 +1160,36 @@ impl Translator<'_> {
             ("collect", [v]) => return Ok(Value::collect(v)),
             ("collect", []) => return Ok(Value::new("[]", Ty::Collection)),
             ("range", [start, end]) if ascending_literals(start, end) => {
-                return Ok(Value::new(format!("{}..={}", start.code, end.code), Ty::List).at(15));
+                let mut shape = WriteShape::plain();
+                shape.array_or_empty = true;
+                return Ok(
+                    Value::new(format!("{}..={}", start.code, end.code), Ty::List)
+                        .at(15)
+                        .with_write_shape(shape),
+                );
             }
             ("array_reverse", [list]) if list.ty == Ty::List => {
-                return Ok(method_value(list, "rev", &[], Ty::List));
+                let mut shape = if list.write_shape.proven_plain() {
+                    WriteShape::plain()
+                } else {
+                    WriteShape::array_with_unknown_items()
+                };
+                shape.array_or_empty = true;
+                shape.non_ascii = list.write_shape.member(None).non_ascii;
+                return Ok(method_value(list, "rev", &[], Ty::List).with_write_shape(shape));
             }
             ("array_reverse", [array])
-                if matches!(array.ty, Ty::Array | Ty::Map) || array.write_shape.from_offset =>
+                if array.write_shape.proven_plain()
+                    && (matches!(array.ty, Ty::Array | Ty::Map)
+                        || array.write_shape.array_or_empty) =>
             {
-                return Ok(Value::new(
-                    format!("php::array_reverse({})", array.code),
-                    Ty::Array,
-                ));
+                let mut shape = WriteShape::plain();
+                shape.array_or_empty = true;
+                shape.non_ascii = array.write_shape.member(None).non_ascii;
+                return Ok(
+                    Value::new(format!("php::array_reverse({})", array.code), Ty::Array)
+                        .with_write_shape(shape),
+                );
             }
             ("intdiv", [left, right]) if left.ty == Ty::Int && right.ty == Ty::Int => {
                 return Ok(
@@ -1201,13 +1232,21 @@ impl Translator<'_> {
                     Ty::Bool,
                 ));
             }
-            ("data_get", [target, _] | [target, _, _])
-                if target.write_shape.is_plain()
-                    && args.get(2).is_none_or(|value| {
-                        value.write_shape.is_plain() || value.ty.is_php_collection()
-                    }) =>
+            ("data_get", [target, path] | [target, path, _])
+                if target.write_shape.proven_plain()
+                    && args
+                        .get(2)
+                        .is_none_or(|value| value.write_shape.proven_plain())
+                    && list
+                        .arguments
+                        .iter()
+                        .all(|arg| matches!(arg, Argument::Positional(_)))
+                    && matches!(list.arguments.get(1), Some(Argument::Positional(arg))
+                        if data_get_path(arg.value, path)) =>
             {
-                let mut shape = if let Some(Argument::Positional(path)) = list.arguments.get(1)
+                let mut shape = if path.ty == Ty::None {
+                    target.write_shape.clone()
+                } else if let Some(Argument::Positional(path)) = list.arguments.get(1)
                     && let Some(path) = literal_string(ungroup(path.value))
                     && path.split('.').all(identifier)
                 {
@@ -1328,7 +1367,26 @@ impl Translator<'_> {
                 "asset" | "vendor_asset" | "secure_asset" | "route" | "url" | "secure_url"
             ) && !args.is_empty();
         let result = call_value(&helper, &args, ty);
-        Ok(if plain { result.prove_plain() } else { result })
+        Ok(
+            if matches!(helper.as_str(), "php::array_slice" | "php::array_values")
+                && args
+                    .first()
+                    .is_some_and(|input| input.write_shape.proven_plain())
+            {
+                let mut shape = WriteShape::plain();
+                shape.array_or_empty = true;
+                shape.non_ascii = args[0].write_shape.member(None).non_ascii;
+                result.with_write_shape(shape)
+            } else if helper == "php::array_keys" {
+                let mut shape = WriteShape::plain();
+                shape.array_or_empty = true;
+                result.with_write_shape(shape)
+            } else if plain {
+                result.prove_plain()
+            } else {
+                result
+            },
+        )
     }
 }
 
@@ -1572,6 +1630,32 @@ const PHP_FUNCTIONS: &[(Ty, &[&str])] = &[
         ],
     ),
 ];
+
+// A null segment ends the innermost lookup, but a preceding wildcard
+// can still use the remaining segments to decide whether to collapse it.
+// Only lower paths whose segment kinds are proved here.
+fn data_get_path(source: &Expression<'_>, path: &Value) -> bool {
+    if path.write_shape.proven_plain() && matches!(path.ty, Ty::String | Ty::Int | Ty::None) {
+        return true;
+    }
+    let entries = match ungroup(source) {
+        Expression::Array(array) => array.elements.nodes,
+        Expression::LegacyArray(array) => array.elements.nodes,
+        _ => return false,
+    };
+    path.write_shape.proven_plain()
+        && entries.iter().all(|entry| {
+            let item = match entry {
+                ArrayElement::Value(entry) => entry.value,
+                ArrayElement::KeyValue(entry) => entry.value,
+                _ => return false,
+            };
+            matches!(
+                ungroup(item),
+                Expression::Literal(Literal::String(_) | Literal::Integer(_))
+            )
+        })
+}
 
 fn php_function_type(name: &str) -> Option<Ty> {
     PHP_FUNCTIONS

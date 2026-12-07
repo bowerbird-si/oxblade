@@ -60,7 +60,14 @@ fn migrate_pass(
     };
     migration.translator.mutable = mutable_bindings(source);
     migration.translator.widening = widening;
-    let hoisted = migration.translator.widening.borrow().hoisted.clone();
+    let hoisted = {
+        let facts = migration.translator.widening.borrow();
+        facts
+            .hoisted
+            .difference(&facts.legacy_escapes)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     let mut output = String::new();
     for var in hoisted {
         let slot = Translator::local_slot(&var);
@@ -383,6 +390,8 @@ impl Migration<'_> {
                             self.translator.controls.push(Control {
                                 offset,
                                 fresh: header.fresh.clone(),
+                                for_counter: header.for_counter.clone(),
+                                entry_shapes: previous.write_shapes.clone(),
                                 nonempty: header.nonempty,
                                 ..Control::default()
                             });
@@ -789,6 +798,12 @@ impl Migration<'_> {
                 ..Translator::new(self.translator.config)
             };
             translator.restore(state.clone());
+            translator.outer_for_counters = self
+                .translator
+                .active_for_counters()
+                .map(|(offset, name)| (offset, name.to_owned()))
+                .collect();
+            translator.php_entry_shapes.clone_from(&state.write_shapes);
             translator.mutable = self.translator.mutable.clone();
             translator.widening = self.translator.widening.clone();
             translator.aliases = self.translator.aliases.clone();

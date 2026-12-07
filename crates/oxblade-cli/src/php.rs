@@ -270,7 +270,7 @@ pub(crate) struct WriteShape {
 }
 
 impl WriteShape {
-    fn new(ty: Ty) -> Self {
+    pub(crate) fn new(ty: Ty) -> Self {
         let scalar = matches!(
             ty,
             Ty::Bool
@@ -323,6 +323,19 @@ impl WriteShape {
 
     pub(crate) fn is_plain(&self) -> bool {
         self.plain_value && self.plain_children && self.fields.values().all(Self::is_plain)
+    }
+
+    /// Unlike write ownership, a new value conversion must rule out
+    /// caller-owned handles anywhere in the value it can expose.
+    pub(crate) fn proven_plain(&self) -> bool {
+        self.is_plain() && !self.has_hazard(|shape| shape.caller || shape.caller_items)
+    }
+
+    pub(crate) fn with_collection_members(mut self, source: &Self) -> Self {
+        self.plain_children = source.plain_value && source.plain_children;
+        self.caller_items = source.caller || source.caller_items;
+        self.fields.clone_from(&source.fields);
+        self
     }
 
     fn implicit_child(&self) -> Self {
@@ -481,7 +494,13 @@ impl Value {
         }
     }
 
-    pub(crate) fn with_write_shape(mut self, shape: WriteShape) -> Self {
+    pub(crate) fn with_write_shape(mut self, mut shape: WriteShape) -> Self {
+        if self.may_be_collection_object() {
+            // Knowing every member says nothing about the identity or
+            // truthiness of the PHP collection that owns them.
+            shape.plain_value = false;
+            shape.array_or_empty = false;
+        }
         self.write_shape = shape;
         self
     }
@@ -506,6 +525,9 @@ impl Value {
         };
         let mut collection = Self::new(code, ty);
         collection.collection_input = Some(input.collection_path().to_owned());
+        collection.write_shape = collection
+            .write_shape
+            .with_collection_members(&input.write_shape);
         collection
     }
 
@@ -618,6 +640,8 @@ pub(crate) struct BindingWidening {
     pub(crate) loop_shapes: BTreeMap<usize, BTreeMap<String, WriteShape>>,
     pub(crate) revision: usize,
     pub(crate) hoisted: BTreeSet<String>,
+    pub(crate) legacy_for: BTreeSet<usize>,
+    pub(crate) legacy_escapes: BTreeSet<String>,
 }
 
 pub(crate) struct Translator<'a> {
@@ -634,6 +658,8 @@ pub(crate) struct Translator<'a> {
     pub(crate) shadowed: BTreeSet<String>,
     pub(crate) loop_header: crate::statements::LoopHeader,
     pub(crate) controls: Vec<crate::flow::Control>,
+    pub(crate) outer_for_counters: Vec<(usize, String)>,
+    pub(crate) php_entry_shapes: BTreeMap<String, WriteShape>,
     pub(crate) blade_jumps: Option<crate::flow::BladeJumps>,
     pub(crate) warnings: BTreeSet<String>,
     pub(crate) findings: crate::analysis::Findings,
@@ -761,6 +787,8 @@ impl<'a> Translator<'a> {
             shadowed: BTreeSet::new(),
             loop_header: Default::default(),
             controls: Vec::new(),
+            outer_for_counters: Vec::new(),
+            php_entry_shapes: BTreeMap::new(),
             blade_jumps: None,
             warnings: BTreeSet::new(),
             findings: crate::analysis::Findings::default(),
@@ -859,7 +887,10 @@ impl<'a> Translator<'a> {
     }
 
     pub(crate) fn uses_local_slot(&self, key: &str) -> bool {
-        !self.shadowed.contains(key) && self.widening.borrow().hoisted.contains(key)
+        let widening = self.widening.borrow();
+        !self.shadowed.contains(key)
+            && widening.hoisted.contains(key)
+            && !widening.legacy_escapes.contains(key)
     }
 
     pub(crate) fn store_local(&self, key: &str, rhs: &str) -> String {
@@ -1563,6 +1594,13 @@ impl<'a> Translator<'a> {
                 }
             }
             Spaceship(_) => {
+                if !left.write_shape.is_plain() || !right.write_shape.is_plain() {
+                    return Ok(Value::new(
+                        format!("{}.cmp({}) as i8", left.wrap(90), right.code),
+                        Ty::Int,
+                    )
+                    .at(75));
+                }
                 return Ok(Value::new(
                     format!("php::spaceship({}, {})", left.code, right.code),
                     Ty::Int,
@@ -1586,7 +1624,10 @@ impl<'a> Translator<'a> {
                     .at(40));
                 }
                 let op = self.raw(&b.operator);
-                if left.ty != right.ty || !matches!(left.ty, Ty::Int | Ty::Float) {
+                if (left.ty != right.ty || !matches!(left.ty, Ty::Int | Ty::Float))
+                    && left.write_shape.is_plain()
+                    && right.write_shape.is_plain()
+                {
                     return Ok(Value::new(
                         format!("php::rel('{op}', {}, {})", left.code, right.code),
                         Ty::Bool,

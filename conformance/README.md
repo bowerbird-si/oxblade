@@ -101,7 +101,7 @@ render differences.
 
 ## Generated numeric differential
 
-`numeric-differential.py` generates 23,491 small templates from a fixed seed. It
+`numeric-differential.py` generates 23,566 small templates from a fixed seed. It
 compares pending markers per input file against the v0.3.3 migrator and renders
 every clean current migration against PHP 8.4. A render error is a mismatch.
 Generated components explicitly initialize local arrays that the harness never
@@ -114,7 +114,7 @@ locals, and for counters read after exhaustion or an early exit. The PHP side us
 existing Laravel oracle with batches of isolated views. Fractional modulo
 operands are explicitly cast where PHP would otherwise emit a deprecation.
 
-The additional 1,219 write cases in `write_matrix.py` cross PHP-valid receiver,
+The additional 1,294 write cases in `write_matrix.py` cross PHP-valid receiver,
 write, and observation combinations. These cover positional, associative,
 sparse, nested and copied arrays, object handles, strings, false, null and
 missing values. Array observations check JSON shape, count, reverse, keys,
@@ -130,6 +130,12 @@ exact deprecation for false-to-array writes. It reports marker increases
 separately because an older clean result is not proof of correct output.
 The named round-5, round-6 and round-7 regression cases must convert cleanly.
 The deep multibyte byte write must stay pending.
+The matrix crosses newly enabled value paths with empty collections, nonempty
+collections and model-like objects. Its 75 explicit compatibility rows check
+the original marker count or compare the release and current render outcomes,
+including the diagnostic on a visible failure. Ordinary clean migrations
+still have to render and match PHP.
+
 
 Build the v0.3.3 and current CLI executables in separate Cargo target directories.
 Build the `oxblade-conformance` corpus example with the `render` feature, then run:

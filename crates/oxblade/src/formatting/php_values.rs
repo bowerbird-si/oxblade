@@ -563,7 +563,6 @@ fn php_data_get<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         let entries = path.entries(limits.expansion)?;
         let keys = entries
             .iter()
-            .take_while(|(_, value)| !value.is_null())
             .map(|(_, value)| match value.scalar() {
                 Value::Int(index) => Ok(index.to_string()),
                 value => value

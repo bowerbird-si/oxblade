@@ -35,7 +35,7 @@ impl Scope {
             {
                 WriteShape::caller()
             } else {
-                WriteShape::default()
+                WriteShape::new(self.variables.get(var).copied().unwrap_or(Ty::Unknown))
             }
         })
     }
@@ -96,6 +96,8 @@ pub(crate) struct Control {
     pub(crate) outer_jumps: BTreeSet<usize>,
     pub(crate) exits_to_blade: bool,
     pub(crate) fresh: BTreeSet<String>,
+    pub(crate) for_counter: Option<String>,
+    pub(crate) entry_shapes: BTreeMap<String, WriteShape>,
     pub(crate) nonempty: Option<bool>,
 }
 
@@ -131,10 +133,28 @@ impl Translator<'_> {
         self.shadowed = state.shadowed;
     }
 
+    pub(crate) fn keep_opaque_escapes(&self, paths: &[Scope]) {
+        let mut widening = self.widening.borrow_mut();
+        for var in paths.iter().flat_map(|path| &path.locals) {
+            if !self.locals.contains(var)
+                && (!self.declared.contains(var) || self.unset.contains(var))
+                && paths
+                    .iter()
+                    .any(|path| path.locals.contains(var) && !path.write_shape(var).proven_plain())
+                && widening.legacy_escapes.insert(var.clone())
+            {
+                widening.revision += 1;
+            }
+        }
+    }
+
     /// Keep target-language block declarations lexical. At Blade and loop
     /// boundaries track numeric and nullable changes, plus hoisted locals.
     pub(crate) fn join_paths(&mut self, paths: &[Scope], numeric_only: bool) {
         self.reachable = !paths.is_empty();
+        if numeric_only {
+            self.keep_opaque_escapes(paths);
+        }
         self.unset.clear();
         for path in paths {
             self.unset.extend(

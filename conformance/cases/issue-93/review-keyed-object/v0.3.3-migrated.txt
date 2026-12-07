@@ -1,0 +1,5 @@
+@let(r = { key: [] })
+{{-- RUST-BLADE-TODO(php-raw): rewrite this construct in oxblade or provide its result from the view model. The converter cannot preserve this PHP syntax
+@php(['key' => $x] = $r)
+--}}{{ if php::boolval(x) { 1 } else { 0 } }}|
+@foreach(_migration_item in todo('php-raw: rewrite this construct in oxblade or provide its result from the view model. The converter cannot preserve this PHP syntax\n@foreach([$r] as [\'key\' => $item])')){{ if php::boolval(item) { 1 } else { 0 } }}@endforeach

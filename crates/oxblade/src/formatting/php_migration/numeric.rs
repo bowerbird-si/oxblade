@@ -161,7 +161,7 @@ fn operand<'s>(args: Args<'s, '_, '_>, index: usize) -> Result<PhpKind<'s>> {
                 Some(n) => PhpKind::Int(n),
                 None => PhpKind::Float(n.as_f64()?),
             },
-            Value::Object(object) => return scalar(object.underlying()?),
+            Value::Object(_) => return None,
             value => PhpKind::String(value.as_str()?),
         })
     }
@@ -376,6 +376,35 @@ mod tests {
         }
         assert!(call("sub", [Value::string("not numeric"), Int(1)]).is_err());
         assert!(call("mul", [Value::string("2tail"), Int(1)]).is_err());
+    }
+
+    #[test]
+    fn new_numeric_helpers_reject_object_and_collection_representations() {
+        #[derive(Debug)]
+        struct Model(Value<'static>);
+
+        impl crate::value::Object<'static> for Model {
+            fn type_name(&self) -> &'static str {
+                "Model"
+            }
+
+            fn underlying(&self) -> Option<&Value<'static>> {
+                Some(&self.0)
+            }
+        }
+
+        for operand in [
+            Value::List(Vec::new()),
+            Value::List(vec![Value::Int(1)]),
+            Value::object(Model(Value::Int(3))),
+        ] {
+            assert!(call("pos", [operand.clone()]).is_err());
+            assert!(call("add", [operand.clone(), Value::Int(1)]).is_err());
+            let update = [Arg::Value(operand.clone())];
+            assert!(advance(true, Args::new("inc", &update)).is_err());
+            let cmp = [Arg::Value(operand), Arg::Value(Value::Int(1))];
+            assert!(spaceship(Args::new("spaceship", &cmp)).is_err());
+        }
     }
 
     #[test]

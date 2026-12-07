@@ -218,6 +218,51 @@ def approved_render_regressions():
            "$a[0]['x'] = 7;") + "{{ $a[0]['x'] }}", False)
 
 
+def object_boundary_cases():
+    # These are compatibility contracts, not PHP-parity waivers for ordinary
+    # clean conversions. Their release output (or failure) is checked.
+    cases = {
+        "keyed-assignment": (block("$r = ['key' => $object]; ['key' => $v] = $r;"), "{{ $v ? 1 : 0 }}"),
+        "keyed-foreach": ("@foreach([['key' => $object]] as ['key' => $v])", "{{ $v ? 1 : 0 }}@endforeach"),
+        "positional-existing": (block("$v = 5; [$v] = [$object];"), "{{ $v ? 1 : 0 }}"),
+        "variable-positional": (block("$r = [$object]; [$v] = $r;"), "{{ $v ? 1 : 0 }}"),
+        "offset-positional": (block("$r = [[$object]]; [$v] = $r[0];"), "{{ $v ? 1 : 0 }}"),
+        "match-positional": (block("[$v] = match ($flag) { true => [$object], default => [1] };"), "{{ $v ? 1 : 0 }}"),
+        "coalesce-positional": (block("$r = [[$object]]; [$v] = $r[0] ?? [0];"), "{{ $v ? 1 : 0 }}"),
+        "foreach-computed-pair": (block("$r = [[$object]];") + "@foreach($r as [$v])", "{{ $v ? 1 : 0 }}@endforeach"),
+        "foreach-reused-value": (block("$v = 5;") + "@foreach([$object] as $v){{ $v ? 1 : 0 }}@endforeach", "{{ $v ? 1 : 0 }}"),
+        "foreach-sparse-key": ("@foreach([3 => $object] as $k => $v)", "{{ $k === 3 ? 1 : 0 }}@endforeach"),
+        "array-reverse": (block("$r = array_reverse([3 => $object]);"), "{{ $r[0] ? 1 : 0 }}"),
+        "data-get-default": ("", "{{ data_get([], 'missing', $object) ? 1 : 0 }}"),
+        "data-get-collection-default": ("", "{{ data_get([], 'missing', collect([$object])->keys()) }}"),
+        "keyed-assignment-collection-derived": (
+            block("$r = ['key' => collect([$object])->filter(fn ($v) => false)->keys()]; ['key' => $v] = $r;"),
+            "{{ $v ? 1 : 0 }}"),
+
+        "data-get-source": ("", "{{ data_get(['key' => $object], 'key') ? 1 : 0 }}"),
+        "data-get-wildcard": (block("$r = data_get([['x' => $object]], ['*', null, '*']);"), "@json($r)"),
+        "indexed-write": (block("$r = [0]; $r[0] = $object;"), "{{ $r[0] ? 1 : 0 }}"),
+        "nested-write": (block("$r = [[0]]; $r[0][0] = $object;"), "{{ $r[0][0] ? 1 : 0 }}"),
+        "nested-append": (block("$r = [[]]; $r[0][] = $object;"), "{{ $r[0][0] ? 1 : 0 }}"),
+        "rewritten-for": (block("$i = 8;") + "@for($i = 0; $i < 1; $i++)" +
+                          block("$i = $object;") + "@break @endfor", "{{ $i ? 1 : 0 }}"),
+        "numbered-jump": (block("$v = 0; while (true) { foreach ([1] as $i) { $v = $object; break 2; } }"),
+                           "{{ $v ? 1 : 0 }}"),
+        "spaceship": ("", "{{ $object <=> $object }}"),
+        "foreach-escape": ("@foreach([1] as $i)" + block("$v = $object;") + "@endforeach",
+                           "{{ $v ? 1 : 0 }}"),
+        "conditional-escape": ("@if($flag)" + block("$v = $object;") + "@endif",
+                               "{{ $v ? 1 : 0 }}"),
+        "php-conditional-escape": (block("if ($flag) { $v = $object; }"), "{{ $v ? 1 : 0 }}"),
+    }
+    for (receiver, expr), (name, (body, observation)) in product((
+        ("empty-collection", "collect([])"),
+        ("nonempty-collection", "collect(['x' => 1])"),
+        ("model-like-object", "json_decode('{\"name\":\"model\"}')"),
+    ), cases.items()):
+        yield f"object-legacy/{name}/{receiver}", block(f"$object = {expr};") + body + observation, False
+
+
 def matrix():
     yield from array_cases()
     yield from string_cases()
@@ -227,3 +272,4 @@ def matrix():
     yield from handle_flows()
     yield from computed_destructures()
     yield from approved_render_regressions()
+    yield from object_boundary_cases()

@@ -1,0 +1,1 @@
+{{ php::echo(data_get([], 'missing', [])) }}|{{ if php::boolval(data_get([], 'missing', [])) { 1 } else { 0 } }}

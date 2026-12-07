@@ -163,8 +163,8 @@ EXPECTED
 <a href="#{{ icon }}">{{ label }}</a>
 @endforeach
 GENERATED (0 TODOs)
-@let(mut _oxblade_local_icon: Any = [])@let(mut _oxblade_local_label: Any = [])@foreach (_oxblade_foreach_row in tabs)@code _oxblade_local_label = [php::destructure_get(_oxblade_foreach_row, 0)];  _oxblade_local_icon = [php::destructure_get(_oxblade_foreach_row, 1)];  @endcode{{-- --}}
-<a href="#{{ php::echo(_oxblade_local_icon[0]) }}">{{ php::echo(_oxblade_local_label[0]) }}</a>
+@foreach ([label, icon] in tabs)
+<a href="#{{ php::echo(icon) }}">{{ php::echo(label) }}</a>
 @endforeach
 
 15.0 for, while, break and continue
@@ -269,7 +269,7 @@ EXPECTED
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
 GENERATED (1 TODOs)
 <p>{{ todo('collection-method: compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload\n$cities->where(\'country\', \'Portugal\')->sortByDesc(\'score\')->pluck(\'name\')->join(\', \', \' and \')') }}</p>
-<p>{{ php::array_filter(cities, |c| php::boolval(php::rel('>=', c.score, 80))).len() }} of {{ cities.len() }} score 80+</p>
+<p>{{ php::array_filter(cities, |c| php::boolval(c.score >= 80)).len() }} of {{ cities.len() }} score 80+</p>
 
 26.0 Group, key and map with keys
 EXPECTED
@@ -306,8 +306,8 @@ EXPECTED
 <script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
 <script>window.list = @json(nums.filter(|n| n > 1));</script>
 GENERATED (0 TODOs)
-<script>window.big = @json(php::array_filter(nums, |n| php::rel('>', n, 1)));</script>
-<script>window.list = @json(php::array_filter(nums, |n| php::boolval(php::rel('>', n, 1))).values());</script>
+<script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
+<script>window.list = @json(php::array_filter(nums, |n| php::boolval(n > 1)).values());</script>
 
 30.0 first, firstWhere, contains, isEmpty
 EXPECTED

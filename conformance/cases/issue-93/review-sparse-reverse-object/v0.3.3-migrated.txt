@@ -1,0 +1,3 @@
+{{-- RUST-BLADE-TODO(php-function): register and map an equivalent in [helpers] or pass the result from the view model. The converter has no supported translation for this function
+@php($r = array_reverse([3 => collect([])]))
+--}}{{ if php::boolval(php::offset_get(r, 0)) { 1 } else { 0 } }}

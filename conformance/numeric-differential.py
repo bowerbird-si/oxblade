@@ -277,7 +277,10 @@ def verify(args, work):
                         # the old migrator converted incorrectly. Raw marker
                         # counts are evidence, not an oracle for those rows.
                         (matrix_increases if case.get("matrix") else regressions).append(delta)
-    rendered = [i for i, case in enumerate(suite) if not any(case["pending"])]
+    compatibility = {i for i, case in enumerate(suite)
+                     if case["family"].startswith("object-legacy/")}
+    rendered = [i for i, case in enumerate(suite)
+                if i not in compatibility and not any(case["pending"])]
     # Generate a PHP reference for the fixed 300 cases, even if a case is pending today.
     fixed = set() if args.matrix_only else set(range(300))
     oracle_only = fixed | {i for i, case in enumerate(suite) if case.get("matrix")}
@@ -342,6 +345,21 @@ def verify(args, work):
             render_jobs.extend((tree, indexes[i:i+48]) for i in range(0, len(indexes), 48))
         mismatches = [failure for shard in pool.map(lambda job: render_shard(*job), render_jobs)
                       for failure in shard]
+    for i in sorted(compatibility):
+        case = suite[i]
+        if case["baseline"] != case["pending"]:
+            mismatches.append((i, "legacy marker count changed",
+                               f"{case['baseline']} -> {case['pending']}"))
+        elif not any(case["pending"]) and not expected[i][1]:
+            def outcome(label):
+                tree = work / case["profile"] / label
+                result = run([args.renderer, "render", tree / "entries" / f'{case["id"]}.blade.html',
+                              tree, ""])
+                diagnostic = result.stderr.decode(errors="replace").partition(" at ")[0]
+                return result.returncode, result.stdout, diagnostic
+            before, after = outcome("baseline"), outcome("current")
+            if before != after:
+                mismatches.append((i, "legacy render behavior changed", f"{before!r} -> {after!r}"))
     for i in sorted(oracle_only):
         if i not in rendered and expected[i][1]:
             mismatches.append((i, "PHP oracle failed for a required reference", expected[i][1]))
@@ -358,7 +376,8 @@ def verify(args, work):
     print(f"{len(suite)} snippets, {len(suite)*2} files, pending {before_total} -> {after_total}, "
           f"{len(changes)} file deltas, {len(regressions)} increases, "
           f"{len(rendered)} converted/rendered, {len(mismatches)} mismatches, "
-          f"{len(matrix_increases)} diagnostic matrix increases")
+          f"{len(matrix_increases)} diagnostic matrix increases, "
+          f"{len(compatibility)} v0.3.3 compatibility checks")
     if regressions or mismatches:
         return 1
     if args.write_regression:

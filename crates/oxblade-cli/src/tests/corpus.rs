@@ -9,10 +9,13 @@ use super::*;
 
 // These caller-owned writes retain a v0.3.3 visible failure, not a new
 // pending marker or a write-back into a copy. Reference identity is #122.
-fn legacy_caller_write_error(id: &str) -> Option<&'static str> {
+fn legacy_migration_render_error(id: &str) -> Option<&'static str> {
     Some(match id.strip_prefix("issue-93/")? {
         "caller-write-partial-tree" | "caller-write-aware" | "caller-write-dynamic-each" => {
             "`bag` is not a mutable local binding"
+        }
+        "review-data-get-object-default" | "review-data-get-null-wildcard" => {
+            "unknown function `data_get`"
         }
         "conditional-index-json-shape" | "conditional-nested-autovivification" => {
             "`n` is not a mutable local binding"
@@ -32,7 +35,7 @@ fn without_location(message: &str) -> &str {
         .map_or(message, |(message, _)| message)
 }
 
-fn check_legacy_caller_write_error(case: &mut Case, expected: &str) -> String {
+fn check_legacy_migration_render_error(case: &mut Case, expected: &str) -> String {
     case.setup.insert(
         "expected_render_error".into(),
         serde_json::Value::String(expected.into()),
@@ -51,7 +54,15 @@ fn check_legacy_caller_write_error(case: &mut Case, expected: &str) -> String {
     message
 }
 
-fn legacy_caller_checker_errors(id: &str) -> Vec<String> {
+fn legacy_migration_checker_errors(id: &str) -> Vec<String> {
+    let missing_data_get = match id {
+        "issue-93/review-data-get-null-wildcard" => 1,
+        "issue-93/review-data-get-object-default" => 2,
+        _ => 0,
+    };
+    if missing_data_get != 0 {
+        return vec!["[unknown-helper] unknown helper `data_get`".into(); missing_data_get];
+    }
     let (binding, count) = match id.strip_prefix("issue-93/") {
         Some("caller-write-aware" | "caller-write-partial-tree") => ("bag", 1),
         Some("nested-named-coalesce") => ("widget", 3),
@@ -76,8 +87,8 @@ fn migrated_corpus_matches_laravel() {
             pending += 1;
             continue;
         }
-        if let Some(expected) = legacy_caller_write_error(&case.id) {
-            check_legacy_caller_write_error(&mut case, expected);
+        if let Some(expected) = legacy_migration_render_error(&case.id) {
+            check_legacy_migration_render_error(&mut case, expected);
             excepted += 1;
             continue;
         }
@@ -146,7 +157,7 @@ fn migrated_corpus_checks_clean() {
                     "[missing-include] cannot resolve template missing".to_owned(),
                 ])
             }
-            _ => Ok(legacy_caller_checker_errors(&case.id)),
+            _ => Ok(legacy_migration_checker_errors(&case.id)),
         };
         if actual != expected {
             if let (Ok(errors), Ok(expected)) = (&actual, &expected)
@@ -326,7 +337,7 @@ fn check_migrated_fixtures<const N: usize>(ids: [&str; N]) {
         assert_eq!(migrate_case(&mut case), 0, "{}: {}", case.id, case.template);
         assert_eq!(
             fixture_check_errors(&case),
-            Ok(legacy_caller_checker_errors(&case.id)),
+            Ok(legacy_migration_checker_errors(&case.id)),
             "{}: {}",
             case.id,
             case.template
@@ -721,6 +732,62 @@ fn wp72_keyed_foreach_data_get_and_filament_getter_match_laravel() {
 }
 
 #[test]
+fn wp72_new_value_lowerings_require_proven_plain_operands() {
+    let mut checked = 0;
+    for mut case in load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .filter(|case| case.path.join("v0.3.3-migrated.txt").is_file())
+    {
+        checked += 1;
+        let pending = migrate_case(&mut case);
+        let old = fs::read_to_string(case.path.join("v0.3.3-migrated.txt")).unwrap();
+        assert_eq!(case.template, old, "{}", case.id);
+        match legacy_migration_render_error(&case.id) {
+            Some(error) => {
+                assert_eq!(pending, 0, "{}", case.id);
+                check_legacy_migration_render_error(&mut case, error);
+            }
+            None => assert_eq!(
+                pending,
+                old.matches("RUST-BLADE-TODO(").count() + old.matches(" in todo(").count(),
+                "{}",
+                case.id
+            ),
+        }
+    }
+    assert_eq!(checked, 4);
+    check_migrated_fixtures(["issue-93/review-data-get-supported-paths"]);
+}
+
+#[test]
+fn wp72_data_get_endpoints_do_not_hide_scalar_errors() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    for (source, expected) in [
+        (
+            "{{ data_get(3, '{first}', 'fallback') }}",
+            Err("data_get endpoint selectors require an array"),
+        ),
+        ("{{ data_get([9], '{last}', 'fallback') }}", Ok("9")),
+        ("{{ data_get([], '{last}', 'fallback') }}", Ok("fallback")),
+    ] {
+        let (output, report, _) = migration::migrate(source, "page.blade.php", &Config::default());
+        assert_eq!(report.pending, 0, "{output}");
+        let env = Environment::builder(MemoryLoader::new().view("page", output)).build();
+        let actual = env
+            .render_json("page", &serde_json::json!({}))
+            .map_err(|error| error.message);
+        assert_eq!(
+            actual
+                .as_deref()
+                .map_err(|message| without_location(message)),
+            expected
+        );
+    }
+}
+
+#[test]
 fn wp72_caller_owned_writes_keep_v033_output_and_error() {
     let ids = [
         ("caller-write-partial-tree", "child.blade.html", 7),
@@ -742,8 +809,8 @@ fn wp72_caller_owned_writes_keep_v033_output_and_error() {
             .find(|view| view.path == Path::new(child))
             .unwrap();
         assert_eq!(actual.template, expected, "{id}");
-        let error = legacy_caller_write_error(&case.id).unwrap();
-        let actual = check_legacy_caller_write_error(&mut case, error);
+        let error = legacy_migration_render_error(&case.id).unwrap();
+        let actual = check_legacy_migration_render_error(&mut case, error);
         assert_eq!(
             actual,
             format!("{error} at issue-93/{id}/views/{child}:1:{column}")
@@ -901,16 +968,22 @@ fn wp72_shared_objects_and_multibyte_writes_stay_pending() {
 }
 
 #[test]
-fn wp72_unproven_writes_and_destructures_stay_pending() {
+fn wp72_unproven_writes_keep_byte_guards_and_destructures_keep_legacy_binding() {
     for source in [
         "@php($a = ['xy'])@php($a[0][1] = $replacement)",
         "@php($a = ['xy'])@php($a[0]['01'] = $replacement)",
         "@php($a = ['xy'])@php($a[0][' +1 '] = $replacement)",
         "@php($a = ['xy'])@php($a[0]['1x'] = $replacement)",
         "@php($a = ['xy'])@php($a[0][$key] = $replacement)",
-        "@php($i = 1)@php([$i, $fresh] = $values)",
     ] {
         let (_, report, _) = migration::migrate(source, "page.blade.php", &Config::default());
         assert_eq!(report.pending, 1, "{source}");
     }
+    let (output, report, _) = migration::migrate(
+        "@php($i = 1)@php([$i, $fresh] = $values)",
+        "page.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(report.pending, 0, "{output}");
+    assert!(output.contains("@let([i, fresh] = values)"), "{output}");
 }

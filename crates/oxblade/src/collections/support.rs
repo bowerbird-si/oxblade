@@ -238,6 +238,11 @@ pub(crate) fn data_get_segments<'a>(
                     return Ok(Some(Value::List(found)));
                 }
                 "*" => return Ok(None),
+                "{first}" | "{last}" if !is_collection(&current) => {
+                    // Laravel's Arr::from rejects a scalar when resolving
+                    // these selectors, even when a default was supplied.
+                    return Err(error("data_get endpoint selectors require an array"));
+                }
                 "{first}" | "{last}" => endpoint(&current, *segment == "{last}", limits)?,
                 "\\*" | "\\{first}" | "\\{last}" => get_key(&current, &segment[1..], limits)?,
                 segment => get_key(&current, segment, limits)?,

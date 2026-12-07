@@ -26,6 +26,7 @@ pub(crate) struct LoopHeader {
     pub(crate) nonempty: Option<bool>,
     bindings: Vec<String>,
     pub(crate) for_init: Option<String>,
+    pub(crate) for_counter: Option<String>,
 }
 
 impl LoopHeader {
@@ -56,10 +57,12 @@ impl Translator<'_> {
         }
         // A projected or copied array can have sparse integer keys even
         // when the outer array is still a dense list.
-        let php_keys = collection.ty.is_php_collection()
-            || collection.ty == Ty::Array
-            || collection.ty == Ty::Map && collection.write_shape.may_have_integer_keys()
-            || collection.write_shape.from_offset;
+        let legacy_php_keys = collection.ty.is_php_collection();
+        let php_keys = legacy_php_keys
+            || collection.write_shape.proven_plain()
+                && (collection.ty == Ty::Array
+                    || collection.ty == Ty::Map && collection.write_shape.may_have_integer_keys()
+                    || collection.write_shape.from_offset);
         let declared = self.declared.clone();
         let target = node.target.value();
         let source = self.raw(node);
@@ -90,6 +93,8 @@ impl Translator<'_> {
         let mut element = collection.write_shape.member(None);
         element.from_offset = true;
         let key_name = node.target.key().and_then(direct).map(name);
+        let plain_element =
+            element.proven_plain() && (legacy_php_keys || collection.write_shape.proven_plain());
         let value = if direct(target).is_some() {
             let value = self.pattern(target)?;
             self.bind_path(&value, &format!("{}[]", collection.code));
@@ -98,7 +103,13 @@ impl Translator<'_> {
             if ty != Ty::Unknown {
                 self.variables.insert(value.clone(), ty);
             }
-            self.foreach_pattern(&value, &declared, source, key_name.as_deref())
+            if plain_element || key_name.as_deref() == Some(value.as_str()) {
+                self.foreach_pattern(&value, &declared, source, key_name.as_deref())
+            } else {
+                value
+            }
+        } else if !plain_element {
+            self.legacy_destructure_pattern(target, &element)?
         } else if positional_array(node.expression).is_some_and(|rows| {
             rows.iter().all(|row| {
                 matches!(row, ArrayElement::Value(row)
@@ -171,8 +182,9 @@ impl Translator<'_> {
                 }
                 let key_pattern = self.foreach_pattern(&key_pattern, &declared, source, None);
                 if php_keys
-                    && direct(key)
-                        .is_some_and(|key| declared.contains(&name(key)) || body.observes_key(key))
+                    && direct(key).is_some_and(|key| {
+                        plain_element && declared.contains(&name(key)) || body.observes_key(key)
+                    })
                 {
                     return Ok(format!(
                         "[{key_pattern}, {value}] in php::collection_entries({})",
@@ -345,7 +357,9 @@ impl Translator<'_> {
             }
             _ => return Err(invalid()),
         };
-        if self.declared.contains(&variable) {
+        if self.declared.contains(&variable) && !self.widening.borrow().legacy_for.contains(&offset)
+        {
+            self.loop_header.for_counter = Some(variable.clone());
             {
                 let mut widening = self.widening.borrow_mut();
                 if widening.flexible.insert(variable.clone()) {
@@ -507,12 +521,34 @@ impl Translator<'_> {
         }
     }
 
+    pub(crate) fn active_for_counters(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.controls
+            .iter()
+            .rev()
+            .filter_map(|control| Some((control.offset, control.for_counter.as_deref()?)))
+            .chain(
+                self.outer_for_counters
+                    .iter()
+                    .map(|(offset, name)| (*offset, name.as_str())),
+            )
+    }
+
     pub(crate) fn assignment(&mut self, a: &Assignment<'_>) -> Result<String> {
         let value = self.expr(a.rhs)?;
         if let Some(raw) = direct(a.lhs) {
             let var = name(raw);
             self.write_counter(&var);
             let assign = a.operator.is_assign();
+            if !value.write_shape.proven_plain()
+                && let Some((offset, _)) = self
+                    .active_for_counters()
+                    .find(|(_, counter)| *counter == var)
+            {
+                let mut widening = self.widening.borrow_mut();
+                if widening.legacy_for.insert(offset) {
+                    widening.revision += 1;
+                }
+            }
             if assign {
                 self.assign_type(&var, value.ty);
                 self.write_shapes
@@ -629,6 +665,10 @@ impl Translator<'_> {
                 "destructure distinct locals from a proven array source or expand the PHP assignment manually",
             )
         };
+        if !value.write_shape.proven_plain() {
+            let binding = self.legacy_destructure_pattern(a.lhs, &value.write_shape)?;
+            return Ok(format!("let {binding} = {}", value.code));
+        }
         let captured = self.fresh_binding("_oxblade_destructure");
         let mut code = format!("if true {{ let {captured} = {}; ", value.code);
         let mut literal = Vec::new();
@@ -696,6 +736,21 @@ impl Translator<'_> {
         }
         code.push('}');
         Ok(code)
+    }
+
+    fn legacy_destructure_pattern(
+        &mut self,
+        target: &Expression<'_>,
+        shape: &WriteShape,
+    ) -> Result<String> {
+        let pattern = self.pattern(ungroup(target))?;
+        // Keep v0.3.3's positional binding, but don't lose the provenance
+        // used by subsequent write guards.
+        for binding in computed_targets(self, target, &[])? {
+            self.write_shapes
+                .insert(binding.var, shape.project(&binding.keys));
+        }
+        Ok(pattern)
     }
 
     fn store_destructured(
@@ -860,6 +915,19 @@ impl Translator<'_> {
                     "prove the nested receiver is an array or use a literal ASCII byte at an integer offset",
                 ));
             }
+        }
+        if !value.write_shape.proven_plain() || receiver_depth == 0 && !receiver.proven_plain() {
+            // Moving a handle into newly created PHP storage can expose
+            // it to generic scalar/array consumers. Retain the native
+            // assignment and still record what later writes may touch.
+            let write = self.legacy_offset_write(&var, &keys, append, value)?;
+            let mut shape = self.binding_shape(&var);
+            if append {
+                path.push(None);
+            }
+            shape.write(&path, value.write_shape.clone());
+            self.write_shapes.insert(var, shape);
+            return Ok(write);
         }
         if keys.iter().any(|key| key.ty.is_collection()) {
             return Err(UNSUPPORTED);
@@ -1047,6 +1115,7 @@ impl Translator<'_> {
     }
 
     fn php_jump(&mut self, jump: Jump, level: Option<&Expression<'_>>) -> Result<String> {
+        let explicit = level.is_some();
         let level = match level {
             Some(expr) if matches!(ungroup(expr), Expression::Literal(Literal::Integer(_))) => self
                 .expr(expr)?
@@ -1059,6 +1128,23 @@ impl Translator<'_> {
             None => 1,
         };
         let code_depth = self.controls.len();
+        if explicit || level > code_depth {
+            let entry_shapes = code_depth
+                .checked_sub(level)
+                .and_then(|target| self.controls.get(target))
+                .map_or(&self.php_entry_shapes, |control| &control.entry_shapes);
+            if self.write_shapes.iter().any(|(var, shape)| {
+                !shape.proven_plain()
+                    && entry_shapes.get(var) != Some(shape)
+                    // An implicit continue does not export the locals
+                    // declared within that iteration.
+                    && (explicit || jump != Jump::Continue || entry_shapes.contains_key(var))
+            }) {
+                // v0.3.3 could not lower this jump. Do not expose a
+                // template-created or caller-owned object at its new exit.
+                return Err(UNSUPPORTED);
+            }
+        }
         if level > code_depth {
             let depth = level - code_depth;
             let state = self.reachable.then(|| self.scope());
@@ -1112,6 +1198,8 @@ impl Translator<'_> {
         self.controls.push(Control {
             offset,
             fresh: loop_header.fresh,
+            for_counter: loop_header.for_counter,
+            entry_shapes: state.write_shapes.clone(),
             nonempty: loop_header.nonempty,
             ..Control::default()
         });
@@ -1196,6 +1284,7 @@ impl Translator<'_> {
         }
         if !matches!(arms.last(), Some((None, _))) {
             outcomes.extend(self.scope().edge());
+            self.keep_opaque_escapes(&outcomes);
         }
         self.join_paths(&outcomes, false);
         Ok(code)
