@@ -164,7 +164,7 @@ please say what you checked. Run `scripts/kit ci` before opening a pull request,
 
 ## Status and licence
 
-Version 0.3.5 is the current alpha release. Maintenance is active. See the [MIT licence](LICENSE) and
+Version 0.3.6 is the current alpha release. Maintenance is active. See the [MIT licence](LICENSE) and
 [upstream credits](CREDITS.md).
 
 Community package, not affiliated with Laravel.

@@ -2330,14 +2330,14 @@ dependencies = [
 
 [[package]]
 name = "oxblade"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "blake3",
  "indexmap",
  "inventory",
  "jiff 1.1.0",
  "laravel-rust-format-core",
- "oxblade-macros 0.3.5",
+ "oxblade-macros 0.3.6",
  "pcre2",
  "regex",
  "serde",
@@ -2347,11 +2347,11 @@ dependencies = [
 
 [[package]]
 name = "oxblade-conformance"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "jiff 1.1.0",
- "oxblade 0.3.5",
- "oxblade-laravel 0.3.5",
+ "oxblade 0.3.6",
+ "oxblade-laravel 0.3.6",
  "serde",
  "serde_json",
 ]
@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-laravel"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "axum",
  "blake3",
@@ -2395,7 +2395,7 @@ dependencies = [
  "laravel-rust",
  "laravel-rust-core",
  "laravel-vite-rust",
- "oxblade 0.3.5",
+ "oxblade 0.3.6",
  "serde",
  "serde_json",
 ]
@@ -2415,7 +2415,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-macros"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3963,6 +3963,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
+
+[[package]]
 name = "yoke"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3984,12 +3990,6 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
-
-[[package]]
-name = "xxhash-rust"
-version = "0.8.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "zerocopy"

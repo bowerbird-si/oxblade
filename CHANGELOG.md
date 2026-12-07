@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-07
+
 ### Added
 
 - Opt in to smart keys with `StructuralInstrumentation::smart_keys` and
@@ -79,6 +81,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Check every registered anonymous-component directory sharing a prefix hash for each
   candidate view name before advancing to `.index` or repeated-leaf candidates in WP66
   marker projection (#129).
+
+### Security
+
+- Update `serde_json` to `1.0.157` to address `RUSTSEC-2026-0649` (#131).
 
 ## [0.3.5] - 2026-12-07
 

@@ -3082,7 +3082,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "blake3",
  "indexmap",
@@ -3105,7 +3105,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-benches"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "criterion",
  "minijinja",
@@ -3118,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-cli"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "blake3",
  "cap-primitives",
@@ -3141,7 +3141,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-conformance"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "jiff 1.1.0",
  "oxblade",
@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-example-app"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "laravel-rust",
  "oxblade",
@@ -3163,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-laravel"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "axum",
  "blake3",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-macros"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "oxblade",
  "proc-macro-crate",
@@ -3195,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-mail"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "comrak",
  "cssparser",
