@@ -15,7 +15,7 @@ categories = ["email", "template-engine"]
 include = ["src/**", "resources/**", "Cargo.toml", "LICENSE", "CREDITS.md"]
 
 [dependencies]
-comrak = { version = "0.57", default-features = false }
+comrak = { version = "1", default-features = false }
 cssparser = "0.38"
 dom_query = { version = "0.30", default-features = false }
 html5ever = "0.40"

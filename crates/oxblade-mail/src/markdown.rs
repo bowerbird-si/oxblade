@@ -26,7 +26,7 @@ pub fn parse_markdown(input: &str) -> String {
     };
     let mut document = parse_document(&arena, &input, &options);
     if input.contains(r"\\|")
-        && let Some((corrected, marker)) = normalize_table_pipes(&input, document)
+        && let Some((corrected, marker)) = normalize_table_pipes(&input, document, &options)
     {
         document = parse_document(&arena, &corrected, &options);
         for cell in document
@@ -71,7 +71,11 @@ fn map_inline_fields(value: &mut NodeValue, mut map: impl FnMut(&str) -> Option<
     }
 }
 
-fn table_pipe_marker(input: &str, document: comrak::nodes::Node<'_>) -> String {
+fn table_pipe_marker(
+    input: &str,
+    document: comrak::nodes::Node<'_>,
+    probe: comrak::nodes::Node<'_>,
+) -> String {
     const PREFIX: &str = "+oxbladepipe";
     let mut in_use = HashSet::new();
     let mut reserve = |text: &str| {
@@ -87,12 +91,16 @@ fn table_pipe_marker(input: &str, document: comrak::nodes::Node<'_>) -> String {
     };
     reserve(input);
     // Character references can spell a marker without its literal source bytes.
-    for node in document.descendants() {
-        map_inline_fields(&mut node.data_mut().value, |field| {
-            reserve(field);
-            None
-        });
+    fn reserve_fields(document: comrak::nodes::Node<'_>, reserve: &mut impl FnMut(&str)) {
+        for node in document.descendants() {
+            map_inline_fields(&mut node.data_mut().value, |field| {
+                reserve(field);
+                None
+            });
+        }
     }
+    reserve_fields(document, &mut reserve);
+    reserve_fields(probe, &mut reserve);
     let mut id = 0;
     while in_use.contains(&id) {
         id += 1;
@@ -107,42 +115,61 @@ fn table_pipe_marker(input: &str, document: comrak::nodes::Node<'_>) -> String {
 fn normalize_table_pipes(
     input: &str,
     document: comrak::nodes::Node<'_>,
+    options: &Options<'_>,
 ) -> Option<(String, String)> {
-    let mut rows = document.descendants().filter_map(|node| {
-        let data = node.data();
-        matches!(data.value, NodeValue::TableRow(_)).then_some(data.sourcepos.start.line)
-    });
-    let mut next_row = rows.next()?;
-    let mut corrected = String::new();
-    let mut marker = None;
-    let mut offset = 0;
-    let mut copied = 0;
-    for (index, line) in input.split_inclusive('\n').enumerate() {
-        let line_number = index + 1;
-        if line_number == next_row {
-            let mut backslashes = 0usize;
-            for (column, byte) in line.bytes().enumerate() {
-                if byte == b'\\' {
-                    backslashes += 1;
-                    continue;
-                }
-                if byte == b'|' && backslashes != 0 && backslashes.is_multiple_of(2) {
-                    let escape = offset + column - 1;
-                    corrected.push_str(&input[copied..escape]);
-                    corrected
-                        .push_str(marker.get_or_insert_with(|| table_pipe_marker(input, document)));
-                    copied = escape + 2;
-                }
-                backslashes = 0;
+    let mut candidates = Vec::new();
+    let mut line = 1;
+    let mut backslashes = 0usize;
+    for (offset, byte) in input.bytes().enumerate() {
+        match byte {
+            b'\\' => {
+                backslashes += 1;
+                continue;
             }
-            let Some(row) = rows.find(|&row| row > line_number) else {
-                break;
-            };
-            next_row = row;
+            b'|' if backslashes > 0 && backslashes.is_multiple_of(2) => {
+                candidates.push((line, offset - 1));
+            }
+            b'\n' => line += 1,
+            _ => {}
         }
-        offset += line.len();
+        backslashes = 0;
     }
-    let marker = marker?;
+    if candidates.is_empty() {
+        return None;
+    }
+
+    // Comrak splits both kinds of rows before unescaping their cells. An
+    // extra header cell rejects the whole table, but an extra body cell is
+    // truncated. Probe with odd runs to find rows the original tree missed,
+    // keeping source offsets and letting the parser exclude non-table blocks.
+    let mut probe_input = input.as_bytes().to_vec();
+    for &(_, escape) in &candidates {
+        probe_input[escape - 1] = b'x';
+    }
+    let probe_input = String::from_utf8(probe_input).ok()?;
+    let probe_arena = Arena::new();
+    let probe = parse_document(&probe_arena, &probe_input, options);
+    let rows: HashSet<_> = probe
+        .descendants()
+        .filter_map(|node| {
+            let data = node.data();
+            matches!(data.value, NodeValue::TableRow(_)).then_some(data.sourcepos.start.line)
+        })
+        .collect();
+    let mut edits = candidates
+        .into_iter()
+        .filter_map(|(line, escape)| rows.contains(&line).then_some(escape))
+        .peekable();
+    edits.peek()?;
+
+    let marker = table_pipe_marker(input, document, probe);
+    let mut corrected = String::with_capacity(input.len());
+    let mut copied = 0;
+    for escape in edits {
+        corrected.push_str(&input[copied..escape]);
+        corrected.push_str(&marker);
+        copied = escape + 2;
+    }
     corrected.push_str(&input[copied..]);
     Some((corrected, marker))
 }

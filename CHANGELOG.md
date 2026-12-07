@@ -24,6 +24,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Call `oxblade_laravel::warm()` in Laravel’s `booted` callback to prepare a
   worker for re-minting before its first ordinary Blade render (#108).
 
+### Changed
+
+- Update `laravel-rust-format-core` to 0.1.5 for Laravel-compatible Markdown table escapes.
+  The formatting helpers and Markdown mail now share a single Comrak 1.x dependency.
+
 ### Fixed
 
 - Markdown mail matches Laravel's escaped table-cell pipes in text, code spans,

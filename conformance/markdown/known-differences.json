@@ -1,105 +1,22 @@
 {
-  "legacy": {
-    "mail": {},
-    "markdown": {
-      "1017": "<p>&lt;<a href=\"https://foo.bar/baz\">https://foo.bar/baz</a> bim&gt;</p>\n"
+  "https://github.com/bowerbird-si/laravel-rust-format/issues/60": [
+    {
+      "helper": "markdown",
+      "case": 1017,
+      "php": "<p>&lt;https://foo.bar/baz bim&gt;</p>\n",
+      "format_0_1_5": "<p>&lt;<a href=\"https://foo.bar/baz\">https://foo.bar/baz</a> bim&gt;</p>\n"
     },
-    "inline_markdown": {
-      "497": "Foo <em>bar\nbaz</em>\n====\n",
-      "1017": "&lt;<a href=\"https://foo.bar/baz\">https://foo.bar/baz</a> bim&gt;\n"
-    }
-  },
-  "pending_format_0_1_5": {
-    "markdown": {
-      "46": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "47": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "48": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "49": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "52": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "53": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "54": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "55": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "58": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "59": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "60": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "61": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "118": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "119": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "120": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "121": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "124": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "125": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "126": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "127": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "130": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "131": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "132": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "133": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "190": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "191": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "192": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "193": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "196": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "197": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "198": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "199": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>\n",
-      "202": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "203": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "204": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "205": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n",
-      "246": "<p>hello</p>\n<div>x</div>\r\nworld\n",
-      "250": "<blockquote>\n<p>hello</p>\n<div>x</div>\r\nworld\n</blockquote>\n",
-      "254": "<ul>\n<li>hello</li>\n<li>\n<div>x</div>\r\n</li>\n<li>world</li>\n</ul>\n",
-      "258": "<p>hello</p>\n  <div>x</div>\r\n  world\n",
-      "262": "<p>hello</p>\n<!-- comment -->\r\n<p>world</p>\n",
-      "266": "<blockquote>\n<p>hello</p>\n<!-- comment -->\r\n<p>world</p>\n</blockquote>\n",
-      "270": "<ul>\n<li>hello</li>\n<li>\n<!-- comment -->\r\n</li>\n<li>world</li>\n</ul>\n",
-      "274": "<p>hello</p>\n  <!-- comment -->\r\n<p>world</p>\n",
-      "286": "<ul>\n<li>hello</li>\n<li>\n<br>\r\n</li>\n<li>world</li>\n</ul>\n",
-      "294": "<p>hello</p>\n<?x?>\r\n<p>world</p>\n",
-      "298": "<blockquote>\n<p>hello</p>\n<?x?>\r\n<p>world</p>\n</blockquote>\n",
-      "302": "<ul>\n<li>hello</li>\n<li>\n<?x?>\r\n</li>\n<li>world</li>\n</ul>\n",
-      "306": "<p>hello</p>\n  <?x?>\r\n<p>world</p>\n",
-      "1076": "<h1><strong>Heading</strong></h1>\n<p>�0 1 kept</p>\n"
+    {
+      "helper": "inline_markdown",
+      "case": 497,
+      "php": "Foo <em>bar\nbaz</em>\t\n====\n",
+      "format_0_1_5": "Foo <em>bar\nbaz</em>\n====\n"
     },
-    "inline_markdown": {
-      "46": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "47": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "48": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "49": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "52": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "53": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "54": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "55": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "58": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "59": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "60": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "61": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "118": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "119": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "120": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "121": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "124": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "125": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "126": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "127": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "130": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "131": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "132": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "133": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "190": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "191": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "192": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "193": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "196": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "197": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "198": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "199": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td>tail</td>\n</tr>\n</tbody>\n</table>",
-      "202": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "203": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "204": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|b</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "205": "<table>\n<thead>\n<tr>\n<th>Head</th>\n<th>Tail</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a\\\\\\|</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
-      "1076": "# <strong>Heading</strong>\n�0 1 kept\n"
+    {
+      "helper": "inline_markdown",
+      "case": 1017,
+      "php": "&lt;https://foo.bar/baz bim&gt;\n",
+      "format_0_1_5": "&lt;<a href=\"https://foo.bar/baz\">https://foo.bar/baz</a> bim&gt;\n"
     }
-  }
+  ]
 }

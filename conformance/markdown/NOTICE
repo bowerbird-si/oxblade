@@ -17,6 +17,6 @@ Regenerate Laravel bytes with PHP 8.4 and Composer's pinned oracle dependencies:
   php8.4 conformance/markdown/generate.php
 Use --check to verify without updating the fixture.
 
-known-differences.json locks existing discrepancies byte-for-byte. The
-pending_format_0_1_5 entries require the Laravel bytes once the workspace's
-laravel-rust-format-core lock reaches 0.1.5.
+known-differences.json records upstream deviations by issue, locking both the
+PHP and observed formatter bytes. Remove a deviation when it starts matching
+PHP. All other outputs are compared directly with Laravel.
