@@ -52,14 +52,14 @@ expression: snapshot
 
 === 09.0 Numbers in conditions ===
 @if (php::boolval(count))
-<p>{{ php::echo(count) }} {{ if php::rel('>', count, 1) { 'cities' } else { 'city' } }}</p>
+<p>{{ php::echo(count) }} {{ if count > 1 { 'cities' } else { 'city' } }}</p>
 @else
 <p>No cities</p>
 @endif
 
 === 10.0 Nested ternaries ===
 @foreach (score in scores)
-<li>{{ php::echo(score) }}: {{ if php::rel('>=', score, 80) { 'great' } else if php::rel('>=', score, 60) { 'good' } else { 'needs work' } }}</li>
+<li>{{ php::echo(score) }}: {{ if score >= 80 { 'great' } else if score >= 60 { 'good' } else { 'needs work' } }}</li>
 @endforeach
 
 === 11.0 The loop variable ===
@@ -96,7 +96,7 @@ expression: snapshot
 @while (n < 100)<i>{{ n }}</i>@code(n *= 3)@endwhile
 @foreach (id in ids)
 @continue([id].contains_strict(2))
-@break(php::rel('>', id, 4))
+@break(id > 4)
 <u>{{ php::echo(id) }}</u>
 @endforeach
 
@@ -121,7 +121,7 @@ expression: snapshot
 <p>{{ format('Hello {}!', php::strval(name)) }} · {{ format('Welcome to {}', php::strval(city)) }} · {{ php::sprintf('%s has %d coworkings', city, count) }} · {{ format('{} ({})', php::strval(city), php::strval(count)) }}</p>
 
 === 20.0 Comparisons, strict and loose ===
-<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ php::spaceship(x, y) }}</p>
+<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ x.cmp(y) as i8 }}</p>
 
 === 21.0 Casts ===
 <p>{{ php::intval(size) }} · {{ php::intval('12abc') }} · {{ php::echo(php::floatval(price)) }} · {{ if php::boolval(zero) { 'yes' } else { 'no' } }} · {{ php::strval(count) }}</p>
@@ -140,7 +140,7 @@ expression: snapshot
 
 === 25.0 Filter, sort, pluck, join ===
 <p>{{ todo('collection-method: compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload\n$cities->where(\'country\', \'Portugal\')->sortByDesc(\'score\')->pluck(\'name\')->join(\', \', \' and \')') }}</p>
-<p>{{ php::array_filter(cities, |c| php::boolval(php::rel('>=', c.score, 80))).len() }} of {{ cities.len() }} score 80+</p>
+<p>{{ php::array_filter(cities, |c| php::boolval(c.score >= 80)).len() }} of {{ cities.len() }} score 80+</p>
 
 === 26.0 Group, key and map with keys ===
 @foreach (_migration_item in todo('collection-method: declare the receiver as a collection in [types] or precompute this operation. The converter cannot infer which PHP collection keys it keeps\n@foreach ($cities->groupBy(\'country\') as $country => $group)'))
@@ -158,8 +158,8 @@ expression: snapshot
 @endforeach
 
 === 29.0 Kept keys: where Rust and PHP differ ===
-<script>window.big = @json(php::array_filter(nums, |n| php::rel('>', n, 1)));</script>
-<script>window.list = @json(php::array_filter(nums, |n| php::boolval(php::rel('>', n, 1))).values());</script>
+<script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
+<script>window.list = @json(php::array_filter(nums, |n| php::boolval(n > 1)).values());</script>
 
 === 30.0 first, firstWhere, contains, isEmpty ===
 <p>{{ php::echo(cities.first().name) }} · {{ php::echo(cities.first(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'porto')).name) }} · {{ if cities.contains(|_oxblade_item| php::loose_eq(_oxblade_item.slug ?? None, 'faro')) { 'has Faro' } else { 'no Faro' } }} · {{ if cities.is_empty() { 'empty' } else { 'not empty' } }}</p>
@@ -199,7 +199,7 @@ expression: snapshot
 
 === 38.0 A block with match and a class list ===
 @code
-    let tone = match () { _ if php::rel('>=', score, 80) => 'ok', _ if php::rel('>=', score, 50) => 'warn', _ => 'bad' };
+    let tone = match () { _ if score >= 80 => 'ok', _ if score >= 50 => 'warn', _ => 'bad' };
     let mut classes = ['score', 'score-' + tone];
     if php::boolval(highlight) {
         classes.push('is-highlighted');

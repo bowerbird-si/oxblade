@@ -161,12 +161,19 @@ declared. Put both in `oxblade-migrate.toml` and run the command again:
 ```toml
 [shared]
 "app()->getLocale()" = "locale"
+"ini_get('upload_max_filesize')" = "upload_max_filesize"
+
+[helpers]
+ini_get = "php_ini_get"
 
 [types]
 "posts[].views" = "int"
 comment_count = "int"
 featured = "bool"
 ```
+
+PHP runtime queries such as `ini_get('upload_max_filesize')` can either be mapped to a Rust helper
+under `[helpers]` or exposed as a precomputed value under `[shared]` in `oxblade-migrate.toml`.
 
 ```sh
 oxblade migrate resources/views --out next/resources/views --config oxblade-migrate.toml

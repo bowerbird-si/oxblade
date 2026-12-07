@@ -30,6 +30,11 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Add `oxblade_laravel::render_view_with_request_and_values` and `Object` support for
   `oxblade::attributes::AttributeBag` so explicit renders can layer engine-native values over a
   view's JSON data strictly for that top-level render (#100).
+- `oxblade migrate` now translates `.=` string concatenation and `??=` null-coalescing
+  local assignments in `@php` blocks, classifies pending `spatie/laravel-html`
+  `html()->...` fluent builder chains under `html-builder`, and directs PHP runtime
+  queries such as `ini_get(...)` to `[helpers]` and `[shared]` mappings in
+  `oxblade-migrate.toml` (#98).
 
 ### Changed
 
@@ -37,6 +42,20 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   and fresh application context warm-up) into a single private `core_compat` module while
   switching embedded views to public `laravel::embed::Embedded` and replacing the warm-up
   nonce with a local non-secret generator (#118).
+
+### Fixed
+
+- `oxblade migrate` normalizes literal string keys in `@include`, `@includeIf`,
+  `@includeWhen`, `@includeUnless`, `@includeFirst`, `@includeIsolated`, `@extends`,
+  `@extendsFirst`, `@component`, `@componentFirst`, include-alias, and literal
+  `compact(...)` data maps—as well as `@each` item variable names—to `snake_case` to
+  match child template variable names, and emits an `include-data` pending marker for
+  dynamic data expressions, dynamic `@each` item names, key collisions, or invalid
+  identifiers (#104).
+- `oxblade migrate` only lowers `<=>` and ordered comparisons (`<`, `<=`, `>`, `>=`) to
+  `php::spaceship` and `php::rel` when both operands are proven plain, and keeps loose
+  equality against explicit collections pending, preventing silent mismatches on
+  `Stringable` and `Collection` operands (#123).
 
 ## [0.3.5] - 2026-12-07
 

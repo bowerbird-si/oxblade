@@ -248,7 +248,6 @@ def object_boundary_cases():
                           block("$i = $object;") + "@break @endfor", "{{ $i ? 1 : 0 }}"),
         "numbered-jump": (block("$v = 0; while (true) { foreach ([1] as $i) { $v = $object; break 2; } }"),
                            "{{ $v ? 1 : 0 }}"),
-        "spaceship": ("", "{{ $object <=> $object }}"),
         "foreach-escape": ("@foreach([1] as $i)" + block("$v = $object;") + "@endforeach",
                            "{{ $v ? 1 : 0 }}"),
         "conditional-escape": ("@if($flag)" + block("$v = $object;") + "@endif",
@@ -263,6 +262,50 @@ def object_boundary_cases():
         yield f"object-legacy/{name}/{receiver}", block(f"$object = {expr};") + body + observation, False
 
 
+def object_comparison_cases():
+    # Comparisons against possibly-object operands (#123): never silently
+    # coerce Stringable, Collection or stdClass objects via php:: helpers.
+    # Rendered and checked against PHP 8.4: every clean conversion must either
+    # match PHP 8.4 bytes or fail visibly at runtime (never wrong output).
+    receivers = (
+        ("stringable-empty", "\\Illuminate\\Support\\Str::of('')"),
+        ("stringable-zero", "\\Illuminate\\Support\\Str::of('0')"),
+        ("empty-collection", "collect([])"),
+        ("nonempty-collection", "collect(['x' => 1])"),
+        ("model-like-object", "json_decode('{\"name\":\"model\"}')"),
+    )
+    for receiver, expr in receivers:
+        yield (
+            f"object-compare/spaceship-self/{receiver}",
+            block(f"$object = {expr};") + "{{ $object <=> $object }}",
+            False,
+        )
+        for op_name, op in (
+            ("spaceship", "<=>"),
+            ("lt", "<"),
+            ("lte", "<="),
+            ("gt", ">"),
+            ("gte", ">="),
+        ):
+            for rhs_name, rhs in (("false", "false"), ("true", "true"), ("null", "null")):
+                yield (
+                    f"object-compare/{op_name}-{rhs_name}/{receiver}",
+                    block(f"$object = {expr};") + f"{{{{ $object {op} {rhs} }}}}",
+                    False,
+                )
+    for receiver, expr in (
+        ("empty-collection", "collect([])"),
+        ("nonempty-collection", "collect(['x' => 1])"),
+    ):
+        for op_name, op in (("eq", "=="), ("neq", "!=")):
+            for rhs_name, rhs in (("false", "false"), ("true", "true"), ("empty-array", "[]")):
+                yield (
+                    f"object-compare/{op_name}-{rhs_name}/{receiver}",
+                    block(f"$object = {expr};") + f"{{{{ $object {op} {rhs} }}}}",
+                    False,
+                )
+
+
 def matrix():
     yield from array_cases()
     yield from string_cases()
@@ -273,3 +316,4 @@ def matrix():
     yield from computed_destructures()
     yield from approved_render_regressions()
     yield from object_boundary_cases()
+    yield from object_comparison_cases()

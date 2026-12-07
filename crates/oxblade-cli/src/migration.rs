@@ -13,9 +13,9 @@ use crate::{
     calls::{fallback_expr, join, translation_arguments},
     flow::{BladeJumps, Control, Jump, Scope},
     php::{
-        BindingWidening, Config, Extensions, Issue, Result, Translator, Ty, UNSUPPORTED, Value,
-        closure_arity, direct, has_offset_receiver, identifier, literal_string, name, parse,
-        ungroup,
+        BindingWidening, Config, Extensions, INCLUDE_DATA_DYNAMIC, Issue, Result, Translator, Ty,
+        UNSUPPORTED, Value, closure_arity, direct, has_offset_receiver, identifier, literal_string,
+        name, parse, ungroup,
     },
     reader::{self, Kind, Token},
     renames::DirectiveRename,
@@ -76,7 +76,8 @@ fn migrate_pass(
         let slot = Translator::local_slot(&var);
         output.push_str(&format!("@let(mut {slot}: Any = [])"));
         migration.translator.unset.insert(var.clone());
-        migration.translator.declared.insert(var);
+        migration.translator.declared.insert(var.clone());
+        migration.translator.mutable_locals.insert(var);
     }
     output.push_str(&migration.fragment(source, 0, true));
     // A previous TODO may have replaced a structural token. Diagnose a
@@ -385,6 +386,8 @@ impl Migration<'_> {
                     }
                     if extension.is_none() && lower == "error" {
                         self.translator.declared.insert("message".into());
+                        self.translator.mutable_locals.remove("message");
+                        self.translator.literal_strings.remove("message");
                     }
                     if extension.is_none()
                         && let Some(closer) = scope_closer(&lower)
@@ -501,7 +504,23 @@ impl Migration<'_> {
                         let lower = name.to_ascii_lowercase();
                         if matches!(
                             lower.as_str(),
-                            "props" | "aware" | "use" | "inject" | "unset"
+                            "props"
+                                | "aware"
+                                | "use"
+                                | "inject"
+                                | "unset"
+                                | "include"
+                                | "includeif"
+                                | "includewhen"
+                                | "includeunless"
+                                | "includefirst"
+                                | "includeisolated"
+                                | "extends"
+                                | "extendsfirst"
+                                | "each"
+                        ) || matches!(
+                            extension_directive(&self.translator.config.extensions, name),
+                            Some(ExtensionDirective::IncludeAlias)
                         ) {
                             return marker(raw, &issue);
                         }
@@ -806,6 +825,7 @@ impl Migration<'_> {
                 ..Translator::new(self.translator.config, self.translator.object_bearing)
             };
             translator.restore(state.clone());
+            translator.nested_scope = !self.scopes.is_empty();
             translator.outer_for_counters = self
                 .translator
                 .active_for_counters()
@@ -1209,20 +1229,18 @@ fn directive_with_body(
                 for name in &names {
                     t.variables.remove(name);
                     t.declared.remove(name);
+                    t.mutable_locals.remove(name);
+                    t.literal_strings.remove(name);
                 }
                 Ok(names.join(", "))
             })
         }
         _ => with_directive_arguments(translator, directive, raw, |t, args| {
             if let Some(extension) = extension {
-                let mut values = t.arguments(args)?;
-                if matches!(extension, ExtensionDirective::IncludeAlias)
-                    && let [value] = values.as_mut_slice()
-                    && value.code == "[]"
-                {
-                    *value = Value::new("{}", Ty::Map);
+                if matches!(extension, ExtensionDirective::IncludeAlias) {
+                    return include_directive_args(t, args, 0, false);
                 }
-                Ok(join(&values))
+                Ok(join(&t.arguments(args)?))
             } else {
                 directive_args(t, directive, args)
             }
@@ -1315,7 +1333,13 @@ fn directive_args(
             }
             Ok(t.truth(v))
         }
-        "pushif" | "elsepushif" | "includewhen" | "includeunless" | "fragmentif" => {
+        "include" | "includeif" | "includefirst" | "includeisolated" | "extends"
+        | "extendsfirst" | "component" | "componentfirst" => {
+            include_directive_args(t, args, 1, false)
+        }
+        "includewhen" | "includeunless" => include_directive_args(t, args, 2, true),
+        "each" => each_directive_args(t, args),
+        "pushif" | "elsepushif" | "fragmentif" => {
             let mut values = t.arguments(args)?;
             if let Some(first) = values.first_mut() {
                 let value = std::mem::replace(first, Value::new("", Ty::Unknown));
@@ -1385,11 +1409,60 @@ fn directive_args(
                 "static-call",
                 "map the injected class in [classes] to a registered Rust service type. The converter cannot choose the application binding",
             ))?;
-            t.declared.insert(name(binding));
-            Ok(format!("{}: {path}", name(binding)))
+            let binding = name(binding);
+            t.declared.insert(binding.clone());
+            t.mutable_locals.remove(&binding);
+            t.literal_strings.remove(&binding);
+            Ok(format!("{binding}: {path}"))
         }
         _ => Ok(join(&t.arguments(args)?)),
     }
+}
+
+fn include_directive_args(
+    t: &mut Translator<'_>,
+    args: &ArgumentList<'_>,
+    data_index: usize,
+    truth_first: bool,
+) -> Result<String> {
+    let mut values = Vec::with_capacity(args.arguments.len());
+    for (index, argument) in args.arguments.iter().enumerate() {
+        let Argument::Positional(p) = argument else {
+            return Err(INCLUDE_DATA_DYNAMIC);
+        };
+        if p.ellipsis.is_some() {
+            return Err(INCLUDE_DATA_DYNAMIC);
+        }
+        let value = if index == data_index {
+            t.include_data(p.value)?
+        } else if truth_first && index == 0 {
+            let condition = t.expr(p.value)?;
+            Value::new(t.truth(condition), Ty::Bool)
+        } else {
+            t.expr(p.value)?
+        };
+        values.push(value);
+    }
+    Ok(join(&values))
+}
+
+fn each_directive_args(t: &mut Translator<'_>, args: &ArgumentList<'_>) -> Result<String> {
+    let mut values = Vec::with_capacity(args.arguments.len());
+    for (index, argument) in args.arguments.iter().enumerate() {
+        let Argument::Positional(p) = argument else {
+            return Err(UNSUPPORTED);
+        };
+        if p.ellipsis.is_some() {
+            return Err(UNSUPPORTED);
+        }
+        let value = if index == 2 {
+            t.each_item_name(p.value)?
+        } else {
+            t.expr(p.value)?
+        };
+        values.push(value);
+    }
+    Ok(join(&values))
 }
 
 fn props<'a>(

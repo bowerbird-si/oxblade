@@ -12,6 +12,8 @@ pub(crate) struct Scope {
     pub(crate) write_shapes: BTreeMap<String, WriteShape>,
     pub(crate) legacy_patterns: BTreeSet<String>,
     pub(crate) declared: BTreeSet<String>,
+    pub(crate) mutable_locals: BTreeSet<String>,
+    pub(crate) literal_strings: BTreeMap<String, String>,
     pub(crate) reachable: bool,
     pub(crate) locals: BTreeSet<String>,
     pub(crate) escaped: BTreeSet<String>,
@@ -113,6 +115,8 @@ impl Translator<'_> {
             write_shapes: self.write_shapes.clone(),
             legacy_patterns: self.legacy_patterns.clone(),
             declared: self.declared.clone(),
+            mutable_locals: self.mutable_locals.clone(),
+            literal_strings: self.literal_strings.clone(),
             reachable: self.reachable,
             locals: self.locals.clone(),
             escaped: self.escaped.clone(),
@@ -126,6 +130,8 @@ impl Translator<'_> {
         self.write_shapes = state.write_shapes;
         self.legacy_patterns = state.legacy_patterns;
         self.declared = state.declared;
+        self.mutable_locals = state.mutable_locals;
+        self.literal_strings = state.literal_strings;
         self.reachable = state.reachable;
         self.locals = state.locals;
         self.escaped = state.escaped;
@@ -171,6 +177,15 @@ impl Translator<'_> {
                 .extend(path.locals.intersection(&self.declared).cloned());
             self.escaped
                 .extend(path.locals.difference(&self.declared).cloned());
+        }
+        if !paths.is_empty() {
+            self.mutable_locals
+                .retain(|var| paths.iter().all(|path| path.mutable_locals.contains(var)));
+            self.literal_strings.retain(|var, value| {
+                paths
+                    .iter()
+                    .all(|path| path.literal_strings.get(var) == Some(value))
+            });
         }
         let missing = WriteShape::default();
         for var in &self.declared {

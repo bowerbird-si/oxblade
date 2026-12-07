@@ -273,8 +273,9 @@ def verify(args, work):
             paths = [f"{folder}/{name}.blade.php" for folder in ("entries", "components")]
             case["baseline"] = [before[path]["pending"] for path in paths]
             case["pending"] = [after[path]["pending"] for path in paths]
+            is_object_compare = case["family"].startswith("object-compare/")
             for path in paths:
-                if after[path].get("object_fallback", False):
+                if after[path].get("object_fallback", False) and not is_object_compare:
                     object_views += 1
                     compatibility.add(i)
                     target = Path(path).with_suffix(".html")
@@ -320,6 +321,10 @@ def verify(args, work):
                 return i, "Clean migration failed to render", str(exc)
             if result.returncode:
                 error = result.stderr.decode(errors="replace")
+                if case["family"].startswith("object-compare/"):
+                    if not error.strip():
+                        return i, "Object comparison failed without a diagnostic", f"exit status {result.returncode}"
+                    return None
                 return i, "Clean migration failed to render", error or f"exit status {result.returncode}"
             if expected_bytes != result.stdout:
                 return i, f"expected {expected_bytes!r}", f"got {result.stdout!r}"
@@ -350,12 +355,21 @@ def verify(args, work):
             return render_shard(tree, indexes[:mid]) + render_shard(tree, indexes[mid:])
 
         render_jobs = []
+        object_compare_rendered = [
+            i for i in rendered if suite[i]["family"].startswith("object-compare/")
+        ]
+        plain_rendered = [
+            i for i in rendered if not suite[i]["family"].startswith("object-compare/")
+        ]
         for profile in PROFILES:
             tree = work / profile / "current"
-            indexes = [i for i in rendered if suite[i]["profile"] == profile]
+            indexes = [i for i in plain_rendered if suite[i]["profile"] == profile]
             render_jobs.extend((tree, indexes[i:i+48]) for i in range(0, len(indexes), 48))
         mismatches = [failure for shard in pool.map(lambda job: render_shard(*job), render_jobs)
                       for failure in shard]
+        mismatches.extend(
+            failure for failure in pool.map(render, object_compare_rendered) if failure is not None
+        )
     mismatches.extend(byte_failures)
     for i, case in enumerate(suite):
         if case["family"].startswith("object-legacy/") and i not in compatibility:

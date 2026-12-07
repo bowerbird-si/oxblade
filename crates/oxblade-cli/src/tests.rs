@@ -944,6 +944,7 @@ mod wp53;
 
 mod wp54;
 mod wp56;
+mod wp84;
 
 #[test]
 fn issue_31_only_untyped_numeric_comparison_bounds_need_conversion() {

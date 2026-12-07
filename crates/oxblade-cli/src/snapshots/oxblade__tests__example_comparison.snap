@@ -96,7 +96,7 @@ EXPECTED
 @endif
 GENERATED (0 TODOs)
 @if (php::boolval(count))
-<p>{{ php::echo(count) }} {{ if php::rel('>', count, 1) { 'cities' } else { 'city' } }}</p>
+<p>{{ php::echo(count) }} {{ if count > 1 { 'cities' } else { 'city' } }}</p>
 @else
 <p>No cities</p>
 @endif
@@ -108,7 +108,7 @@ EXPECTED
 @endforeach
 GENERATED (0 TODOs)
 @foreach (score in scores)
-<li>{{ php::echo(score) }}: {{ if php::rel('>=', score, 80) { 'great' } else if php::rel('>=', score, 60) { 'good' } else { 'needs work' } }}</li>
+<li>{{ php::echo(score) }}: {{ if score >= 80 { 'great' } else if score >= 60 { 'good' } else { 'needs work' } }}</li>
 @endforeach
 
 11.0 The loop variable
@@ -183,7 +183,7 @@ GENERATED (0 TODOs)
 @while (n < 100)<i>{{ n }}</i>@code(n *= 3)@endwhile
 @foreach (id in ids)
 @continue([id].contains_strict(2))
-@break(php::rel('>', id, 4))
+@break(id > 4)
 <u>{{ php::echo(id) }}</u>
 @endforeach
 
@@ -231,7 +231,7 @@ GENERATED (0 TODOs)
 EXPECTED
 <p>{{ if a == b { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ x.cmp(y) as i8 }}</p>
 GENERATED (0 TODOs)
-<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ php::spaceship(x, y) }}</p>
+<p>{{ if [a].contains_strict(b) { 'same' } else { 'different' } }} · {{ if php::loose_eq(a, b) { 'loosely equal' } else { 'not equal' } }} · {{ x.cmp(y) as i8 }}</p>
 
 21.0 Casts
 EXPECTED
@@ -269,7 +269,7 @@ EXPECTED
 <p>{{ cities.filter(|c| c.score >= 80).len() }} of {{ cities.len() }} score 80+</p>
 GENERATED (1 TODOs)
 <p>{{ todo('collection-method: compute this collection operation in the view model or rewrite it with explicit keys and comparisons. The converter cannot preserve this Laravel overload\n$cities->where(\'country\', \'Portugal\')->sortByDesc(\'score\')->pluck(\'name\')->join(\', \', \' and \')') }}</p>
-<p>{{ php::array_filter(cities, |c| php::boolval(php::rel('>=', c.score, 80))).len() }} of {{ cities.len() }} score 80+</p>
+<p>{{ php::array_filter(cities, |c| php::boolval(c.score >= 80)).len() }} of {{ cities.len() }} score 80+</p>
 
 26.0 Group, key and map with keys
 EXPECTED
@@ -306,8 +306,8 @@ EXPECTED
 <script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
 <script>window.list = @json(nums.filter(|n| n > 1));</script>
 GENERATED (0 TODOs)
-<script>window.big = @json(php::array_filter(nums, |n| php::rel('>', n, 1)));</script>
-<script>window.list = @json(php::array_filter(nums, |n| php::boolval(php::rel('>', n, 1))).values());</script>
+<script>window.big = @json(php::array_filter(nums, |n| n > 1));</script>
+<script>window.list = @json(php::array_filter(nums, |n| php::boolval(n > 1)).values());</script>
 
 30.0 first, firstWhere, contains, isEmpty
 EXPECTED
@@ -371,7 +371,7 @@ EXPECTED
 <b class="{{ classes.join(' ') }}">{{ score }}</b>
 GENERATED (0 TODOs)
 @code
-    let tone = match () { _ if php::rel('>=', score, 80) => 'ok', _ if php::rel('>=', score, 50) => 'warn', _ => 'bad' };
+    let tone = match () { _ if score >= 80 => 'ok', _ if score >= 50 => 'warn', _ => 'bad' };
     let mut classes = ['score', 'score-' + tone];
     if php::boolval(highlight) {
         classes.push('is-highlighted');

@@ -7,9 +7,13 @@ use oxblade_conformance::{
 
 use super::*;
 
-// These caller-owned writes retain a v0.3.3 visible failure, not a new
-// pending marker or a write-back into a copy. Reference identity is #122.
+// These caller-owned writes and untyped ordering comparisons retain a v0.3.3
+// visible failure, not a new pending marker or silent coercion. Reference
+// identity is #122; unproven ordering operands are #123.
 fn legacy_migration_render_error(id: &str) -> Option<&'static str> {
+    if id == "issue-31/converted-comparisons" {
+        return Some("expected integer, got string");
+    }
     Some(match id.strip_prefix("issue-93/")? {
         "caller-write-partial-tree" | "caller-write-aware" | "caller-write-dynamic-each" => {
             "`bag` is not a mutable local binding"
@@ -595,7 +599,16 @@ fn wp67_emits_explicit_php_arithmetic_and_comparisons() {
 
 #[test]
 fn wp67_converted_comparisons_match_laravel() {
-    check_migrated_fixtures(["issue-31/converted-comparisons"]);
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    // Untyped caller inputs keep v0.3.3's visible render error (#123).
+    let mut case = load_cases(&default_cases_dir())
+        .unwrap()
+        .into_iter()
+        .find(|case| case.id == "issue-31/converted-comparisons")
+        .unwrap();
+    assert_eq!(migrate_case(&mut case), 0, "{}", case.template);
+    check_legacy_migration_render_error(&mut case, "expected integer, got string");
 
     let (output, report, _) = migration::migrate(
         "{{ '2' <=> '10' }} {{ 2 <=> '3' }} {{ 2.0 <=> 2 }}",
@@ -606,6 +619,20 @@ fn wp67_converted_comparisons_match_laravel() {
     assert_eq!(
         output,
         "{{ php::spaceship('2', '10') }} {{ php::spaceship(2, '3') }} {{ php::spaceship(2.0, 2) }}"
+    );
+
+    // Proven-plain literal pairs still lower through php::spaceship and php::rel.
+    let proven = "@foreach ([['2', '10'], [2, '3'], [2, 2.5], [2.5, 2], [2.0, 2], [2, '10 apples'], ['!', 2]] as $pair)\
+{{ $pair[0] <=> $pair[1] }}:{{ $pair[0] < $pair[1] ? 'LT' : '-' }}|\
+@endforeach";
+    let (migrated, report, _) = migration::migrate(proven, "proven.blade.php", &Config::default());
+    assert_eq!(report.pending, 0, "{migrated}");
+    assert!(migrated.contains("php::spaceship("), "{migrated}");
+    assert!(migrated.contains("php::rel('<',"), "{migrated}");
+    let env = Environment::builder(MemoryLoader::new().view("page", migrated)).build();
+    assert_eq!(
+        env.render_json("page", &serde_json::json!({})).unwrap(),
+        "-1:LT|-1:LT|-1:LT|1:-|0:-|1:-|-1:LT|"
     );
 }
 

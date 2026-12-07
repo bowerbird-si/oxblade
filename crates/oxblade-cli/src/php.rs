@@ -269,6 +269,21 @@ pub(crate) const CLOSURE: Issue = Issue(
     "closure",
     "rewrite the callback as a single expression without references or port it to a helper. Oxblade closures cannot preserve these PHP bindings",
 );
+/// Remediation for dynamic `@include*` data expressions whose keys cannot be normalized statically.
+pub(crate) const INCLUDE_DATA_DYNAMIC: Issue = Issue(
+    "include-data",
+    "pass a literal map with static keys to the included view. Runtime include data keys cannot be normalized to match child snake_case variables",
+);
+/// Remediation for `@include*` data maps whose keys collide after `snake_case` normalization.
+pub(crate) const INCLUDE_DATA_COLLISION: Issue = Issue(
+    "include-data",
+    "rename colliding keys in the include data map. Multiple keys normalize to the same snake_case variable name",
+);
+/// Remediation for `@include*` or `@each` variable keys that are not valid identifiers.
+pub(crate) const INCLUDE_DATA_INVALID_KEY: Issue = Issue(
+    "include-data",
+    "use valid PHP identifier keys for view bindings. Keys that are not valid identifiers cannot bind to child template variables",
+);
 
 /// Positive provenance for PHP writes. An opaque expression has no proof,
 /// even if its lowered Rust representation is a list, map, or string.
@@ -685,6 +700,9 @@ pub(crate) struct Translator<'a> {
     pub(crate) widening: std::rc::Rc<std::cell::RefCell<BindingWidening>>,
     pub(crate) aliases: BTreeMap<String, String>,
     pub(crate) declared: BTreeSet<String>,
+    pub(crate) mutable_locals: BTreeSet<String>,
+    pub(crate) literal_strings: BTreeMap<String, String>,
+    pub(crate) nested_scope: bool,
     pub(crate) source: &'a str,
     pub(crate) origin: usize,
 }
@@ -815,6 +833,9 @@ impl<'a> Translator<'a> {
             widening: Default::default(),
             aliases: BTreeMap::new(),
             declared: BTreeSet::new(),
+            mutable_locals: BTreeSet::new(),
+            literal_strings: BTreeMap::new(),
+            nested_scope: false,
             source: "",
             origin: 0,
         }
@@ -1537,7 +1558,7 @@ impl<'a> Translator<'a> {
         Value::new(format!("php::{function}({})", value.code), ty)
     }
 
-    fn php_string(&mut self, value: Value) -> String {
+    pub(crate) fn php_string(&mut self, value: Value) -> String {
         match value.ty {
             Ty::String => value.code,
             Ty::Int => format!("{}.to_string()", value.wrap(90)),
@@ -1621,7 +1642,13 @@ impl<'a> Translator<'a> {
                 }
             }
             Spaceship(_) => {
-                if self.wp72() && (!left.write_shape.is_plain() || !right.write_shape.is_plain()) {
+                if !left.write_shape.proven_plain() || !right.write_shape.proven_plain() {
+                    if left.ty == Ty::Unknown || right.ty == Ty::Unknown {
+                        self.warn(format!(
+                            "Declare operand types for {} in [types]. Rust ordering needs compatible types.",
+                            self.raw(b)
+                        ));
+                    }
                     return Ok(Value::new(
                         format!("{}.cmp({}) as i8", left.wrap(90), right.code),
                         Ty::Int,
@@ -1652,16 +1679,28 @@ impl<'a> Translator<'a> {
                 }
                 let op = self.raw(&b.operator);
                 if (left.ty != right.ty || !matches!(left.ty, Ty::Int | Ty::Float))
-                    && (!self.wp72() || left.write_shape.is_plain() && right.write_shape.is_plain())
+                    && left.write_shape.proven_plain()
+                    && right.write_shape.proven_plain()
                 {
                     return Ok(Value::new(
                         format!("php::rel('{op}', {}, {})", left.code, right.code),
                         Ty::Bool,
                     ));
                 }
+                if (!left.write_shape.proven_plain() || !right.write_shape.proven_plain())
+                    && (left.ty == Ty::Unknown || right.ty == Ty::Unknown)
+                {
+                    self.warn(format!(
+                        "Declare operand types for {} in [types]. Rust ordering needs compatible types.",
+                        self.raw(b)
+                    ));
+                }
                 (op, Ty::Bool, 40)
             }
             Equal(_) | NotEqual(_) | AngledNotEqual(_) => {
+                if left.may_be_collection_object() || right.may_be_collection_object() {
+                    return Err(COLLECTION_OBJECT);
+                }
                 let negated = !matches!(b.operator, Equal(_));
                 if left.ty.same_scalar_equality(right.ty) {
                     (if negated { "!=" } else { "==" }, Ty::Bool, 40)
@@ -1807,7 +1846,8 @@ impl<'a> Translator<'a> {
                     .join(" + "),
                 Ty::String,
             )
-            .at(50));
+            .at(50)
+            .prove_plain());
         }
         let mut pattern = String::new();
         let mut args = Vec::new();
@@ -1840,6 +1880,149 @@ impl<'a> Translator<'a> {
             Expression::Array(array) => self.lower_array(array.elements.iter(), false, true),
             Expression::LegacyArray(array) => self.lower_array(array.elements.iter(), false, true),
             _ => self.expr(expression),
+        }
+    }
+
+    /// Translate an `@include*` data argument, normalizing literal variable keys to `snake_case`.
+    pub(crate) fn include_data(&mut self, expression: &Expression<'_>) -> Result<Value> {
+        match ungroup(expression) {
+            Expression::Array(array) => self.include_data_entries(array.elements.iter()),
+            Expression::LegacyArray(array) => self.include_data_entries(array.elements.iter()),
+            Expression::Call(Call::Function(call))
+                if direct(call.function).is_none()
+                    && self
+                        .raw(call.function)
+                        .trim_start_matches('\\')
+                        .eq_ignore_ascii_case("compact")
+                    && Self::mapped(&self.config.helpers, self.raw(call.function)).is_none() =>
+            {
+                self.include_compact_data(&call.argument_list)
+            }
+            _ => Err(INCLUDE_DATA_DYNAMIC),
+        }
+    }
+
+    fn include_data_entries<'b>(
+        &mut self,
+        entries: impl Iterator<Item = &'b ArrayElement<'b>>,
+    ) -> Result<Value> {
+        let mut seen = BTreeSet::new();
+        let mut lowered = Vec::new();
+        let mut shape = WriteShape {
+            array_or_empty: true,
+            ..WriteShape::plain()
+        };
+        for entry in entries {
+            match entry {
+                ArrayElement::KeyValue(kv) => {
+                    let source_key = ungroup(kv.key);
+                    let raw_key = match literal_string(source_key) {
+                        Some(raw) => raw,
+                        None if matches!(source_key, Expression::Literal(_)) => {
+                            return Err(INCLUDE_DATA_INVALID_KEY);
+                        }
+                        None => return Err(INCLUDE_DATA_DYNAMIC),
+                    };
+                    let label = include_data_key(raw_key)?;
+                    if !seen.insert(label.clone()) {
+                        return Err(INCLUDE_DATA_COLLISION);
+                    }
+                    let value = self.expr(kv.value)?;
+                    shape.set_member(Some(label.clone()), value.write_shape.clone());
+                    if label == value.code
+                        && direct(ungroup(kv.value)).is_some()
+                        && !matches!(label.as_str(), "true" | "false" | "None")
+                    {
+                        lowered.push(label);
+                    } else {
+                        lowered.push(format!("{label}: {}", value.code));
+                    }
+                }
+                ArrayElement::Variadic(_) => return Err(INCLUDE_DATA_DYNAMIC),
+                ArrayElement::Value(_) | ArrayElement::Missing(_) => {
+                    return Err(INCLUDE_DATA_INVALID_KEY);
+                }
+            }
+        }
+        let code = if lowered.is_empty() {
+            "{}".into()
+        } else {
+            format!("{{ {} }}", lowered.join(", "))
+        };
+        Ok(Value::new(code, Ty::Map).with_write_shape(shape))
+    }
+
+    fn include_compact_data(&mut self, list: &ArgumentList<'_>) -> Result<Value> {
+        let mut seen = BTreeSet::new();
+        let mut lowered = Vec::new();
+        let mut shape = WriteShape {
+            array_or_empty: true,
+            ..WriteShape::plain()
+        };
+        for arg in list.arguments.iter() {
+            let Argument::Positional(p) = arg else {
+                return Err(INCLUDE_DATA_DYNAMIC);
+            };
+            if p.ellipsis.is_some() {
+                return Err(INCLUDE_DATA_DYNAMIC);
+            }
+            let inner = ungroup(p.value);
+            let raw_key = match literal_string(inner) {
+                Some(raw) => raw,
+                None if matches!(inner, Expression::Literal(_)) => {
+                    return Err(INCLUDE_DATA_INVALID_KEY);
+                }
+                None => return Err(INCLUDE_DATA_DYNAMIC),
+            };
+            let label = include_data_key(raw_key)?;
+            if !seen.insert(label.clone()) {
+                return Err(INCLUDE_DATA_COLLISION);
+            }
+            let value = self.local_value(label.clone(), false)?;
+            shape.set_member(Some(label.clone()), value.write_shape.clone());
+            if label == value.code && !matches!(label.as_str(), "true" | "false" | "None") {
+                lowered.push(label);
+            } else {
+                lowered.push(format!("{label}: {}", value.code));
+            }
+        }
+        let code = if lowered.is_empty() {
+            "{}".into()
+        } else {
+            format!("{{ {} }}", lowered.join(", "))
+        };
+        Ok(Value::new(code, Ty::Map).with_write_shape(shape))
+    }
+
+    /// Normalize a literal `@each` item variable name argument to `snake_case`.
+    pub(crate) fn each_item_name(&mut self, expression: &Expression<'_>) -> Result<Value> {
+        let inner = ungroup(expression);
+        match inner {
+            Expression::Literal(Literal::String(s)) => {
+                let raw = bytes(s.value.ok_or(INCLUDE_DATA_INVALID_KEY)?)?;
+                let normalized = include_data_key(raw)?;
+                let quote = if matches!(s.kind, LiteralStringKind::DoubleQuoted) {
+                    '"'
+                } else {
+                    '\''
+                };
+                Ok(Value::new(string(&normalized, quote), Ty::String).prove_plain())
+            }
+            Expression::Literal(_) => Err(INCLUDE_DATA_INVALID_KEY),
+            _ => {
+                if let Some(raw_var) = direct(inner) {
+                    let var = name(raw_var);
+                    if !self.unset.contains(&var)
+                        && let Some(literal) = self.literal_strings.get(&var)
+                    {
+                        let normalized = include_data_key(literal)?;
+                        if normalized == *literal {
+                            return self.expr(expression);
+                        }
+                    }
+                }
+                Err(INCLUDE_DATA_DYNAMIC)
+            }
         }
     }
 
@@ -2084,6 +2267,17 @@ pub(crate) fn identifier(raw: &str) -> bool {
             .bytes()
             .enumerate()
             .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i != 0 && b.is_ascii_digit()))
+}
+
+pub(crate) fn include_data_key(raw: &str) -> Result<String> {
+    if !identifier(raw) {
+        return Err(INCLUDE_DATA_INVALID_KEY);
+    }
+    let normalized = name(raw);
+    if !identifier(&normalized) {
+        return Err(INCLUDE_DATA_INVALID_KEY);
+    }
+    Ok(normalized)
 }
 
 pub(crate) fn member_name<'a>(member: &ClassLikeMemberSelector<'a>) -> Result<&'a str> {

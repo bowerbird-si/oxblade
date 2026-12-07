@@ -336,7 +336,14 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Context<'_>> for Fragment<'_> {
 
     fn walk_assignment(&self, a: &'ast Assignment<'arena>, context: &mut Context<'_>) {
         self.walk_expression(a.rhs, context);
-        if a.operator.is_assign()
+        if matches!(a.operator, AssignmentOperator::Coalesce(_)) {
+            context.hint(a.lhs, literal_type(a.rhs), true);
+            if matches!(a.lhs, Expression::Variable(Variable::Direct(_))) {
+                BindPattern.walk_expression(a.lhs, &mut context.locals);
+            } else {
+                self.walk_expression(a.lhs, context);
+            }
+        } else if a.operator.is_assign()
             && matches!(
                 a.lhs,
                 Expression::Variable(Variable::Direct(_))

@@ -8,8 +8,8 @@ use mago_syntax::cst::*;
 use crate::{
     flow::{Control, Jump, Scope},
     php::{
-        IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value, WriteShape, bytes,
-        direct, literal_items, literal_string, name, ungroup, write_key,
+        COLLECTION_OBJECT, IO, Issue, Result, Translator, Ty, UNPROVEN_GROUP, UNSUPPORTED, Value,
+        WriteShape, branch, bytes, direct, literal_items, literal_string, name, ungroup, write_key,
     },
 };
 
@@ -65,6 +65,7 @@ impl Translator<'_> {
                     || collection.ty == Ty::Map && collection.write_shape.may_have_integer_keys()
                     || collection.write_shape.from_offset);
         let declared = self.declared.clone();
+        let mutable_locals = self.mutable_locals.clone();
         let target = node.target.value();
         // Under the existing lowering, parse the pattern before checking
         // group shape, and before parsing the key.
@@ -122,7 +123,13 @@ impl Translator<'_> {
                 }
             }
             if !self.wp72() || plain_element || key_name.as_deref() == Some(value.as_str()) {
-                self.foreach_pattern(&value, &declared, source, key_name.as_deref())
+                self.foreach_pattern(
+                    &value,
+                    &declared,
+                    &mutable_locals,
+                    source,
+                    key_name.as_deref(),
+                )
             } else {
                 value
             }
@@ -139,7 +146,13 @@ impl Translator<'_> {
                 self.write_shapes
                     .insert(target.var, element.project(&target.keys));
             }
-            self.foreach_pattern(&value, &declared, source, key_name.as_deref())
+            self.foreach_pattern(
+                &value,
+                &declared,
+                &mutable_locals,
+                source,
+                key_name.as_deref(),
+            )
         } else {
             // PHP binds destructured foreach entries by key; Rust's list
             // pattern requires a packed list in iteration order.
@@ -198,7 +211,8 @@ impl Translator<'_> {
                         self.variables.insert(key_pattern.clone(), Ty::Int);
                     }
                 }
-                let key_pattern = self.foreach_pattern(&key_pattern, &declared, source, None);
+                let key_pattern =
+                    self.foreach_pattern(&key_pattern, &declared, &mutable_locals, source, None);
                 if php_keys
                     && direct(key).is_some_and(|key| {
                         plain_element && declared.contains(&name(key)) || body.observes_key(key)
@@ -220,6 +234,7 @@ impl Translator<'_> {
         &mut self,
         pattern: &str,
         declared: &BTreeSet<String>,
+        mutable_locals: &BTreeSet<String>,
         source: &str,
         overwritten_by_key: Option<&str>,
     ) -> String {
@@ -229,7 +244,7 @@ impl Translator<'_> {
             if overwritten_by_key == Some(var) {
                 "_".into()
             } else {
-                self.foreach_binding(var, declared, source)
+                self.foreach_binding(var, declared, mutable_locals, source)
             }
         };
         let mut rewritten = String::new();
@@ -250,7 +265,13 @@ impl Translator<'_> {
         rewritten
     }
 
-    fn foreach_binding(&mut self, var: &str, declared: &BTreeSet<String>, source: &str) -> String {
+    fn foreach_binding(
+        &mut self,
+        var: &str,
+        declared: &BTreeSet<String>,
+        mutable_locals: &BTreeSet<String>,
+        source: &str,
+    ) -> String {
         if var == "_" {
             return var.into();
         }
@@ -258,7 +279,9 @@ impl Translator<'_> {
         self.loop_header.fresh.insert(var.into());
         self.locals.insert(var.into());
         self.unset.remove(var);
+        self.literal_strings.remove(var);
         let existed = declared.contains(var);
+        let was_mutable = mutable_locals.contains(var);
         if !existed && !self.widening.borrow().flexible.contains(var) {
             return var.into();
         }
@@ -274,8 +297,12 @@ impl Translator<'_> {
         }
         drop(widening);
         let binding = if existed {
+            if was_mutable {
+                self.mutable_locals.insert(var.into());
+            }
             format!("{};", self.store_local(var, &captured))
         } else {
+            self.mutable_locals.insert(var.into());
             format!("let mut {var}: Any = {captured};")
         };
         self.loop_header.bindings.push(binding);
@@ -391,7 +418,7 @@ impl Translator<'_> {
                     widening.revision += 1;
                 }
             }
-            let init = self.assignment(init)?;
+            let init = self.assignment(init, self.nested_scope)?;
             let first = self.fresh_binding(&format!("_oxblade_for_first_{offset}"));
             let entry = self.scope();
             self.widen_loop_types(offset);
@@ -434,6 +461,8 @@ impl Translator<'_> {
         self.shadowed.insert(variable.clone());
         self.variables.insert(variable.clone(), Ty::Int);
         self.declared.insert(variable.clone());
+        self.mutable_locals.remove(&variable);
+        self.literal_strings.remove(&variable);
         Ok(format!("{variable} in {range}"))
     }
 
@@ -445,6 +474,8 @@ impl Translator<'_> {
                 self.write_shapes.remove(&n);
                 self.legacy_patterns.insert(n.clone());
                 self.declared.insert(n.clone());
+                self.mutable_locals.remove(&n);
+                self.literal_strings.remove(&n);
                 Ok(n)
             }
             Expression::Array(a) => self.pattern_list(a.elements.iter()),
@@ -530,6 +561,7 @@ impl Translator<'_> {
         self.locals.insert(var.to_owned());
         self.unset.remove(var);
         self.write_shapes.remove(var);
+        self.literal_strings.remove(var);
         let before = self
             .variables
             .insert(var.to_owned(), ty)
@@ -559,7 +591,7 @@ impl Translator<'_> {
             )
     }
 
-    pub(crate) fn assignment(&mut self, a: &Assignment<'_>) -> Result<String> {
+    pub(crate) fn assignment(&mut self, a: &Assignment<'_>, nested: bool) -> Result<String> {
         let value = self.expr(a.rhs)?;
         if let Some(raw) = direct(a.lhs) {
             let var = name(raw);
@@ -580,18 +612,24 @@ impl Translator<'_> {
                 self.assign_type(&var, value.ty);
                 self.write_shapes
                     .insert(var.clone(), value.write_shape.clone());
+                if !self.mutable.contains(&var)
+                    && let Some(text) = literal_string(ungroup(a.rhs))
+                {
+                    self.literal_strings.insert(var.clone(), text.to_owned());
+                }
                 if self.uses_local_slot(&var) {
                     return Ok(self.store_local(&var, &value.code));
                 }
             }
             if assign && self.declared.insert(var.clone()) {
-                let mutability = if self.mutable.contains(&var)
-                    || self.widening.borrow().flexible.contains(&var)
-                {
-                    "mut "
+                let is_mutable =
+                    self.mutable.contains(&var) || self.widening.borrow().flexible.contains(&var);
+                if is_mutable {
+                    self.mutable_locals.insert(var.clone());
                 } else {
-                    ""
-                };
+                    self.mutable_locals.remove(&var);
+                }
+                let mutability = if is_mutable { "mut " } else { "" };
                 let annotation = if self.widening.borrow().flexible.contains(&var) {
                     ": Any"
                 } else {
@@ -601,6 +639,104 @@ impl Translator<'_> {
                     "let {mutability}{var}{annotation} = {}",
                     value.code
                 ));
+            }
+            if matches!(a.operator, AssignmentOperator::Concat(_)) {
+                if !self.declared.contains(&var)
+                    || !self.mutable_locals.contains(&var)
+                    || self.unset.contains(&var)
+                {
+                    return Err(UNSUPPORTED);
+                }
+                let left = self.expr(a.lhs)?;
+                if left.may_be_collection_object() || value.may_be_collection_object() {
+                    return Err(COLLECTION_OBJECT);
+                }
+                if left.ty.is_collection() || value.ty.is_collection() {
+                    return Err(UNSUPPORTED);
+                }
+                let before = left.ty;
+                let slot = self.uses_local_slot(&var);
+                let code = if left.ty == Ty::String && value.ty == Ty::String {
+                    if !slot && !self.widening.borrow().flexible.contains(&var) {
+                        format!("{var} += {}", value.code)
+                    } else {
+                        self.store_local(&var, &format!("{} + {}", left.wrap(51), value.wrap(51)))
+                    }
+                } else {
+                    let lhs = if matches!(left.ty, Ty::Int | Ty::String) {
+                        left.code
+                    } else {
+                        self.php_string(left)
+                    };
+                    let rhs = if matches!(value.ty, Ty::Int | Ty::String) {
+                        value.code
+                    } else {
+                        self.php_string(value)
+                    };
+                    self.store_local(&var, &format!("format('{{}}{{}}', {lhs}, {rhs})"))
+                };
+                self.assign_type(&var, Ty::String);
+                if before != Ty::String {
+                    self.flexible_binding(&var);
+                }
+                let mut shape = WriteShape::plain();
+                shape.non_ascii = true;
+                self.write_shapes.insert(var, shape);
+                return Ok(code);
+            }
+            if matches!(a.operator, AssignmentOperator::Coalesce(_)) {
+                let declared = self.declared.contains(&var);
+                if declared {
+                    if !self.mutable_locals.contains(&var) {
+                        return Err(UNSUPPORTED);
+                    }
+                } else if nested || self.widening.borrow().legacy_escapes.contains(&var) {
+                    return Err(UNSUPPORTED);
+                }
+                let current = self.optional_expr(a.lhs)?;
+                if (current.may_be_collection_object() || value.may_be_collection_object())
+                    && !(current.ty.is_php_collection() && value.ty.is_php_collection())
+                {
+                    return Err(COLLECTION_OBJECT);
+                }
+                let ty = if current.ty == Ty::None {
+                    value.ty
+                } else {
+                    branch(current.ty, value.ty)
+                };
+                let shape = current.write_shape.join(&value.write_shape);
+                let rhs = format!("{} ?? {}", current.wrap(21), value.wrap(20));
+                let before = self.variables.get(&var).copied().unwrap_or(Ty::Unknown);
+                if self.uses_local_slot(&var) {
+                    self.assign_type(&var, ty);
+                    self.write_shapes.insert(var.clone(), shape);
+                    return Ok(self.store_local(&var, &rhs));
+                }
+                if !declared {
+                    self.declared.insert(var.clone());
+                    self.assign_type(&var, ty);
+                    self.write_shapes.insert(var.clone(), shape);
+                    let is_mutable = self.mutable.contains(&var)
+                        || self.widening.borrow().flexible.contains(&var);
+                    if is_mutable {
+                        self.mutable_locals.insert(var.clone());
+                    } else {
+                        self.mutable_locals.remove(&var);
+                    }
+                    let mutability = if is_mutable { "mut " } else { "" };
+                    let annotation = if self.widening.borrow().flexible.contains(&var) {
+                        ": Any"
+                    } else {
+                        ""
+                    };
+                    return Ok(format!("let {mutability}{var}{annotation} = {rhs}"));
+                }
+                self.assign_type(&var, ty);
+                if before != ty {
+                    self.flexible_binding(&var);
+                }
+                self.write_shapes.insert(var.clone(), shape);
+                return Ok(self.store_local(&var, &rhs));
             }
             if !self.declared.contains(&var) {
                 self.warn(format!(
@@ -1079,7 +1215,9 @@ impl Translator<'_> {
         let code = match stmt {
             Statement::Expression(e) => {
                 let code = match e.expression {
-                    Expression::Assignment(a) => self.assignment(a)?,
+                    Expression::Assignment(a) => {
+                        self.assignment(a, self.nested_scope || depth > 1)?
+                    }
                     Expression::UnaryPostfix(u) => self.increment(
                         u.operand,
                         matches!(u.operator, UnaryPostfixOperator::PostIncrement(_)),
@@ -1309,7 +1447,8 @@ impl Translator<'_> {
 
     fn if_statement(&mut self, node: &If<'_>, depth: usize) -> Result<String> {
         let arms = if_arms(node);
-        let hoisted = definite_if_assignments(&arms)
+        let top_level = depth == 1 && !self.nested_scope;
+        let hoisted = definite_if_assignments(&arms, top_level)
             .difference(&self.declared)
             .cloned()
             .collect::<Vec<_>>();
@@ -1321,7 +1460,8 @@ impl Translator<'_> {
                 self.write_shapes.insert(var.clone(), incoming);
             }
             code.push_str(&format!("let mut {var}: Any = {var} ?? None;\n{indent}"));
-            self.declared.insert(var);
+            self.declared.insert(var.clone());
+            self.mutable_locals.insert(var);
         }
         if depth == 1
             && let Some(bridge) = &mut self.blade_jumps
@@ -1569,11 +1709,13 @@ fn if_arms<'node, 'php>(node: &'node If<'php>) -> Vec<IfArm<'node, 'php>> {
 
 // A local survives an if only when every path through it initializes the local.
 // A loop or an if without else cannot prove initialization.
-fn definite_if_assignments(arms: &[IfArm<'_, '_>]) -> BTreeSet<String> {
+fn definite_if_assignments(arms: &[IfArm<'_, '_>], include_coalesce: bool) -> BTreeSet<String> {
     if !matches!(arms.last(), Some((None, _))) {
         return BTreeSet::new();
     }
-    let mut branches = arms.iter().map(|(_, stmts)| definite_assignments(stmts));
+    let mut branches = arms
+        .iter()
+        .map(|(_, stmts)| definite_assignments(stmts, include_coalesce));
     let mut definite = branches.next().unwrap_or_default();
     for branch in branches {
         definite.retain(|name| branch.contains(name));
@@ -1581,20 +1723,27 @@ fn definite_if_assignments(arms: &[IfArm<'_, '_>]) -> BTreeSet<String> {
     definite
 }
 
-fn definite_assignments(statements: &[Statement<'_>]) -> BTreeSet<String> {
+fn definite_assignments(statements: &[Statement<'_>], include_coalesce: bool) -> BTreeSet<String> {
     let mut bindings = BTreeSet::new();
     for statement in statements {
         match statement {
             Statement::Expression(e) => {
                 if let Expression::Assignment(a) = e.expression
-                    && a.operator.is_assign()
+                    && (a.operator.is_assign()
+                        || (include_coalesce
+                            && matches!(a.operator, AssignmentOperator::Coalesce(_))))
                     && let Some(local) = direct(a.lhs)
                 {
                     bindings.insert(name(local));
                 }
             }
-            Statement::Block(b) => bindings.extend(definite_assignments(b.statements.as_slice())),
-            Statement::If(node) => bindings.extend(definite_if_assignments(&if_arms(node))),
+            Statement::Block(b) => bindings.extend(definite_assignments(
+                b.statements.as_slice(),
+                include_coalesce,
+            )),
+            Statement::If(node) => {
+                bindings.extend(definite_if_assignments(&if_arms(node), include_coalesce))
+            }
             _ => {}
         }
     }

@@ -252,6 +252,21 @@ impl Translator<'_> {
         }
     }
 
+    fn is_html_builder_root(&self, expr: &Expression<'_>) -> bool {
+        let inner = ungroup(expr);
+        let Expression::Call(Call::Function(call)) = inner else {
+            return false;
+        };
+        direct(call.function).is_none()
+            && call.argument_list.arguments.is_empty()
+            && self
+                .raw(call.function)
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("html")
+            && Self::mapped(&self.config.helpers, self.raw(call.function)).is_none()
+            && Self::mapped(&self.config.shared, self.raw(inner)).is_none()
+    }
+
     fn method(
         &mut self,
         object: &Expression<'_>,
@@ -264,6 +279,12 @@ impl Translator<'_> {
         if let Some(mapped) = Self::mapped(&self.config.shared, &mapping) {
             let args = self.arguments(list)?;
             return Ok(self.typed(format!("{mapped}({})", join(&args)), Ty::Unknown));
+        }
+        if self.is_html_builder_root(object) {
+            return Err(Issue(
+                "html-builder",
+                "replace this spatie/laravel-html fluent builder chain with a Blade component, plain HTML, or a custom helper in [helpers]",
+            ));
         }
         let receiver = self.expr(object)?;
         let normal = name(original);
@@ -989,6 +1010,20 @@ impl Translator<'_> {
                 return Err(Issue(
                     "composer",
                     "choose a Blade include or prepare the nested view in application code. Oxblade cannot construct a PHP view object",
+                ));
+            }
+            "ini_get"
+            | "ini_get_all"
+            | "getenv"
+            | "phpversion"
+            | "php_uname"
+            | "php_sapi_name"
+            | "extension_loaded"
+            | "memory_get_usage"
+            | "memory_get_peak_usage" => {
+                return Err(Issue(
+                    "php-function",
+                    "map this PHP runtime query in [helpers] or expose its value in [shared] in oxblade-migrate.toml. Oxblade templates cannot query the PHP runtime",
                 ));
             }
             "file" | "fopen" | "fread" | "fwrite" | "file_get_contents" | "file_put_contents"
