@@ -17,7 +17,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     eval::{FormatPiece, format_pieces},
     lexer::{self, DirectiveTable, Mode, Token, TokenKind},
-    parser,
+    parser::{self, EchoOptions, Parsed},
     span::FileId,
 };
 
@@ -28,6 +28,7 @@ pub(crate) const MAX_GENERATED_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub struct Program {
     pub(crate) template: Template,
     pub(crate) regions: Regions,
+    pub(crate) rewritten_echoes: Vec<std::ops::Range<u32>>,
     pub(crate) revision: Option<([u8; 32], [u8; 32])>,
     pub(crate) layout_separator: bool,
     pub(crate) read_only: bool,
@@ -39,8 +40,19 @@ pub struct Program {
 impl Program {
     /// Parses a view and returns its first diagnostic on failure.
     pub fn compile(file: FileId, source: &str, directives: &DirectiveTable) -> Result<Self> {
+        Self::compile_with_echo_sources(file, source, directives, EchoOptions::default())
+    }
+
+    pub(crate) fn compile_with_echo_sources(
+        file: FileId,
+        source: &str,
+        directives: &DirectiveTable,
+        echo: EchoOptions<'_>,
+    ) -> Result<Self> {
         let lexed = lexer::lex(file, source, directives, Mode::Template);
-        Self::from_tokens(file, source, directives, &lexed.tokens, lexed.errors)
+        let parsed =
+            parser::parse_tokens_with_echo_sources(file, source, &lexed.tokens, lexed.errors, echo);
+        Self::from_parsed(source, directives, &lexed.tokens, parsed)
     }
 
     /// Returns the parsed template after compilation, including generated directive bodies.
@@ -53,24 +65,18 @@ impl Program {
         source: &str,
         directives: &DirectiveTable,
         tokens: &[Token],
+        echo: EchoOptions<'_>,
     ) -> Result<Self> {
-        Self::from_tokens(file, source, directives, tokens, Vec::new())
+        let parsed = parser::parse_tokens_with_echo_sources(file, source, tokens, Vec::new(), echo);
+        Self::from_parsed(source, directives, tokens, parsed)
     }
 
-    fn from_tokens(
-        file: FileId,
+    fn from_parsed(
         source: &str,
         directives: &DirectiveTable,
         tokens: &[Token],
-        errors: Vec<Error>,
+        (mut parsed, rewritten_echoes): (Parsed, Vec<std::ops::Range<u32>>),
     ) -> Result<Self> {
-        let mut parsed = parser::parse_tokens_with_echo_sources(
-            file,
-            source,
-            tokens,
-            errors,
-            directives.echo_sources(),
-        );
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
@@ -89,6 +95,7 @@ impl Program {
             } else {
                 Regions::default()
             },
+            rewritten_echoes,
             revision: None,
             read_only: read_only::nodes(&parsed.template.nodes),
             read_only_layout: read_only::layout(&parsed.template.nodes),

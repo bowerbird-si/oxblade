@@ -1,6 +1,6 @@
 //! Byte spans and source locations.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 /// Stable index of a source registered in a source map.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -58,7 +58,9 @@ pub(crate) struct File {
     name: String,
     text: String,
     lines: Vec<usize>,
-    generated: Vec<(std::ops::Range<u32>, u32)>,
+    generated: Vec<(Range<u32>, u32)>,
+    authored_end: Option<u32>,
+    rewritten_echoes: Vec<Range<u32>>,
 }
 
 /// Sources with indexed line starts. CRLF counts as one newline.
@@ -80,7 +82,7 @@ impl SourceMap {
     /// Registers a source. Returns `None` if its bytes or identifier cannot fit in a span.
     pub fn add(&mut self, name: impl Into<String>, text: impl Into<String>) -> Option<FileId> {
         let text = text.into();
-        u32::try_from(text.len()).ok()?;
+        let end = u32::try_from(text.len()).ok()?;
         let id = FileId(u32::try_from(self.files.len()).ok()?);
         let mut lines = vec![0];
         let mut bytes = text.bytes().enumerate().peekable();
@@ -97,14 +99,57 @@ impl SourceMap {
             text,
             lines,
             generated: Vec::new(),
+            authored_end: Some(end),
+            rewritten_echoes: Vec::new(),
         }));
         Some(id)
     }
 
-    pub(crate) fn map_generated(&mut self, id: FileId, mapping: Vec<(std::ops::Range<u32>, u32)>) {
+    pub(crate) fn map_generated(&mut self, id: FileId, mapping: Vec<(Range<u32>, u32)>) {
         if let Some(file) = self.files.get_mut(id.0 as usize) {
             Arc::make_mut(file).generated = mapping;
         }
+    }
+
+    /// Records the unchanged prefix of the prepared source, if any, and sorted disjoint
+    /// echo body ranges whose expressions were rewritten.
+    pub(crate) fn set_edit_source(
+        &mut self,
+        id: FileId,
+        authored_end: Option<u32>,
+        rewritten_echoes: &[Range<u32>],
+    ) {
+        if let Some(file) = self.files.get_mut(id.0 as usize) {
+            let file = Arc::make_mut(file);
+            file.authored_end = authored_end;
+            file.rewritten_echoes.clear();
+            file.rewritten_echoes.extend_from_slice(rewritten_echoes);
+        }
+    }
+
+    /// Returns exact authored text only. Approximate spans can locate a diagnostic but
+    /// cannot safely be used as edits.
+    pub(crate) fn authored_text(&self, span: Span) -> Option<&str> {
+        let file = self.files.get(span.file.0 as usize)?;
+        if span.end > file.authored_end? {
+            return None;
+        }
+        let echoes = &file.rewritten_echoes;
+        let first = echoes.partition_point(|range| range.end < span.start);
+        if echoes[first..]
+            .iter()
+            .take_while(|range| range.start <= span.end)
+            .any(|range| {
+                if span.start == span.end || range.is_empty() {
+                    range.start <= span.end && span.start <= range.end
+                } else {
+                    range.start < span.end && span.start < range.end
+                }
+            })
+        {
+            return None;
+        }
+        span.slice(&file.text)
     }
 
     pub(crate) fn file(&self, id: FileId) -> Option<&Arc<File>> {

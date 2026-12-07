@@ -7,6 +7,7 @@ use crate::{
     compile::Program,
     error::{Error, LimitDiagnostic, Result},
     loader::{Loader, Source},
+    parser::EchoOptions,
     span::{File, FileId, SourceMap},
 };
 
@@ -51,7 +52,16 @@ impl<L: Loader> Environment<L> {
             return Ok(program);
         }
         u32::try_from(source.text.len()).map_err(|_| source_limit())?;
-        let program = crate::extend::compile_program(&self.loader, source, file, &self.directives)?;
+        let program = crate::extend::compile_program(
+            &self.loader,
+            source,
+            file,
+            &self.directives,
+            EchoOptions {
+                callbacks: &self.extensions.echo_sources,
+                budget: None,
+            },
+        )?;
         self.store_program(source, &program, None);
         Ok(program)
     }

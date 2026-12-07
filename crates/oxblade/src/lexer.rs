@@ -5,32 +5,15 @@
 
 use crate::{
     ast::{DirectiveName, EchoKind},
-    error::{Error, ErrorKind, LimitDiagnostic, Result},
+    error::{Error, ErrorKind, LimitDiagnostic},
     loader::CompileConfig,
-    region::Registration,
     span::{FileId, Span},
 };
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, HashSet};
 
 mod ends;
 mod tag_shape;
 use ends::{Ends, Scan};
-
-/// A transform for the source of an escaped echo, registered with `EnvironmentBuilder::echo_source`.
-pub(crate) type EchoSource = Arc<dyn Fn(&str) -> Result<Option<String>> + Send + Sync>;
-
-/// Echo source transforms in the order they run.
-#[derive(Clone, Default)]
-pub(crate) struct EchoSources(Vec<EchoSource>);
-
-impl std::fmt::Debug for EchoSources {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "EchoSources({})", self.0.len())
-    }
-}
 
 /// Registered names that extend the built-in directive inventory.
 #[derive(Clone, Debug, Default)]
@@ -38,7 +21,6 @@ pub struct DirectiveTable {
     block_ends: HashSet<String>,
     pub(crate) compile_config: CompileConfig,
     region_closers: HashSet<String>,
-    pub(crate) echo_sources: EchoSources,
 }
 
 impl DirectiveTable {
@@ -52,20 +34,6 @@ impl DirectiveTable {
     pub fn register_tag_namespace(&mut self, registration: TagNamespace) {
         self.compile_config
             .register_tag_namespace(registration.namespace, registration.prefix);
-    }
-
-    pub(crate) fn register_echo_source(
-        &mut self,
-        registration: Registration,
-        transform: EchoSource,
-    ) {
-        self.compile_config.register_echo_source(registration);
-        self.echo_sources.0.push(transform);
-    }
-
-    /// The transforms for escaped echo sources, in the order they run.
-    pub(crate) fn echo_sources(&self) -> &[EchoSource] {
-        &self.echo_sources.0
     }
 
     pub(crate) fn disable_component_tags(&mut self) {

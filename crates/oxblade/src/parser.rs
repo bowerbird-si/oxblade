@@ -3,12 +3,14 @@
 use crate::{
     ast::*,
     compile::MAX_GENERATED_SOURCE_BYTES,
+    engine::RenderBudget,
     error::{Error, ErrorKind, LimitDiagnostic, Result},
-    lexer::{self, DirectiveTable, EchoSource, Mode, Tag, Token, TokenKind},
+    extend::EchoSource,
+    lexer::{self, DirectiveTable, Mode, Tag, Token, TokenKind},
     span::{FileId, Span},
     syntax,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 /// A partial syntax tree and all diagnostics encountered while parsing it.
 #[derive(Debug)]
@@ -21,19 +23,28 @@ pub struct Parsed {
 
 /// Lexes and parses a Rust Blade source.
 pub fn parse(file: FileId, source: &str, directives: &DirectiveTable) -> Parsed {
-    let lexed = lexer::lex(file, source, directives, Mode::Template);
-    parse_tokens_with_echo_sources(
-        file,
-        source,
-        &lexed.tokens,
-        lexed.errors,
-        directives.echo_sources(),
-    )
+    parse_with_echo_sources(file, source, directives, EchoOptions::default()).0
 }
 
 /// Parses template-mode lexer tokens for the given source, keeping lexer diagnostics.
 pub fn parse_tokens(file: FileId, source: &str, tokens: &[Token], errors: Vec<Error>) -> Parsed {
-    parse_tokens_with_echo_sources(file, source, tokens, errors, &[])
+    parse_tokens_with_echo_sources(file, source, tokens, errors, EchoOptions::default()).0
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct EchoOptions<'a> {
+    pub(crate) callbacks: &'a [EchoSource],
+    pub(crate) budget: Option<&'a RenderBudget>,
+}
+
+pub(crate) fn parse_with_echo_sources(
+    file: FileId,
+    source: &str,
+    directives: &DirectiveTable,
+    echo: EchoOptions<'_>,
+) -> (Parsed, Vec<Range<u32>>) {
+    let lexed = lexer::lex(file, source, directives, Mode::Template);
+    parse_tokens_with_echo_sources(file, source, &lexed.tokens, lexed.errors, echo)
 }
 
 pub(crate) fn parse_tokens_with_echo_sources(
@@ -41,8 +52,8 @@ pub(crate) fn parse_tokens_with_echo_sources(
     source: &str,
     tokens: &[Token],
     errors: Vec<Error>,
-    echo_sources: &[EchoSource],
-) -> Parsed {
+    echo: EchoOptions<'_>,
+) -> (Parsed, Vec<Range<u32>>) {
     let eof = u32::try_from(source.len()).unwrap_or(u32::MAX);
     let span = Span::new(file, 0, eof);
     let lex_error_offsets = errors
@@ -59,7 +70,7 @@ pub(crate) fn parse_tokens_with_echo_sources(
         errors,
         lex_error_offsets,
         echo_sources: EchoTransforms {
-            callbacks: echo_sources,
+            options: echo,
             ..Default::default()
         },
         eof: Span::new(file, eof, eof),
@@ -68,10 +79,15 @@ pub(crate) fn parse_tokens_with_echo_sources(
     parser
         .errors
         .sort_by_key(|error| error.span.map(|span| span.start));
-    Parsed {
-        template: Template { span, nodes },
-        errors: parser.errors,
-    }
+    let mut rewritten = parser.echo_sources.rewritten;
+    rewritten.sort_unstable_by_key(|range| range.start);
+    (
+        Parsed {
+            template: Template { span, nodes },
+            errors: parser.errors,
+        },
+        rewritten,
+    )
 }
 
 #[derive(Clone)]
@@ -955,21 +971,26 @@ pub fn static_slot_name(source: &str, tag: &lexer::Tag) -> Option<String> {
 
 #[derive(Default)]
 struct EchoTransforms<'a> {
-    callbacks: &'a [EchoSource],
+    options: EchoOptions<'a>,
     bytes: usize,
+    out_of_work: bool,
+    rewritten: Vec<Range<u32>>,
 }
 
 impl EchoTransforms<'_> {
     fn expression(&mut self, source: &str, kind: EchoKind, body: Span) -> Result<Expr> {
-        if kind != EchoKind::Escaped || self.callbacks.is_empty() {
+        if kind != EchoKind::Escaped || self.options.callbacks.is_empty() {
             return syntax::parse_echo_expression(source, body);
         }
         if self.bytes > MAX_GENERATED_SOURCE_BYTES {
             return Err(LimitDiagnostic::EchoSource.error(body));
         }
+        if self.out_of_work {
+            return Err(LimitDiagnostic::Work.error(body));
+        }
         let original = syntax::echo_source_text(source, body)?;
         let mut rewritten = None;
-        for transform in self.callbacks {
+        for transform in self.options.callbacks {
             let current = rewritten.as_deref().unwrap_or(original.as_ref());
             match transform(current) {
                 Ok(None) => {}
@@ -977,6 +998,13 @@ impl EchoTransforms<'_> {
                     self.bytes = self.bytes.saturating_add(text.len());
                     if self.bytes > MAX_GENERATED_SOURCE_BYTES {
                         return Err(LimitDiagnostic::EchoSource.error(body));
+                    }
+                    if let Some(budget) = self.options.budget
+                        && let Err(mut error) = budget.charge_work(text.len())
+                    {
+                        self.out_of_work = true;
+                        error.span = Some(body);
+                        return Err(error);
                     }
                     rewritten = Some(text);
                 }
@@ -988,7 +1016,10 @@ impl EchoTransforms<'_> {
         }
         match rewritten {
             None => syntax::parse_echo_expression(source, body),
-            Some(text) => syntax::parse_echo_source(&text, source, body),
+            Some(text) => {
+                self.rewritten.push(body.start..body.end);
+                syntax::parse_echo_source(&text, source, body)
+            }
         }
     }
 }

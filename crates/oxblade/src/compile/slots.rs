@@ -88,6 +88,7 @@ fn row_op(node: &Node, index: usize, name: &str) -> Option<RowOp> {
             receiver,
             name,
             optional: false,
+            ..
         } => (receiver.as_ref(), Some(name.clone())),
         _ => (expression, None),
     };

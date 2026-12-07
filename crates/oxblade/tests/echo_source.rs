@@ -27,6 +27,12 @@ fn named(name: &str, value: Value<'static>) -> ValueMap<'static> {
 }
 
 #[test]
+fn the_public_directive_table_retains_its_auto_traits() {
+    fn assert_traits<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    assert_traits::<oxblade::lexer::DirectiveTable>();
+}
+
+#[test]
 fn rewrites_escaped_echoes_in_text_and_component_attributes() {
     let loader = MemoryLoader::new()
         .view("components.card", "[{{ title }}]")
@@ -139,6 +145,97 @@ fn rewritten_spans_use_utf8_boundaries_in_the_original_echo() {
     let error = env.render("page", Default::default()).unwrap_err();
     assert_eq!(error.span, Some(span));
     assert_eq!(error.to_string(), "unexpected token `#` at page:2:3");
+}
+
+#[test]
+fn a_rewritten_field_diagnostic_points_to_the_mapped_name_token() {
+    let source = Source::new("view.blade.html", "pré\n{{x}}");
+    let env = Environment::builder(MemoryLoader::new())
+        .echo_source(ECHO, |_| Ok(Some("'s'.missing".to_owned())))
+        .build();
+    let mut sources = SourceMap::new();
+    let parsed = env.parse_source(&source, &mut sources).unwrap();
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let registry = Default::default();
+    let report = Checker::new(&registry, &sources, &()).check(&parsed.template, &Scope::new());
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "unknown-field")
+        .unwrap();
+    assert_eq!(diagnostic.span, Span::new(FileId(0), 8, 8));
+    let location = sources.location(diagnostic.span).unwrap();
+    assert_eq!(
+        (location.name, location.line, location.column),
+        ("view.blade.html", 2, 4)
+    );
+}
+
+#[test]
+fn the_checker_only_offers_fixes_for_exact_authored_text() {
+    let source = Source::new("view.blade.html", "pré\n{{x}}\n@if(1)@endif");
+    for use_loader_cache in [false, true] {
+        let builder = Environment::builder(CachingLoader::default())
+            .echo_source(ECHO, |_| Ok(Some("if 1 { 'a' } else { 'b' }".to_owned())));
+        let builder = if use_loader_cache {
+            builder.prepare_source_with_registration(
+                Registration::new("example.identity", "1"),
+                str::to_owned,
+            )
+        } else {
+            builder
+        };
+        let env = builder.build();
+        for _ in 0..2 {
+            let mut sources = SourceMap::new();
+            let parsed = env.parse_source(&source, &mut sources).unwrap();
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            let registry = Default::default();
+            let report =
+                Checker::new(&registry, &sources, &()).check(&parsed.template, &Scope::new());
+            let conditions = report
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "condition-type");
+            let mut conditions = conditions.collect::<Vec<_>>();
+            conditions.sort_by_key(|d| d.span.start);
+            let [rewritten, authored] = conditions.as_slice() else {
+                panic!("expected two condition diagnostics, got {conditions:?}");
+            };
+            assert_eq!(rewritten.span, Span::new(FileId(0), 8, 8));
+            assert!(rewritten.fix.is_none());
+            let json = report.to_json(&sources);
+            let rewritten_json = json["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["code"] == "condition-type" && d["location"]["start"] == 8)
+                .unwrap();
+            assert!(rewritten_json["fix"].is_null());
+            let fix = authored.fix.as_ref().unwrap();
+            assert_eq!(fix.span.slice(&source.text), Some("1"));
+            assert_eq!(fix.replacement, "1 != 0");
+        }
+    }
+}
+
+#[test]
+fn the_checker_suppresses_fixes_in_generated_directive_text() {
+    let source = Source::new("view.blade.html", "@testCondition");
+    let env = Environment::builder(MemoryLoader::new())
+        .directive("testCondition", "@if(1)@endif")
+        .unwrap()
+        .build();
+    let mut sources = SourceMap::new();
+    let parsed = env.parse_source(&source, &mut sources).unwrap();
+    let registry = Default::default();
+    let report = Checker::new(&registry, &sources, &()).check(&parsed.template, &Scope::new());
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "condition-type")
+        .unwrap();
+    assert!(diagnostic.fix.is_none());
 }
 
 #[test]
@@ -400,6 +497,74 @@ fn bound_selections_and_descriptors_require_the_same_echo_registration() {
             assert_eq!(error.kind, ErrorKind::Load);
             assert_eq!(error.message, "missing or stale region selection");
         }
+    }
+}
+
+#[test]
+fn cold_remint_and_preflight_charge_intermediate_echo_replacements() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for expand in [false, true] {
+        let identity = RegionIdentity::new();
+        let saved = Arc::new(std::sync::Mutex::new(None::<RegionSelection>));
+        let next_transform_calls = Arc::new(AtomicUsize::new(0));
+        let build = || {
+            let saved = Arc::clone(&saved);
+            let next_transform_calls = Arc::clone(&next_transform_calls);
+            let source = if expand {
+                "@part()@greet\n@endpart"
+            } else {
+                "@part(){{ GREETING }}@endpart"
+            };
+            let builder = Environment::builder(MemoryLoader::new().view("page", source))
+                .region_identity(identity)
+                .region_view("page")
+                .region_fn(
+                    "part",
+                    "endpart",
+                    Registration::new("example.part", "1"),
+                    move |region| {
+                        if let Some(selection) = region.bound_selection() {
+                            *saved.lock().unwrap() = Some(selection.clone());
+                        }
+                        let body = region.render_body_plain(Default::default())?;
+                        region.out().write_body(body)
+                    },
+                )
+                .unwrap()
+                .echo_source(ECHO, |_| Ok(Some(" ".repeat(4096))))
+                .echo_source(Registration::new("example.second", "1"), move |_| {
+                    next_transform_calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(Some("'HELLO'".into()))
+                });
+            let builder = if expand {
+                builder.directive("greet", "{{ GREETING }}").unwrap()
+            } else {
+                builder
+            };
+            builder.build()
+        };
+
+        assert_eq!(build().render("page", Default::default()).unwrap(), "HELLO");
+        assert_eq!(next_transform_calls.load(Ordering::Relaxed), 1);
+        let selection = saved.lock().unwrap().take().unwrap();
+        let descriptor = selection.descriptor().unwrap();
+        let cold = build();
+        let entry = |work| {
+            RegionEntry::charge(RenderBudget::new(Default::default()).with_work_limit(work))
+                .unwrap()
+        };
+        for error in [
+            entry(1024).remint(&cold, &descriptor).unwrap_err(),
+            entry(1024).check_selection(&cold, &selection).unwrap_err(),
+        ] {
+            assert_eq!(error.limit_kind(), Some(LimitKind::Work));
+            assert_eq!(error.span.unwrap().end - error.span.unwrap().start, 10);
+        }
+        assert_eq!(next_transform_calls.load(Ordering::Relaxed), 1);
+        entry(8192).remint(&cold, &descriptor).unwrap();
+        entry(8192).check_selection(&cold, &selection).unwrap();
+        assert_eq!(next_transform_calls.load(Ordering::Relaxed), 3);
     }
 }
 

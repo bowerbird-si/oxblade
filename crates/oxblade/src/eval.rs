@@ -708,6 +708,7 @@ impl<'a> Evaluator<'a> {
                 receiver,
                 name,
                 optional,
+                ..
             } => {
                 if let ExprKind::Path(path) = &receiver.kind
                     && matches!(path.as_slice(), [name] if name == crate::implicit::LOOP)
@@ -902,6 +903,7 @@ impl<'a> Evaluator<'a> {
                         receiver,
                         name,
                         optional,
+                        ..
                     } = &body.kind
                     && matches!(&receiver.kind, ExprKind::Path(path) if matches!(path.as_slice(), [name] if name == parameter))
                     && !self.aliases.contains_key(parameter)

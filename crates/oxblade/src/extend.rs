@@ -32,6 +32,7 @@ pub use data::ViewData;
 pub(crate) use data::{DisplayHandler, ViewEvent, display_data, matching, normalize};
 
 type SourceHook = Arc<dyn Fn(&str) -> String + Send + Sync>;
+pub(crate) type EchoSource = Arc<dyn Fn(&str) -> Result<Option<String>> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
@@ -46,6 +47,7 @@ pub(crate) struct Extensions {
     pub(crate) legacy_conditions: IndexSet<String>,
     pub(crate) prepare: Vec<SourceHook>,
     pub(crate) precompilers: Vec<SourceHook>,
+    pub(crate) echo_sources: Vec<EchoSource>,
     pub(crate) has_unkeyed_source_hook: bool,
     pub(crate) creators: Vec<ViewEvent>,
     pub(crate) composers: Vec<ViewEvent>,
@@ -1012,7 +1014,8 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// in its place: the positions reported for it then lie inside the echo. An error fails the
     /// compilation at the echo. Raw echoes, legacy echoes and `@{{ … }}` are not transformed.
     /// The replacements returned by all transforms in one template compilation, including
-    /// intermediate results in a chain, may total at most 8 MiB.
+    /// intermediate results in a chain, may total at most 8 MiB. A budgeted compilation
+    /// also charges the replacement bytes to its work allowance before using them.
     ///
     /// The registration identifies the transform in loader cache keys and bound region selections.
     /// The callback must be deterministic for its input and registration. Change the version
@@ -1037,7 +1040,11 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     ) -> Self {
         self.0
             .directives
-            .register_echo_source(registration, Arc::new(callback));
+            .compile_config
+            .register_echo_source(registration);
+        Arc::make_mut(&mut self.0.extensions)
+            .echo_sources
+            .push(Arc::new(callback));
         self
     }
 

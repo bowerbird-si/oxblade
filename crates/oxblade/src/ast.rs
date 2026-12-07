@@ -326,6 +326,8 @@ pub enum ExprKind {
         receiver: Box<Expr>,
         /// Field name.
         name: String,
+        /// Range of the field name token.
+        name_span: Span,
         /// Whether missing receivers short-circuit.
         optional: bool,
     },

@@ -705,6 +705,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                         ExprKind::Field {
                             receiver,
                             name,
+                            name_span: self.previous(),
                             optional,
                         }
                     }

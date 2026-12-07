@@ -9,6 +9,7 @@ use crate::{
     error::{Error, Frame, LimitDiagnostic, Result},
     library::{boolean, fault},
     loader::{Loader, Source, missing_view},
+    parser::{self, EchoOptions},
     render::Renderer,
     span::SourceMap,
     value::{Value, ValueMap, check_owned_layer},
@@ -92,7 +93,17 @@ impl<L: Loader> Environment<L> {
         let file = sources
             .add(&source.name, source.text.as_ref())
             .ok_or_else(|| LimitDiagnostic::ViewSourceSize.error(None))?;
-        Ok(crate::parser::parse(file, &source.text, &self.directives))
+        let (parsed, rewritten) = parser::parse_with_echo_sources(
+            file,
+            &source.text,
+            &self.directives,
+            EchoOptions {
+                callbacks: &self.extensions.echo_sources,
+                budget: None,
+            },
+        );
+        sources.set_edit_source(file, Some(parsed.template.span.end), &rewritten);
+        Ok(parsed)
     }
 
     /// Compiles each supplied view and collects all load and compile failures for a cache check.

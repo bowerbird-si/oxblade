@@ -23,9 +23,9 @@ which never reach the parser as echoes.
   comment-aware span mapping. `Some(text)` is parsed against the echo's own span with every reported
   position mapped to a UTF-8 boundary inside it. A callback error keeps its message and takes the
   original echo body span, even if the callback supplied one.
-- The callback list lives with the directive table, which every compile path already carries: the
-  environment cache, `render_str`, template expansion and `parse_source` for the checker. No shared
-  contract changes.
+- The callback list lives in the environment's extensions. The directive table carries only the
+  registration keys and keeps its auto-traits. The environment cache, `render_str`, template
+  expansion and `parse_source` for the checker all pass the callbacks to the parser.
 - The compile configuration records each transform's `Registration` as an `(id, version)` pair, like
   the source hooks of [WP61](wp61.md), so a shared loader cache never serves a program compiled under
   another transform or version. An echo transform leaves the source bytes unchanged, so it cannot
@@ -34,11 +34,13 @@ which never reach the parser as echoes.
   registration pairs. The descriptor digest is unchanged when there are no echo transforms.
 - All replacements in one template compilation, including intermediate results from a chain,
   count toward an 8 MiB limit. This uses the same cap as directive expansion and reports a
-  `SourceSize` limit rather than a request budget error.
+  `SourceSize` limit rather than a request budget error. A budgeted cold compilation also charges
+  each replacement to the work allowance before it can reach the next hook or the expression parser.
 
 ## Consequences
 
 - Positions inside a rewritten echo are approximate: tokens past the original echo's end collapse
-  onto that end. A package can give more detail in the message of a callback error.
+  onto that end. The checker uses the mapped field token span and keeps its diagnostics, but does not
+  offer fixes for approximate spans. A package can give more detail in the message of a callback error.
 - A Blade `Blade::extend` callback is textual, so it also sees `{{{ … }}}` and `@{{ … }}`. The
   conformance case `extensions/echo-source` pairs the two only where they agree.

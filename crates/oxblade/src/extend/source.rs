@@ -7,6 +7,7 @@ use crate::{
     error::{Error, ErrorKind, LimitDiagnostic, Result},
     lexer::{self, DirectiveTable, Lexed, Mode, Token, TokenKind},
     loader::{Loader, Source, charge_source_bytes},
+    parser::EchoOptions,
     region::{hash_field, source_revision},
     span::{FileId, SourceMap, Span},
     syntax::parse_arguments,
@@ -31,8 +32,12 @@ pub(crate) fn compile(
     if !extensions.precompilers.is_empty() {
         text = Cow::Owned(precompile(&text, table, extensions, budget)?);
     }
+    let echo = EchoOptions {
+        callbacks: &extensions.echo_sources,
+        budget,
+    };
     if table.compile_config.templates().is_empty() {
-        return compile_plain(loader, source, sources, &text, table);
+        return compile_plain(loader, source, sources, &text, table, echo);
     }
     let file = sources.next_file_id().ok_or_else(source_limit)?;
     let tokens = match checked_lex(file, &text, table) {
@@ -46,8 +51,9 @@ pub(crate) fn compile(
         matches!(&token.kind, TokenKind::Directive(DirectiveName::Custom(name), _)
             if table.compile_config.templates().contains_key(name))
     }) {
-        return compile_plain(loader, source, sources, &text, table);
+        return compile_plain(loader, source, sources, &text, table, echo);
     }
+    let authored_end = authored_end(source, &text);
     let mut expansion = Expansion {
         table,
         text: text.into_owned(),
@@ -70,9 +76,11 @@ pub(crate) fn compile(
     if table.has_regions() {
         sources.map_generated(file, expansion.mapping);
     }
-    compile_prepared(loader, &prepared, file, table, Some(input), || {
-        Program::compile_tokens(file, &prepared.text, table, &tokens)
-    })
+    let program = compile_prepared(loader, &prepared, file, table, Some(input), || {
+        Program::compile_tokens(file, &prepared.text, table, &tokens, echo)
+    })?;
+    sources.set_edit_source(file, authored_end, &program.rewritten_echoes);
+    Ok(program)
 }
 
 fn compile_plain(
@@ -81,6 +89,7 @@ fn compile_plain(
     sources: &mut SourceMap,
     text: &str,
     table: &DirectiveTable,
+    echo: EchoOptions<'_>,
 ) -> Result<Arc<Program>> {
     let input = table
         .has_regions()
@@ -93,9 +102,19 @@ fn compile_plain(
         transformed = Source::new(&source.name, text);
         &transformed
     };
-    compile_prepared(loader, prepared, file, table, input, || {
-        Program::compile(file, text, table)
-    })
+    let program = compile_prepared(loader, prepared, file, table, input, || {
+        Program::compile_with_echo_sources(file, text, table, echo)
+    })?;
+    sources.set_edit_source(file, authored_end(source, text), &program.rewritten_echoes);
+    Ok(program)
+}
+
+fn authored_end(source: &Source, prepared: &str) -> Option<u32> {
+    if source.text.as_ref() == prepared {
+        u32::try_from(prepared.len()).ok()
+    } else {
+        None
+    }
 }
 
 pub(crate) fn compile_program(
@@ -103,12 +122,13 @@ pub(crate) fn compile_program(
     source: &Source,
     file: FileId,
     table: &DirectiveTable,
+    echo: EchoOptions<'_>,
 ) -> Result<Arc<Program>> {
     let input = table
         .has_regions()
         .then(|| compile_input(source, &source.text, None));
     compile_prepared(loader, source, file, table, input, || {
-        Program::compile(file, &source.text, table)
+        Program::compile_with_echo_sources(file, &source.text, table, echo)
     })
 }
 
