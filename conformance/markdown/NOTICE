@@ -1,0 +1,22 @@
+Markdown differential fixture data
+
+inputs.json contains package regression inputs and adapted examples from:
+
+- CommonMark Spec 0.31.2 by John MacFarlane, https://spec.commonmark.org/0.31.2/
+  Examples from https://spec.commonmark.org/0.31.2/spec.json.
+- GitHub Flavored Markdown Spec 0.29 by GitHub, https://github.github.com/gfm/
+  Table examples from https://github.com/github/cmark-gfm/blob/0.29.0.gfm.13/test/spec.txt.
+
+Both specifications are licensed under Creative Commons Attribution-ShareAlike
+4.0 International, https://creativecommons.org/licenses/by-sa/4.0/. The examples
+were extracted into JSON, combined with original inputs, and deduplicated.
+The fixture data (inputs.json, laravel.json, and known-differences.json) is
+distributed under CC BY-SA 4.0. This does not change the license of the code.
+
+Regenerate Laravel bytes with PHP 8.4 and Composer's pinned oracle dependencies:
+  php8.4 conformance/markdown/generate.php
+Use --check to verify without updating the fixture.
+
+known-differences.json locks existing discrepancies byte-for-byte. The
+pending_format_0_1_5 entries require the Laravel bytes once the workspace's
+laravel-rust-format-core lock reaches 0.1.5.

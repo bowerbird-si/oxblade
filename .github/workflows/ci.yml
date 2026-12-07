@@ -38,6 +38,7 @@ jobs:
         shell: bash
         run: conformance/generate.sh --check placeholder-tokens | grep -Fx '7 cases, 5 documented adjustments, 0 failures'
       - run: php conformance/translate/generate.php --check
+      - run: php conformance/markdown/generate.php --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo run --locked -p oxblade-conformance --features render -- --check
       - name: Check the corpus with an unused region registration

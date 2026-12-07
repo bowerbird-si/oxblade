@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write;
 
 use comrak::html::ChildRendering;
@@ -17,7 +18,21 @@ pub fn parse_markdown(input: &str) -> String {
     options.render.r#unsafe = true;
 
     let arena = Arena::new();
-    let document = parse_document(&arena, input, &options);
+    let input = if input.contains('\r') {
+        Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(input)
+    };
+    let document = parse_document(&arena, &input, &options);
+    let corrected = if input.contains(r"\\|") {
+        normalize_table_pipes(&input, document)
+    } else {
+        None
+    };
+    let corrected_arena = Arena::new();
+    let document = corrected.as_deref().map_or(document, |source| {
+        parse_document(&corrected_arena, source, &options)
+    });
     let mut html = String::new();
     // Writing to a String is infallible.
     let _ = MailFormatter::format_document(document, &options, &mut html);
@@ -25,6 +40,48 @@ pub fn parse_markdown(input: &str) -> String {
         html.push('\n');
     }
     html
+}
+
+// League treats a pipe as escaped even after an even run of backslashes.
+// In table source, make that run odd so Comrak consumes the escape while
+// keeping the same inline text. Only rewrite lines already parsed as rows.
+fn normalize_table_pipes(input: &str, document: comrak::nodes::Node<'_>) -> Option<String> {
+    let mut rows = document.descendants().filter_map(|node| {
+        let data = node.data();
+        matches!(data.value, NodeValue::TableRow(_)).then_some(data.sourcepos.start.line)
+    });
+    let mut next_row = rows.next()?;
+    let mut corrected = String::new();
+    let mut offset = 0;
+    let mut copied = 0;
+    for (index, line) in input.split_inclusive('\n').enumerate() {
+        let line_number = index + 1;
+        if line_number == next_row {
+            let mut backslashes = 0usize;
+            for (column, byte) in line.bytes().enumerate() {
+                if byte == b'\\' {
+                    backslashes += 1;
+                    continue;
+                }
+                if byte == b'|' && backslashes != 0 && backslashes.is_multiple_of(2) {
+                    let escape = offset + column - 1;
+                    corrected.push_str(&input[copied..escape]);
+                    copied = escape + 1;
+                }
+                backslashes = 0;
+            }
+            let Some(row) = rows.find(|&row| row > line_number) else {
+                break;
+            };
+            next_row = row;
+        }
+        offset += line.len();
+    }
+    if copied == 0 {
+        return None;
+    }
+    corrected.push_str(&input[copied..]);
+    Some(corrected)
 }
 
 create_formatter!(MailFormatter, {

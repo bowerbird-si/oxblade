@@ -26,6 +26,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Fixed
 
+- Markdown mail no longer leaves an extra backslash before a literal pipe in
+  table-cell text, and normalizes raw HTML line endings to LF like Laravel.
+
 - `oxblade-location-N` was an internal namespace for Blade fallback locations.
   Neither overrides under `resources/views/vendor/oxblade-location-N` nor explicit
   `oxblade-location-N::` view names resolve as fallbacks any more. Use unqualified

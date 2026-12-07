@@ -2,6 +2,10 @@
 use oxblade::formatting::{function, function_with_clock, method, property};
 use oxblade::value::{Arg, Value};
 
+#[cfg(feature = "markdown")]
+#[path = "../../../conformance/markdown/check.rs"]
+mod markdown_corpus;
+
 fn call<'a>(name: &str, values: Vec<Value<'a>>) -> Value<'a> {
     function(name, values.into_iter().map(Arg::Value).collect())
         .unwrap_or_else(|| panic!("missing formatting function {name}"))
@@ -760,6 +764,18 @@ fn markdown_formats_block_and_inline_markup() {
             expected,
         );
         assert_text(invoke(&str("**bold**"), name, vec![]), expected);
+    }
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+fn markdown_helpers_match_laravel_differential() {
+    for helper in ["markdown", "inline_markdown"] {
+        let name = format!("str::{helper}");
+        markdown_corpus::check(helper, |input| match call(&name, vec![str(input)]) {
+            Value::Str(value) => value.to_string(),
+            other => panic!("expected Markdown text, got {other:?}"),
+        });
     }
 }
 
