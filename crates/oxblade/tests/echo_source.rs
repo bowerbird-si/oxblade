@@ -33,6 +33,31 @@ fn the_public_directive_table_retains_its_auto_traits() {
 }
 
 #[test]
+fn downstream_code_can_construct_and_match_the_original_field_variant() {
+    use oxblade::ast::{Expr, ExprKind, Literal};
+
+    let field = ExprKind::Field {
+        receiver: Box::new(Expr {
+            span: Span::default(),
+            kind: ExprKind::Literal(Literal::Null),
+        }),
+        name: "field".into(),
+        optional: true,
+    };
+    let ExprKind::Field {
+        receiver,
+        name,
+        optional,
+    } = field
+    else {
+        unreachable!();
+    };
+    assert!(matches!(receiver.kind, ExprKind::Literal(Literal::Null)));
+    assert_eq!(name, "field");
+    assert!(optional);
+}
+
+#[test]
 fn rewrites_escaped_echoes_in_text_and_component_attributes() {
     let loader = MemoryLoader::new()
         .view("components.card", "[{{ title }}]")
@@ -149,26 +174,52 @@ fn rewritten_spans_use_utf8_boundaries_in_the_original_echo() {
 
 #[test]
 fn a_rewritten_field_diagnostic_points_to_the_mapped_name_token() {
-    let source = Source::new("view.blade.html", "pré\n{{x}}");
-    let env = Environment::builder(MemoryLoader::new())
-        .echo_source(ECHO, |_| Ok(Some("'s'.missing".to_owned())))
-        .build();
-    let mut sources = SourceMap::new();
-    let parsed = env.parse_source(&source, &mut sources).unwrap();
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let registry = Default::default();
-    let report = Checker::new(&registry, &sources, &()).check(&parsed.template, &Scope::new());
-    let diagnostic = report
-        .diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.code == "unknown-field")
-        .unwrap();
-    assert_eq!(diagnostic.span, Span::new(FileId(0), 8, 8));
-    let location = sources.location(diagnostic.span).unwrap();
-    assert_eq!(
-        (location.name, location.line, location.column),
-        ("view.blade.html", 2, 4)
-    );
+    for (authored, replacement, expected_span, column) in [
+        ("pré\n{{x}}", "'s'.missing", (8, 8), 4),
+        (
+            "pré\n{{FIELD_WITH_PADDING_HERE}}",
+            "('s'.missing)",
+            (12, 19),
+            8,
+        ),
+    ] {
+        for use_loader_cache in [false, true] {
+            let source = Source::new("view.blade.html", authored);
+            let builder = Environment::builder(CachingLoader::default())
+                .echo_source(ECHO, move |_| Ok(Some(replacement.to_owned())));
+            let builder = if use_loader_cache {
+                builder.prepare_source_with_registration(
+                    Registration::new("example.identity", "1"),
+                    str::to_owned,
+                )
+            } else {
+                builder
+            };
+            let env = builder.build();
+            for _ in 0..2 {
+                let mut sources = SourceMap::new();
+                let parsed = env.parse_source(&source, &mut sources).unwrap();
+                assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+                let registry = Default::default();
+                let report =
+                    Checker::new(&registry, &sources, &()).check(&parsed.template, &Scope::new());
+                let diagnostic = report
+                    .diagnostics
+                    .iter()
+                    .find(|diagnostic| diagnostic.code == "unknown-field")
+                    .unwrap();
+                assert_eq!(
+                    diagnostic.span,
+                    Span::new(FileId(0), expected_span.0, expected_span.1)
+                );
+                let location = sources.location(diagnostic.span).unwrap();
+                assert_eq!(
+                    (location.name, location.line, location.column),
+                    ("view.blade.html", 2, column)
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -93,7 +93,7 @@ impl<L: Loader> Environment<L> {
         let file = sources
             .add(&source.name, source.text.as_ref())
             .ok_or_else(|| LimitDiagnostic::ViewSourceSize.error(None))?;
-        let (parsed, rewritten) = parser::parse_with_echo_sources(
+        let (parsed, echo_spans) = parser::parse_with_echo_sources(
             file,
             &source.text,
             &self.directives,
@@ -102,7 +102,7 @@ impl<L: Loader> Environment<L> {
                 budget: None,
             },
         );
-        sources.set_edit_source(file, Some(parsed.template.span.end), &rewritten);
+        sources.set_edit_source(file, Some(parsed.template.span.end), echo_spans);
         Ok(parsed)
     }
 

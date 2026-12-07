@@ -79,7 +79,7 @@ pub(crate) fn compile(
     let program = compile_prepared(loader, &prepared, file, table, Some(input), || {
         Program::compile_tokens(file, &prepared.text, table, &tokens, echo)
     })?;
-    sources.set_edit_source(file, authored_end, &program.rewritten_echoes);
+    sources.set_edit_source(file, authored_end, program.echo_spans.clone());
     Ok(program)
 }
 
@@ -105,7 +105,7 @@ fn compile_plain(
     let program = compile_prepared(loader, prepared, file, table, input, || {
         Program::compile_with_echo_sources(file, text, table, echo)
     })?;
-    sources.set_edit_source(file, authored_end(source, text), &program.rewritten_echoes);
+    sources.set_edit_source(file, authored_end(source, text), program.echo_spans.clone());
     Ok(program)
 }
 

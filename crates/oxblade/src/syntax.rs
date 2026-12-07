@@ -4,7 +4,7 @@ use crate::{
     ast::*,
     error::{Error, ErrorKind, Result},
     lexer::{comment_end, quoted_end},
-    span::Span,
+    span::{EchoSpans, Span},
 };
 use std::borrow::Cow;
 
@@ -48,10 +48,16 @@ pub(crate) fn echo_source_text(source: &str, span: Span) -> Result<Cow<'_, str>>
 }
 
 /// Parses the source an echo transform returned. Every position it reports lies inside the echo.
-pub(crate) fn parse_echo_source(text: &str, source: &str, span: Span) -> Result<Expr> {
+pub(crate) fn parse_echo_source(
+    text: &str,
+    source: &str,
+    span: Span,
+    echo_spans: &mut EchoSpans,
+) -> Result<Expr> {
     let original = echo_text(source, span)?;
     let relative = Span::new(span.file, 0, span.end - span.start);
     let mut parser = Parser::new(text, relative, None);
+    parser.echo_spans = Some(echo_spans);
     let map_offset = |offset: u32| {
         let clamped = (offset as usize).min(original.len());
         span.start + original.floor_char_boundary(clamped) as u32
@@ -367,6 +373,7 @@ struct Parser<'a, 'e> {
     at: usize,
     depth: usize,
     errors: Option<&'e mut Vec<Error>>,
+    echo_spans: Option<&'e mut EchoSpans>,
 }
 
 const MAX_DEPTH: usize = 96;
@@ -379,6 +386,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             at: 0,
             depth: 0,
             errors,
+            echo_spans: None,
         }
     }
 
@@ -596,7 +604,13 @@ impl<'a, 'e> Parser<'a, 'e> {
             items.extend(self.sequence(")", |parser| parser.expr(0))?);
             Ok(self.expression(start, ExprKind::Tuple(items)))
         } else {
-            first.span = start.cover(self.expect(")")?.span);
+            let grouped = start.cover(self.expect(")")?.span);
+            if let ExprKind::Field { receiver, .. } = &first.kind
+                && let Some(echo_spans) = &mut self.echo_spans
+            {
+                echo_spans.widen_field(first.span, grouped, receiver.span);
+            }
+            first.span = grouped;
             Ok(first)
         }
     }
@@ -702,10 +716,13 @@ impl<'a, 'e> Parser<'a, 'e> {
                             args: self.call_args()?,
                         }
                     } else {
+                        let name_span = self.previous();
+                        if let Some(echo_spans) = &mut self.echo_spans {
+                            echo_spans.record_field(start.cover(name_span), start, name_span);
+                        }
                         ExprKind::Field {
                             receiver,
                             name,
-                            name_span: self.previous(),
                             optional,
                         }
                     }

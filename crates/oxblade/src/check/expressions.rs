@@ -99,13 +99,23 @@ impl Run<'_, '_> {
             ExprKind::Field {
                 receiver,
                 name,
-                name_span,
                 optional,
             } => {
                 let ty = self.expression(receiver, env, guard || *optional);
                 let may_be_missing = self.potentially_missing(&ty);
                 let base = self.access_receiver(&ty, receiver.span, guard || *optional, false);
-                let ty = self.read_field(&base, name, *name_span, guard || *optional);
+                let name_span = self
+                    .config
+                    .sources
+                    .rewritten_field_name(span, receiver.span)
+                    .unwrap_or_else(|| {
+                        Span::new(
+                            span.file,
+                            span.end.saturating_sub(name.len() as u32),
+                            span.end,
+                        )
+                    });
+                let ty = self.read_field(&base, name, name_span, guard || *optional);
                 if *optional || guard && may_be_missing {
                     ty.optional()
                 } else {

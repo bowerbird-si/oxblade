@@ -79,7 +79,6 @@ limit_diagnostics! {
     ComponentDepth => Depth: "component render depth limit exceeded",
     ViewSourceSize => SourceSize: "view source exceeds span limits",
     TemplateSourceSize => SourceSize: "template exceeds the span size limit",
-    EchoSource => SourceSize: "echo source transform exceeds 8 MiB",
     DirectiveDepth => DirectiveExpansion: "template directive expansion depth exceeded",
     DirectiveSize => DirectiveExpansion: "template directive expansion exceeds 8 MiB",
     BlockNesting => NestingDepth: "render block nesting limit exceeded",
@@ -102,6 +101,14 @@ limit_diagnostics! {
     PcreHeap => "PCRE2: error matching: heap limit exceeded",
 }
 
+// Keep implementation-only diagnostics out of the exhaustive public enum.
+const ECHO_SOURCE_LIMIT: (&str, LimitKind) =
+    ("echo source transform exceeds 8 MiB", LimitKind::SourceSize);
+
+pub(crate) fn echo_source_limit(span: Span) -> Error {
+    Error::new(ErrorKind::Limit, ECHO_SOURCE_LIMIT.0, span)
+}
+
 impl LimitDiagnostic {
     /// Constructs the diagnostic with its canonical message and the supplied span.
     #[doc(hidden)]
@@ -114,15 +121,17 @@ pub(super) fn classify(message: &str) -> Option<LimitKind> {
     let message = message.trim_start_matches(INVALID_VIEW_DATA_PREFIX);
     // A view name or source path may itself contain the location separator.
     // Accept a split only when both the diagnostic and the location are valid.
-    let diagnostic = lookup(message).or_else(|| {
+    lookup(message).or_else(|| {
         let path = located_path_prefix(message)?;
         path.match_indices(LOCATION_PREFIX)
             .find_map(|(index, _)| lookup(&message[..index]))
-    })?;
-    Some(diagnostic.kind())
+    })
 }
 
-fn lookup(message: &str) -> Option<LimitDiagnostic> {
+fn lookup(message: &str) -> Option<LimitKind> {
+    if message == ECHO_SOURCE_LIMIT.0 {
+        return Some(ECHO_SOURCE_LIMIT.1);
+    }
     if let Some(context) = message
         .strip_prefix("view '")
         .and_then(|message| message.strip_suffix(LimitDiagnostic::ViewJsonDepth.message()))
@@ -131,9 +140,9 @@ fn lookup(message: &str) -> Option<LimitDiagnostic> {
             || context.ends_with("': could not serialize data")
             || (context.ends_with('\'') && context.contains("': could not serialize override '")))
     {
-        return Some(LimitDiagnostic::ViewJsonDepth);
+        return Some(LimitDiagnostic::ViewJsonDepth.kind());
     }
-    LimitDiagnostic::from_message(message)
+    LimitDiagnostic::from_message(message).map(LimitDiagnostic::kind)
 }
 
 fn located_path_prefix(message: &str) -> Option<&str> {
@@ -161,11 +170,10 @@ fn every_limit_diagnostic_round_trips() {
 #[cfg(test)]
 #[test]
 fn legacy_limit_messages_are_pinned_to_v0_3_3() {
-    // Check the v0.3.3 contract without adding newer diagnostics to its snapshot.
+    // Add changes here only when intentionally changing the diagnostic contract.
     let expected = include_str!("limit-messages-v0.3.3.txt");
     let actual = LimitDiagnostic::ALL
         .iter()
-        .filter(|diagnostic| !matches!(diagnostic, LimitDiagnostic::EchoSource))
         .map(|&diagnostic| format!("{}\t{}\n", diagnostic.name(), diagnostic.message()))
         .collect::<String>();
     assert_eq!(actual, expected);

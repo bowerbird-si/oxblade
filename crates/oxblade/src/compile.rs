@@ -1,5 +1,7 @@
 //! An immutable, source-spanned program for the renderer.
 
+use std::sync::Arc;
+
 mod regions;
 mod slots;
 
@@ -18,7 +20,7 @@ use crate::{
     eval::{FormatPiece, format_pieces},
     lexer::{self, DirectiveTable, Mode, Token, TokenKind},
     parser::{self, EchoOptions, Parsed},
-    span::FileId,
+    span::{EchoSpans, FileId},
 };
 
 pub(crate) const MAX_GENERATED_SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -28,7 +30,7 @@ pub(crate) const MAX_GENERATED_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub struct Program {
     pub(crate) template: Template,
     pub(crate) regions: Regions,
-    pub(crate) rewritten_echoes: Vec<std::ops::Range<u32>>,
+    pub(crate) echo_spans: Option<Arc<EchoSpans>>,
     pub(crate) revision: Option<([u8; 32], [u8; 32])>,
     pub(crate) layout_separator: bool,
     pub(crate) read_only: bool,
@@ -75,7 +77,7 @@ impl Program {
         source: &str,
         directives: &DirectiveTable,
         tokens: &[Token],
-        (mut parsed, rewritten_echoes): (Parsed, Vec<std::ops::Range<u32>>),
+        (mut parsed, echo_spans): (Parsed, Option<Arc<EchoSpans>>),
     ) -> Result<Self> {
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
@@ -95,7 +97,7 @@ impl Program {
             } else {
                 Regions::default()
             },
-            rewritten_echoes,
+            echo_spans,
             revision: None,
             read_only: read_only::nodes(&parsed.template.nodes),
             read_only_layout: read_only::layout(&parsed.template.nodes),

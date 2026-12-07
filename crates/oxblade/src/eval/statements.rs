@@ -237,7 +237,6 @@ impl<'a> Evaluator<'a> {
                 receiver,
                 name,
                 optional: false,
-                ..
             } => {
                 let root = self.place_keys(receiver, keys)?;
                 keys.push(Value::string(name.clone()));

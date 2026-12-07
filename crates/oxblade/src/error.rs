@@ -7,6 +7,7 @@ mod limits;
 
 #[doc(hidden)]
 pub use limits::LimitDiagnostic;
+pub(crate) use limits::echo_source_limit;
 
 const INVALID_VIEW_DATA_PREFIX: &str = "invalid view data: ";
 const LOCATION_PREFIX: &str = " at ";

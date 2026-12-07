@@ -99,8 +99,9 @@ crate root.
   and text so different views with the same diagnostic name retain distinct spans. The environment
   cache also retains the prepared diagnostic file for transformed programs. The parser shares one
   echo rewrite counter across template and component attribute echoes and maps rewritten spans to
-  UTF-8 boundaries in the original echo body. A field access keeps the span of its name token.
-  Cached programs retain the rewritten echo ranges, and the source map excludes those ranges and
+  UTF-8 boundaries in the original echo body. Private source-map metadata keeps the mapped name
+  token of each rewritten field access without changing the AST variant. Cached programs retain
+  this metadata and the rewritten echo ranges. The source map excludes those ranges and
   other generated text from checker fixes. A budgeted cold compilation meters each echo replacement
   before using it. Unidentified closure hooks still run on each render.
 - Custom function directives reuse the call parser's `ExprKind::NamedArgument`. The evaluator

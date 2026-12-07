@@ -1,6 +1,6 @@
 //! Byte spans and source locations.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// Stable index of a source registered in a source map.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -53,6 +53,37 @@ pub struct Location<'a> {
     pub column: usize,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct EchoSpans {
+    pub(crate) rewritten: Vec<Range<u32>>,
+    field_names: HashMap<(Span, Span), Span>,
+}
+
+impl EchoSpans {
+    pub(crate) fn record_field(&mut self, field: Span, receiver: Span, name: Span) {
+        // Keep a source-space key so the lookup survives cloning the compiled AST.
+        // Clamping can give multiple fields the same key; keep both name extents.
+        self.field_names
+            .entry((field, receiver))
+            .and_modify(|previous| *previous = previous.cover(name))
+            .or_insert(name);
+    }
+
+    pub(crate) fn widen_field(&mut self, from: Span, to: Span, receiver: Span) {
+        if let Some(name) = self.field_names.get(&(from, receiver)).copied() {
+            self.record_field(to, receiver, name);
+        }
+    }
+
+    pub(crate) fn shared(mut self) -> Option<Arc<Self>> {
+        if self.rewritten.is_empty() {
+            return None;
+        }
+        self.rewritten.sort_unstable_by_key(|range| range.start);
+        Some(Arc::new(self))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct File {
     name: String,
@@ -60,7 +91,7 @@ pub(crate) struct File {
     lines: Vec<usize>,
     generated: Vec<(Range<u32>, u32)>,
     authored_end: Option<u32>,
-    rewritten_echoes: Vec<Range<u32>>,
+    echo_spans: Option<Arc<EchoSpans>>,
 }
 
 /// Sources with indexed line starts. CRLF counts as one newline.
@@ -100,7 +131,7 @@ impl SourceMap {
             lines,
             generated: Vec::new(),
             authored_end: Some(end),
-            rewritten_echoes: Vec::new(),
+            echo_spans: None,
         }));
         Some(id)
     }
@@ -117,13 +148,12 @@ impl SourceMap {
         &mut self,
         id: FileId,
         authored_end: Option<u32>,
-        rewritten_echoes: &[Range<u32>],
+        echo_spans: Option<Arc<EchoSpans>>,
     ) {
         if let Some(file) = self.files.get_mut(id.0 as usize) {
             let file = Arc::make_mut(file);
             file.authored_end = authored_end;
-            file.rewritten_echoes.clear();
-            file.rewritten_echoes.extend_from_slice(rewritten_echoes);
+            file.echo_spans = echo_spans;
         }
     }
 
@@ -134,7 +164,10 @@ impl SourceMap {
         if span.end > file.authored_end? {
             return None;
         }
-        let echoes = &file.rewritten_echoes;
+        let Some(echo_spans) = &file.echo_spans else {
+            return span.slice(&file.text);
+        };
+        let echoes = &echo_spans.rewritten;
         let first = echoes.partition_point(|range| range.end < span.start);
         if echoes[first..]
             .iter()
@@ -150,6 +183,16 @@ impl SourceMap {
             return None;
         }
         span.slice(&file.text)
+    }
+
+    pub(crate) fn rewritten_field_name(&self, field: Span, receiver: Span) -> Option<Span> {
+        self.files
+            .get(field.file.0 as usize)?
+            .echo_spans
+            .as_ref()?
+            .field_names
+            .get(&(field, receiver))
+            .copied()
     }
 
     pub(crate) fn file(&self, id: FileId) -> Option<&Arc<File>> {
