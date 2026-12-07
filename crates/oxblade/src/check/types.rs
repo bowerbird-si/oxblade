@@ -699,7 +699,14 @@ impl Run<'_, '_> {
             (Ty::Option(actual), Ty::Option(expected)) => self.fits_inner(actual, expected, seen),
             (actual, Ty::Option(expected)) => self.fits_inner(actual, expected, seen),
             (Ty::String | Ty::Int | Ty::Float | Ty::Null, Ty::Text) => true,
-            (Ty::Translation, Ty::String | Ty::Text | Ty::List(..) | Ty::Map(..)) => true,
+            (Ty::Translation, Ty::String | Ty::Text) => true,
+            (Ty::Translation, Ty::List(inner, None)) => {
+                self.fits_inner(&Ty::Translation, inner, seen)
+            }
+            (Ty::Translation, Ty::Map(key, value)) => {
+                self.fits_inner(&Ty::String, key, seen)
+                    && self.fits_inner(&Ty::Translation, value, seen)
+            }
             (Ty::Option(inner), Ty::Text) => self.fits_inner(inner, &Ty::Text, seen),
             (Ty::ListLiteral(values), Ty::List(inner, len)) => {
                 len.is_none_or(|len| len == values.len())
@@ -737,6 +744,17 @@ impl Run<'_, '_> {
 
     pub(super) fn same(&self, a: &Ty, b: &Ty) -> bool {
         self.fits(a, b) && self.fits(b, a)
+    }
+
+    pub(super) fn comparable(&self, a: &Ty, b: &Ty) -> bool {
+        if self.same(a, b) {
+            return true;
+        }
+        match (self.resolve(a), self.resolve(b)) {
+            (Ty::Translation, Ty::String) | (Ty::String, Ty::Translation) => true,
+            (Ty::Option(a), Ty::Option(b)) => self.comparable(&a, &b),
+            _ => false,
+        }
     }
 
     pub(super) fn annotation(&self, text: &str) -> Option<Ty> {

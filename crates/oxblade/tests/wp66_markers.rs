@@ -1381,10 +1381,9 @@ fn typed_assembler_preserves_site_order_and_php_close_boundaries() -> Result<()>
         MemoryLoader::new()
             .view("adjacent", "@if(false)X @endif")
             .view("interrupted", "@if(false)X @endif{{ '' }}")
-            .view(
-                "region",
-                "@piece()@if(false)X @endif{{-- seam --}}@endpiece",
-            ),
+            // Blade strips comments before statements, so a comment cannot separate `@endif` from
+            // `@endpiece`; a trailing CR separates `@endpiece` and leaves `CloseTail::Lf` for `\n`.
+            .view("region", "@piece()@if(false)X @endif\r@endpiece"),
     )
     .structural_instrumentation(registration())?
     .region_fn(

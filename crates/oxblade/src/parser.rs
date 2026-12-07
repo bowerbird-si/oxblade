@@ -11,6 +11,7 @@ use crate::{
     syntax,
 };
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -839,13 +840,12 @@ impl Parser<'_> {
             let prefix = slot.then(|| space(span.file, span.end));
             body = self.nodes_with_prefix(stops.clone(), prefix);
             if let Some(close) = self.end(&stops, span) {
-                if !self
-                    .text(match close.kind {
-                        TokenKind::Tag(ref tag) => tag.attributes,
-                        _ => close.span,
-                    })
-                    .trim()
-                    .is_empty()
+                if !lexer::strip_closed_comments(self.text(match close.kind {
+                    TokenKind::Tag(ref tag) => tag.attributes,
+                    _ => close.span,
+                }))
+                .trim()
+                .is_empty()
                 {
                     self.error(close.span, "closing component tags cannot have attributes");
                 }
@@ -952,7 +952,13 @@ fn block(name: &D, raw: Option<&str>) -> Option<(BlockKind, D, Bounds)> {
         D::Component => (B::Component, D::Endcomponent, (1, 2)),
         D::ComponentFirst => (B::ComponentFirst, D::Endcomponentfirst, (1, 2)),
         D::Slot => (B::Slot, D::Endslot, (1, 3)),
-        D::Lang if raw.is_none_or(|raw| raw.trim_start().starts_with(['{', '['])) => {
+        D::Lang
+            if raw.is_none_or(|raw| {
+                lexer::strip_closed_comments(raw)
+                    .trim_start()
+                    .starts_with(['{', '['])
+            }) =>
+        {
             (B::Lang, D::Endlang, (0, 1))
         }
         _ => return None,
@@ -1112,12 +1118,75 @@ impl EchoTransforms<'_> {
     }
 }
 
+struct CommentMap {
+    removed: Vec<(usize, usize)>,
+}
+
+impl CommentMap {
+    fn strip(text: &str) -> (Cow<'_, str>, Self) {
+        let Some(mut comment) = text.find("{{--") else {
+            return (
+                Cow::Borrowed(text),
+                Self {
+                    removed: Vec::new(),
+                },
+            );
+        };
+        let mut compact = String::with_capacity(text.len());
+        let mut removed = Vec::new();
+        let mut copied = 0;
+        let mut cumulative = 0;
+        while let Some(close) = text[comment + 4..].find("--}}") {
+            let end = comment + 4 + close + 4;
+            compact.push_str(&text[copied..comment]);
+            cumulative += end - comment;
+            removed.push((compact.len(), cumulative));
+            copied = end;
+            let Some(next) = text[copied..].find("{{--") else {
+                break;
+            };
+            comment = copied + next;
+        }
+        if removed.is_empty() {
+            return (Cow::Borrowed(text), Self { removed });
+        }
+        compact.push_str(&text[copied..]);
+        (Cow::Owned(compact), Self { removed })
+    }
+
+    fn to_orig_start(&self, compact: usize) -> usize {
+        if self.removed.is_empty() {
+            return compact;
+        }
+        let index = self
+            .removed
+            .partition_point(|&(position, _)| position <= compact);
+        compact
+            + index
+                .checked_sub(1)
+                .map_or(0, |index| self.removed[index].1)
+    }
+
+    fn to_orig_end(&self, compact: usize) -> usize {
+        if self.removed.is_empty() {
+            return compact;
+        }
+        let index = self
+            .removed
+            .partition_point(|&(position, _)| position < compact);
+        compact
+            + index
+                .checked_sub(1)
+                .map_or(0, |index| self.removed[index].1)
+    }
+}
+
 fn attributes<'a>(
     source: &'a str,
     span: Span,
     echo_sources: &mut EchoTransforms<'a>,
 ) -> (Vec<ComponentAttr>, Vec<Error>) {
-    let Some(text) = span.slice(source) else {
+    let Some(raw_text) = span.slice(source) else {
         return (
             Vec::new(),
             vec![Error::new(
@@ -1127,10 +1196,13 @@ fn attributes<'a>(
             )],
         );
     };
+    let (compact, comments) = CommentMap::strip(raw_text);
+    let text = compact.as_ref();
     let mut parser = Attributes {
         source,
         span,
         text,
+        comments,
         at: 0,
         errors: Vec::new(),
         echo_sources,
@@ -1155,22 +1227,32 @@ fn attributes<'a>(
     (attrs, parser.errors)
 }
 
-struct Attributes<'a, 'b> {
-    source: &'a str,
+struct Attributes<'src, 'text, 'echo> {
+    source: &'src str,
     span: Span,
-    text: &'a str,
+    text: &'text str,
+    comments: CommentMap,
     at: usize,
     errors: Vec<Error>,
-    echo_sources: &'b mut EchoTransforms<'a>,
+    echo_sources: &'echo mut EchoTransforms<'src>,
 }
 
-impl Attributes<'_, '_> {
+impl Attributes<'_, '_, '_> {
     fn span(&self, start: usize, end: usize) -> Span {
-        Span::new(
-            self.span.file,
-            self.span.start + start as u32,
-            self.span.start + end as u32,
-        )
+        if start == end {
+            let at = self.comments.to_orig_end(start);
+            Span::new(
+                self.span.file,
+                self.span.start + at as u32,
+                self.span.start + at as u32,
+            )
+        } else {
+            Span::new(
+                self.span.file,
+                self.span.start + self.comments.to_orig_start(start) as u32,
+                self.span.start + self.comments.to_orig_end(end) as u32,
+            )
+        }
     }
 
     fn skip_spaces(&mut self) {
@@ -1187,12 +1269,6 @@ impl Attributes<'_, '_> {
     fn attribute(&mut self) -> Result<Option<ComponentAttrKind>> {
         let start = self.at;
         let rest = &self.text[start..];
-        if rest.starts_with("{{--")
-            && let Some(close) = rest.find("--}}")
-        {
-            self.at += close + 4;
-            return Ok(None);
-        }
         if let Some((_, open, close)) = lexer::echo_delimiters(rest.as_bytes()) {
             let body = start + open;
             let end =
@@ -1278,13 +1354,13 @@ impl Attributes<'_, '_> {
             }
             ComponentAttrKind::Shorthand(shorthand.to_owned())
         } else if name.starts_with("::") {
-            let parts = value.map(|value| self.parts(value));
+            let parts = value.map(|(val_start, val_end)| self.parts(val_start, val_end));
             ComponentAttrKind::Escaped {
                 name: name[1..].to_owned(),
                 parts,
             }
         } else if let Some(name) = name.strip_prefix(':') {
-            let value = value.ok_or_else(|| {
+            let (val_start, val_end) = value.ok_or_else(|| {
                 Error::new(
                     ErrorKind::Parse,
                     "bound attribute requires a value",
@@ -1293,12 +1369,12 @@ impl Attributes<'_, '_> {
             })?;
             ComponentAttrKind::Bound {
                 name: name.to_owned(),
-                value: syntax::parse_expression(self.source, value)?,
+                value: syntax::parse_expression(self.source, self.span(val_start, val_end))?,
             }
-        } else if let Some(value) = value {
+        } else if let Some((val_start, val_end)) = value {
             ComponentAttrKind::Literal {
                 name: name.to_owned(),
-                parts: self.parts(value),
+                parts: self.parts(val_start, val_end),
             }
         } else {
             ComponentAttrKind::Bare(name.to_owned())
@@ -1306,7 +1382,7 @@ impl Attributes<'_, '_> {
         Ok(Some(kind))
     }
 
-    fn value(&mut self) -> Result<Span> {
+    fn value(&mut self) -> Result<(usize, usize)> {
         let start = self.at;
         let Some(&next) = self.text.as_bytes().get(start) else {
             return Err(Error::new(
@@ -1325,34 +1401,24 @@ impl Attributes<'_, '_> {
                     )
                 })?;
             self.at = end + 1;
-            Ok(self.span(start + 1, end))
+            Ok((start + 1, end))
         } else {
             self.at += self.text[start..]
                 .bytes()
                 .take_while(|byte| !byte.is_ascii_whitespace())
                 .count();
-            Ok(self.span(start, self.at))
+            Ok((start, self.at))
         }
     }
 
-    fn parts(&mut self, value: Span) -> Vec<AttributePart> {
-        let text = value.slice(self.source).unwrap_or_default();
+    fn parts(&mut self, val_start: usize, val_end: usize) -> Vec<AttributePart> {
+        let text = &self.text[val_start..val_end];
         let mut parts = Vec::new();
         let mut start = 0;
         let mut at = 0;
         while at < text.len() {
             let escaped = text.as_bytes()[at] == b'@';
             let marker = at + usize::from(escaped);
-            if text.as_bytes()[at..].starts_with(b"{{--")
-                && let Some(close) = text[at + 4..].find("--}}")
-            {
-                if start < at {
-                    parts.push(AttributePart::Text(text[start..at].to_owned()));
-                }
-                at += close + 8;
-                start = at;
-                continue;
-            }
             if let Some((kind, open, close)) = lexer::echo_delimiters(&text.as_bytes()[marker..]) {
                 let body = marker + open;
                 if let Some(end) = lexer::echo_end(text.as_bytes(), body, close, escaped) {
@@ -1364,11 +1430,7 @@ impl Attributes<'_, '_> {
                     if escaped {
                         parts.push(AttributePart::Text(text[marker..at].to_owned()));
                     } else {
-                        let expr_span = Span::new(
-                            value.file,
-                            value.start + body as u32,
-                            value.start + end as u32,
-                        );
+                        let expr_span = self.span(val_start + body, val_start + end);
                         match self.echo_sources.expression(self.source, kind, expr_span) {
                             Ok(expr) => parts.push(AttributePart::Echo(kind, expr)),
                             Err(error) => self.errors.push(error),
@@ -1376,11 +1438,7 @@ impl Attributes<'_, '_> {
                     }
                     continue;
                 }
-                let span = Span::new(
-                    value.file,
-                    value.start + marker as u32,
-                    value.start + body as u32,
-                );
+                let span = self.span(val_start + marker, val_start + body);
                 self.errors.push(Error::new(
                     ErrorKind::Parse,
                     "unclosed attribute echo",

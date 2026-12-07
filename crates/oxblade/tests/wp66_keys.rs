@@ -1035,7 +1035,7 @@ fn native_key_recipe_bytes_leave_ordinary_html_alone() -> Result<()> {
         ("float-exp-small", "{{ 1e-5 }}", "0.00001"),
         ("float-negative-zero", "{{ -0.0 }}", "-0"),
         ("backslashes", r"a\\b", r"a\\b"),
-        ("comment-echo", "{{{--c--}}{ 'v' }}", "{{ 'v' }}"),
+        ("comment-echo", "{{{--c--}}{ 'v' }}", "v"),
     ] {
         let source = format!(r#"<i wire:key="{recipe}"></i>@mount"#);
         let final_frames = native[case]["frames"][0].clone();
@@ -1060,7 +1060,10 @@ fn native_key_recipe_bytes_leave_ordinary_html_alone() -> Result<()> {
         let html = env.response_layers("page", [], &request(flags), None)?;
         assert_eq!(html, env.render("page", Default::default())?, "{case}");
         assert_eq!(html, format!(r#"<i wire:key="{stock}"></i>"#), "{case}");
-        if matches!(case, "backslashes" | "verbatim" | "null" | "int") {
+        if matches!(
+            case,
+            "backslashes" | "verbatim" | "null" | "int" | "comment-echo"
+        ) {
             assert_eq!(Some(html.as_str()), native[case]["html"].as_str());
         }
         assert_eq!(assignments.load(Ordering::Relaxed), 1, "{case}");
@@ -1500,5 +1503,55 @@ fn relocated_loop_opener_with_comment_bearing_prior_does_not_overshoot_destinati
         .build();
     let on = env.response_layers("page", [], &request(flags()), None)?;
     assert!(on.ends_with("Y "), "unexpected true-case output: {on:?}");
+    Ok(())
+}
+
+#[test]
+fn smart_keys_trim_unicode_echo_whitespace_and_relocated_loops_skip_comment_parens() -> Result<()> {
+    let mut data = ValueMap::new();
+    data.insert("id".into(), Value::string("k1"));
+    data.insert(
+        "items".into(),
+        Value::List(vec![Value::Int(1), Value::Int(2)]),
+    );
+
+    // U+200B and U+FEFF inside wire:key echoes must parse just like parse_echo_expression.
+    let key_template = "<div><span wire:key=\"{{\u{200b}id\u{200b}}}\">a</span><span wire:key=\"{{\u{feff}id\u{feff}}}\">b</span></div>";
+    let env = Environment::builder(MemoryLoader::new().view("page", key_template))
+        .structural_instrumentation(registration())?
+        .build();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let out = env.response_layers(
+        "page",
+        [data.clone()],
+        &request(flags().observe({
+            let observed = observed.clone();
+            move |event| {
+                if let StructuralEvent::Attribute {
+                    value: ObservedAttribute::Text { value, .. },
+                    ..
+                } = event
+                {
+                    observed.lock().unwrap().push(value.to_owned());
+                }
+            }
+        })),
+        None,
+    )?;
+    assert_eq!(
+        out,
+        "<div><span wire:key=\"k1\">a</span><span wire:key=\"k1\">b</span></div>"
+    );
+    assert_eq!(*observed.lock().unwrap(), ["k1", "k1"]);
+
+    // Relocated loop opener with a comment containing `(` inside the directive name must not
+    // mis-slice the argument span in compile/structural.rs.
+    let relocated =
+        "X@fore{{-- ( --}}ach(i in items) @fore{{-- ( --}}ach(i in items){{ i }}@endforeach";
+    let env = Environment::builder(MemoryLoader::new().view("page", relocated))
+        .structural_instrumentation(registration())?
+        .build();
+    let on = env.response_layers("page", [data], &request(flags()), None)?;
+    assert_eq!(on, "X @foreach(i in items)1 @foreach(i in items)2");
     Ok(())
 }

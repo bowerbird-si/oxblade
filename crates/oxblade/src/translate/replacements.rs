@@ -44,22 +44,49 @@ pub(super) fn make_with_count<'l>(
     replace_all(line, replace.iter().copied().chain(count), max_bytes, work)
 }
 
-fn replace_all<'l, 'r>(
-    line: &'l str,
-    replace: impl Iterator<Item = (&'r str, &'r str)>,
-    max_bytes: Option<usize>,
-    work: Option<&RenderBudget>,
-) -> Result<Cow<'l, str>> {
-    let max_states = max_bytes.map_or(usize::MAX, |bytes| {
-        bytes.clamp(MIN_MATCHER_STATES, MAX_MATCHER_STATES)
-    });
-    let max_bytes = max_bytes.unwrap_or(usize::MAX);
-    charge(work, line.len())?;
-    if !line.contains(':') {
-        check_bytes(line.len(), max_bytes)?;
-        charge(work, line.len())?;
-        return Ok(Cow::Borrowed(line));
+pub(super) struct Compiled<'a> {
+    matcher: Matcher<'a>,
+}
+
+impl<'a> Compiled<'a> {
+    pub(super) fn new(
+        replace: &[(&'a str, &'a str)],
+        max_bytes: Option<usize>,
+        work: Option<&RenderBudget>,
+    ) -> Result<Self> {
+        let max_states = max_states_for(max_bytes);
+        let matcher = build_matcher(replace.iter().copied(), max_states, None, work)?;
+        Ok(Self { matcher })
     }
+
+    pub(super) fn apply<'l>(
+        &self,
+        line: &'l str,
+        max_bytes: usize,
+        work: Option<&RenderBudget>,
+    ) -> Result<Cow<'l, str>> {
+        charge(work, line.len())?;
+        if !line.contains(':') {
+            check_bytes(line.len(), max_bytes)?;
+            charge(work, line.len())?;
+            return Ok(Cow::Borrowed(line));
+        }
+        self.matcher.replace(line, max_bytes, work)
+    }
+}
+
+fn max_states_for(max_bytes: Option<usize>) -> usize {
+    max_bytes.map_or(usize::MAX, |bytes| {
+        bytes.clamp(MIN_MATCHER_STATES, MAX_MATCHER_STATES)
+    })
+}
+
+fn build_matcher<'r>(
+    replace: impl Iterator<Item = (&'r str, &'r str)>,
+    max_states: usize,
+    max_line_len: Option<usize>,
+    work: Option<&RenderBudget>,
+) -> Result<Matcher<'r>> {
     let mut entries = indexmap::IndexMap::new();
     for (key, value) in replace {
         charge(work, 1 + key.len())?;
@@ -76,11 +103,30 @@ fn replace_all<'l, 'r>(
             (upper(key), Replacement::Upper(value)),
             (Cow::Borrowed(key), Replacement::Plain(value)),
         ] {
-            if spelling.len() < line.len() {
+            if max_line_len.is_none_or(|len| spelling.len() < len) {
                 matcher.insert(&spelling, replacement, max_states)?;
             }
         }
     }
+    matcher.link_fallbacks(work)?;
+    Ok(matcher)
+}
+
+fn replace_all<'l, 'r>(
+    line: &'l str,
+    replace: impl Iterator<Item = (&'r str, &'r str)>,
+    max_bytes: Option<usize>,
+    work: Option<&RenderBudget>,
+) -> Result<Cow<'l, str>> {
+    let max_states = max_states_for(max_bytes);
+    let max_bytes = max_bytes.unwrap_or(usize::MAX);
+    charge(work, line.len())?;
+    if !line.contains(':') {
+        check_bytes(line.len(), max_bytes)?;
+        charge(work, line.len())?;
+        return Ok(Cow::Borrowed(line));
+    }
+    let matcher = build_matcher(replace, max_states, Some(line.len()), work)?;
     matcher.replace(line, max_bytes, work)
 }
 
@@ -183,12 +229,11 @@ impl<'a> Matcher<'a> {
     }
 
     fn replace<'l>(
-        mut self,
+        &self,
         line: &'l str,
         max_bytes: usize,
         work: Option<&RenderBudget>,
     ) -> Result<Cow<'l, str>> {
-        self.link_fallbacks(work)?;
         let mut state = 0;
         let mut matches = Vec::new();
         for (start, byte) in line.bytes().enumerate().rev() {

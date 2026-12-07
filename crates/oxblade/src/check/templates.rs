@@ -239,7 +239,7 @@ impl Run<'_, '_> {
                         local.jump_scopes += 1;
                         if let Some(test) = &arm.test {
                             let actual = self.expr(test, &mut local);
-                            if !self.same(&actual, &ty) {
+                            if !self.comparable(&actual, &ty) {
                                 self.require(&actual, &ty, test.span, "switch-type");
                             }
                         }

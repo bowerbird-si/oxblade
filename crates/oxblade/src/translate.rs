@@ -154,24 +154,48 @@ impl From<TranslationLine> for TranslationValue {
     }
 }
 
+impl Drop for TranslationValue {
+    fn drop(&mut self) {
+        let mut stack = Vec::new();
+        let take_children = |value: &mut Self, stack: &mut Vec<Self>| match value {
+            Self::Map(entries) => {
+                let entries = std::mem::take(entries);
+                stack.extend(entries.into_values());
+            }
+            Self::List(items) => {
+                let items = std::mem::take(items);
+                stack.extend(items);
+            }
+            _ => {}
+        };
+        take_children(self, &mut stack);
+        while let Some(mut item) = stack.pop() {
+            take_children(&mut item, &mut stack);
+        }
+    }
+}
+
 impl TranslationValue {
-    pub(crate) fn into_value<'a>(self) -> RuntimeValue<'a> {
-        match self {
-            Self::Text(text) => RuntimeValue::string(text),
-            Self::Trusted(text) => RuntimeValue::html(text),
+    pub(crate) fn into_value<'a>(mut self) -> RuntimeValue<'a> {
+        match &mut self {
+            Self::Text(text) => RuntimeValue::string(std::mem::take(text)),
+            Self::Trusted(text) => RuntimeValue::html(*text),
             Self::Null => RuntimeValue::Null,
-            Self::Bool(value) => RuntimeValue::Bool(value),
-            Self::Int(value) => RuntimeValue::Int(value),
-            Self::Float(value) => RuntimeValue::Float(value),
+            Self::Bool(value) => RuntimeValue::Bool(*value),
+            Self::Int(value) => RuntimeValue::Int(*value),
+            Self::Float(value) => RuntimeValue::Float(*value),
             Self::Map(entries) => RuntimeValue::Map(
-                entries
+                std::mem::take(entries)
                     .into_iter()
                     .map(|(key, value)| (key, value.into_value()))
                     .collect(),
             ),
-            Self::List(items) => {
-                RuntimeValue::List(items.into_iter().map(Self::into_value).collect())
-            }
+            Self::List(items) => RuntimeValue::List(
+                std::mem::take(items)
+                    .into_iter()
+                    .map(Self::into_value)
+                    .collect(),
+            ),
         }
     }
 }
@@ -485,12 +509,15 @@ impl JsonTranslator {
             ResolvedValue::Text(text) => replacements::make(&text, replace, Some(max_bytes), work)
                 .map(|text| TranslationValue::Text(text.into_owned())),
             ResolvedValue::Table(value) => {
+                let matcher = (!replace.is_empty())
+                    .then(|| replacements::Compiled::new(replace, Some(max_bytes), work))
+                    .transpose()?;
                 let mut budget = MaterializeBudget {
                     remaining_bytes: max_bytes,
                     remaining_expansion: max_expansion,
                     work,
                 };
-                materialize_value(value, replace, MAX_OWNED_DATA_DEPTH, &mut budget)
+                materialize_value(value, matcher.as_ref(), MAX_OWNED_DATA_DEPTH, &mut budget)
             }
         }
     }
@@ -704,7 +731,7 @@ impl MaterializeBudget<'_> {
 
 fn materialize_value(
     value: &Value,
-    replace: &[(&str, &str)],
+    replacements: Option<&replacements::Compiled<'_>>,
     remaining_depth: usize,
     budget: &mut MaterializeBudget<'_>,
 ) -> Result<TranslationValue> {
@@ -717,7 +744,7 @@ fn materialize_value(
             let mut map = IndexMap::with_capacity(entries.len());
             for (key, item) in entries {
                 budget.charge_bytes(key.len())?;
-                let value = materialize_value(item, replace, next_depth, budget)?;
+                let value = materialize_value(item, replacements, next_depth, budget)?;
                 map.insert(key.clone(), value);
             }
             Ok(TranslationValue::Map(map))
@@ -729,55 +756,61 @@ fn materialize_value(
             budget.charge_entries(items.len())?;
             let mut list = Vec::with_capacity(items.len());
             for item in items {
-                list.push(materialize_value(item, replace, next_depth, budget)?);
+                list.push(materialize_value(item, replacements, next_depth, budget)?);
             }
             Ok(TranslationValue::List(list))
         }
-        Value::String(text) => {
-            if replace.is_empty() {
+        Value::String(text) => match replacements {
+            None => {
                 budget.charge_bytes(text.len())?;
                 Ok(TranslationValue::Text(text.clone()))
-            } else {
-                let replaced =
-                    replacements::make(text, replace, Some(budget.remaining_bytes), budget.work)?;
+            }
+            Some(compiled) => {
+                let replaced = compiled.apply(text, budget.remaining_bytes, budget.work)?;
                 budget.deduct_bytes(replaced.len())?;
                 Ok(TranslationValue::Text(replaced.into_owned()))
             }
-        }
+        },
         // Laravel's `getLine` runs `array_walk_recursive` + `makeReplacements`. When `$replace` is
         // empty, `makeReplacements` returns leaves unchanged; otherwise `strtr` coerces scalars.
-        Value::Null if replace.is_empty() => {
+        Value::Null => {
             budget.charge_work(1)?;
-            Ok(TranslationValue::Null)
-        }
-        Value::Bool(flag) if replace.is_empty() => {
-            budget.charge_work(1)?;
-            Ok(TranslationValue::Bool(*flag))
-        }
-        Value::Number(number) if replace.is_empty() => {
-            budget.charge_work(1)?;
-            Ok(match number.as_i64() {
-                Some(int) => TranslationValue::Int(int),
-                None => TranslationValue::Float(number.as_f64().unwrap_or(f64::NAN)),
+            Ok(if replacements.is_none() {
+                TranslationValue::Null
+            } else {
+                TranslationValue::Text(String::new())
             })
         }
-        Value::Null | Value::Bool(false) => {
-            budget.charge_work(1)?;
-            Ok(TranslationValue::Text(String::new()))
-        }
-        Value::Bool(true) => {
-            let replaced =
-                replacements::make("1", replace, Some(budget.remaining_bytes), budget.work)?;
-            budget.deduct_bytes(replaced.len())?;
-            Ok(TranslationValue::Text(replaced.into_owned()))
-        }
-        Value::Number(number) => {
-            let text = php::echo(php_number(number));
-            let replaced =
-                replacements::make(&text, replace, Some(budget.remaining_bytes), budget.work)?;
-            budget.deduct_bytes(replaced.len())?;
-            Ok(TranslationValue::Text(replaced.into_owned()))
-        }
+        Value::Bool(flag) => match (flag, replacements) {
+            (_, None) => {
+                budget.charge_work(1)?;
+                Ok(TranslationValue::Bool(*flag))
+            }
+            (false, Some(_)) => {
+                budget.charge_work(1)?;
+                Ok(TranslationValue::Text(String::new()))
+            }
+            (true, Some(compiled)) => {
+                let replaced = compiled.apply("1", budget.remaining_bytes, budget.work)?;
+                budget.deduct_bytes(replaced.len())?;
+                Ok(TranslationValue::Text(replaced.into_owned()))
+            }
+        },
+        Value::Number(number) => match replacements {
+            None => {
+                budget.charge_work(1)?;
+                Ok(match number.as_i64() {
+                    Some(int) => TranslationValue::Int(int),
+                    None => TranslationValue::Float(number.as_f64().unwrap_or(f64::NAN)),
+                })
+            }
+            Some(compiled) => {
+                let text = php::echo(php_number(number));
+                let replaced = compiled.apply(&text, budget.remaining_bytes, budget.work)?;
+                budget.deduct_bytes(replaced.len())?;
+                Ok(TranslationValue::Text(replaced.into_owned()))
+            }
+        },
     }
 }
 
@@ -1340,7 +1373,7 @@ mod tests {
         let nl = translator
             .get_value_for_template("editor", &[("name", "ada")], None, usize::MAX)
             .expect("group map");
-        let TranslationValue::Map(nl_map) = nl else {
+        let TranslationValue::Map(nl_map) = &nl else {
             panic!("expected map, got {nl:?}");
         };
         assert_eq!(
@@ -1362,7 +1395,7 @@ mod tests {
                 usize::MAX,
             )
             .expect("nested map");
-        let TranslationValue::Map(lang_map) = langs else {
+        let TranslationValue::Map(lang_map) = &langs else {
             panic!("expected map, got {langs:?}");
         };
         assert_eq!(
@@ -1379,7 +1412,7 @@ mod tests {
         let raw_nested = translator
             .get_value_for_template("editor.nested", &[], Some("en"), usize::MAX)
             .expect("raw nested map");
-        let TranslationValue::Map(raw) = raw_nested else {
+        let TranslationValue::Map(raw) = &raw_nested else {
             panic!("expected map");
         };
         assert_eq!(raw["count"], TranslationValue::Int(42));
@@ -1392,7 +1425,7 @@ mod tests {
         let replaced_nested = translator
             .get_value_for_template("editor.nested", &[("name", "ada")], Some("en"), usize::MAX)
             .expect("replaced nested map");
-        let TranslationValue::Map(rep) = replaced_nested else {
+        let TranslationValue::Map(rep) = &replaced_nested else {
             panic!("expected map");
         };
         assert_eq!(rep["b"], TranslationValue::Text("EN B ADA".into()));
@@ -1485,5 +1518,86 @@ mod tests {
                 .expect("default forwards Trusted"),
             TranslationValue::Trusted("<b>trusted</b>")
         );
+    }
+
+    #[test]
+    fn deeply_nested_translation_value_drops_iteratively_after_depth_rejection() {
+        struct DeepTranslator {
+            use_map: bool,
+        }
+        impl Translator for DeepTranslator {
+            fn get(&self, key: &str, _: &[(&str, &str)], _: Option<&str>) -> String {
+                key.to_owned()
+            }
+            fn choice(&self, key: &str, _: Number, _: &[(&str, &str)], _: Option<&str>) -> String {
+                key.to_owned()
+            }
+            fn has(&self, _: &str, _: Option<&str>) -> bool {
+                true
+            }
+            fn get_value_for_template(
+                &self,
+                _: &str,
+                _: &[(&str, &str)],
+                _: Option<&str>,
+                _: usize,
+            ) -> Result<TranslationValue> {
+                let mut current = TranslationValue::Text("leaf".into());
+                for _ in 0..50_000 {
+                    current = if self.use_map {
+                        let mut map = IndexMap::with_capacity(1);
+                        map.insert("a".into(), current);
+                        TranslationValue::Map(map)
+                    } else {
+                        TranslationValue::List(vec![current])
+                    };
+                }
+                Ok(current)
+            }
+        }
+
+        for use_map in [false, true] {
+            let err = DeepTranslator { use_map }
+                .get_value_metered("deep", &[], None, usize::MAX, usize::MAX, None)
+                .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Limit);
+            assert_eq!(
+                err.limit_kind(),
+                Some(crate::error::LimitKind::NestingDepth)
+            );
+        }
+    }
+
+    #[test]
+    fn group_replacements_build_matcher_once_with_initial_max_bytes() {
+        use crate::engine::{Limits, RenderBudget};
+
+        // 100 leaves consuming ~1,800 bytes out of a 2,000-byte limit; by the last leaves
+        // remaining_bytes drops below the ~200 matcher states, which would fail if the matcher
+        // were rebuilt per leaf against the shrinking remaining_bytes budget.
+        let mut entries = String::from("{");
+        for i in 0..100 {
+            if i > 0 {
+                entries.push(',');
+            }
+            entries.push_str(&format!("\"k{i:03}\":\"val {i:03} :name\""));
+        }
+        entries.push('}');
+        let translator = with_files(&[("en/big.json", &entries)], "en", None);
+
+        let keys: Vec<String> = (0..40).map(|i| format!("placeholder_{i:02}")).collect();
+        let mut replace: Vec<(&str, &str)> = keys.iter().map(|k| (k.as_str(), "v")).collect();
+        replace.push(("name", "ada"));
+
+        let budget = RenderBudget::new(Limits::default()).with_work_limit(20_000);
+        let value = translator
+            .get_value_metered("big", &replace, None, 2_000, 1_000, Some(&budget))
+            .expect("hoisted matcher succeeds across all 100 leaves");
+        let TranslationValue::Map(map) = &value else {
+            panic!("expected map");
+        };
+        assert_eq!(map.len(), 100);
+        assert_eq!(map["k000"], TranslationValue::Text("val 000 ada".into()));
+        assert_eq!(map["k099"], TranslationValue::Text("val 099 ada".into()));
     }
 }

@@ -877,6 +877,10 @@ impl Run<'_, '_> {
             | Ty::Tuple(_)
             | Ty::Map(..)
             | Ty::Record(_)) => ty,
+            Ty::Translation => union(
+                Ty::list(Ty::Translation),
+                Ty::map(Ty::String, Ty::Translation),
+            ),
             Ty::Null => Ty::list(Ty::Infer),
             Ty::Absent(inner) | Ty::Option(inner) => {
                 union(self.collected(&inner, remaining), Ty::list(Ty::Infer))

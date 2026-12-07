@@ -29,11 +29,13 @@ pub(crate) fn parse_echo_expression(source: &str, span: Span) -> Result<Expr> {
     let trimmed_start = text.trim_start_matches(echo_whitespace);
     let lead = text.len() - trimmed_start.len();
     let trimmed = trimmed_start.trim_end_matches(echo_whitespace);
-    let trimmed_span = Span::new(
-        span.file,
-        span.start + lead as u32,
-        span.start + (lead + trimmed.len()) as u32,
-    );
+    let trimmed_end = span.start + (lead + trimmed.len()) as u32;
+    let end = if removed.is_empty() {
+        trimmed_end
+    } else {
+        account_for_comments(&removed, trimmed_end, false)
+    };
+    let trimmed_span = Span::new(span.file, span.start + lead as u32, end);
     let mut parser = Parser::new(trimmed, trimmed_span, None);
     if !removed.is_empty() {
         remap_comment_tokens(&mut parser.tokens, &removed);
@@ -66,17 +68,17 @@ fn echo_whitespace(c: char) -> bool {
         )
 }
 
+fn account_for_comments(removed: &[(u32, u32)], offset: u32, inclusive: bool) -> u32 {
+    let index = removed
+        .partition_point(|&(position, _)| position < offset || (inclusive && position == offset));
+    offset + index.checked_sub(1).map_or(0, |index| removed[index].1)
+}
+
 fn remap_comment_tokens(tokens: &mut [Token<'_>], removed: &[(u32, u32)]) {
-    let account_for_comments = |offset, inclusive| {
-        let index = removed.partition_point(|&(position, _)| {
-            position < offset || (inclusive && position == offset)
-        });
-        offset + index.checked_sub(1).map_or(0, |index| removed[index].1)
-    };
     for token in tokens {
         if token.kind != Kind::End {
-            token.span.start = account_for_comments(token.span.start, true);
-            token.span.end = account_for_comments(token.span.end, false);
+            token.span.start = account_for_comments(removed, token.span.start, true);
+            token.span.end = account_for_comments(removed, token.span.end, false);
         }
     }
 }
@@ -144,7 +146,15 @@ pub(crate) fn parse_mapped_expression(
     span: Span,
     map: impl Fn(Span) -> Span,
 ) -> Result<Expr> {
-    let mut parser = Parser::new(source, span, None);
+    let trimmed_start = source.trim_start_matches(echo_whitespace);
+    let lead = source.len() - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end_matches(echo_whitespace);
+    let trimmed_span = Span::new(
+        span.file,
+        span.start + lead as u32,
+        span.start + (lead + trimmed.len()) as u32,
+    );
+    let mut parser = Parser::new(trimmed, trimmed_span, None);
     for token in &mut parser.tokens {
         token.span = map(token.span);
     }

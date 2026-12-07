@@ -674,6 +674,14 @@ impl Run<'_, '_> {
                         | BinaryOp::Ge
                 ) {
                     Ty::Bool
+                } else if matches!(op, BinaryOp::Add)
+                    && matches!(
+                        (self.resolve(&a), self.resolve(&b)),
+                        (Ty::Translation, Ty::String | Ty::Translation)
+                            | (Ty::String, Ty::Translation)
+                    )
+                {
+                    Ty::String
                 } else {
                     a
                 }
@@ -683,7 +691,7 @@ impl Run<'_, '_> {
 
     fn operator(&mut self, op: &BinaryOp, a: &Ty, b: &Ty, span: Span) {
         use BinaryOp::*;
-        let matching = self.same(a, b);
+        let matching = self.comparable(a, b);
         let a = self.resolve(a);
         let b = self.resolve(b);
         let valid = match op {
@@ -824,7 +832,10 @@ impl Run<'_, '_> {
             PatternKind::Binding(name) => env.bind(name.clone(), ty.clone(), mutable),
             PatternKind::Wildcard => {}
             PatternKind::Literal(literal) => {
-                self.require(&Ty::literal(literal), ty, pattern.span, "pattern-type")
+                let actual = Ty::literal(literal);
+                if !self.comparable(&actual, ty) {
+                    self.require(&actual, ty, pattern.span, "pattern-type");
+                }
             }
             PatternKind::Path(path) => {
                 let actual = self.name(path, pattern.span, env, false);

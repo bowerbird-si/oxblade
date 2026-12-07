@@ -284,14 +284,22 @@ impl Tag {
         source: &'a str,
         span: Span,
     ) -> Option<Cow<'a, str>> {
-        let start = span.start.checked_add(if self.closing { 2 } else { 1 })?;
+        let start = span.start.checked_add(1)?;
         let raw = Span::new(span.file, start, self.attributes.start).slice(source)?;
-        let name = strip_closed_comments(raw);
+        let stripped = strip_closed_comments(raw);
+        let name = if self.closing {
+            match stripped {
+                Cow::Borrowed(text) => Cow::Borrowed(text.strip_prefix('/')?),
+                Cow::Owned(text) => Cow::Owned(text.strip_prefix('/')?.to_owned()),
+            }
+        } else {
+            stripped
+        };
         (!name.starts_with("x-") && !name.starts_with("x:")).then_some(name)
     }
 }
 
-fn strip_closed_comments(text: &str) -> Cow<'_, str> {
+pub(crate) fn strip_closed_comments(text: &str) -> Cow<'_, str> {
     let Some(mut comment) = text.find("{{--") else {
         return Cow::Borrowed(text);
     };
@@ -511,8 +519,9 @@ impl Lexer<'_> {
             );
             return;
         }
-        // Comments split the escaped text itself: keep those Comment tokens intact and emit the
-        // leading escaped piece (plus a trailing escaped piece if whitespace before `(` is dropped).
+        // Comments split the escaped text itself: keep those Comment tokens intact, emit the
+        // leading escaped piece, and overwrite any non-comment slices (such as component tags
+        // lexed before statements) between comments and up to `span_end`.
         let first_at = self.removed_comments[first_break].compact;
         let first_head = self.orig_span(head_start, first_at);
         self.insert_token(
@@ -524,8 +533,31 @@ impl Lexer<'_> {
             },
             false,
         );
+        for index in first_break..end_break {
+            let removed = self.removed_comments[index];
+            let prev_cumulative = index
+                .checked_sub(1)
+                .map_or(0, |prev| self.removed_comments[prev].cumulative);
+            self.insert_token(
+                removed.compact + prev_cumulative,
+                removed.compact + removed.cumulative,
+                TokenKind::Comment,
+                false,
+            );
+            if index + 1 < end_break {
+                let next_at = self.removed_comments[index + 1].compact;
+                if removed.compact < next_at {
+                    self.insert_token(
+                        self.to_orig_start(removed.compact),
+                        self.to_orig_end(next_at),
+                        TokenKind::Text,
+                        false,
+                    );
+                }
+            }
+        }
+        let last_at = self.removed_comments[end_break - 1].compact;
         if head_end < span_end {
-            let last_at = self.removed_comments[end_break - 1].compact;
             let tail_head = self.orig_span(last_at, head_end);
             self.insert_token(
                 self.to_orig_start(last_at),
@@ -534,6 +566,13 @@ impl Lexer<'_> {
                     head: tail_head,
                     arguments: None,
                 },
+                false,
+            );
+        } else if last_at < span_end {
+            self.insert_token(
+                self.to_orig_start(last_at),
+                self.to_orig_end(span_end),
+                TokenKind::Text,
                 false,
             );
         }
@@ -706,10 +745,37 @@ impl Lexer<'_> {
         Some((end + 1, Some(prefix)))
     }
 
+    fn preceded_by_word(&self, compact_at: usize) -> bool {
+        let Some(&prev) = self
+            .compact_source
+            .as_bytes()
+            .get(compact_at.wrapping_sub(1))
+        else {
+            return false;
+        };
+        if !word(prev) {
+            return false;
+        }
+        if self.mode == Mode::Lossless {
+            return true;
+        }
+        // In template mode, raw blocks (@verbatim/@php/@code) are stored as non-word
+        // placeholders before comments and statements run, matching Laravel's phase order.
+        let prev_end = self.to_orig_end(compact_at);
+        !self
+            .tokens
+            .range(..prev_end)
+            .next_back()
+            .is_some_and(|(_, token)| {
+                token.span.end as usize == prev_end
+                    && matches!(
+                        token.kind,
+                        TokenKind::Verbatim(_) | TokenKind::Php(_) | TokenKind::Code(_)
+                    )
+            })
+    }
+
     fn statements(&mut self) {
-        // Snapshot the buffer after raw blocks, comment stripping, and component tags, before any
-        // statements are masked. Laravel's `\B@` scan runs once over this exact phase output.
-        let pre_statement = self.masked.clone();
         let mut start = 0;
         let mut statement_offset = 0;
         let mut statement_end = 0;
@@ -772,12 +838,7 @@ impl Lexer<'_> {
                 }
                 continue;
             }
-            if escaped
-                && start >= statement_end
-                && !pre_statement
-                    .get(start.wrapping_sub(1))
-                    .is_some_and(|byte| word(*byte))
-            {
+            if escaped && start >= statement_end && !self.preceded_by_word(start) {
                 (start, statement_end) = self.directive(start, &mut statement_offset, &mut ends);
             } else {
                 start += 1;

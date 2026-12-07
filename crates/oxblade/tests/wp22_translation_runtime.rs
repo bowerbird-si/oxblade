@@ -201,18 +201,157 @@ fn checker_allows_iterating_and_indexing_translations_while_rejecting_raw_echo()
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
 
     // Raw echo of a translation still requires trusted HTML.
-    let raw = "{!! __('messages.welcome') !!}";
+    for raw in [
+        "{!! __('messages.welcome') !!}",
+        "{!! trans('messages.welcome') !!}",
+        "{!! __('a') + '!' !!}",
+    ] {
+        let mut sources = SourceMap::new();
+        let file = sources.add("raw.blade.html", raw).unwrap();
+        let parsed = parse(file, raw, &DirectiveTable::new());
+        let checker = Checker::new(&registry, &sources, &());
+        let report = checker.check(&parsed.template, &Scope::new());
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .map(|d| d.code)
+                .collect::<Vec<_>>(),
+            ["untrusted-html"],
+            "for {raw}"
+        );
+    }
+}
+
+#[test]
+fn checker_allows_translation_string_operators_switch_and_collect_while_blocking_html_containers() {
+    use oxblade::{
+        ast::Template,
+        check::{Checker, ComponentDefinition, Resolver, Scope},
+        lexer::DirectiveTable,
+        parser::parse,
+        shape::{FieldDesc, Presence, SourceLocation, TypeDesc, TypeRegistry},
+        span::SourceMap,
+    };
+    use std::collections::HashMap;
+
+    struct Components {
+        templates: HashMap<&'static str, Template>,
+        fixed_list_props: TypeDesc,
+    }
+    impl Resolver for Components {
+        fn include(&self, _: &str) -> Option<&Template> {
+            None
+        }
+        fn component(&self, name: &str) -> Option<ComponentDefinition<'_>> {
+            if name == "fixed-list" {
+                return Some(ComponentDefinition {
+                    props: Some(self.fixed_list_props.clone()),
+                    ..Default::default()
+                });
+            }
+            self.templates
+                .get(name)
+                .map(|template| ComponentDefinition {
+                    template: Some(template),
+                    ..Default::default()
+                })
+        }
+    }
+
+    let registry = TypeRegistry::default();
     let mut sources = SourceMap::new();
-    let file = sources.add("raw.blade.html", raw).unwrap();
-    let parsed = parse(file, raw, &DirectiveTable::new());
-    let checker = Checker::new(&registry, &sources, &());
+    let table = DirectiveTable::new();
+    let mut templates = HashMap::new();
+    for (name, body) in [
+        ("str-list", "@props(items: Vec<String>)\n"),
+        ("str-map", "@props(items: Map<String, String>)\n"),
+        (
+            "nested-map",
+            "@props(items: Map<String, Map<String, String>>)\n",
+        ),
+        ("raw-list", "@props(items: Vec<Html>)\n"),
+        ("raw-map", "@props(items: Map<String, Html>)\n"),
+        ("int-list", "@props(items: Vec<Int>)\n"),
+        ("int-bool-map", "@props(items: Map<Int, Bool>)\n"),
+    ] {
+        let file = sources.add(format!("{name}.blade.html"), body).unwrap();
+        let parsed = parse(file, body, &table);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        templates.insert(name, parsed.template);
+    }
+    let resolver = Components {
+        templates,
+        fixed_list_props: TypeDesc::Struct(vec![FieldDesc {
+            name: "items",
+            aliases: Vec::new(),
+            presence: Presence::Required,
+            flatten: false,
+            ty: TypeDesc::List {
+                element: Box::new(TypeDesc::String),
+                length: Some(3),
+            },
+            source: SourceLocation {
+                file: "test.rs",
+                line: 1,
+                column: 1,
+            },
+        }]),
+    };
+
+    let valid = r#"
+        @if(__('messages.welcome') == 'Hello' && 'Hello' == __('messages.welcome'))
+            {{ __('a') + '!' }}
+            {{ 'Hi ' + __('a') }}
+        @endif
+        @if(trans('a') != 'b' && __('a') < 'z' && 'a' <= __('z') && __('a') > 'b' && __('a') >= 'b')
+            ok
+        @endif
+        @switch(__('status.label'))
+            @case('Active')
+                active
+                @break
+            @default
+                other
+        @endswitch
+        {{ match __('status.label') { 'Active' => 'yes', _ => 'no' } }}
+        @foreach((k, v) in collect(trans('editor')))
+            {{ k }}: {{ v }}
+        @endforeach
+        {{ collect(trans('editor')).get('bold') ?? '' }}
+        {{ collect(trans('editor')).only(['bold']).len() }}
+        <x-str-list :items="trans('editor')" />
+        <x-str-map :items="trans('editor')" />
+        <x-nested-map :items="trans('editor')" />
+    "#;
+    let file = sources.add("valid.blade.html", valid).unwrap();
+    let parsed = parse(file, valid, &table);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let checker = Checker::new(&registry, &sources, &resolver);
     let report = checker.check(&parsed.template, &Scope::new());
-    assert_eq!(
-        report
-            .diagnostics
-            .iter()
-            .map(|d| d.code)
-            .collect::<Vec<_>>(),
-        ["untrusted-html"]
-    );
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+
+    // Trust-line and inner-type checks must reject Html containers, numeric containers, and fixed arrays.
+    for (index, rejected) in [
+        "<x-raw-list :items=\"trans('editor')\" />",
+        "<x-raw-map :items=\"trans('editor')\" />",
+        "<x-int-list :items=\"trans('editor')\" />",
+        "<x-fixed-list :items=\"trans('editor')\" />",
+        "<x-int-bool-map :items=\"trans('editor')\" />",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = sources
+            .add(format!("rejected-{index}.blade.html"), rejected)
+            .unwrap();
+        let parsed = parse(file, rejected, &table);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let checker = Checker::new(&registry, &sources, &resolver);
+        let report = checker.check(&parsed.template, &Scope::new());
+        assert!(
+            !report.diagnostics.is_empty(),
+            "expected diagnostic rejecting {rejected}"
+        );
+    }
 }

@@ -66,15 +66,9 @@ pub(super) fn framed_tokens(
             else {
                 continue;
             };
-            let Some(open) = slice.find('(') else {
+            let Some((open, close)) = outer_directive_parens(slice) else {
                 continue;
             };
-            let Some(close) = slice.rfind(')') else {
-                continue;
-            };
-            if open >= close {
-                continue;
-            }
             body.start = moved.destination.start + open as u32 + 1;
             body.end = moved.destination.start + close as u32;
         }
@@ -112,6 +106,29 @@ pub(super) fn framed_tokens(
         }
     }
     Some(framed)
+}
+
+fn outer_directive_parens(slice: &str) -> Option<(usize, usize)> {
+    let bytes = slice.as_bytes();
+    let mut at = 0;
+    let mut open = None;
+    let mut close = None;
+    while at < bytes.len() {
+        if bytes[at..].starts_with(b"{{--")
+            && let Some(end) = slice[at + 4..].find("--}}")
+        {
+            at += 4 + end + 4;
+            continue;
+        }
+        if bytes[at] == b'(' && open.is_none() {
+            open = Some(at);
+        } else if bytes[at] == b')' {
+            close = Some(at);
+        }
+        at += 1;
+    }
+    let (open, close) = (open?, close?);
+    (open < close).then_some((open, close))
 }
 
 // A move must stay in the same response. Inline region bodies and other
