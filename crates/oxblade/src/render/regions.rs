@@ -88,8 +88,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 return Err(invalid_selection());
             }
             let body = program
-                .regions
-                .entry(selection.entry)
+                .regions(false)
+                .and_then(|regions| regions.entry(selection.entry))
                 .filter(|entry| {
                     let opener = entry.syntax.opener;
                     entry.syntax.kind == *selection.kind
@@ -124,11 +124,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         out: &mut Buffer,
     ) -> Result<()> {
         let owner = state.program.ok_or_else(invalid_selection)?;
-        let entry = owner
-            .regions
-            .index(region.opener)
-            .ok_or_else(invalid_selection)?;
-        let body = owner.regions.entry(entry).ok_or_else(invalid_selection)?;
+        let regions = owner.regions(true).ok_or_else(invalid_selection)?;
+        let entry = regions.index(region.opener).ok_or_else(invalid_selection)?;
+        let body = regions.entry(entry).ok_or_else(invalid_selection)?;
         let directive_source = state.directive_source.ok_or_else(invalid_selection)?;
         let selection = directive_source.loader_key.and_then(|key| {
             let (source_revision, revision) = owner.revision?;
@@ -262,7 +260,10 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 self.budget.clone(),
             )
             .retain_shared_layers(Some(0));
-        owner.regions.apply_imports(body, &mut eval);
+        let regions = owner
+            .regions(mode == RegionMode::Inline)
+            .ok_or_else(invalid_selection)?;
+        regions.apply_imports(body, &mut eval);
         if let Some(prologue) = prologue {
             prologue(&mut RegionPrologue {
                 evaluator: &mut eval,
@@ -456,6 +457,139 @@ mod tests {
     }
 
     #[test]
+    fn reminted_regions_match_root_loop_boundaries_and_key_frames() -> Result<()> {
+        use crate::{
+            extend::{
+                MountSelection, ObservedAttribute, StructuralFrameState, StructuralInstrumentation,
+                StructuralRender,
+            },
+            region::RegionEntry,
+        };
+        use std::sync::Mutex;
+
+        let bodies = [
+            "@foreach(i in [1,2])X@endforeach| @endforeach|@mount ",
+            "<main wire:key=\"outer\">@foreach(i in [1,2]) wire:key=\"{{ i }}\" @mount X@endforeach| @endforeach|@mount</main>",
+        ];
+        let wrapped = bodies
+            .iter()
+            .map(|body| format!("@part(){body}@endpart|"))
+            .collect::<String>();
+        let selections = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let env = Environment::builder(
+            MemoryLoader::new()
+                .view("page", wrapped)
+                .view("root-first", bodies[0])
+                .view("root-second", bodies[1]),
+        )
+        .region_view("page")
+        .bind_region_selections()
+        .region_fn("part", "endpart", Registration::new("test.regions", "1"), {
+            let selections = selections.clone();
+            move |region| {
+                if region.mode() == RegionMode::Inline
+                    && let Some(selection) = region.bound_selection()
+                {
+                    selections
+                        .lock()
+                        .unwrap()
+                        .push(selection.descriptor().unwrap());
+                }
+                let body = region.render_body_plain(Default::default())?;
+                region.out().write_body(body)
+            }
+        })?
+        .directive_fn("mount", {
+            let seen = seen.clone();
+            move |_, _, cx| {
+                if let Some(frames) = cx.structural_frames() {
+                    seen.lock().unwrap().push(
+                        frames
+                            .root_to_current()
+                            .iter()
+                            .map(|frame| {
+                                let key = match frame.attribute() {
+                                    Some(ObservedAttribute::Text { value, .. }) => {
+                                        Some(value.to_owned())
+                                    }
+                                    _ => None,
+                                };
+                                (key, frame.iteration_index(), frame.nested_loop_ordinal())
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                Ok(())
+            }
+        })?
+        .structural_instrumentation(
+            StructuralInstrumentation::new(Registration::new("test.keys", "1")).smart_keys(
+                MountSelection::default()
+                    .directive("mount")
+                    .observe_attribute("wire:key"),
+            ),
+        )?
+        .build();
+
+        let request = || RequestContext {
+            budget: Some(
+                RenderBudget::new(Limits::default()).with_extension(
+                    StructuralRender::new()
+                        .frames(true)
+                        .frame_state(StructuralFrameState::new()),
+                ),
+            ),
+            ..Default::default()
+        };
+        let inline = env
+            .__adapter_prepare_response("page", [], &request(), None)?
+            .into_clean_text();
+        assert_eq!(
+            inline,
+            env.render_layers_without_bound_region_selections(
+                "page",
+                [],
+                &RequestContext::default(),
+            )?
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "inline regions remain clean captures"
+        );
+        let descriptors = mem::take(&mut *selections.lock().unwrap());
+        assert_eq!(descriptors.len(), bodies.len());
+        for (root, descriptor) in ["root-first", "root-second"].into_iter().zip(descriptors) {
+            let expected = env
+                .__adapter_prepare_response(root, [], &request(), None)?
+                .into_clean_text();
+            let expected_frames = mem::take(&mut *seen.lock().unwrap());
+            assert_eq!(expected_frames.last().unwrap().len(), 1);
+            assert_eq!(expected_frames.last().unwrap()[0].1, None);
+            if root == "root-first" {
+                assert_eq!(expected, "X@endforeach| X@endforeach| | ");
+            } else {
+                assert_eq!(expected_frames[0][1].0.as_deref(), Some("1"));
+                assert_eq!(expected_frames[1][1].0.as_deref(), Some("2"));
+                assert_eq!(expected_frames[2][0].0.as_deref(), Some("outer"));
+            }
+            let request = request();
+            let selected =
+                RegionEntry::charge(request.budget.clone().unwrap())?.remint(&env, &descriptor)?;
+            let actual = RegionEntry::charge(request.budget.clone().unwrap())?
+                .__adapter_prepare_response(&env, &selected, &RegionState::default(), &request)?
+                .into_clean_text();
+            assert_eq!(actual, expected, "{root}");
+            assert_eq!(
+                mem::take(&mut *seen.lock().unwrap()),
+                expected_frames,
+                "{root}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rejects_unknown_entry_and_kind_before_callbacks() {
         let loader = MemoryLoader::new().view("page", "@part(){{ 'body' }}@endpart");
         let env = Environment::builder(loader)
@@ -468,7 +602,7 @@ mod tests {
         let source = env.loader.load("page").unwrap();
         let program = env.cached_program(&source, FileId(0)).unwrap();
         let (source_revision, revision) = program.revision.unwrap();
-        let syntax = &program.regions.entry(0).unwrap().syntax;
+        let syntax = &program.regions(false).unwrap().entry(0).unwrap().syntax;
         let opener = syntax.opener;
         for (entry, kind) in [(1, "part"), (0, "other")] {
             let selection = RegionSelection {

@@ -137,6 +137,26 @@ impl Loader for Cached {
 }
 
 #[test]
+fn rejected_quoted_spelling_does_not_hide_nested_wire_key() -> Result<()> {
+    let source = r#"<main wire:key="prior" data-wire:key=" wire:key='inner' ">@mount</main>"#;
+    let env = Environment::builder(MemoryLoader::new().view("page", source))
+        .structural_instrumentation(registration())?
+        .directive_fn("mount", |_, _, context| {
+            assert_eq!(
+                describe(context.structural_frames().unwrap()),
+                "None:None:S:"
+            );
+            Ok(())
+        })?
+        .build();
+    assert_eq!(
+        env.response_layers("page", [], &request(flags()), None)?,
+        source.replace("@mount", "")
+    );
+    Ok(())
+}
+
+#[test]
 fn recorded_loop_and_key_order_with_cached_sites() -> Result<()> {
     let source = concat!(
         "<main>@foreach(row in rows)<div wire:key=\"row-{{ row }}\">",

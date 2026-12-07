@@ -198,13 +198,13 @@ mod tests {
         }
         source.push_str(&"@part()@endpart\n".repeat(64));
         let program = Program::compile(FileId(0), &source, &table).unwrap();
-        assert_eq!(program.regions.imports.len(), 64);
-        assert_eq!(program.regions.entries.len(), 64);
-        let shared = program.regions.entries[0].imports;
+        let regions = program.regions(false).unwrap();
+        assert_eq!(regions.imports.len(), 64);
+        assert_eq!(regions.entries.len(), 64);
+        let shared = regions.entries[0].imports;
         assert!(shared.is_some());
         assert!(
-            program
-                .regions
+            regions
                 .entries
                 .iter()
                 .all(|region| region.imports == shared)

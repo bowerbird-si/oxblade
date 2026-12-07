@@ -31,7 +31,9 @@ pub(crate) const MAX_GENERATED_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub struct Program {
     pub(crate) template: Template,
     pub(crate) structural: structural::StructuralPlan,
-    pub(crate) regions: Regions,
+    regions: Option<Arc<Regions>>,
+    // A framed program still uses the stock table for inline value captures.
+    inline_regions: Option<Arc<Regions>>,
     pub(crate) echo_spans: Option<Arc<EchoSpans>>,
     pub(crate) revision: Option<([u8; 32], [u8; 32])>,
     pub(crate) layout_separator: bool,
@@ -99,13 +101,14 @@ impl Program {
             let mut parsed = parser::parse_prepared(file, source, &tokens, Vec::new(), echo, true);
             parsed.1 = program.echo_spans.clone();
             let sites = lexer::structural_eligibility(source, &tokens, directives, echo.memo);
-            program.framed = Some(Box::new(Self::from_parsed(
-                source,
-                directives,
-                &tokens,
-                parsed,
-                Some(sites),
-            )));
+            program.framed = Some(Box::new(
+                Self::from_parsed(source, directives, &tokens, parsed, Some(sites)).map(
+                    |mut framed| {
+                        framed.inline_regions = program.regions.clone();
+                        framed
+                    },
+                ),
+            ));
         }
         Ok(program)
     }
@@ -115,6 +118,14 @@ impl Program {
             framed.as_ref().as_ref().map_err(Clone::clone)
         } else {
             Ok(self)
+        }
+    }
+
+    pub(crate) fn regions(&self, inline: bool) -> Option<&Regions> {
+        if inline && let Some(stock) = &self.inline_regions {
+            Some(stock)
+        } else {
+            self.regions.as_deref()
         }
     }
 
@@ -152,10 +163,16 @@ impl Program {
                         TokenKind::Directive(DirectiveName::RegionOpen(..), _)
                     )
                 }) {
-                Regions::compile(&parsed.template.nodes, source, directives, tokens)?
+                Some(Arc::new(Regions::compile(
+                    &parsed.template.nodes,
+                    source,
+                    directives,
+                    tokens,
+                )?))
             } else {
-                Regions::default()
+                None
             },
+            inline_regions: None,
             echo_spans,
             revision: None,
             framed: None,

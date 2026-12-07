@@ -22,22 +22,40 @@ pub(super) fn framed_tokens(
     if eligibility.loop_moves.is_empty() {
         return None;
     }
-    let mut captures = Vec::new();
-    capture_spans(nodes, &mut captures);
-    captures.sort_unstable_by_key(|span| span.start);
-    let mut end = 0;
-    for span in &mut captures {
-        end = end.max(span.end);
-        span.end = end;
+    let mut boundaries = Vec::new();
+    render_boundaries(nodes, &mut boundaries);
+    // AST boundaries are nested. Sweep their openings and the relocation
+    // endpoints together to identify the innermost response/capture at each.
+    boundaries.sort_unstable_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));
+    let mut endpoints = Vec::with_capacity(2 * eligibility.loop_moves.len());
+    for (index, moved) in eligibility.loop_moves.iter().enumerate() {
+        endpoints.push((tokens[moved.original].span.start, 2 * index));
+        endpoints.push((moved.destination.start, 2 * index + 1));
     }
-    let inside = |at| {
-        let next = captures.partition_point(|span| span.start <= at);
-        next > 0 && at < captures[next - 1].end
-    };
+    endpoints.sort_unstable();
+    let mut owners = vec![None; endpoints.len()];
+    let mut active = Vec::new();
+    let mut next = 0;
+    for (at, index) in endpoints {
+        while let Some(&(span, _)) = boundaries.get(next).filter(|(span, _)| span.start <= at) {
+            while active
+                .last()
+                .is_some_and(|&i: &usize| boundaries[i].0.end <= span.start)
+            {
+                active.pop();
+            }
+            active.push(next);
+            next += 1;
+        }
+        while active.last().is_some_and(|&i| boundaries[i].0.end <= at) {
+            active.pop();
+        }
+        owners[index] = active.last().copied();
+    }
     let mut originals = std::collections::HashSet::with_capacity(eligibility.loop_moves.len());
     let mut destinations = HashMap::<usize, Vec<Token>>::new();
-    for moved in &eligibility.loop_moves {
-        if inside(tokens[moved.original].span.start) || inside(moved.destination.start) {
+    for (moved, pair) in eligibility.loop_moves.iter().zip(owners.as_chunks::<2>().0) {
+        if pair[0] != pair[1] || pair[0].is_some_and(|i| !boundaries[i].1) {
             continue;
         }
         originals.insert(moved.original);
@@ -81,37 +99,55 @@ pub(super) fn framed_tokens(
     Some(framed)
 }
 
-// A relocated directive can move stock bytes into a loop. A capture
-// remains a value render, so never select that alternate AST inside one.
-fn capture_spans(nodes: &[Node], captures: &mut Vec<Span>) {
+// A move must stay in the same response. Inline region bodies and other
+// captures still render stock bytes. The separately entered region response
+// can use the framed body, including a region that was minted in a capture.
+fn render_boundaries(nodes: &[Node], boundaries: &mut Vec<(Span, bool)>) {
     for node in nodes {
         match &node.kind {
-            NodeKind::Component(_)
-            | NodeKind::Slot(_)
-            | NodeKind::Section { .. }
-            | NodeKind::PushIf(_)
-            | NodeKind::Region(_) => captures.push(node.span),
-            NodeKind::Block {
-                kind: crate::ast::BlockKind::Once,
-                body,
-                ..
+            NodeKind::Region(region) => {
+                boundaries.push((node.span, true));
+                render_boundaries(&region.body, boundaries);
             }
-            | NodeKind::While { body, .. } => capture_spans(body, captures),
-            NodeKind::Block { .. } => captures.push(node.span),
+            NodeKind::Component(component) => {
+                boundaries.push((node.span, false));
+                render_boundaries(&component.body, boundaries);
+            }
+            NodeKind::Slot(slot) => {
+                boundaries.push((node.span, false));
+                render_boundaries(&slot.body, boundaries);
+            }
+            NodeKind::Section { body, .. } => {
+                boundaries.push((node.span, false));
+                render_boundaries(body, boundaries);
+            }
+            NodeKind::PushIf(branches) => {
+                boundaries.push((node.span, false));
+                for branch in branches {
+                    render_boundaries(&branch.body, boundaries);
+                }
+            }
+            NodeKind::Block { kind, body, .. } => {
+                if *kind != crate::ast::BlockKind::Once {
+                    boundaries.push((node.span, false));
+                }
+                render_boundaries(body, boundaries);
+            }
+            NodeKind::While { body, .. } => render_boundaries(body, boundaries),
             NodeKind::Loop { body, empty, .. } => {
-                capture_spans(body, captures);
+                render_boundaries(body, boundaries);
                 if let Some(empty) = empty {
-                    capture_spans(empty, captures);
+                    render_boundaries(empty, boundaries);
                 }
             }
             NodeKind::Conditional(branches) => {
                 for branch in branches {
-                    capture_spans(&branch.body, captures);
+                    render_boundaries(&branch.body, boundaries);
                 }
             }
             NodeKind::Switch { arms, .. } => {
                 for arm in arms {
-                    capture_spans(&arm.body, captures);
+                    render_boundaries(&arm.body, boundaries);
                 }
             }
             _ => {}
@@ -268,6 +304,10 @@ impl StructuralPlan {
 
     pub(crate) fn placement(&self, node: &Node) -> Placement {
         self.sites.get(&node.span).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn mount(&self, span: Span) -> Option<u32> {
+        self.sites.get(&span)?.mount
     }
 }
 

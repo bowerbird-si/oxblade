@@ -162,7 +162,7 @@ pub struct RecordedView {
     view: View,
     marker: Option<CaptureRenderRecipe>,
     discovery: Option<RequestDiscovery>,
-    structural: Option<StructuralRender>,
+    markers: Option<bool>,
     origin: Option<Weak<RequestRecipes>>,
 }
 
@@ -182,9 +182,9 @@ impl RecordedView {
             view,
             origin: request_recipes().as_ref().map(Arc::downgrade),
             marker: request.extension::<CaptureRenderRecipe>().cloned(),
-            structural: request
+            markers: request
                 .extension::<StructuralRender>()
-                .map(StructuralRender::__adapter_markers_only),
+                .map(StructuralRender::__adapter_writes_markers),
             discovery: request.extension::<SharedBudget>().and_then(|budget| {
                 Some(RequestDiscovery {
                     origin: Arc::downgrade(&request_recipes()?),
@@ -217,7 +217,7 @@ impl RecordedView {
             view,
             marker,
             discovery,
-            structural,
+            markers,
             origin,
         } = self;
         let shared = discovery
@@ -226,6 +226,7 @@ impl RecordedView {
         let attachment = origin
             .zip(attachment)
             .filter(|(origin, _)| current_request_slot(origin).is_some());
+        let structural = markers.map(|enabled| StructuralRender::new().markers(enabled));
         let _response = ResponseScope::enter_with(&view, shared, structural, attachment);
         let Some(recipes) = marker.as_ref().and_then(CaptureRenderRecipe::current_slot) else {
             return view.into_response();
@@ -573,6 +574,14 @@ impl RecipeData {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #[test]
+    fn recorded_view_keeps_released_auto_traits() {
+        fn assert_traits<
+            T: Send + Sync + Unpin + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+        >() {
+        }
+        assert_traits::<super::RecordedView>();
+    }
 
     use std::{
         error::Error as _,

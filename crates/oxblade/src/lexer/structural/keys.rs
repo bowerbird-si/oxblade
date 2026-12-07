@@ -145,40 +145,59 @@ fn recipes(
         custom.as_ref()
     };
     let Some(regex) = regex else { return };
-    let masked = SELF_CLOSING_HOST_TAG
-        .as_ref()
-        .map(|regex| {
-            regex
-                .find_iter(text)
-                .map(|part| part.range())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let mut spellings = HashMap::new();
-    // Search only the masked subject. The resulting exact spellings are
-    // replaced on the full subject, including occurrences without whitespace.
+    // preg_match_all runs on the subject with self-closing host elements
+    // replaced, not on the original subject with their ranges filtered later.
+    let cleaned = SELF_CLOSING_HOST_TAG.as_ref().map_or_else(
+        || std::borrow::Cow::Borrowed(text.as_ref()),
+        |regex| regex.replace_all(text, b"<__livewire-component-placeholder__>".as_slice()),
+    );
+    let mut spellings = HashMap::<&[u8], Vec<usize>>::new();
     let mut cursor = 0;
-    for m in regex.captures_iter(text) {
-        let Some(full) = m.get(0) else { continue };
+    let mut rank = 0;
+    while let Some(cap) = regex.captures_at(&cleaned, cursor) {
+        let Some(full) = cap.get(0) else { break };
+        // PCRE's (?<=\s) rejects the start, not the whole quoted match.
+        // Restart inside a rejected spelling so it cannot hide another key.
         let start = full.start();
-        let hidden = masked.partition_point(|range| range.end <= start);
-        if start >= cursor
-            && start > 0
-            && super::projection::php_space(text[start - 1])
-            && masked
-                .get(hidden)
-                .is_none_or(|range| range.start >= full.end())
-        {
-            *spellings.entry(full.as_bytes()).or_insert(0usize) += 1;
+        if start > 0 && super::projection::php_space(cleaned[start - 1]) {
+            spellings.entry(full.as_bytes()).or_default().push(rank);
+            rank += 1;
             cursor = full.end();
+        } else {
+            cursor = start + 1;
         }
     }
-    // str_replace repeats each exact spelling across the original subject.
-    for cap in regex.captures_iter(text) {
-        let Some(full) = cap.get(0) else { continue };
-        let Some(&repeats) = spellings.get(full.as_bytes()) else {
+    if spellings.is_empty() {
+        return;
+    }
+    // str_replace runs once per discovered spelling, in discovery order,
+    // globally on the unmasked subject. Search every start, even inside a
+    // differently quoted assignment. A prefix inserted inside an enclosing
+    // spelling prevents later passes from matching that enclosing spelling.
+    let mut candidates = Vec::new();
+    cursor = 0;
+    while let Some(cap) = regex.captures_at(text, cursor) {
+        let Some(full) = cap.get(0) else { break };
+        cursor = full.start() + 1;
+        if let Some(ranks) = spellings.get(full.as_bytes()) {
+            candidates.push((full, cap.get(1), ranks.as_slice(), 0));
+        }
+    }
+    let mut inserted = std::collections::BTreeMap::new();
+    for (full, _, ranks, repeats) in candidates.iter_mut().rev() {
+        let blocked_at = inserted
+            .range(full.start() + 1..full.end())
+            .map(|(_, rank)| *rank)
+            .min();
+        *repeats = blocked_at.map_or(ranks.len(), |rank| ranks.partition_point(|&r| r < rank));
+        if *repeats > 0 {
+            inserted.insert(full.start(), ranks[0]);
+        }
+    }
+    for (full, inner, _, repeats) in candidates {
+        if repeats == 0 {
             continue;
-        };
+        }
         let Some(start) = input.original_byte(full.start()).map(|at| origin + at) else {
             continue;
         };
@@ -195,7 +214,7 @@ fn recipes(
             continue;
         }
         let span = Span::new(token.span.file, start as u32, end as u32);
-        let (quote, parts) = if let Some(inner) = cap.get(1) {
+        let (quote, parts) = if let Some(inner) = inner {
             let Ok(value) = std::str::from_utf8(inner.as_bytes()) else {
                 continue;
             };

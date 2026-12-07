@@ -727,13 +727,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         if self.nesting >= 128 {
             return Err(LimitDiagnostic::BlockNesting.error(nodes.first().map(|node| node.span)));
         }
+        // Keep the instrumentation dispatch and its error temporaries off
+        // the stock recursive path. Both paths use the same flow handling.
+        let run = if self.marker_config.is_some() || self.structural_render.is_some() {
+            Self::run_nodes::<true>
+        } else {
+            Self::run_nodes::<false>
+        };
         self.nesting += 1;
-        let result = self.run_nodes(nodes, eval, state, out);
+        let result = run(self, nodes, eval, state, out);
         self.nesting -= 1;
         result
     }
 
-    fn run_nodes<'p>(
+    fn run_nodes<'p, const STRUCTURAL: bool>(
         &mut self,
         nodes: &'p [Node],
         eval: &mut Evaluator<'a>,
@@ -743,7 +750,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         if self.region_completed() {
             return Ok(Flow::CompleteRegion);
         }
-        let structural_plan = if self.marker_config.is_some() || self.structural_render.is_some() {
+        let structural_plan = if STRUCTURAL {
             state
                 .program
                 .map(|program| &program.structural)
@@ -752,7 +759,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             None
         };
         for node in nodes {
-            let replaced = if let Some(plan) = structural_plan {
+            let replaced = if STRUCTURAL && let Some(plan) = structural_plan {
                 self.before_node(node, eval, state, out, plan)
                     .map_err(|error| at(error, node.span))?
             } else {
@@ -765,7 +772,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 self.node(node, eval, state, out)
                     .map_err(|error| at(error, node.span))?
             };
-            if let (Some(config), Some(plan)) = (self.marker_config, structural_plan) {
+            if STRUCTURAL && let (Some(config), Some(plan)) = (self.marker_config, structural_plan)
+            {
                 self.after_node(node, flow, out, config, plan)?;
             }
             // A successful node handled any rejection raised while it ran.
@@ -813,6 +821,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(())
     }
 
+    #[inline(never)]
     fn before_node<'p>(
         &mut self,
         node: &'p Node,
@@ -929,26 +938,17 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.budget.charge_work(1)?;
         }
         match &node.kind {
-            NodeKind::Inline { kind, args, .. } => self.inline(
-                kind,
-                args,
-                eval,
-                state,
-                out,
-                (node.span, self.mount_ordinal(state, node)),
-            ),
+            NodeKind::Inline { kind, args, .. } => {
+                self.inline(kind, args, eval, state, out, node.span)
+            }
             NodeKind::Region(region) => {
                 self.inline_region(region, eval, state, out)?;
                 Ok(Flow::Normal)
             }
             NodeKind::Conditional(branches) => self.branches(branches, eval, state, out),
-            NodeKind::Component(component) => self.component(
-                component,
-                eval,
-                state,
-                out,
-                (node.span, self.mount_ordinal(state, node)),
-            ),
+            NodeKind::Component(component) => {
+                self.component(component, eval, state, out, node.span)
+            }
             NodeKind::Slot(slot) => self.slot(slot, eval, state, out),
             NodeKind::While { .. } | NodeKind::Loop { .. } | NodeKind::Switch { .. } => {
                 self.iteration_node(node, eval, state, out)

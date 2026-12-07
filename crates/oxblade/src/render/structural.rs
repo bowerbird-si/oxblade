@@ -35,13 +35,9 @@ impl ViewState<'_, '_> {
 }
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
-    pub(super) fn mount_ordinal(
-        &self,
-        state: &ViewState<'_, '_>,
-        node: &crate::ast::Node,
-    ) -> Option<u32> {
+    pub(super) fn mount_ordinal(&self, state: &ViewState<'_, '_>, span: Span) -> Option<u32> {
         if self.structural_response {
-            state.program?.structural.placement(node).mount
+            state.program?.structural.mount(span)
         } else {
             None
         }
@@ -53,14 +49,15 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 && program.is_some_and(|program| program.structural.has_markers()))
     }
 
-    pub(super) fn structural_snapshot(&self) -> Result<Option<FrameFacts>> {
+    #[inline(never)]
+    pub(super) fn structural_snapshot(&self) -> Result<Option<Box<FrameFacts>>> {
         let Some(flags) = &self.structural_render else {
             return Ok(None);
         };
         let state = flags.state.as_ref().ok_or_else(missing_state)?;
         let facts = state.0.try_lock().map_err(|_| reentry())?;
         self.budget.charge_work(facts.frames.len())?;
-        Ok(Some(facts.clone()))
+        Ok(Some(Box::new(facts.clone())))
     }
 
     pub(super) fn loop_event(

@@ -185,3 +185,9 @@ python3 -B conformance/wp66/generate-keys.py 66 105000 |
 OXBLADE_NATIVE_KEY_BATCH="$PWD"/target/wp66-native/keys-66-105000.jsonl \
   cargo test --locked -p oxblade --lib native_key_batch -- --ignored --nocapture
 ```
+
+Repeat with `generate-keys.py 92 512 --quoted` and a separate output file
+to check nested spellings, the discovery lookbehind, and ordered replacement
+of overlapping quoted assignments. `reminted_regions_match_root_loop_boundaries_and_key_frames`
+compares independently re-minted region responses with the same bodies rendered
+as full responses, including relocated loop tails and the post-loop mount.

@@ -738,8 +738,8 @@ impl<L: Loader> Environment<L> {
             return Err(invalid_selection());
         }
         let syntax = &program
-            .regions
-            .entry(target.entry)
+            .regions(false)
+            .and_then(|regions| regions.entry(target.entry))
             .ok_or_else(invalid_selection)?
             .syntax;
         if syntax.kind != target.kind

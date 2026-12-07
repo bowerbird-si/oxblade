@@ -85,10 +85,10 @@ impl StructuralRender {
         self
     }
 
-    /// Keeps only the existing marker options for a recorded view.
+    /// Reads the marker switch without retaining frame state or its observer.
     #[doc(hidden)]
-    pub fn __adapter_markers_only(&self) -> Self {
-        Self::new().markers(self.markers)
+    pub fn __adapter_writes_markers(&self) -> bool {
+        self.markers
     }
 
     /// Shares a request's live key frames with synchronous renders.

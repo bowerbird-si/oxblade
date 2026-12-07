@@ -52,8 +52,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
-        (span, ordinal): (Span, Option<u32>),
+        span: Span,
     ) -> Result<Flow> {
+        let ordinal = self.mount_ordinal(state, span);
         let (buffer, flow) = self.component_frame(&component.name, span, |renderer| {
             if renderer.structural_render.is_none()
                 && ordinal.is_none()
@@ -412,7 +413,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                             opener,
                             plain_text,
                             mount: None,
-                            structural: structural.as_ref(),
+                            structural: structural.as_deref(),
                         },
                     );
                     for (field, value) in instance.view_data(&context)? {
@@ -442,7 +443,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                     opener,
                                     plain_text,
                                     mount: None,
-                                    structural: structural.as_ref(),
+                                    structural: structural.as_deref(),
                                 },
                             );
                             instance.render(&context, output)
@@ -469,7 +470,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                     opener,
                                     plain_text,
                                     mount: state.mount_site(ordinal),
-                                    structural: structural.as_ref(),
+                                    structural: structural.as_deref(),
                                 },
                             );
                             render(&name, &name[suffix_start..], &context, output)

@@ -199,7 +199,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &mut ViewState<'a, 'p>,
         out: &mut Buffer,
-        (span, ordinal): (Span, Option<u32>),
+        span: Span,
     ) -> Result<Flow> {
         use InlineKind::*;
         match kind {
@@ -207,7 +207,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             | Extends | ExtendsFirst => self.include(kind, args, eval, state, out, span)?,
             Each => self.each(args, eval, out, span)?,
             Custom(name) if self.env.extensions.function_directives.contains_key(name) => {
-                self.inline_callback(name, args, eval, state, out, (span, ordinal))?;
+                self.inline_callback(name, args, eval, state, out, span)?;
             }
             Custom(name) if self.env.aliases.contains_key(name) => {
                 self.include_alias(name, args, eval, out, span)?;
@@ -226,7 +226,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &ViewState<'a, 'p>,
         out: &mut Buffer,
-        (span, ordinal): (Span, Option<u32>),
+        span: Span,
     ) -> Result<()> {
         let args = eval.directive_arguments(args)?;
         let structural = self.structural_snapshot()?;
@@ -249,8 +249,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             stacks: self.stack_context(0),
             plain_text: self.env.plain_text,
             body_has_deferred_parent: false,
-            mount: state.mount_site(ordinal),
-            structural: structural.as_ref(),
+            mount: state.mount_site(self.mount_ordinal(state, span)),
+            structural: structural.as_deref(),
         };
         directive(args.as_args(), &mut output, &context)
     }
@@ -314,7 +314,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     plain_text: self.env.plain_text,
                     body_has_deferred_parent,
                     mount: None,
-                    structural: structural.as_ref(),
+                    structural: structural.as_deref(),
                 };
                 callback(args.as_args(), &body, &mut output, &context)?;
                 Ok(flow)
@@ -365,7 +365,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     plain_text: self.env.plain_text,
                     body_has_deferred_parent: false,
                     mount: None,
-                    structural: structural.as_ref(),
+                    structural: structural.as_deref(),
                 };
                 let mut flow = Flow::Normal;
                 let mut render = || {

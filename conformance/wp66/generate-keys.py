@@ -6,6 +6,7 @@ import random
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("seed", type=int)
 parser.add_argument("rows", type=int)
+parser.add_argument("--quoted", action="store_true", help="generate overlapping and quoted spellings")
 args = parser.parse_args()
 rng = random.Random(args.seed)
 
@@ -46,5 +47,31 @@ def row(index):
             "php": f"<main>{php}|@probe</main>"}
 
 
+
+def quoted_row(index):
+    label = f"{rng.choice(('prior', 'é', 'a&b'))}-{index}"
+    nested = "wire:key='inner'"
+    double = f'wire:key="{label}"'
+    single = f"wire:key='{label}'"
+    body = rng.choice((
+        f' {double} data-wire:key=" {nested} " @probe',
+        f" {double} data-wire:key=' {double} ' @probe",
+        f'data-wire:key=" {nested} " @probe {nested} @probe',
+        f' {nested} @probe data-wire:key=" {nested} " @probe',
+        f' title=" {double} " @probe title=" {single} " @probe',
+        f' {single} @probe y{single} @probe',
+        f' {double} @probe \x0b{single} @probe',
+        f' wire:key=" {nested} " @probe',
+        f" {double} @probe wire:key=' {double} ' @probe",
+        f" wire:key=' {double} ' @probe {double} @probe",
+        f" {double} @probe wire:key=' {double} ' @probe {double} @probe",
+    ))
+    rust = php = f"<main>{body}</main>"
+    if index % 2:
+        rust = f"<main>@foreach(i in [1,2]) {body} @endforeach|@probe</main>"
+        php = f"<main>@foreach([1,2] as $i) {body} @endforeach|@probe</main>"
+    return {"id": index, "family": "quoted", "rust": rust, "php": php}
+
+
 for index in range(args.rows):
-    print(json.dumps(row(index), ensure_ascii=False))
+    print(json.dumps((quoted_row if args.quoted else row)(index), ensure_ascii=False))
