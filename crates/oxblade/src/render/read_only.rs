@@ -292,6 +292,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 read_only::name(expr).ok_or_else(|| fault("invalid read-only expression"))?;
             let value = lookup(name)?
                 .ok_or_else(|| fault(format!("undefined variable or constant `{name}`")))?;
+            let value = self.bind_read_value(value)?;
             self.check_read_value(&value)?;
             Ok(value)
         };
@@ -299,12 +300,42 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let value = read_name(receiver).map_err(|error| at(error, receiver.span))?;
             return Evaluator::read_field(&value, name, false, &self.budget)
                 .and_then(|value| {
+                    let value = self.bind_read_value(Cow::Owned(value))?;
                     self.check_read_value(&value)?;
-                    Ok(Cow::Owned(value))
+                    Ok(value)
                 })
                 .map_err(|error| at(error, expr.span));
         }
         read_name(expr).map_err(|error| at(error, expr.span))
+    }
+
+    fn bind_read_value<'l>(&self, value: Cow<'l, Value<'a>>) -> Result<Cow<'l, Value<'a>>>
+    where
+        'a: 'l,
+    {
+        if let Value::Object(object) = value.as_ref() {
+            if let Some(bag) = object
+                .as_any()
+                .and_then(|any| any.downcast_ref::<crate::attributes::AttributeBag>())
+            {
+                let limits =
+                    components::BagLimits::from_budget(&self.budget, !self.implicit_budget);
+                return components::bind_attribute_bag(
+                    bag,
+                    &limits,
+                    crate::value::MAX_OWNED_DATA_DEPTH,
+                )
+                .map(Cow::Owned);
+            }
+            if crate::value::is_static_object(object) {
+                let limits =
+                    components::BagLimits::from_budget(&self.budget, !self.implicit_budget);
+                if let Some(rebound) = crate::value::bind_static_object(object, &limits) {
+                    return Ok(Cow::Owned(rebound));
+                }
+            }
+        }
+        Ok(value)
     }
 
     fn read_literal<'p>(&self, expr: Option<&'p Expr>, span: Span) -> Result<&'p str> {

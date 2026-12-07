@@ -48,7 +48,10 @@ impl CallLimits<'_> {
     }
 
     pub(crate) fn charge_copy(self, value: &Value<'_>) -> Result<()> {
-        self.work.map_or(Ok(()), |budget| value.charge_copy(budget))
+        match self.work {
+            Some(budget) => value.charge_copy(budget),
+            None => value.check_rejected_owned(),
+        }
     }
 
     pub(crate) fn equal_text(self, a: &str, b: &str) -> Result<bool> {
@@ -158,6 +161,7 @@ pub(crate) fn encode(
     let [value, rest @ ..] = values else {
         return Err(fault("encoding requires a value"));
     };
+    value.check_rejected_owned()?;
     if rest.len() > 2 {
         return Err(fault("encoding accepts a value, flags and depth"));
     }

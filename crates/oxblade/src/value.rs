@@ -217,15 +217,19 @@ impl Value<'_> {
             }
             Self::Object(object) => {
                 if let Some(any) = object.as_any() {
+                    if let Some(rejected) = any.downcast_ref::<RejectedOwnedData>() {
+                        return Err(rejected.0.clone());
+                    }
                     let bag = any
                         .downcast_ref::<crate::attributes::AttributeBag>()
                         .or_else(|| {
                             any.downcast_ref::<crate::render::components::Bag>()
                                 .map(|bag| &bag.0)
                         });
-                    if let Some(bag) = bag {
-                        let mut expansion = usize::MAX;
-                        bag.meter(remaining, &mut expansion, None, Some(budget), copying)?;
+                    if let Some(bag) = bag
+                        && !bag.depth_within(remaining)
+                    {
+                        return Err(owned_data_depth_error());
                     }
                 }
             }
@@ -278,6 +282,10 @@ impl<'a> Object<'a> for RejectedOwnedData {
         Some(self)
     }
 
+    fn field(&self, _name: &str) -> Option<Value<'a>> {
+        Some(Value::rejected_value(self.0.clone()))
+    }
+
     fn display(&self) -> crate::error::Result<String> {
         Err(self.0.clone())
     }
@@ -311,6 +319,43 @@ impl<'a> Value<'a> {
                 .and_then(|any| any.downcast_ref::<RejectedOwnedData>())
                 .map(|rejected| rejected.0.clone()),
             _ => None,
+        }
+    }
+
+    pub(crate) fn check_rejected_owned(&self) -> crate::error::Result<()> {
+        self.check_rejected_owned_depth(MAX_OWNED_DATA_DEPTH)
+    }
+
+    fn check_rejected_owned_depth(&self, remaining: usize) -> crate::error::Result<()> {
+        match self {
+            Self::Object(object) => {
+                if let Some(rejected) = object
+                    .as_any()
+                    .and_then(|any| any.downcast_ref::<RejectedOwnedData>())
+                {
+                    return Err(rejected.0.clone());
+                }
+                Ok(())
+            }
+            Self::List(items) => {
+                let depth = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                for item in items {
+                    item.check_rejected_owned_depth(depth)?;
+                }
+                Ok(())
+            }
+            Self::Map(fields) => {
+                let depth = remaining
+                    .checked_sub(1)
+                    .ok_or_else(owned_data_depth_error)?;
+                for item in fields.values() {
+                    item.check_rejected_owned_depth(depth)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -537,6 +582,12 @@ pub fn __rebind_static_layer<'a>(values: ValueMap<'static>) -> crate::error::Res
         .collect()
 }
 
+/// Validates owned-data depth on a layer, iteratively discarding deep values on rejection.
+#[doc(hidden)]
+pub fn __check_owned_layer<'a>(values: ValueMap<'a>) -> crate::error::Result<ValueMap<'a>> {
+    check_owned_layer(values)
+}
+
 fn rebind_static_with_limits<'a>(
     value: Value<'static>,
     limits: Option<&crate::render::components::BagLimits>,
@@ -625,6 +676,10 @@ fn rebind_static_depth<'a>(
             })
         }
     })
+}
+
+pub(crate) fn is_static_object<'a>(object: &Rc<dyn Object<'a> + 'a>) -> bool {
+    object.as_any().is_some_and(|any| any.is::<StaticObject>())
 }
 
 pub(crate) fn bind_static_object<'a>(

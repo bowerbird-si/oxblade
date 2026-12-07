@@ -55,8 +55,9 @@ pub(crate) fn bind_attribute_bag<'a>(
     limits: &BagLimits,
     remaining: usize,
 ) -> Result<Value<'a>> {
-    check_bag_budget(bag, limits, remaining)?;
-    Ok(Value::object(Bag(bag.clone(), limits.clone())))
+    let limits = limits.clone().with_work_metering();
+    check_bag_budget(bag, &limits, remaining)?;
+    Ok(Value::object(Bag(bag.clone(), limits)))
 }
 
 pub(crate) fn bind_attribute_bags_checked<'a>(
@@ -173,7 +174,7 @@ fn bag_html(bag: &AttributeBag, limits: &BagLimits) -> Result<String> {
     let html = bag.to_html_metered(
         limits.output_limit(),
         limits.expansion_limit(),
-        Some(&limits.budget),
+        limits.work_budget(),
     )?;
     limits.charge_expansion(bag.all().len())?;
     Ok(html)
@@ -201,7 +202,7 @@ fn dispatch_bag_call<'a>(
     args: &[Value<'a>],
 ) -> Option<Result<Value<'a>>> {
     Some((|| {
-        limits.budget.charge_work(bag.all().len())?;
+        limits.charge_work(bag.all().len())?;
         let defaults = match args {
             [] => Attributes::new(),
             [value] => limits.converter().map(value, None)?,
@@ -226,7 +227,7 @@ fn dispatch_bag_method<'a>(
     let mut method = || {
         Ok(match (name, args.as_mut_slice()) {
             ("class" | "style", [Arg::Value(items)]) => {
-                limits.budget.charge_work(bag.all().len())?;
+                limits.charge_work(bag.all().len())?;
                 let css = css_value(items, name == "class", limits.output_limit(), |value| {
                     limits.entries(value)
                 })?;
@@ -237,14 +238,14 @@ fn dispatch_bag_method<'a>(
                 )
             }
             ("merge", []) => {
-                limits.budget.charge_work(bag.all().len())?;
+                limits.charge_work(bag.all().len())?;
                 with_bag(
                     bag.merge(&Attributes::new(), true)
                         .map_err(|error| fault(error.to_string()))?,
                 )
             }
             ("merge", [Arg::Value(defaults), rest @ ..]) => {
-                limits.budget.charge_work(bag.all().len())?;
+                limits.charge_work(bag.all().len())?;
                 let defaults = limits.converter().map(defaults, None)?;
                 let escape = match rest {
                     [] => true,
@@ -270,7 +271,7 @@ fn dispatch_bag_method<'a>(
                 [Arg::Value(names)],
             ) => {
                 if names.is_null() && matches!(name, "only" | "except") {
-                    limits.budget.charge_work(bag.all().len())?;
+                    limits.charge_work(bag.all().len())?;
                     return Ok(with_bag(bag.clone()));
                 }
                 let keys = if matches!(name, "only_props" | "except_props")
@@ -284,7 +285,7 @@ fn dispatch_bag_method<'a>(
                 } else {
                     limits.keys(names)?
                 };
-                limits.budget.charge_work(bag.all().len())?;
+                limits.charge_work(bag.all().len())?;
                 let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
                 let filtered = match name {
                     "only" => bag.only(&keys),
@@ -311,7 +312,7 @@ fn dispatch_bag_method<'a>(
             }
             ("set_attributes", [Arg::Value(value)]) => with_bag(limits.replacement_bag(value)?),
             ("offset_set", [Arg::Value(field), Arg::Value(value)]) => {
-                limits.budget.charge_work(bag.all().len())?;
+                limits.charge_work(bag.all().len())?;
                 let mut next = bag.clone();
                 next.offset_set(
                     attribute_name(string(field)?)?,
@@ -320,7 +321,7 @@ fn dispatch_bag_method<'a>(
                 with_bag(next)
             }
             ("offset_unset", [Arg::Value(field)]) => {
-                limits.budget.charge_work(bag.all().len())?;
+                limits.charge_work(bag.all().len())?;
                 let mut next = bag.clone();
                 next.offset_unset(string(field)?);
                 with_bag(next)
@@ -345,7 +346,7 @@ fn dispatch_bag_method<'a>(
                     return attributes_map_bounded(bag.all(), limits);
                 }
                 let keys = limits.keys(keys)?;
-                limits.budget.charge_work(bag.all().len())?;
+                limits.charge_work(bag.all().len())?;
                 let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
                 attributes_map_bounded(&bag.all_for(&keys), limits)?
             }
@@ -372,13 +373,13 @@ fn dispatch_bag_method<'a>(
                 bound
             }
             ("filter", [Arg::Closure(callback)]) => {
-                limits.budget.charge_work(bag.all().len())?;
+                limits.charge_work(bag.all().len())?;
                 if bag.all().len() > limits.expansion_limit() {
                     return Err(expansion_error());
                 }
                 let mut filtered = Attributes::new();
                 for (field, value) in bag {
-                    limits.budget.charge_work(1 + field.len())?;
+                    limits.charge_work(1 + field.len())?;
                     let mut remaining = limits.expansion_limit();
                     let arg = value_from_attribute_metered(
                         value,
@@ -548,7 +549,7 @@ fn attributes_map_depth<'a>(
     limits.charge_expansion(values.len())?;
     let mut map = crate::value::ValueMap::with_capacity(values.len());
     for (key, value) in values {
-        limits.budget.charge_work(1 + key.len())?;
+        limits.charge_work(1 + key.len())?;
         map.insert(
             key.clone(),
             value_from_attribute_metered(value, limits, depth, remaining)?,
@@ -571,11 +572,11 @@ fn value_from_attribute_metered<'a>(
         AttributeValue::Text(value)
         | AttributeValue::Stringable(value)
         | AttributeValue::Escapable { text: value, .. } => {
-            limits.budget.charge_work(value.len())?;
+            limits.charge_work(value.len())?;
             Value::string(value.clone())
         }
         AttributeValue::Html(value) => {
-            limits.budget.charge_work(value.len())?;
+            limits.charge_work(value.len())?;
             Value::html(value.clone())
         }
         AttributeValue::Prepended(_) => {
@@ -587,7 +588,7 @@ fn value_from_attribute_metered<'a>(
                 depth,
                 remaining,
                 None,
-                Some(&limits.budget),
+                limits.work_budget(),
                 true,
             )?;
             Value::object(Prepend(value.clone()))
@@ -612,6 +613,7 @@ pub(crate) struct BagLimits {
     depth: usize,
     budget: RenderBudget,
     shared_budget: bool,
+    meter_work: bool,
 }
 
 impl Default for BagLimits {
@@ -622,6 +624,7 @@ impl Default for BagLimits {
             depth: limits.depth.min(crate::value::MAX_OWNED_DATA_DEPTH),
             budget: RenderBudget::new(limits),
             shared_budget: false,
+            meter_work: true,
         }
     }
 }
@@ -634,6 +637,23 @@ impl BagLimits {
             depth: limits.depth.min(crate::value::MAX_OWNED_DATA_DEPTH),
             budget: eval.budget().clone(),
             shared_budget: eval.has_shared_budget(),
+            meter_work: false,
+        }
+    }
+
+    pub(crate) fn with_work_metering(mut self) -> Self {
+        self.meter_work = true;
+        self
+    }
+
+    pub(crate) fn from_budget(budget: &RenderBudget, shared_budget: bool) -> Self {
+        let limits = budget.limits();
+        Self {
+            expansion: limits.expansion,
+            depth: limits.depth.min(crate::value::MAX_OWNED_DATA_DEPTH),
+            budget: budget.clone(),
+            shared_budget,
+            meter_work: true,
         }
     }
 
@@ -655,7 +675,19 @@ impl BagLimits {
             depth: limits.depth.min(crate::value::MAX_OWNED_DATA_DEPTH),
             budget,
             shared_budget,
+            meter_work: true,
         }
+    }
+
+    fn charge_work(&self, amount: usize) -> Result<()> {
+        if self.meter_work {
+            self.budget.charge_work(amount)?;
+        }
+        Ok(())
+    }
+
+    fn work_budget(&self) -> Option<&RenderBudget> {
+        self.meter_work.then_some(&self.budget)
     }
 
     pub(crate) fn as_call_limits(&self) -> crate::library::CallLimits<'_> {
@@ -720,6 +752,9 @@ impl BagLimits {
             return Ok(bag.clone());
         }
         let parent = value.field("attributes");
+        if let Some(error) = parent.as_ref().and_then(Value::rejected_owned_error) {
+            return Err(error);
+        }
         let parent = parent.as_ref().and_then(Bag::extract);
         let attributes = self
             .converter()

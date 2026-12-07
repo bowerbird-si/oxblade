@@ -569,12 +569,15 @@ impl AttributeBag {
             Ok(())
         };
         for (key, value) in &self.attributes {
-            if let Some(budget) = budget {
-                budget.charge_work(1 + key.len())?;
+            if matches!(value, AttributeValue::Null | AttributeValue::Bool(false)) {
+                if let Some(budget) = budget {
+                    budget.charge_work(1 + key.len())?;
+                }
+                validate_name(key).map_err(|error| crate::library::fault(error.to_string()))?;
+                continue;
             }
             validate_name(key).map_err(|error| crate::library::fault(error.to_string()))?;
             let text = match value {
-                AttributeValue::Null | AttributeValue::Bool(false) => continue,
                 AttributeValue::Bool(true) if key == "x-data" || key.starts_with("wire:") => {
                     Cow::Borrowed("")
                 }
@@ -583,9 +586,6 @@ impl AttributeBag {
                     .php_string()
                     .map_err(|error| crate::library::fault(error.to_string()))?,
             };
-            if let Some(budget) = budget {
-                budget.charge_work(text.len())?;
-            }
             let mut write_entry = || -> Result<(), AttributeError> {
                 if !first {
                     push(" ")?;

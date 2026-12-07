@@ -493,7 +493,12 @@ impl<'a> Evaluator<'a> {
         }
         let mut value = (method.invoke)(&self.method_cache, receiver, name, args)?;
         let limits = crate::render::components::BagLimits::new(self);
-        crate::render::components::bind_attribute_bags_checked(&mut value, &limits)?;
+        if let Err(error) =
+            crate::render::components::bind_attribute_bags_checked(&mut value, &limits)
+        {
+            value.discard_deep_owned();
+            return Err(error);
+        }
         Ok(value)
     }
 
@@ -636,7 +641,12 @@ impl<'a> Evaluator<'a> {
             }
             if crate::render::components::is_unbound_attribute_bag(&value) {
                 let limits = crate::render::components::BagLimits::new(self);
-                crate::render::components::bind_attribute_bags_checked(&mut value, &limits)?;
+                if let Err(error) =
+                    crate::render::components::bind_attribute_bags_checked(&mut value, &limits)
+                {
+                    value.discard_deep_owned();
+                    return Err(error);
+                }
             }
             self.check_value(&value)?;
             Ok(value)
@@ -1092,7 +1102,12 @@ impl<'a> Evaluator<'a> {
         if let Some(helper) = self.services.helpers.get(name) {
             let mut value = helper(&operands.0)?;
             let limits = crate::render::components::BagLimits::new(self);
-            crate::render::components::bind_attribute_bags_checked(&mut value, &limits)?;
+            if let Err(error) =
+                crate::render::components::bind_attribute_bags_checked(&mut value, &limits)
+            {
+                value.discard_deep_owned();
+                return Err(error);
+            }
             return Ok(value);
         }
         if let Some(result) = library::translations::call(

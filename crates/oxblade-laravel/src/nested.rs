@@ -174,6 +174,8 @@ pub fn render_view_with_request_and_values(
     request: &RequestContext<'_>,
     values: ValueMap<'static>,
 ) -> laravel::Result<RenderedView> {
+    let values = oxblade::value::__check_owned_layer(values)
+        .map_err(|error| TemplateError::new(&error.message, view.name()).caused_by(error))?;
     render_explicit_view(view, request, RenderMode::Value, Some(values))?.value()
 }
 

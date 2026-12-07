@@ -517,7 +517,13 @@ fn array_column<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         }) else {
             continue;
         };
+        if let Some(error) = value.rejected_owned_error() {
+            return Err(error);
+        }
         let key = if let Some(key) = index.as_deref().and_then(|field| column_value(&row, field)) {
+            if let Some(error) = key.rejected_owned_error() {
+                return Err(error);
+            }
             array_key(&key)?
         } else if let Some(latest) = latest {
             let Some(next) = i64::checked_add(latest, 1) else {

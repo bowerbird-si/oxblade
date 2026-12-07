@@ -1095,7 +1095,7 @@ impl Object<'static> for StaticWidget {
     fn field(&self, name: &str) -> Option<Value<'static>> {
         match name {
             "label" => Some(Value::string("widget-ok")),
-            "bag" => {
+            "bag" | "attributes" => {
                 let mut attrs = Attributes::new();
                 for index in 0..self.return_bag_entries {
                     attrs.insert(
@@ -1179,7 +1179,7 @@ impl Object<'static> for StaticWidget {
     }
 }
 
-fn deep_value_map(depth: usize) -> Value<'static> {
+fn deep_value_map<'a>(depth: usize) -> Value<'a> {
     let mut current = Value::Int(1);
     for _ in 0..depth {
         let mut map = ValueMap::new();
@@ -1467,4 +1467,411 @@ async fn static_object_depth_rejection_and_budget_enforcement() {
         env.render_layers("repeat_all", [small_data], &shared_req, None)
             .is_err()
     );
+}
+
+#[test]
+fn render_read_only_binds_attribute_bags_and_static_objects_to_active_limits() {
+    // 1. Tight work limit with a 50,000-byte Bool(false) key on read-only "<div {{ attributes }}></div>".
+    let loader = MemoryLoader::new().view("bag_html", "<div {{ attributes }}></div>");
+    let work_env = Environment::builder(loader).work_limit(1_000).build();
+    let mut big_false_key = Attributes::new();
+    big_false_key.insert("a".repeat(50_000), AttributeValue::Bool(false));
+    let mut data = ValueMap::new();
+    data.insert(
+        "attributes".into(),
+        Value::object(AttributeBag::new(big_false_key)),
+    );
+    let err = work_env.render("bag_html", data).unwrap_err();
+    assert!(
+        err.message.contains("render work limit exceeded"),
+        "expected work limit error, got: {err}"
+    );
+
+    // 2. Limits { output: 16 } with a 4 MiB attribute value fails in attribute HTML writer
+    //    before allocating the full 4 MiB HTML string.
+    let loader = MemoryLoader::new().view("bag_html", "<div {{ attributes }}></div>");
+    let output_env = Environment::builder(loader)
+        .options(Options {
+            limits: Limits {
+                output: 16,
+                ..Limits::default()
+            },
+            ..Options::default()
+        })
+        .build();
+    let mut huge_value = Attributes::new();
+    huge_value.insert(
+        "data-big".into(),
+        AttributeValue::Text("x".repeat(4 * 1024 * 1024)),
+    );
+    let mut data = ValueMap::new();
+    data.insert(
+        "attributes".into(),
+        Value::object(AttributeBag::new(huge_value)),
+    );
+    let err = output_env.render("bag_html", data).unwrap_err();
+    assert!(
+        err.message
+            .contains("render output limit exceeded while writing attributes"),
+        "expected AttributeOutput error, got: {err}"
+    );
+
+    // 3. Limits { expansion: 4 } on read-only "{{ attributes.nested }}" with 1,000 nested entries.
+    let loader = MemoryLoader::new().view("nested", "{{ attributes.nested }}");
+    let expansion_env = Environment::builder(loader)
+        .options(Options {
+            limits: Limits {
+                expansion: 4,
+                ..Limits::default()
+            },
+            ..Options::default()
+        })
+        .build();
+    let mut inner = Attributes::new();
+    for index in 0..1_000 {
+        inner.insert(format!("k{index}"), AttributeValue::Integer(index));
+    }
+    let mut outer = Attributes::new();
+    outer.insert("nested".into(), AttributeValue::Array(inner));
+    let mut data = ValueMap::new();
+    data.insert("attributes".into(), Value::object(AttributeBag::new(outer)));
+    let err = expansion_env.render("nested", data).unwrap_err();
+    assert!(
+        err.message.contains("collection expansion limit exceeded"),
+        "expected expansion limit error, got: {err}"
+    );
+
+    // 4. Read-only "{{ widget.bag }}" via StaticObject enforces expansion and output limits.
+    let loader = MemoryLoader::new().view("widget_bag", "{{ widget.bag }}");
+    let widget_expansion_env = Environment::builder(loader.clone())
+        .options(Options {
+            limits: Limits {
+                expansion: 4,
+                ..Limits::default()
+            },
+            ..Options::default()
+        })
+        .build();
+    let widget_value = oxblade::value::__rebind_static_value(Value::object(StaticWidget {
+        saw_public_bag: Arc::new(AtomicBool::new(false)),
+        saw_method_with_limits: Arc::new(AtomicBool::new(false)),
+        return_bag_entries: 5,
+    }))
+    .unwrap();
+    let mut data = ValueMap::new();
+    data.insert("widget".into(), widget_value);
+    let err = widget_expansion_env.render("widget_bag", data).unwrap_err();
+    assert!(
+        err.message.contains("collection expansion limit exceeded"),
+        "expected expansion limit error via StaticObject, got: {err}"
+    );
+
+    let widget_output_env = Environment::builder(loader)
+        .options(Options {
+            limits: Limits {
+                output: 16,
+                ..Limits::default()
+            },
+            ..Options::default()
+        })
+        .build();
+    let widget_value = oxblade::value::__rebind_static_value(Value::object(StaticWidget {
+        saw_public_bag: Arc::new(AtomicBool::new(false)),
+        saw_method_with_limits: Arc::new(AtomicBool::new(false)),
+        return_bag_entries: 4,
+    }))
+    .unwrap();
+    let mut data = ValueMap::new();
+    data.insert("widget".into(), widget_value);
+    let err = widget_output_env.render("widget_bag", data).unwrap_err();
+    assert!(
+        err.message
+            .contains("render output limit exceeded while writing attributes"),
+        "expected AttributeOutput error via StaticObject, got: {err}"
+    );
+}
+
+#[derive(Debug)]
+struct StaticRecord {
+    return_bag_entries: usize,
+}
+
+impl Object<'static> for StaticRecord {
+    fn type_name(&self) -> &'static str {
+        "static record"
+    }
+
+    fn field(&self, name: &str) -> Option<Value<'static>> {
+        match name {
+            "too_deep" => Some(deep_value_map(200)),
+            "attributes" => {
+                let mut attrs = Attributes::new();
+                for index in 0..self.return_bag_entries {
+                    attrs.insert(
+                        format!("data-r{index}"),
+                        AttributeValue::Text(format!("v{index}")),
+                    );
+                }
+                Some(Value::object(AttributeBag::new(attrs)))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejected_owned_data_propagates_without_swallowing_or_null_coercion() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/data_get_deep.blade.html",
+        "{{ php::data_get(widget, 'too_deep.child', 'swallowed') }}",
+    );
+    write(
+        root.path(),
+        "resources/views/pluck_deep.blade.html",
+        "{{ json([widget].pluck('too_deep')) }}",
+    );
+    write(
+        root.path(),
+        "resources/views/array_column_deep.blade.html",
+        "{{ json(php::array_column([widget], 'too_deep')) }}",
+    );
+    write(
+        root.path(),
+        "resources/views/where_deep.blade.html",
+        "{{ [widget].where('too_deep', '!=', 1).len() }}",
+    );
+    write(
+        root.path(),
+        "resources/views/set_attrs_rejected.blade.html",
+        "<div {{ attributes.set_attributes(widget) }}></div>",
+    );
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+        })
+        .create();
+
+    app.scope(async || {
+        for view_name in [
+            "data_get_deep",
+            "pluck_deep",
+            "array_column_deep",
+            "where_deep",
+        ] {
+            let mut values = ValueMap::new();
+            values.insert(
+                "widget".into(),
+                Value::object(StaticRecord {
+                    return_bag_entries: 1,
+                }),
+            );
+            let err = render_view_with_request_and_values(
+                &view(view_name, ()),
+                &RequestContext::default(),
+                values,
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("owned render data depth limit exceeded"),
+                "{view_name} should propagate owned depth error, got: {err}"
+            );
+        }
+
+        // attributes.set_attributes(widget) with a rejected `attributes` field propagates expansion error.
+        let tight_expansion = RequestContext {
+            budget: Some(RenderBudget::new(Limits {
+                expansion: 4,
+                ..Limits::default()
+            })),
+            ..Default::default()
+        };
+        let mut values = ValueMap::new();
+        values.insert("attributes".into(), Value::object(AttributeBag::default()));
+        values.insert(
+            "widget".into(),
+            Value::object(StaticRecord {
+                return_bag_entries: 5,
+            }),
+        );
+        let err = render_view_with_request_and_values(
+            &view("set_attrs_rejected", ()),
+            &tight_expansion,
+            values,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("collection expansion limit exceeded"),
+            "set_attributes should propagate rejected attributes field error, got: {err}"
+        );
+    })
+    .await;
+
+    // json(items) with an oversized AttributeBag inside a list must propagate expansion error,
+    // not coerce the rejected element to JSON null.
+    let loader = MemoryLoader::new().view("json_items", "{{ json(items) }}");
+    let env = Environment::builder(loader)
+        .options(Options {
+            limits: Limits {
+                expansion: 3,
+                ..Limits::default()
+            },
+            ..Options::default()
+        })
+        .build();
+    let mut big_attrs = Attributes::new();
+    for index in 0..5 {
+        big_attrs.insert(
+            format!("data-i{index}"),
+            AttributeValue::Text(format!("v{index}")),
+        );
+    }
+    let mut data = ValueMap::new();
+    data.insert(
+        "items".into(),
+        Value::List(vec![Value::object(AttributeBag::new(big_attrs))]),
+    );
+    let err = env.render("json_items", data).unwrap_err();
+    assert!(
+        err.message.contains("collection expansion limit exceeded"),
+        "json(items) should propagate expansion error for oversized bag, got: {err}"
+    );
+
+    // Direct library::function("php::data_get", ...) uses CallLimits::default() (work: None)
+    // and must still propagate RejectedOwnedData instead of returning the default.
+    let static_record = oxblade::value::__rebind_static_value(Value::object(StaticRecord {
+        return_bag_entries: 1,
+    }))
+    .unwrap();
+    let err = oxblade::library::function(
+        "php::data_get",
+        vec![
+            Arg::Value(static_record),
+            Arg::Value(Value::string("too_deep.child")),
+            Arg::Value(Value::string("swallowed")),
+        ],
+    )
+    .expect("php::data_get is registered")
+    .unwrap_err();
+    assert!(
+        err.message
+            .contains("owned render data depth limit exceeded"),
+        "direct php::data_get should propagate owned depth error, got: {err}"
+    );
+}
+
+#[test]
+fn deep_values_discard_iteratively_on_2mib_stack_for_early_errors_and_helpers() {
+    let handle = std::thread::Builder::new()
+        .name("deep-value-2mib".into())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            const DEPTH: usize = 100_000;
+
+            // 1. Outside an app context: early error before dispatch must not overflow on drop.
+            let mut outside_values = ValueMap::new();
+            outside_values.insert("payload".into(), deep_value_map(DEPTH));
+            let err = render_view_with_request_and_values(
+                &view("missing", ()),
+                &RequestContext::default(),
+                outside_values,
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("owned render data depth limit exceeded"),
+                "unexpected error outside app context: {err}"
+            );
+
+            // 2. Inside an app context: missing view, syntax error, existing view, deep bag,
+            //    and custom helper returning a 100,000-deep Value.
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let root = tempfile::tempdir().unwrap();
+                write(
+                    root.path(),
+                    "resources/views/plain.blade.html",
+                    "{{ payload }}",
+                );
+                write(
+                    root.path(),
+                    "resources/views/broken.blade.html",
+                    "{{ @if( }}",
+                );
+                write(
+                    root.path(),
+                    "resources/views/helper_deep.blade.html",
+                    "{{ make_deep() }}",
+                );
+                write(
+                    root.path(),
+                    "resources/views/bag_html.blade.html",
+                    "<div {{ attributes }}></div>",
+                );
+
+                let app = Application::configure()
+                    .for_testing(root.path())
+                    .with_providers(|providers| {
+                        providers.add(BladeServiceProvider::new(|_| {
+                            BladeEngine::new()
+                                .helper("make_deep", Arc::new(|_| Ok(deep_value_map(DEPTH))))
+                        }));
+                    })
+                    .create();
+
+                app.scope(async || {
+                    for view_name in ["does_not_exist", "broken", "plain"] {
+                        let mut values = ValueMap::new();
+                        values.insert("payload".into(), deep_value_map(DEPTH));
+                        assert!(
+                            render_view_with_request_and_values(
+                                &view(view_name, ()),
+                                &RequestContext::default(),
+                                values,
+                            )
+                            .is_err(),
+                            "{view_name} must reject 100,000-deep value without stack overflow"
+                        );
+                    }
+
+                    let mut bag_values = ValueMap::new();
+                    bag_values.insert(
+                        "attributes".into(),
+                        Value::object(deep_attribute_bag(DEPTH)),
+                    );
+                    assert!(
+                        render_view_with_request_and_values(
+                            &view("bag_html", ()),
+                            &RequestContext::default(),
+                            bag_values,
+                        )
+                        .is_err(),
+                        "100,000-deep AttributeBag must be rejected without stack overflow"
+                    );
+
+                    // Custom helper returning a 100,000-deep Value must iteratively discard on error.
+                    let err = render_view_with_request(
+                        &view("helper_deep", ()),
+                        &RequestContext::default(),
+                    )
+                    .unwrap_err();
+                    assert!(
+                        err.to_string()
+                            .contains("owned render data depth limit exceeded"),
+                        "helper returning deep value should fail cleanly, got: {err}"
+                    );
+                })
+                .await;
+            });
+        })
+        .unwrap();
+    handle.join().unwrap();
 }
