@@ -876,7 +876,15 @@ separately rendered child components, and captured island bodies have no
 marker sites in this release. Do not enable markers for nested-component apps
 until PR 1a ships.
 
-The core owns construction and finalization of `PreparedResponse`. Internal
+Host Rust code is trusted. The invariant protects template execution, not
+arbitrary Rust that deliberately calls the adapter hooks and reinserts response
+bytes. The core exposes hidden adapter preparation and finalization hooks.
+Finalization consumes a `PreparedResponse` and returns an opaque
+`FinalizedResponse`. Its only extraction method consumes it into HTTP body
+bytes, not a template value. Send those bytes as the response body and never
+write them into a template.
+
+Internal
 response buffers record typed, ordered comment sites at byte offsets.
 Compilation identifies the exact newly consumed `T_CLOSE_TAG` bytes before
 finalization. The finalizer writes only recorded sites, without rescanning
@@ -889,15 +897,20 @@ The adapter reaches that path only from its existing view-identity-bound
 
 This inventory is checked by the WP66 source guard. Laravel's external
 `View::render` and plain `View::into_response` are clean. The adapter's
-`RecordedView::into_response` is the explicit mount conversion. Both are
-covered by the HTTP fixture in addition to the source inventory.
+`RecordedView::into_response` is the explicit mount conversion. The HTTP
+fixture covers the framework and adapter conversions.
 
 | Source and public function | Boundary |
 | --- | --- |
+| `crates/oxblade-laravel/src/engine.rs <Engine for BladeEngine>::render` | Framework engine, clean except for the exact claimed recorded response |
 | `crates/oxblade-laravel/src/engine.rs markdown_mail` | Setup or non-template output |
+| `crates/oxblade-laravel/src/engine.rs <PaginationRuntime for RenderContext>::render_links` | Clean value |
+| `crates/oxblade-laravel/src/nested.rs <Engine for RegisteredBlade>::render` | Delegates to the framework engine |
+| `crates/oxblade-laravel/src/pagination/integration.rs PaginationRuntime::render_links` | Clean value |
 | `crates/oxblade-laravel/src/nested.rs render_region_response_with_request` | Explicit response boundary |
 | `crates/oxblade-laravel/src/nested.rs render_region_with_request` | Clean value |
 | `crates/oxblade-laravel/src/nested.rs render_view_with_request` | Clean value |
+| `crates/oxblade-laravel/src/recipe.rs <IntoResponse for RecordedView>::into_response` | Explicit response boundary |
 | `crates/oxblade-laravel/src/recipe.rs render` | Clean value |
 | `crates/oxblade-laravel/src/views.rs fragments_if` | Clean value |
 | `crates/oxblade-laravel/src/views.rs fragments` | Clean value |
@@ -911,7 +924,7 @@ covered by the HTTP fixture in addition to the source inventory.
 | `crates/oxblade-mail/src/lib.rs render_html` | Clean value |
 | `crates/oxblade-mail/src/text.rs render_text` | Clean value |
 | `crates/oxblade/src/check/diagnostics.rs render` | Setup or non-template output |
-| `crates/oxblade/src/engine.rs prepare_response` | Opaque response plan |
+| `crates/oxblade/src/engine.rs __adapter_prepare_response` | Adapter emitter (prepares a view response) |
 | `crates/oxblade/src/engine.rs render_budget` | Setup or non-template output |
 | `crates/oxblade/src/engine.rs render_fragment_layers` | Clean value |
 | `crates/oxblade/src/engine.rs render_fragments_if` | Clean value |
@@ -932,12 +945,16 @@ covered by the HTTP fixture in addition to the source inventory.
 | `crates/oxblade/src/extend/views.rs render_str` | Clean value |
 | `crates/oxblade/src/extend/views.rs render_unless` | Clean value |
 | `crates/oxblade/src/extend/views.rs render_when` | Clean value |
-| `crates/oxblade/src/region.rs prepare_response` | Opaque response plan |
+| `crates/oxblade/src/region.rs __adapter_prepare_response` | Adapter emitter (prepares a region response) |
 | `crates/oxblade/src/region.rs render_body_plain` | Clean value |
 | `crates/oxblade/src/region.rs render_body` | Clean value |
 | `crates/oxblade/src/region.rs render_region` | Clean value |
 | `crates/oxblade/src/region.rs render` | Clean value |
-| `crates/oxblade/src/render.rs finalize_response` | Explicit response boundary |
+| `crates/oxblade/src/render.rs into_response_bytes` | Consumes the opaque HTTP body |
+| `crates/oxblade/src/render.rs __adapter_finalize_response` | Adapter emitter (finalizes an HTTP body) |
+| `crates/oxblade/src/render/components/registration.rs ClassComponent::render` | Clean callback output |
+| `crates/oxblade/src/render/components/registration.rs ComponentInstance::render` | Clean callback output |
+| `crates/oxblade/src/render/components/registration.rs <ComponentInstance for Instance>::render` | Delegates to the clean callback |
 | `crates/oxblade/src/render/components/registration.rs render_output` | Setup or non-template output |
 
 #### PR 1a sketch — typed marker sites, for sign-off

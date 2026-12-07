@@ -26,14 +26,19 @@ fn request(budget: RenderBudget) -> RequestContext<'static> {
     }
 }
 
+fn response_text(response: oxblade::engine::PreparedResponse) -> String {
+    String::from_utf8(oxblade::engine::__adapter_finalize_response(response).into_response_bytes())
+        .unwrap_or_else(|error| panic!("Blade response is UTF-8: {error}"))
+}
+
 fn render<'a>(
     environment: &Environment<impl Loader>,
     context: &RequestContext<'a>,
     data: ValueMap<'a>,
 ) -> Result<String> {
     environment
-        .prepare_response("page", [data], context, None)
-        .map(oxblade::engine::finalize_response)
+        .__adapter_prepare_response("page", [data], context, None)
+        .map(response_text)
 }
 
 #[test]
@@ -102,7 +107,7 @@ fn deviation_relocated_opener_does_not_execute_a_skipped_branch() -> Result<()> 
     );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert_eq!(
-        oxblade::engine::finalize_response(env.prepare_response(
+        response_text(env.__adapter_prepare_response(
             "literal",
             [ValueMap::new()],
             &enabled,
@@ -809,7 +814,7 @@ fn round_six_captures_suppress_nested_markers_independently_of_registration() ->
                     outer.render_layers("producer", [ValueMap::new()], &shared, None)?,
                     ""
                 );
-                let reader = oxblade::engine::finalize_response(outer.prepare_response(
+                let reader = response_text(outer.__adapter_prepare_response(
                     "reader",
                     [ValueMap::new()],
                     &shared,

@@ -20,7 +20,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         fragment: Option<&str>,
     ) -> Result<String> {
         self.prepare_source(name, source, eval, fragment)
-            .map(super::finalize_response)
+            .map(PreparedResponse::into_clean_text)
     }
 
     pub(crate) fn prepare_source(

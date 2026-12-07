@@ -655,6 +655,16 @@ impl BladeEngine {
     }
 }
 
+fn response_body_text(
+    response: oxblade::engine::PreparedResponse,
+) -> oxblade::error::Result<String> {
+    let body = oxblade::engine::__adapter_finalize_response(response);
+    // Laravel's response path takes a UTF-8 body. Core builds it exclusively
+    // from UTF-8 text and comments. Never use this for a template value.
+    String::from_utf8(body.into_response_bytes())
+        .map_err(|error| fault(format!("Blade response is not UTF-8: {error}")))
+}
+
 fn region_diagnostic(error: oxblade::error::Error) -> TemplateError {
     TemplateError::new(&error.message, "<Blade region>").caused_by(error)
 }
@@ -855,8 +865,8 @@ impl BladeEngine {
             let rendered = if response {
                 selected
                     .entry
-                    .prepare_response(&env, selected.selection, selected.state, &request)
-                    .map(oxblade::engine::finalize_response)
+                    .__adapter_prepare_response(&env, selected.selection, selected.state, &request)
+                    .and_then(response_body_text)
             } else {
                 selected
                     .entry
@@ -996,8 +1006,8 @@ impl BladeEngine {
                 env.render_each_layers(name, Value::Json(items), binding, None, layers, &request)
             }
             None if response && !plain_text && mail == MailFormat::Html && block.is_none() => env
-                .prepare_response(name, layers, &request, None)
-                .map(oxblade::engine::finalize_response),
+                .__adapter_prepare_response(name, layers, &request, None)
+                .and_then(response_body_text),
             None => env.render_layers(name, layers, &request, block),
         }
         .map_err(diagnose)?;

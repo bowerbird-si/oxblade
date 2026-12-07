@@ -10,6 +10,19 @@ seed = sys.argv[1]
 OUT.mkdir(parents=True, exist_ok=True)
 rows = rows_for(seed, int(sys.argv[2]) if len(sys.argv) > 2 else 0)
 count = len(rows)
+if seed in {"names", "argument-sites"}:
+    # Save native rewrite positions for the independent Rust matcher test.
+    path = OUT / f"trace-{seed}-{count}-sites.jsonl"
+    with path.open("w") as sites:
+        subprocess.run(
+            ["php8.4", str(HERE / "trace.php"), "names"],
+            input="".join(json.dumps(php) + "\n" for _, _, php in rows),
+            stdout=sites, check=True, encoding="utf-8",
+        )
+    print(f"seed={seed} native_positions={count}")
+    if seed == "argument-sites":
+        sys.exit(0)
+
 trace = subprocess.run(
     ["php8.4", str(HERE / "trace.php")],
     input="".join(json.dumps(php) + "\n" for _, _, php in rows),
@@ -46,14 +59,3 @@ with (OUT / f"trace-{seed}-{count}-exclusions.jsonl").open("w") as out:
 generated = Counter(family for family, _, _ in rows)
 for family in sorted(generated):
     print(f"{family}	{generated[family]}	{families[family]}	{families[family]/generated[family]:.4%}")
-
-if seed == "names":
-    # Keep the native detector independent. Save its individual rewrite
-    # positions as an oracle for the same Rust matcher used by the planner.
-    path = OUT / f"trace-{seed}-{count}-sites.jsonl"
-    with path.open("w") as sites:
-        subprocess.run(
-            ["php8.4", str(HERE / "trace.php"), "names"],
-            input="".join(json.dumps(php) + "\n" for _, _, php in rows),
-            stdout=sites, check=True, encoding="utf-8",
-        )

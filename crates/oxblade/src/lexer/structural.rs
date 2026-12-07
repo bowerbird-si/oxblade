@@ -12,6 +12,7 @@ use precompiler::{Kind, Statement};
 
 pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
+    pub(crate) prefixes: Vec<bool>,
     pub(crate) literal_markers: Vec<(u32, LiteralMarker)>,
     pub(crate) removals: Vec<Span>,
 }
@@ -25,6 +26,7 @@ pub(crate) fn structural_eligibility(
 ) -> StructuralEligibility {
     let mut result = StructuralEligibility {
         directives: vec![false; tokens.len()],
+        prefixes: vec![false; tokens.len()],
         literal_markers: Vec::new(),
         removals: Vec::new(),
     };
@@ -148,7 +150,12 @@ fn project_segment(
         if head == offsets[token]
             && let TokenKind::Directive(name, args) = &tokens[token].kind
         {
-            result.directives[base + token] = ast_kind(name, args.is_some()) == Some(kind);
+            // Livewire searches the entire statement. An opener spelling
+            // inside an argument can prefix even a non-structural directive.
+            // Unlike a close or exit, that write runs before the directive.
+            let canonical = ast_kind(name, args.is_some());
+            result.directives[base + token] = canonical == Some(kind);
+            result.prefixes[base + token] = kind == Kind::Open && canonical != Some(kind);
             if kind == Kind::Close && result.directives[base + token] {
                 last_close = Some(end);
             }

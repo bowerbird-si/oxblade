@@ -39,6 +39,8 @@ uuid = { version = "1", features = ["serde"], optional = true }
 
 [dev-dependencies]
 insta.workspace = true
+syn = { version = "2", features = ["full"] }
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -2,6 +2,22 @@
 // Source-token and capture exclusions assert Oxblade's preserved semantics.
 // The mounted oracle records native bytes separately.
 pub const FIXTURES: &[(&str, &str, &str)] = &[
+    ("directive-argument-opener", "@json('@if')", "«\"@if\""),
+    (
+        "directive-argument-in-skipped-branch",
+        "@if(false)@json('@if') @endif",
+        "«»",
+    ),
+    (
+        "directive-argument-on-alternate",
+        "@if(true) A @elseif('@if' == '@if') B @endif",
+        "« A «»",
+    ),
+    (
+        "directive-argument-on-closer",
+        "@if(true) A @endif('@if') Z",
+        "« A « Z",
+    ),
     (
         "relocated-closer-split-crlf",
         "<main>@if(true)X@endif| @endif\r{{-- --}}\nZ</main>",

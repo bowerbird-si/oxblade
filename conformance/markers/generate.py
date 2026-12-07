@@ -42,8 +42,64 @@ def directive_name_rows():
                             source = context.format("@" + variant + suffix + args)
                             yield family, source, source
 
+def argument_site_rows():
+    # Keep lexical coverage independent of whether the two engines allow
+    # arguments on this directive (e.g. @endif) or can render it standalone.
+    ast = (ROOT / "crates/oxblade/src/ast.rs").read_text()
+    builtins = ast.split("pub(crate) fn builtin(", 1)[1].split("_ => return None", 1)[0]
+    names = re.findall(r'"([a-z]+)" => Self::', builtins)
+    names += ["disk", "unlessdisk", "elsedisk", "enddisk"]
+    for outer in names:
+        for inner in (*CONDITIONS, *("end" + name for name in CONDITIONS), "break", "continue"):
+            for args in ("('@{}')", "(nested('@{}', ')'))"):
+                statement = "@" + outer + args.format(inner)
+                for context in ("{}|Z", "@{}|Z", '<b title="{}">Z</b>'):
+                    source = context.format(statement)
+                    yield "directive-argument-site", source, source
+
+def directive_argument_rows():
+    # Executable pairs for argument forms shared by both engines. In
+    # contrast to the site matrix, these exercise the lexer-to-AST
+    # projection and require actual matching stock output.
+    expected_forms = (
+        "@json('{d}')", "@js('{d}')", "@method('{d}')",
+        "@class(['{d}'])", "@style(['{d}'])",
+        *("@"+name+"('{d}' == '{d}')" for name in
+          ("checked", "selected", "disabled", "readonly", "required")),
+        "@yield('{d}', 'fallback')", "@stack('{d}')",
+        "@section('{d}','X')@yield('{d}')",
+        "@push('{d}')X @endpush|@stack('{d}')", "@prepend('{d}')X @endprepend|@stack('{d}')",
+        "@includeIf('{d}')", "@includeWhen(false,'{d}')", "@includeUnless(true,'{d}')",
+        "@if('{d}' == '{d}') A @endif",
+        "@unless('{d}' == '') A @endunless",
+        "@empty('{d}') A @endempty",
+        "@switch('{d}')@case('x')X @break @default Y @endswitch",
+        "@if(true) A @elseif('{d}' == '{d}') B @endif",
+        "@if(false) A @elseif('{d}' == '{d}') B @endif",
+        "@if(true) A @endif('{d}')",
+        "@if(false) A @endif('{d}')",
+        "@production A @endproduction('{d}')",
+        "@foreach(n in rows) A @endforeach('{d}')",
+        "@forelse(n in []) A @empty B @endforelse('{d}')",
+        "@switch('a')@case('a') A @case('{d}') B @endswitch('{d}')",
+        "@unlessdisk('{d}' == '') A @enddisk",
+        "@foreach(n in rows) A @continue('{d}' == '') B @endforeach",
+        "@foreach(n in rows) A @break('{d}' == '{d}') B @endforeach",
+    )
+    for name in CONDITIONS:
+        directive = "@" + name + ("(true)" if name == "empty" else "")
+        for form in expected_forms:
+            source = form.format(d=directive)
+            yield "directive-argument-open", source, source.replace("n in rows", "$rows as $n").replace("n in []", "[] as $n")
+
 def rows_for(seed, n):
-    return list(directive_name_rows() if seed == "names" else generate(int(seed), n))
+    if seed == "names":
+        return list(directive_name_rows())
+    if seed == "argument-sites":
+        return list(argument_site_rows())
+    if seed == "arguments":
+        return list(directive_argument_rows())
+    return list(generate(int(seed), n))
 
 def generate(seed, n):
     rng = random.Random(seed)

@@ -71,3 +71,19 @@ The Rust and PHP generator inputs use equivalent syntax. In the repeated
 comparison family only, the oracle replaces the single literal `$a<!$b`
 spelling with its authored Rust spelling `a<!b` before comparing bytes.
 Generated data and audit reports stay under `target/wp66-native`.
+
+The directive-argument site matrix places native opener, closer and exit
+spellings inside every recognized directive's arguments, including lexical
+forms that cannot render by themselves. A separate batch uses executable
+PHP/Rust pairs to check that open markers reach the correct AST node or
+branch without changing the stock render.
+
+```sh
+python3 -B conformance/markers/audit.py argument-sites
+python3 -B conformance/markers/audit.py arguments
+python3 -B conformance/markers/generate.py arguments
+```
+
+Use the reported counts in the filenames and run `native_precompiler_sites_batch`
+against `trace-argument-sites-*-sites.jsonl` and `native_marker_batch` against
+the corresponding `native-arguments-*.jsonl` and `trace-arguments-*-exclusions.jsonl`.

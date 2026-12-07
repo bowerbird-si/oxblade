@@ -233,10 +233,7 @@ impl Parser<'_> {
                 nodes.push(space(token.span.file, token.span.start));
             }
             let previous = self.boundaries.take();
-            if self.structural
-                && matches!(&token.kind, TokenKind::Directive(name, args)
-                    if crate::compile::structural::site(name, args.is_some()))
-            {
+            if self.structural && matches!(token.kind, TokenKind::Directive(..)) {
                 self.boundaries = Some(Boundaries {
                     opener: self.at - 1,
                     closer: None,
@@ -576,12 +573,18 @@ impl Parser<'_> {
             let final_else = test.is_none();
             branches.push(Branch { test, body, span });
             if final_else {
-                self.end(&[close], opening);
+                if self.end(&[close], opening).is_some() {
+                    self.record_structural_closer();
+                }
                 break;
             }
             let Some(marker) = self.end(&stops, opening) else {
                 break;
             };
+            if close.matches(&marker, self.source) {
+                self.record_structural_closer();
+                break;
+            }
             let TokenKind::Directive(name, raw) = marker.kind else {
                 break;
             };
@@ -611,6 +614,12 @@ impl Parser<'_> {
             };
         }
         NodeKind::Conditional(branches)
+    }
+
+    fn record_structural_closer(&mut self) {
+        if let Some(boundaries) = &mut self.boundaries {
+            boundaries.closer = Some(self.at - 1);
+        }
     }
 
     fn iteration(&mut self, span: Span, args: Option<Span>, name: D) -> Option<NodeKind> {

@@ -68,25 +68,64 @@ pub struct PreparedResponse {
     sites: Vec<(usize, Arc<str>)>,
 }
 
-/// Finalizes a terminal response produced by the renderer.
+impl PreparedResponse {
+    pub(crate) fn into_clean_text(self) -> String {
+        debug_assert!(
+            self.sites.is_empty(),
+            "value renders do not record response sites"
+        );
+        self.text
+    }
+}
+
+/// A finalized HTTP body, which can contain structural markers.
 ///
-/// Site offsets are output byte offsets. The compiler has already recorded
-/// and applied any newline newly consumed at the corresponding PHP close
-/// tag. Finalization writes the comments without charging them a second time.
-pub fn finalize_response(response: PreparedResponse) -> String {
+/// Send these bytes as an HTTP body. Never write them into template output.
+///
+/// ```compile_fail
+/// use oxblade::engine::FinalizedResponse;
+/// fn as_text(body: FinalizedResponse) -> String { body.to_string() }
+/// ```
+///
+/// ```compile_fail
+/// use oxblade::engine::FinalizedResponse;
+/// fn as_text(body: &FinalizedResponse) -> &str { body.as_ref() }
+/// ```
+///
+/// ```compile_fail
+/// use oxblade::engine::FinalizedResponse;
+/// fn as_text(body: &FinalizedResponse) -> &str { body }
+/// ```
+#[doc(hidden)]
+#[must_use]
+pub struct FinalizedResponse(Vec<u8>);
+
+impl FinalizedResponse {
+    /// Consumes the finalized body for HTTP transport, never for a template.
+    pub fn into_response_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// Writes the recorded marker sites for the adapter's terminal HTTP response.
+///
+/// The compiler has already handled newly consumed line endings and the
+/// renderer has already charged the marker bytes to the response budget.
+#[doc(hidden)]
+pub fn __adapter_finalize_response(response: PreparedResponse) -> FinalizedResponse {
     if response.sites.is_empty() {
-        return response.text;
+        return FinalizedResponse(response.text.into_bytes());
     }
     let marker_bytes: usize = response.sites.iter().map(|(_, text)| text.len()).sum();
-    let mut rendered = String::with_capacity(response.text.len() + marker_bytes);
+    let mut rendered = Vec::with_capacity(response.text.len() + marker_bytes);
     let mut from = 0;
     for (at, marker) in response.sites {
-        rendered.push_str(&response.text[from..at]);
-        rendered.push_str(&marker);
+        rendered.extend_from_slice(&response.text.as_bytes()[from..at]);
+        rendered.extend_from_slice(marker.as_bytes());
         from = at;
     }
-    rendered.push_str(&response.text[from..]);
-    rendered
+    rendered.extend_from_slice(&response.text.as_bytes()[from..]);
+    FinalizedResponse(rendered)
 }
 
 #[derive(Default, Clone)]
@@ -167,7 +206,7 @@ impl Buffer {
     }
 
     fn finish(self, request: &RequestContext<'_>) -> String {
-        finalize_response(self.prepare(request))
+        self.prepare(request).into_clean_text()
     }
 
     fn prepare(self, _request: &RequestContext<'_>) -> PreparedResponse {
@@ -382,7 +421,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         fragment: Option<&str>,
     ) -> Result<String> {
         self.render_prepared(name, layers, fragment)
-            .map(finalize_response)
+            .map(PreparedResponse::into_clean_text)
     }
 
     pub(crate) fn render_prepared(
@@ -770,13 +809,30 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 {
                     return Ok(None);
                 }
-                self.nodes(&branch.body, eval, state, out).map(Some)
+                let flow = self.nodes(&branch.body, eval, state, out)?;
+                self.after_body(flow, branch.span, state, out).map(Some)
             })?;
             if let Some(flow) = result {
                 return Ok(flow);
             }
         }
         Ok(Flow::Normal)
+    }
+
+    fn after_body(
+        &mut self,
+        flow: Flow,
+        anchor: Span,
+        state: &ViewState<'_, '_>,
+        out: &mut Buffer,
+    ) -> Result<Flow> {
+        if flow == Flow::Normal
+            && let Some(config) = self.marker_config
+            && let Some(span) = state.program.and_then(|p| p.structural.tail_open(anchor))
+        {
+            self.marker(out, &config.open, span)?;
+        }
+        Ok(flow)
     }
 
     fn leaf<'p>(
@@ -866,7 +922,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 if count == 0
                     && let Some(empty) = empty
                 {
-                    return self.scoped_nodes(empty, eval, state, out);
+                    let flow = self.scoped_nodes(empty, eval, state, out)?;
+                    return self.after_body(flow, node.span, state, out);
                 }
                 let parent = (*kind != LoopKind::For).then(|| eval.inherited_loop());
                 for (index, (key, value)) in entries.into_iter().enumerate() {
@@ -878,6 +935,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         eval.loop_binding(pattern, key, value, *kind != LoopKind::For)?;
                         self.nodes(body, eval, state, out)
                     })?;
+                    let flow = if empty.is_some() {
+                        flow // @endforelse is in the empty arm, not the loop body.
+                    } else {
+                        self.after_body(flow, node.span, state, out)?
+                    };
                     if let Some(flow) = flow.leave_loop() {
                         return Ok(flow);
                     }
@@ -886,7 +948,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             NodeKind::While { test, body } => {
                 while boolean(&eval.eval(test)?)? {
                     eval.charge_iteration()?;
-                    if let Some(flow) = self.scoped_nodes(body, eval, state, out)?.leave_loop() {
+                    let flow = self.scoped_nodes(body, eval, state, out)?;
+                    if let Some(flow) = self.after_body(flow, node.span, state, out)?.leave_loop() {
                         return Ok(flow);
                     }
                 }
@@ -909,7 +972,8 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 if let Some(first) = selected.or(default) {
                     for arm in &arms[first..] {
-                        match self.scoped_nodes(&arm.body, eval, state, out)? {
+                        let flow = self.scoped_nodes(&arm.body, eval, state, out)?;
+                        match self.after_body(flow, arm.span, state, out)? {
                             Flow::Normal => {}
                             Flow::CompleteRegion => return Ok(Flow::CompleteRegion),
                             Flow::Break(1) | Flow::Continue(1) => break,

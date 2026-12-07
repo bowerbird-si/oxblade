@@ -108,8 +108,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                         ),
                         ..Default::default()
                     };
-                    env.prepare_response(ENTRY, [Default::default()], &request, None)
-                        .map(oxblade::engine::finalize_response)
+                    env.__adapter_prepare_response(ENTRY, [Default::default()], &request, None)
+                        .map(oxblade::engine::__adapter_finalize_response)
+                        .map(oxblade::engine::FinalizedResponse::into_response_bytes)
                 };
                 let off = run(false);
                 let off_calls = calls.swap(0, std::sync::atomic::Ordering::Relaxed);

@@ -3,7 +3,7 @@
 mod programs;
 
 // Core owns construction and finalization of terminal response plans.
-pub use crate::render::{PreparedResponse, finalize_response};
+pub use crate::render::{__adapter_finalize_response, FinalizedResponse, PreparedResponse};
 
 use std::{
     any::{Any, TypeId},
@@ -1066,9 +1066,10 @@ impl<L: Loader> Environment<L> {
 
     /// Prepares a terminal response with the request's structural options.
     ///
-    /// Use [`finalize_response`] at an explicit HTTP boundary. Use
+    /// Use [`__adapter_finalize_response`] at an explicit HTTP boundary. Use
     /// [`Self::render_layers`] for HTML that will be inspected or forwarded.
-    pub fn prepare_response<'a>(
+    #[doc(hidden)]
+    pub fn __adapter_prepare_response<'a>(
         &self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,

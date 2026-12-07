@@ -7,19 +7,6 @@ use crate::{
     span::Span,
 };
 
-pub(crate) fn site(name: &D, args: bool) -> bool {
-    opens(name, args)
-        || matches!(
-            name,
-            D::UnlessCondition(_)
-                | D::HasSection
-                | D::SectionMissing
-                | D::HasStack
-                | D::Break
-                | D::Continue
-        )
-}
-
 pub(crate) fn opens(name: &D, args: bool) -> bool {
     use D::*;
     matches!(
@@ -89,6 +76,7 @@ pub(crate) struct TextEdit {
 pub(crate) struct StructuralPlan {
     sites: HashMap<Span, Placement>,
     text_edits: HashMap<Span, Vec<TextEdit>>,
+    tail_opens: HashMap<Span, Span>,
 }
 
 impl fmt::Debug for StructuralPlan {
@@ -102,11 +90,15 @@ impl fmt::Debug for StructuralPlan {
 
 impl StructuralPlan {
     pub(crate) fn is_empty(&self) -> bool {
-        self.sites.is_empty() && self.text_edits.is_empty()
+        self.sites.is_empty() && self.text_edits.is_empty() && self.tail_opens.is_empty()
     }
 
     pub(crate) fn text_edits(&self, node: &Node) -> &[TextEdit] {
         self.text_edits.get(&node.span).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn tail_open(&self, branch: Span) -> Option<Span> {
+        self.tail_opens.get(&branch).copied()
     }
 
     pub(crate) fn placement(&self, node: &Node) -> Placement {
@@ -118,6 +110,7 @@ pub(super) struct Planner<'a> {
     sites: StructuralSites,
     tokens: &'a [Token],
     eligible: Vec<bool>,
+    prefixes: std::collections::HashSet<Span>,
     edits: Vec<TextEdit>,
     plan: StructuralPlan,
 }
@@ -151,6 +144,11 @@ impl<'a> Planner<'a> {
             sites,
             tokens,
             eligible: eligibility.directives,
+            prefixes: tokens
+                .iter()
+                .zip(eligibility.prefixes)
+                .filter_map(|(token, prefix)| prefix.then_some(token.span))
+                .collect(),
             edits,
             plan: StructuralPlan::default(),
         }
@@ -194,7 +192,7 @@ impl<'a> Planner<'a> {
         };
         let opener = &self.tokens[site.opener];
         let eligible = |index: usize| self.eligible[index].then_some(self.tokens[index].span);
-        let placement = match opener.kind {
+        let mut placement = match opener.kind {
             TokenKind::Directive(D::Break | D::Continue, _) => Placement {
                 exit: eligible(site.opener),
                 ..Placement::default()
@@ -208,8 +206,39 @@ impl<'a> Planner<'a> {
                 close: site.closer.and_then(eligible),
                 exit: None,
             },
-            _ => return,
+            _ => Placement::default(),
         };
+        if self.prefixes.contains(&opener.span) {
+            placement.open = Some(opener.span);
+        }
+        let closer = site.closer.map(|i| self.tokens[i].span);
+        let mut tail = |anchor, next: Option<Span>| {
+            if let Some(span) = next.filter(|span| self.prefixes.contains(span)) {
+                self.plan.tail_opens.insert(anchor, span);
+            }
+        };
+        // Prefixes before a branch or closer run in the body immediately
+        // before that token, not after control returns to the parent block.
+        match &node.kind {
+            NodeKind::Conditional(branches) => {
+                for (index, branch) in branches.iter().enumerate() {
+                    tail(
+                        branch.span,
+                        branches.get(index + 1).map(|next| next.span).or(closer),
+                    );
+                }
+            }
+            NodeKind::Switch { arms, .. } => {
+                for (index, arm) in arms.iter().enumerate() {
+                    tail(
+                        arm.span,
+                        arms.get(index + 1).map(|next| next.span).or(closer),
+                    );
+                }
+            }
+            NodeKind::While { .. } | NodeKind::Loop { .. } => tail(identity, closer),
+            _ => {}
+        }
         if placement.open.is_some() || placement.close.is_some() || placement.exit.is_some() {
             self.plan.sites.insert(identity, placement);
         }
@@ -283,13 +312,14 @@ mod tests {
             ..RequestContext::default()
         };
         assert_eq!(
-            crate::engine::finalize_response(env.prepare_response(
+            crate::engine::__adapter_finalize_response(env.__adapter_prepare_response(
                 "prepared",
                 [Default::default()],
                 &request,
                 None
-            )?),
-            "<!--open-->X"
+            )?)
+            .into_response_bytes(),
+            b"<!--open-->X"
         );
         Ok(())
     }

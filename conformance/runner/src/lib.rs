@@ -94,8 +94,13 @@ fn render_fixture_layers<'a>(
         .extension::<oxblade::extend::StructuralRender>()
         .is_some()
     {
-        env.prepare_response(name, [data], request, fragment)
-            .map(oxblade::engine::finalize_response)
+        env.__adapter_prepare_response(name, [data], request, fragment)
+            .map(|response| {
+                String::from_utf8(
+                    oxblade::engine::__adapter_finalize_response(response).into_response_bytes(),
+                )
+                .unwrap_or_else(|error| panic!("Blade response is UTF-8: {error}"))
+            })
     } else {
         env.render_layers(name, [data], request, fragment)
     }

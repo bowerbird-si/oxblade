@@ -259,11 +259,12 @@ impl RegionEntry {
         request: &RequestContext<'a>,
     ) -> Result<String> {
         self.prepare(environment, selection, state, request, false)
-            .map(crate::engine::finalize_response)
+            .map(crate::engine::PreparedResponse::into_clean_text)
     }
 
     /// Prepares a precharged selected region for an explicit HTTP response.
-    pub fn prepare_response<'a, L: Loader>(
+    #[doc(hidden)]
+    pub fn __adapter_prepare_response<'a, L: Loader>(
         self,
         environment: &Environment<L>,
         selection: &RegionSelection,
@@ -765,7 +766,7 @@ impl<L: Loader> Environment<L> {
         let request = request.bound_owned_inputs();
         Renderer::new(self, &request)
             .prepare_region(selection, state, false)
-            .map(crate::engine::finalize_response)
+            .map(crate::engine::PreparedResponse::into_clean_text)
     }
 
     /// Enters only the selected region after an adapter spent its entry unit.

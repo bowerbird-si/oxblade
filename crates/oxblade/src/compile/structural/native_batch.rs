@@ -73,8 +73,13 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
             ..RequestContext::default()
         };
         let output = env
-            .prepare_response("page", [data], &request, None)
-            .map(crate::engine::finalize_response);
+            .__adapter_prepare_response("page", [data], &request, None)
+            .map(|response| {
+                String::from_utf8(
+                    crate::engine::__adapter_finalize_response(response).into_response_bytes(),
+                )
+                .unwrap_or_else(|error| panic!("Blade response is UTF-8: {error}"))
+            });
         let trace = std::mem::take(&mut *calls.lock().unwrap_or_else(PoisonError::into_inner));
         (output, trace)
     };
