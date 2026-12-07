@@ -56,6 +56,26 @@ fn nested_render_publishes_only_completed_sections_after_opt_in() {
 }
 
 #[test]
+fn shared_section_output_keeps_rewritten_echoes_escaped() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("producer", "@section('x'){{ MARKUP }}@stop")
+            .view("reader", "@yield('x','missing')"),
+    )
+    .echo_source(Registration::new("test.echo", "1"), |source| {
+        Ok(source.trim().eq("MARKUP").then(|| "'<em/>'".to_owned()))
+    })
+    .build();
+    let shared = request(&RenderState::with_shared_sections());
+    assert_eq!(render(&env, "producer", &shared).unwrap(), "");
+    assert_eq!(render(&env, "reader", &shared).unwrap(), "&lt;em/&gt;");
+    assert_eq!(
+        render(&env, "reader", &RequestContext::default()).unwrap(),
+        "missing"
+    );
+}
+
+#[test]
 fn plain_text_and_html_publish_independently_on_the_same_handle() {
     fn assert_traits<
         T: Send + Sync + Unpin + std::panic::RefUnwindSafe + std::panic::UnwindSafe,

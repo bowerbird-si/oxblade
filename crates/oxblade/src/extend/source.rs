@@ -2,7 +2,7 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use crate::{
     ast::DirectiveName,
-    compile::Program,
+    compile::{MAX_GENERATED_SOURCE_BYTES, Program},
     engine::RenderBudget,
     error::{Error, ErrorKind, LimitDiagnostic, Result},
     lexer::{self, DirectiveTable, Lexed, Mode, Token, TokenKind},
@@ -298,8 +298,6 @@ fn invalid_marker() -> Error {
     )
 }
 
-const MAX_DIRECTIVE_BYTES: usize = 8 * 1024 * 1024;
-
 struct Expansion<'a> {
     table: &'a DirectiveTable,
     text: String,
@@ -322,7 +320,8 @@ impl Expansion<'_> {
             if depth >= 32 {
                 return Err(LimitDiagnostic::DirectiveDepth.error(token.span));
             }
-            let available = MAX_DIRECTIVE_BYTES.saturating_sub(self.text.len().saturating_add(1));
+            let available =
+                MAX_GENERATED_SOURCE_BYTES.saturating_sub(self.text.len().saturating_add(1));
             let expanded = substitute(
                 template,
                 *raw_args,
@@ -337,7 +336,7 @@ impl Expansion<'_> {
                 .len()
                 .saturating_add(1)
                 .saturating_add(expanded.len())
-                > MAX_DIRECTIVE_BYTES
+                > MAX_GENERATED_SOURCE_BYTES
             {
                 return Err(LimitDiagnostic::DirectiveSize.error(token.span));
             }

@@ -12,7 +12,10 @@ use laravel::{
     testing::{MakesConsoleRequests, TestCommandResult},
     view::{TemplateError, view},
 };
-use oxblade::error::{Error, ErrorKind};
+use oxblade::{
+    error::{Error, ErrorKind},
+    region::Registration,
+};
 use oxblade_laravel::{BladeEngine, BladeServiceProvider};
 use serde_json::json;
 
@@ -142,6 +145,38 @@ async fn entry_points_and_nested_sources_stay_separate_in_the_production_cache()
                 "theme-a|theme-b|app-common|fallback|app-vendor|<i>app-badge</i>"
             );
             assert_eq!(view("b", ()).render().unwrap().as_str(), "app-b");
+        }
+    })
+    .await;
+    assert_console_agreement(&app, &[]).await;
+}
+
+#[tokio::test]
+async fn echo_transforms_run_in_views_from_prepended_locations() {
+    let root = tempfile::tempdir().unwrap();
+    for (path, contents) in [
+        ("resources/views/page.blade.html", "@include('card')"),
+        ("resources/views/card.blade.html", "app"),
+        ("theme/card.blade.html", "{{ THEME }}"),
+    ] {
+        write(root.path(), path, contents);
+    }
+    let app = app(root.path(), || {
+        BladeEngine::new()
+            .prepend_location("theme")
+            .extend(|builder| {
+                builder.echo_source(Registration::new("test.theme", "1"), |source| {
+                    Ok(source.trim().eq("THEME").then(|| "'<theme/>'".to_owned()))
+                })
+            })
+    });
+    app.scope(async || {
+        for _ in 0..2 {
+            assert_eq!(
+                view("page", ()).render().unwrap().as_str(),
+                "&lt;theme/&gt;"
+            );
+            assert_eq!(view("card", ()).render().unwrap().as_str(), "app");
         }
     })
     .await;

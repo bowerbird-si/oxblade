@@ -48,11 +48,17 @@ pub(crate) fn echo_source_text(source: &str, span: Span) -> Result<Cow<'_, str>>
 }
 
 /// Parses the source an echo transform returned. Every position it reports lies inside the echo.
-pub(crate) fn parse_echo_source(text: &str, span: Span) -> Result<Expr> {
-    let mut parser = Parser::new(text, span, None);
+pub(crate) fn parse_echo_source(text: &str, source: &str, span: Span) -> Result<Expr> {
+    let original = echo_text(source, span)?;
+    let relative = Span::new(span.file, 0, span.end - span.start);
+    let mut parser = Parser::new(text, relative, None);
+    let map_offset = |offset: u32| {
+        let clamped = (offset as usize).min(original.len());
+        span.start + original.floor_char_boundary(clamped) as u32
+    };
     for token in &mut parser.tokens {
-        token.span.start = token.span.start.min(span.end);
-        token.span.end = token.span.end.min(span.end);
+        token.span.start = map_offset(token.span.start);
+        token.span.end = map_offset(token.span.end);
     }
     let expression = parser.expr(0)?;
     parser.expect("")?;

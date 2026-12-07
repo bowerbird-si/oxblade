@@ -1010,12 +1010,13 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// is parsed. Transforms run in registration order and each one receives the previous result.
     /// Return `None` to keep the source and its exact positions, or `Some(text)` to parse `text`
     /// in its place: the positions reported for it then lie inside the echo. An error fails the
-    /// compilation at the echo. Raw echoes, legacy echoes and `@{{ … }}` are not transformed, and
-    /// a transform may return at most 8 MiB.
+    /// compilation at the echo. Raw echoes, legacy echoes and `@{{ … }}` are not transformed.
+    /// The replacements returned by all transforms in one template compilation, including
+    /// intermediate results in a chain, may total at most 8 MiB.
     ///
-    /// The registration identifies the transform in loader cache keys. The callback must be
-    /// deterministic for its input and registration: change the version whenever its behaviour,
-    /// including captured configuration, changes.
+    /// The registration identifies the transform in loader cache keys and bound region selections.
+    /// The callback must be deterministic for its input and registration. Change the version
+    /// whenever its behaviour, including captured configuration, changes.
     ///
     /// ```
     /// use oxblade::{engine::Environment, loader::MemoryLoader, region::Registration};

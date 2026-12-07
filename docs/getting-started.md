@@ -107,8 +107,10 @@ assert_eq!(env.render("page", Default::default())?, "Hello, ADA!");
 
 Return `None` to leave an echo as it is; its positions stay exact. The registration takes a
 package-qualified ID and a version, and a shared loader cache keeps programs apart by it, so change
-the version when the transform's output changes. Raw echoes, legacy echoes and `@{{ … }}` are not
-transformed.
+the version when the transform's output changes. The same registration is required to reuse a bound
+region selection or re-mint it from a descriptor. Raw echoes, legacy echoes and `@{{ … }}` are not
+transformed. All replacements in one template compilation, including intermediate results when
+transforms are chained, count toward an 8 MiB limit.
 
 ## Check templates before deploying
 

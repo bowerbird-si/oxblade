@@ -79,6 +79,7 @@ limit_diagnostics! {
     ComponentDepth => Depth: "component render depth limit exceeded",
     ViewSourceSize => SourceSize: "view source exceeds span limits",
     TemplateSourceSize => SourceSize: "template exceeds the span size limit",
+    EchoSource => SourceSize: "echo source transform exceeds 8 MiB",
     DirectiveDepth => DirectiveExpansion: "template directive expansion depth exceeded",
     DirectiveSize => DirectiveExpansion: "template directive expansion exceeds 8 MiB",
     BlockNesting => NestingDepth: "render block nesting limit exceeded",
@@ -160,10 +161,11 @@ fn every_limit_diagnostic_round_trips() {
 #[cfg(test)]
 #[test]
 fn legacy_limit_messages_are_pinned_to_v0_3_3() {
-    // Add changes here only when intentionally changing the diagnostic contract.
+    // Check the v0.3.3 contract without adding newer diagnostics to its snapshot.
     let expected = include_str!("limit-messages-v0.3.3.txt");
     let actual = LimitDiagnostic::ALL
         .iter()
+        .filter(|diagnostic| !matches!(diagnostic, LimitDiagnostic::EchoSource))
         .map(|&diagnostic| format!("{}\t{}\n", diagnostic.name(), diagnostic.message()))
         .collect::<String>();
     assert_eq!(actual, expected);

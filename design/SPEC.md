@@ -1975,11 +1975,13 @@ callback receives what stands between the braces of each escaped echo, in templa
 attribute values, with Blade comments removed. Transforms run in registration order and each one receives
 the previous result. `None` keeps the source and its exact positions; `Some(text)` is parsed in its place
 and the positions reported for it lie inside the echo; an error fails the compilation at the echo. Raw
-echoes, legacy echoes, `@{{ … }}`, comments and verbatim blocks are not transformed. A transform may
-return at most 8 MiB, the limit of a template directive expansion.
+echoes, legacy echoes, `@{{ … }}`, comments and verbatim blocks are not transformed. Replacements
+share an 8 MiB limit across the template compilation, the same cap as for directive expansion.
+Intermediate results in a transform chain count toward the total.
 
 The `Registration` identifies the transform in the compile configuration, so a shared loader cache
-does not serve a program compiled under another transform or version. The callback must be
+does not serve a program compiled under another transform or version. A different registration
+also makes bound selections and saved region descriptors stale. The callback must be
 deterministic for its input and registration. The renderer and `blade:check` share the parser, so a
 rewritten echo is checked the way it renders.
 

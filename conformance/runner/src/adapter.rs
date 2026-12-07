@@ -303,6 +303,12 @@ fn with_fixture<T>(
             )
             .map_err(|error| error.to_string())?;
     }
+    if std::env::var_os("OXBLADE_CONFORMANCE_UNUSED_ECHO_SOURCE").is_some() {
+        builder = builder.echo_source(
+            oxblade::region::Registration::new("conformance.unused-echo-source", "1"),
+            |_| Ok(None),
+        );
+    }
     if let Some(work_limit) = work_limit {
         builder = builder.work_limit(work_limit);
     }

@@ -5,11 +5,14 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use oxblade::{
     check::{Checker, DiagnosticKind, Scope},
     compile::Program,
-    engine::Environment,
-    error::{Error, ErrorKind, Result},
+    engine::{Environment, RenderBudget, RequestContext},
+    error::{Error, ErrorKind, LimitKind, Result},
     loader::{CompileConfig, Loader, MemoryLoader, Source},
-    region::Registration,
-    span::{FileId, SourceMap},
+    region::{
+        RegionEntry, RegionIdentity, RegionSelection, RegionState, Registration,
+        SelectionDescriptor,
+    },
+    span::{FileId, SourceMap, Span},
     value::{Value, ValueMap},
 };
 
@@ -84,7 +87,7 @@ fn a_transform_error_is_reported_at_the_echo() {
                 Err(Error::new(
                     ErrorKind::Syntax,
                     "filter expected after `|`",
-                    None,
+                    Span::new(FileId(99), 40, 42),
                 ))
             } else {
                 Ok(None)
@@ -99,8 +102,7 @@ fn a_transform_error_is_reported_at_the_echo() {
         error.to_string(),
         "filter expected after `|` at <inline>:1:5"
     );
-    let span = error.span.expect("the echo's range");
-    assert_eq!((span.start, span.end), (4, 11));
+    assert_eq!(error.span, Some(Span::new(FileId(0), 4, 11)));
 
     assert_eq!(
         env.render_str("ab{{ 'a' }}cd", Default::default()).unwrap(),
@@ -122,16 +124,95 @@ fn positions_in_rewritten_source_stay_inside_the_echo() {
 }
 
 #[test]
+fn rewritten_spans_use_utf8_boundaries_in_the_original_echo() {
+    let source = Source::new("view.blade.html", "prefix\n{{é}}");
+    let env = Environment::builder(MemoryLoader::new().view("page", source.text.as_ref()))
+        .echo_source(ECHO, |_| Ok(Some("a#".to_owned())))
+        .build();
+    let mut sources = SourceMap::new();
+    let parsed = env.parse_source(&source, &mut sources).unwrap();
+    let span = parsed.errors[0].span.unwrap();
+    assert_eq!(span.slice(&source.text), Some("é"));
+    let location = sources.location(span).unwrap();
+    assert_eq!((location.line, location.column), (2, 3));
+
+    let error = env.render("page", Default::default()).unwrap_err();
+    assert_eq!(error.span, Some(span));
+    assert_eq!(error.to_string(), "unexpected token `#` at page:2:3");
+}
+
+#[test]
 fn a_transform_may_not_exceed_the_template_expansion_limit() {
     let env = Environment::builder(MemoryLoader::new())
         .echo_source(ECHO, |_| Ok(Some("x".repeat(8 * 1024 * 1024 + 1))))
         .build();
     let error = env.render_str("{{ A }}", Default::default()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
+    assert_eq!(error.limit_kind(), Some(LimitKind::SourceSize));
+    assert!(!error.limit_kind().unwrap().is_budget());
     assert_eq!(
         error.to_string(),
         "echo source transform exceeds 8 MiB at <inline>:1:3"
     );
+}
+
+#[test]
+fn a_compilation_shares_the_rewrite_limit_across_echoes_and_attributes() {
+    // Whitespace makes the replacement large without building a large expression tree.
+    let replacement = format!("1{}", " ".repeat(32 * 1024 - 1));
+    let env = Environment::builder(MemoryLoader::new())
+        .echo_source(ECHO, move |_| Ok(Some(replacement.clone())))
+        .build();
+    let at_limit = "{{ A }}".repeat(256);
+    assert_eq!(
+        env.render_str(&at_limit, Default::default()).unwrap(),
+        "1".repeat(256)
+    );
+    let template = format!("{at_limit}<x-card title=\"{{{{ A }}}}\" />");
+    let error = env.render_str(&template, Default::default()).unwrap_err();
+    assert_eq!(error.limit_kind(), Some(LimitKind::SourceSize));
+    assert_eq!(
+        error.span.unwrap().start as usize,
+        template.rfind(" A ").unwrap()
+    );
+}
+
+#[test]
+fn even_intermediate_replacements_count_toward_the_rewrite_limit() {
+    let env = Environment::builder(MemoryLoader::new())
+        .echo_source(ECHO, |_| Ok(Some(" ".repeat(8 * 1024 * 1024))))
+        .echo_source(Registration::new("example.second", "1"), |_| {
+            Ok(Some("1".to_owned()))
+        })
+        .build();
+    let error = env.render_str("{{ A }}", Default::default()).unwrap_err();
+    assert_eq!(error.limit_kind(), Some(LimitKind::SourceSize));
+    assert_eq!(error.span.unwrap().slice("{{ A }}"), Some(" A "));
+}
+
+#[test]
+fn echo_transforms_compose_with_directive_expansion_and_protected_markers() {
+    let env = Environment::builder(MemoryLoader::new())
+        .directive("salute", "{{ GREETING }}")
+        .unwrap()
+        .precompiler_with_registration(Registration::new("example.prepare", "1"), |source| {
+            source.replace("NAME", "GREETING")
+        })
+        .echo_source(ECHO, greeting)
+        .build();
+    let template = "@verbatim{{ NAME }}@endverbatim|{{ NAME }}|@salute";
+    assert_eq!(
+        env.render_str(template, Default::default()).unwrap(),
+        "{{ NAME }}|HELLO|HELLO"
+    );
+    let mut sources = SourceMap::new();
+    let parsed = env
+        .parse_source(&Source::new("page", template), &mut sources)
+        .unwrap();
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let registry = Default::default();
+    let report = Checker::new(&registry, &sources, &()).check(&parsed.template, &Scope::new());
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
 }
 
 #[test]
@@ -258,6 +339,71 @@ fn the_registration_partitions_a_shared_cache_by_identity_and_version() {
 }
 
 #[test]
+fn bound_selections_and_descriptors_require_the_same_echo_registration() {
+    let identity = RegionIdentity::new();
+    let saved = Arc::new(std::sync::Mutex::new(None::<RegionSelection>));
+    let build = |registration| {
+        let saved = Arc::clone(&saved);
+        let builder =
+            Environment::builder(MemoryLoader::new().view("page", "@part(){{ GREETING }}@endpart"))
+                .region_identity(identity)
+                .region_view("page")
+                .region_fn(
+                    "part",
+                    "endpart",
+                    Registration::new("example.part", "1"),
+                    move |region| {
+                        if let Some(selection) = region.bound_selection() {
+                            *saved.lock().unwrap() = Some(selection.clone());
+                        }
+                        let body = region.render_body_plain(Default::default())?;
+                        region.out().write_body(body)
+                    },
+                )
+                .unwrap();
+        match registration {
+            Some(registration) => builder.echo_source(registration, greeting).build(),
+            None => builder.build(),
+        }
+    };
+    let env = build(Some(ECHO));
+    assert_eq!(env.render("page", Default::default()).unwrap(), "HELLO");
+    let selection = saved.lock().unwrap().take().unwrap();
+    let descriptor =
+        SelectionDescriptor::from_trusted_bytes(&selection.descriptor().unwrap().to_bytes())
+            .unwrap();
+    let entry = || RegionEntry::charge(RenderBudget::new(Default::default())).unwrap();
+
+    let same = build(Some(ECHO));
+    entry().check_selection(&same, &selection).unwrap();
+    let rebound = entry().remint(&same, &descriptor).unwrap();
+    assert_eq!(
+        same.render_region(
+            &rebound,
+            &RegionState::default(),
+            &RequestContext::default()
+        )
+        .unwrap(),
+        "HELLO"
+    );
+
+    for changed in [
+        None,
+        Some(Registration::new("example.echo", "2")),
+        Some(Registration::new("example.other", "1")),
+    ] {
+        let other = build(changed);
+        for error in [
+            entry().check_selection(&other, &selection).unwrap_err(),
+            entry().remint(&other, &descriptor).unwrap_err(),
+        ] {
+            assert_eq!(error.kind, ErrorKind::Load);
+            assert_eq!(error.message, "missing or stale region selection");
+        }
+    }
+}
+
+#[test]
 fn the_checker_sees_rewritten_echoes() {
     let env = Environment::builder(MemoryLoader::new())
         .echo_source(ECHO, |source| {
@@ -267,6 +413,10 @@ fn the_checker_sees_rewritten_echoes() {
                 .then(|| "no_such_helper()".to_owned()))
         })
         .build();
+    let error = env
+        .render_str("{{ GREETING }}", Default::default())
+        .unwrap_err();
+    assert!(error.message.contains("no_such_helper"), "{error:?}");
     let mut sources = SourceMap::new();
     let parsed = env
         .parse_source(

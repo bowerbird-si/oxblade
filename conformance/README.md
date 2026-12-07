@@ -78,7 +78,7 @@ Omit `PHP_BIN` if `php` already points to PHP 8.4. Pass `GROUP` or `GROUP/NAME` 
 
 A PHP error prints the case ID and exception. The oracle records warnings on stderr before passing them to Laravel's usual error handler. Declaring an expected error requires PHP to throw that class. An undeclared warning, a missing declared warning, or an unexpected success fails the check. For an HTML mismatch, the script prints a unified diff. Use `od -An -tx1c` on both outputs when line endings, invisible characters, or trailing spaces are at issue.
 
-The Rust runner validates case structure, JSON objects, source encoding, and the presence of all view pairs and expected files. With the `render` feature, `oxblade_conformance::check` compares exact bytes or expected error classes and reports the first differing byte of each render. The runner supplies a `Renderer` implementation using the public `Environment` API. Pass `--check GROUP` or `--check GROUP/NAME` to narrow a render run.
+The Rust runner validates case structure, JSON objects, source encoding, and the presence of all view pairs and expected files. With the `render` feature, `oxblade_conformance::check` compares exact bytes or expected error classes and reports the first differing byte of each render. The runner supplies a `Renderer` implementation using the public `Environment` API. Pass `--check GROUP` or `--check GROUP/NAME` to narrow a render run. Set `OXBLADE_CONFORMANCE_UNUSED_ECHO_SOURCE=1` to rerun with a no-op echo source transform and verify unchanged output.
 
 ## Fixture scope
 

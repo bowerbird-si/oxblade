@@ -21,6 +21,8 @@ use crate::{
     span::FileId,
 };
 
+pub(crate) const MAX_GENERATED_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+
 /// A parsed program with whitespace decisions applied by the parser.
 #[derive(Debug)]
 pub struct Program {
@@ -62,8 +64,13 @@ impl Program {
         tokens: &[Token],
         errors: Vec<Error>,
     ) -> Result<Self> {
-        let mut parsed =
-            parser::parse_tokens(file, source, tokens, errors, directives.echo_sources());
+        let mut parsed = parser::parse_tokens_with_echo_sources(
+            file,
+            source,
+            tokens,
+            errors,
+            directives.echo_sources(),
+        );
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }

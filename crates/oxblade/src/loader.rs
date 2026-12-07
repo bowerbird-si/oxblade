@@ -82,6 +82,7 @@ impl CompileConfig {
             template_directives,
             prepare_hooks,
             precompiler_hooks,
+            echo_source_hooks,
             input_revision,
         } = self.0.as_ref();
         let mut hash = blake3::Hasher::new_derive_key("oxblade region compile configuration v1");
@@ -134,6 +135,10 @@ impl CompileConfig {
         hash.update(&[u8::from(input_revision.is_some())]);
         if let Some(revision) = input_revision {
             hash.update(revision);
+        }
+        // Keep existing descriptors valid when there are no echo source transforms.
+        if !echo_source_hooks.is_empty() {
+            sequence(&mut hash, echo_source_hooks.iter(), hook);
         }
         *hash.finalize().as_bytes()
     }

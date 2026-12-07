@@ -2,7 +2,8 @@
 
 use crate::{
     ast::*,
-    error::{Error, ErrorKind, Result},
+    compile::MAX_GENERATED_SOURCE_BYTES,
+    error::{Error, ErrorKind, LimitDiagnostic, Result},
     lexer::{self, DirectiveTable, EchoSource, Mode, Tag, Token, TokenKind},
     span::{FileId, Span},
     syntax,
@@ -21,7 +22,7 @@ pub struct Parsed {
 /// Lexes and parses a Rust Blade source.
 pub fn parse(file: FileId, source: &str, directives: &DirectiveTable) -> Parsed {
     let lexed = lexer::lex(file, source, directives, Mode::Template);
-    parse_tokens(
+    parse_tokens_with_echo_sources(
         file,
         source,
         &lexed.tokens,
@@ -31,9 +32,11 @@ pub fn parse(file: FileId, source: &str, directives: &DirectiveTable) -> Parsed 
 }
 
 /// Parses template-mode lexer tokens for the given source, keeping lexer diagnostics.
-///
-/// `echo_sources` holds the transforms for escaped echo sources, in the order they run.
-pub fn parse_tokens(
+pub fn parse_tokens(file: FileId, source: &str, tokens: &[Token], errors: Vec<Error>) -> Parsed {
+    parse_tokens_with_echo_sources(file, source, tokens, errors, &[])
+}
+
+pub(crate) fn parse_tokens_with_echo_sources(
     file: FileId,
     source: &str,
     tokens: &[Token],
@@ -55,7 +58,10 @@ pub fn parse_tokens(
         stops: Vec::new(),
         errors,
         lex_error_offsets,
-        echo_sources,
+        echo_sources: EchoTransforms {
+            callbacks: echo_sources,
+            ..Default::default()
+        },
         eof: Span::new(file, eof, eof),
     };
     let nodes = parser.nodes(Vec::new());
@@ -119,13 +125,11 @@ struct Parser<'a> {
     stops: Vec<Vec<Stop>>,
     errors: Vec<Error>,
     lex_error_offsets: HashSet<(FileId, u32)>,
-    echo_sources: &'a [EchoSource],
+    echo_sources: EchoTransforms<'a>,
     eof: Span,
 }
 
 const MAX_TEMPLATE_DEPTH: usize = 96;
-/// The largest source an echo transform may return, the limit of a template directive expansion.
-const MAX_ECHO_SOURCE: usize = 8 * 1024 * 1024;
 
 impl Parser<'_> {
     fn current(&self) -> Option<&Token> {
@@ -264,10 +268,10 @@ impl Parser<'_> {
                 self.php_error(span);
                 return None;
             }
-            TokenKind::Echo(kind, body) => NodeKind::Echo(
-                kind,
-                self.record(echo_expression(self.source, self.echo_sources, kind, body))?,
-            ),
+            TokenKind::Echo(kind, body) => {
+                let expression = self.echo_sources.expression(self.source, kind, body);
+                NodeKind::Echo(kind, self.record(expression)?)
+            }
             TokenKind::Directive(name, args) => self.directive(span, name, args)?,
             TokenKind::Tag(tag) if !tag.closing => self.tag(span, tag),
             TokenKind::Tag(tag) => {
@@ -725,7 +729,7 @@ impl Parser<'_> {
     }
 
     fn tag(&mut self, span: Span, tag: Tag) -> NodeKind {
-        let (attributes, errors) = attributes(self.source, tag.attributes, self.echo_sources);
+        let (attributes, errors) = attributes(self.source, tag.attributes, &mut self.echo_sources);
         self.errors.extend(errors);
         let slot = tag.is_slot();
         let mut body = Vec::new();
@@ -933,7 +937,7 @@ pub fn static_slot_name(source: &str, tag: &lexer::Tag) -> Option<String> {
     if let Some(name) = tag.name.strip_prefix("slot:") {
         return Some(name.to_owned());
     }
-    let (attrs, _) = attributes(source, tag.attributes, &[]);
+    let (attrs, _) = attributes(source, tag.attributes, &mut EchoTransforms::default());
     let mut names = attrs.into_iter().filter_map(|attr| match attr.kind {
         ComponentAttrKind::Literal { name, parts } if name == "name" => {
             Some(match parts.as_slice() {
@@ -949,48 +953,50 @@ pub fn static_slot_name(source: &str, tag: &lexer::Tag) -> Option<String> {
     names.next().is_none().then_some(name)
 }
 
-/// Parses an echo's expression, running the registered source transforms on an escaped echo first.
-fn echo_expression(
-    source: &str,
-    transforms: &[EchoSource],
-    kind: EchoKind,
-    body: Span,
-) -> Result<Expr> {
-    if kind != EchoKind::Escaped || transforms.is_empty() {
-        return syntax::parse_echo_expression(source, body);
-    }
-    let original = syntax::echo_source_text(source, body)?;
-    let mut rewritten = None;
-    for transform in transforms {
-        let current = rewritten.as_deref().unwrap_or(original.as_ref());
-        match transform(current) {
-            Ok(None) => {}
-            Ok(Some(text)) => {
-                if text.len() > MAX_ECHO_SOURCE {
-                    return Err(Error::new(
-                        ErrorKind::Limit,
-                        "echo source transform exceeds 8 MiB",
-                        body,
-                    ));
+#[derive(Default)]
+struct EchoTransforms<'a> {
+    callbacks: &'a [EchoSource],
+    bytes: usize,
+}
+
+impl EchoTransforms<'_> {
+    fn expression(&mut self, source: &str, kind: EchoKind, body: Span) -> Result<Expr> {
+        if kind != EchoKind::Escaped || self.callbacks.is_empty() {
+            return syntax::parse_echo_expression(source, body);
+        }
+        if self.bytes > MAX_GENERATED_SOURCE_BYTES {
+            return Err(LimitDiagnostic::EchoSource.error(body));
+        }
+        let original = syntax::echo_source_text(source, body)?;
+        let mut rewritten = None;
+        for transform in self.callbacks {
+            let current = rewritten.as_deref().unwrap_or(original.as_ref());
+            match transform(current) {
+                Ok(None) => {}
+                Ok(Some(text)) => {
+                    self.bytes = self.bytes.saturating_add(text.len());
+                    if self.bytes > MAX_GENERATED_SOURCE_BYTES {
+                        return Err(LimitDiagnostic::EchoSource.error(body));
+                    }
+                    rewritten = Some(text);
                 }
-                rewritten = Some(text);
-            }
-            Err(mut error) => {
-                error.span.get_or_insert(body);
-                return Err(error);
+                Err(mut error) => {
+                    error.span = Some(body);
+                    return Err(error);
+                }
             }
         }
-    }
-    match rewritten {
-        None => syntax::parse_echo_expression(source, body),
-        Some(text) => syntax::parse_echo_source(&text, body),
+        match rewritten {
+            None => syntax::parse_echo_expression(source, body),
+            Some(text) => syntax::parse_echo_source(&text, source, body),
+        }
     }
 }
 
-fn attributes(
-    source: &str,
+fn attributes<'a>(
+    source: &'a str,
     span: Span,
-    echo_sources: &[EchoSource],
+    echo_sources: &mut EchoTransforms<'a>,
 ) -> (Vec<ComponentAttr>, Vec<Error>) {
     let Some(text) = span.slice(source) else {
         return (
@@ -1030,16 +1036,16 @@ fn attributes(
     (attrs, parser.errors)
 }
 
-struct Attributes<'a> {
+struct Attributes<'a, 'b> {
     source: &'a str,
     span: Span,
     text: &'a str,
     at: usize,
     errors: Vec<Error>,
-    echo_sources: &'a [EchoSource],
+    echo_sources: &'b mut EchoTransforms<'a>,
 }
 
-impl Attributes<'_> {
+impl Attributes<'_, '_> {
     fn span(&self, start: usize, end: usize) -> Span {
         Span::new(
             self.span.file,
@@ -1244,7 +1250,7 @@ impl Attributes<'_> {
                             value.start + body as u32,
                             value.start + end as u32,
                         );
-                        match echo_expression(self.source, self.echo_sources, kind, expr_span) {
+                        match self.echo_sources.expression(self.source, kind, expr_span) {
                             Ok(expr) => parts.push(AttributePart::Echo(kind, expr)),
                             Err(error) => self.errors.push(error),
                         }
