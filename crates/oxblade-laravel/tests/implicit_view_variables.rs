@@ -16,6 +16,7 @@ const BOUNDARIES: &[(&str, &str, usize)] = &[
     (ENGINE, ".render_fragment_layers(", 1),
     (ENGINE, ".render_each_layers(", 1),
     (ENGINE, ".render_layers(", 1),
+    (ENGINE, ".render_marked_layers(", 1),
     (ENGINE, ".render_layers_without_bound_region_selections(", 1),
     (ENGINE, ".with_html(", 1), // Reserved mail transport marker, not a local.
     ("trust.rs", ".with_html(", 1), // Reserved provenance marker, not a local.
@@ -36,12 +37,12 @@ const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
     (
         ENGINE,
         "render_framework_template",
-        "9c1258f0c10d08da25db9cdffcc93ce6fd7f3180b342b9ba192fa6872425abaf",
+        "6087d6ac823b4932f41668b39b6f470ecca141266befa95f1a11d427edaa8845",
     ),
     (
         ENGINE,
         "render_template",
-        "dd50dcfd4560014301a9ca9ae557cc4fb348f27cc5ac9e97a27fe17145d2a5fe",
+        "e0fec441e93a13e83cede41999b8652c210ab733d162c3bcf2a3948e42044303",
     ),
     (
         ENGINE,

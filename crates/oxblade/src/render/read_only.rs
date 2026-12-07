@@ -101,7 +101,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             return Err(self.diagnostic(error));
         }
-        out.trim_view();
+        out.trim_view(&self.budget)?;
         Ok(out.prepare(self.request))
     }
 
@@ -173,7 +173,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
                 error
             })?;
-        out.trim_view();
+        out.trim_view(&self.budget)?;
         Ok(out)
     }
 

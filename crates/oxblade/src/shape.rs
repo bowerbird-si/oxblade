@@ -304,6 +304,13 @@ impl Html {
         Self(HtmlText::Captured(html))
     }
 
+    pub(crate) fn into_owned(self) -> String {
+        match self.0 {
+            HtmlText::Owned(text) => text,
+            HtmlText::Captured(text) => std::sync::Arc::unwrap_or_clone(text),
+        }
+    }
+
     /// Returns the trusted markup.
     pub fn as_str(&self) -> &str {
         match &self.0 {

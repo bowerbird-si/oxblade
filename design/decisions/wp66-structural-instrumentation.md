@@ -957,13 +957,15 @@ fixture covers the framework and adapter conversions.
 | Source and public function | Boundary |
 | --- | --- |
 | `crates/oxblade-laravel/src/engine.rs <Engine for BladeEngine>::render` | Framework engine, clean except for the exact claimed recorded response |
-| `crates/oxblade-laravel/src/engine.rs markdown_mail` | Setup or non-template output |
 | `crates/oxblade-laravel/src/engine.rs <PaginationRuntime for RenderContext>::render_links` | Clean value |
+| `crates/oxblade-laravel/src/engine.rs markdown_mail` | Setup or non-template output |
 | `crates/oxblade-laravel/src/nested.rs <Engine for RegisteredBlade>::render` | Delegates to the framework engine |
-| `crates/oxblade-laravel/src/pagination/integration.rs PaginationRuntime::render_links` | Clean value |
+| `crates/oxblade-laravel/src/nested.rs render_region_marked_with_request` | Typed selected-region emitter |
 | `crates/oxblade-laravel/src/nested.rs render_region_response_with_request` | Explicit response boundary |
 | `crates/oxblade-laravel/src/nested.rs render_region_with_request` | Clean value |
+| `crates/oxblade-laravel/src/nested.rs render_view_marked_with_request` | Typed view emitter |
 | `crates/oxblade-laravel/src/nested.rs render_view_with_request` | Clean value |
+| `crates/oxblade-laravel/src/pagination/integration.rs PaginationRuntime::render_links` | Clean value |
 | `crates/oxblade-laravel/src/recipe.rs into_response_with_extension` | Explicit response with an invocation-local attachment |
 | `crates/oxblade-laravel/src/recipe.rs <IntoResponse for RecordedView>::into_response` | Explicit response boundary |
 | `crates/oxblade-laravel/src/recipe.rs render` | Clean value |
@@ -987,9 +989,11 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/engine.rs render_json` | Clean value |
 | `crates/oxblade/src/engine.rs render_layers_without_bound_region_selections` | Clean value |
 | `crates/oxblade/src/engine.rs render_layers` | Clean value |
+| `crates/oxblade/src/engine.rs render_marked_layers` | Typed view emitter |
 | `crates/oxblade/src/engine.rs render_state` | Setup or non-template output |
 | `crates/oxblade/src/engine.rs render` | Clean value |
 | `crates/oxblade/src/extend.rs render` | Clean value |
+| `crates/oxblade/src/extend.rs write_marked` | Typed splice into a response writer, clean write inside a capture |
 | `crates/oxblade/src/extend/views.rs nest` | Clean value |
 | `crates/oxblade/src/extend/views.rs render_component` | Clean value |
 | `crates/oxblade/src/extend/views.rs render_each_layers` | Clean value |
@@ -1001,33 +1005,51 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/extend/views.rs render_unless` | Clean value |
 | `crates/oxblade/src/extend/views.rs render_when` | Clean value |
 | `crates/oxblade/src/region.rs __adapter_prepare_response` | Adapter emitter (prepares a region response) |
+| `crates/oxblade/src/region.rs render_body_marked` | Typed island-body emitter |
 | `crates/oxblade/src/region.rs render_body_plain` | Clean value |
 | `crates/oxblade/src/region.rs render_body` | Clean value |
+| `crates/oxblade/src/region.rs render_marked` | Typed precharged region emitter |
+| `crates/oxblade/src/region.rs render_region_marked` | Typed selected-region emitter |
 | `crates/oxblade/src/region.rs render_region` | Clean value |
 | `crates/oxblade/src/region.rs render` | Clean value |
-| `crates/oxblade/src/render.rs into_response_bytes` | Consumes the opaque HTTP body |
-| `crates/oxblade/src/render.rs __adapter_finalize_response` | Adapter emitter (finalizes an HTTP body) |
+| `crates/oxblade/src/render/components/registration.rs <ComponentInstance for Instance>::render` | Delegates to the clean callback |
 | `crates/oxblade/src/render/components/registration.rs ClassComponent::render` | Clean callback output |
 | `crates/oxblade/src/render/components/registration.rs ComponentInstance::render` | Clean callback output |
-| `crates/oxblade/src/render/components/registration.rs <ComponentInstance for Instance>::render` | Delegates to the clean callback |
 | `crates/oxblade/src/render/components/registration.rs render_output` | Setup or non-template output |
+| `crates/oxblade/src/render/components/registration.rs write_marked` | Typed splice in a direct component writer, clean write inside a capture |
+| `crates/oxblade/src/render/marked.rs __adapter_finalize_response` | Adapter emitter (finalizes an HTTP body) |
+| `crates/oxblade/src/render/marked.rs forward_copy` | Typed forwarding (charges a copy of the clean HTML and its private sites before producing an independent carrier) |
+| `crates/oxblade/src/render/marked.rs into_marked_html` | Typed assembled HTML for further splicing |
+| `crates/oxblade/src/render/marked.rs into_response_bytes` | Consumes the opaque HTTP body |
+| `crates/oxblade/src/render/marked.rs into_response` | Explicit assembled response boundary |
+| `crates/oxblade/src/render/marked.rs write_marked` | Typed splice into an explicit response assembler |
 
-#### PR 1a sketch — typed marker sites, for sign-off
+#### PR 1a — typed marker sites
 
 - Add `MarkedHtml` with private trusted HTML and private owned site storage.
   Expose the clean `&Html`, never the site sequence or arbitrary site
   constructors. No implicit `Into<String>` materializes markers.
-- Candidate APIs are `Environment::render_marked_layers(...)` and
+- The marked view APIs are `Environment::render_marked_layers(...)` and
   `oxblade_laravel::render_view_marked_with_request(&View, &RequestContext)
-  -> Result<MarkedHtml>`. Use a symmetric selected-region marked API.
-  Keep all current value APIs unchanged. Add `DirectiveOutput::write_marked(
-  MarkedHtml)` and a host response assembler that consume the exact type.
+  -> Result<MarkedHtml>`. The selected-region APIs are
+  `Environment::render_region_marked` and
+  `oxblade_laravel::render_region_marked_with_request`. In a region callback,
+  `Region::render_body_marked` records sites for its body without exposing them
+  to template logic. All ordinary value APIs remain unchanged.
+  `DirectiveOutput::write_marked` and the direct component writer's
+  `Output::write_marked` preserve sites only in a marked response writer and
+  never inside a regular capture. `MarkedResponse` lets a host wrap
+  typed values or emit an assembled HTTP body.
 - The storage and splice coordinate is a byte offset into clean trusted
   text. On each direct append, rebase by the clean byte length of the
   prefix and preserve insertion order at equal offsets. Do the same at each
   intentional split and wrapper splice. Drop all sites when transforming the
-  content instead of forwarding its exact typed value. Store the affected
-  newline bytes and per-view trim boundaries as site metadata where needed.
+  content instead of forwarding its exact typed value. The edit ledger uses
+  stock text coordinates. It drops only the planned newlines and keeps only
+  the whitespace a leading native site would shield from the view trim.
+  An injected PHP close at source EOF can consume one immediately following
+  literal line ending across an explicit splice. A dynamic render result is
+  not a continuation of that source.
 - The carrier owns its bytes and offsets, with no request budget, program,
   or renderer borrows. Keep `Send` and `Sync`. Freeze, serialization and
   conversion to ordinary values retain only clean text and existing trust.

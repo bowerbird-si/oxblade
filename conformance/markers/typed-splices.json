@@ -1,0 +1,6 @@
+{
+    "mount": "<main>é<!--[if BLOCK]><![endif]-->P <!--[if ENDBLOCK]><![endif]-->|<span class=\"nested\"><!--[if BLOCK]><![endif]-->β <!--[if ENDBLOCK]><![endif]--></span>|<b><!--[if BLOCK]><![endif]-->I <!--[if ENDBLOCK]><![endif]--></b><span class=\"nested\"><!--[if BLOCK]><![endif]-->β <!--[if ENDBLOCK]><![endif]--></span></main>",
+    "island": "<b><!--[if BLOCK]><![endif]-->I <!--[if ENDBLOCK]><![endif]--></b><span class=\"nested\"><!--[if BLOCK]><![endif]-->β <!--[if ENDBLOCK]><![endif]--></span>",
+    "splice": "<main>é|<!--[if BLOCK]><![endif]-->tail <!--[if ENDBLOCK]><![endif]-->|after</main>",
+    "splice_crlf": "<main>é|<!--[if BLOCK]><![endif]-->tail <!--[if ENDBLOCK]><![endif]-->|after</main>"
+}

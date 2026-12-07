@@ -25,6 +25,7 @@ pub mod span;
 pub mod syntax;
 pub mod value;
 extern crate self as oxblade;
+pub use extend::MarkedHtml;
 pub use oxblade_macros::{component, expose, methods};
 pub use shape::{Html, Shape, Shared, Text, View, view};
 pub mod check;

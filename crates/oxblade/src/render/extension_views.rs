@@ -34,10 +34,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         if let Some(fragment) = fragment.and_then(|name| self.fragments.shift_remove(name)) {
-            Ok(PreparedResponse {
-                text: fragment,
-                sites: Vec::new(),
-            })
+            Ok(PreparedResponse::clean(fragment))
         } else {
             Ok(result.prepare(self.request))
         }

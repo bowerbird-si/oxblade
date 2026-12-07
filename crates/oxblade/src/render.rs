@@ -5,6 +5,7 @@ mod debug;
 mod directives;
 pub(crate) mod errors;
 mod extension_views;
+pub(crate) mod marked;
 mod read_only;
 mod regions;
 mod sections;
@@ -25,7 +26,7 @@ use crate::{
     ast::{BlockKind, EchoKind, LoopKind, Node, NodeKind, SectionEnd},
     compile::{
         Program, RowOp,
-        structural::{MarkerKind, Placement},
+        structural::{CloseTail, MarkerKind, Placement},
     },
     engine::{Environment, RequestContext},
     error::{Error, ErrorKind, Frame, LimitDiagnostic, Result},
@@ -96,80 +97,8 @@ impl Flow {
     }
 }
 
-/// A sealed, single-use output plan for a terminal HTML response.
-///
-/// The plan exposes no template-visible HTML. Only the renderer can construct
-/// it, and only finalization turns its deferred sites into comments.
-///
-/// ```compile_fail
-/// use oxblade::engine::PreparedResponse;
-/// let _ = PreparedResponse { text: String::new(), sites: Vec::new() };
-/// ```
-#[must_use]
-pub struct PreparedResponse {
-    text: String,
-    sites: Vec<(usize, Arc<str>)>,
-}
-
-impl PreparedResponse {
-    pub(crate) fn into_clean_text(self) -> String {
-        debug_assert!(
-            self.sites.is_empty(),
-            "value renders do not record response sites"
-        );
-        self.text
-    }
-}
-
-/// A finalized HTTP body, which can contain structural markers.
-///
-/// Send these bytes as an HTTP body. Never write them into template output.
-///
-/// ```compile_fail
-/// use oxblade::engine::FinalizedResponse;
-/// fn as_text(body: FinalizedResponse) -> String { body.to_string() }
-/// ```
-///
-/// ```compile_fail
-/// use oxblade::engine::FinalizedResponse;
-/// fn as_text(body: &FinalizedResponse) -> &str { body.as_ref() }
-/// ```
-///
-/// ```compile_fail
-/// use oxblade::engine::FinalizedResponse;
-/// fn as_text(body: &FinalizedResponse) -> &str { body }
-/// ```
-#[doc(hidden)]
-#[must_use]
-pub struct FinalizedResponse(Vec<u8>);
-
-impl FinalizedResponse {
-    /// Consumes the finalized body for HTTP transport, never for a template.
-    pub fn into_response_bytes(self) -> Vec<u8> {
-        self.0
-    }
-}
-
-/// Writes the recorded marker sites for the adapter's terminal HTTP response.
-///
-/// The compiler has already handled newly consumed line endings and the
-/// renderer has already charged the marker bytes to the response budget.
-#[doc(hidden)]
-pub fn __adapter_finalize_response(response: PreparedResponse) -> FinalizedResponse {
-    if response.sites.is_empty() {
-        return FinalizedResponse(response.text.into_bytes());
-    }
-    let marker_bytes: usize = response.sites.iter().map(|(_, text)| text.len()).sum();
-    let mut rendered = Vec::with_capacity(response.text.len() + marker_bytes);
-    let mut from = 0;
-    for (at, marker) in response.sites {
-        rendered.extend_from_slice(&response.text.as_bytes()[from..at]);
-        rendered.extend_from_slice(marker.as_bytes());
-        from = at;
-    }
-    rendered.extend_from_slice(&response.text.as_bytes()[from..]);
-    FinalizedResponse(rendered)
-}
+use marked::MarkerLedger;
+pub use marked::{__adapter_finalize_response, FinalizedResponse, PreparedResponse};
 
 #[derive(Default, Clone)]
 struct Buffer {
@@ -182,109 +111,23 @@ struct Buffer {
     region_output: bool,
 }
 
-#[derive(Default, Clone)]
-struct MarkerLedger {
-    sites: Vec<(usize, Arc<str>)>,
-    // Output edits that undo instrumentation for the conformance comparison.
-    #[cfg(any(test, feature = "conformance-markers"))]
-    strip_edits: Vec<StripEdit>,
-}
-
-#[cfg(any(test, feature = "conformance-markers"))]
-#[derive(Clone)]
-struct StripEdit {
-    range: std::ops::Range<usize>,
-    restore: Option<char>,
-}
-
-impl MarkerLedger {
-    fn rebase_trim(&mut self, start: usize) {
-        for (at, _) in &mut self.sites {
-            *at -= start;
-        }
-        #[cfg(any(test, feature = "conformance-markers"))]
-        for edit in &mut self.strip_edits {
-            edit.range =
-                edit.range.start.saturating_sub(start)..edit.range.end.saturating_sub(start);
-        }
-    }
-
-    #[cfg(any(test, feature = "conformance-markers"))]
-    fn record_stock_trim(&mut self, output: &str) {
-        if self.strip_edits.is_empty() {
-            return;
-        }
-        // Native ltrim stops at the first emitted comment. Stock ltrim passes
-        // through marker writes and any newline they consumed. All restores
-        // are PHP whitespace, so the leading edits and trim can be coalesced.
-        let mut cursor = 0;
-        let mut consumed = 0;
-        for edit in &self.strip_edits {
-            let text = &output[cursor..edit.range.start];
-            let trim = text.len() - text.trim_start_matches(php_space).len();
-            cursor += trim;
-            if trim < text.len() {
-                break;
-            }
-            cursor = edit.range.end;
-            consumed += 1;
-        }
-        if consumed == self.strip_edits.len() {
-            cursor = output.len() - output[cursor..].trim_start_matches(php_space).len();
-        }
-        if cursor != 0 || consumed != 0 {
-            self.strip_edits.splice(
-                ..consumed,
-                [StripEdit {
-                    range: 0..cursor,
-                    restore: None,
-                }],
-            );
-        }
-    }
-
-    #[cfg(any(test, feature = "conformance-markers"))]
-    fn restore_stock_text(&self, text: &str) -> String {
-        let mut clean = String::new();
-        let mut cursor = 0;
-        for edit in &self.strip_edits {
-            clean.push_str(&text[cursor..edit.range.start]);
-            clean.extend(edit.restore);
-            cursor = edit.range.end;
-        }
-        clean.push_str(&text[cursor..]);
-        clean
-    }
-}
-
 impl Buffer {
     fn marker_ledger(&mut self) -> &mut MarkerLedger {
         self.markers.get_or_insert_with(Box::default)
     }
 
-    fn marker_bytes(&self) -> usize {
-        self.markers.as_deref().map_or(0, |ledger| {
-            ledger.sites.iter().map(|(_, marker)| marker.len()).sum()
-        })
-    }
-
-    fn trim_view(&mut self) {
-        let mut start = self.text.len() - self.text.trim_start_matches(php_space).len();
+    fn trim_view(&mut self, budget: &crate::engine::RenderBudget) -> Result<()> {
+        let start = marked::trim_start(&self.text);
         if let Some(ledger) = &mut self.markers {
-            #[cfg(any(test, feature = "conformance-markers"))]
-            ledger.record_stock_trim(&self.text);
-            if let Some((at, _)) = ledger.sites.first() {
-                start = start.min(*at);
+            ledger.trim(&self.text, start, budget)?;
+        }
+        if start != 0 {
+            self.text.drain(..start);
+            for position in &mut self.parents {
+                *position = position.saturating_sub(start);
             }
-            ledger.rebase_trim(start);
         }
-        if start == 0 {
-            return;
-        }
-        self.text.drain(..start);
-        for position in &mut self.parents {
-            *position = position.saturating_sub(start);
-        }
+        Ok(())
     }
 
     fn finish(self) -> String {
@@ -295,40 +138,14 @@ impl Buffer {
         self.text
     }
 
-    fn prepare(self, _request: &RequestContext<'_>) -> PreparedResponse {
-        #[cfg(any(test, feature = "conformance-markers"))]
-        if let Some(ledger) = self.markers.as_deref()
-            && !ledger.strip_edits.is_empty()
-            && _request
-                .extension::<crate::extend::StructuralRender>()
-                .is_some_and(|flags| flags.strip_for_conformance)
-        {
-            return PreparedResponse {
-                text: ledger.restore_stock_text(&self.text),
-                sites: Vec::new(),
-            };
-        }
-        PreparedResponse {
-            text: self.text,
-            sites: self.markers.map_or_else(Vec::new, |ledger| ledger.sites),
-        }
+    fn prepare(self, request: &RequestContext<'_>) -> PreparedResponse {
+        let strip =
+            self.markers.is_some() && marked::strip_for_conformance(request.budget.as_ref());
+        PreparedResponse::from_buffer(self, strip)
     }
 
-    fn append_ledger(&mut self, mut other: Box<MarkerLedger>, offset: usize) {
-        for (at, _) in &mut other.sites {
-            *at += offset;
-        }
-        #[cfg(any(test, feature = "conformance-markers"))]
-        for edit in &mut other.strip_edits {
-            edit.range = edit.range.start + offset..edit.range.end + offset;
-        }
-        if let Some(ledger) = &mut self.markers {
-            ledger.sites.append(&mut other.sites);
-            #[cfg(any(test, feature = "conformance-markers"))]
-            ledger.strip_edits.append(&mut other.strip_edits);
-        } else {
-            self.markers = Some(other);
-        }
+    fn append_ledger(&mut self, other: Box<MarkerLedger>, offset: usize) {
+        MarkerLedger::append(&mut self.markers, other, offset);
     }
 
     fn append(&mut self, other: Self) {
@@ -338,6 +155,8 @@ impl Buffer {
             .extend(other.parents.into_iter().map(|pos| pos + offset));
         if let Some(ledger) = other.markers {
             self.append_ledger(ledger, offset);
+        } else if let Some(ledger) = &mut self.markers {
+            ledger.break_boundary();
         }
     }
 
@@ -348,6 +167,8 @@ impl Buffer {
             .extend(other.parents.drain(..).map(|pos| pos + offset));
         if let Some(ledger) = other.markers.take() {
             self.append_ledger(ledger, offset);
+        } else if let Some(ledger) = &mut self.markers {
+            ledger.break_boundary();
         }
         other.text.clear();
         // Keep only small reusable buffers. Large captures are charged but should not
@@ -555,10 +376,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 && !self.structural_effects(Some(&program))
                 && text.len() <= self.budget.remaining_output()
             {
-                return Ok(PreparedResponse {
-                    text: text.trim_start_matches(php_space).to_owned(),
-                    sites: Vec::new(),
-                });
+                return Ok(PreparedResponse::clean(
+                    text.trim_start_matches(php_space).to_owned(),
+                ));
             }
             if !self.structural_effects(Some(&program))
                 && (program.read_only || program.read_only_layout.is_some())
@@ -620,12 +440,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             self.apply_view_events(name, eval)?;
             self.run_view(source, loader_key, eval, props)
         })();
-        let result = result.map_err(|mut error| {
+        let mut result = result.map_err(|mut error| {
             if error.chain.is_empty() {
                 error.chain.clone_from(&self.frames);
             }
             error
         });
+        if call.is_some()
+            && let Ok(buffer) = &mut result
+            && let Some(ledger) = &mut buffer.markers
+        {
+            // An ordinary include or component view was compiled separately.
+            // Unlike direct typed output, its tail cannot consume caller text.
+            ledger.break_boundary();
+        }
         self.frames.pop();
         result
     }
@@ -671,6 +499,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         flow: Flow,
     ) -> Result<Buffer> {
         if flow != Flow::CompleteRegion {
+            if !state.layouts.is_empty()
+                && let Some(ledger) = &mut output.markers
+            {
+                ledger.break_boundary();
+            }
             if layout_separator && !state.layouts.is_empty() {
                 self.write(&mut output, "\n")?;
             }
@@ -682,7 +515,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
             }
         }
-        output.trim_view();
+        output.trim_view(&self.budget)?;
         Ok(output)
     }
 
@@ -759,12 +592,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             None
         };
         for node in nodes {
-            let replaced = if STRUCTURAL && let Some(plan) = structural_plan {
-                self.before_node(node, eval, state, out, plan)
-                    .map_err(|error| at(error, node.span))?
-            } else {
-                false
-            };
+            let replaced =
+                if STRUCTURAL && (self.marker_config.is_some() || structural_plan.is_some()) {
+                    self.before_node(node, eval, state, out, structural_plan)
+                        .map_err(|error| at(error, node.span))?
+                } else {
+                    false
+                };
             // Do not keep an instrumentation stack frame across recursive rendering.
             let flow = if replaced {
                 Flow::Normal
@@ -772,9 +606,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 self.node(node, eval, state, out)
                     .map_err(|error| at(error, node.span))?
             };
-            if STRUCTURAL && let (Some(config), Some(plan)) = (self.marker_config, structural_plan)
+            if STRUCTURAL
+                && !replaced
+                && let Some(config) = self.marker_config
             {
-                self.after_node(node, flow, out, config, plan)?;
+                self.after_node(node, flow, out, config, structural_plan)?;
             }
             // A successful node handled any rejection raised while it ran.
             if let Some(rejection) = &self.completion_rejection {
@@ -807,16 +643,33 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         flow: Flow,
         out: &mut Buffer,
         config: &crate::extend::MarkerConfig,
-        plan: &crate::compile::structural::StructuralPlan,
+        plan: Option<&crate::compile::structural::StructuralPlan>,
     ) -> Result<()> {
-        let placement = plan.placement(node);
+        if (plan.is_some_and(|plan| plan.consumes_newline(node))
+            || matches!(
+                node.kind,
+                NodeKind::Conditional(_)
+                    | NodeKind::Loop { .. }
+                    | NodeKind::While { .. }
+                    | NodeKind::Switch { .. }
+                    | NodeKind::Block {
+                        kind: BlockKind::Once,
+                        ..
+                    }
+            ))
+            && let Some(ledger) = &mut out.markers
+        {
+            ledger.break_boundary();
+        }
+        let placement = plan.map_or_else(Placement::default, |plan| plan.placement(node));
         let close = match flow {
             Flow::Normal if !self.region_completed() => placement.close,
             Flow::Break(_) | Flow::Continue(_) => placement.exit,
             _ => None,
         };
         if let Some(span) = close {
-            self.marker(out, &config.close, span)?;
+            let close_tail = placement.close_tail.filter(|_| flow == Flow::Normal);
+            self.marker(out, &config.close, span, close_tail)?;
         }
         Ok(())
     }
@@ -828,24 +681,38 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         eval: &mut Evaluator<'a>,
         state: &ViewState<'a, 'p>,
         out: &mut Buffer,
-        plan: &crate::compile::structural::StructuralPlan,
+        plan: Option<&crate::compile::structural::StructuralPlan>,
     ) -> Result<bool> {
-        if let (Some(config), Some(span)) = (self.marker_config, plan.placement(node).open) {
-            self.marker(out, &config.open, span)?;
-        }
         if let NodeKind::Text(text) = &node.kind {
             let recipes = if self.structural_render.is_some() {
-                plan.text(node)
+                plan.map_or(&[][..], |plan| plan.text(node))
             } else {
                 &[]
             };
-            let edits = self
-                .marker_config
-                .and_then(|config| plan.text_edits(node).map(|edits| (config, edits)));
+            let edits = self.marker_config.and_then(|config| {
+                plan.and_then(|plan| plan.text_edits(node))
+                    .map(|edits| (config, edits))
+            });
             if !recipes.is_empty() || edits.is_some() {
                 self.instrumented_text(out, text, node.span, edits, recipes, eval, state)?;
                 return Ok(true);
             }
+            if self.marker_config.is_some() {
+                self.write_literal(out, text)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if !matches!(node.kind, NodeKind::Comment)
+            && let Some(ledger) = &mut out.markers
+        {
+            ledger.break_boundary();
+        }
+        if let (Some(config), Some(span)) = (
+            self.marker_config,
+            plan.and_then(|plan| plan.placement(node).open),
+        ) {
+            self.marker(out, &config.open, span, None)?;
         }
         Ok(false)
     }
@@ -879,16 +746,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                         MarkerKind::Open => &config.open,
                         MarkerKind::Close => &config.close,
                     };
-                    self.marker(out, bytes, marker.span)?;
+                    self.marker(out, bytes, marker.span, marker.close_tail)?;
                 } else {
                     let end = (edit.end as usize).saturating_sub(start).min(text.len());
-                    #[cfg(any(test, feature = "conformance-markers"))]
-                    if cursor < end {
-                        let at_out = out.text.len();
-                        out.marker_ledger().strip_edits.push(StripEdit {
-                            range: at_out..at_out,
-                            restore: Some(char::from(text.as_bytes()[at])),
-                        });
+                    let before = at.max(cursor);
+                    if before < end {
+                        self.budget.charge_work(1)?;
+                        out.markers
+                            .get_or_insert_with(Box::default)
+                            .omit_source(&out.text, &text[before..end]);
+                        out.text.push_str(&text[before..end]);
                     }
                     cursor = cursor.max(end);
                 }
@@ -906,21 +773,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         )
     }
 
-    fn marker(&mut self, out: &mut Buffer, text: &Arc<str>, span: Span) -> Result<()> {
+    fn marker(
+        &mut self,
+        out: &mut Buffer,
+        text: &Arc<str>,
+        span: Span,
+        close_tail: Option<CloseTail>,
+    ) -> Result<()> {
         self.budget
             .charge_work(text.len().saturating_add(1))
             .and_then(|()| self.charge(text.len()))
             .map_err(|error| at(error, span))?;
         let end = out.text.len();
-        let ledger = out.marker_ledger();
-        ledger.sites.push((end, Arc::clone(text)));
-        #[cfg(any(test, feature = "conformance-markers"))]
-        {
-            ledger.strip_edits.push(StripEdit {
-                range: end..end,
-                restore: None,
-            });
-        }
+        out.marker_ledger()
+            .marker(end, Arc::clone(text), close_tail);
         Ok(())
     }
 
@@ -996,7 +862,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         if let Some(config) = self.marker_config
             && let Some(span) = state.program.and_then(|p| p.structural.body_close(anchor))
         {
-            self.marker(out, &config.close, span)?;
+            self.marker(out, &config.close, span, None)?;
         }
         Ok(())
     }
@@ -1012,7 +878,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             && let Some(config) = self.marker_config
             && let Some(span) = state.program.and_then(|p| p.structural.tail_open(anchor))
         {
-            self.marker(out, &config.open, span)?;
+            self.marker(out, &config.open, span, None)?;
         }
         Ok(flow)
     }
@@ -1126,6 +992,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 let parent = (*kind != LoopKind::For).then(|| eval.inherited_loop());
                 for (index, (key, value)) in entries.into_iter().enumerate() {
+                    if let Some(ledger) = &mut out.markers {
+                        ledger.break_boundary();
+                    }
                     eval.charge_iteration()?;
                     let flow = eval.scoped(|eval| {
                         if let Some(parent) = &parent {
@@ -1179,6 +1048,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 let kind = StructuralLoop::While;
                 self.loop_event(state, kind, LoopPhase::Enter, placement.loop_open)?;
                 while boolean(&eval.eval(test)?)? {
+                    if let Some(ledger) = &mut out.markers {
+                        ledger.break_boundary();
+                    }
                     eval.charge_iteration()?;
                     self.loop_event(state, kind, LoopPhase::IterationStart, placement.loop_open)?;
                     let flow = self.scoped_nodes(body, eval, state, out)?;
@@ -1223,6 +1095,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 if let Some(first) = selected.or(default) {
                     for arm in &arms[first..] {
+                        if let Some(ledger) = &mut out.markers {
+                            ledger.break_boundary();
+                        }
                         self.before_body(arm.span, state, out)?;
                         let flow = self.scoped_nodes(&arm.body, eval, state, out)?;
                         match self.after_body(flow, arm.span, state, out)? {
@@ -1476,8 +1351,24 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(())
     }
 
+    fn write_literal(&mut self, out: &mut Buffer, text: &str) -> Result<()> {
+        self.charge(text.len())?;
+        if let Some(ledger) = &mut out.markers {
+            ledger.literal(out.text.len(), text, |work| self.budget.charge_work(work))?;
+        }
+        out.text.push_str(text);
+        Ok(())
+    }
+
     fn append(&mut self, out: &mut Buffer, buffer: Buffer) -> Result<()> {
-        self.charge(buffer.text.len() + buffer.marker_bytes())?;
+        let len = buffer.text.len();
+        let len = if let Some(ledger) = &buffer.markers {
+            ledger.charge_rebase(&self.budget)?;
+            len.max(ledger.output_len(len))
+        } else {
+            len
+        };
+        self.charge(len)?;
         out.append_reusing(buffer, &mut self.buffers);
         Ok(())
     }

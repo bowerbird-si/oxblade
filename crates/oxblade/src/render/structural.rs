@@ -193,7 +193,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             recipes.next();
             if offset >= *cursor && text.is_char_boundary(offset) {
-                self.write(out, &text[*cursor..offset])?;
+                self.write_literal(out, &text[*cursor..offset])?;
                 *cursor = offset;
                 for _ in 0..recipe.repeats {
                     self.evaluate_recipe(recipe, eval, state)
@@ -202,7 +202,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
         }
         if *cursor < end {
-            self.write(out, &text[*cursor..end])?;
+            self.write_literal(out, &text[*cursor..end])?;
             *cursor = end;
         }
         Ok(())

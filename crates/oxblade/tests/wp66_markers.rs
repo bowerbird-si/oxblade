@@ -1271,3 +1271,691 @@ fn core_value_render_inventory_is_marker_free() -> Result<()> {
     assert_eq!(nested["child"].display()?, "X ");
     Ok(())
 }
+
+#[test]
+fn spliced_sites_use_child_config_and_stop_at_capture_and_value_boundaries() -> Result<()> {
+    use oxblade::{MarkedHtml, extend::PrefixComponentRender};
+    use std::sync::Arc;
+
+    fn portable<T: Send + Sync>() {}
+    portable::<MarkedHtml>();
+
+    const FOREIGN_OPEN: &str = "<!--foreign-open-->";
+    const FOREIGN_CLOSE: &str = "<!--foreign-close-->";
+    let child = Environment::builder(MemoryLoader::new().view("child", "@if(true)  β @endif"))
+        .structural_instrumentation(
+            StructuralInstrumentation::new(Registration::new("foreign", "2"))
+                .markers(FOREIGN_OPEN, FOREIGN_CLOSE),
+        )?
+        .build();
+    let make_child = Arc::new(move || {
+        child.render_marked_layers(
+            "child",
+            [],
+            &request(RenderBudget::new(Limits::default())),
+            None,
+        )
+    });
+    let component_child = Arc::clone(&make_child);
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "é@if(true)P @endif|@child()@verbatim\nN@endverbatim|@section('capture')@child()|<x-test-child />|@endsection|@yield('capture')",
+    ))
+    .structural_instrumentation(registration())?
+    .component_prefix("test", move |_, _, _, out| {
+        out.write_marked(component_child()?)?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .directive_fn("child", move |_, out, _| {
+        let child = make_child()?;
+        assert_eq!(child.html().as_str(), "β ");
+        assert_eq!(serde_json::to_value(&child).unwrap(), "β ");
+        out.write_marked(child)
+    })?
+    .build();
+    let expected_clean = "éP |β \nN||β |β |";
+    let enabled = request(RenderBudget::new(Limits::default()));
+    let disabled = RequestContext::default();
+    assert_eq!(render(&env, &disabled, ValueMap::new())?, expected_clean);
+    assert_eq!(
+        env.render_layers("page", [], &enabled, None)?,
+        expected_clean
+    );
+    assert_eq!(
+        render(&env, &enabled, ValueMap::new())?,
+        format!("é{OPEN}P {CLOSE}|{FOREIGN_OPEN}  β {FOREIGN_CLOSE}N||β |β |")
+    );
+    let marked = env.render_marked_layers("page", [], &enabled, None)?;
+    assert_eq!(marked.html().as_str(), expected_clean);
+    assert_eq!(marked.freeze().as_str(), expected_clean);
+
+    #[cfg(feature = "conformance-markers")]
+    {
+        let stripped = RequestContext {
+            budget: Some(
+                RenderBudget::new(Limits::default()).with_extension(
+                    StructuralRender::new()
+                        .markers(true)
+                        .strip_for_conformance(),
+                ),
+            ),
+            ..RequestContext::default()
+        };
+        assert_eq!(render(&env, &stripped, ValueMap::new())?, expected_clean);
+        let mut response = oxblade::extend::MarkedResponse::new(stripped.budget.as_ref().unwrap());
+        response.write_marked(env.render_marked_layers("page", [], &stripped, None)?)?;
+        assert_eq!(
+            response.into_response().into_response_bytes(),
+            expected_clean.as_bytes()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_assembler_preserves_site_order_and_php_close_boundaries() -> Result<()> {
+    use oxblade::{Html, extend::MarkedResponse};
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("adjacent", "@if(false)X @endif")
+            .view("interrupted", "@if(false)X @endif{{ '' }}")
+            .view(
+                "region",
+                "@piece()@if(false)X @endif{{-- seam --}}@endpiece",
+            ),
+    )
+    .structural_instrumentation(registration())?
+    .region_fn(
+        "piece",
+        "endpiece",
+        Registration::new("test.typed", "1"),
+        |region| {
+            let body = region.render_body_marked(ValueMap::new(), |_| Ok(()))?;
+            region.out().write_marked(body)
+        },
+    )?
+    .build();
+    for (source, literal, expected) in [
+        ("adjacent", "\nend", "end"),
+        ("adjacent", "\r\nend", "end"),
+        ("adjacent", "\rend", "end"),
+        ("adjacent", "\n\nend", "\nend"),
+        ("interrupted", "\nend", "\nend"),
+        ("region", "\nend", "end"),
+    ] {
+        let request = request(RenderBudget::new(Limits::default()));
+        let budget = request.budget.as_ref().unwrap();
+        let mut inner = MarkedResponse::new(budget);
+        inner.write_html(&Html::new("é"))?;
+        let piece = env.render_marked_layers(source, [], &request, None)?;
+        assert_eq!(piece.html().as_str(), "");
+        inner.write_marked(piece)?;
+        let mut outer = MarkedResponse::new(budget);
+        outer.write_marked(inner.into_marked_html())?;
+        outer.write_html(&Html::new(literal))?;
+        let mounted = outer.into_response().into_response_bytes();
+        assert_eq!(mounted, format!("é{OPEN}{CLOSE}{expected}").as_bytes());
+    }
+    let request = request(RenderBudget::new(Limits::default()));
+    let budget = request.budget.as_ref().unwrap();
+    let mut response = MarkedResponse::new(budget);
+    response.write_html(&Html::new("é"))?;
+    response.write_marked(env.render_marked_layers("adjacent", [], &request, None)?)?;
+    response.write_html(&Html::new("\r"))?;
+    response.write_html(&Html::new("\nend"))?;
+    let piece = response.into_marked_html();
+    assert_eq!(piece.html().as_str(), "é\r\nend");
+    let with_prefix = piece.with_html_inserted(2, &Html::new("insertion"), budget)?;
+    let mut final_response = MarkedResponse::new(budget);
+    final_response.write_marked(with_prefix)?;
+    assert_eq!(
+        final_response.into_response().into_response_bytes(),
+        format!("éinsertion{OPEN}{CLOSE}end").as_bytes()
+    );
+    Ok(())
+}
+
+#[test]
+fn inserting_between_cr_and_lf_does_not_change_capture_behavior() -> Result<()> {
+    use oxblade::{Html, extend::MarkedResponse};
+
+    for split in [false, true] {
+        let child = Environment::builder(MemoryLoader::new().view("child", "@if(true)X @endif"))
+            .structural_instrumentation(registration())?
+            .build();
+        let env = Environment::builder(
+            MemoryLoader::new()
+                .view(
+                    "page",
+                    "|p|@section('s')@edit()@endsection\n@yield('s', 'fallback')",
+                )
+                .view("direct", "@edit()"),
+        )
+        .structural_instrumentation(registration())?
+        .directive_fn("edit", move |_, out, cx| {
+            let req = cx.request();
+            let budget = req.budget.as_ref().unwrap();
+            let mut assembled = MarkedResponse::new(budget);
+            assembled.write_marked(child.render_marked_layers("child", [], req, None)?)?;
+            if split {
+                assembled.write_html(&Html::new("\r"))?;
+                assembled.write_html(&Html::new("\nZ"))?;
+            } else {
+                assembled.write_html(&Html::new("\r\nZ"))?;
+            }
+            if let Ok(edited) =
+                assembled
+                    .into_marked_html()
+                    .with_html_inserted(3, &Html::new("!"), budget)
+            {
+                out.write_marked(edited)?;
+            }
+            Ok(())
+        })?
+        .build();
+        let off = RequestContext {
+            budget: Some(RenderBudget::new(Limits::default())),
+            ..Default::default()
+        };
+        let on = request(RenderBudget::new(Limits::default()));
+        for req in [&off, &on] {
+            assert_eq!(render(&env, req, ValueMap::new())?, "|p|X \r!\nZ");
+            assert_eq!(env.render_layers("page", [], req, None)?, "|p|X \r!\nZ");
+        }
+        let direct = env.__adapter_prepare_response("direct", [], &on, None)?;
+        assert_eq!(response_text(direct), format!("{OPEN}X {CLOSE}\r!\nZ"));
+    }
+    Ok(())
+}
+
+#[test]
+fn marked_writer_edits_match_clean_properties() -> Result<()> {
+    use oxblade::{Html, MarkedHtml, extend::MarkedResponse};
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("end", "@if(true) β @endif")
+            .view("cr", "@if(false)X @endif\r")
+            .view("non-end", "@if(true) é @endif\n!")
+            .view(
+                "compiled",
+                "<main>@if(true)X@endif| @endif\r{{-- --}}\nZ</main>",
+            )
+            .view("clean", "Ω"),
+    )
+    .structural_instrumentation(registration())?
+    .build();
+
+    fn step(state: &mut u64) -> usize {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state as usize
+    }
+
+    for seed in 1..=128 {
+        let mut rng = seed;
+        let off = RequestContext {
+            budget: Some(RenderBudget::new(Limits::default())),
+            ..Default::default()
+        };
+        let on = request(RenderBudget::new(Limits::default()));
+        let mut pair = [&off, &on].map(|req| {
+            let budget = req.budget.as_ref().unwrap();
+            (
+                req,
+                budget,
+                Some(MarkedResponse::new(budget).into_marked_html()),
+            )
+        });
+
+        for action in 0..64 {
+            let op = step(&mut rng) % 4;
+            let at = step(&mut rng) % (pair[0].2.as_ref().unwrap().html().as_str().len() + 2);
+            let literal = ["\r", "\nZ", "\r\nZ", "ég", "", "!"][step(&mut rng) % 6];
+            let view = ["end", "cr", "non-end", "compiled", "clean"][step(&mut rng) % 5];
+            let mut outcomes = Vec::new();
+            for (req, budget, slot) in &mut pair {
+                let piece: MarkedHtml = slot.take().unwrap();
+                let (outcome, next) = if op == 0 {
+                    match piece.forward_copy(budget)?.with_html_inserted(
+                        at,
+                        &Html::new(literal),
+                        budget,
+                    ) {
+                        Ok(edited) => (Ok(()), edited),
+                        Err(error) => (Err(error.to_string()), piece),
+                    }
+                } else {
+                    let mut out = MarkedResponse::new(budget);
+                    out.write_marked(piece)?;
+                    let outcome = if op == 1 {
+                        out.write_marked(env.render_marked_layers(view, [], req, None)?)
+                    } else {
+                        out.write_html(&Html::new(literal))
+                    };
+                    (
+                        outcome.map_err(|error| error.to_string()),
+                        out.into_marked_html(),
+                    )
+                };
+                outcomes.push(outcome);
+                *slot = Some(next);
+            }
+            assert_eq!(outcomes[0], outcomes[1], "seed {seed}, action {action}");
+            assert_eq!(
+                pair[0].2.as_ref().unwrap().html(),
+                pair[1].2.as_ref().unwrap().html(),
+                "seed {seed}, action {action}",
+            );
+        }
+        // Also replay the edited tape and exercise its ordering and bounds.
+        let (_, budget, piece) = &mut pair[1];
+        let mut out = MarkedResponse::new(budget);
+        out.write_marked(piece.take().unwrap())?;
+        let _bytes = out.into_response().into_response_bytes();
+    }
+    Ok(())
+}
+
+#[test]
+fn source_terminal_cr_consumes_a_caller_lf_on_typed_splice() -> Result<()> {
+    let child = Environment::builder(MemoryLoader::new().view("child", "@if(true)X @endif\r"))
+        .structural_instrumentation(registration())?
+        .build();
+    let env =
+        Environment::builder(MemoryLoader::new().view("page", "|@child()@verbatim\nZ@endverbatim"))
+            .structural_instrumentation(registration())?
+            .directive_fn("child", move |_, out, cx| {
+                out.write_marked(child.render_marked_layers("child", [], cx.request(), None)?)
+            })?
+            .build();
+
+    let enabled = request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        render(&env, &enabled, ValueMap::new())?,
+        format!("|{OPEN}X {CLOSE}Z")
+    );
+    assert_eq!(
+        render(&env, &RequestContext::default(), ValueMap::new())?,
+        "|X \nZ",
+    );
+    Ok(())
+}
+
+#[test]
+fn discarded_component_output_still_charges_scan_and_rebase() -> Result<()> {
+    use oxblade::extend::PrefixComponentRender;
+    use std::sync::Mutex;
+
+    let cost = |blocks: usize| -> Result<usize> {
+        let child = Environment::builder(
+            MemoryLoader::new().view("child", "@if(false)X @endif|".repeat(blocks)),
+        )
+        .structural_instrumentation(registration())?
+        .build();
+        let piece = Mutex::new(Some(child.render_marked_layers(
+            "child",
+            [],
+            &request(RenderBudget::new(Limits::default())),
+            None,
+        )?));
+        let env = Environment::builder(
+            MemoryLoader::new()
+                .view("page", "<x-test-child />")
+                .view("view", "V"),
+        )
+        .structural_instrumentation(registration())?
+        .component_prefix("test", move |_, _, _, out| {
+            let piece = piece.lock().unwrap().take().unwrap();
+            std::thread::scope(|scope| scope.spawn(|| out.write_marked(piece)).join().unwrap())?;
+            Ok(PrefixComponentRender::View("view".to_owned()))
+        })
+        .build();
+        let req = request(RenderBudget::new(Limits::default()).with_work_limit(1_000_000));
+        let budget = req.budget.as_ref().unwrap();
+        let initial = budget.remaining_work();
+        assert_eq!(render(&env, &req, ValueMap::new())?, "V");
+        Ok(initial - budget.remaining_work())
+    };
+    // Two sites per block, with a scan and rebase for each site.
+    assert_eq!(cost(100)? - cost(1)?, 99 * 2 * 2);
+    Ok(())
+}
+
+#[test]
+fn explicit_forward_copy_preserves_sites_and_charges_output() -> Result<()> {
+    use oxblade::extend::MarkedResponse;
+
+    let env = Environment::builder(MemoryLoader::new().view("child", "@if(true)X @endif"))
+        .structural_instrumentation(registration())?
+        .build();
+    let req = request(RenderBudget::new(Limits::default()));
+    let budget = req.budget.as_ref().unwrap();
+    let child = env.render_marked_layers("child", [], &req, None)?;
+    let expected = format!("{OPEN}X {CLOSE}");
+    let before = budget.remaining_output();
+    let copy = child.forward_copy(budget)?;
+    assert_eq!(before - budget.remaining_output(), expected.len());
+
+    let mut out = MarkedResponse::new(budget);
+    out.write_marked(child)?;
+    out.write_marked(copy)?;
+    assert_eq!(before - budget.remaining_output(), 3 * expected.len());
+    assert_eq!(
+        out.into_response().into_response_bytes(),
+        expected.repeat(2).as_bytes()
+    );
+    Ok(())
+}
+
+#[test]
+fn parse_time_consumed_newline_is_not_consumed_again_at_splice_boundary() -> Result<()> {
+    use oxblade::{extend::PrefixComponentRender, region::Registration};
+    use std::sync::Arc;
+
+    let child_env = Arc::new(
+        Environment::builder(
+            MemoryLoader::new()
+                .view("child", "@if(true)<span>hi</span>@endif")
+                .view("cr_child", "@if(true)tail @endif\r"),
+        )
+        .structural_instrumentation(registration())?
+        .build(),
+    );
+
+    let c1 = Arc::clone(&child_env);
+    let c2 = Arc::clone(&child_env);
+    let c3 = child_env;
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "comp_self",
+                "<div>\n<x-test-child />\n\n<p>next</p>\n</div>",
+            )
+            .view(
+                "comp_paired",
+                "<div>\n<x-test-child></x-test-child>\n\n<p>next</p>\n</div>",
+            )
+            .view("dir_blank", "<div>\n@child()\n\n<p>next</p>\n</div>")
+            .view(
+                "dir_verbatim",
+                "<div>\n@child()\n@verbatim\nZ@endverbatim</div>",
+            )
+            .view("dir_crlf", "<div>\n@cr_child()\r\n\n<p>next</p>\n</div>")
+            .view(
+                "island_blank",
+                "<div>\n@island()@if(true)tail @endif @endisland\n\n<p>next</p>\n</div>",
+            ),
+    )
+    .structural_instrumentation(registration())?
+    .component_prefix("test", move |_, _, cx, out| {
+        out.write_marked(c1.render_marked_layers("child", [], cx.request(), None)?)?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .directive_fn("child", move |_, out, cx| {
+        out.write_marked(c2.render_marked_layers("child", [], cx.request(), None)?)
+    })?
+    .directive_fn("cr_child", move |_, out, cx| {
+        out.write_marked(c3.render_marked_layers("cr_child", [], cx.request(), None)?)
+    })?
+    .region_fn(
+        "island",
+        "endisland",
+        Registration::new("test.island", "1"),
+        |region| {
+            let body = region.render_body_marked(ValueMap::new(), |_| Ok(()))?;
+            region.out().write_marked(body)
+        },
+    )?
+    .build();
+
+    let enabled = request(RenderBudget::new(Limits::default()));
+    let off = RequestContext::default();
+    let expected_cases = [
+        (
+            "comp_self",
+            format!("<div>\n{OPEN}<span>hi</span>{CLOSE}\n<p>next</p>\n</div>"),
+            "<div>\n<span>hi</span>\n<p>next</p>\n</div>",
+        ),
+        (
+            "comp_paired",
+            format!("<div>\n{OPEN}<span>hi</span>{CLOSE}\n<p>next</p>\n</div>"),
+            "<div>\n<span>hi</span>\n<p>next</p>\n</div>",
+        ),
+        (
+            "dir_blank",
+            format!("<div>\n{OPEN}<span>hi</span>{CLOSE}\n<p>next</p>\n</div>"),
+            "<div>\n<span>hi</span>\n<p>next</p>\n</div>",
+        ),
+        (
+            "dir_verbatim",
+            format!("<div>\n{OPEN}<span>hi</span>{CLOSE}\nZ</div>"),
+            "<div>\n<span>hi</span>\nZ</div>",
+        ),
+        (
+            "dir_crlf",
+            format!("<div>\n{OPEN}tail {CLOSE}\n<p>next</p>\n</div>"),
+            "<div>\ntail \n<p>next</p>\n</div>",
+        ),
+        (
+            "island_blank",
+            format!("<div>\n{OPEN}tail {CLOSE} \n<p>next</p>\n</div>"),
+            "<div>\ntail  \n<p>next</p>\n</div>",
+        ),
+    ];
+    for (view, expected_on, expected_off) in expected_cases {
+        let on_out = env.render_marked_layers(view, [ValueMap::new()], &enabled, None)?;
+        let off_out = env.render_layers(view, [ValueMap::new()], &off, None)?;
+        assert_eq!(off_out, expected_off, "markers-off mismatch for {view}");
+        assert_eq!(
+            on_out.html().as_str(),
+            expected_off,
+            "clean HTML mismatch for {view}"
+        );
+        let mut resp = oxblade::extend::MarkedResponse::new(enabled.budget.as_ref().unwrap());
+        resp.write_marked(on_out)?;
+        assert_eq!(
+            String::from_utf8(resp.into_response().into_response_bytes()).unwrap(),
+            expected_on,
+            "markers-on mismatch for {view}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn extends_whitespace_only_layout_does_not_keep_stale_splice_boundary() -> Result<()> {
+    use oxblade::extend::MarkedResponse;
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("layout", "   ")
+            .view("child", "@extends('layout')@if(false)X @endif"),
+    )
+    .structural_instrumentation(registration())?
+    .build();
+    let enabled = request(RenderBudget::new(Limits::default()));
+    let budget = enabled.budget.as_ref().unwrap();
+    let child = env.render_marked_layers("child", [], &enabled, None)?;
+    let mut out = MarkedResponse::new(budget);
+    out.write_marked(child)?;
+    out.write_html(&oxblade::Html::new("\nZ"))?;
+    let rendered = String::from_utf8(out.into_response().into_response_bytes()).unwrap();
+    assert_eq!(rendered, format!("{OPEN}{CLOSE}\nZ"));
+    Ok(())
+}
+
+#[test]
+fn splice_boundaries_do_not_leak_across_loops_switch_once_or_template_directives() -> Result<()> {
+    use oxblade::extend::{MarkedResponse, PrefixComponentRender};
+    use std::sync::Arc;
+
+    let child_env = Arc::new(
+        Environment::builder(MemoryLoader::new().view("child", "@if(true)<span>hi</span>@endif"))
+            .structural_instrumentation(registration())?
+            .build(),
+    );
+    let c1 = Arc::clone(&child_env);
+    let c2 = child_env;
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "loop_backedge",
+                "<div>@foreach(i in [1, 2])\n\n<p>row</p><x-test-child />@endforeach</div>",
+            )
+            .view(
+                "switch_fallthrough",
+                "<div>@switch(1)\n@case(1)\nA @child()@case(2)\n\nB @endswitch</div>",
+            )
+            .view(
+                "once_verbatim",
+                "<div>@once @child()@endonce@verbatim\nZ@endverbatim</div>",
+            )
+            .view("directive_blank", "<div>\n@wrap()\n\n<p>next</p>\n</div>")
+            .view(
+                "directive_verbatim",
+                "<div>\n@wrap()\n@verbatim\nZ@endverbatim</div>",
+            )
+            .view("directive_if", "@wrap_if()\n\n<p>next</p>"),
+    )
+    .structural_instrumentation(registration())?
+    .component_prefix("test", move |_, _, cx, out| {
+        out.write_marked(c1.render_marked_layers("child", [], cx.request(), None)?)?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .directive_fn("child", move |_, out, cx| {
+        out.write_marked(c2.render_marked_layers("child", [], cx.request(), None)?)
+    })?
+    .directive("wrap", "@child()")?
+    .directive("wrap_if", "@if(true)X @endif")?
+    .build();
+
+    let enabled = request(RenderBudget::new(Limits::default()));
+    let off = RequestContext::default();
+    for view in [
+        "loop_backedge",
+        "switch_fallthrough",
+        "once_verbatim",
+        "directive_blank",
+        "directive_verbatim",
+        "directive_if",
+    ] {
+        let off_out = env.render_layers(view, [ValueMap::new()], &off, None)?;
+        let marked = env.render_marked_layers(view, [ValueMap::new()], &enabled, None)?;
+        assert_eq!(
+            marked.html().as_str(),
+            off_out,
+            "clean HTML mismatch for {view}"
+        );
+        let mut resp = MarkedResponse::new(enabled.budget.as_ref().unwrap());
+        resp.write_marked(marked)?;
+        let rendered = String::from_utf8(resp.into_response().into_response_bytes()).unwrap();
+        let stripped = rendered.replace(OPEN, "").replace(CLOSE, "");
+        assert_eq!(stripped, off_out, "boundary leak for {view}: {rendered:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn property_parse_consumed_newline_never_reconsumed_across_random_splices() -> Result<()> {
+    use oxblade::{
+        extend::{MarkedResponse, PrefixComponentRender},
+        region::Registration,
+    };
+    use std::sync::Arc;
+
+    let child_env = Arc::new(
+        Environment::builder(
+            MemoryLoader::new()
+                .view("child", "@if(true)C @endif")
+                .view("cr", "@if(true)R @endif\r"),
+        )
+        .structural_instrumentation(registration())?
+        .build(),
+    );
+
+    let tokens = [
+        "<x-test-child />",
+        "<x-test-child></x-test-child>",
+        "@child()",
+        "@cr()",
+        "@island()@if(true)I @endif @endisland",
+    ];
+    let tails = [
+        "\n\nX ",
+        "\r\n\nX ",
+        "\n\r\nX ",
+        "\n@verbatim\nV @endverbatim|",
+        "\r\n@verbatim\nV @endverbatim|",
+        "\n",
+        "\r\n",
+        " ",
+        "|",
+    ];
+
+    for seed in 0u64..64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize
+        };
+        let mut template = String::from("<div>");
+        for _ in 0..8 {
+            template.push_str(tokens[next() % tokens.len()]);
+            template.push_str(tails[next() % tails.len()]);
+        }
+        template.push_str("</div>");
+
+        let c1 = Arc::clone(&child_env);
+        let c2 = Arc::clone(&child_env);
+        let c3 = Arc::clone(&child_env);
+        let env = Environment::builder(MemoryLoader::new().view("page", template.as_str()))
+            .structural_instrumentation(registration())?
+            .component_prefix("test", move |_, _, cx, out| {
+                out.write_marked(c1.render_marked_layers("child", [], cx.request(), None)?)?;
+                Ok(PrefixComponentRender::Direct)
+            })
+            .directive_fn("child", move |_, out, cx| {
+                out.write_marked(c2.render_marked_layers("child", [], cx.request(), None)?)
+            })?
+            .directive_fn("cr", move |_, out, cx| {
+                out.write_marked(c3.render_marked_layers("cr", [], cx.request(), None)?)
+            })?
+            .region_fn(
+                "island",
+                "endisland",
+                Registration::new("test.island", "1"),
+                |region| {
+                    let body = region.render_body_marked(ValueMap::new(), |_| Ok(()))?;
+                    region.out().write_marked(body)
+                },
+            )?
+            .build();
+
+        let off = env.render_layers("page", [ValueMap::new()], &RequestContext::default(), None)?;
+        let enabled = request(RenderBudget::new(Limits::default()));
+        let marked = env.render_marked_layers("page", [ValueMap::new()], &enabled, None)?;
+        assert_eq!(
+            marked.html().as_str(),
+            off,
+            "clean HTML mismatch seed={seed}"
+        );
+
+        let mut resp = MarkedResponse::new(enabled.budget.as_ref().unwrap());
+        resp.write_marked(marked)?;
+        let bytes = String::from_utf8(resp.into_response().into_response_bytes()).unwrap();
+        let stripped = bytes.replace(OPEN, "").replace(CLOSE, "");
+        // Every parse-time newline was already consumed once; marker stripping must match markers-off
+        // (except at non-newline splices where CR+LF could fuse, none of our tails begin with LF without
+        // a preceding consumed newline).
+        assert_eq!(
+            stripped, off,
+            "double newline consumption seed={seed} template={template:?}"
+        );
+    }
+    Ok(())
+}

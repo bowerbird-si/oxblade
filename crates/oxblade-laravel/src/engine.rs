@@ -32,7 +32,7 @@ use crate::{
     finder::{Cache, FinderLoader, Locations, MailFormat, RootView, message},
     helpers::{self, HelperFacts, fault, owned_json},
     input,
-    nested::{RegionOrigins, RenderedView, take_pending_render},
+    nested::{RegionOrigins, RenderMode, RenderProduct, RenderedView, take_pending_render},
     pagination::{PaginationRuntime, template_value},
     recipe::{BodyFingerprint, Capture, CapturedRecipe, RecipeData},
     trust::{Layers, data_field},
@@ -385,13 +385,24 @@ impl Engine for BladeEngine {
             })
         });
         let budget = attached.as_ref().or(explicit);
-        let rendered =
-            self.render_framework_template(template, budget, explicit_response, is_recorded)?;
+        let rendered = self.render_framework_template(
+            template,
+            budget,
+            explicit_response,
+            pending.as_ref().map_or(
+                if is_recorded {
+                    RenderMode::Response
+                } else {
+                    RenderMode::Value
+                },
+                |pending| pending.mode,
+            ),
+        )?;
         if let Some(pending) = pending {
             // Attest that the registered engine forwarded this invocation's Blade result.
             return Ok(pending.complete(rendered));
         }
-        Ok(match rendered {
+        Ok(match rendered.value()? {
             RenderedView::Html(html) => html,
             // Laravel expects its Html carrier for every Engine render, even mail text.
             RenderedView::PlainText(text) => Html::raw(text),
@@ -475,8 +486,8 @@ impl BladeEngine {
         finder: &Arc<ViewFinder>,
         config: &Config,
         selected: SelectedRegion<'_, '_>,
-        response: bool,
-    ) -> laravel::Result<RenderedView> {
+        mode: RenderMode,
+    ) -> laravel::Result<RenderProduct> {
         let loader = FinderLoader::without_root(
             finder,
             config.app.debug,
@@ -504,7 +515,7 @@ impl BladeEngine {
             capture: None,
             selected: Some(selected),
             bind_region_selections: true,
-            response,
+            mode,
         })
     }
 
@@ -580,8 +591,8 @@ impl BladeEngine {
         template: &Template<'_>,
         inherited_budget: Option<&RenderBudget>,
         explicit_response: bool,
-        response: bool,
-    ) -> laravel::Result<RenderedView> {
+        mode: RenderMode,
+    ) -> laravel::Result<RenderProduct> {
         #[cfg(feature = "mail")]
         let mail = if template.is_plain_text()
             && template
@@ -642,7 +653,7 @@ impl BladeEngine {
             capture: capture.as_ref().map(|capture| (capture, template.finder())),
             selected: None,
             bind_region_selections,
-            response,
+            mode,
         })
     }
 }
@@ -676,7 +687,7 @@ struct RenderInput<'a, 'facts> {
     capture: Option<(&'a Capture, &'a Arc<ViewFinder>)>,
     selected: Option<SelectedRegion<'a, 'facts>>,
     bind_region_selections: bool,
-    response: bool,
+    mode: RenderMode,
 }
 
 pub(crate) struct SelectedRegion<'a, 'facts> {
@@ -737,11 +748,12 @@ impl BladeEngine {
             capture: None,
             selected: None,
             bind_region_selections: data.bind_region_selections,
-            response: false,
-        })
+            mode: RenderMode::Value,
+        })?
+        .value()
     }
 
-    fn render_template(&self, input: RenderInput<'_, '_>) -> laravel::Result<RenderedView> {
+    fn render_template(&self, input: RenderInput<'_, '_>) -> laravel::Result<RenderProduct> {
         let RenderInput {
             loader,
             name,
@@ -757,7 +769,7 @@ impl BladeEngine {
             capture,
             selected,
             bind_region_selections,
-            response,
+            mode,
         } = input;
         let mail = loader.mail;
         let status = loader.status.clone();
@@ -829,11 +841,11 @@ impl BladeEngine {
         #[cfg(feature = "mail")]
         let plain_text = plain_text || mail == MailFormat::Text;
         let output = |html: Html| {
-            if plain_text {
+            RenderProduct::Value(if plain_text {
                 RenderedView::PlainText(html.into_string())
             } else {
                 RenderedView::Html(html)
-            }
+            })
         };
         let diagnose = |error| {
             status
@@ -854,7 +866,14 @@ impl BladeEngine {
             facts
                 .set(prepared)
                 .map_err(|_| fault("Blade helper facts are already prepared"))?;
-            let rendered = if response {
+            if mode == RenderMode::Marked {
+                return selected
+                    .entry
+                    .render_marked(&env, selected.selection, selected.state, &request)
+                    .map(RenderProduct::Marked)
+                    .map_err(|error| diagnose(error).into());
+            }
+            let rendered = if mode == RenderMode::Response {
                 selected
                     .entry
                     .__adapter_prepare_response(&env, selected.selection, selected.state, &request)
@@ -977,6 +996,21 @@ impl BladeEngine {
 
         let layers = std::iter::once(mail_defaults).chain(layers).chain([markup]);
         let request = links.request();
+        if mode == RenderMode::Marked {
+            if plain_text || mail != MailFormat::Html || operation.is_some() {
+                return Err(diagnose(fault("this view cannot produce marked HTML")).into());
+            }
+            let marked = env
+                .render_marked_layers(name, layers, &request, block)
+                .map_err(diagnose)?;
+            #[cfg(feature = "mail")]
+            if status.used_mail_layout.get() && block.is_none() {
+                return Err(
+                    diagnose(fault("mail finalization cannot preserve marked HTML")).into(),
+                );
+            }
+            return Ok(RenderProduct::Marked(marked));
+        }
         let rendered = match operation {
             Some(Operation::Sections) => {
                 let sections = env
@@ -997,9 +1031,14 @@ impl BladeEngine {
                 };
                 env.render_each_layers(name, Value::Json(items), binding, None, layers, &request)
             }
-            None if response && !plain_text && mail == MailFormat::Html && block.is_none() => env
-                .__adapter_prepare_response(name, layers, &request, None)
-                .and_then(response_body_text),
+            None if mode == RenderMode::Response
+                && !plain_text
+                && mail == MailFormat::Html
+                && block.is_none() =>
+            {
+                env.__adapter_prepare_response(name, layers, &request, None)
+                    .and_then(response_body_text)
+            }
             None => env.render_layers(name, layers, &request, block),
         }
         .map_err(diagnose)?;

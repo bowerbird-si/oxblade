@@ -1,13 +1,12 @@
 use std::mem;
 
 use crate::{
-    Html,
     ast::RegionNode,
     compile::{Program, RegionProgram},
     extend::DirectiveOutput,
     region::{
-        Prologue, Region, RegionMode, RegionPrologue, RegionSelection, RegionState, RenderedBody,
-        TrustedViewKey, invalid_selection, source_revision,
+        Prologue, Region, RegionMode, RegionPrologue, RegionSelection, RegionState,
+        RenderedRegionBody, TrustedViewKey, invalid_selection, source_revision,
     },
     value::check_owned_layer,
 };
@@ -197,14 +196,15 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let effective = self.callback_request_owner(true)?.cloned();
             let request = effective.as_deref().unwrap_or(self.request);
             let double_encode = self.env.options.double_encode;
-            let mut render = |scope, prologue: Option<&mut Prologue<'_, 'a>>| {
+            let marked_writer = self.marker_config.is_some();
+            let mut render = |scope, prologue: Option<&mut Prologue<'_, 'a>>, marked| {
                 self.region_body(
                     (call.owner, mode),
                     call.body,
                     call.directive_source,
                     call.state.clone(),
                     scope,
-                    prologue,
+                    (prologue, marked),
                 )
                 .map_err(|error| self.region_chain(at(error, syntax.opener)))
             };
@@ -227,6 +227,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 output: DirectiveOutput {
                     text: &mut out.text,
                     parents: &mut out.parents,
+                    markers: marked_writer.then_some(&mut out.markers),
                     budget: &budget,
                     double_encode,
                 },
@@ -244,8 +245,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         directive_source: &DirectiveSource<'_>,
         mut state: RegionState,
         scope: ValueMap<'a>,
-        prologue: Option<&mut Prologue<'_, 'a>>,
-    ) -> Result<RenderedBody> {
+        (prologue, marked): (Option<&mut Prologue<'_, 'a>>, bool),
+    ) -> Result<RenderedRegionBody> {
         if self.env.plain_text {
             return Err(fault("a region cannot capture HTML in a plain-text render"));
         }
@@ -302,21 +303,33 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             renderer
                 .finalize_view(out, view, body.layout_separator, &mut eval, flow)
-                .map(|buffer| RenderedBody {
-                    html: Html::new(buffer.text),
-                    parents: buffer.parents,
+                .map(|mut buffer| RenderedRegionBody {
+                    parents: mem::take(&mut buffer.parents),
+                    output: buffer.prepare(renderer.request),
                     budget: renderer.budget.identity(),
                 })
         };
-        let result = if mode == RegionMode::Standalone {
-            // A selected response may observe facts from its owning program,
-            // but region callbacks still receive a clean RenderedBody.
-            let marker_config = self.marker_config.take();
-            let result = run(self);
-            self.marker_config = marker_config;
-            result
-        } else {
-            self.without_structural(run)
+        let result = match (mode, marked) {
+            (RegionMode::Standalone, true) => run(self),
+            (RegionMode::Standalone, false) => {
+                // A selected response may observe facts from its owning program,
+                // while plain region callbacks still receive a clean RenderedBody.
+                let marker_config = self.marker_config.take();
+                let result = run(self);
+                self.marker_config = marker_config;
+                result
+            }
+            (RegionMode::Inline, true) => {
+                // Inline marked bodies forward marker sites without mutating
+                // request-local smart-key frames or exposing mount ordinals.
+                let structural_render = self.structural_render.take();
+                let structural_response = mem::replace(&mut self.structural_response, false);
+                let result = run(self);
+                self.structural_render = structural_render;
+                self.structural_response = structural_response;
+                result
+            }
+            (RegionMode::Inline, false) => self.without_structural(run),
         };
         self.translation_replacements = translation_replacements;
         self.component_data = component_data;

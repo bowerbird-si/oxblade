@@ -72,6 +72,7 @@ pub(crate) struct Boundaries {
     pub opener: usize,
     pub closer: Option<usize>,
     pub transition: Option<usize>,
+    pub end_token: usize,
 }
 
 pub(crate) fn parse_prepared(
@@ -246,6 +247,7 @@ impl Parser<'_> {
                     opener: self.at - 1,
                     closer: None,
                     transition: None,
+                    end_token: self.at - 1,
                 });
             }
             if let Some(node) = self.node(token) {
@@ -289,13 +291,14 @@ impl Parser<'_> {
             let token = self.advance();
             // The final consumed directive is a terminator even when it
             // normally emits no marker. Livewire can classify its arguments.
-            if let Some(site) = &mut self.boundaries
-                && matches!(
+            if let Some(site) = &mut self.boundaries {
+                site.end_token = at;
+                if matches!(
                     token.as_ref().map(|token| &token.kind),
                     Some(TokenKind::Directive(..))
-                )
-            {
-                site.closer = Some(at);
+                ) {
+                    site.closer = Some(at);
+                }
             }
             return token;
         }

@@ -166,9 +166,8 @@ different output contexts and [Troubleshooting](troubleshooting.md) for common e
 
 ## Opt in to structural markers
 
-Markers are opt-in and complete for a single-template HTTP response. Register
-native comments on the Blade environment and return `RecordedView` from the
-route. Put `StructuralRender::new().markers(true)` in the HTTP request extensions
+Markers are opt-in. Register native comments on the Blade environment and
+return `RecordedView` from the route. Put `StructuralRender::new().markers(true)` in the HTTP request extensions
 before wrapping the view.
 
 ```rust
@@ -191,16 +190,25 @@ let response = RecordedView::new(view("page", ()), &request);
 - Use `render_region_with_request` to inspect or splice a selected-region value.
   It never emits markers.
 
-Plain `View::render()`, plain `View::into_response()`, core value render APIs
-and manually assembled fragments never emit markers, even with flags attached.
-A nested value render cannot inherit marker emission by copying flags or a
-budget, including across threads. Captures such as sections, pushes, slots,
-fragments, and region or directive bodies still see stock bytes.
+Plain `View::render()`, plain `View::into_response()`, and ordinary value
+render APIs never emit markers, even with flags attached. Sections, pushes,
+slots, fragments and ordinary directive captures still see stock bytes.
 
-**Do not enable markers in nested-component apps yet.** Separately rendered
-children and island bodies carry no marker sites in PR 1. PR 1a will add
-typed marker sites and explicit child/island forwarding. A selected-region
-response today retains its clean captured body.
+For separately rendered components, use `render_view_marked_with_request`
+and forward the returned `MarkedHtml` through `DirectiveOutput::write_marked`
+or the direct component writer's `Output::write_marked`. From a region callback, use `Region::render_body_marked` to do the same for
+the island body. Use `render_region_marked_with_request` to obtain a typed
+selected update for further assembly. A markers-off render or a capture
+writes only the clean HTML, even if the child has sites.
+
+Use `MarkedResponse` to assemble transport wrappers around marked pieces
+when there is no enclosing template writer. Use `MarkedHtml::with_html_inserted`
+to insert trusted attributes at a clean byte boundary and keep site
+positions aligned with the new markup. The assembler can forward the assembled
+result as another `MarkedHtml` or finalize it into HTTP body bytes. The
+carrier's `.html()` is always the markers-off HTML. Freezing or serializing
+keeps only that HTML. To forward sites, splice the carrier itself instead of
+writing its string.
 
 Markers are charged to the regular output and work budgets. Openers and
 closers are independently eligible, so an early exit or native lexical

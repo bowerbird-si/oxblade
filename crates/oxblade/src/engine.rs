@@ -413,6 +413,10 @@ impl RenderBudget {
         self
     }
 
+    pub(crate) fn extension<T: 'static>(&self) -> Option<&T> {
+        self.extensions.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
     /// Attaches host-only typed request data to this handle without changing its counters.
     ///
     /// Put this handle in `RequestContext::budget` to expose the value to render callbacks.
@@ -810,11 +814,7 @@ impl<'a> RequestContext<'a> {
 
     /// Reads host-only typed data attached to the request's response budget.
     pub fn extension<T: 'static>(&self) -> Option<&T> {
-        self.budget
-            .as_ref()?
-            .extensions
-            .get(&TypeId::of::<T>())?
-            .downcast_ref()
+        self.budget.as_ref()?.extension()
     }
 
     pub(crate) fn charge_copy(&self, budget: &RenderBudget) -> Result<()> {
@@ -1062,6 +1062,27 @@ impl<L: Loader> Environment<L> {
         self.with_view_layers(name, layers, request, |renderer, layers| {
             renderer.render(name, layers, fragment)
         })
+    }
+
+    /// Renders HTML with deferred marker sites when requested and registered.
+    ///
+    /// The returned carrier exposes only clean HTML. Forward it to an explicit
+    /// marked writer to preserve sites. An existing fragment is still a capture
+    /// and has no sites. Plain-text environments cannot produce marked HTML.
+    pub fn render_marked_layers<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+        fragment: Option<&str>,
+    ) -> Result<crate::extend::MarkedHtml> {
+        if self.is_plain_text() {
+            return Err(crate::library::fault(
+                "cannot render marked HTML in plain text",
+            ));
+        }
+        self.__adapter_prepare_response(name, layers, request, fragment)
+            .map(PreparedResponse::into_marked)
     }
 
     /// Prepares a terminal response with the request's structural options.

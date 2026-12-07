@@ -191,3 +191,15 @@ to check nested spellings, the discovery lookbehind, and ordered replacement
 of overlapping quoted assignments. `reminted_regions_match_root_loop_boundaries_and_key_frames`
 compares independently re-minted region responses with the same bodies rendered
 as full responses, including relocated loop tails and the post-loop mount.
+
+## Typed splices
+
+`typed-splices.json` records a Livewire mount with separately mounted children,
+a selected island update with a fresh child key, and a single-file PHP
+closing-tag boundary for the split-template splice. The Laravel integration
+test compares those exact bytes after the oracle removes only Livewire's
+transport attributes and island envelopes. Regenerate with the pinned setup:
+
+```sh
+php8.4 conformance/markers/typed-splices.php > conformance/markers/typed-splices.json
+```

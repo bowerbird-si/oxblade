@@ -329,6 +329,7 @@ impl<'r> StackContext<'r> {
                 previous: self.capturing.replace(true),
             };
             write(&mut DirectiveOutput {
+                markers: None,
                 parents: &mut buffer.parents,
                 text: &mut buffer.text,
                 budget: self.budget,

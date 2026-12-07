@@ -34,6 +34,7 @@ use crate::{
 
 use crate::render::components::PrefixComponent;
 pub use crate::render::components::{ComponentContext, Output, PrefixComponentRender, Slots};
+pub use crate::render::marked::{MarkedHtml, MarkedResponse};
 pub use crate::render::stacks::StackContext;
 pub use data::ViewData;
 pub(crate) use data::{DisplayHandler, ViewEvent, display_data, matching, normalize};
@@ -290,6 +291,7 @@ pub struct DirectiveOutput<'a> {
     pub(crate) text: &'a mut String,
     pub(crate) budget: &'a dyn DirectiveBudget,
     pub(crate) parents: &'a mut Vec<usize>,
+    pub(crate) markers: Option<&'a mut Option<Box<crate::render::marked::MarkerLedger>>>,
     pub(crate) double_encode: bool,
 }
 
@@ -311,6 +313,9 @@ impl DirectiveBudget for RenderBudget {
 impl DirectiveOutput<'_> {
     /// Writes text using the same HTML escaping as a regular echo.
     pub fn escaped(&mut self, text: &str) -> Result<()> {
+        if let Some(ledger) = self.markers.as_deref_mut().and_then(Option::as_deref_mut) {
+            ledger.break_boundary();
+        }
         self.raw(&crate::encode::e_with_double_encode(
             text,
             self.double_encode,
@@ -327,10 +332,25 @@ impl DirectiveOutput<'_> {
             budget.charge_buffer_copy(body.html.as_str(), &body.parents)?;
         }
         let offset = self.text.len();
+        if let Some(ledger) = self.markers.as_deref_mut().and_then(Option::as_deref_mut) {
+            ledger.break_boundary();
+        }
         self.text.push_str(body.html.as_str());
         self.parents
             .extend(body.parents.into_iter().map(|pos| pos + offset));
         Ok(())
+    }
+
+    /// Splices trusted marked HTML into the output, consuming the carrier.
+    ///
+    /// A marked response writer preserves the child's original site payloads.
+    /// An ordinary render or capture writes only the clean HTML.
+    pub fn write_marked(&mut self, html: MarkedHtml) -> Result<()> {
+        html.write_to(
+            self.text,
+            self.markers.as_deref_mut(),
+            self.budget.response_budget(),
+        )
     }
 
     /// Writes explicitly trusted markup supplied by the registered application function.
@@ -339,8 +359,19 @@ impl DirectiveOutput<'_> {
     /// `@parent` markers for section inheritance. The first reuses the capture's
     /// output charge. Later writes charge for both the HTML and the copied markers.
     pub fn raw(&mut self, html: &str) -> Result<()> {
+        let work = self
+            .markers
+            .as_deref()
+            .and_then(Option::as_deref)
+            .map_or(0, |ledger| ledger.literal_work(self.text.len(), html));
+        if work != 0 {
+            self.budget.response_budget().charge_work(work)?;
+        }
         self.budget
             .charge_write(html, self.parents, self.text.len())?;
+        if let Some(ledger) = self.markers.as_deref_mut().and_then(Option::as_deref_mut) {
+            ledger.apply_literal(self.text.len(), html);
+        }
         self.text.push_str(html);
         Ok(())
     }

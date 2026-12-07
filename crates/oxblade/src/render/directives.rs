@@ -234,6 +234,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         let mut output = crate::extend::DirectiveOutput {
             text: &mut out.text,
             parents: &mut out.parents,
+            markers: self.marker_config.is_some().then_some(&mut out.markers),
             budget: &self.budget,
             double_encode: self.env.options.double_encode,
         };
@@ -297,6 +298,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let mut output = DirectiveOutput {
                     text: &mut out.text,
                     parents: &mut out.parents,
+                    markers: self.marker_config.is_some().then_some(&mut out.markers),
                     budget: &budget,
                     double_encode: self.env.options.double_encode,
                 };
@@ -336,6 +338,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let mut output = DirectiveOutput {
                     text: &mut out.text,
                     parents: &mut out.parents,
+                    markers: self.marker_config.is_some().then_some(&mut out.markers),
                     budget: &budget,
                     double_encode,
                 };

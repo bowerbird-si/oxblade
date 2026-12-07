@@ -254,40 +254,100 @@ impl Slots<'_, '_> {
 /// Bounded buffer for direct-render components.
 pub struct Output {
     text: String,
-    limit: usize,
+    remaining: usize,
     overflow: bool,
+    work: Option<SiteWork>,
+    markers: Option<Box<crate::render::marked::MarkerLedger>>,
+}
+
+// Like its provisional byte limit, this allowance travels with Output even
+// if a component hands it to a scoped worker. Settle it on every callback exit.
+struct SiteWork {
+    limit: usize,
+    spent: usize,
+}
+
+impl SiteWork {
+    fn charge(&mut self, amount: usize) -> Result<()> {
+        self.spent = self
+            .spent
+            .checked_add(amount)
+            .filter(|&spent| spent <= self.limit)
+            .ok_or_else(|| LimitDiagnostic::Work.error(None))?;
+        Ok(())
+    }
 }
 
 impl Output {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(super) fn new(limit: usize, work_limit: Option<usize>) -> Self {
         Self {
             text: String::new(),
-            limit,
+            remaining: limit,
             overflow: false,
+            work: work_limit.map(|limit| SiteWork { limit, spent: 0 }),
+            markers: None,
         }
+    }
+
+    pub(super) fn site_work(&self) -> usize {
+        self.work.as_ref().map_or(0, |work| work.spent)
     }
 
     /// Writes HTML already known to be safe.
     pub fn raw(&mut self, html: &str) -> Result<()> {
-        if html.len() > self.limit - self.text.len() {
-            self.overflow = true;
-            return Err(Self::limit_error());
+        self.reserve(html.len())?;
+        if let Some((ledger, work)) = self.markers.as_mut().zip(self.work.as_mut()) {
+            ledger.literal(self.text.len(), html, |amount| work.charge(amount))?;
         }
         self.text.push_str(html);
         Ok(())
     }
 
+    /// Splices trusted marked HTML into a direct component's output.
+    ///
+    /// Sites survive only when the component writes into a marked response.
+    /// Slots and other ordinary captures get only the clean HTML.
+    pub fn write_marked(&mut self, html: crate::MarkedHtml) -> Result<()> {
+        // This work occurs even if the callback discards the buffer by
+        // returning a view instead of direct output.
+        if let Some(work) = &mut self.work {
+            work.charge(html.copy_site_work())?;
+        }
+        self.reserve(html.copy_bytes(self.work.is_some()))?;
+        html.append_to(
+            &mut self.text,
+            self.work.is_some().then_some(&mut self.markers),
+        );
+        Ok(())
+    }
+
     /// Escapes and writes a string.
     pub fn escaped(&mut self, text: &str) -> Result<()> {
+        if let Some(ledger) = &mut self.markers {
+            ledger.break_boundary();
+        }
         self.raw(&crate::encode::e(text))
     }
 
-    pub(super) fn finish(self) -> Result<String> {
+    pub(super) fn finish(self) -> Result<super::Buffer> {
         if self.overflow {
             Err(Self::limit_error())
         } else {
-            Ok(self.text)
+            Ok(super::Buffer {
+                text: self.text,
+                markers: self.markers,
+                ..super::Buffer::default()
+            })
         }
+    }
+
+    fn reserve(&mut self, bytes: usize) -> Result<()> {
+        let Some(remaining) = self.remaining.checked_sub(bytes) else {
+            self.overflow = true;
+            return Err(Self::limit_error());
+        };
+        self.remaining = remaining;
+        Ok(())
     }
 
     fn limit_error() -> Error {

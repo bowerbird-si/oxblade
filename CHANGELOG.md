@@ -18,7 +18,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Register optional structural HTML comments with `StructuralInstrumentation`
   and request them with `StructuralRender` at explicit adapter response boundaries.
-  Value renders and nested captures remain marker-free.
+  Value renders and ordinary captures remain marker-free.
+- Forward a child view or island body into a marked response with `MarkedHtml` and
+  `DirectiveOutput::write_marked` or `Output::write_marked`. The carrier exposes only the clean HTML. Use
+  `MarkedResponse` to assemble a response from wrappers and separately rendered pieces.
 
 ## [0.3.5] - 2026-12-07
 

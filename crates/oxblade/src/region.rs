@@ -274,6 +274,24 @@ impl RegionEntry {
         self.prepare(environment, selection, state, request, true)
     }
 
+    /// Enters a precharged selected region to produce deferred marker sites.
+    #[doc(hidden)]
+    pub fn render_marked<'a, L: Loader>(
+        self,
+        environment: &Environment<L>,
+        selection: &RegionSelection,
+        state: &RegionState,
+        request: &RequestContext<'a>,
+    ) -> Result<crate::MarkedHtml> {
+        if environment.is_plain_text() {
+            return Err(crate::library::fault(
+                "cannot render marked HTML in plain text",
+            ));
+        }
+        self.__adapter_prepare_response(environment, selection, state, request)
+            .map(crate::engine::PreparedResponse::into_marked)
+    }
+
     fn prepare<'a, L: Loader>(
         self,
         environment: &Environment<L>,
@@ -429,7 +447,23 @@ pub(crate) type RegionCallback =
 pub(crate) type Prologue<'p, 'a> = dyn FnMut(&mut RegionPrologue<'_, 'a>) -> Result<()> + 'p;
 
 pub(crate) type RenderBody<'r, 'a> =
-    dyn FnMut(ValueMap<'a>, Option<&mut Prologue<'_, 'a>>) -> Result<RenderedBody> + 'r;
+    dyn FnMut(ValueMap<'a>, Option<&mut Prologue<'_, 'a>>, bool) -> Result<RenderedRegionBody> + 'r;
+
+pub(crate) struct RenderedRegionBody {
+    pub(crate) output: crate::engine::PreparedResponse,
+    pub(crate) parents: Vec<usize>,
+    pub(crate) budget: BudgetIdentity,
+}
+
+impl RenderedRegionBody {
+    fn into_plain(self) -> RenderedBody {
+        RenderedBody {
+            html: Html::new(self.output.into_clean_text()),
+            parents: self.parents,
+            budget: self.budget,
+        }
+    }
+}
 
 /// The active invocation of a package's registered region callback.
 pub struct Region<'r, 'a> {
@@ -522,14 +556,32 @@ impl<'r, 'a> Region<'r, 'a> {
         let mut invoke = |ctx: &mut RegionPrologue<'_, 'a>| {
             prologue.take().map_or(Ok(()), |prologue| prologue(ctx))
         };
-        (self.render)(scope, Some(&mut invoke))
+        (self.render)(scope, Some(&mut invoke), false).map(RenderedRegionBody::into_plain)
     }
 
     /// Renders the body without a package prologue.
     ///
     /// Like [`Self::render_body`], this cannot capture HTML in a plain-text environment.
     pub fn render_body_plain(&mut self, scope: ValueMap<'a>) -> Result<RenderedBody> {
-        (self.render)(scope, None)
+        (self.render)(scope, None, false).map(RenderedRegionBody::into_plain)
+    }
+
+    /// Renders the body in a fresh scope with deferred response marker sites.
+    ///
+    /// Sites are recorded only within a marked response render. Forward the
+    /// result with [DirectiveOutput::write_marked]. Unlike [Self::render_body],
+    /// this returns a portable value with no capture credit and no deferred
+    /// section-parent positions.
+    pub fn render_body_marked(
+        &mut self,
+        scope: ValueMap<'a>,
+        prologue: impl FnOnce(&mut RegionPrologue<'_, 'a>) -> Result<()>,
+    ) -> Result<crate::MarkedHtml> {
+        let mut prologue = Some(prologue);
+        let mut invoke = |ctx: &mut RegionPrologue<'_, 'a>| {
+            prologue.take().map_or(Ok(()), |prologue| prologue(ctx))
+        };
+        (self.render)(scope, Some(&mut invoke), true).map(|body| body.output.into_marked())
     }
 
     /// Writes the callback's output against the enclosing render's budget.
@@ -767,6 +819,28 @@ impl<L: Loader> Environment<L> {
         Renderer::new(self, &request)
             .prepare_region(selection, state, false)
             .map(crate::engine::PreparedResponse::into_clean_text)
+    }
+
+    /// Reopens only the selected region and records its deferred marker sites.
+    ///
+    /// The same selection checks as [Self::render_region] apply. Plain-text
+    /// environments cannot produce marked HTML.
+    pub fn render_region_marked<'a>(
+        &self,
+        selection: &RegionSelection,
+        state: &RegionState,
+        request: &RequestContext<'a>,
+    ) -> Result<crate::MarkedHtml> {
+        if self.is_plain_text() {
+            return Err(crate::library::fault(
+                "cannot render marked HTML in plain text",
+            ));
+        }
+        let request = request.bound_owned_inputs();
+        Renderer::new(self, &request)
+            .response_mode()?
+            .prepare_region(selection, state, false)
+            .map(crate::engine::PreparedResponse::into_marked)
     }
 
     /// Enters only the selected region after an adapter spent its entry unit.

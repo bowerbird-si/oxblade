@@ -224,6 +224,14 @@ pub(crate) struct Placement {
     pub(crate) loop_open: Option<Span>,
     pub(crate) loop_tail: Option<Span>,
     pub(crate) mount: Option<u32>,
+    pub(crate) close_tail: Option<CloseTail>,
+}
+
+/// A PHP close tag at a source splice can still consume caller literal bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseTail {
+    Newline,
+    Lf,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,6 +244,7 @@ pub(crate) enum MarkerKind {
 pub(crate) struct LiteralMarker {
     pub(crate) span: Span,
     pub(crate) kind: MarkerKind,
+    pub(crate) close_tail: Option<CloseTail>,
 }
 
 #[derive(Clone, Copy)]
@@ -264,6 +273,7 @@ pub(crate) struct StructuralPlan {
     text_edits: HashMap<Span, TextPlan>,
     tail_opens: HashMap<Span, Span>,
     body_closes: HashMap<Span, Span>,
+    consumed_newlines: std::collections::HashSet<Span>,
 }
 
 pub(crate) struct KeyRecipe {
@@ -289,6 +299,7 @@ impl StructuralPlan {
             && self.text_edits.is_empty()
             && self.tail_opens.is_empty()
             && self.body_closes.is_empty()
+            && self.consumed_newlines.is_empty()
     }
 
     pub(crate) fn has_markers(&self) -> bool {
@@ -324,6 +335,10 @@ impl StructuralPlan {
     pub(crate) fn mount(&self, span: Span) -> Option<u32> {
         self.sites.get(&span)?.mount
     }
+
+    pub(crate) fn consumes_newline(&self, node: &Node) -> bool {
+        self.consumed_newlines.contains(&node.span)
+    }
 }
 
 pub(super) struct Planner<'a> {
@@ -332,6 +347,7 @@ pub(super) struct Planner<'a> {
     eligible: Vec<bool>,
     prefixes: std::collections::HashSet<Span>,
     suffixes: std::collections::HashSet<Span>,
+    close_tails: HashMap<Span, CloseTail>,
     edits: Vec<TextEdit>,
     plan: StructuralPlan,
     keys: Option<&'a KeyConfig>,
@@ -378,6 +394,7 @@ impl<'a> Planner<'a> {
                 .zip(eligibility.suffixes)
                 .filter_map(|(token, suffix)| suffix.then_some(token.span))
                 .collect(),
+            close_tails: eligibility.close_tails.into_iter().collect(),
             edits,
             plan: StructuralPlan::default(),
             keys: config.keys(),
@@ -442,6 +459,17 @@ impl<'a> Planner<'a> {
         let Some(site) = self.sites.remove(&identity) else {
             return;
         };
+        let consumes_newline = self.tokens[site.end_token].consumes_newline
+            || self.tokens[site.end_token + 1..]
+                .iter()
+                .take_while(|token| {
+                    matches!(token.kind, TokenKind::Comment)
+                        || (token.kind == TokenKind::Text && token.span.start == token.span.end)
+                })
+                .any(|token| token.consumes_newline);
+        if consumes_newline {
+            self.plan.consumed_newlines.insert(identity);
+        }
         let opener = &self.tokens[site.opener];
         let eligible = |index: usize| self.eligible[index].then_some(self.tokens[index].span);
         let mut placement = match opener.kind {
@@ -455,7 +483,6 @@ impl<'a> Planner<'a> {
                 } else {
                     None
                 },
-                close: None,
                 ..Placement::default()
             },
             _ => Placement::default(),
@@ -522,6 +549,9 @@ impl<'a> Planner<'a> {
             // marker-free until the capture can preserve out-of-band sites.
             _ => {}
         }
+        placement.close_tail = placement
+            .close
+            .and_then(|span| self.close_tails.get(&span).copied());
         if placement.open.is_some()
             || placement.close.is_some()
             || placement.exit.is_some()

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::{DirectiveTable, Token, TokenKind, echo_delimiters, skip_horizontal, take_while, word};
 use crate::{
     ast::DirectiveName,
-    compile::structural::{LiteralMarker, MarkerKind, closer, opens},
+    compile::structural::{CloseTail, LiteralMarker, MarkerKind, closer, opens},
     span::Span,
 };
 
@@ -54,6 +54,7 @@ pub(crate) struct StructuralEligibility {
     pub(crate) directives: Vec<bool>,
     pub(crate) prefixes: Vec<bool>,
     pub(crate) suffixes: Vec<bool>,
+    pub(crate) close_tails: Vec<(Span, CloseTail)>,
     pub(crate) literal_markers: Vec<(u32, LiteralMarker)>,
     pub(crate) removals: Vec<Span>,
 }
@@ -73,6 +74,7 @@ pub(crate) fn structural_eligibility(
         directives: vec![false; tokens.len()],
         prefixes: vec![false; tokens.len()],
         suffixes: vec![false; tokens.len()],
+        close_tails: Vec::new(),
         literal_markers: Vec::new(),
         removals: Vec::new(),
     };
@@ -83,7 +85,18 @@ pub(crate) fn structural_eligibility(
             .is_none_or(|next| next.span.start != tokens[end - 1].span.end)
         {
             // Generated chunks were lexed independently.
-            project_segment(source, &tokens[first..end], table, first, echo, &mut result);
+            let is_final_segment = tokens[end..]
+                .iter()
+                .all(|token| matches!(token.kind, TokenKind::Comment));
+            project_segment(
+                source,
+                &tokens[first..end],
+                table,
+                first,
+                echo,
+                is_final_segment,
+                &mut result,
+            );
             first = end;
         }
     }
@@ -96,12 +109,13 @@ fn project_segment(
     table: &DirectiveTable,
     base: usize,
     echo: Option<&crate::parser::EchoMemo>,
+    is_final_segment: bool,
     result: &mut StructuralEligibility,
 ) {
     let origin = tokens[0].span.start as usize;
-    let end = tokens[tokens.len() - 1].span.end as usize;
+    let segment_end = tokens[tokens.len() - 1].span.end as usize;
     let projection = Projection::new(
-        &source.as_bytes()[origin..end],
+        &source.as_bytes()[origin..segment_end],
         true,
         table.compile_config.component_tags_enabled(),
         table
@@ -227,6 +241,27 @@ fn project_segment(
     for edit in edits.sites() {
         let kind = edit.kind;
         let end = edit.matched.end;
+        let close_tail = if kind == Kind::Close && edit.close_tag_after {
+            // A region body has an explicit rendering boundary of its own.
+            // At either boundary a consumed CR can still take a caller LF.
+            let (tail, next) = if text.get(end) == Some(&b'\r') {
+                (CloseTail::Lf, end + 1)
+            } else {
+                (CloseTail::Newline, end)
+            };
+            ((next == text.len() && is_final_segment && segment_end == source.len())
+                || source_byte(next).is_some_and(|byte| {
+                    let token = &tokens[token_at(&offsets, next)];
+                    byte.start == token.span.start
+                        && matches!(
+                            token.kind,
+                            TokenKind::Directive(DirectiveName::RegionClose(_), _)
+                        )
+                }))
+            .then_some(tail)
+        } else {
+            None
+        };
         let statement = &statements[edit.index];
         let head = edit.matched.start;
         let Some(from) = source_byte(head) else {
@@ -260,6 +295,9 @@ fn project_segment(
             if kind == Kind::Close {
                 result.suffixes[base + token] = true;
                 last_close = Some(end);
+                if let Some(tail) = close_tail {
+                    result.close_tails.push((tokens[token].span, tail));
+                }
                 if edit.close_tag_after && !tokens[token].consumes_newline {
                     let len = super::newline_len(&text[end..]);
                     result
@@ -306,6 +344,7 @@ fn project_segment(
             LiteralMarker {
                 span,
                 kind: marker_kind,
+                close_tail,
             },
         ));
         if kind == Kind::Close && edit.close_tag_after {

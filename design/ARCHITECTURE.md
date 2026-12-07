@@ -109,10 +109,15 @@ crate root.
   component templates. Prefixes before a branch or terminator
   belong to the preceding body. A suffix after a branch header
   belongs to the branch it starts. The renderer writes sites only on the
-  selected execution path, keeping capture data marker-free. Smart-key loops
-  consume the same statement simulation and the text recipes use its prepared
-  coordinates. Static mount ordinals are assigned after visiting slot bodies.
-  Runtime frames belong to an explicit response, not the cached program.
+  selected execution path, keeping ordinary capture data marker-free.
+  `MarkedHtml` owns stock HTML and an optional ledger of comment sites,
+  close-tag newline omissions and view-trim whitespace, all in clean byte
+  coordinates. Typed splices rebase the ledger without scanning output.
+  Only explicit marked writers accept it, and only HTTP finalization applies it.
+  Smart-key loops consume the same statement simulation and the text recipes
+  use its prepared coordinates. Static mount ordinals are assigned after
+  visiting slot bodies. Runtime frames belong to an explicit response, not
+  the cached program.
   Template expansions go through the same loader hook, passing the prepared text and a compiler
   callback over the generated token stream. Render-local cache keys use the exact source name
   and text so different views with the same diagnostic name retain distinct spans. The environment

@@ -189,7 +189,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
                 return Err(error);
             }
-            out.trim_view();
+            out.trim_view(&self.budget)?;
             Ok(out)
         })();
         values.clear();
@@ -494,19 +494,20 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         span: Span,
         render: impl FnOnce(&ValueMap<'a>, &mut Output, StackContext<'_>) -> Result<ComponentRender>,
     ) -> Result<Buffer> {
-        let mut output = Output::new(self.budget.remaining_output());
+        let work_limit = self
+            .marker_config
+            .is_some()
+            .then(|| self.budget.remaining_work());
+        let mut output = Output::new(self.budget.remaining_output(), work_limit);
         let stacks = self.stack_context(1);
-        let (source, key) = match render(&data, &mut output, stacks)? {
+        let rendered = render(&data, &mut output, stacks);
+        self.budget.charge_work(output.site_work())?;
+        let (source, key) = match rendered? {
             ComponentRender::View(view) => (self.env.loader.load(&view)?, Some(view)),
             ComponentRender::Template(template) => {
                 (Source::new(format!("<component {name}>"), template), None)
             }
-            ComponentRender::Direct => {
-                return Ok(Buffer {
-                    text: output.finish()?,
-                    ..Buffer::default()
-                });
-            }
+            ComponentRender::Direct => return output.finish(),
         };
         eval.with_view(data, true, |eval| {
             self.named_view_at(

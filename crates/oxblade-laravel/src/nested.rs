@@ -13,6 +13,7 @@ use laravel::{
     view::{Engine, Html, Template, TemplateError, View, ViewFinder},
 };
 use oxblade::{
+    MarkedHtml,
     engine::{RenderBudget, RequestContext},
     error::{Error, ErrorKind},
     extend::Output,
@@ -34,6 +35,34 @@ impl RenderedView {
         match self {
             Self::Html(html) => output.raw(html.as_str()),
             Self::PlainText(text) => output.escaped(text),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenderMode {
+    Value,
+    Response,
+    Marked,
+}
+
+pub(crate) enum RenderProduct {
+    Value(RenderedView),
+    Marked(MarkedHtml),
+}
+
+impl RenderProduct {
+    pub(crate) fn value(self) -> laravel::Result<RenderedView> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Marked(_) => Err(crate::fail("unexpected marked Blade result")),
+        }
+    }
+
+    fn marked(self) -> laravel::Result<MarkedHtml> {
+        match self {
+            Self::Value(_) => Err(crate::fail("expected a marked Blade result")),
+            Self::Marked(value) => Ok(value),
         }
     }
 }
@@ -83,13 +112,34 @@ pub fn render_view_with_request(
     view: &View,
     request: &RequestContext<'_>,
 ) -> laravel::Result<RenderedView> {
+    render_explicit_view(view, request, RenderMode::Value)?.value()
+}
+
+/// Renders a named Blade view as clean HTML with deferred response marker sites.
+///
+/// Like [render_view_with_request], this uses the application's registered engine
+/// and the supplied request budget. Sites require both registration and a marker
+/// request flag. Forward the exact carrier for replay. Plain-text views, mail
+/// transformations and view operations cannot produce marked HTML.
+pub fn render_view_marked_with_request(
+    view: &View,
+    request: &RequestContext<'_>,
+) -> laravel::Result<MarkedHtml> {
+    render_explicit_view(view, request, RenderMode::Marked)?.marked()
+}
+
+fn render_explicit_view(
+    view: &View,
+    request: &RequestContext<'_>,
+    mode: RenderMode,
+) -> laravel::Result<RenderProduct> {
     require_application()?;
     for (_, value) in view.data().iter() {
         crate::input::validate(value)?;
     }
     // A caller can reenter the original View. Only this invocation can render its
     // private copy, whose live name allocation Laravel borrows for Template::name.
-    dispatch(&view.clone(), request.budget.clone())
+    dispatch(&view.clone(), request.budget.clone(), mode)
 }
 
 /// Renders only the selected region as a marker-free value.
@@ -134,7 +184,20 @@ pub fn render_region_with_request(
     state: &RegionState,
     request: &RequestContext<'_>,
 ) -> laravel::Result<RenderedView> {
-    render_selected(selection, state, request, false)
+    render_selected(selection, state, request, RenderMode::Value)?.value()
+}
+
+/// Renders the selected region with deferred response marker sites.
+///
+/// The same selection checks as [render_region_with_request] apply. A
+/// plain-text region cannot produce marked HTML. For a terminal update
+/// response use [render_region_response_with_request].
+pub fn render_region_marked_with_request(
+    selection: &RegionSelection,
+    state: &RegionState,
+    request: &RequestContext<'_>,
+) -> laravel::Result<MarkedHtml> {
+    render_selected(selection, state, request, RenderMode::Marked)?.marked()
 }
 
 /// Renders the selected region as a terminal HTTP response, not an HTML value.
@@ -150,18 +213,20 @@ pub fn render_region_response_with_request(
     request: &RequestContext<'_>,
 ) -> laravel::Result<laravel::http::Response> {
     use laravel::http::IntoResponse as _;
-    Ok(match render_selected(selection, state, request, true)? {
-        RenderedView::Html(html) => html.into_response(),
-        RenderedView::PlainText(text) => text.into_response(),
-    })
+    Ok(
+        match render_selected(selection, state, request, RenderMode::Response)?.value()? {
+            RenderedView::Html(html) => html.into_response(),
+            RenderedView::PlainText(text) => text.into_response(),
+        },
+    )
 }
 
 fn render_selected(
     selection: &RegionSelection,
     state: &RegionState,
     request: &RequestContext<'_>,
-    response: bool,
-) -> laravel::Result<RenderedView> {
+    mode: RenderMode,
+) -> laravel::Result<RenderProduct> {
     require_application()?;
     let config = laravel::config();
     let origin = RegionOrigins::current(&config, selection);
@@ -188,7 +253,7 @@ fn render_selected(
             request,
             entry,
         },
-        response,
+        mode,
     )
 }
 
@@ -437,7 +502,11 @@ fn require_application() -> laravel::Result<()> {
     Ok(())
 }
 
-fn dispatch(view: &View, budget: Option<RenderBudget>) -> laravel::Result<RenderedView> {
+fn dispatch(
+    view: &View,
+    budget: Option<RenderBudget>,
+    mode: RenderMode,
+) -> laravel::Result<RenderProduct> {
     let result = Rc::new(Cell::new(None));
     let id = NEXT_INVOCATION
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -446,6 +515,7 @@ fn dispatch(view: &View, budget: Option<RenderBudget>) -> laravel::Result<Render
     let pending = PendingRender {
         target: LiveViewIdentity::of(view),
         budget,
+        mode,
         result: Rc::clone(&result),
         carrier: carrier.clone(),
     };
@@ -473,12 +543,13 @@ thread_local! {
 pub(crate) struct PendingRender {
     target: LiveViewIdentity,
     pub(crate) budget: Option<RenderBudget>,
-    result: Rc<Cell<Option<RenderedView>>>,
+    pub(crate) mode: RenderMode,
+    result: Rc<Cell<Option<RenderProduct>>>,
     carrier: String,
 }
 
 impl PendingRender {
-    pub(crate) fn complete(self, rendered: RenderedView) -> Html {
+    pub(crate) fn complete(self, rendered: RenderProduct) -> Html {
         self.result.set(Some(rendered));
         Html::raw(self.carrier)
     }

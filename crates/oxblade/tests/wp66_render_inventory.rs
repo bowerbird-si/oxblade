@@ -29,6 +29,9 @@ fn render_entry(signature: &Signature) -> bool {
                 | "into_response"
                 | "into_response_with_extension"
                 | "into_response_bytes"
+                | "write_marked"
+                | "into_marked_html"
+                | "forward_copy"
         )
 }
 
