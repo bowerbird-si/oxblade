@@ -1273,3 +1273,99 @@ async fn consoles_try_component_and_view_resolution_for_each_literal() {
         assert_console_agreement(&app, failures).await;
     }
 }
+
+#[tokio::test]
+async fn consoles_discover_pagination_views_named_in_escaped_and_raw_echoes() {
+    for echo in [
+        "{{ p.links('external::links') }}",
+        "{!! p.links('external::links') !!}",
+    ] {
+        for (contents, failures) in [
+            ("links", &[][..]),
+            ("{{", &["external/links.blade.html"][..]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            write(root.path(), "resources/views/page.blade.html", echo);
+            write(root.path(), "external/links.blade.html", contents);
+            let app = Application::configure()
+                .for_testing(root.path())
+                .with_providers(|providers| {
+                    providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+                })
+                .with_views(|views, _| {
+                    views.namespace("external", "external");
+                })
+                .create();
+            app.scope(async || {
+                let wire = json!({
+                    "path": "https://example.test/places",
+                    "first_page_url": "https://example.test/places?page=1",
+                    "prev_page_url": null, "next_page_url": "https://example.test/places?page=2",
+                    "current_page": 1, "per_page": 2, "last_page": 4, "total": 8,
+                    "from": 1, "to": 2, "data": [1, 2]
+                });
+                let rendered = view("page", json!({"p": wire})).render();
+                if failures.is_empty() {
+                    assert_eq!(rendered.unwrap().as_str(), "links");
+                } else {
+                    assert!(rendered.unwrap_err().to_string().contains(failures[0]));
+                }
+            })
+            .await;
+            assert_console_agreement(&app, failures).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn consoles_discover_literals_in_php_code_props_and_display_attributes() {
+    for (source, failures) in [
+        (
+            "@php $name = 'external::oops'; @endphp",
+            &[
+                "resources/views/page.blade.html",
+                "external/components/oops.blade.html",
+            ][..],
+        ),
+        (
+            "@code let name = 'external::oops'; @endcode{{ name }}",
+            &["external/components/oops.blade.html"][..],
+        ),
+        (
+            "@props(title = 'external::oops'){{ title }}",
+            &["external/components/oops.blade.html"][..],
+        ),
+        (
+            r#"<x-box title="external::oops" />"#,
+            &["external/components/oops.blade.html"][..],
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "resources/views/page.blade.html", source);
+        write(
+            root.path(),
+            "resources/views/components/box.blade.html",
+            "@props(title: String = ''){{ title }}",
+        );
+        write(root.path(), "external/components/oops.blade.html", "{{");
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(|providers| {
+                providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
+            })
+            .with_views(|views, _| {
+                views.namespace("external", "external");
+            })
+            .create();
+        if source.starts_with("<x-box") {
+            app.scope(async || {
+                assert_eq!(
+                    view("page", ()).render().unwrap().as_str(),
+                    "external::oops"
+                );
+            })
+            .await;
+        }
+        assert_console_agreement(&app, failures).await;
+    }
+}

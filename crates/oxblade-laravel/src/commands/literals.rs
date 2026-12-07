@@ -1,88 +1,198 @@
 //! Conservative dependency candidates, independent of the checker's diagnostics.
 
-use oxblade::ast::{
-    AttributePart, Block, BlockKind, ComponentAttrKind, Expr, ExprKind, InlineKind, Literal,
-    MapKey, Node, NodeKind, Pattern, PatternKind, StmtKind,
+use oxblade::{
+    ast::{
+        AttributePart, Block, ComponentAttr, ComponentAttrKind, DirectiveName, Expr, ExprKind,
+        FieldDecl, Literal, MapKey, Node, NodeKind, Pattern, PatternKind, Stmt, StmtKind,
+    },
+    lexer::{DirectiveTable, Mode, TokenKind, lex},
+    span::FileId,
 };
 
-pub(super) fn visit(
-    nodes: &[Node],
-    include_alias: &impl Fn(&str) -> bool,
-    literal: &mut impl FnMut(&str),
-) {
+pub(super) fn visit(nodes: &[Node], literal: &mut impl FnMut(&str)) {
     for node in nodes {
         match &node.kind {
-            NodeKind::Inline { kind, args, .. } if view_directive(kind, include_alias) => {
+            NodeKind::Echo(_, expr) => expression(expr, literal),
+            NodeKind::Inline { args, .. } => expressions(args, literal),
+            NodeKind::Block { args, body, .. } => {
                 expressions(args, literal);
-            }
-            NodeKind::Block { kind, args, body } => {
-                if matches!(kind, BlockKind::Component | BlockKind::ComponentFirst) {
-                    expressions(args, literal);
-                }
-                visit(body, include_alias, literal);
+                visit(body, literal);
             }
             NodeKind::Component(component) => {
-                for attribute in &component.attributes {
-                    match &attribute.kind {
-                        ComponentAttrKind::Bound { value, .. }
-                        | ComponentAttrKind::Spread(value)
-                        | ComponentAttrKind::Class(value)
-                        | ComponentAttrKind::Style(value) => expression(value, literal),
-                        ComponentAttrKind::Literal { parts, .. }
-                        | ComponentAttrKind::Escaped {
-                            parts: Some(parts), ..
-                        } => {
-                            for part in parts {
-                                match part {
-                                    AttributePart::Text(text) => literal(text),
-                                    AttributePart::Echo(_, value) => expression(value, literal),
-                                    _ => {}
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                visit(&component.body, include_alias, literal);
+                attributes(&component.attributes, literal);
+                visit(&component.body, literal);
+            }
+            NodeKind::Slot(slot) => {
+                attributes(&slot.attributes, literal);
+                visit(&slot.body, literal);
             }
             NodeKind::Conditional(branches) => {
                 for branch in branches {
-                    visit(&branch.body, include_alias, literal);
+                    if let Some(test) = &branch.test {
+                        expressions(&test.args, literal);
+                    }
+                    visit(&branch.body, literal);
                 }
             }
-            NodeKind::Loop { body, empty, .. } => {
-                visit(body, include_alias, literal);
+            NodeKind::Loop {
+                pattern: binding,
+                iterable,
+                body,
+                empty,
+                ..
+            } => {
+                pattern(binding, literal);
+                expression(iterable, literal);
+                visit(body, literal);
                 if let Some(empty) = empty {
-                    visit(empty, include_alias, literal);
+                    visit(empty, literal);
                 }
             }
-            NodeKind::Switch { arms, .. } => {
+            NodeKind::While { test, body } => {
+                expression(test, literal);
+                visit(body, literal);
+            }
+            NodeKind::Switch { value, arms } => {
+                expression(value, literal);
                 for arm in arms {
-                    visit(&arm.body, include_alias, literal);
+                    optional(&arm.test, literal);
+                    visit(&arm.body, literal);
                 }
             }
             NodeKind::PushIf(branches) => {
                 for branch in branches {
-                    visit(&branch.body, include_alias, literal);
+                    optional(&branch.condition, literal);
+                    expression(&branch.stack, literal);
+                    visit(&branch.body, literal);
                 }
             }
-            NodeKind::While { body, .. } | NodeKind::Section { body, .. } => {
-                visit(body, include_alias, literal);
+            NodeKind::Section {
+                name,
+                content,
+                body,
+                ..
+            } => {
+                expression(name, literal);
+                optional(content, literal);
+                visit(body, literal);
             }
-            NodeKind::Region(region) => visit(&region.body, include_alias, literal),
-            NodeKind::Slot(slot) => visit(&slot.body, include_alias, literal),
+            NodeKind::Region(region) => {
+                expressions(&region.args, literal);
+                visit(&region.body, literal);
+            }
+            NodeKind::Code(code) => statements(code, literal),
+            NodeKind::Props(fields) | NodeKind::Aware(fields) => defaults(fields, literal),
+            NodeKind::Inject(field) => defaults(std::slice::from_ref(field), literal),
             _ => {}
         }
     }
 }
 
-fn view_directive(kind: &InlineKind, include_alias: &impl Fn(&str) -> bool) -> bool {
-    use InlineKind::*;
-    match kind {
-        Include | IncludeIf | IncludeWhen | IncludeUnless | IncludeFirst | IncludeIsolated
-        | Each | Extends | ExtendsFirst => true,
-        Custom(name) => name.eq_ignore_ascii_case("livewire") || include_alias(name),
-        _ => false,
+fn optional(expr: &Option<Expr>, literal: &mut impl FnMut(&str)) {
+    if let Some(expr) = expr {
+        expression(expr, literal);
+    }
+}
+
+fn defaults(fields: &[FieldDecl], literal: &mut impl FnMut(&str)) {
+    for field in fields {
+        optional(&field.default, literal);
+    }
+}
+
+fn attributes(attributes: &[ComponentAttr], literal: &mut impl FnMut(&str)) {
+    for attribute in attributes {
+        match &attribute.kind {
+            ComponentAttrKind::Bound { value, .. }
+            | ComponentAttrKind::Spread(value)
+            | ComponentAttrKind::Class(value)
+            | ComponentAttrKind::Style(value) => expression(value, literal),
+            ComponentAttrKind::Literal { parts, .. }
+            | ComponentAttrKind::Escaped {
+                parts: Some(parts), ..
+            } => {
+                for part in parts {
+                    match part {
+                        AttributePart::Text(text) => literal(text),
+                        AttributePart::Echo(_, value) => expression(value, literal),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// PHP blocks are deliberately opaque to the Rust parser and still fail validation.
+// Reuse the Blade lexer's block boundaries to find quoted dependency names without
+// parsing, translating, or evaluating PHP.
+pub(super) fn opaque_php(source: &str, literal: &mut impl FnMut(&str)) {
+    if !source.contains("<?")
+        && !source
+            .as_bytes()
+            .windows(4)
+            .any(|window| window.eq_ignore_ascii_case(b"@php"))
+    {
+        return;
+    }
+    for token in lex(
+        FileId(0),
+        source,
+        &DirectiveTable::default(),
+        Mode::Lossless,
+    )
+    .tokens
+    {
+        let span = match token.kind {
+            TokenKind::Php(span)
+            | TokenKind::RawPhp(span)
+            | TokenKind::Directive(DirectiveName::Php, Some(span)) => span,
+            _ => continue,
+        };
+        if let Some(body) = span.slice(source) {
+            php_strings(body, literal);
+        }
+    }
+}
+
+fn php_strings(source: &str, literal: &mut impl FnMut(&str)) {
+    let mut bytes = source.bytes().enumerate().peekable();
+    while let Some((at, byte)) = bytes.next() {
+        match (byte, bytes.peek().map(|(_, next)| *next)) {
+            (b'/', Some(b'/')) | (b'#', _) => {
+                for (_, byte) in bytes.by_ref() {
+                    if matches!(byte, b'\r' | b'\n') {
+                        break;
+                    }
+                }
+            }
+            (b'/', Some(b'*')) => {
+                bytes.next();
+                let mut star = false;
+                for (_, byte) in bytes.by_ref() {
+                    if star && byte == b'/' {
+                        break;
+                    }
+                    star = byte == b'*';
+                }
+            }
+            (quote @ (b'\'' | b'"' | b'`'), _) => {
+                let mut escaped = false;
+                while let Some((end, byte)) = bytes.next() {
+                    if byte == b'\\' {
+                        escaped = true;
+                        bytes.next();
+                    } else if byte == quote {
+                        if !escaped && quote != b'`' {
+                            literal(&source[at + 1..end]);
+                        }
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -186,7 +296,14 @@ fn pattern(pat: &Pattern, literal: &mut impl FnMut(&str)) {
 }
 
 fn block(body: &Block, literal: &mut impl FnMut(&str)) {
-    for statement in &body.statements {
+    statements(&body.statements, literal);
+    if let Some(tail) = &body.tail {
+        expression(tail, literal);
+    }
+}
+
+fn statements(statements: &[Stmt], literal: &mut impl FnMut(&str)) {
+    for statement in statements {
         match &statement.kind {
             StmtKind::Let {
                 pattern: binding,
@@ -216,8 +333,5 @@ fn block(body: &Block, literal: &mut impl FnMut(&str)) {
             }
             _ => {}
         }
-    }
-    if let Some(tail) = &body.tail {
-        expression(tail, literal);
     }
 }

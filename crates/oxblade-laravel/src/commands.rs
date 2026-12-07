@@ -954,14 +954,11 @@ impl TracePass<'_> {
     }
 
     fn inspect(&self, name: &str, template: &Template, sources: &SourceMap) {
-        // A computed operand does not erase any literals around it. Resolve those
-        // candidates for discovery only, leaving the checker's diagnostics unchanged.
+        // Try all parsed literals for discovery only, without changing diagnostics.
         if let (Some(trace), Some(live)) = (self.templates.trace, self.templates.live) {
-            literals::visit(
-                &template.nodes,
-                &|name| self.templates.include_alias(name).is_some(),
-                &mut |name| self.resolve_literal(trace, live, name),
-            );
+            literals::visit(&template.nodes, &mut |name| {
+                self.resolve_literal(trace, live, name)
+            });
         }
         Checker::new(&self.registry, sources, &self.templates)
             .check_all_views([], [(name, template)]);
@@ -1025,7 +1022,16 @@ impl Targets {
         loop {
             let end = self.files.len();
             for target in &self.files[start..end] {
-                visit(target, seen.insert(target.id.clone()), pass.as_ref())?;
+                let first = seen.insert(target.id.clone());
+                if first
+                    && let Some(live) = live
+                    && let Some(pass) = &pass
+                {
+                    literals::opaque_php(&target.source.text, &mut |name| {
+                        pass.resolve_literal(&trace, live, name)
+                    });
+                }
+                visit(target, first, pass.as_ref())?;
             }
             start = end;
             for (name, target) in trace.pending.take() {

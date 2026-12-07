@@ -66,14 +66,21 @@ Both commands use the same targets. They walk the configured roots and the live
 finder's roots for known namespaces, even if a namespace was rebound after the Blade
 provider registered it. They also follow statically resolvable includes, layouts and
 components through the live finder, including dependencies outside the initial roots.
-For discovery, they try string literals in those arguments as both view and
-component names, even when other arguments are computed at runtime. This includes
-component aliases, namespaced and index components, and the finder's named mail
-and pagination fallbacks. If a literal names both a view and a component, both
-files are checked. A literal that does not resolve adds no diagnostic of its own.
-Laravel 0.2 does not expose a namespace list. For externally registered namespaces
-that are not referenced by another template, use `catalogue_view` to seed discovery.
-Names computed only at runtime can still be compiled on demand.
+For discovery, both commands try string literals throughout the template as view
+and component names. That includes echoes, directive arguments, component attributes,
+code blocks and prop defaults. A literal that resolves pulls that template into the
+check, even when the literal is used as display text, such as a component title.
+A broken template in a registered location fails both commands when discovered, just
+as a broken template under a registered root fails Laravel's `view:cache`. A literal
+that does not resolve adds no diagnostic of its own. Quoted names in opaque PHP
+blocks can seed discovery too, but Oxblade still rejects PHP blocks and never
+executes them.
+
+Laravel 0.2 does not expose a namespace list, so a template in an externally
+registered namespace may first be discovered through a literal. Class components
+and prefix callbacks can also compute a view name at runtime, which cannot be
+discovered statically. Use `BladeEngine::catalogue_view` to seed discovery for
+those views or for externally registered namespaces that no template references.
 
 The commands count files by device and inode on Unix and by canonical path elsewhere.
 `blade:check` checks each file once. `blade:cache` compiles the same files and warms
