@@ -26,7 +26,7 @@ laravel_core = { package = "laravel-rust-core", version = "0.2", default-feature
 laravel-vite-rust = "0.1.1"
 serde.workspace = true
 oxblade.workspace = true
-oxblade-mail = { path = "../oxblade-mail", version = "0.3.4", optional = true }
+oxblade-mail = { path = "../oxblade-mail", version = "0.3.5", optional = true }
 serde_json.workspace = true
 
 [dev-dependencies]

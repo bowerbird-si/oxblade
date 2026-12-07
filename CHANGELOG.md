@@ -6,14 +6,19 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-07
+
 ### Added
 
 - Register a transform for the source of escaped echoes with `EnvironmentBuilder::echo_source`. It
   runs on each `{{ … }}` in template text and component attribute values before the expression is
-  parsed, and its `Registration` keys loader caches.
+  parsed, and its `Registration` keys loader caches and region selections. Rewrites are capped at
+  8 MiB per template (`LimitKind::SourceSize`) and charged to the request's work budget (#55).
 - Add `BladeEngine::prepend_location(dir)` for nested view, layout and anonymous component
   overrides. The last prepended directory is searched first, before the app and fallback
-  directories. Namespaced views and the framework's top-level view entry point are unchanged (#102).
+  directories. Namespaced views and the framework's top-level view entry point are unchanged.
+  `blade:check` and `blade:cache` cover prepended themes, linked directories and every template
+  named by a literal, and no longer rescan the template for every echo (#102).
 - Classify engine limit diagnostics with `Error::limit_kind()` and distinguish request
   budgets from authoring limits with `LimitKind::is_budget()` (#97).
 - The default-enabled `oxblade/markdown` Cargo feature preserves the Markdown helpers.
@@ -29,26 +34,28 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Changed
 
-- Update `laravel-rust-format-core` to 0.1.5 for Laravel-compatible Markdown table escapes.
-  The formatting helpers and Markdown mail now share a single Comrak 1.x dependency.
-- Update `laravel-rust-format-core` to 0.1.6 so the Markdown helpers match Laravel 13
-  for malformed autolinks and trailing tabs after emphasis.
+- Update `laravel-rust-format-core` to 0.1.6. The formatting helpers and Markdown mail share a
+  single Comrak 1.x dependency, and all 3,305 Markdown outputs in the permanent Laravel 13.39
+  differential match PHP 8.4 byte for byte.
 
 ### Fixed
 
-- Markdown mail matches Laravel's escaped table-cell pipes in text, code spans,
-  inline HTML and links, and normalizes raw HTML line endings to LF.
-
-- `oxblade-location-N` was an internal namespace for Blade fallback locations.
-  Neither overrides under `resources/views/vendor/oxblade-location-N` nor explicit
-  `oxblade-location-N::` view names resolve as fallbacks any more. Use unqualified
-  lookup with `BladeEngine::location()`, or `prepend_location()` for overrides.
-- Restore computed destructuring in migrated loops, including nested and keyed
-  bindings from array locals. Enable PHP-aware offset writes only for proven
-  receivers and retain the existing lowering for ambiguous caller-owned
-  writes (#93, #122).
-- Bind migrated foreach destructuring by PHP key, retain deep string-byte
-  write guards, and register `php::data_get` for migrated lookups (#93).
+- Markdown mail matches Laravel for escaped pipes in table cells (text, code spans, inline HTML
+  and links) and normalizes raw HTML line endings to LF.
+- `oxblade-location-N` was an internal namespace for Blade fallback locations. Neither overrides
+  under `resources/views/vendor/oxblade-location-N` nor explicit `oxblade-location-N::` view names
+  resolve any more. Use unqualified lookup with `BladeEngine::location()`, or `prepend_location()`
+  for overrides.
+- `oxblade migrate` matches PHP 8.4 in the variable-flow cases of #93: element writes after a
+  conditional declaration, null locals changed inside loops, one local used as both foreach key
+  and value, and for-loop counters read after the loop. Array shapes and integer keys survive
+  offset writes, destructuring binds by PHP key into mutable locals, and deep string-byte writes
+  stay guarded. Templates that create or receive values the migrator can't prove plain (including
+  Blade's implicit variables) migrate exactly as in 0.3.4; PHP object-handle semantics are tracked
+  in #122 (#93).
+- `blade:check` and `blade:cache` now fail with a diagnostic on a template whose path isn't valid
+  UTF-8. Earlier versions skipped such files silently, so a deployment check that passed on 0.3.4
+  can now report them (#102).
 - `#[oxblade::component]` no longer generates an unnecessary mutable binding for components with
   no exposed fields (#114).
 
@@ -57,27 +64,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Document and test two deliberate differences from Laravel 13.39.0 involving internal Blade
   placeholders after `@endverbatim` and in section content or `@yield` fallbacks. Rendering and
   migration behavior are unchanged (#112).
-
-### Fixed
-
-- Preserve nested sparse array keys and the lifetime of positional destructure
-  bindings. Keep lowered object-handle writes and unsafe string-byte writes
-  pending, and preserve PHP 8.4's array result when a false receiver is written (#93).
-
-- Keep nested assignments to named array keys convertible without enabling
-  unproven PHP string-offset writes (#93).
-
-- Preserve PHP key types after sparse array writes and keep list-only operations
-  available after writes to index zero. Migrated positional destructuring
-  updates existing locals without shadowing them (#93).
-
-- Preserve PHP list and sparse-array shapes after migrated offset writes,
-  and preserve for-loop counter updates made inside the body. Converted
-  while loops accept both source spellings of the for closer (#93).
-
-- Preserve PHP variable state when migrated Blade writes an array element after
-  a conditional declaration, changes a null local inside a loop, uses one local
-  as both foreach key and value, or reads a for-loop counter after the loop (#93).
 
 ## [0.3.4] - 2026-12-06
 
