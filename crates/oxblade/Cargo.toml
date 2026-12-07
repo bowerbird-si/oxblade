@@ -28,7 +28,7 @@ serde_json.workspace = true
 indexmap.workspace = true
 blake3 = "1"
 oxblade-macros.workspace = true
-laravel-rust-format-core = { version = "0.1.5", default-features = false, features = ["random"] }
+laravel-rust-format-core = { version = "0.1.6", default-features = false, features = ["random"] }
 inventory = "0.3"
 jiff = "1"
 ulid = { version = "1", features = ["serde"], optional = true }

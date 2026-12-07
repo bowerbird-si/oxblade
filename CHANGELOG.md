@@ -28,6 +28,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 - Update `laravel-rust-format-core` to 0.1.5 for Laravel-compatible Markdown table escapes.
   The formatting helpers and Markdown mail now share a single Comrak 1.x dependency.
+- Update `laravel-rust-format-core` to 0.1.6 so the Markdown helpers match Laravel 13
+  for malformed autolinks and trailing tabs after emphasis.
 
 ### Fixed
 
