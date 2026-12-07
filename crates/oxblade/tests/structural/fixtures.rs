@@ -239,7 +239,7 @@ title='X' >Y</b>",
     (
         "attribute-capture",
         "@section('title')@if(true)X @endif\n@endsection<div title=\"@yield('title')\"></div>",
-        "<div title=\"X \"></div>",
+        "<div title=\"«X »\"></div>",
     ),
     (
         "callee-isolated",

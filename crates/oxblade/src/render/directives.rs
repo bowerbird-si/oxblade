@@ -26,6 +26,7 @@ enum CapturedText<'a> {
 struct CaptureCredit<'a> {
     text: CapturedText<'a>,
     parents: Vec<usize>,
+    markers: Option<Box<super::MarkerLedger>>,
     forwarded: bool,
 }
 
@@ -40,28 +41,70 @@ impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
         self.budget
     }
 
-    fn charge_write(&self, html: &str, parents: &mut Vec<usize>, offset: usize) -> Result<()> {
+    fn charge_write(
+        &self,
+        html: &str,
+        parents: &mut Vec<usize>,
+        markers: Option<&mut Option<Box<super::MarkerLedger>>>,
+        offset: usize,
+    ) -> Result<()> {
         let Some(mut credit) = self.credit.take() else {
-            return self.budget.charge_output(html.len());
+            return crate::extend::charge_literal_write(self.budget, html, markers, offset);
         };
+        let marked = markers.is_some();
         let original = match &credit.text {
             CapturedText::Eager(body) => body,
             CapturedText::Lazy(body) => body.as_str(),
         };
         let result = if std::ptr::eq(html, original) {
-            let charge = if credit.forwarded {
-                self.budget.charge_buffer_copy(html, &credit.parents)
-            } else {
-                Ok(())
-            };
-            charge.map(|()| {
+            (|| -> Result<()> {
+                if let Some(target) = markers {
+                    if let Some(ledger) = credit.markers.as_deref() {
+                        ledger.charge_copy_work(self.budget)?;
+                        let backfill = if target.is_none() { parents.len() } else { 0 };
+                        if backfill != 0 {
+                            self.budget.charge_work(backfill)?;
+                        }
+                        if credit.forwarded {
+                            let bytes = html.len().max(ledger.output_len(html.len()));
+                            self.budget.charge_output(bytes.saturating_add(
+                                std::mem::size_of_val(credit.parents.as_slice()),
+                            ))?;
+                        }
+                        if target.is_none() && !parents.is_empty() {
+                            let dest = target.get_or_insert_default();
+                            for &pos in parents.iter() {
+                                dest.parent_placeholder(pos);
+                            }
+                        }
+                        super::MarkerLedger::append_clone(target, ledger, offset);
+                    } else {
+                        if credit.forwarded {
+                            self.budget.charge_buffer_copy(html, &credit.parents)?;
+                        }
+                        super::MarkerLedger::push_parents(
+                            target,
+                            &credit.parents,
+                            offset,
+                            self.budget,
+                        )?;
+                    }
+                } else if credit.forwarded {
+                    self.budget.charge_buffer_copy(html, &credit.parents)?;
+                }
                 parents.extend(credit.parents.iter().map(|pos| pos + offset));
                 credit.forwarded = true;
-            })
+                Ok(())
+            })()
         } else {
-            self.budget.charge_output(html.len())
+            crate::extend::charge_literal_write(self.budget, html, markers, offset)
         };
-        if !credit.forwarded || !credit.parents.is_empty() {
+        if result.is_err()
+            || !credit.forwarded
+            || !credit.parents.is_empty()
+            || credit.markers.is_some()
+            || marked
+        {
             self.credit.set(Some(credit));
         }
         result
@@ -70,7 +113,7 @@ impl crate::extend::DirectiveBudget for CapturedBodyBudget<'_> {
 
 fn distinct_capture(mut captured: Buffer) -> Buffer {
     // An empty string with a marker must not match an unrelated empty write.
-    if captured.text.is_empty() && !captured.parents.is_empty() {
+    if captured.text.is_empty() && (!captured.parents.is_empty() || captured.markers.is_some()) {
         captured.text.reserve_exact(1);
     }
     captured
@@ -280,7 +323,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         "a block directive cannot capture HTML in a plain-text render",
                     ));
                 }
-                let (captured, flow) = self.capture(nodes, eval, state)?;
+                let (captured, flow) = self.capture_marked(nodes, eval, state)?;
                 if flow == Flow::CompleteRegion {
                     return Ok(flow);
                 }
@@ -292,6 +335,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     credit: Cell::new(Some(CaptureCredit {
                         text: CapturedText::Eager(body.as_str()),
                         parents: captured.parents,
+                        markers: captured.markers,
                         forwarded: false,
                     })),
                 };
@@ -364,6 +408,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &shared_budget,
                         self.stack_depth(0),
                         double_encode,
+                        self.marker_config.is_some(),
                     ),
                     plain_text: self.env.plain_text,
                     body_has_deferred_parent: false,
@@ -387,7 +432,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         fault("cannot render a directive body during a directive helper call")
                     })?;
                     let (captured, body_flow) =
-                        self.recoverable_capture(nodes, &mut eval, state)?;
+                        self.recoverable_capture_marked(nodes, &mut eval, state)?;
                     flow = body_flow;
                     let captured = distinct_capture(captured);
                     let text = Arc::new(captured.text);
@@ -395,6 +440,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     budget.credit.set(Some(CaptureCredit {
                         text: CapturedText::Lazy(Arc::clone(&text)),
                         parents: captured.parents,
+                        markers: captured.markers,
                         forwarded: false,
                     }));
                     Ok(BodyCapture {
@@ -454,13 +500,18 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
             Parent => {
                 self.charge(1)?;
-                out.parents.push(out.text.len());
+                let at = out.text.len();
+                if self.marker_config.is_some() {
+                    out.marker_ledger(&self.budget)?.parent_placeholder(at);
+                }
+                out.parents.push(at);
             }
             Stack => {
                 let name = self.name_arg(args.first(), eval)?;
+                let marked = self.marker_config.is_some();
                 let found = self
                     .stacks
-                    .read(|state| state.write(&name, out, &self.budget))?;
+                    .read(|state| state.write(&name, out, &self.budget, marked))?;
                 if !found && let Some(default) = args.get(1) {
                     self.echo(out, EchoKind::Escaped, &eval.eval(default)?)?;
                 }

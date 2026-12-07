@@ -320,7 +320,9 @@ fn generated_slot_head_stays_inside_the_component_capture() -> crate::error::Res
     let source = r#"<main><x-wp66-panel><x-slot:title data-name="x@if">S</x-slot:title>|T</x-wp66-panel></main>"#;
     let result = compare(source)?;
     assert_eq!(result.stock?, "<main>S||T</main>");
-    assert_eq!(result.actual?, "<main>S||T</main>");
+    // The generated `@slot` opener sits inside `<x-wp66-panel>`'s default slot
+    // capture (not hoisted before `S|`) and replays when `{{ slot }}` renders.
+    assert_eq!(result.actual?, format!("<main>S|{OPEN}|T</main>"));
     assert!(result.invariant);
     Ok(())
 }

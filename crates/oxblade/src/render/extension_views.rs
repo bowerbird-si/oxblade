@@ -34,7 +34,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             .named_view(name, &source, &mut eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         if let Some(fragment) = fragment.and_then(|name| self.fragments.shift_remove(name)) {
-            Ok(PreparedResponse::clean(fragment))
+            Ok(fragment.prepare(self.request))
         } else {
             Ok(result.prepare(self.request))
         }
@@ -82,7 +82,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 Some(names) => {
                     for name in names {
                         if let Some(fragment) = self.fragments.get(*name) {
-                            append(fragment, fragment.len())?;
+                            append(&fragment.text, fragment.text.len())?;
                         } else {
                             append(&full, full_len)?;
                         }
@@ -90,7 +90,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 }
                 None => {
                     for fragment in self.fragments.values() {
-                        append(fragment, fragment.len())?;
+                        append(&fragment.text, fragment.text.len())?;
                     }
                 }
             }

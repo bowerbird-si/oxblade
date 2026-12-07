@@ -370,7 +370,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .as_ref()
                 .map(|instance| instance.receiver(data.clone()));
             let flow = eval.with_component_binding(component, |eval| {
-                self.without_structural(|renderer| renderer.nodes(body, eval, state, &mut captured))
+                self.without_smart_keys(|renderer| renderer.nodes(body, eval, state, &mut captured))
             });
             let mut slots = self.slots.pop().unwrap_or_default();
             let flow = flow?;
@@ -379,7 +379,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             }
 
             let plain_text = self.env.plain_text;
-            let default = slot_value(captured, AttributeBag::default(), eval, !plain_text);
+            let default = slot_value(
+                captured,
+                AttributeBag::default(),
+                eval,
+                &self.budget,
+                !plain_text,
+            )?;
             data.insert(crate::implicit::SLOT.into(), default.clone());
             if class.is_some() || matches!(target, Target::Prefix(..)) {
                 slots.entry(crate::implicit::SLOT.into()).or_insert(default);
@@ -636,14 +642,18 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     ) -> Result<Flow> {
         let mut captured = Buffer::default();
         let flow =
-            self.without_structural(|renderer| renderer.nodes(body, eval, state, &mut captured))?;
+            self.without_smart_keys(|renderer| renderer.nodes(body, eval, state, &mut captured))?;
         if flow == Flow::CompleteRegion {
             return Ok(flow);
         }
-        self.store_slot(
-            name,
-            slot_value(captured, attributes, eval, !self.env.plain_text),
+        let value = slot_value(
+            captured,
+            attributes,
+            eval,
+            &self.budget,
+            !self.env.plain_text,
         )?;
+        self.store_slot(name, value)?;
         Ok(flow)
     }
 
@@ -873,17 +883,46 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     }
 }
 
-#[derive(Debug)]
 struct SlotValue {
     content: String,
     trusted_html: bool,
     attributes: AttributeBag,
     attribute_limits: BagLimits,
+    markers: Option<Box<crate::render::marked::MarkerLedger>>,
+}
+
+impl std::fmt::Debug for SlotValue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SlotValue")
+            .field("content", &self.content)
+            .field("trusted_html", &self.trusted_html)
+            .field("attributes", &self.attributes)
+            .field("attribute_limits", &self.attribute_limits)
+            .finish()
+    }
+}
+
+pub(super) fn extract_marked_slot<'b>(
+    value: &'b Value<'_>,
+) -> Option<(&'b str, &'b crate::render::marked::MarkerLedger)> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    let slot = object.as_any()?.downcast_ref::<SlotValue>()?;
+    if !slot.trusted_html {
+        return None;
+    }
+    let ledger = slot.markers.as_deref()?;
+    Some((&slot.content, ledger))
 }
 
 impl<'a> Object<'a> for SlotValue {
     fn type_name(&self) -> &'static str {
         "slot"
+    }
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
     fn display(&self) -> Result<String> {
         Ok(self.content.clone())
@@ -996,21 +1035,29 @@ fn slot_value<'a>(
     mut buffer: Buffer,
     attributes: AttributeBag,
     eval: &Evaluator<'_>,
+    budget: &crate::engine::RenderBudget,
     trusted_html: bool,
-) -> Value<'a> {
-    buffer
-        .text
-        .truncate(buffer.text.trim_end_matches(php_space).len());
+) -> Result<Value<'a>> {
+    let end = buffer.text.trim_end_matches(php_space).len();
     let start = buffer.text.len() - buffer.text.trim_start_matches(php_space).len();
-    if start != 0 {
+    if let Some(ledger) = &mut buffer.markers {
+        ledger.strip_parents();
+        ledger.trim_both(&buffer.text, start, end, budget)?;
+        if ledger.is_empty() {
+            buffer.markers = None;
+        }
+    }
+    buffer.text.truncate(end);
+    if start < end && start != 0 {
         buffer.text.drain(..start);
     }
-    Value::object(SlotValue {
+    Ok(Value::object(SlotValue {
         content: buffer.text,
         trusted_html,
         attributes,
         attribute_limits: BagLimits::new(eval),
-    })
+        markers: buffer.markers,
+    }))
 }
 
 pub(super) fn snake_case(name: &str) -> Cow<'_, str> {

@@ -13,6 +13,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   `render_region_response_with_request_and_values` so marked view mounts and selected region/island
   re-renders can pass top-level native values (such as `AttributeBag`) without leaking into nested
   views, components, or inline regions.
+- Replay deferred WP66 structural markers across captured HTML buffers — `@section`/`@yield`/`@show`/`@parent`/`@append`/`@overwrite` (including `RenderState::with_shared_sections`), `@push`/`@prepend`/`@pushOnce`/`@prependOnce`/`@pushIf`/`@stack`/`StackContext`, `@fragment`, component default and named slots, and eager/lazy custom block directives — while keeping clean value renders, predicates, and smart-key frame state isolated.
 - Register custom methods on the engine's native `AttributeBag` with
   `EnvironmentBuilder::attribute_bag_method`, `AttributeBagMethod`, and
   `AttributeBagMethodContext::render_entry`. Registered methods are forwarded

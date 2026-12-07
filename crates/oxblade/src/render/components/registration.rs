@@ -305,8 +305,8 @@ impl Output {
 
     /// Splices trusted marked HTML into a direct component's output.
     ///
-    /// Sites survive only when the component writes into a marked response.
-    /// Slots and other ordinary captures get only the clean HTML.
+    /// Sites survive whenever the component writes into a marked response
+    /// (including captures within it). Ordinary value renders get only clean HTML.
     pub fn write_marked(&mut self, html: crate::MarkedHtml) -> Result<()> {
         // This work occurs even if the callback discards the buffer by
         // returning a view instead of direct output.

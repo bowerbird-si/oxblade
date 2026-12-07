@@ -76,6 +76,10 @@ impl MarkedHtml {
         Ok(self)
     }
 
+    pub(crate) fn has_ledger(&self) -> bool {
+        self.ledger.is_some()
+    }
+
     pub(crate) fn write_to(
         self,
         text: &mut String,
@@ -177,7 +181,13 @@ impl PreparedResponse {
         self.text
     }
 
-    pub(crate) fn into_marked(self) -> MarkedHtml {
+    pub(crate) fn into_marked(mut self) -> MarkedHtml {
+        if let Some(ledger) = &mut self.ledger {
+            ledger.strip_parents();
+            if ledger.is_empty() {
+                self.ledger = None;
+            }
+        }
         MarkedHtml {
             html: Html::new(self.text),
             ledger: self.ledger,
@@ -294,6 +304,7 @@ enum Edit {
     Marker(Arc<str>),
     Omit(usize),
     Retain(String),
+    Parent,
 }
 
 #[derive(Clone, Copy)]
@@ -309,9 +320,18 @@ pub(crate) struct MarkerLedger {
 }
 
 impl MarkerLedger {
+    pub(super) fn is_empty(&self) -> bool {
+        self.edits.is_empty()
+    }
+
     pub(super) fn marker(&mut self, at: usize, bytes: Arc<str>, tail: Option<CloseTail>) {
         self.boundary = tail.map(|tail| (at, Boundary::SourceEnd(tail)));
         self.edits.push((at, Edit::Marker(bytes)));
+    }
+
+    pub(super) fn parent_placeholder(&mut self, at: usize) {
+        self.break_boundary();
+        self.edits.push((at, Edit::Parent));
     }
 
     pub(super) fn omit_source(&mut self, clean: &str, text: &str) {
@@ -456,11 +476,16 @@ impl MarkerLedger {
             Edit::Marker(bytes) => len.saturating_add(bytes.len()),
             Edit::Omit(bytes) => len.saturating_sub(*bytes),
             Edit::Retain(text) => len.saturating_add(text.len()),
+            Edit::Parent => len,
         })
     }
 
     pub(super) fn charge_rebase(&self, budget: &RenderBudget) -> Result<()> {
         budget.charge_work(self.edits.len())
+    }
+
+    pub(super) fn charge_copy_work(&self, budget: &RenderBudget) -> Result<()> {
+        budget.charge_work(self.edits.len().saturating_mul(2))
     }
 
     pub(super) fn append(target: &mut Option<Box<Self>>, mut from: Box<Self>, offset: usize) {
@@ -478,11 +503,273 @@ impl MarkerLedger {
         }
     }
 
-    pub(super) fn trim(&mut self, text: &str, start: usize, budget: &RenderBudget) -> Result<()> {
-        if start == 0 {
+    pub(super) fn strip_parents(&mut self) {
+        self.edits.retain(|(_, edit)| !matches!(edit, Edit::Parent));
+    }
+
+    pub(crate) fn backfill_parents(
+        target: &mut Option<Box<Self>>,
+        parents: &[usize],
+        budget: &RenderBudget,
+    ) -> Result<()> {
+        if target.is_none() && !parents.is_empty() {
+            budget.charge_work(parents.len())?;
+            let ledger = target.get_or_insert_default();
+            for &pos in parents {
+                ledger.parent_placeholder(pos);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push_parents(
+        target: &mut Option<Box<Self>>,
+        parents: &[usize],
+        offset: usize,
+        budget: &RenderBudget,
+    ) -> Result<()> {
+        if let Some(ledger) = target {
+            if !parents.is_empty() {
+                budget.charge_work(parents.len())?;
+            }
+            ledger.break_boundary();
+            for &pos in parents {
+                ledger.parent_placeholder(offset + pos);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn append_clone(target: &mut Option<Box<Self>>, from: &Self, offset: usize) {
+        if let Some(target) = target {
+            target.break_boundary();
+        }
+        let mut cloned = Box::new(from.clone());
+        cloned.break_boundary();
+        Self::append(target, cloned, offset);
+    }
+
+    pub(super) fn append_clone_without_parents(
+        target: &mut Option<Box<Self>>,
+        from: &Self,
+        offset: usize,
+    ) {
+        if let Some(target) = target {
+            target.break_boundary();
+        }
+        let mut cloned = Box::new(from.clone());
+        cloned.break_boundary();
+        cloned.strip_parents();
+        if !cloned.is_empty() {
+            Self::append(target, cloned, offset);
+        }
+    }
+
+    pub(super) fn append_with_stripped_offsets(
+        target: &mut Option<Box<Self>>,
+        from: &Self,
+        stripped: &[usize],
+        offset: usize,
+    ) {
+        if let Some(target) = target {
+            target.break_boundary();
+        }
+        let mut cloned = Box::new(from.clone());
+        cloned.break_boundary();
+        cloned.strip_parents();
+        if cloned.is_empty() {
+            return;
+        }
+        let mut idx = 0;
+        for (at, _) in &mut cloned.edits {
+            while idx < stripped.len() && stripped[idx] < *at {
+                idx += 1;
+            }
+            *at -= idx;
+        }
+        Self::append(target, cloned, offset);
+    }
+
+    /// Adjusts sites for stock PHP `trim()` (both leading and trailing whitespace),
+    /// matching native `trim(ob_get_clean())` where trimming stops at the outermost markers.
+    pub(super) fn trim_both(
+        &mut self,
+        text: &str,
+        start: usize,
+        end: usize,
+        budget: &RenderBudget,
+    ) -> Result<()> {
+        self.break_boundary();
+        let trailing_retain =
+            matches!(self.edits.last(), Some((at, Edit::Retain(_))) if *at >= end);
+        if start == 0 && end == text.len() && !trailing_retain {
             return Ok(());
         }
         self.charge_rebase(budget)?;
+        if start >= end {
+            // The clean buffer is entirely whitespace; retain only edits and
+            // un-omitted bytes between the first and last marker.
+            let Some(first_marker) = self
+                .edits
+                .iter()
+                .position(|(_, edit)| matches!(edit, Edit::Marker(_)))
+            else {
+                self.edits.clear();
+                return Ok(());
+            };
+            let last_marker = self
+                .edits
+                .iter()
+                .rposition(|(_, edit)| matches!(edit, Edit::Marker(_)))
+                .unwrap_or(first_marker);
+            let span_start = self.edits[first_marker].0;
+            let span_end = self.edits[last_marker].0;
+            budget.charge_work(span_end.saturating_sub(span_start))?;
+            let mut cursor = span_start;
+            let mut edits = Vec::with_capacity(last_marker - first_marker + 2);
+            for (index, (at, edit)) in self.edits.drain(..).enumerate() {
+                if index < first_marker {
+                    continue;
+                }
+                if index > last_marker {
+                    break;
+                }
+                if cursor < at {
+                    edits.push((0, Edit::Retain(text[cursor..at].to_owned())));
+                    cursor = at;
+                }
+                match edit {
+                    Edit::Omit(bytes) => {
+                        cursor = cursor.max(at + bytes);
+                    }
+                    other => edits.push((0, other)),
+                }
+            }
+            self.edits = edits;
+            return Ok(());
+        }
+        // Trim trailing whitespace (and any trailing `Edit::Retain` after the last
+        // marker) first, then leading (`0..start`).
+        if end < text.len() || trailing_retain {
+            let last_marker = self
+                .edits
+                .iter()
+                .rposition(|(at, edit)| *at >= end && matches!(edit, Edit::Marker(_)));
+            match last_marker {
+                None => {
+                    let mut edits = Vec::with_capacity(self.edits.len());
+                    for (at, edit) in self.edits.drain(..) {
+                        if at < end {
+                            match edit {
+                                Edit::Omit(bytes) if at + bytes > end => {
+                                    edits.push((at, Edit::Omit(end - at)));
+                                }
+                                other => edits.push((at, other)),
+                            }
+                        } else if at == end && !matches!(edit, Edit::Omit(_) | Edit::Retain(_)) {
+                            edits.push((at, edit));
+                        }
+                    }
+                    self.edits = edits;
+                }
+                Some(last_marker_idx) => {
+                    let last_marker_at = self.edits[last_marker_idx].0;
+                    budget.charge_work(last_marker_at.saturating_sub(end))?;
+                    let mut cursor = end;
+                    let mut edits = Vec::with_capacity(last_marker_idx + 2);
+                    for (index, (at, edit)) in self.edits.drain(..).enumerate() {
+                        if index > last_marker_idx {
+                            break;
+                        }
+                        if at < end {
+                            match edit {
+                                Edit::Omit(bytes) if at + bytes > end => {
+                                    edits.push((at, Edit::Omit(end - at)));
+                                    cursor = cursor.max(at + bytes);
+                                }
+                                other => edits.push((at, other)),
+                            }
+                            continue;
+                        }
+                        if cursor < at {
+                            edits.push((end, Edit::Retain(text[cursor..at].to_owned())));
+                            cursor = at;
+                        }
+                        match edit {
+                            Edit::Omit(bytes) => {
+                                cursor = cursor.max(at + bytes);
+                            }
+                            other => edits.push((end, other)),
+                        }
+                    }
+                    self.edits = edits;
+                }
+            }
+        }
+        if start > 0 {
+            self.trim_leading(&text[..end], start, budget, false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn split_by_parents(&self, text_len: usize, parents: &[usize]) -> Vec<Self> {
+        let mut segments = Vec::with_capacity(parents.len() + 1);
+        let mut current = Self::default();
+        let mut parent_index = 0;
+        let mut seg_start = 0;
+        for (at, edit) in &self.edits {
+            while parent_index < parents.len() && *at > parents[parent_index] {
+                segments.push(std::mem::take(&mut current));
+                seg_start = parents[parent_index];
+                parent_index += 1;
+            }
+            if matches!(edit, Edit::Parent) {
+                if parent_index < parents.len() && *at == parents[parent_index] {
+                    segments.push(std::mem::take(&mut current));
+                    seg_start = parents[parent_index];
+                    parent_index += 1;
+                }
+                continue;
+            }
+            let seg_end = parents.get(parent_index).copied().unwrap_or(text_len);
+            let seg_len = seg_end.saturating_sub(seg_start);
+            let local_at = at.saturating_sub(seg_start).min(seg_len);
+            let clamped = match edit {
+                Edit::Omit(bytes) => {
+                    let keep = (*bytes).min(seg_len.saturating_sub(local_at));
+                    if keep == 0 {
+                        continue;
+                    }
+                    Edit::Omit(keep)
+                }
+                other => other.clone(),
+            };
+            current.edits.push((local_at, clamped));
+        }
+        while segments.len() <= parents.len() {
+            segments.push(std::mem::take(&mut current));
+        }
+        debug_assert!(seg_start <= text_len);
+        segments
+    }
+
+    pub(super) fn trim(&mut self, text: &str, start: usize, budget: &RenderBudget) -> Result<()> {
+        self.trim_leading(text, start, budget, true)
+    }
+
+    fn trim_leading(
+        &mut self,
+        text: &str,
+        start: usize,
+        budget: &RenderBudget,
+        charge_rebase: bool,
+    ) -> Result<()> {
+        if start == 0 {
+            return Ok(());
+        }
+        if charge_rebase {
+            self.charge_rebase(budget)?;
+        }
         self.boundary = self
             .boundary
             .and_then(|(end, kind)| end.checked_sub(start).map(|end| (end, kind)));
@@ -527,6 +814,7 @@ impl MarkerLedger {
                 }
                 edit @ Edit::Retain(_) if retain => edits.push((0, edit)),
                 Edit::Retain(_) => {}
+                Edit::Parent => edits.push((0, Edit::Parent)),
             }
         }
         if retain && cursor < start {
@@ -549,6 +837,7 @@ impl MarkerLedger {
                 Edit::Marker(bytes) => rendered.extend_from_slice(bytes.as_bytes()),
                 Edit::Retain(text) => rendered.extend_from_slice(text.as_bytes()),
                 Edit::Omit(bytes) => from += bytes,
+                Edit::Parent => {}
             }
         }
         rendered.extend_from_slice(&text.as_bytes()[from..]);

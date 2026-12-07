@@ -488,7 +488,7 @@ fn plain_text_and_disabled_flags_do_not_emit_markers() -> Result<()> {
 }
 
 #[test]
-fn forwarded_slots_and_completed_region_bodies_are_unmarked() -> Result<()> {
+fn forwarded_slots_replay_sites_while_plain_region_bodies_stay_unmarked() -> Result<()> {
     let env = Environment::builder(
         MemoryLoader::new()
             .view("page", "<x-frame><x-slot:extra>@if(true)A @endif</x-slot:extra>@if(true)X @endif</x-frame>")
@@ -496,9 +496,17 @@ fn forwarded_slots_and_completed_region_bodies_are_unmarked() -> Result<()> {
             .view("components.print", "<div>{{ extra }}|{{ slot }}|{{ slot }}</div>"),
     )
     .structural_instrumentation(registration())?.build();
+    let off = render(&env, &RequestContext::default(), ValueMap::new())?;
+    assert_eq!(off, "<div>A|X|X</div>");
     let context = request(RenderBudget::new(Limits::default()));
     let output = render(&env, &context, ValueMap::new())?;
-    assert_eq!(output, "<div>A|X|X</div>");
+    // `</x-slot:extra>` compiles to `@endslot`, so `@endslot@if` skips the opener
+    // marker while keeping the closer, matching Livewire 4.4.11; `extra` and both
+    // repeated `{{ slot }}` echoes replay their captured sites with trailing spaces preserved.
+    assert_eq!(
+        output,
+        format!("<div>{OPEN}A {CLOSE}|X {CLOSE}|X {CLOSE}</div>")
+    );
 
     let env = Environment::builder(
         MemoryLoader::new().view("page", "@part()@if(true)X @finish()Y @endif Z @endpart"),
@@ -728,10 +736,15 @@ fn captures_keep_stock_checks_strings_and_yield_defaults() -> Result<()> {
     let on = render(&env, &request, ValueMap::new())?;
     assert!(on.contains("[true|false|false|0|]"), "{on}");
     assert!(on.contains("[false|true|true|1|X]"), "{on}");
-    assert!(on.contains("EMPTY ") && on.contains("|fallback| "), "{on}");
+    assert!(
+        on.contains("EMPTY ") && on.contains(&format!("|fallback|{OPEN}{CLOSE} ")),
+        "{on}"
+    );
+    assert!(on.contains(&format!("{OPEN}P {CLOSE} ")), "{on}");
+    assert!(on.contains(&format!("{OPEN}F {CLOSE} ")), "{on}");
     assert!(on.contains(&format!("{OPEN}TAIL {CLOSE}")), "{on}");
-    assert_eq!(on.matches(OPEN).count(), 1);
-    assert_eq!(on.matches(CLOSE).count(), 2);
+    assert_eq!(on.matches(OPEN).count(), 4);
+    assert_eq!(on.matches(CLOSE).count(), 5);
     assert_eq!(on.replace(OPEN, "").replace(CLOSE, ""), off);
     assert_eq!(
         env.render_layers("page", [ValueMap::new()], &request, Some("f"))?,
@@ -1344,7 +1357,9 @@ fn spliced_sites_use_child_config_and_stop_at_capture_and_value_boundaries() -> 
     );
     assert_eq!(
         render(&env, &enabled, ValueMap::new())?,
-        format!("é{OPEN}P {CLOSE}|{FOREIGN_OPEN}  β {FOREIGN_CLOSE}N||β |β |")
+        format!(
+            "é{OPEN}P {CLOSE}|{FOREIGN_OPEN}  β {FOREIGN_CLOSE}N||{FOREIGN_OPEN}  β {FOREIGN_CLOSE}|{FOREIGN_OPEN}  β {FOREIGN_CLOSE}|"
+        )
     );
     let marked = env.render_marked_layers("page", [], &enabled, None)?;
     assert_eq!(marked.html().as_str(), expected_clean);
@@ -1479,8 +1494,12 @@ fn inserting_between_cr_and_lf_does_not_change_capture_behavior() -> Result<()> 
             ..Default::default()
         };
         let on = request(RenderBudget::new(Limits::default()));
+        assert_eq!(render(&env, &off, ValueMap::new())?, "|p|X \r!\nZ");
+        assert_eq!(
+            render(&env, &on, ValueMap::new())?,
+            format!("|p|{OPEN}X {CLOSE}\r!\nZ")
+        );
         for req in [&off, &on] {
-            assert_eq!(render(&env, req, ValueMap::new())?, "|p|X \r!\nZ");
             assert_eq!(env.render_layers("page", [], req, None)?, "|p|X \r!\nZ");
         }
         let direct = env.__adapter_prepare_response("direct", [], &on, None)?;

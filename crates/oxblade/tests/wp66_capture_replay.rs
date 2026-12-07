@@ -1,0 +1,689 @@
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::{Arc, Mutex};
+
+use oxblade::{
+    engine::{
+        __adapter_finalize_response, Environment, Limits, RenderBudget, RenderState, RequestContext,
+    },
+    error::ErrorKind,
+    extend::{
+        MountSelection, PrefixComponentRender, StructuralEvent, StructuralFrameState,
+        StructuralInstrumentation, StructuralRender,
+    },
+    loader::MemoryLoader,
+    region::Registration,
+};
+
+const OPEN: &str = "<!--[if BLOCK]><![endif]-->";
+const CLOSE: &str = "<!--[if ENDBLOCK]><![endif]-->";
+const FOREIGN_OPEN: &str = "<!--child-open-->";
+const FOREIGN_CLOSE: &str = "<!--child-close-->";
+
+fn registration() -> StructuralInstrumentation {
+    StructuralInstrumentation::new(Registration::new("test.capture", "1")).markers(OPEN, CLOSE)
+}
+
+fn marked_request(budget: RenderBudget) -> RequestContext<'static> {
+    RequestContext {
+        budget: Some(budget.with_extension(StructuralRender::new().markers(true))),
+        ..RequestContext::default()
+    }
+}
+
+fn render_marked(
+    env: &Environment<MemoryLoader>,
+    view: &str,
+    request: &RequestContext<'_>,
+    fragment: Option<&str>,
+) -> oxblade::error::Result<String> {
+    let prepared = env.__adapter_prepare_response(view, [], request, fragment)?;
+    let bytes = __adapter_finalize_response(prepared).into_response_bytes();
+    Ok(String::from_utf8(bytes).unwrap())
+}
+
+#[test]
+fn sections_parent_multilevel_extends_append_overwrite_and_shared_sections() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "layout",
+                "<L>@section('body')@if(true)L @endif\n@show|@yield('body')|@yield('app')|@yield('over')</L>",
+            )
+            .view(
+                "mid",
+                "@extends('layout')\n\
+                 @section('body')@if(true)M1 @endif\n@parent{{ '' }}@if(true)M2 @endif\n@endsection\n\
+                 @section('app')@if(true)A1 @endif\n@endsection\n\
+                 @section('app')@if(true)A2 @endif\n@append\n\
+                 @section('over')@if(true)OLD @endif\n@endsection\n\
+                 @section('over')@if(true)NEW @endif\n@overwrite",
+            )
+            .view(
+                "leaf",
+                "@extends('mid')\n\
+                 @section('body')@if(false)@endif\n@parent{{ '' }}@if(false)@endif\n@endsection",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+
+    let off = render_marked(&env, "leaf", &RequestContext::default(), None).unwrap();
+    assert_eq!(off, "<L>M1 L M2 |M1 L M2 |A1 A2 |NEW </L>");
+
+    let on_req = marked_request(RenderBudget::new(Limits::default()));
+    let on = render_marked(&env, "leaf", &on_req, None).unwrap();
+    let expected_body =
+        format!("{OPEN}{CLOSE}{OPEN}M1 {CLOSE}{OPEN}L {CLOSE}{OPEN}M2 {CLOSE}{OPEN}{CLOSE}");
+    assert_eq!(
+        on,
+        format!(
+            "<L>{expected_body}|{expected_body}|{OPEN}A1 {CLOSE}{OPEN}A2 {CLOSE}|{OPEN}NEW {CLOSE}</L>"
+        )
+    );
+    assert_eq!(on.replace(OPEN, "").replace(CLOSE, ""), off);
+
+    // Value render stays clean even when StructuralRender::markers(true) is attached.
+    assert_eq!(env.render_layers("leaf", [], &on_req, None).unwrap(), off);
+
+    // Shared sections across renders: marked producer -> marked consumer replays sites
+    // (including @@parent -> @parent offset shift); marked producer -> clean consumer stays clean.
+    let shared_env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "producer",
+                "@section('s')@if(true)A @endif\n@@parent{{ '' }}@if(true)B @endif\n@endsection",
+            )
+            .view("consumer", "[@yield('s')]"),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+
+    let state = RenderState::with_shared_sections();
+    let marked_req =
+        marked_request(RenderBudget::new(Limits::default()).with_render_state(state.clone()));
+    let clean_req = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state)),
+        ..RequestContext::default()
+    };
+    render_marked(&shared_env, "producer", &marked_req, None).unwrap();
+
+    let marked_out = render_marked(&shared_env, "consumer", &marked_req, None).unwrap();
+    assert_eq!(
+        marked_out,
+        format!("[{OPEN}A {CLOSE}@parent{OPEN}B {CLOSE}]")
+    );
+    let clean_out = render_marked(&shared_env, "consumer", &clean_req, None).unwrap();
+    assert_eq!(clean_out, "[A @parentB ]");
+    assert_eq!(
+        shared_env
+            .render_layers("consumer", [], &marked_req, None)
+            .unwrap(),
+        "[A @parentB ]"
+    );
+}
+
+#[test]
+fn stacks_prepend_push_once_stack_context_and_shared_state_replay_markers() {
+    let child = Arc::new(
+        Environment::builder(MemoryLoader::new().view("child", "@if(true)C @endif"))
+            .structural_instrumentation(
+                StructuralInstrumentation::new(Registration::new("foreign", "1"))
+                    .markers(FOREIGN_OPEN, FOREIGN_CLOSE),
+            )
+            .unwrap()
+            .build(),
+    );
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "producer",
+                "@push('s')@if(true)P1 @endif\n@endpush\n\
+                 @prepend('s')@if(true)PRE @endif\n@endprepend\n\
+                 @pushOnce('s', 'k1')@if(true)ONCE @endif\n@endPushOnce\n\
+                 @pushOnce('s', 'k1')@if(true)DUP @endif\n@endPushOnce\n\
+                 @pushIf(true, 's')@if(true)PIF @endif\n@endPushIf\n\
+                 @push_child()",
+            )
+            .view("consumer", "<S>@stack('s')|@stack('s')</S>"),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .directive_fn("push_child", move |_, _, ctx| {
+        let piece = child.render_marked_layers("child", [], ctx.request(), None)?;
+        ctx.stacks().push("s", |out| out.write_marked(piece))
+    })
+    .unwrap()
+    .build();
+
+    let state = RenderState::new();
+    let marked_req =
+        marked_request(RenderBudget::new(Limits::default()).with_render_state(state.clone()));
+    let clean_req = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state)),
+        ..RequestContext::default()
+    };
+
+    render_marked(&env, "producer", &marked_req, None).unwrap();
+    let expected_once = format!(
+        "{OPEN}PRE {CLOSE}{OPEN}P1 {CLOSE}{OPEN}ONCE {CLOSE}{OPEN}PIF {CLOSE}{FOREIGN_OPEN}C {FOREIGN_CLOSE}"
+    );
+    let marked_out = render_marked(&env, "consumer", &marked_req, None).unwrap();
+    assert_eq!(
+        marked_out,
+        format!("<S>{expected_once}|{expected_once}</S>")
+    );
+
+    // Clean consumer sharing the exact same RenderState gets clean HTML only.
+    let clean_out = render_marked(&env, "consumer", &clean_req, None).unwrap();
+    assert_eq!(clean_out, "<S>PRE P1 ONCE PIF C |PRE P1 ONCE PIF C </S>");
+    assert_eq!(
+        env.render_layers("consumer", [], &marked_req, None)
+            .unwrap(),
+        clean_out
+    );
+}
+
+#[test]
+fn component_slots_preserve_trim_whitespace_nesting_and_clean_predicates() {
+    let child = Arc::new(
+        Environment::builder(MemoryLoader::new().view("child", "@if(true)I @endif"))
+            .structural_instrumentation(
+                StructuralInstrumentation::new(Registration::new("foreign", "1"))
+                    .markers(FOREIGN_OPEN, FOREIGN_CLOSE),
+            )
+            .unwrap()
+            .build(),
+    );
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "components.box",
+                "<B data-empty=\"{{ slot.is_empty() }}\" data-len=\"{{ slot.len() }}\" data-actual=\"{{ slot.has_actual_content() }}\">[{{ slot }}]</B>",
+            )
+            .view(
+                "components.outer",
+                "<O><x-inner><x-slot:head>{{ head }}</x-slot:head>{{ slot }}</x-inner></O>",
+            )
+            .view(
+                "components.inner",
+                "<I><H>{{ head }}</H><M>{{ slot }}</M><C>{{ slot.to_html() }}</C></I>",
+            )
+            .view(
+                "page",
+                "<x-box>  @if(false)X @endif  </x-box>\
+                 <x-box>  @if(true)   @endif  </x-box>\
+                 <x-box>  @if(true) X @endif  </x-box>\
+                 <x-outer><x-slot:head> @if(true)T @endif </x-slot:head> @island() </x-outer>",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .component_prefix("unused", |_, _, _, _| Ok(PrefixComponentRender::Direct))
+    .directive_fn("island", move |_, out, ctx| {
+        let piece = child.render_marked_layers("child", [], ctx.request(), None)?;
+        out.write_marked(piece)
+    })
+    .unwrap()
+    .build();
+
+    let off = render_marked(&env, "page", &RequestContext::default(), None).unwrap();
+    assert_eq!(
+        off,
+        r#"<B data-empty="true" data-len="0" data-actual="false">[]</B><B data-empty="true" data-len="0" data-actual="false">[]</B><B data-empty="false" data-len="1" data-actual="true">[X]</B><O><I><H>T</H><M>I</M><C>I</C></I></O>"#
+    );
+
+    let on_req = marked_request(RenderBudget::new(Limits::default()));
+    let on = render_marked(&env, "page", &on_req, None).unwrap();
+    assert_eq!(
+        on,
+        format!(
+            r#"<B data-empty="true" data-len="0" data-actual="false">[{OPEN}{CLOSE}]</B><B data-empty="true" data-len="0" data-actual="false">[{OPEN}   {CLOSE}]</B><B data-empty="false" data-len="1" data-actual="true">[{OPEN} X {CLOSE}]</B><O><I><H>{OPEN}T {CLOSE}</H><M>{FOREIGN_OPEN}I {FOREIGN_CLOSE}</M><C>I</C></I></O>"#
+        )
+    );
+
+    // Outer @if plus inner @if inside a component slot matches Livewire 4.4.11 byte-for-byte.
+    let parity_env = Environment::builder(
+        MemoryLoader::new()
+            .view("components.box", "<div>{{ slot }}</div>")
+            .view(
+                "page",
+                "<main>@if(true)outside @endif<x-box>@if(true)inside @endif</x-box></main>",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+    let parity_on = render_marked(
+        &parity_env,
+        "page",
+        &marked_request(RenderBudget::new(Limits::default())),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        parity_on,
+        format!("<main>{OPEN}outside {CLOSE}<div>{OPEN}inside {CLOSE}</div></main>")
+    );
+    let parity_off = render_marked(&parity_env, "page", &RequestContext::default(), None).unwrap();
+    assert_eq!(parity_off, "<main>outside <div>inside</div></main>");
+}
+
+#[test]
+fn fragments_replay_in_marked_responses_and_stay_clean_in_value_renders() {
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "<P>@fragment('card')@if(true)F @endif\n@endfragment</P>",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+
+    let on_req = marked_request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        render_marked(&env, "page", &on_req, None).unwrap(),
+        format!("<P>{OPEN}F {CLOSE}</P>")
+    );
+    assert_eq!(
+        render_marked(&env, "page", &on_req, Some("card")).unwrap(),
+        format!("{OPEN}F {CLOSE}")
+    );
+    // All clean value renders stay marker-free.
+    assert_eq!(
+        env.render_layers("page", [], &on_req, Some("card"))
+            .unwrap(),
+        "F "
+    );
+    assert_eq!(
+        env.render_fragment_layers("page", [], &on_req, Some(&["card"]))
+            .unwrap(),
+        "F "
+    );
+}
+
+#[test]
+fn eager_and_lazy_custom_blocks_replay_forwarded_bodies_and_isolate_modifications() {
+    let child = Arc::new(
+        Environment::builder(MemoryLoader::new().view("child", "@if(true)Z @endif"))
+            .structural_instrumentation(
+                StructuralInstrumentation::new(Registration::new("foreign", "1"))
+                    .markers(FOREIGN_OPEN, FOREIGN_CLOSE),
+            )
+            .unwrap()
+            .build(),
+    );
+
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@eager_dup()@if(true)E @endif\n@endeager_dup|\
+         @eager_empty()@if(false)X @endif\n@endeager_empty|\
+         @eager_mod()@if(true)M @endif\n@endeager_mod|\
+         @lazy_dup()@if(true)L @endif\n@child()@endlazy_dup|\
+         @lazy_drop()@if(true)D @endif\n@endlazy_drop",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .directive_fn("child", move |_, out, ctx| {
+        let piece = child.render_marked_layers("child", [], ctx.request(), None)?;
+        out.write_marked(piece)
+    })
+    .unwrap()
+    .block_directive_fn("eager_dup", "endeager_dup", |_, body, out, _| {
+        out.raw(body.as_str())?;
+        out.raw("+")?;
+        out.raw(body.as_str())
+    })
+    .unwrap()
+    .block_directive_fn("eager_empty", "endeager_empty", |_, body, out, _| {
+        // Unrelated empty literal must NOT replay; exact body pointer MUST replay.
+        out.raw("")?;
+        out.raw("[")?;
+        out.raw(body.as_str())?;
+        out.raw("]")
+    })
+    .unwrap()
+    .block_directive_fn("eager_mod", "endeager_mod", |_, body, out, _| {
+        let modified = format!("({})", body.as_str());
+        out.raw(&modified)
+    })
+    .unwrap()
+    .block_directive_fn_lazy("lazy_dup", "endlazy_dup", |_, body, out, _| {
+        let captured = body.render()?;
+        out.raw(captured.as_str())?;
+        out.raw("+")?;
+        out.raw(captured.as_str())
+    })
+    .unwrap()
+    .block_directive_fn_lazy("lazy_drop", "endlazy_drop", |_, body, _, _| {
+        let _discarded = body.render()?;
+        Ok(())
+    })
+    .unwrap()
+    .build();
+
+    let on_req = marked_request(RenderBudget::new(Limits::default()));
+    let on = render_marked(&env, "page", &on_req, None).unwrap();
+    let expected_lazy = format!("{OPEN}L {CLOSE}{FOREIGN_OPEN}Z {FOREIGN_CLOSE}");
+    assert_eq!(
+        on,
+        format!(
+            "{OPEN}E {CLOSE}+{OPEN}E {CLOSE}|[{OPEN}{CLOSE}]|(M )|{expected_lazy}+{expected_lazy}|"
+        )
+    );
+    let off = render_marked(&env, "page", &RequestContext::default(), None).unwrap();
+    assert_eq!(off, "E +E |[]|(M )|L Z +L Z |");
+}
+
+#[test]
+fn captures_keep_smart_key_frames_isolated_and_enforce_output_limits_on_replay() {
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = Arc::clone(&events);
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("components.card", "<div>{{ slot }}</div>")
+            .view(
+                "page",
+                "@section('s')@foreach(x in [1, 2]){{ x }}@endforeach\n@endsection\n\
+                 @push('p')@foreach(x in [1]){{ x }}@endforeach\n@endpush\n\
+                 <x-card>@foreach(x in [1]){{ x }}@endforeach</x-card>\
+                 @yield('s')|@stack('p')|\
+                 @foreach(x in [1]){{ x }}@endforeach",
+            ),
+    )
+    .structural_instrumentation(
+        StructuralInstrumentation::new(Registration::new("test.both", "1"))
+            .markers(OPEN, CLOSE)
+            .smart_keys(MountSelection::default().prefix("wire")),
+    )
+    .unwrap()
+    .build();
+
+    let state = StructuralFrameState::new();
+    let budget = RenderBudget::new(Limits::default()).with_extension(
+        StructuralRender::new()
+            .markers(true)
+            .frames(true)
+            .frame_state(state)
+            .observe(move |event| {
+                if let StructuralEvent::Loop { phase, .. } = event {
+                    log.lock().unwrap().push(format!("{phase:?}"));
+                }
+            }),
+    );
+    let req = RequestContext {
+        budget: Some(budget),
+        ..RequestContext::default()
+    };
+
+    let html = render_marked(&env, "page", &req, None).unwrap();
+    // All four loops emit markers (3 from captures + 1 top-level).
+    assert_eq!(html.matches(OPEN).count(), 4, "{html}");
+    assert_eq!(html.matches(CLOSE).count(), 4, "{html}");
+    // Only the single top-level loop fires smart-key frame events (Enter, IterationStart, NormalTail, Leave(Exhausted)).
+    assert_eq!(
+        events.lock().unwrap().len(),
+        4,
+        "captures must not trigger smart-key frame events: {:?}",
+        events.lock().unwrap()
+    );
+
+    // Output limit enforced when replaying a section with markers.
+    let tight_env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@section('s')@if(true)X @endif\n@endsection\n@yield('s')@yield('s')",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+    // Single capture fits (~60 bytes), but two replays with markers exceed 80 bytes.
+    let tight_req = marked_request(RenderBudget::new(Limits {
+        output: 80,
+        ..Limits::default()
+    }));
+    let err = render_marked(&tight_env, "page", &tight_req, None).unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::Limit,
+        "expected output limit on replay: {err}"
+    );
+}
+
+#[test]
+fn parent_placeholder_invariants_survive_mixed_shared_state_and_non_parent_boundaries() {
+    // 1. Mixed clean + marked shared stack containing @parent inside an extending section
+    //    must never desync Buffer.parents vs Edit::Parent or panic in materialize.
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("clean_push", "@push('s')AA{{ '' }}@parent\n@endpush")
+            .view(
+                "marked_push",
+                "@push('s')@if(true)B @endif\n@parent\n@endpush",
+            )
+            .view("layout", "<L>@section('body')@show</L>")
+            .view(
+                "page",
+                "@extends('layout')\n@section('body')@stack('s')@endsection",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+
+    let state = RenderState::new();
+    let clean_req = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state.clone())),
+        ..RequestContext::default()
+    };
+    let marked_req = marked_request(RenderBudget::new(Limits::default()).with_render_state(state));
+    render_marked(&env, "clean_push", &clean_req, None).unwrap();
+    render_marked(&env, "marked_push", &marked_req, None).unwrap();
+    let html = render_marked(&env, "page", &marked_req, None).unwrap();
+    assert_eq!(html, format!("<L>AA{OPEN}B {CLOSE}</L>"));
+
+    // 2. Mixed clean + marked @append with @parent on RenderState::with_shared_sections().
+    let append_env = Environment::builder(
+        MemoryLoader::new()
+            .view("s1", "@section('b')@if(true)M @endif\n@parent\n@endsection")
+            .view("s2", "@section('b')C{{ '' }}@parent\n@append")
+            .view("layout", "@section('b')P{{ '' }}@show"),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+    let shared = RenderState::with_shared_sections();
+    let m_req =
+        marked_request(RenderBudget::new(Limits::default()).with_render_state(shared.clone()));
+    let c_req = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(shared)),
+        ..RequestContext::default()
+    };
+    render_marked(&append_env, "s1", &m_req, None).unwrap();
+    render_marked(&append_env, "s2", &c_req, None).unwrap();
+    let merged = render_marked(&append_env, "layout", &m_req, None).unwrap();
+    assert_eq!(merged, format!("{OPEN}M {CLOSE}PCP"));
+
+    // 3. Phantom @parent inside a component slot or yielded unresolved section must NOT
+    //    split an enclosing section's markers.
+    let boundary_env = Environment::builder(
+        MemoryLoader::new()
+            .view("components.box", "<div>{{ slot }}</div>")
+            .view("layout", "<L>@section('body')BASE{{ '' }}@show</L>")
+            .view(
+                "page",
+                "@extends('layout')\n\
+                 @section('unresolved')@if(true)U @endif\n@parent\n@endsection\n\
+                 @section('body')<x-box>@if(true)S @endif\n@parent\n</x-box>@yield('unresolved')@if(true)A @endif\n@parent\n@endsection",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+    let boundary_html = render_marked(
+        &boundary_env,
+        "page",
+        &marked_request(RenderBudget::new(Limits::default())),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        boundary_html,
+        format!("<L><div>{OPEN}S {CLOSE}</div>{OPEN}U {CLOSE}{OPEN}A {CLOSE}BASE</L>")
+    );
+
+    // 4. Clean shared @stack carrying @parent followed directly by @if (and by @parent + @if)
+    //    must backfill the pre-existing @parent before initializing markers.
+    let direct_env = Environment::builder(
+        MemoryLoader::new()
+            .view("clean_push", "@push('s')AA{{ '' }}@parent\n@endpush")
+            .view("layout", "<L>@section('body')P{{ '' }}@show</L>")
+            .view(
+                "after_if",
+                "@extends('layout')\n@section('body')@stack('s')@if(true)B @endif\n@endsection",
+            )
+            .view(
+                "after_parent_and_if",
+                "@extends('layout')\n@section('body')@stack('s')@parent{{ '' }}@if(true)B @endif\n@endsection",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+    let direct_state = RenderState::new();
+    let dc_req = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_render_state(direct_state.clone())),
+        ..RequestContext::default()
+    };
+    let dm_req =
+        marked_request(RenderBudget::new(Limits::default()).with_render_state(direct_state));
+    render_marked(&direct_env, "clean_push", &dc_req, None).unwrap();
+    assert_eq!(
+        render_marked(&direct_env, "after_if", &dm_req, None).unwrap(),
+        format!("<L>AAP{OPEN}B {CLOSE}</L>")
+    );
+    assert_eq!(
+        render_marked(&direct_env, "after_parent_and_if", &dm_req, None).unwrap(),
+        format!("<L>AAPP{OPEN}B {CLOSE}</L>")
+    );
+}
+
+#[test]
+fn slot_trim_strips_trailing_retained_whitespace_from_included_views() {
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("components.box", "[{{ slot }}]")
+            .view("v", " @if(false)X @endif   ")
+            .view(
+                "page",
+                "<x-box>@include('v')</x-box>|<x-box>X{{ '' }}@include('v')</x-box>|<x-box> X{{ '' }}@include('v')</x-box>",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+
+    let off = render_marked(&env, "page", &RequestContext::default(), None).unwrap();
+    assert_eq!(off, "[]|[X]|[X]");
+    let on = render_marked(
+        &env,
+        "page",
+        &marked_request(RenderBudget::new(Limits::default())),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        on,
+        format!("[{OPEN}{CLOSE}]|[X{OPEN}{CLOSE}]|[X{OPEN}{CLOSE}]")
+    );
+    assert_eq!(on.replace(OPEN, "").replace(CLOSE, ""), off);
+}
+
+#[test]
+fn fragment_and_clean_forwarded_custom_blocks_do_not_leak_armed_boundaries() {
+    let child = Arc::new(
+        Environment::builder(MemoryLoader::new().view("child", "@if(true)C @endif"))
+            .structural_instrumentation(
+                StructuralInstrumentation::new(Registration::new("foreign", "1"))
+                    .markers(FOREIGN_OPEN, FOREIGN_CLOSE),
+            )
+            .unwrap()
+            .build(),
+    );
+
+    let child_for_block = Arc::clone(&child);
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "frag",
+                "@fragment('f')@child()@endfragment@verbatim\nN@endverbatim",
+            )
+            .view("clean_fwd", "@wrap()\n\nLINE{{ '' }}@endwrap"),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .directive_fn("child", move |_, out, ctx| {
+        let piece = child.render_marked_layers("child", [], ctx.request(), None)?;
+        out.write_marked(piece)
+    })
+    .unwrap()
+    .block_directive_fn("wrap", "endwrap", move |_, body, out, ctx| {
+        let piece1 = child_for_block.render_marked_layers("child", [], ctx.request(), None)?;
+        out.write_marked(piece1)?;
+        // First forward of a clean body starting with '\n' after write_marked must not strip '\n'.
+        out.raw(body.as_str())?;
+        // Repeat forward after a second armed write_marked must also keep '\n'.
+        let piece2 = child_for_block.render_marked_layers("child", [], ctx.request(), None)?;
+        out.write_marked(piece2)?;
+        out.raw(body.as_str())
+    })
+    .unwrap()
+    .build();
+
+    let req = marked_request(RenderBudget::new(Limits::default()));
+    let frag_on = render_marked(&env, "frag", &req, None).unwrap();
+    let frag_off = render_marked(&env, "frag", &RequestContext::default(), None).unwrap();
+    assert_eq!(frag_off, "C \nN");
+    assert_eq!(frag_on, format!("{FOREIGN_OPEN}C {FOREIGN_CLOSE}\nN"));
+
+    let fwd_on = render_marked(&env, "clean_fwd", &req, None).unwrap();
+    let fwd_off = render_marked(&env, "clean_fwd", &RequestContext::default(), None).unwrap();
+    assert_eq!(fwd_off, "C \nLINEC \nLINE");
+    assert_eq!(
+        fwd_on,
+        format!("{FOREIGN_OPEN}C {FOREIGN_CLOSE}\nLINE{FOREIGN_OPEN}C {FOREIGN_CLOSE}\nLINE")
+    );
+}
+
+#[test]
+fn failed_write_inside_custom_block_preserves_capture_credit_for_recovery() {
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@try_then_forward()@if(true)OK @endif\n@endtry_then_forward",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .block_directive_fn(
+        "try_then_forward",
+        "endtry_then_forward",
+        |_, body, out, _| {
+            // Try writing a giant string that fails the output limit, catch it,
+            // then forward the already-paid body cleanly.
+            let oversized = "x".repeat(500);
+            assert!(out.raw(&oversized).is_err());
+            out.raw(body.as_str())
+        },
+    )
+    .unwrap()
+    .build();
+
+    let req = marked_request(RenderBudget::new(Limits {
+        output: 120,
+        ..Limits::default()
+    }));
+    let html = render_marked(&env, "page", &req, None).unwrap();
+    assert_eq!(html, format!("{OPEN}OK {CLOSE}"));
+}

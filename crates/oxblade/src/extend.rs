@@ -299,14 +299,46 @@ pub struct DirectiveOutput<'a> {
     pub(crate) double_encode: bool,
 }
 
+pub(crate) fn charge_literal_write(
+    budget: &RenderBudget,
+    html: &str,
+    markers: Option<&mut Option<Box<crate::render::marked::MarkerLedger>>>,
+    offset: usize,
+) -> Result<()> {
+    let work = markers
+        .as_deref()
+        .and_then(Option::as_deref)
+        .map_or(0, |ledger| ledger.literal_work(offset, html));
+    if work != 0 {
+        budget.charge_work(work)?;
+    }
+    budget.charge_output(html.len())?;
+    if let Some(ledger) = markers.and_then(Option::as_deref_mut) {
+        ledger.apply_literal(offset, html);
+    }
+    Ok(())
+}
+
 pub(crate) trait DirectiveBudget {
-    fn charge_write(&self, html: &str, parents: &mut Vec<usize>, offset: usize) -> Result<()>;
+    fn charge_write(
+        &self,
+        html: &str,
+        parents: &mut Vec<usize>,
+        markers: Option<&mut Option<Box<crate::render::marked::MarkerLedger>>>,
+        offset: usize,
+    ) -> Result<()>;
     fn response_budget(&self) -> &RenderBudget;
 }
 
 impl DirectiveBudget for RenderBudget {
-    fn charge_write(&self, html: &str, _: &mut Vec<usize>, _: usize) -> Result<()> {
-        self.charge_output(html.len())
+    fn charge_write(
+        &self,
+        html: &str,
+        _: &mut Vec<usize>,
+        markers: Option<&mut Option<Box<crate::render::marked::MarkerLedger>>>,
+        offset: usize,
+    ) -> Result<()> {
+        charge_literal_write(self, html, markers, offset)
     }
 
     fn response_budget(&self) -> &RenderBudget {
@@ -336,8 +368,13 @@ impl DirectiveOutput<'_> {
             budget.charge_buffer_copy(body.html.as_str(), &body.parents)?;
         }
         let offset = self.text.len();
-        if let Some(ledger) = self.markers.as_deref_mut().and_then(Option::as_deref_mut) {
-            ledger.break_boundary();
+        if let Some(target) = self.markers.as_deref_mut() {
+            crate::render::marked::MarkerLedger::push_parents(
+                target,
+                &body.parents,
+                offset,
+                budget,
+            )?;
         }
         self.text.push_str(body.html.as_str());
         self.parents
@@ -347,14 +384,17 @@ impl DirectiveOutput<'_> {
 
     /// Splices trusted marked HTML into the output, consuming the carrier.
     ///
-    /// A marked response writer preserves the child's original site payloads.
-    /// An ordinary render or capture writes only the clean HTML.
+    /// A marked response writer (including captures within a marked response)
+    /// preserves the child's original site payloads. An ordinary value render
+    /// writes only the clean HTML.
     pub fn write_marked(&mut self, html: MarkedHtml) -> Result<()> {
-        html.write_to(
-            self.text,
-            self.markers.as_deref_mut(),
-            self.budget.response_budget(),
-        )
+        let budget = self.budget.response_budget();
+        if html.has_ledger()
+            && let Some(target) = self.markers.as_deref_mut()
+        {
+            crate::render::marked::MarkerLedger::backfill_parents(target, self.parents, budget)?;
+        }
+        html.write_to(self.text, self.markers.as_deref_mut(), budget)
     }
 
     /// Writes explicitly trusted markup supplied by the registered application function.
@@ -363,19 +403,9 @@ impl DirectiveOutput<'_> {
     /// `@parent` markers for section inheritance. The first reuses the capture's
     /// output charge. Later writes charge for both the HTML and the copied markers.
     pub fn raw(&mut self, html: &str) -> Result<()> {
-        let work = self
-            .markers
-            .as_deref()
-            .and_then(Option::as_deref)
-            .map_or(0, |ledger| ledger.literal_work(self.text.len(), html));
-        if work != 0 {
-            self.budget.response_budget().charge_work(work)?;
-        }
+        let offset = self.text.len();
         self.budget
-            .charge_write(html, self.parents, self.text.len())?;
-        if let Some(ledger) = self.markers.as_deref_mut().and_then(Option::as_deref_mut) {
-            ledger.apply_literal(self.text.len(), html);
-        }
+            .charge_write(html, self.parents, self.markers.as_deref_mut(), offset)?;
         self.text.push_str(html);
         Ok(())
     }

@@ -193,18 +193,78 @@ impl StackState {
         name: &str,
         out: &mut Buffer,
         budget: &RenderBudget,
+        marked: bool,
     ) -> Result<bool> {
         let Some(stack) = self.stacks.get(name) else {
             return Ok(false);
         };
-        budget.charge_output(
-            stack
+        if marked {
+            let mut has_markers = out.markers.is_some();
+            let mut pending_parents = if has_markers { 0 } else { out.parents.len() };
+            let mut parent_work = 0usize;
+            for buffer in stack.buffers() {
+                if let Some(ledger) = &buffer.markers {
+                    ledger.charge_copy_work(budget)?;
+                    if !has_markers {
+                        parent_work = parent_work.saturating_add(pending_parents);
+                        has_markers = true;
+                    }
+                } else if has_markers {
+                    parent_work = parent_work.saturating_add(buffer.parents.len());
+                } else {
+                    pending_parents = pending_parents.saturating_add(buffer.parents.len());
+                }
+            }
+            if parent_work != 0 {
+                budget.charge_work(parent_work)?;
+            }
+            let total: usize = stack
                 .buffers()
-                .map(|buffer| buffer.text.len() + std::mem::size_of_val(buffer.parents.as_slice()))
-                .sum(),
-        )?;
-        for buffer in stack.buffers() {
-            out.append(buffer.clone());
+                .map(|buffer| {
+                    let clean = buffer.text.len();
+                    let bytes = buffer
+                        .markers
+                        .as_deref()
+                        .map_or(clean, |ledger| clean.max(ledger.output_len(clean)));
+                    bytes.saturating_add(std::mem::size_of_val(buffer.parents.as_slice()))
+                })
+                .fold(0usize, usize::saturating_add);
+            budget.charge_output(total)?;
+            for buffer in stack.buffers() {
+                let offset = out.text.len();
+                if let Some(ledger) = &buffer.markers {
+                    if out.markers.is_none() && !out.parents.is_empty() {
+                        let target = out.markers.get_or_insert_default();
+                        for &pos in &out.parents {
+                            target.parent_placeholder(pos);
+                        }
+                    }
+                    super::MarkerLedger::append_clone(&mut out.markers, ledger, offset);
+                } else if let Some(ledger) = &mut out.markers {
+                    ledger.break_boundary();
+                    for &pos in &buffer.parents {
+                        ledger.parent_placeholder(offset + pos);
+                    }
+                }
+                out.text.push_str(&buffer.text);
+                out.parents
+                    .extend(buffer.parents.iter().map(|pos| pos + offset));
+            }
+        } else {
+            budget.charge_output(
+                stack
+                    .buffers()
+                    .map(|buffer| {
+                        buffer.text.len() + std::mem::size_of_val(buffer.parents.as_slice())
+                    })
+                    .sum(),
+            )?;
+            for buffer in stack.buffers() {
+                let offset = out.text.len();
+                out.text.push_str(&buffer.text);
+                out.parents
+                    .extend(buffer.parents.iter().map(|pos| pos + offset));
+            }
         }
         Ok(true)
     }
@@ -255,6 +315,7 @@ pub struct StackContext<'r> {
     budget: &'r RenderBudget,
     depth: usize,
     double_encode: bool,
+    marked: bool,
     capturing: Cell<bool>,
 }
 
@@ -264,12 +325,14 @@ impl<'r> StackContext<'r> {
         budget: &'r RenderBudget,
         depth: usize,
         double_encode: bool,
+        marked: bool,
     ) -> Self {
         Self {
             state,
             budget,
             depth,
             double_encode,
+            marked,
             capturing: Cell::new(false),
         }
     }
@@ -329,7 +392,7 @@ impl<'r> StackContext<'r> {
                 previous: self.capturing.replace(true),
             };
             write(&mut DirectiveOutput {
-                markers: None,
+                markers: self.marked.then_some(&mut buffer.markers),
                 parents: &mut buffer.parents,
                 text: &mut buffer.text,
                 budget: self.budget,

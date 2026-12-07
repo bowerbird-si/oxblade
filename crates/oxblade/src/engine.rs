@@ -1211,8 +1211,8 @@ impl<L: Loader> Environment<L> {
     /// Renders HTML with deferred marker sites when requested and registered.
     ///
     /// The returned carrier exposes only clean HTML. Forward it to an explicit
-    /// marked writer to preserve sites. An existing fragment is still a capture
-    /// and has no sites. Plain-text environments cannot produce marked HTML.
+    /// marked writer to preserve sites (including when selecting a `@fragment`).
+    /// Plain-text environments cannot produce marked HTML.
     pub fn render_marked_layers<'a>(
         &self,
         name: &str,

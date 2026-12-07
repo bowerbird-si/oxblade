@@ -112,8 +112,9 @@ struct Buffer {
 }
 
 impl Buffer {
-    fn marker_ledger(&mut self) -> &mut MarkerLedger {
-        self.markers.get_or_insert_with(Box::default)
+    fn marker_ledger(&mut self, budget: &crate::engine::RenderBudget) -> Result<&mut MarkerLedger> {
+        MarkerLedger::backfill_parents(&mut self.markers, &self.parents, budget)?;
+        Ok(self.markers.get_or_insert_with(Box::default))
     }
 
     fn trim_view(&mut self, budget: &crate::engine::RenderBudget) -> Result<()> {
@@ -148,34 +149,29 @@ impl Buffer {
         MarkerLedger::append(&mut self.markers, other, offset);
     }
 
-    fn append(&mut self, other: Self) {
+    fn append_reusing(
+        &mut self,
+        mut other: Self,
+        buffers: &mut Vec<Self>,
+        budget: &crate::engine::RenderBudget,
+    ) -> Result<()> {
         let offset = self.text.len();
-        self.text.push_str(&other.text);
-        self.parents
-            .extend(other.parents.into_iter().map(|pos| pos + offset));
-        if let Some(ledger) = other.markers {
+        if let Some(ledger) = other.markers.take() {
+            MarkerLedger::backfill_parents(&mut self.markers, &self.parents, budget)?;
             self.append_ledger(ledger, offset);
-        } else if let Some(ledger) = &mut self.markers {
-            ledger.break_boundary();
+        } else {
+            MarkerLedger::push_parents(&mut self.markers, &other.parents, offset, budget)?;
         }
-    }
-
-    fn append_reusing(&mut self, mut other: Self, buffers: &mut Vec<Self>) {
-        let offset = self.text.len();
         self.text.push_str(&other.text);
         self.parents
             .extend(other.parents.drain(..).map(|pos| pos + offset));
-        if let Some(ledger) = other.markers.take() {
-            self.append_ledger(ledger, offset);
-        } else if let Some(ledger) = &mut self.markers {
-            ledger.break_boundary();
-        }
         other.text.clear();
         // Keep only small reusable buffers. Large captures are charged but should not
         // pin their peak capacity for the rest of the render.
         if other.text.capacity() <= 4_096 {
             buffers.push(other);
         }
+        Ok(())
     }
 }
 
@@ -218,7 +214,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     sections: SectionStore<'e>,
     stacks: StackStore,
     stack_sources: HashMap<FileId, [u8; 32]>,
-    fragments: IndexMap<String, String>,
+    fragments: IndexMap<String, Buffer>,
     slots: Vec<ValueMap<'a>>,
     component_data: Vec<components::Incoming<'a>>,
     translation_replacements: Option<Value<'a>>,
@@ -763,6 +759,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     let before = at.max(cursor);
                     if before < end {
                         self.budget.charge_work(1)?;
+                        MarkerLedger::backfill_parents(
+                            &mut out.markers,
+                            &out.parents,
+                            &self.budget,
+                        )?;
                         out.markers
                             .get_or_insert_with(Box::default)
                             .omit_source(&out.text, &text[before..end]);
@@ -791,14 +792,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         span: Span,
         close_tail: Option<CloseTail>,
     ) -> Result<()> {
+        let end = out.text.len();
         self.budget
             .charge_work(text.len().saturating_add(1))
             .and_then(|()| self.charge(text.len()))
-            .map_err(|error| at(error, span))?;
-        let end = out.text.len();
-        out.marker_ledger()
-            .marker(end, Arc::clone(text), close_tail);
-        Ok(())
+            .and_then(|()| {
+                out.marker_ledger(&self.budget)?
+                    .marker(end, Arc::clone(text), close_tail);
+                Ok(())
+            })
+            .map_err(|error| at(error, span))
     }
 
     fn node<'p>(
@@ -1222,7 +1225,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     self.echo(&mut capture, EchoKind::Escaped, &eval.eval(content)?)?;
                     (capture, Flow::Normal)
                 } else {
-                    self.capture(body, eval, state)?
+                    self.capture_marked(body, eval, state)?
                 };
                 if flow == Flow::CompleteRegion {
                     return Ok(flow);
@@ -1243,12 +1246,33 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 }
                 BlockKind::Fragment => {
                     let name = self.name_arg(args.first(), eval)?;
-                    let (captured, flow) = self.capture(body, eval, state)?;
+                    let (captured, flow) = self.capture_marked(body, eval, state)?;
                     if flow == Flow::CompleteRegion {
                         return Ok(flow);
                     }
-                    self.fragments.insert(name, captured.text.clone());
-                    self.append(out, captured)?;
+                    let len = captured.text.len();
+                    let len = if let Some(ledger) = &captured.markers {
+                        ledger.charge_copy_work(&self.budget)?;
+                        ledger.charge_rebase(&self.budget)?;
+                        len.max(ledger.output_len(len))
+                    } else {
+                        len
+                    };
+                    self.charge(len)?;
+                    let mut stored = Buffer {
+                        text: captured.text.clone(),
+                        ..Buffer::default()
+                    };
+                    if let Some(ledger) = &captured.markers {
+                        let mut cloned = ledger.clone();
+                        cloned.break_boundary();
+                        cloned.strip_parents();
+                        if !cloned.is_empty() {
+                            stored.markers = Some(cloned);
+                        }
+                    }
+                    out.append_reusing(captured, &mut self.buffers, &self.budget)?;
+                    self.fragments.insert(name, stored);
                     return Ok(flow);
                 }
                 BlockKind::Push
@@ -1337,6 +1361,18 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         result
     }
 
+    // Captured HTML buffers (sections, stacks, slots, fragments, custom blocks)
+    // preserve response marker sites when markers are enabled, while keeping
+    // request-local smart-key hooks disabled.
+    pub(crate) fn without_smart_keys<T>(&mut self, render: impl FnOnce(&mut Self) -> T) -> T {
+        let structural_render = self.structural_render.take();
+        let structural_response = std::mem::replace(&mut self.structural_response, false);
+        let result = render(self);
+        self.structural_render = structural_render;
+        self.structural_response = structural_response;
+        result
+    }
+
     fn capture<'p>(
         &mut self,
         nodes: &'p [Node],
@@ -1350,9 +1386,25 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok((captured, flow))
     }
 
+    fn capture_marked<'p>(
+        &mut self,
+        nodes: &'p [Node],
+        eval: &mut Evaluator<'a>,
+        state: &mut ViewState<'a, 'p>,
+    ) -> Result<(Buffer, Flow)> {
+        let mut captured = Buffer::default();
+        let flow = self.without_smart_keys(|renderer| {
+            renderer.scoped_nodes(nodes, eval, state, &mut captured)
+        })?;
+        if let Some(ledger) = &mut captured.markers {
+            ledger.break_boundary();
+        }
+        Ok((captured, flow))
+    }
+
     // A rejected completion discards unfinished view setup without rolling
     // back completed effects. Other caught errors keep the legacy behavior.
-    fn recoverable_capture<'p>(
+    fn recoverable_capture_marked<'p>(
         &mut self,
         nodes: &'p [Node],
         eval: &mut Evaluator<'a>,
@@ -1364,12 +1416,13 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             .filter(|_| self.region_state.is_some())
             .cloned()
         else {
-            return self.capture(nodes, eval, state);
+            return self.capture_marked(nodes, eval, state);
         };
         let pending_layouts = state.layouts.len();
         let slots = self.slots.last().cloned();
         let replacements = self.translation_replacements.clone();
-        let result = eval.with_capture_imports(&rejection, |eval| self.capture(nodes, eval, state));
+        let result =
+            eval.with_capture_imports(&rejection, |eval| self.capture_marked(nodes, eval, state));
         if result.as_ref().is_err_and(|error| rejection.matches(error)) {
             state.layouts.truncate(pending_layouts);
             if let Some((frame, previous)) = self.slots.last_mut().zip(slots) {
@@ -1408,11 +1461,22 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             len
         };
         self.charge(len)?;
-        out.append_reusing(buffer, &mut self.buffers);
-        Ok(())
+        out.append_reusing(buffer, &mut self.buffers, &self.budget)
     }
 
     fn echo(&mut self, out: &mut Buffer, kind: EchoKind, value: &Value<'a>) -> Result<()> {
+        if self.marker_config.is_some()
+            && let Some((content, ledger)) = components::extract_marked_slot(value)
+        {
+            ledger.charge_copy_work(&self.budget)?;
+            let clean = content.len();
+            self.charge(clean.max(ledger.output_len(clean)))?;
+            MarkerLedger::backfill_parents(&mut out.markers, &out.parents, &self.budget)?;
+            let offset = out.text.len();
+            MarkerLedger::append_clone(&mut out.markers, ledger, offset);
+            out.text.push_str(content);
+            return Ok(());
+        }
         echo_value(
             kind,
             value,
@@ -1450,7 +1514,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             };
         self.stacks
             .read(|state| state.reserve_capture(name, &self.budget))?;
-        let (buffer, flow) = self.capture(nodes, eval, state)?;
+        let (buffer, flow) = self.capture_marked(nodes, eval, state)?;
         if flow == Flow::CompleteRegion {
             return Ok(flow);
         }
@@ -1475,6 +1539,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             &self.budget,
             self.stack_depth(offset),
             self.env.options.double_encode,
+            self.marker_config.is_some(),
         )
     }
 
@@ -1516,8 +1581,9 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     fn write_section(&self, out: &mut Buffer, name: &str) -> Result<bool> {
+        let marked = self.marker_config.is_some();
         self.sections
-            .read(|sections| sections.write(out, name, &self.budget))
+            .read(|sections| sections.write(out, name, &self.budget, marked))
     }
 
     fn write_section_default(&mut self, out: &mut Buffer, value: &Value<'a>) -> Result<()> {
@@ -1526,8 +1592,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         }
         let mut escaped = Buffer::default();
         self.echo(&mut escaped, EchoKind::Escaped, value)?;
-        // Echo paid for this buffer. Resolving escapes can only shorten it.
-        sections::write_shared(out, &escaped, &self.budget, escaped.text.len())
+        // Echo paid for this buffer (including any slot markers). Resolving escapes can only shorten it.
+        let clean = escaped.text.len();
+        let prepaid_bytes = escaped
+            .markers
+            .as_deref()
+            .map_or(clean, |ledger| clean.max(ledger.output_len(clean)));
+        sections::write_shared(
+            out,
+            &escaped,
+            &self.budget,
+            prepaid_bytes,
+            escaped.markers.is_some(),
+            self.marker_config.is_some(),
+        )
     }
 
     fn finish_section(
@@ -1537,10 +1615,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         captured: Buffer,
         end: &SectionEnd,
     ) -> Result<()> {
+        let marked = self.marker_config.is_some();
         self.sections.update(|sections| {
             sections.define(name, captured, end, &self.budget, &mut self.buffers)?;
             if *end == SectionEnd::Show {
-                sections.write(out, name, &self.budget)?;
+                sections.write(out, name, &self.budget, marked)?;
             }
             Ok(())
         })
