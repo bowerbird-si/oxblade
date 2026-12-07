@@ -22,6 +22,12 @@ pub struct ClassComponentCheck {
 }
 
 impl ClassComponentCheck {
+    /// The view known to the checker, if the component declares one.
+    #[doc(hidden)]
+    pub fn view(&self) -> Option<&str> {
+        self.view.as_deref()
+    }
+
     /// Shape accepted by the component's constructor.
     pub fn props(&self) -> &TypeDesc {
         &self.input

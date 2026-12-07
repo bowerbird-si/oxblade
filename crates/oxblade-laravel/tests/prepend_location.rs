@@ -1046,6 +1046,24 @@ async fn fallback_locations_ignore_the_old_synthetic_vendor_override() {
 }
 
 #[tokio::test]
+async fn fallback_locations_do_not_expose_the_old_internal_namespace() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "fallback/item.blade.html", "fallback");
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@include('item')",
+    );
+    let app = app(root.path(), || BladeEngine::new().location("fallback"));
+    app.scope(async || {
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "fallback");
+        assert!(!laravel::view::exists("oxblade-location-0::item"));
+        assert!(view("oxblade-location-0::item", ()).render().is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn consoles_walk_the_live_namespace_and_resolve_its_children() {
     for (child, orphan, failures) in [
         ("child", "orphan", &[][..]),
@@ -1367,5 +1385,73 @@ async fn consoles_discover_literals_in_php_code_props_and_display_attributes() {
             .await;
         }
         assert_console_agreement(&app, failures).await;
+    }
+}
+
+#[tokio::test]
+async fn consoles_discover_authored_literals_removed_by_directive_expansion() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "resources/views/page.blade.html",
+        "@remove('external::oops')",
+    );
+    write(root.path(), "external/oops.blade.html", "{{");
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| builder.directive("remove", "").unwrap())
+            }));
+        })
+        .with_views(|views, _| {
+            views.namespace("external", "external");
+        })
+        .create();
+    app.scope(async || {
+        assert_eq!(view("page", ()).render().unwrap().as_str(), "");
+    })
+    .await;
+    assert_console_agreement(&app, &["external/oops.blade.html"]).await;
+}
+
+#[tokio::test]
+async fn console_echo_discovery_and_checking_scale_near_linearly() {
+    use std::time::{Duration, Instant};
+
+    async fn median(command: &str, count: usize) -> Duration {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "resources/views/page.blade.html",
+            &"{{ 'ordinary' }}\n".repeat(count),
+        );
+        let mut samples = [Duration::ZERO; 3];
+        for sample in &mut samples {
+            let app = app(root.path(), BladeEngine::new);
+            let start = Instant::now();
+            let result = app.command(command).await;
+            *sample = start.elapsed();
+            result.assert_successful();
+        }
+        samples.sort_unstable();
+        samples[1]
+    }
+
+    for command in ["blade:cache", "blade:check"] {
+        let mut times = Vec::new();
+        for count in [1_000, 2_000, 5_000, 20_000] {
+            let time = median(command, count).await;
+            eprintln!(
+                "{command} {count:5} echoes: {:.2} ms",
+                time.as_secs_f64() * 1_000.0
+            );
+            times.push(time);
+        }
+        // Ten times the input should stay well below the 100x quadratic slope.
+        assert!(
+            times[3] < times[1] * 30 + Duration::from_millis(100),
+            "{command}: {times:?}"
+        );
     }
 }

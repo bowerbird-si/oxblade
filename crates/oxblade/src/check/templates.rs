@@ -75,6 +75,23 @@ impl Run<'_, '_> {
         }
     }
 
+    fn in_script_attribute(&mut self, span: Span) -> bool {
+        // A template can be revisited with a different scope, or entered out of
+        // source order (through a region or component). Index each source once.
+        let ranges = self
+            .script_attributes
+            .entry(span.file.0)
+            .or_insert_with(|| {
+                self.config
+                    .sources
+                    .source(span.file)
+                    .map_or_else(Vec::new, script_attribute_ranges)
+            });
+        let offset = span.start as usize;
+        let at = ranges.partition_point(|&(_, end)| end < offset);
+        ranges.get(at).is_some_and(|&(start, _)| start <= offset)
+    }
+
     fn nodes(&mut self, nodes: &[Node], env: &mut Environment) {
         for node in nodes {
             let span = node.span;
@@ -94,14 +111,8 @@ impl Run<'_, '_> {
                     }
                 }
                 NodeKind::Echo(kind, expr) => {
-                    let attribute = self
-                        .config
-                        .sources
-                        .source(span.file)
-                        .and_then(|src| html_attribute(src, span.start as usize));
                     self.echo(*kind, expr, env);
-                    if *kind != EchoKind::Raw && attribute.as_deref().is_some_and(script_attribute)
-                    {
+                    if *kind != EchoKind::Raw && self.in_script_attribute(span) {
                         self.warn(
                             "script-attribute-echo",
                             expr.span,
@@ -1725,43 +1736,75 @@ fn script_attribute(name: &str) -> bool {
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
-fn html_attribute(source: &str, offset: usize) -> Option<String> {
-    let prefix = source.get(..offset)?;
+fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
+    enum Value {
+        Pending,
+        Quoted(char),
+        Unquoted,
+    }
+
+    let mut ranges = Vec::new();
     let mut tag = false;
-    let mut quote = None;
-    let mut attribute = None;
-    let mut chars = prefix.char_indices().peekable();
+    let mut attribute: Option<(usize, bool, Value)> = None;
+    let mut chars = source.char_indices().peekable();
+    let mut no_closer = [false; 4];
     while let Some((index, c)) = chars.next() {
-        let rest = &prefix[index..];
-        let skipped = if rest.starts_with("{{--") {
-            Some("--}}")
-        } else if rest.starts_with("{{") {
-            Some("}}")
-        } else if rest.starts_with("{!!") {
-            Some("!!}")
-        } else if rest.starts_with("<!--") {
-            Some("-->")
-        } else {
-            None
-        };
-        if let Some(end) = skipped
-            && let Some(length) = rest.find(end)
+        let rest = &source[index..];
+        let markers = [
+            ("{{--", "--}}"),
+            ("{{", "}}"),
+            ("{!!", "!!}"),
+            ("<!--", "-->"),
+        ];
+        if let Some((marker, &(open, close))) = markers
+            .iter()
+            .enumerate()
+            .find(|(_, (open, _))| rest.starts_with(open))
+            && !no_closer[marker]
         {
-            while chars
-                .peek()
-                .is_some_and(|(next, _)| *next < index + length + end.len())
-            {
-                chars.next();
+            if let Some(length) = rest[open.len()..].find(close) {
+                // An echo can itself be the first part of an unquoted value.
+                // Its internal whitespace does not end the attribute value.
+                if matches!(marker, 1 | 2)
+                    && let Some((_, _, value @ Value::Pending)) = attribute.as_mut()
+                {
+                    *value = Value::Unquoted;
+                }
+                let end = index + open.len() + length + close.len();
+                while chars.peek().is_some_and(|(next, _)| *next < end) {
+                    chars.next();
+                }
+                continue;
             }
-            continue;
+            // An unterminated marker must not rescan the remaining suffix for
+            // every later opener of that kind.
+            no_closer[marker] = true;
         }
-        if let Some(delimiter) = quote {
-            if c == delimiter {
-                quote = None;
-                attribute = None;
+
+        if let Some((start, script, value)) = attribute.as_mut() {
+            match *value {
+                Value::Pending if c.is_whitespace() => continue,
+                Value::Pending if matches!(c, '\'' | '"') => {
+                    *value = Value::Quoted(c);
+                    continue;
+                }
+                Value::Pending | Value::Unquoted if !c.is_whitespace() && c != '>' => {
+                    *value = Value::Unquoted;
+                    continue;
+                }
+                Value::Quoted(quote) if c != quote => continue,
+                _ => {}
             }
-            continue;
+            if *script {
+                ranges.push((*start, index));
+            }
+            let quoted = matches!(value, Value::Quoted(_));
+            attribute = None;
+            if quoted {
+                continue;
+            }
         }
+
         if c == '<'
             && chars
                 .peek()
@@ -1770,27 +1813,17 @@ fn html_attribute(source: &str, offset: usize) -> Option<String> {
             tag = true;
         } else if c == '>' {
             tag = false;
-            attribute = None;
         } else if tag && c == '=' {
-            let name = prefix[..index]
+            let name = source[..index]
                 .trim_end()
                 .rsplit(|c: char| c.is_whitespace() || c == '<')
                 .next()
                 .unwrap_or_default();
-            attribute = Some(name.to_owned());
-            while chars.next_if(|(_, next)| next.is_whitespace()).is_some() {}
-            if let Some((_, delimiter)) = chars.next_if(|(_, next)| matches!(next, '\'' | '"')) {
-                quote = Some(delimiter);
-            } else {
-                while chars
-                    .next_if(|(_, next)| !next.is_whitespace() && *next != '>')
-                    .is_some()
-                {}
-                if chars.peek().is_some() {
-                    attribute = None;
-                }
-            }
+            attribute = Some((index + 1, script_attribute(name), Value::Pending));
         }
     }
-    attribute
+    if let Some((start, true, _)) = attribute {
+        ranges.push((start, source.len()));
+    }
+    ranges
 }

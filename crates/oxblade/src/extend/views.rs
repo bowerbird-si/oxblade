@@ -33,6 +33,17 @@ impl<L: Loader> Environment<L> {
         boolean(&callback(values)?)
     }
 
+    /// Tokenizes authored text with the registered syntax, without running source hooks.
+    #[doc(hidden)]
+    pub fn lex_authored_source(&self, source: &str) -> crate::lexer::Lexed {
+        crate::lexer::lex(
+            crate::span::FileId(0),
+            source,
+            &self.directives,
+            crate::lexer::Mode::Template,
+        )
+    }
+
     /// Compiles a source with this environment's extensions and registers its diagnostic spans.
     pub fn compile_source(&self, source: &Source, sources: &mut SourceMap) -> Result<Arc<Program>> {
         super::compile(

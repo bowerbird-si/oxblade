@@ -536,7 +536,7 @@ impl BladeEngine {
         &self,
         config: &Config,
         source: &oxblade::loader::Source,
-    ) -> laravel::Result<(Arc<oxblade::compile::Program>, oxblade::span::SourceMap)> {
+    ) -> laravel::Result<Arc<oxblade::compile::Program>> {
         let diagnostic = |error| TemplateError::new(message(&error), &source.name).caused_by(error);
         let facts = Arc::new(OnceLock::new());
         let env = self
@@ -559,7 +559,7 @@ impl BladeEngine {
                 diagnostic
             }
         })?;
-        Ok((program, sources))
+        Ok(program)
     }
 
     pub(crate) fn live_view_loader<'a>(

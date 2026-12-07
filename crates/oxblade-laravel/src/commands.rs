@@ -23,7 +23,7 @@ use oxblade::{
     engine::Environment,
     loader::Source,
     shape::{TypeDesc, TypeRegistry, shared_models, view_models},
-    span::{FileId, SourceMap, Span},
+    span::{SourceMap, Span},
 };
 
 use crate::{
@@ -91,7 +91,7 @@ impl<'a> BladeCheck<'a> {
         let mut parse_failures = Vec::new();
         let env = check_environment(engine, config.app.debug)?;
         let mut files = BTreeMap::new();
-        targets.close(&inventory, live, &env, |target, first, trace| {
+        targets.close(live, &env, |target, first, trace| {
             if !first {
                 return Ok(());
             }
@@ -127,7 +127,7 @@ impl<'a> BladeCheck<'a> {
                 }
             };
             if let Some(trace) = trace {
-                trace.inspect(name, &template, &sources);
+                trace.inspect(&template);
             }
             files.insert(id.clone(), (name.clone(), template));
             Ok(())
@@ -139,7 +139,6 @@ impl<'a> BladeCheck<'a> {
             files,
             catalogue,
             live,
-            trace: None,
             inventory: &inventory,
             callback_scopes: BTreeMap::new(),
             classes: BTreeMap::new(),
@@ -332,7 +331,6 @@ struct Templates<'a> {
     files: BTreeMap<TargetId, (String, Template)>,
     catalogue: BTreeMap<String, TargetId>,
     live: Option<&'a LiveViews<'a>>,
-    trace: Option<&'a DependencyTrace>,
     inventory: &'a Inventory,
     callback_scopes: BTreeMap<String, Vec<Scope>>,
     classes: BTreeMap<String, ClassComponentCheck>,
@@ -359,9 +357,6 @@ impl Templates<'_> {
 impl Resolver for Templates<'_> {
     fn include(&self, name: &str) -> Option<&Template> {
         if let Some(live) = self.live {
-            if let Some(trace) = self.trace {
-                return trace.resolve(live, name);
-            }
             let id = live.nested(name).ok()??.id().ok()?;
             return self.template(&id);
         }
@@ -908,60 +903,55 @@ impl ResolvedTarget {
     }
 }
 
-// Use the checker's own edge resolution (including aliases, class views and anonymous
-// component precedence). In trace mode an empty template marks a successful lookup; its
-// body is inspected separately by the worklist, once per physical source.
-#[derive(Default)]
-struct DependencyTrace {
-    pending: RefCell<BTreeMap<String, ResolvedTarget>>,
-}
-
-static RESOLVED_TEMPLATE: Template = Template {
-    span: Span::new(FileId(u32::MAX), 0, 0),
-    nodes: Vec::new(),
-};
-
-impl DependencyTrace {
-    fn resolve(&self, live: &LiveViews<'_>, name: &str) -> Option<&Template> {
-        let mut pending = self.pending.borrow_mut();
-        if !pending.contains_key(name) {
-            pending.insert(name.to_owned(), live.nested(name).ok()??);
-        }
-        Some(&RESOLVED_TEMPLATE)
-    }
-}
-
 struct TracePass<'a> {
-    templates: Templates<'a>,
-    registry: TypeRegistry,
+    live: &'a LiveViews<'a>,
+    env: &'a Environment<FinderLoader<'a>>,
+    pending: RefCell<BTreeMap<String, ResolvedTarget>>,
+    seen: RefCell<BTreeSet<String>>,
 }
 
 impl TracePass<'_> {
-    // Keep the literal resolver list here. A literal may denote both a view and a
-    // component, so do not stop at the first kind of match. Every lookup uses the
-    // live nested finder, including its named mail and pagination fallbacks.
-    // Registered class views are already seeded by check_views_with_classes.
-    fn resolve_literal(&self, trace: &DependencyTrace, live: &LiveViews<'_>, name: &str) {
-        trace.resolve(live, name);
-        if let Some(alias) = self.templates.env.registered_component_alias(name) {
-            trace.resolve(live, alias);
-        }
-        // Reuse render-order candidates for namespaces, the components prefix and
-        // index views. For discovery, even a lower-priority existing file counts.
-        for candidate in self.templates.env.anonymous_component_candidates(name) {
-            trace.resolve(live, &candidate);
+    fn resolve_view(&self, name: &str) {
+        if self.seen.borrow_mut().insert(name.to_owned())
+            && let Ok(Some(target)) = self.live.nested(name)
+        {
+            self.pending.borrow_mut().insert(name.to_owned(), target);
         }
     }
 
-    fn inspect(&self, name: &str, template: &Template, sources: &SourceMap) {
-        // Try all parsed literals for discovery only, without changing diagnostics.
-        if let (Some(trace), Some(live)) = (self.templates.trace, self.templates.live) {
-            literals::visit(&template.nodes, &mut |name| {
-                self.resolve_literal(trace, live, name)
-            });
+    // Keep the literal resolver list here. A literal may denote both a view and a
+    // component, so do not stop at the first kind of match. Every lookup uses the
+    // live nested finder, including its named mail and pagination fallbacks.
+    fn resolve_literal(&self, name: &str) {
+        self.resolve_view(name);
+        if let Some(alias) = self.env.registered_component_alias(name) {
+            self.resolve_view(alias);
         }
-        Checker::new(&self.registry, sources, &self.templates)
-            .check_all_views([], [(name, template)]);
+        // Reuse render-order candidates for namespaces, the components prefix and
+        // index views. For discovery, even a lower-priority existing file counts.
+        for candidate in self.env.anonymous_component_candidates(name) {
+            self.resolve_view(&candidate);
+        }
+    }
+
+    fn inspect(&self, template: &Template) {
+        literals::visit(
+            &template.nodes,
+            &mut |name| {
+                if let Some(view) = self.env.registered_include_alias(name) {
+                    self.resolve_view(view);
+                }
+            },
+            &mut |name| self.resolve_literal(name),
+        );
+    }
+
+    fn inspect_source(&self, source: &str) {
+        literals::authored(
+            source,
+            self.env.lex_authored_source(source).tokens,
+            &mut |name| self.resolve_literal(name),
+        );
     }
 }
 
@@ -980,7 +970,6 @@ struct Targets {
 impl Targets {
     fn close(
         &mut self,
-        inventory: &Inventory,
         live: Option<&LiveViews<'_>>,
         env: &Environment<FinderLoader<'_>>,
         mut visit: impl FnMut(&Target, bool, Option<&TracePass<'_>>) -> laravel::Result<()>,
@@ -991,50 +980,34 @@ impl Targets {
             .iter()
             .map(|target| (target.id.clone(), target.source.name.clone()))
             .collect();
-        let trace = DependencyTrace::default();
-        let pass = live.map(|live| {
-            let mut registry = TypeRegistry::default();
-            let classes = env.class_component_checks(&mut registry);
-            TracePass {
-                templates: Templates {
-                    files: BTreeMap::new(),
-                    catalogue: BTreeMap::new(),
-                    live: Some(live),
-                    trace: Some(&trace),
-                    inventory,
-                    callback_scopes: BTreeMap::new(),
-                    classes,
-                    aliases: None,
-                    env,
-                },
-                registry,
-            }
+        let pass = live.map(|live| TracePass {
+            live,
+            env,
+            pending: RefCell::default(),
+            seen: RefCell::default(),
         });
         if let Some(pass) = &pass {
-            Checker::new(&pass.registry, &SourceMap::new(), &pass.templates)
-                .check_views_with_classes(
-                    [],
-                    [],
-                    pass.templates.classes.keys().map(String::as_str),
-                );
+            for class in env
+                .class_component_checks(&mut TypeRegistry::default())
+                .values()
+            {
+                if let Some(view) = class.view() {
+                    pass.resolve_view(view);
+                }
+            }
         }
         let mut start = 0;
         loop {
             let end = self.files.len();
             for target in &self.files[start..end] {
                 let first = seen.insert(target.id.clone());
-                if first
-                    && let Some(live) = live
-                    && let Some(pass) = &pass
-                {
-                    literals::opaque_php(&target.source.text, &mut |name| {
-                        pass.resolve_literal(&trace, live, name)
-                    });
+                if first && let Some(pass) = &pass {
+                    pass.inspect_source(&target.source.text);
                 }
                 visit(target, first, pass.as_ref())?;
             }
             start = end;
-            for (name, target) in trace.pending.take() {
+            for (name, target) in pass.iter().flat_map(|pass| pass.pending.take()) {
                 let id = target.id()?;
                 self.names.insert(name.clone());
                 let key = target.key();
@@ -1142,13 +1115,13 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
     let env = check_environment(Some(engine), config.app.debug)?;
     let mut files = BTreeSet::new();
     let mut failures = BTreeMap::new();
-    targets.close(&inventory, Some(&live), &env, |target, first, trace| {
+    targets.close(Some(&live), &env, |target, first, trace| {
         use std::collections::btree_map::Entry;
         if let Entry::Vacant(failure) = failures.entry(target.id.clone()) {
             match engine.warm_source(config, &target.source) {
-                Ok((program, sources)) => {
+                Ok(program) => {
                     if first && let Some(trace) = trace {
-                        trace.inspect(&target.name, program.template(), &sources);
+                        trace.inspect(program.template());
                     }
                     files.insert(failure.into_key());
                 }
@@ -1157,7 +1130,7 @@ pub(crate) fn compile_all(app: &Application, engine: &BladeEngine) -> laravel::R
                         let mut sources = SourceMap::new();
                         // Recover edges from malformed input just as the checker does.
                         if let Ok(parsed) = env.parse_source(&target.source, &mut sources) {
-                            trace.inspect(&target.name, &parsed.template, &sources);
+                            trace.inspect(&parsed.template);
                         }
                     }
                     failure.insert(error);

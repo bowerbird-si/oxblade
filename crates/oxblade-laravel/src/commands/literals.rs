@@ -3,35 +3,47 @@
 use oxblade::{
     ast::{
         AttributePart, Block, ComponentAttr, ComponentAttrKind, DirectiveName, Expr, ExprKind,
-        FieldDecl, Literal, MapKey, Node, NodeKind, Pattern, PatternKind, Stmt, StmtKind,
+        FieldDecl, InlineKind, Literal, MapKey, Node, NodeKind, Pattern, PatternKind, Stmt,
+        StmtKind,
     },
-    lexer::{DirectiveTable, Mode, TokenKind, lex},
-    span::FileId,
+    lexer::{DirectiveTable, Mode, Token, TokenKind, lex},
+    span::{FileId, Span},
+    syntax::parse_expression,
 };
 
-pub(super) fn visit(nodes: &[Node], literal: &mut impl FnMut(&str)) {
+pub(super) fn visit(
+    nodes: &[Node],
+    directive: &mut impl FnMut(&str),
+    literal: &mut impl FnMut(&str),
+) {
     for node in nodes {
         match &node.kind {
             NodeKind::Echo(_, expr) => expression(expr, literal),
-            NodeKind::Inline { args, .. } => expressions(args, literal),
+            NodeKind::Inline { kind, args, .. } => {
+                if let InlineKind::Custom(name) = kind {
+                    directive(name);
+                }
+                expressions(args, literal);
+            }
             NodeKind::Block { args, body, .. } => {
                 expressions(args, literal);
-                visit(body, literal);
+                visit(body, directive, literal);
             }
             NodeKind::Component(component) => {
+                literal(&component.name);
                 attributes(&component.attributes, literal);
-                visit(&component.body, literal);
+                visit(&component.body, directive, literal);
             }
             NodeKind::Slot(slot) => {
                 attributes(&slot.attributes, literal);
-                visit(&slot.body, literal);
+                visit(&slot.body, directive, literal);
             }
             NodeKind::Conditional(branches) => {
                 for branch in branches {
                     if let Some(test) = &branch.test {
                         expressions(&test.args, literal);
                     }
-                    visit(&branch.body, literal);
+                    visit(&branch.body, directive, literal);
                 }
             }
             NodeKind::Loop {
@@ -43,27 +55,27 @@ pub(super) fn visit(nodes: &[Node], literal: &mut impl FnMut(&str)) {
             } => {
                 pattern(binding, literal);
                 expression(iterable, literal);
-                visit(body, literal);
+                visit(body, directive, literal);
                 if let Some(empty) = empty {
-                    visit(empty, literal);
+                    visit(empty, directive, literal);
                 }
             }
             NodeKind::While { test, body } => {
                 expression(test, literal);
-                visit(body, literal);
+                visit(body, directive, literal);
             }
             NodeKind::Switch { value, arms } => {
                 expression(value, literal);
                 for arm in arms {
                     optional(&arm.test, literal);
-                    visit(&arm.body, literal);
+                    visit(&arm.body, directive, literal);
                 }
             }
             NodeKind::PushIf(branches) => {
                 for branch in branches {
                     optional(&branch.condition, literal);
                     expression(&branch.stack, literal);
-                    visit(&branch.body, literal);
+                    visit(&branch.body, directive, literal);
                 }
             }
             NodeKind::Section {
@@ -74,11 +86,11 @@ pub(super) fn visit(nodes: &[Node], literal: &mut impl FnMut(&str)) {
             } => {
                 expression(name, literal);
                 optional(content, literal);
-                visit(body, literal);
+                visit(body, directive, literal);
             }
             NodeKind::Region(region) => {
                 expressions(&region.args, literal);
-                visit(&region.body, literal);
+                visit(&region.body, directive, literal);
             }
             NodeKind::Code(code) => statements(code, literal),
             NodeKind::Props(fields) | NodeKind::Aware(fields) => defaults(fields, literal),
@@ -124,43 +136,58 @@ fn attributes(attributes: &[ComponentAttr], literal: &mut impl FnMut(&str)) {
     }
 }
 
-// PHP blocks are deliberately opaque to the Rust parser and still fail validation.
-// Reuse the Blade lexer's block boundaries to find quoted dependency names without
-// parsing, translating, or evaluating PHP.
-pub(super) fn opaque_php(source: &str, literal: &mut impl FnMut(&str)) {
-    if !source.contains("<?")
-        && !source
-            .as_bytes()
-            .windows(4)
-            .any(|window| window.eq_ignore_ascii_case(b"@php"))
-    {
-        return;
-    }
-    for token in lex(
-        FileId(0),
-        source,
-        &DirectiveTable::default(),
-        Mode::Lossless,
-    )
-    .tokens
-    {
+// Read each authored token's operands before expansion can erase them. PHP
+// remains opaque and is never executed; only direct quoted names are collected.
+pub(super) fn authored(source: &str, tokens: Vec<Token>, literal: &mut impl FnMut(&str)) {
+    for token in tokens {
         let span = match token.kind {
             TokenKind::Php(span)
             | TokenKind::RawPhp(span)
-            | TokenKind::Directive(DirectiveName::Php, Some(span)) => span,
+            | TokenKind::Directive(DirectiveName::Php, Some(span)) => {
+                if let Some(body) = span.slice(source) {
+                    quoted(body, false, literal);
+                }
+                continue;
+            }
+            TokenKind::Code(span)
+            | TokenKind::Echo(_, span)
+            | TokenKind::Directive(_, Some(span)) => span,
+            TokenKind::Tag(tag) if !tag.closing => {
+                if let Some(attributes) = tag.attributes.slice(source) {
+                    quoted(attributes, true, literal);
+                    if attributes.contains('{') {
+                        // Tag tokens keep attribute echoes inside their operand span.
+                        for token in lex(
+                            FileId(0),
+                            attributes,
+                            &DirectiveTable::default(),
+                            Mode::Template,
+                        )
+                        .tokens
+                        {
+                            if let TokenKind::Echo(_, expr) = token.kind
+                                && let Some(expr) = expr.slice(attributes)
+                            {
+                                quoted(expr, true, literal);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             _ => continue,
         };
-        if let Some(body) = span.slice(source) {
-            php_strings(body, literal);
+        if let Some(operand) = span.slice(source) {
+            quoted(operand, true, literal);
         }
     }
 }
 
-fn php_strings(source: &str, literal: &mut impl FnMut(&str)) {
+fn quoted(source: &str, rust: bool, literal: &mut impl FnMut(&str)) {
     let mut bytes = source.bytes().enumerate().peekable();
     while let Some((at, byte)) = bytes.next() {
         match (byte, bytes.peek().map(|(_, next)| *next)) {
-            (b'/', Some(b'/')) | (b'#', _) => {
+            (b'/', Some(b'/')) | (b'#', _) if byte != b'#' || !rust => {
                 for (_, byte) in bytes.by_ref() {
                     if matches!(byte, b'\r' | b'\n') {
                         break;
@@ -184,8 +211,18 @@ fn php_strings(source: &str, literal: &mut impl FnMut(&str)) {
                         escaped = true;
                         bytes.next();
                     } else if byte == quote {
-                        if !escaped && quote != b'`' {
-                            literal(&source[at + 1..end]);
+                        if quote != b'`' {
+                            if !escaped {
+                                literal(&source[at + 1..end]);
+                            } else if rust
+                                && let Ok(expr) = parse_expression(
+                                    source,
+                                    Span::new(FileId(0), at as u32, end as u32 + 1),
+                                )
+                                && let ExprKind::Literal(Literal::String(text)) = &expr.kind
+                            {
+                                literal(text);
+                            }
                         }
                         break;
                     }

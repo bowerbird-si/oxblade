@@ -466,11 +466,24 @@ fn the_checker_warns_about_an_echo_inside_a_javascript_attribute() {
     }
 
     for (source, warns) in [
-        (r#"<div @click="tab = '{{ v }}'"></div>"#, true),
-        (r#"<div x-data="{ a: '{{ v }}' }"></div>"#, true),
-        (r#"<button onclick="go('{{ v }}')"></button>"#, true),
-        (r#"<div title="{{ v }}"></div>"#, false),
-        (r#"<div x-data="{ a: @js(v) }"></div>"#, false),
+        (r#"<div @click="tab = '{{ v }}'"></div>"#, 1),
+        (r#"<div x-data="{ a: '{{ v }}' }"></div>"#, 1),
+        (r#"<button onclick="go('{{ v }}')"></button>"#, 1),
+        (r#"<div title="{{ v }}"></div>"#, 0),
+        (r#"<div x-data="{ a: @js(v) }"></div>"#, 0),
+        (
+            r#"<button onclick="{{ v }} {{ v }}" title="{{ v }}">{{ v }}</button>"#,
+            2,
+        ),
+        (
+            r#"<button onclick={{ v }} title="{{ v }}">{{ v }}</button>"#,
+            1,
+        ),
+        (r#"<!-- <div x-data=" --> <div title="{{ v }}"></div>"#, 0),
+        (
+            r#"<button onclick="{{ '>' }} {{ v }}"> {{ v }} </button>"#,
+            2,
+        ),
     ] {
         let mut sources = SourceMap::new();
         let mut registry = TypeRegistry::default();
@@ -480,9 +493,14 @@ fn the_checker_warns_about_an_echo_inside_a_javascript_attribute() {
         assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
         let checker = Checker::new(&registry, &sources, &());
         let report = checker.check(&parsed.template, &checker.scope(model));
-        let warned = report.diagnostics.iter().any(|diagnostic| {
-            diagnostic.kind == DiagnosticKind::Warning && diagnostic.code == "script-attribute-echo"
-        });
+        let warned = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.kind == DiagnosticKind::Warning
+                    && diagnostic.code == "script-attribute-echo"
+            })
+            .count();
         assert_eq!(warned, warns, "{source}");
     }
 }

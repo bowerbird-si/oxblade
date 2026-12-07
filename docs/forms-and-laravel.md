@@ -66,8 +66,8 @@ Both commands use the same targets. They walk the configured roots and the live
 finder's roots for known namespaces, even if a namespace was rebound after the Blade
 provider registered it. They also follow statically resolvable includes, layouts and
 components through the live finder, including dependencies outside the initial roots.
-For discovery, both commands try string literals throughout the template as view
-and component names. That includes echoes, directive arguments, component attributes,
+For discovery, both commands try string literals from the authored template and
+its expanded form as view and component names. That includes echoes, directive arguments, component attributes,
 code blocks and prop defaults. A literal that resolves pulls that template into the
 check, even when the literal is used as display text, such as a component title.
 A broken template in a registered location fails both commands when discovered, just

@@ -414,6 +414,7 @@ struct Run<'a, 'config> {
     active: Vec<Span>,
     visited: BTreeSet<u32>,
     checked_classes: BTreeSet<String>,
+    script_attributes: BTreeMap<u32, Vec<(usize, usize)>>,
     memo: BTreeMap<(u32, u32, u32), Vec<Memo>>,
 }
 
@@ -426,6 +427,7 @@ impl<'a, 'config> Run<'a, 'config> {
             active: Vec::new(),
             visited: BTreeSet::new(),
             checked_classes: BTreeSet::new(),
+            script_attributes: BTreeMap::new(),
             memo: BTreeMap::new(),
         }
     }
