@@ -1,8 +1,8 @@
 //! Template closures: block bodies that a package binds in the view as callable values.
 //!
 //! A closure directive pair compiles like a region pair: the body becomes a sub-program of the
-//! owning [`Program`]. Where the block stands, the engine binds the target name to a
-//! [`TemplateClosure`] until the end of the enclosing view. Each call enters the body in a
+//! owning `Program`. Where the block stands, the engine binds the target name to a
+//! `TemplateClosure` until the end of the enclosing view. Each call enters the body in a
 //! renderer of its own and returns trusted HTML. See `design/decisions/issue-56-template-closures.md`.
 
 use std::{ops::Range, rc::Rc, sync::Arc};

@@ -305,7 +305,7 @@ pub(super) struct Environment {
     next_id: usize,
     unsets: BTreeSet<usize>,
     writes: BTreeMap<usize, (usize, Option<Ty>)>,
-    pub(super) view_closures: BTreeMap<String, usize>,
+    pub(super) view_closures: BTreeMap<String, (usize, usize)>,
 }
 
 impl Environment {
@@ -340,8 +340,9 @@ impl Environment {
     }
 
     pub(super) fn bind_view_closure(&mut self, name: String, required: usize) {
+        let rev = self.view_closures.get(&name).map_or(0, |(rev, _)| *rev) + 1;
         self.bind(name.clone(), Ty::TemplateClosure(required), false);
-        self.view_closures.insert(name, required);
+        self.view_closures.insert(name, (rev, required));
     }
 
     pub(super) fn bind_model(&mut self, name: &str, ty: Ty) {
@@ -410,14 +411,15 @@ impl Environment {
         }
         self.unsets
             .extend(branch.unsets.iter().filter(|id| **id <= self.next_id));
-        for (name, &required) in &branch.view_closures {
-            if self.view_closures.get(name) != Some(&required)
-                || !matches!(
-                    self.bindings.get(name).map(|binding| &binding.ty),
-                    Some(Ty::TemplateClosure(current)) if *current == required
-                )
+        for (name, &(branch_rev, required)) in &branch.view_closures {
+            if self
+                .view_closures
+                .get(name)
+                .is_none_or(|(self_rev, _)| branch_rev > *self_rev)
             {
-                self.bind_view_closure(name.clone(), required);
+                self.bind(name.clone(), Ty::TemplateClosure(required), false);
+                self.view_closures
+                    .insert(name.clone(), (branch_rev, required));
             }
         }
     }

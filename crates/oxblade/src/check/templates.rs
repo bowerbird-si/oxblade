@@ -1955,7 +1955,7 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
 }
 
 /// Extracts the byte offset after `(` and the inner argument slice from a closure directive opener,
-/// skipping `@<name>`, ASCII whitespace, and any intervening Blade comments `{{-- ... --}}`.
+/// skipping `@<name>` (including `ns::name`), ASCII whitespace, and any intervening Blade comments.
 fn opener_arguments(opener: &str) -> Option<(usize, &str)> {
     let bytes = opener.as_bytes();
     let mut index = usize::from(bytes.first() == Some(&b'@'));
@@ -1964,6 +1964,20 @@ fn opener_arguments(opener: &str) -> Option<(usize, &str)> {
             index += 1;
         } else {
             break;
+        }
+    }
+    if bytes.get(index..index + 2) == Some(b"::")
+        && bytes
+            .get(index + 2)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+    {
+        index += 2;
+        while let Some(&byte) = bytes.get(index) {
+            if byte.is_ascii_alphanumeric() || byte == b'_' {
+                index += 1;
+            } else {
+                break;
+            }
         }
     }
     loop {

@@ -292,6 +292,17 @@ impl<'a, 'h> Eval<'a, 'h> {
                 binding.map(|binding| (index, binding))
             })
             .ok_or_else(missing)?;
+        let is_mutable = self.scopes[scope]
+            .bindings
+            .get_index(index)
+            .and_then(|(_, binding)| binding.as_ref())
+            .is_some_and(|binding| binding.mutable);
+        if !is_mutable {
+            return Err(missing());
+        }
+        if Rc::strong_count(&self.scopes[scope].bindings) > 1 {
+            self.budget.charge_work(self.scopes[scope].bindings.len())?;
+        }
         let (_, binding) = Rc::make_mut(&mut self.scopes[scope].bindings)
             .get_index_mut(index)
             .ok_or_else(missing)?;

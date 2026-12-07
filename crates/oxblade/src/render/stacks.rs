@@ -130,6 +130,16 @@ impl StackStore {
             state.borrow_mut().clear();
         }
     }
+
+    pub(super) fn clear(&self) {
+        match self {
+            Self::Local(state) => state.borrow_mut().clear(),
+            Self::Shared(state, plain_text) => state.0.stacks[usize::from(*plain_text)]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

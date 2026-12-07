@@ -977,6 +977,48 @@ fn the_checker_knows_closure_blocks() {
         !errors(break_err).is_empty(),
         "expected checker error for @break inside closure body"
     );
+    // Rebinding or unsetting a captured closure name is not resurrected by a later joined block.
+    let rebound = concat!(
+        "@capture(hello) x @endcapture\n",
+        "@let(hello = 'plain')\n",
+        "@if (true) ok @endif\n",
+        "{{ hello }}\n"
+    );
+    assert!(errors(rebound).is_empty(), "{:?}", errors(rebound));
+    // Namespaced closure directives (`@pkg::capture`) parse cleanly in the checker.
+    let ns_env = Environment::builder(MemoryLoader::new())
+        .closure_directive(
+            "pkg::capture",
+            "pkg::endcapture",
+            REG,
+            style("", "", ""),
+            parse_header,
+        )
+        .unwrap()
+        .build();
+    let ns_resolver = ClosureResolver(&ns_env);
+    let mut ns_sources = SourceMap::new();
+    let ns_parsed = ns_env
+        .parse_source(
+            &Source::new(
+                "page",
+                "@pkg::capture(hello, name){{ name }}@pkg::endcapture\n{{ hello('sky') }}\n",
+            ),
+            &mut ns_sources,
+        )
+        .unwrap();
+    assert!(ns_parsed.errors.is_empty(), "{:?}", ns_parsed.errors);
+    let ns_types = TypeRegistry::default();
+    let mut ns_checker = Checker::new(&ns_types, &ns_sources, &ns_resolver);
+    ns_env.configure_checker(&mut ns_checker);
+    let ns_report = ns_checker.check(&ns_parsed.template, &Scope::new());
+    let ns_errors: Vec<_> = ns_report
+        .diagnostics
+        .iter()
+        .filter(|issue| issue.kind == DiagnosticKind::Error)
+        .map(|issue| format!("{}: {}", issue.code, issue.message))
+        .collect();
+    assert!(ns_errors.is_empty(), "{ns_errors:?}");
 }
 
 #[test]
@@ -1375,4 +1417,31 @@ fn cross_render_closure_smuggling_is_rejected_and_bounds_are_checked() {
         .render_layers("metered", [], &request, None)
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+
+    // Mutating a captured mutable binding inside a closure body meters shared-map copies.
+    let mut bindings = String::new();
+    for i in 0..40 {
+        bindings.push_str(&format!("@let(v{i} = {i})\n"));
+    }
+    let mutate_template = format!(
+        "{bindings}@let(mut x = 0)\n@capture(f)@code x = 1; @endcode{{{{ x }}}}@endcapture\n{{{{ f() }}}}{{{{ f() }}}}\n"
+    );
+    let mutate_env = builder(MemoryLoader::new().view("mutate", mutate_template)).build();
+    let tight_work = oxblade::engine::RequestContext {
+        budget: Some(oxblade::engine::RenderBudget::new(Limits::default()).with_work_limit(180)),
+        ..oxblade::engine::RequestContext::default()
+    };
+    let error = mutate_env
+        .render_layers("mutate", [], &tight_work, None)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+
+    // `render_each` clears synthetic closure RenderState stacks/@once between top-level items.
+    let each_env =
+        builder(MemoryLoader::new().view("row", "@once<i>{{ item }}</i>@endonce")).build();
+    let items = Value::List(vec![Value::string("a"), Value::string("b")]);
+    assert_eq!(
+        each_env.render_each("row", items, "item", None).unwrap(),
+        "<i>a</i><i>b</i>"
+    );
 }

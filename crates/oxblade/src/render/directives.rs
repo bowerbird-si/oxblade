@@ -824,7 +824,11 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             for (key, value) in entries {
                 if span.is_none() {
                     self.sections.clear_local();
-                    self.stacks.clear_local();
+                    if self.request.render_state().is_none() {
+                        self.stacks.clear();
+                    } else {
+                        self.stacks.clear_local();
+                    }
                     self.fragments.clear();
                 }
                 eval.charge_iteration()?;
