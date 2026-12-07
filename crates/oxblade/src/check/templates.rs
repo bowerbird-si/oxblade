@@ -1756,11 +1756,11 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
             ("{!!", "!!}"),
             ("<!--", "-->"),
         ];
-        if let Some((marker, &(open, close))) = markers
-            .iter()
-            .enumerate()
-            .find(|(_, (open, _))| rest.starts_with(open))
-            && !no_closer[marker]
+        if let Some((marker, &(open, close))) = markers.iter().enumerate().find(|(_, (open, _))| {
+            // HTML markup openers in attribute values are ordinary value
+            // text. Blade echoes and comments still have their own delimiters.
+            (*open != "<!--" || attribute.is_none()) && rest.starts_with(open)
+        }) && !no_closer[marker]
         {
             if let Some(length) = rest[open.len()..].find(close) {
                 // An echo can itself be the first part of an unquoted value.
@@ -1826,4 +1826,160 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
         ranges.push((start, source.len()));
     }
     ranges
+}
+
+#[cfg(test)]
+mod attribute_tests {
+    use super::{script_attribute, script_attribute_ranges};
+
+    fn html_attribute(source: &str, offset: usize) -> Option<String> {
+        let prefix = source.get(..offset)?;
+        let mut tag = false;
+        let mut quote = None;
+        let mut attribute = None;
+        let mut chars = prefix.char_indices().peekable();
+        while let Some((index, c)) = chars.next() {
+            let rest = &prefix[index..];
+            let skipped = if rest.starts_with("{{--") {
+                Some("--}}")
+            } else if rest.starts_with("{{") {
+                Some("}}")
+            } else if rest.starts_with("{!!") {
+                Some("!!}")
+            } else if rest.starts_with("<!--") {
+                Some("-->")
+            } else {
+                None
+            };
+            if let Some(end) = skipped
+                && let Some(length) = rest.find(end)
+            {
+                while chars
+                    .peek()
+                    .is_some_and(|(next, _)| *next < index + length + end.len())
+                {
+                    chars.next();
+                }
+                continue;
+            }
+            if let Some(delimiter) = quote {
+                if c == delimiter {
+                    quote = None;
+                    attribute = None;
+                }
+                continue;
+            }
+            if c == '<'
+                && chars
+                    .peek()
+                    .is_some_and(|(_, next)| next.is_ascii_alphabetic())
+            {
+                tag = true;
+            } else if c == '>' {
+                tag = false;
+                attribute = None;
+            } else if tag && c == '=' {
+                let name = prefix[..index]
+                    .trim_end()
+                    .rsplit(|c: char| c.is_whitespace() || c == '<')
+                    .next()
+                    .unwrap_or_default();
+                attribute = Some(name.to_owned());
+                while chars.next_if(|(_, next)| next.is_whitespace()).is_some() {}
+                if let Some((_, delimiter)) = chars.next_if(|(_, next)| matches!(next, '\'' | '"'))
+                {
+                    quote = Some(delimiter);
+                } else {
+                    while chars
+                        .next_if(|(_, next)| !next.is_whitespace() && *next != '>')
+                        .is_some()
+                    {}
+                    if chars.peek().is_some() {
+                        attribute = None;
+                    }
+                }
+            }
+        }
+        attribute
+    }
+
+    fn assert_reference(source: &str) -> usize {
+        let ranges = script_attribute_ranges(source);
+        let mut count = 0;
+        for (offset, _) in source
+            .match_indices("{{ v }}")
+            .chain(source.match_indices("{{v}}"))
+        {
+            let at = ranges.partition_point(|&(_, end)| end < offset);
+            let indexed = ranges.get(at).is_some_and(|&(start, _)| start <= offset);
+            let reference =
+                html_attribute(source, offset).is_some_and(|name| script_attribute(&name));
+            assert_eq!(indexed, reference, "echo at {offset} in {source}");
+            count += 1;
+        }
+        count
+    }
+
+    #[test]
+    fn embedded_comment_opener_does_not_hide_the_next_handler() {
+        let source =
+            r#"<div title="<!--"></div><button onclick="{{ v }}">go</button><!-- footer -->"#;
+        assert_eq!(assert_reference(source), 1);
+        assert!(script_attribute_ranges(source).iter().any(|&(start, end)| {
+            (start..=end).contains(&source.find("{{ v }}").unwrap_or(source.len()))
+        }));
+    }
+
+    #[test]
+    fn indexed_script_context_matches_v034_on_generated_fragments() {
+        let pieces = [
+            "",
+            "<!--",
+            "-->",
+            "<",
+            ">",
+            "<em",
+            "<![CDATA[",
+            "plain",
+            "é",
+            "\"",
+            "'",
+        ];
+        let wrappers = [
+            ("{{ v }}", "{{ v }}"),
+            ("<!-- before {{ v }} -->", "<!-- after {{ v }} -->"),
+            (
+                "<script>let x = '{{ v }} >';</script>",
+                "<script>{{ v }}</script>",
+            ),
+            (
+                "<style>.x { content: '< {{ v }}'; }</style>",
+                "<style>{{ v }}</style>",
+            ),
+        ];
+        let mut fragments = 0;
+        let mut echoes = 0;
+        for (before, after) in wrappers {
+            for name in ["title", "onclick", "x-data", "@click", "data-meta"] {
+                for quote in ["\"", "'", ""] {
+                    for left in pieces {
+                        for right in pieces {
+                            // Keep quotes in the value (or use the other quoting form).
+                            if !quote.is_empty() && (left.contains(quote) || right.contains(quote))
+                            {
+                                continue;
+                            }
+                            let source = format!(
+                                "{before}<div {{{{v}}}} {name}={quote}a{left}{{{{v}}}}{right}z{quote} data-next=\"{{{{ v }}}}\">{{{{ v }}}}</div>{after}"
+                            );
+                            echoes += assert_reference(&source);
+                            fragments += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(fragments >= 6_000, "{fragments} fragments");
+        assert!(echoes >= 30_000, "{echoes} echoes");
+    }
 }

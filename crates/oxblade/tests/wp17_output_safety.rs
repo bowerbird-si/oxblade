@@ -484,6 +484,10 @@ fn the_checker_warns_about_an_echo_inside_a_javascript_attribute() {
             r#"<button onclick="{{ '>' }} {{ v }}"> {{ v }} </button>"#,
             2,
         ),
+        (
+            r#"<div title="<!--"></div><button onclick="{{ v }}">go</button><!-- footer -->"#,
+            1,
+        ),
     ] {
         let mut sources = SourceMap::new();
         let mut registry = TypeRegistry::default();
