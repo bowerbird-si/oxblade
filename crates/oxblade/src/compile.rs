@@ -93,9 +93,9 @@ impl Program {
         let parsed = parser::parse_prepared(file, source, tokens, errors, echo, structural);
         let eligibility = structural
             .then(|| lexer::structural_eligibility(source, tokens, directives, echo.memo));
-        let framed = eligibility
-            .as_ref()
-            .and_then(|sites| structural::framed_tokens(sites, tokens, &parsed.0.template.nodes));
+        let framed = eligibility.as_ref().and_then(|sites| {
+            structural::framed_tokens(source, sites, tokens, &parsed.0.template.nodes)
+        });
         let mut program = Self::from_parsed(source, directives, tokens, parsed, eligibility)?;
         if let Some(tokens) = framed {
             let mut parsed = parser::parse_prepared(file, source, &tokens, Vec::new(), echo, true);

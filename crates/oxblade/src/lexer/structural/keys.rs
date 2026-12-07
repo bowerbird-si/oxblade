@@ -75,19 +75,16 @@ pub(super) fn project(
             result.loop_hooks[base + token] = true;
         } else if tokens[token].kind == TokenKind::Text
             && let Some(spelling) = source.get(edit.matched.clone())
-            && let Some(prior) = previous
-                .get_mut(&(spelling, edit.kind))
-                .and_then(|sites| sites.pop_front())
             && let Some(end) = input
                 .original_byte(edit.matched.end - 1)
                 .map(|at| origin + at + 1)
             && end <= tokens[token].span.end as usize
+            && let Some(prior) = previous
+                .get_mut(&(spelling, edit.kind))
+                .and_then(|sites| sites.pop_front())
         {
             // The new PHP prefix prevents Blade's replacement cursor from
             // claiming the identical, earlier word-adjacent spelling.
-            let end = end
-                + super::super::newline_len(source.get(edit.matched.end..).unwrap_or_default())
-                    .min(tokens[token].span.end as usize - end);
             result.loop_moves.push(LoopMove {
                 original: base + prior,
                 text: base + token,

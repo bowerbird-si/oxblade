@@ -15,6 +15,7 @@ use crate::{
 // statement pass. Use the planner's same matches to compile the active
 // boundaries, leaving the stock program available for frames-off requests.
 pub(super) fn framed_tokens(
+    source: &str,
     eligibility: &StructuralEligibility,
     tokens: &[Token],
     nodes: &[Node],
@@ -58,12 +59,26 @@ pub(super) fn framed_tokens(
         if pair[0] != pair[1] || pair[0].is_some_and(|i| !boundaries[i].1) {
             continue;
         }
-        originals.insert(moved.original);
         let mut token = tokens[moved.original].clone();
         if let TokenKind::Directive(_, Some(body)) = &mut token.kind {
-            body.start = moved.destination.start + (body.start - token.span.start);
-            body.end = moved.destination.start + (body.end - token.span.start);
+            let Some(slice) =
+                source.get(moved.destination.start as usize..moved.destination.end as usize)
+            else {
+                continue;
+            };
+            let Some(open) = slice.find('(') else {
+                continue;
+            };
+            let Some(close) = slice.rfind(')') else {
+                continue;
+            };
+            if open >= close {
+                continue;
+            }
+            body.start = moved.destination.start + open as u32 + 1;
+            body.end = moved.destination.start + close as u32;
         }
+        originals.insert(moved.original);
         token.span = moved.destination;
         token.consumes_newline = true;
         destinations.entry(moved.text).or_default().push(token);

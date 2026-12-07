@@ -183,6 +183,17 @@ fn every_limit_diagnostic_round_trips() {
         let located = format!("{} at path:with:colons:1:2", error.message);
         assert_eq!(classify(&located), Some(diagnostic.kind()));
     }
+    let span = Span::new(crate::span::FileId(0), 0, 1);
+    for (error, expected) in [
+        (echo_source_limit(span), LimitKind::SourceSize),
+        (mount_ordinal_limit(span), LimitKind::SourceSize),
+        (structural_loop_limit(span), LimitKind::Iterations),
+    ] {
+        assert_eq!(error.kind, ErrorKind::Limit);
+        assert_eq!(error.limit_kind(), Some(expected));
+        let located = format!("{} at path:with:colons:1:2", error.message);
+        assert_eq!(classify(&located), Some(expected));
+    }
 }
 
 #[cfg(test)]

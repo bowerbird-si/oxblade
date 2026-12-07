@@ -1406,3 +1406,99 @@ fn response_keys_reuse_the_same_transformed_echo_as_the_stock_program() -> Resul
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     Ok(())
 }
+
+#[test]
+fn relocated_loop_directives_consume_at_most_one_newline_and_keep_clean_spans() -> Result<()> {
+    let cases = [
+        (
+            "@foreach(i in [1])X@endforeach| @endforeach\n\nZ",
+            "X@endforeach| \nZ",
+            "@endforeach",
+        ),
+        (
+            "@foreach(i in [1])X@endforeach| @endforeach\r\n\r\nZ",
+            "X@endforeach| \r\nZ",
+            "@endforeach",
+        ),
+        (
+            "X@while(true)| @while(true)\n\nY @break @endwhile",
+            "X@while(true)| \nY ",
+            "@while(true)",
+        ),
+        (
+            "<div>@forelse(i in [])X@empty| @empty\n\nZ @endforelse</div>",
+            "<div>\nZ </div>",
+            "@empty",
+        ),
+    ];
+    for (template, expected, expected_slice) in cases {
+        let env = Environment::builder(MemoryLoader::new().view("page", template))
+            .structural_instrumentation(registration())?
+            .build();
+        let spans = Arc::new(Mutex::new(Vec::new()));
+        let out = env.response_layers(
+            "page",
+            [],
+            &request(flags().observe({
+                let spans = spans.clone();
+                move |event| {
+                    if let StructuralEvent::Loop { span, .. } = event {
+                        spans.lock().unwrap().push(span);
+                    }
+                }
+            })),
+            None,
+        )?;
+        assert_eq!(out, expected, "output mismatch for {template:?}");
+        let observed = spans.lock().unwrap();
+        assert!(
+            !observed.is_empty(),
+            "expected loop events for {template:?}"
+        );
+        for span in observed.iter() {
+            let text = &template[span.start as usize..span.end as usize];
+            assert!(
+                !text.ends_with('\n') && !text.ends_with('\r'),
+                "loop event span included trailing newline: {text:?} for {template:?}"
+            );
+        }
+        assert!(
+            observed
+                .iter()
+                .any(|span| &template[span.start as usize..span.end as usize] == expected_slice),
+            "expected relocated span {expected_slice:?} in {observed:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn relocated_loop_opener_with_comment_bearing_prior_does_not_overshoot_destination() -> Result<()> {
+    let long_a = "a".repeat(120);
+    let long_b = "b".repeat(120);
+    let false_cases = [
+        format!(
+            "X@while('{{{{--{long_a}--}}}}' == 'x') X@while('' == 'x') <script>@while('{{{{--{long_b}--}}}}' == 'x')</script> @while('' == 'x')Y @break @endwhile @endwhile"
+        ),
+        "X@while('{{--a--}}' == 'x') X@while('' == 'x') <script>@while('{{--b--}}' == 'x')</script> @while('' == 'x')Y @break @endwhile @endwhile".to_owned(),
+    ];
+    for template in false_cases {
+        let env = Environment::builder(MemoryLoader::new().view("page", template.as_str()))
+            .structural_instrumentation(registration())?
+            .build();
+        let on = env.response_layers("page", [], &request(flags()), None)?;
+        assert!(
+            on.contains("X@while("),
+            "frames-on failed for {template:?}: {on:?}"
+        );
+    }
+    let true_case = format!(
+        "X@while('{{{{--{long_a}--}}}}' == '') X@while('' == '') <script>@while('{{{{--{long_b}--}}}}' == '')</script> @while('' == '')Y @break(2) @endwhile @endwhile"
+    );
+    let env = Environment::builder(MemoryLoader::new().view("page", true_case.as_str()))
+        .structural_instrumentation(registration())?
+        .build();
+    let on = env.response_layers("page", [], &request(flags()), None)?;
+    assert!(on.ends_with("Y "), "unexpected true-case output: {on:?}");
+    Ok(())
+}
