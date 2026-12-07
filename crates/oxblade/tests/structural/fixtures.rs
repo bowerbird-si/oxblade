@@ -81,6 +81,26 @@ pub const FIXTURES: &[(&str, &str, &str)] = &[
         "<b title=\"X \">Y</b>",
     ),
     (
+        "attribute-balance-if-double",
+        r#"@if(true)<a title="@label(')@if(true)')"> OK </a> @endif"#,
+        r#"<a title="@label(')@if(true)')"> OK </a> »"#,
+    ),
+    (
+        "attribute-balance-if-single",
+        r#"@if(true)<a title='@label(")@if(true)")'> OK </a> @endif"#,
+        r#"<a title='@label(")@if(true)")'> OK </a> »"#,
+    ),
+    (
+        "attribute-balance-unless-double",
+        r#"@unless(false)<a title="@label(')@unless(false)')"> OK </a> @endunless"#,
+        r#"<a title="@label(')@unless(false)')"> OK </a> »"#,
+    ),
+    (
+        "attribute-balance-unless-single",
+        r#"@unless(false)<a title='@label(")@unless(false)")'> OK </a> @endunless"#,
+        r#"<a title='@label(")@unless(false)")'> OK </a> »"#,
+    ),
+    (
         "tag-split",
         "<b
 @if(true)title='X' @endif>Y</b>",

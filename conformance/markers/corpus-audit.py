@@ -68,7 +68,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     rows = list(views())
     counts, excluded_by_group = Counter(), Counter()
-    failures, excluded, captured = [], [], []
+    failures, excluded, captured, native_errors = [], [], [], []
     project_counts, capture_counts = Counter(), Counter()
     for i in range(0, len(rows), 256):
         batch = rows[i:i + 256]
@@ -81,6 +81,10 @@ def main():
             counts[group] += 1
             project_counts[group, project] += 1
             result = json.loads(output)
+            if "native_precompiler_error" in result:
+                native_errors.append(dict(group=group, project=project, path=path, **result))
+                project_counts[group, project] -= 1
+                continue
             if "error" in result:
                 failures.append((group, project, path, result))
                 continue
@@ -102,21 +106,24 @@ def main():
         print(f"{group} total={n} excluded={excluded_by_group[group]}")
     for (group, project), n in sorted(project_counts.items()):
         count = capture_counts[group, project]
-        print(f"capture {group}/{project} {count}/{n} ({count/n:.4%})")
+        print(f"capture {group}/{project} {count}/{n} ({count/max(n, 1):.4%})")
     for group, project in sorted(project_counts):
         if group != "pinned":
             continue
         evidence = livewire_evidence(project, (text for g, p, _, text in rows if g == group and p == project))
         if evidence:
             n, count = project_counts[group, project], capture_counts[group, project]
-            print(f"capture livewire/{project} {count}/{n} ({count/n:.4%}) [{evidence}]")
+            print(f"capture livewire/{project} {count}/{n} ({count/max(n, 1):.4%}) [{evidence}]")
     for fname, evidence in [("corpus-exclusions.jsonl", excluded), ("corpus-failures.jsonl", failures),
-                            ("corpus-capture-exclusions.jsonl", captured)]:
+                            ("corpus-capture-exclusions.jsonl", captured),
+                            ("corpus-native-errors.jsonl", native_errors)]:
         with (OUT / fname).open("w") as out:
             for row in evidence:
                 print(json.dumps(row, ensure_ascii=False), file=out)
-    print(f"total={len(rows)} excluded={len(excluded)} rate={len(excluded)/len(rows):.4%} errors={len(failures)}")
-    if len(excluded) / len(rows) > 0.005:
+    rate = len(excluded) / (len(rows) - len(native_errors))
+    print(f"total={len(rows)} excluded={len(excluded)} rate={rate:.4%} errors={len(failures)}"
+          f" native_precompiler_errors={len(native_errors)}")
+    if rate > 0.005:
         print("STOP: corpus exclusion rate exceeds 0.5%")
         return 5
     return bool(failures)

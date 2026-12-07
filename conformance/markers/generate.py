@@ -71,6 +71,11 @@ def argument_site_rows():
                     source = context.format(probe)
                     yield "directive-argument-site", source, source
 
+    for name in ("break", "continue"):
+        for args in ("02", "002", "  \t002 \n", "-02", " -002 ", "+02", "0001", "0000", "-0", "99999999999999999999"):
+            source = f"@{name}({args})"
+            yield "exit-literal-depth", source, source
+
 
 def directive_argument_rows():
     from argument_fixtures import ARGUMENTS, AFTER, AFTER_CLOSER, NON_PORTABLE
@@ -169,6 +174,14 @@ def overlap_rows():
                 yield "overlap-newline", row, row
 
 
+def round12_rows():
+    for opening, closing in [("@if(true)", "@endif"), ("@unless(false)", "@endunless")]:
+        for quote, argument in [('"', "'"), ("'", '"')]:
+            source = f"{opening}<a title={quote}@label({argument}){opening}{argument}){quote}> OK </a> {closing}"
+            yield "attribute-balance-order", source, source
+    source = "@unknown('" + "x" * 32768 + "@endif')|"
+    yield "pcre-limit", source, source
+
 def rows_for(seed, n):
     if seed == "names":
         return list(directive_name_rows())
@@ -177,7 +190,7 @@ def rows_for(seed, n):
     if seed == "arguments":
         return list(directive_argument_rows())
     if seed == "overlaps":
-        return list(overlap_rows())
+        return list(overlap_rows()) + list(round12_rows())
     return list(generate(int(seed), n))
 
 def generate(seed, n):
@@ -357,9 +370,13 @@ def oracle(rows, *, markers=True, strip=False, full=False):
         id_, result = line.split(" ", 1)
         if id_ != f"i{i}":
             raise SystemExit(f"invalid or out-of-order oracle line {line!r}")
-        if result.startswith("ERROR "):
-            error, count = result.rsplit(" calls=", 1)
-            yield dict(rust=rs, native=None, error=error, calls=int(count), **{"class": cls})
+        if result.startswith(("ERROR ", "PRECOMPILER_ERROR ")):
+            category, rest = result.split(" ", 1)
+            error, count = rest.rsplit(" calls=", 1)
+            row = dict(rust=rs, native=None, error=error, calls=int(count), **{"class": cls})
+            if category == "PRECOMPILER_ERROR":
+                row["native_precompiler_error"] = error
+            yield row
             continue
         output, count = result.rsplit(" calls=", 1)
         assert count == "0", f"unexpected callback {line}"
@@ -370,7 +387,7 @@ def oracle(rows, *, markers=True, strip=False, full=False):
             html = html.replace("$a<!$b", "a<!b")
         yield dict(rust=rs, native=html, calls=int(count), **{"class": cls})
 
-def record(rows, excluded, *, start=0, full=False):
+def record(rows, excluded, *, native_errors=frozenset(), start=0, full=False):
     for i in range(0, len(rows), 2048):
         batch = rows[i:i + 2048]
         for j, (stock, original, marked) in enumerate(zip(
@@ -378,6 +395,13 @@ def record(rows, excluded, *, start=0, full=False):
             oracle(batch, strip=True, full=full), strict=True,
         )):
             index = start + i + j
+            precompiler_error = original.get("native_precompiler_error")
+            assert "native_precompiler_error" not in stock, "markers-off precompiler ran"
+            assert precompiler_error == marked.get("native_precompiler_error"), (index, precompiler_error, marked)
+            assert bool(precompiler_error) == (index in native_errors), (index, precompiler_error)
+            if precompiler_error:
+                yield {**original, "stock": stock["native"], "full": full}, False, False
+                continue
             changed = (stock["native"], normalize_error(stock.get("error")), stock["calls"]) != (
                 marked["native"], normalize_error(marked.get("error")), marked["calls"]
             )
@@ -394,12 +418,14 @@ if __name__ == "__main__":
     output = OUT / f"native-{seed}-{n}.jsonl"
     exclusion_path = OUT / f"trace-{seed}-{n}-exclusions.jsonl"
     excluded = {json.loads(line)["row"] for line in exclusion_path.read_text().splitlines()}
+    native_error_path = OUT / f"trace-{seed}-{n}-native-errors.jsonl"
+    native_errors = {json.loads(line)["row"] for line in native_error_path.read_text().splitlines()}
     changed = disagreements = 0
     with output.open("w") as file:
-        for row, strip_changed, disagreement in record(rows, excluded, full=seed == "arguments"):
+        for row, strip_changed, disagreement in record(rows, excluded, native_errors=native_errors, full=seed == "arguments"):
             changed += strip_changed
             disagreements += disagreement
             file.write(json.dumps(row) + "\n")
     print(output, collections.Counter(cls for cls, _, _ in rows))
-    print(f"native_strip_changes={changed} cross_check_disagreements={disagreements}")
+    print(f"native_strip_changes={changed} cross_check_disagreements={disagreements} native_precompiler_errors={len(native_errors)}")
     assert disagreements == 0

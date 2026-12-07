@@ -32,8 +32,12 @@ results = trace.stdout.splitlines()
 assert len(results) == count, (len(results), count, trace.stderr)
 families = Counter()
 excluded = []
+native_errors = []
 for i, ((family, rust, php), result) in enumerate(zip(rows, results, strict=True)):
     sequence = json.loads(result)
+    if isinstance(sequence, dict) and "native_precompiler_error" in sequence:
+        native_errors.append(dict(row=i, family=family, rust=rust, php=php, **sequence))
+        continue
     if isinstance(sequence, dict):
         raise RuntimeError(f"unclassified row {i}: {sequence}")
     if sequence is not None:
@@ -41,7 +45,7 @@ for i, ((family, rust, php), result) in enumerate(zip(rows, results, strict=True
         excluded.append(dict(row=i, family=family, rust=rust, php=php,
                              before=sequence[0], after=sequence[1]))
 rate = len(excluded) / count
-print(f"seed={seed} generated={count} excluded={len(excluded)} rate={rate:.4%} eligible={count-len(excluded)}")
+print(f"seed={seed} generated={count} excluded={len(excluded)} rate={rate:.4%} eligible={count-len(excluded)-len(native_errors)} native_precompiler_errors={len(native_errors)}")
 print("exclusions by family:", dict(families))
 rng = random.Random(int(seed) if seed.isdigit() else seed)
 sample = []
@@ -55,6 +59,9 @@ if len(sample) < 20:
 (OUT / f"trace-{seed}-{count}-sample.json").write_text(json.dumps(sample, indent=2) + "\n")
 with (OUT / f"trace-{seed}-{count}-exclusions.jsonl").open("w") as out:
     for row in excluded:
+        out.write(json.dumps(row) + "\n")
+with (OUT / f"trace-{seed}-{count}-native-errors.jsonl").open("w") as out:
+    for row in native_errors:
         out.write(json.dumps(row) + "\n")
 generated = Counter(family for family, _, _ in rows)
 for family in sorted(generated):

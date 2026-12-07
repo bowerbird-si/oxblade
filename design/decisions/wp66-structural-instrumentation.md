@@ -649,13 +649,21 @@ No callback runs and there is no output.
   probe once. Oxblade reports its markers-off compile error with zero calls.
 
 Here `«` and `»` stand for the full native marker comments. Match native
-marker bytes outside the two exclusions when the stock bytes already
-match. Keep existing Oxblade stock behavior and report baseline mismatches
-separately. The stock lexer correction is tracked in [#119][stock-lexer].
-With unlimited budgets, stripping
-generated markers must recover the original bytes, callback trace and
-non-budget errors. Restore a newline only when the marker-injected PHP close
-newly consumed it as defined by `T_CLOSE_TAG`. A normal Blade directive close
+marker bytes outside the token and capture exclusions when the stock bytes
+already match and the native precompiler succeeds. Keep existing Oxblade
+stock behavior and report baseline mismatches separately. The stock lexer
+correction is tracked in [#119][stock-lexer].
+
+Livewire can also fail to compile the replacement regex for a directive
+argument beyond PCRE's pattern-size limits. Oxblade deliberately keeps
+rendering and emits the markers without imposing that limit. Rows where
+the native precompiler errors are counted separately from token exclusions
+and skipped for native byte parity and the native strip cross-check.
+
+With unlimited budgets, stripping generated markers must recover the
+original bytes, callback trace and non-budget errors. Restore a newline
+only when the marker-injected PHP close newly consumed it as defined by
+`T_CLOSE_TAG`. A normal Blade directive close
 that already consumed that same newline does not trigger restoration. Apply
 the rule after Blade comments disappear, including when a removed comment
 joins a CR and LF. Each view applies native `ltrim` to its actual output,

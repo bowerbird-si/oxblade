@@ -4,6 +4,7 @@ if (!$autoload || !is_file($autoload)) {
     throw new LogicException('Set OXBLADE_LIVEWIRE_AUTOLOAD to the pinned Composer autoloader');
 }
 require $autoload;
+require_once __DIR__.'/precompiler-error.php';
 
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\View\Compilers\BladeCompiler;
@@ -476,6 +477,25 @@ if (defined('OXBLADE_TRACE_LIBRARY')) {
     return;
 }
 
+// Promote PCRE compilation warnings so the standalone oracle can identify
+// the same failures as the mounted app's exception handler.
+set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+    if (str_starts_with($message, 'preg_match(): Compilation failed:')) {
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    }
+    return false;
+});
+
+function nativePrecompilerResult(Closure $run): ?string
+{
+    try {
+        $run();
+        return null;
+    } catch (Throwable $e) {
+        return nativePrecompilerError($e) ?? throw $e;
+    }
+}
+
 if (($argv[1] ?? '') === 'precision') {
     // Compare the explicit simulation entry point against the real registered
     // hook in an otherwise stock Blade compiler. Capture precompiled source
@@ -499,8 +519,15 @@ if (($argv[1] ?? '') === 'precision') {
 
     while (($line = fgets(STDIN)) !== false) {
         $source = '<main>'.json_decode($line, true, flags: JSON_THROW_ON_ERROR).'</main>';
-        $marked->compileString($source);
-        $native->compileString($source);
+        $simulatedError = nativePrecompilerResult(fn () => $marked->compileString($source));
+        $nativeError = nativePrecompilerResult(fn () => $native->compileString($source));
+        if ($simulatedError !== null || $nativeError !== null) {
+            echo json_encode($simulatedError === $nativeError
+                ? ['native_precompiler_error' => $nativeError]
+                : ['simulation_error' => $simulatedError, 'native_error' => $nativeError],
+                JSON_THROW_ON_ERROR), PHP_EOL;
+            continue;
+        }
         echo json_encode($simulated === $nativeBytes ? null : [
             'simulation' => $simulated, 'native' => $nativeBytes,
         ], JSON_THROW_ON_ERROR), PHP_EOL;
@@ -513,8 +540,9 @@ if (($argv[1] ?? '') === 'names') {
         $source = '<main>'.json_decode($line, true, flags: JSON_THROW_ON_ERROR).'</main>';
         $plain->compileString($source);
         $prepared = $plain->prepared;
-        MarkerPrecompiler::simulate($prepared);
-        echo json_encode([$prepared, MarkerPrecompiler::$edits], JSON_THROW_ON_ERROR), PHP_EOL;
+        $error = nativePrecompilerResult(fn () => MarkerPrecompiler::simulate($prepared));
+        echo json_encode($error === null ? [$prepared, MarkerPrecompiler::$edits]
+            : ['native_precompiler_error' => $error], JSON_THROW_ON_ERROR), PHP_EOL;
     }
     exit;
 }
@@ -533,6 +561,8 @@ while (($line = fgets(STDIN)) !== false) {
             : $difference;
         echo json_encode($result, JSON_THROW_ON_ERROR), PHP_EOL;
     } catch (Throwable $e) {
-        echo json_encode(['error' => $e->getMessage()], JSON_THROW_ON_ERROR), PHP_EOL;
+        $nativeError = nativePrecompilerError($e);
+        echo json_encode($nativeError === null ? ['error' => $e->getMessage()]
+            : ['native_precompiler_error' => $nativeError], JSON_THROW_ON_ERROR), PHP_EOL;
     }
 }

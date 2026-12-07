@@ -154,8 +154,8 @@ fn project_segment(
         relocated.push(moved);
     }
 
-    let outside = outside_tags(&tag_text, &statements);
-    let edits = precompiler::edits(&text, &statements, &outside, table);
+    let sites = statement_sites(&tag_text, &statements);
+    let edits = precompiler::edits(&text, &statements, &sites, table);
     let mut last_close = None;
     for edit in edits.sites() {
         let kind = edit.kind;
@@ -254,7 +254,7 @@ fn source_byte(tokens: &[Token], offsets: &[usize], at: usize) -> Span {
     Span::new(span.file, at, at + 1)
 }
 
-fn outside_tags(text: &[u8], statements: &[Statement]) -> Vec<bool> {
+fn statement_sites(text: &[u8], statements: &[Statement]) -> Vec<precompiler::Site> {
     let ignored = ignored_ranges(text);
     let mut ranges = ignored.iter().peekable();
     let mut tag = TagInterior::default();
@@ -269,10 +269,16 @@ fn outside_tags(text: &[u8], statements: &[Statement]) -> Vec<bool> {
                 tag.scan(text, at);
             }
             cursor = statement.head;
-            !tag.open
-                && !ranges
-                    .peek()
-                    .is_some_and(|(start, _)| *start <= statement.head)
+            if ranges
+                .peek()
+                .is_some_and(|(start, _)| *start <= statement.head)
+            {
+                precompiler::Site::Ignored
+            } else if tag.open {
+                precompiler::Site::Attribute
+            } else {
+                precompiler::Site::Outside
+            }
         })
         .collect()
 }
@@ -424,7 +430,7 @@ fn tag_candidate(tail: &[u8]) -> bool {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a directive-name site batch recorded from Livewire 4.4.11"]
+#[ignore = "requires a site batch recorded from Livewire 4.4.11"]
 fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
     use std::{
         env,
@@ -437,12 +443,18 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
     table.register_condition("disk");
     let mut total = 0;
     let mut differences = 0;
+    let mut native_precompiler_errors = 0;
     for line in BufReader::new(File::open(path)?).lines() {
-        let (source, expected): (String, Vec<serde_json::Value>) = serde_json::from_str(&line?)?;
+        let row: serde_json::Value = serde_json::from_str(&line?)?;
+        if row["native_precompiler_error"].is_string() {
+            native_precompiler_errors += 1;
+            continue;
+        }
+        let (source, expected): (String, Vec<serde_json::Value>) = serde_json::from_value(row)?;
         let text = source.as_bytes();
         let statements = precompiler::discover(text);
-        let outside = outside_tags(text, &statements);
-        let edits = precompiler::edits(text, &statements, &outside, &table);
+        let sites = statement_sites(text, &statements);
+        let edits = precompiler::edits(text, &statements, &sites, &table);
         let actual: Vec<_> = edits
             .applied
             .iter()
@@ -473,7 +485,9 @@ fn native_precompiler_sites_batch() -> Result<(), Box<dyn std::error::Error>> {
         total += 1;
     }
     assert!(total > 0);
-    println!("directive_name_site_rows={total} differences={differences}");
+    println!(
+        "edit_ledger_rows={total} differences={differences} native_precompiler_errors={native_precompiler_errors}"
+    );
     assert_eq!(differences, 0);
     Ok(())
 }

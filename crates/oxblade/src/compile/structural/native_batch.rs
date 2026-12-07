@@ -189,6 +189,18 @@ fn directive_arguments_follow_executed_boundaries() -> crate::error::Result<()> 
 }
 
 #[test]
+fn argument_beyond_pcre_limits_still_renders_markers() -> crate::error::Result<()> {
+    let literal = format!("@unknown('{}@endif')", "x".repeat(32 * 1024));
+    let comparison = compare(&format!("<main>{literal}|</main>"))?;
+    assert!(comparison.invariant);
+    assert_eq!(
+        comparison.actual?,
+        format!("<main>{literal}{CLOSE}|</main>")
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a batch recorded from Livewire 4.4.11"]
 fn native_marker_batch() -> Result<(), Box<dyn std::error::Error>> {
     let path = env::var("OXBLADE_NATIVE_MARKER_BATCH")?;
@@ -198,6 +210,7 @@ fn native_marker_batch() -> Result<(), Box<dyn std::error::Error>> {
     let mut differences = 0;
     let mut invariant_failures = 0;
     let mut native_stock_errors = 0;
+    let mut native_precompiler_errors = 0;
     let mut stock_mismatches = BTreeMap::<String, usize>::new();
     let mut eligible_stock_mismatches = BTreeMap::<String, usize>::new();
     let excluded_path = env::var("OXBLADE_NATIVE_MARKER_EXCLUSIONS")?;
@@ -222,6 +235,11 @@ fn native_marker_batch() -> Result<(), Box<dyn std::error::Error>> {
         } = compare(&full)?;
         generated += 1;
         invariant_failures += usize::from(!invariant);
+        if row["native_precompiler_error"].is_string() {
+            assert!(!exclusions.contains_key(&(index as u64)));
+            native_precompiler_errors += 1;
+            continue;
+        }
         let family = row["class"].as_str().ok_or("family")?;
         let native_stock = row.get("stock").ok_or("missing native stock result")?;
         let full_render = row["full"].as_bool().unwrap_or(false);
@@ -274,11 +292,12 @@ fn native_marker_batch() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     assert_eq!(excluded, exclusions.len());
-    let eligible = generated - excluded;
+    let eligible = generated - excluded - native_precompiler_errors;
     println!(
         "generated={generated} eligible={eligible} compared={compared} excluded={excluded} differences={differences}"
     );
     println!("native stock errors (token-excluded): {native_stock_errors}");
+    println!("native precompiler errors (outside parity): {native_precompiler_errors}");
     println!("stock mismatches: {stock_mismatches:?}");
     println!("eligible stock mismatches: {eligible_stock_mismatches:?}");
     println!("invariant_failures={invariant_failures}");

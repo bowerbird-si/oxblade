@@ -4,6 +4,7 @@ if (!$autoload || !is_file($autoload)) {
     throw new LogicException('Set OXBLADE_LIVEWIRE_AUTOLOAD to the pinned Composer autoloader');
 }
 require $autoload;
+require_once __DIR__.'/precompiler-error.php';
 if (
     Composer\InstalledVersions::getReference('livewire/livewire') !== '53f6c77b796cd7eb310300875afa877cfdf86bf5'
     || Composer\InstalledVersions::getPrettyVersion('laravel/framework') !== 'v13.39.0'
@@ -118,7 +119,9 @@ foreach (json_decode(stream_get_contents(STDIN), true) as $key => $source) {
             : substr($html, $afterRootAttributes, -7);
         echo $key, ' ', json_encode($output), ' calls=', MarkerProbe::$calls, PHP_EOL;
     } catch (Throwable $e) {
-        echo $key, ' ERROR ', $e->getMessage(), ' calls=', MarkerProbe::$calls, PHP_EOL;
+        $nativeError = nativePrecompilerError($e);
+        echo $key, $nativeError !== null ? ' PRECOMPILER_ERROR ' : ' ERROR ',
+            $nativeError ?? $e->getMessage(), ' calls=', MarkerProbe::$calls, PHP_EOL;
     }
 }
 foreach (glob($dir.'/*') as $file) if (is_file($file)) unlink($file);

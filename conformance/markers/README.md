@@ -45,6 +45,11 @@ and restoring any new marker-boundary newline consumption. The strip runs at
 each view's output boundary, reapplying Laravel's normal leading trim. Authored
 marker-shaped comments are left alone. A strip difference without an exclusion fails the run. The Rust test checks
 the oxblade strip invariant before applying any differential exclusion.
+A native precompiler error (such as PCRE rejecting a 32 KiB literal argument)
+is counted separately and excluded from native parity, the edit-ledger
+comparison, and the native strip cross-check. The mounted and tracing
+oracles must agree on which rows fail in the precompiler. Oxblade still
+runs its own strip invariant on those rows.
 The Rust planner and the PHP trace record the same edit ledger, in application
 order. Each record includes the authored match and splice, the ranges immediately
 before and after the edit, the replacement bytes, and whether the edit ends with

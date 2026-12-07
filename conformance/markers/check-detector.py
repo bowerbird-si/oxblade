@@ -3,7 +3,7 @@ import json
 import os
 import subprocess
 
-from generate import HERE, record
+from generate import HERE, record, round12_rows
 
 CASES = [
     ("X@if(false){{ $probe() }}|@if(false)Z @endif", True),
@@ -82,6 +82,10 @@ cases = {
     "class-lf": "@class(['@endif'])\n|",
 }
 
+for index, (_, source, _) in enumerate(round12_rows()):
+    if index < 4:
+        cases[f"attribute-balance-{index}"] = source
+
 def recorded(mode, strip=""):
     result = {}
     for line in invoke("native.php", json.dumps(cases), MARKERS=mode,
@@ -123,6 +127,10 @@ assert native["class-lf"] == 'class="@endif"'+CLOSE+"|"
 assert old["class-lf"] == 'class="@endif"\n|'
 for case in ("overlap", "overlap-inner-only", "class-lf"):
     assert old[case] == stripped[case]
+for index in range(4):
+    name = f"attribute-balance-{index}"
+    assert native[name] == old[name] + CLOSE
+    assert stripped[name] == old[name]
 for name in ["Break", "BREAK", "bReAk", "bREAK", "BReAk", "brEAK",
              "Continue", "CONTINUE", "cOnTiNuE", "cONTINUE", "COnTiNuE", "coNTINUE"]:
     # Blade executes the exit case-insensitively. Livewire does not add its
@@ -164,3 +172,12 @@ error = "@if(false)X @endifZZ"
 [(row, changed, disagreement)] = record([("same-error", error, error)], set())
 assert row["stock"] is None and row["native"] is None and not changed and not disagreement, row
 print("matching oracle errors compare equal despite different temporary paths")
+
+long_argument = list(round12_rows())[-1]
+trace = invoke("trace.php", json.dumps(long_argument[2]) + "\n")
+error = json.loads(trace)["native_precompiler_error"]
+assert "regular expression is too large" in error, error
+[(row, changed, disagreement)] = record([long_argument], set(), native_errors={0})
+assert row["native_precompiler_error"] == error and row["stock"] == long_argument[2]
+assert not changed and not disagreement
+print("32 KiB literal: native precompiler error counted separately from token and strip changes")
