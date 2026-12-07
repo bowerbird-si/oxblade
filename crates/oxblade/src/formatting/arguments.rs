@@ -301,7 +301,7 @@ pub(super) fn string<'s>(value: &'s Value<'_>) -> Option<&'s str> {
     match value {
         Value::Str(value) | Value::Html(value) => Some(value),
         Value::Json(Json::String(value)) => Some(value),
-        _ => None,
+        value => value.html_str(),
     }
 }
 

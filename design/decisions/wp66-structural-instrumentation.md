@@ -958,6 +958,7 @@ fixture covers the framework and adapter conversions.
 | --- | --- |
 | `crates/oxblade-laravel/src/engine.rs <Engine for BladeEngine>::render` | Framework engine, clean except for the exact claimed recorded response |
 | `crates/oxblade-laravel/src/engine.rs <PaginationRuntime for RenderContext>::render_links` | Clean value |
+| `crates/oxblade-laravel/src/engine.rs <PaginationRuntime for RenderContext>::render_links_value` | Marked HTML value when outer render is marked, clean value otherwise |
 | `crates/oxblade-laravel/src/engine.rs markdown_mail` | Setup or non-template output |
 | `crates/oxblade-laravel/src/nested.rs <Engine for RegisteredBlade>::render` | Delegates to the framework engine |
 | `crates/oxblade-laravel/src/nested.rs render_region_marked_with_request` | Typed selected-region emitter |
@@ -971,6 +972,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade-laravel/src/nested.rs render_view_with_request` | Clean value |
 | `crates/oxblade-laravel/src/nested.rs render_view_with_request_and_values` | Clean value |
 | `crates/oxblade-laravel/src/pagination/integration.rs PaginationRuntime::render_links` | Clean value |
+| `crates/oxblade-laravel/src/pagination/integration.rs PaginationRuntime::render_links_value` | Marked HTML value when outer render is marked, clean value otherwise |
 | `crates/oxblade-laravel/src/recipe.rs into_response_with_extension` | Explicit response with an invocation-local attachment |
 | `crates/oxblade-laravel/src/recipe.rs <IntoResponse for RecordedView>::into_response` | Explicit response boundary |
 | `crates/oxblade-laravel/src/recipe.rs render` | Clean value |
@@ -995,6 +997,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/engine.rs render_fragments` | Clean value |
 | `crates/oxblade/src/engine.rs render_json` | Clean value |
 | `crates/oxblade/src/engine.rs render_layers_without_bound_region_selections` | Clean value |
+| `crates/oxblade/src/engine.rs render_marked_layers_without_bound_region_selections` | Typed nested view emitter (markers only, no smart-key frames or bound region selections) |
 | `crates/oxblade/src/engine.rs render_layers` | Clean value |
 | `crates/oxblade/src/engine.rs render_marked_layers` | Typed view emitter |
 | `crates/oxblade/src/engine.rs render_state` | Setup or non-template output |

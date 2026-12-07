@@ -604,6 +604,9 @@ pub(super) fn transliterate_strict<'a>(
             .and_then(|()| callback.call(&[Value::string(text.to_owned())]))
             .and_then(|value| match value {
                 Value::Str(value) | Value::Html(value) => Ok(value.into_owned()),
+                value if value.is_marked_html() => {
+                    Ok(value.html_str().unwrap_or_default().to_owned())
+                }
                 value => {
                     let text = string(&value).ok_or_else(|| {
                         render_error("transliterate_strict closure must return a string")

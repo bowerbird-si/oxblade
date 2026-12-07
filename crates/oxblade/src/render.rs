@@ -334,6 +334,17 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         Ok(self)
     }
 
+    pub(crate) fn markers_only_mode(mut self) -> Self {
+        self.marker_config = self.env.directives.compile_config.markers().filter(|_| {
+            !self.env.plain_text
+                && self
+                    .request
+                    .extension::<crate::extend::StructuralRender>()
+                    .is_some_and(|flags| flags.writes_markers())
+        });
+        self
+    }
+
     pub(crate) fn render(
         self,
         name: &str,
@@ -1467,6 +1478,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     fn echo(&mut self, out: &mut Buffer, kind: EchoKind, value: &Value<'a>) -> Result<()> {
         if self.marker_config.is_some()
             && let Some((content, ledger)) = components::extract_marked_slot(value)
+                .or_else(|| marked::extract_marked_html(value))
         {
             ledger.charge_copy_work(&self.budget)?;
             let clean = content.len();

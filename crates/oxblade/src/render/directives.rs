@@ -953,10 +953,10 @@ pub(super) fn css_value<'a>(
         return Ok(String::new());
     }
     let entries = if value.as_str().is_some()
+        || value.html_str().is_some()
         || matches!(
             value,
-            Value::Html(_)
-                | Value::Bool(_)
+            Value::Bool(_)
                 | Value::Int(_)
                 | Value::Float(_)
                 | Value::Json(Json::Bool(_) | Json::Number(_))

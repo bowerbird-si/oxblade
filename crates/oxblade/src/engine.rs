@@ -1304,6 +1304,29 @@ impl<L: Loader> Environment<L> {
         })
     }
 
+    /// Renders a nested adapter view with deferred marker sites (without smart-key
+    /// frames or bound region selections).
+    #[doc(hidden)]
+    pub fn render_marked_layers_without_bound_region_selections<'a>(
+        &self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        request: &RequestContext<'a>,
+    ) -> Result<crate::extend::MarkedHtml> {
+        if self.is_plain_text() {
+            return Err(crate::library::fault(
+                "cannot render marked HTML in plain text",
+            ));
+        }
+        self.with_view_layers(name, layers, request, |mut renderer, layers| {
+            renderer.mint_bound_region_selections = false;
+            renderer
+                .markers_only_mode()
+                .render_prepared(name, layers, None)
+                .map(PreparedResponse::into_marked)
+        })
+    }
+
     /// Renders once and concatenates the selected fragments in the supplied order.
     ///
     /// Pass `None` to concatenate all fragments in capture order. An unknown fragment

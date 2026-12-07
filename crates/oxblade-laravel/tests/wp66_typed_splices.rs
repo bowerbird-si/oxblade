@@ -938,3 +938,138 @@ async fn marked_with_values_rejects_plain_text_views_and_regions() {
     app.get("/capture").await.assert_ok();
     app.get("/check").await.assert_ok();
 }
+
+#[tokio::test]
+async fn pagination_links_replay_markers_in_marked_renders_and_stay_clean_in_value_renders() {
+    use oxblade::extend::{MountSelection, StructuralEvent, StructuralFrameState};
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(
+        views.join("page.blade.html"),
+        "<main>{{ p.links('partial') }}|@include('partial')|{{ p.links('partial').to_string().len() }}|{{ p.links('partial').to_string() + '!' }}</main>",
+    )
+    .unwrap();
+    fs::write(
+        views.join("partial.blade.html"),
+        "<div>@if(true)page @endif\n@foreach(x in [1]){{ x }}@endforeach</div>",
+    )
+    .unwrap();
+
+    let loop_events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = Arc::clone(&loop_events);
+
+    let pager = || {
+        json!({
+            "path": "http://localhost/probe",
+            "first_page_url": "http://localhost/probe?page=1",
+            "prev_page_url": null,
+            "next_page_url": "http://localhost/probe?page=2",
+            "current_page": 1,
+            "per_page": 2,
+            "last_page": 4,
+            "total": 8,
+            "from": 1,
+            "to": 2,
+            "data": [1, 2]
+        })
+    };
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new().extend(|builder| {
+                    builder
+                        .structural_instrumentation(
+                            StructuralInstrumentation::new(Registration::new("probe.pager", "1"))
+                                .markers(OPEN, CLOSE)
+                                .smart_keys(MountSelection::default().prefix("wire")),
+                        )
+                        .unwrap()
+                })
+            }));
+        })
+        .with_routing(move |routing, _| {
+            let log_marked = Arc::clone(&log);
+            routing.routes(move |routes| {
+                routes.get("/marked", move || {
+                let log_marked = Arc::clone(&log_marked);
+                async move {
+                    let state = StructuralFrameState::new();
+                    let budget = RenderBudget::new(Limits::default()).with_extension(
+                        StructuralRender::new()
+                            .markers(true)
+                            .frames(true)
+                            .frame_state(state)
+                            .observe(move |event| {
+                                if let StructuralEvent::Loop { phase, .. } = event {
+                                    log_marked.lock().unwrap().push(format!("{phase:?}"));
+                                }
+                            }),
+                    );
+                    let request = RequestContext {
+                        budget: Some(budget.clone()),
+                        ..RequestContext::default()
+                    };
+                    let piece = render_view_marked_with_request_and_values(
+                        &view("page", json!({ "p": pager() })),
+                        &request,
+                        ValueMap::new(),
+                    )
+                    .unwrap();
+                    let clean = piece.html().as_str().to_owned();
+                    let expected_clean =
+                        "<main><div>page 1</div>|<div>page 1</div>|17|&lt;div&gt;page 1&lt;/div&gt;!</main>";
+                    assert_eq!(clean, expected_clean);
+
+                    let mut response = MarkedResponse::new(&budget);
+                    response.write_marked(piece).unwrap();
+                    let wire =
+                        String::from_utf8(response.into_response().into_response_bytes()).unwrap();
+                    let marked_part = format!("<div>{OPEN}page {CLOSE}{OPEN}1{CLOSE}</div>");
+                    assert_eq!(
+                        wire,
+                        format!("<main>{marked_part}|{marked_part}|17|&lt;div&gt;page 1&lt;/div&gt;!</main>")
+                    );
+                    assert_eq!(wire.replace(OPEN, "").replace(CLOSE, ""), expected_clean);
+
+                    // Value render stays completely marker-free even with markers(true) attached.
+                    let RenderedView::Html(value_rendered) =
+                        render_view_with_request(&view("page", json!({ "p": pager() })), &request)
+                            .unwrap()
+                    else {
+                        panic!("expected HTML view");
+                    };
+                    assert_eq!(value_rendered.as_str(), expected_clean);
+
+                    Html::raw(wire)
+                }
+            });
+                routes.get("/response", move |req: Request| async move {
+                    let recorded = RecordedView::new(view("page", json!({ "p": pager() })), &req);
+                    recorded.into_response_with_extension(StructuralRender::new().markers(true))
+                });
+            });
+        })
+        .create();
+
+    app.get("/marked").await.assert_ok();
+    // Only @include('partial') fires smart-key loop events (4 events: Enter, IterationStart,
+    // NormalTail, Leave); p.links('partial') must NOT fire smart-key frame events.
+    assert_eq!(
+        loop_events.lock().unwrap().len(),
+        4,
+        "pagination links must not trigger smart-key frame events: {:?}",
+        loop_events.lock().unwrap()
+    );
+
+    let marked_part = format!("<div>{OPEN}page {CLOSE}{OPEN}1{CLOSE}</div>");
+    let response_body = app.get("/response").await.assert_ok().text();
+    assert_eq!(
+        response_body,
+        format!("<main>{marked_part}|{marked_part}|17|&lt;div&gt;page 1&lt;/div&gt;!</main>")
+    );
+}

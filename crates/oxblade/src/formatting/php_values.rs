@@ -190,7 +190,10 @@ fn loose_eq(left: &PhpView<'_>, right: &PhpView<'_>, limits: CallLimits<'_>) -> 
 // conversion of its nested values. Slot objects are true even when empty.
 fn php_truth(value: &Value<'_>) -> bool {
     match value {
-        Value::Object(_) => true,
+        Value::Object(object) => object
+            .as_any()
+            .and_then(|any| any.downcast_ref::<crate::render::marked::MarkedHtmlObject>())
+            .is_none_or(|marked| php::boolval(marked.clean_str())),
         Value::List(items) => !items.is_empty(),
         Value::Map(items) => !items.is_empty(),
         Value::Json(Json::Array(items)) => !items.is_empty(),
@@ -250,6 +253,9 @@ fn bound_owned(
         Value::Str(Cow::Owned(text)) | Value::Html(Cow::Owned(text)) => {
             charge_offset_bytes(limits, bytes, text.len())
         }
+        value if value.is_marked_html() => {
+            charge_offset_bytes(limits, bytes, value.html_str().map_or(0, str::len))
+        }
         Value::List(items) => {
             let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
             limits.charge_entries(items.len())?;
@@ -285,7 +291,9 @@ fn offset<'a>(
     limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
     let mut remaining = limits.data_depth();
-    while let Value::Object(object) = receiver {
+    while let Value::Object(object) = receiver
+        && !receiver.is_marked_html()
+    {
         if mode != Offset::Destructure
             && let Some(value) = object.underlying()
         {
@@ -328,10 +336,7 @@ fn offset<'a>(
     {
         return Ok(Value::Null);
     }
-    let text = match receiver {
-        Value::Html(text) => Some(text.as_ref()),
-        _ => receiver.as_str(),
-    };
+    let text = receiver.html_str().or_else(|| receiver.as_str());
     if let Some(text) = text {
         return string_offset(text, index, mode, limits);
     }
@@ -370,11 +375,11 @@ fn offset_array_key<'s>(index: &'s Value<'_>, limits: CallLimits<'_>) -> Result<
         limits.check_bytes(Some(text.len()))?;
         return Ok(Cow::Borrowed(text));
     }
+    if let Some(text) = index.html_str() {
+        limits.check_bytes(Some(text.len()))?;
+        return Ok(Cow::Borrowed(text));
+    }
     Ok(match index {
-        Value::Html(text) => {
-            limits.check_bytes(Some(text.len()))?;
-            Cow::Borrowed(text)
-        }
         Value::Int(_)
         | Value::Float(_)
         | Value::Bool(_)
@@ -398,10 +403,7 @@ fn string_offset<'a>(
     mode: Offset,
     limits: CallLimits<'_>,
 ) -> Result<Value<'a>> {
-    let key = match index {
-        Value::Html(text) => Some(text.as_ref()),
-        _ => index.as_str(),
-    };
+    let key = index.html_str().or_else(|| index.as_str());
     let position = if let Some(key) = key {
         limits.check_bytes(Some(key.len()))?;
         string_offset_position(key, mode, limits)?
@@ -821,10 +823,14 @@ impl<'s> PhpView<'s> {
             }
             Value::Json(value) => Self::from_json(value, remaining, limits)?,
             Value::Object(object) => {
-                return Err(render_error(format!(
-                    "PHP value helpers do not accept {} objects",
-                    object.type_name()
-                )));
+                if let Some(text) = value.html_str() {
+                    Self::Scalar(PhpKind::String(text))
+                } else {
+                    return Err(render_error(format!(
+                        "PHP value helpers do not accept {} objects",
+                        object.type_name()
+                    )));
+                }
             }
         })
     }

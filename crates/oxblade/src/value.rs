@@ -129,6 +129,16 @@ impl<'a> Value<'a> {
         Self::Html(text.into())
     }
 
+    /// Constructs trusted HTML that replays deferred structural markers when
+    /// echoed directly into a marked response.
+    ///
+    /// In clean value renders, expressions, string operations, JSON encoding,
+    /// and diagnostics, this behaves like [`Value::html`] over the clean HTML;
+    /// marker sites never enter template-visible strings.
+    pub fn marked_html(html: crate::extend::MarkedHtml) -> Self {
+        crate::render::marked::marked_html_value(html)
+    }
+
     /// Wraps an engine object for shared ownership during the render.
     pub fn object(object: impl Object<'a> + 'a) -> Self {
         Self::Object(Rc::new(object))
@@ -267,6 +277,12 @@ impl Value<'_> {
                 if let Some(any) = object.as_any() {
                     if let Some(rejected) = any.downcast_ref::<RejectedOwnedData>() {
                         return Err(rejected.0.clone());
+                    }
+                    if copying
+                        && let Some(marked) =
+                            any.downcast_ref::<crate::render::marked::MarkedHtmlObject>()
+                    {
+                        budget.charge_work(marked.clean_str().len())?;
                     }
                     let bag = any
                         .downcast_ref::<crate::attributes::AttributeBag>()
@@ -483,9 +499,18 @@ impl<'a> Value<'a> {
                 Self::Int,
             ),
             Self::Json(serde_json::Value::String(value)) => Self::string(value.as_str()),
-            Self::Object(object) => object
-                .underlying()
-                .map_or_else(|| self.clone(), Self::scalar),
+            Self::Object(object) => {
+                if let Some(inner) = object.underlying() {
+                    return inner.scalar();
+                }
+                if let Some(marked) = object
+                    .as_any()
+                    .and_then(|any| any.downcast_ref::<crate::render::marked::MarkedHtmlObject>())
+                {
+                    return Self::html(marked.clean_str().to_owned());
+                }
+                self.clone()
+            }
             value => value.clone(),
         }
     }
@@ -503,6 +528,11 @@ impl<'a> Value<'a> {
             Self::Object(object) => {
                 if let Some(inner) = object.underlying() {
                     inner.scalar()
+                } else if let Some(marked) = object
+                    .as_any()
+                    .and_then(|any| any.downcast_ref::<crate::render::marked::MarkedHtmlObject>())
+                {
+                    Self::html(marked.clean_str().to_owned())
                 } else {
                     Self::Object(object)
                 }
@@ -544,6 +574,23 @@ impl<'a> Value<'a> {
             Self::Object(object) => object.underlying()?.as_str(),
             _ => None,
         }
+    }
+
+    pub(crate) fn html_str(&self) -> Option<&str> {
+        match self {
+            Self::Html(value) => Some(value.as_ref()),
+            Self::Object(object) => object
+                .as_any()
+                .and_then(|any| any.downcast_ref::<crate::render::marked::MarkedHtmlObject>())
+                .map(crate::render::marked::MarkedHtmlObject::clean_str),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_marked_html(&self) -> bool {
+        matches!(self, Self::Object(object) if object
+            .as_any()
+            .is_some_and(|any| any.is::<crate::render::marked::MarkedHtmlObject>()))
     }
 
     /// Looks up a named field while preserving borrowed JSON.
@@ -732,6 +779,10 @@ fn rebind_static_depth<'a>(
                         None => Ok(Value::object(bag.0.clone())),
                     };
                 }
+                if let Some(marked) = any.downcast_ref::<crate::render::marked::MarkedHtmlObject>()
+                {
+                    return Ok(Value::object(marked.clone()));
+                }
                 if let Some(wrapped) = any.downcast_ref::<StaticObject>() {
                     return Ok(Value::object(StaticObject {
                         inner: Rc::clone(&wrapped.inner),
@@ -880,6 +931,14 @@ impl<'l> StaticDetacher<'l> {
             }
             Value::Object(object) => {
                 if let Some(any) = object.as_any() {
+                    if let Some(marked) =
+                        any.downcast_ref::<crate::render::marked::MarkedHtmlObject>()
+                    {
+                        let text = marked.clean_str();
+                        self.charge_bytes(text.len())?;
+                        self.limits.charge_work(text.len())?;
+                        return Ok(Value::html(text.to_owned()));
+                    }
                     if let Some(bag) = any.downcast_ref::<crate::attributes::AttributeBag>() {
                         self.meter_bag(bag, remaining)?;
                         return Ok(Value::object(bag.clone()));

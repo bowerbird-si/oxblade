@@ -14,6 +14,12 @@ pub trait PaginationRuntime<'a> {
     /// Renders the selected link view with its paginator and pagination window.
     fn render_links(&self, name: &str, data: ValueMap<'a>) -> Result<String>;
 
+    /// Renders the selected link view as a template value, preserving deferred
+    /// structural marker sites when the outer render is marked.
+    fn render_links_value(&self, name: &str, data: ValueMap<'a>) -> Result<Value<'a>> {
+        self.render_links(name, data).map(Value::html)
+    }
+
     /// Returns the limits used by pagination materialization.
     fn limits(&self) -> Limits {
         Limits::default()
@@ -89,7 +95,7 @@ impl<'a> PaginatorObject<'a> {
                 .collect();
             AdapterVariable::Elements.bind(&mut fields, Value::object(NumberedEntries(elements)));
         }
-        self.runtime.render_links(&name, fields).map(Value::html)
+        self.runtime.render_links_value(&name, fields)
     }
 }
 

@@ -1003,6 +1003,11 @@ impl BladeEngine {
             budget: &budget,
             limits: self.options.limits,
             recorded_locale: replay.map(|data| data.locale.as_deref()),
+            marked: !plain_text
+                && mail == MailFormat::Html
+                && operation.is_none()
+                && (mode == RenderMode::Marked
+                    || (mode == RenderMode::Response && block.is_none())),
         };
         #[cfg(feature = "mail")]
         let mail_defaults = oxblade::implicit::AdapterVariable::layer([
@@ -1097,7 +1102,13 @@ impl BladeEngine {
                 && block.is_none() =>
             {
                 env.__adapter_prepare_response(name, layers, &request, None)
-                    .and_then(response_body_text)
+                    .and_then(|prepared| {
+                        #[cfg(feature = "mail")]
+                        if status.used_mail_layout.get() {
+                            return Ok(prepared.__adapter_discard_markers());
+                        }
+                        response_body_text(prepared)
+                    })
             }
             None => {
                 if let Some(values) = native_values.filter(|values| !values.is_empty()) {
@@ -1186,6 +1197,7 @@ struct RenderContext<'a, 'loader> {
     budget: &'a RenderBudget,
     limits: Limits,
     recorded_locale: Option<Option<&'a str>>,
+    marked: bool,
 }
 
 impl<'a> RenderContext<'a, '_> {
@@ -1209,6 +1221,15 @@ impl<'a> RenderContext<'a, '_> {
                 .with_region_facts(self.facts.view_facts(&request)),
         );
         request
+    }
+
+    fn link_layers(&self, data: ValueMap<'a>) -> [ValueMap<'a>; 4] {
+        [
+            ValueMap::new(),
+            borrowed_map(self.layers.shared),
+            borrowed_map(self.layers.request),
+            data,
+        ]
     }
 }
 
@@ -1271,14 +1292,28 @@ impl<'a> PaginationRuntime<'a> for RenderContext<'a, '_> {
     }
 
     fn render_links(&self, name: &str, data: ValueMap<'a>) -> oxblade::error::Result<String> {
-        let layers = [
-            ValueMap::new(),
-            borrowed_map(self.layers.shared),
-            borrowed_map(self.layers.request),
-            data,
-        ];
+        self.env.render_layers_without_bound_region_selections(
+            name,
+            self.link_layers(data),
+            &self.request(),
+        )
+    }
+
+    fn render_links_value(
+        &self,
+        name: &str,
+        data: ValueMap<'a>,
+    ) -> oxblade::error::Result<Value<'a>> {
+        if !self.marked {
+            return self.render_links(name, data).map(Value::html);
+        }
         self.env
-            .render_layers_without_bound_region_selections(name, layers, &self.request())
+            .render_marked_layers_without_bound_region_selections(
+                name,
+                self.link_layers(data),
+                &self.request(),
+            )
+            .map(Value::marked_html)
     }
 }
 

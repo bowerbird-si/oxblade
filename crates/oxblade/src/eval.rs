@@ -873,7 +873,7 @@ impl<'a> Evaluator<'a> {
                     return Ok(value.clone());
                 }
             }
-            Value::Object(object) => {
+            Value::Object(object) if !receiver.is_marked_html() => {
                 if let Some(value) = object.field(name) {
                     return Ok(value);
                 }
@@ -1569,9 +1569,8 @@ pub(crate) fn lookup_index<'a>(
             .ok()
             .and_then(|index| values.get(index))
             .map(Value::Json),
-        Value::Json(serde_json::Value::Object(_)) | Value::Object(_) => {
-            receiver.field(&key(index)?)
-        }
+        Value::Json(serde_json::Value::Object(_)) => receiver.field(&key(index)?),
+        Value::Object(_) if !receiver.is_marked_html() => receiver.field(&key(index)?),
         _ => return Err(fault(format!("cannot index {}", receiver.type_name()))),
     })
 }
@@ -1647,6 +1646,12 @@ pub(crate) fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usiz
     }
     if let Value::Str(std::borrow::Cow::Owned(text)) | Value::Html(std::borrow::Cow::Owned(text)) =
         value
+        && text.len() > value_bytes
+    {
+        return Err(LimitDiagnostic::TextOutput.error(None));
+    }
+    if value.is_marked_html()
+        && let Some(text) = value.html_str()
         && text.len() > value_bytes
     {
         return Err(LimitDiagnostic::TextOutput.error(None));

@@ -687,3 +687,217 @@ fn failed_write_inside_custom_block_preserves_capture_credit_for_recovery() {
     let html = render_marked(&env, "page", &req, None).unwrap();
     assert_eq!(html, format!("{OPEN}OK {CLOSE}"));
 }
+
+#[test]
+fn marked_html_value_replays_through_echoes_static_objects_and_captures() {
+    use oxblade::value::{Arg, Object, Value, ValueMap};
+
+    struct ViewHost {
+        env: Arc<Environment<MemoryLoader>>,
+    }
+
+    impl std::fmt::Debug for ViewHost {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("ViewHost")
+        }
+    }
+
+    impl Object<'static> for ViewHost {
+        fn type_name(&self) -> &'static str {
+            "view_host"
+        }
+
+        fn as_any(&self) -> Option<&dyn std::any::Any> {
+            Some(self)
+        }
+
+        fn method(
+            &self,
+            name: &str,
+            args: Vec<Arg<'static, '_>>,
+        ) -> Option<oxblade::error::Result<Value<'static>>> {
+            if name == "render_child" && args.is_empty() {
+                let req = marked_request(RenderBudget::new(Limits::default()));
+                return Some(
+                    self.env
+                        .render_marked_layers("child", [], &req, None)
+                        .map(Value::marked_html),
+                );
+            }
+            if name == "echo_arg"
+                && let [Arg::Value(value)] = args.as_slice()
+            {
+                return Some(value.display().map(Value::string));
+            }
+            None
+        }
+    }
+
+    let child_env = Arc::new(
+        Environment::builder(MemoryLoader::new().view("child", "<div>@if(true)P @endif</div>"))
+            .structural_instrumentation(registration())
+            .unwrap()
+            .build(),
+    );
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("components.box", "<B>{{ slot }}</B>")
+            .view(
+                "page",
+                "{{ piece }}|{!! piece !!}|<x-box>{{ host.render_child() }}</x-box>|\
+                 {{ piece.to_string() + '!' }}|{{ piece.to_string().len() }}|\
+                 {{ piece.to_string() == '<div>P </div>' }}|{{ host.echo_arg(piece) }}|@json(piece)",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+
+    let on_req = marked_request(RenderBudget::new(Limits::default()));
+    let piece = child_env
+        .render_marked_layers("child", [], &on_req, None)
+        .unwrap();
+    let marked_val = Value::marked_html(piece);
+    assert!(
+        !format!("{marked_val:?}").contains(OPEN),
+        "Debug must not expose markers: {marked_val:?}"
+    );
+
+    let top_level = ValueMap::from([
+        ("piece".into(), marked_val),
+        (
+            "host".into(),
+            Value::object(ViewHost {
+                env: Arc::clone(&child_env),
+            }),
+        ),
+    ]);
+    let top_level_rebound = oxblade::value::__rebind_static_layer(top_level.clone()).unwrap();
+    let marked_out = env
+        .__adapter_render_marked_layers_with_top_level("page", [], top_level_rebound, &on_req, None)
+        .unwrap();
+    let mut response = oxblade::extend::MarkedResponse::new(on_req.budget.as_ref().unwrap());
+    response.write_marked(marked_out).unwrap();
+    let wire = String::from_utf8(response.into_response().into_response_bytes()).unwrap();
+    let marked_div = format!("<div>{OPEN}P {CLOSE}</div>");
+    assert_eq!(
+        wire,
+        format!(
+            r#"{marked_div}|{marked_div}|<B>{marked_div}</B>|&lt;div&gt;P &lt;/div&gt;!|13|true|&lt;div&gt;P &lt;/div&gt;|"\u003Cdiv\u003EP \u003C\/div\u003E""#
+        )
+    );
+
+    // Clean value render strips markers even when Value::marked_html is passed in.
+    let clean_out = env
+        .__adapter_render_layers_with_top_level("page", [], top_level, &on_req, None)
+        .unwrap();
+    assert_eq!(
+        clean_out,
+        r#"<div>P </div>|<div>P </div>|<B><div>P </div></B>|&lt;div&gt;P &lt;/div&gt;!|13|true|&lt;div&gt;P &lt;/div&gt;|"\u003Cdiv\u003EP \u003C\/div\u003E""#
+    );
+    assert_eq!(wire.replace(OPEN, "").replace(CLOSE, ""), clean_out);
+
+    // Output limit enforced when echoing Value::marked_html with markers.
+    let tight_req = marked_request(RenderBudget::new(Limits {
+        output: 30,
+        ..Limits::default()
+    }));
+    let piece2 = child_env
+        .render_marked_layers("child", [], &on_req, None)
+        .unwrap();
+    let tight_env = Environment::builder(MemoryLoader::new().view("p", "{{ piece }}"))
+        .structural_instrumentation(registration())
+        .unwrap()
+        .build();
+    let err = tight_env
+        .__adapter_render_marked_layers_with_top_level(
+            "p",
+            [],
+            ValueMap::from([("piece".into(), Value::marked_html(piece2))]),
+            &tight_req,
+            None,
+        )
+        .err()
+        .expect("expected output limit on marked value echo");
+    assert_eq!(err.kind, ErrorKind::Limit);
+
+    // Parity with Value::Html across str::*, php::*, collections, @class, unwrap_or,
+    // equality, and field/index rejection.
+    let parity_env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "ops",
+                "{{ str::upper(piece) }}|{{ piece.contains(piece) }}|{{ php::strlen(piece) }}|\
+                 {{ php::loose_eq(piece, '<div>P </div>') }}|{{ php::offset_get(piece, 0) }}|\
+                 {{ php::json_encode([piece]) }}|{{ collect([piece]).to_json() }}|\
+                 <i @class(piece)></i>|{{ piece.unwrap_or('fb') }}|{{ piece == plain }}",
+            )
+            .view("bad_field", "{{ piece?.foo }}")
+            .view("bad_index", "{{ piece?['foo'] }}"),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+    let p_marked = Value::marked_html(
+        child_env
+            .render_marked_layers("child", [], &on_req, None)
+            .unwrap(),
+    );
+    let p_plain = Value::html("<div>P </div>");
+    let ops_marked = parity_env
+        .__adapter_render_marked_layers_with_top_level(
+            "ops",
+            [],
+            ValueMap::from([
+                ("piece".into(), p_marked.clone()),
+                ("plain".into(), p_plain.clone()),
+            ]),
+            &on_req,
+            None,
+        )
+        .unwrap();
+    let ops_plain = parity_env
+        .__adapter_render_layers_with_top_level(
+            "ops",
+            [],
+            ValueMap::from([
+                ("piece".into(), p_plain.clone()),
+                ("plain".into(), p_plain.clone()),
+            ]),
+            &on_req,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ops_marked.html().as_str(), ops_plain);
+    let mut ops_resp = oxblade::extend::MarkedResponse::new(on_req.budget.as_ref().unwrap());
+    ops_resp.write_marked(ops_marked).unwrap();
+    let ops_wire = String::from_utf8(ops_resp.into_response().into_response_bytes()).unwrap();
+    // piece.unwrap_or('fb') preserves markers, while all string/php/collection results stay clean.
+    assert_eq!(ops_wire.matches(OPEN).count(), 1, "{ops_wire}");
+    assert_eq!(ops_wire.replace(OPEN, "").replace(CLOSE, ""), ops_plain);
+
+    // Optional field read and optional index must fail identically to Value::Html.
+    for view_name in ["bad_field", "bad_index"] {
+        let marked_err = parity_env
+            .__adapter_render_marked_layers_with_top_level(
+                view_name,
+                [],
+                ValueMap::from([("piece".into(), p_marked.clone())]),
+                &on_req,
+                None,
+            )
+            .err()
+            .expect("MarkedHtmlObject must reject field/index like Value::Html");
+        let plain_err = parity_env
+            .__adapter_render_layers_with_top_level(
+                view_name,
+                [],
+                ValueMap::from([("piece".into(), p_plain.clone())]),
+                &on_req,
+                None,
+            )
+            .expect_err("Value::Html rejects field/index");
+        assert_eq!(marked_err.message, plain_err.message);
+    }
+}

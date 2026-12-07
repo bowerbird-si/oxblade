@@ -439,6 +439,7 @@ fn fill_value_cost(value: &Value<'_>, limits: &mut CallLimits<'_>, depth: usize)
     };
     match value {
         Value::Str(text) | Value::Html(text) => charge_text(text),
+        value if value.is_marked_html() => charge_text(value.html_str().unwrap_or_default()),
         Value::Json(Json::String(text)) => charge_text(text),
         Value::List(values) => {
             let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
@@ -580,7 +581,7 @@ fn weak_int(args: Args<'_, '_, '_>, index: usize) -> Result<i64> {
 
 fn weak_bool(mut args: Args<'_, '_, '_>, index: usize) -> Result<bool> {
     let value = args.value(index)?;
-    if is_array(value) || matches!(value, Value::Object(_)) {
+    if is_array(value) || (matches!(value, Value::Object(_)) && !value.is_marked_html()) {
         return Err(args.invalid(index, "a boolean"));
     }
     use laravel_rust_format_core::php;

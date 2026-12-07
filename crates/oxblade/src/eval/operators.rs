@@ -124,7 +124,7 @@ fn equal_at(
     if let (Some(a), Some(b)) = (left.as_str(), right.as_str()) {
         return limits.equal_text(a, b);
     }
-    if let (Value::Html(a), Value::Html(b)) = (left, right) {
+    if let (Some(a), Some(b)) = (left.html_str(), right.html_str()) {
         return limits.equal_text(a, b);
     }
     limits.charge_copy(left)?;

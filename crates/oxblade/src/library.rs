@@ -358,7 +358,9 @@ pub(crate) fn method_with_limits<'a>(
     args: Vec<Arg<'a, '_>>,
     limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
-    if let Value::Object(object) = receiver {
+    if let Value::Object(object) = receiver
+        && !receiver.is_marked_html()
+    {
         let mut args = args;
         let borrowed = match reborrow(&mut args, limits) {
             Ok(args) => args,

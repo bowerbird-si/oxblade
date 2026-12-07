@@ -1,6 +1,13 @@
-use std::sync::Arc;
+use std::{fmt, rc::Rc, sync::Arc};
 
-use crate::{Html, compile::structural::CloseTail, engine::RenderBudget, error::Result};
+use crate::{
+    Html,
+    compile::structural::CloseTail,
+    encode::JsonKind,
+    engine::RenderBudget,
+    error::Result,
+    value::{Object, Value},
+};
 
 use super::{Buffer, php_space};
 
@@ -140,6 +147,78 @@ impl serde::Serialize for MarkedHtml {
     }
 }
 
+struct MarkedHtmlInner {
+    html: String,
+    ledger: Box<MarkerLedger>,
+}
+
+#[derive(Clone)]
+pub(crate) struct MarkedHtmlObject(Rc<MarkedHtmlInner>);
+
+impl MarkedHtmlObject {
+    pub(crate) fn clean_str(&self) -> &str {
+        &self.0.html
+    }
+}
+
+impl fmt::Debug for MarkedHtmlObject {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("Html")
+            .field(&self.clean_str())
+            .finish()
+    }
+}
+
+impl<'a> Object<'a> for MarkedHtmlObject {
+    fn type_name(&self) -> &'static str {
+        "HTML"
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn display(&self) -> Result<String> {
+        Ok(self.0.html.clone())
+    }
+
+    fn display_text(&self) -> Option<&str> {
+        Some(&self.0.html)
+    }
+
+    fn is_trusted_html(&self) -> bool {
+        true
+    }
+
+    fn json_kind(&self) -> JsonKind<'_> {
+        JsonKind::String(self.0.html.as_bytes())
+    }
+}
+
+pub(crate) fn marked_html_value<'a>(html: MarkedHtml) -> Value<'a> {
+    let text = html.html.into_owned();
+    if let Some(mut ledger) = html.ledger {
+        ledger.strip_parents();
+        ledger.break_boundary();
+        if !ledger.is_empty() {
+            return Value::object(MarkedHtmlObject(Rc::new(MarkedHtmlInner {
+                html: text,
+                ledger,
+            })));
+        }
+    }
+    Value::Html(std::borrow::Cow::Owned(text))
+}
+
+pub(crate) fn extract_marked_html<'b>(value: &'b Value<'_>) -> Option<(&'b str, &'b MarkerLedger)> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    let marked = object.as_any()?.downcast_ref::<MarkedHtmlObject>()?;
+    Some((marked.clean_str(), &marked.0.ledger))
+}
+
 /// A sealed, single-use output plan for a terminal HTML response.
 ///
 /// The plan exposes no template-visible HTML. Only the renderer can construct
@@ -192,6 +271,12 @@ impl PreparedResponse {
             html: Html::new(self.text),
             ledger: self.ledger,
         }
+    }
+
+    /// Discards deferred markers and returns clean text (for mail layout finalization).
+    #[doc(hidden)]
+    pub fn __adapter_discard_markers(self) -> String {
+        self.text
     }
 }
 

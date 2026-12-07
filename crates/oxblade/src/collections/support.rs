@@ -511,7 +511,7 @@ pub(super) fn equal<'a>(
     if let (Some(a), Some(b)) = (a.as_str(), b.as_str()) {
         return limits.equal_text(a, b);
     }
-    if let (Value::Html(a), Value::Html(b)) = (a, b) {
+    if let (Some(a), Some(b)) = (a.html_str(), b.html_str()) {
         return limits.equal_text(a, b);
     }
     limits.charge_copy(a)?;
@@ -712,7 +712,7 @@ pub(super) fn json(value: &Value<'_>, depth: usize, limits: CallLimits<'_>) -> R
     limits.charge_work(1)?;
     if let Some(text) = value.as_str() {
         limits.charge_work(text.len())?;
-    } else if let Value::Html(text) = value {
+    } else if let Some(text) = value.html_str() {
         limits.charge_work(text.len())?;
     }
     let child_depth = || depth.checked_sub(1).ok_or_else(data_depth_error);
@@ -765,7 +765,10 @@ pub(super) fn json(value: &Value<'_>, depth: usize, limits: CallLimits<'_>) -> R
                     .collect::<Result<_>>()?,
             ))
         }
-        Value::Object(_) => Err(error("cannot serialize a render object as collection data")),
+        Value::Object(_) => value
+            .html_str()
+            .map(|text| Json::String(text.to_owned()))
+            .ok_or_else(|| error("cannot serialize a render object as collection data")),
     }
 }
 

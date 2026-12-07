@@ -12,6 +12,8 @@ const BOUNDARIES: &[(&str, &str, usize)] = &[
     (ENGINE, "collect::<ValueMap", 2),
     (PAGINATION, "ValueMap::", 1),
     (PAGINATION, ".render_links(", 1),
+    (PAGINATION, ".render_links_value(", 1),
+    (ENGINE, ".render_links(", 1),
     (ENGINE, ".render_section_layers(", 1),
     (ENGINE, ".render_fragment_layers(", 1),
     (ENGINE, ".render_each_layers(", 1),
@@ -23,6 +25,11 @@ const BOUNDARIES: &[(&str, &str, usize)] = &[
     (ENGINE, ".__adapter_render_marked_with_top_level(", 1), // Explicit caller-supplied top-level native values on marked regions.
     (ENGINE, ".__adapter_prepare_response_with_top_level(", 1), // Explicit caller-supplied top-level native values on region responses.
     (ENGINE, ".render_layers_without_bound_region_selections(", 1),
+    (
+        ENGINE,
+        ".render_marked_layers_without_bound_region_selections(",
+        1,
+    ),
     (ENGINE, ".with_html(", 1), // Reserved mail transport marker, not a local.
     ("trust.rs", ".with_html(", 1), // Reserved provenance marker, not a local.
     ("views.rs", ".with_html(", 2), // Caller-chosen name and reserved operation marker.
@@ -54,10 +61,10 @@ const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
     (
         ENGINE,
         "render_template",
-        // Audited: enters RouteAliasScope (#120), handles RenderMode::Marked (#130), and passes caller-supplied
-        // top_level values to __adapter_render_layers_with_top_level, __adapter_render_marked_layers_with_top_level,
-        // and RegionEntry::__adapter_*_with_top_level without injecting adapter-owned keys.
-        "f0b6de8e3dd4d7a04282f93dba80b68a7584e57c1d2490a7f104fbd806e231cb",
+        // Audited: enters RouteAliasScope (#120), handles RenderMode::Marked (#130), sets RenderContext::marked,
+        // discards deferred markers before mail finalization in RenderMode::Response, and passes caller-supplied
+        // top_level values without injecting adapter-owned keys.
+        "1e89947dd9550c12cf39c285d473841ca3208a64b03f4be349e832dca93305ad",
     ),
     (
         ENGINE,
@@ -66,8 +73,20 @@ const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         ENGINE,
+        "link_layers",
+        // Audited: forwards shared, request, and paginator data layers unchanged; no adapter-owned keys.
+        "3ba46c3bef05671b6c1f7a4c22e604f449bfe98878cd5c2631fab88ad55e7423",
+    ),
+    (
+        ENGINE,
         "render_links",
-        "b14d1cbff051d99317c7bb8da93765bdc79e489c74f7d449883db8d048ebbbec",
+        "410d1dae1cfe66f0a725961a30559e613a2a4b46bfc61475dbee0cc055b456c4",
+    ),
+    (
+        ENGINE,
+        "render_links_value",
+        // Audited: delegates to render_links or render_marked_layers_without_bound_region_selections using link_layers.
+        "ef13d2883edcbe5a58f76febd476da9eb6b0a99bcae83703abecc70aace0f227",
     ),
     (
         ENGINE,
@@ -82,7 +101,7 @@ const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
     (
         PAGINATION,
         "links",
-        "d85199237065e568bca316de9f41d11d226acce93e41ead2914df3ae382909a9",
+        "be36a7f888267366ec910a2357cb5d519f6d18cd76c00db57f7f09f177528f29",
     ),
     (
         "views.rs",
@@ -361,12 +380,12 @@ fn guard_rejects_unregistered_view_data_anywhere_in_a_guarded_function() {
         (
             ENGINE,
             engine,
-            "let layers = [\n            ValueMap::new(),",
-            r#"let mut data = data;
+            "fn link_layers(&self, data: ValueMap<'a>) -> [ValueMap<'a>; 4] {\n        [\n            ValueMap::new(),",
+            r#"fn link_layers(&self, mut data: ValueMap<'a>) -> [ValueMap<'a>; 4] {
         data.insert("unregistered".into(), Value::Null);
-        let layers = [
+        [
             ValueMap::new(),"#,
-            "render_links",
+            "link_layers",
         ),
         (
             ENGINE,

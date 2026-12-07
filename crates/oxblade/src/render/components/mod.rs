@@ -160,13 +160,17 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 let value = eval.eval(value)?;
                 // Converting an object or collection can fail or call an object hook.
                 // Primitive conversions only produce the attribute bag's unused text.
-                if matches!(
-                    value,
-                    Value::Object(_)
-                        | Value::List(_)
-                        | Value::Map(_)
-                        | Value::Json(serde_json::Value::Object(_) | serde_json::Value::Array(_))
-                ) {
+                if !value.is_marked_html()
+                    && matches!(
+                        value,
+                        Value::Object(_)
+                            | Value::List(_)
+                            | Value::Map(_)
+                            | Value::Json(
+                                serde_json::Value::Object(_) | serde_json::Value::Array(_)
+                            )
+                    )
+                {
                     BagLimits::new(eval)
                         .value(&value)
                         .map_err(|error| super::at(error, attr.span))?;
