@@ -6,6 +6,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### Added
+
+- Add `oxblade::extend::ComponentOpener` and `ComponentContext::opener()` so prefix and class
+  component callbacks can inspect the original calling template tag (`name()`, `self_closing()`,
+  and `is_dynamic()`), preserved across aliases and `<x-dynamic-component>` dispatch and returning
+  `None` when invoked programmatically from Rust without a template tag.
+
 ## [0.4.0] - 2026-12-08
 
 ### Migration from 0.3
