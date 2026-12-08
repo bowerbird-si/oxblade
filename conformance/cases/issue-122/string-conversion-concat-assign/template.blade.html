@@ -1,0 +1,6 @@
+@code
+let a = [php::collect({ 'k': 'v' })];
+let mut s = 'p:';
+s = format('{}{}', s, php::strval(a[0]));
+@endcode
+{{ s }}

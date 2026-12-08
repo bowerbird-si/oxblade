@@ -1,0 +1,4 @@
+@code
+let a = [php::collection_empty(), php::collection_wrap('hi'), php::collect({ 'a': 1 })];
+@endcode
+{{ if php::boolval(a[0]) { 1 } else { 0 } }}|{{ php::echo(a[0]) }}|{{ php::echo(a[1]) }}|{{ php::echo(a[2]) }}

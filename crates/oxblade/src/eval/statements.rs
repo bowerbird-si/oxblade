@@ -298,6 +298,14 @@ impl<'a, 'h> Eval<'a, 'h> {
             .and_then(|(_, binding)| binding.as_ref())
             .is_some_and(|binding| binding.mutable);
         if !is_mutable {
+            if !keys.is_empty()
+                && let Some(root) = self.read_binding_value(scope, index, name)
+            {
+                let mut limits = self.call_limits();
+                if update_through_handle(&root, keys, &mut limits, change)? {
+                    return Ok(());
+                }
+            }
             return Err(missing());
         }
         if Rc::strong_count(&self.scopes[scope].bindings) > 1 {
@@ -331,6 +339,51 @@ impl<'a, 'h> Eval<'a, 'h> {
         }
         Ok(())
     }
+
+    fn read_binding_value(&self, scope: usize, index: usize, name: &str) -> Option<Value<'a>> {
+        if index != usize::MAX {
+            self.scopes[scope]
+                .bindings
+                .get_index(index)
+                .and_then(|(_, binding)| binding.as_ref())
+                .map(|binding| binding.value.as_ref().clone())
+        } else {
+            self.scopes[scope].view_value(name).cloned()
+        }
+    }
+}
+
+/// Walks `keys` through an immutable root binding looking for a [`PhpCollection`] handle.
+/// Returns `Ok(true)` if a handle was reached and mutated in place, or `Ok(false)` if no
+/// handle was encountered along `keys` (preserving the immutable-binding error for plain arrays).
+fn update_through_handle<'a>(
+    root: &Value<'a>,
+    keys: &[Value<'a>],
+    limits: &mut super::library::CallLimits<'_>,
+    change: impl FnOnce(Option<&Value<'a>>) -> Result<Value<'a>>,
+) -> Result<bool> {
+    let mut current = root.clone();
+    for (pos, index) in keys.iter().enumerate() {
+        if let Some(handle) = current.php_collection() {
+            let php_keys = keys[pos..]
+                .iter()
+                .map(crate::formatting::php_migration::array_key_pub)
+                .collect::<Result<Vec<_>>>()?;
+            let old = if php_keys.len() == 1 {
+                handle.get_key(&php_keys[0], *limits)?
+            } else {
+                None
+            };
+            let next = change(old.as_ref())?;
+            handle.set_path(&php_keys, false, next, limits)?;
+            return Ok(true);
+        }
+        let Some(next) = lookup_index(&current, index, *limits)? else {
+            return Ok(false);
+        };
+        current = next;
+    }
+    Ok(false)
 }
 
 fn retain<'a>(
@@ -364,10 +417,25 @@ fn replace<'a>(
         return change(value);
     };
     let value = value.ok_or_else(|| fault("assignment target does not exist"))?;
-    let limits = super::library::CallLimits {
+    let mut limits = super::library::CallLimits {
+        expansion: limit,
         work: Some(budget),
         ..Default::default()
     };
+    if let Some(handle) = value.php_collection() {
+        let php_keys = keys
+            .iter()
+            .map(crate::formatting::php_migration::array_key_pub)
+            .collect::<Result<Vec<_>>>()?;
+        let old = if php_keys.len() == 1 {
+            handle.get_key(&php_keys[0], limits)?
+        } else {
+            None
+        };
+        let next = change(old.as_ref())?;
+        handle.set_path(&php_keys, false, next, &mut limits)?;
+        return Ok(value.clone());
+    }
     let old = lookup_index(value, index, limits)?;
     let next = replace(old.as_ref(), rest, limit, budget, change)?;
     value.charge_entries_work(budget)?;

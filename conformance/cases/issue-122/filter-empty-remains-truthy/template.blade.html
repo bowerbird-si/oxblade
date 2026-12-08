@@ -1,0 +1,4 @@
+@code
+let a = [php::array_filter(php::collect([0, '', false]))];
+@endcode
+@if(php::boolval(a[0]))T @else F @endif|{{ php::echo(a[0]) }}

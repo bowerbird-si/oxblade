@@ -76,6 +76,7 @@ pub(crate) struct Services<'a> {
     pub(crate) clock: Option<Clock>,
     pub(crate) translator: Option<Arc<dyn crate::translate::Translator + Send + Sync>>,
     pub(crate) locale: Option<Arc<str>>,
+    pub(crate) handles: Rc<crate::formatting::php_migration::HandleArena<'a>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1202,10 +1203,25 @@ impl<'a, 'h> Eval<'a, 'h> {
                 }
                 self.check_string_method(name, &value, &operands)?;
                 let operands = Operands(operands, self.host.clone());
+                let mut closures = operands.closures();
+                let borrowed_args = operands.borrow(&mut closures, self.call_limits())?;
+                if value.php_collection().is_some()
+                    && let Some(result) =
+                        crate::formatting::php_migration::PhpCollection::dispatch_method(
+                            &value,
+                            name,
+                            borrowed_args,
+                            self.call_limits(),
+                            Some(&self.services.handles),
+                        )
+                {
+                    return result;
+                }
+                let mut closures = operands.closures();
                 library::method_with_limits(
                     name,
                     &value,
-                    operands.borrow(&mut operands.closures(), self.call_limits())?,
+                    operands.borrow(&mut closures, self.call_limits())?,
                     self.call_limits(),
                 )
                 .unwrap_or_else(|| self.registered_method(&value, name, &operands.0))
@@ -1435,15 +1451,43 @@ impl<'a, 'h> Eval<'a, 'h> {
             return Ok(Value::html(encoded));
         }
         let operands = Operands(values, self.host.clone());
+        let first_is_php_collection = operands
+            .0
+            .first()
+            .is_some_and(|v| v.php_collection().is_some());
         let mut closures = operands.closures();
         let args = operands.borrow(&mut closures, self.call_limits())?;
+        if let Some(php_name) = name.strip_prefix("php::")
+            && let Some(result) = crate::formatting::php_migration::collect_with_arena(
+                php_name,
+                &args,
+                self.call_limits(),
+                &self.services.handles,
+            )
+        {
+            return result;
+        }
         let result = if let Some(clock) = &self.services.clock {
             library::function_with_clock_and_limits(name, args, clock.as_ref(), self.call_limits())
         } else {
             library::function_with_limits(name, args, self.call_limits())
         };
         if let Some(result) = result {
-            return result;
+            let value = result?;
+            if first_is_php_collection
+                && matches!(
+                    name,
+                    "php::array_filter" | "php::array_keys" | "php::array_slice"
+                )
+            {
+                let handle = crate::formatting::php_migration::PhpCollection::from_value(
+                    &value,
+                    self.call_limits(),
+                    Some(&self.services.handles),
+                )?;
+                return Ok(Value::Object(handle));
+            }
+            return Ok(value);
         }
         if let Some(helper) = self.services.helpers.get(name) {
             let mut value = helper(&operands.0)?;
@@ -1729,7 +1773,14 @@ pub(crate) fn lookup_index<'a>(
             .and_then(|index| values.get(index))
             .map(Value::Json),
         Value::Json(serde_json::Value::Object(_)) => receiver.field(&key(index)?),
-        Value::Object(_) if !receiver.is_marked_html() => receiver.field(&key(index)?),
+        Value::Object(_) if !receiver.is_marked_html() => {
+            if let Some(handle) = receiver.php_collection() {
+                let k = crate::formatting::php_migration::array_key_pub(index)?;
+                handle.get_key(&k, limits)?
+            } else {
+                receiver.field(&key(index)?)
+            }
+        }
         _ => return Err(fault(format!("cannot index {}", receiver.type_name()))),
     })
 }

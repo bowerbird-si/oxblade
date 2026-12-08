@@ -70,6 +70,12 @@ pub trait Object<'a>: Debug {
     fn template_closure(&self) -> Option<&crate::closures::TemplateClosure<'a>> {
         None
     }
+
+    /// The render-local PHP collection handle this object is, when created by `php::collect`.
+    #[doc(hidden)]
+    fn php_collection(&self) -> Option<&crate::formatting::php_migration::PhpCollection<'a>> {
+        None
+    }
     /// Indicates whether this object can be passed as a closure.
     fn is_callable(&self) -> bool {
         false
@@ -609,6 +615,15 @@ impl<'a> Value<'a> {
         matches!(self, Self::Object(object) if object
             .as_any()
             .is_some_and(|any| any.is::<crate::render::marked::MarkedHtmlObject>()))
+    }
+
+    pub(crate) fn php_collection(
+        &self,
+    ) -> Option<&crate::formatting::php_migration::PhpCollection<'a>> {
+        match self {
+            Self::Object(object) => object.php_collection(),
+            _ => None,
+        }
     }
 
     /// Looks up a named field while preserving borrowed JSON.
@@ -1183,6 +1198,165 @@ impl<'a> Object<'a> for StaticObject {
     }
 }
 
+impl<'v, 'a> crate::encode::OwnedJsonNode<'a> for Value<'v>
+where
+    'v: 'a,
+{
+    fn identity(&self) -> usize {
+        use crate::encode::JsonValue;
+        self.json_identity()
+    }
+
+    fn into_step(
+        self: Box<Self>,
+        max_entries: usize,
+    ) -> std::result::Result<crate::encode::OwnedJsonStep<'a>, crate::encode::EncodeError> {
+        use crate::encode::{EncodeError, JsonKind, OwnedArrayKey, OwnedJsonNode, OwnedJsonStep};
+        Ok(match *self {
+            Self::Null | Self::Json(serde_json::Value::Null) => OwnedJsonStep::Null,
+            Self::Bool(v) => OwnedJsonStep::Bool(v),
+            Self::Json(serde_json::Value::Bool(v)) => OwnedJsonStep::Bool(*v),
+            Self::Int(v) => OwnedJsonStep::Integer(v),
+            Self::Float(v) => OwnedJsonStep::Float(v),
+            Self::Str(s) | Self::Html(s) => OwnedJsonStep::String(s.into_owned().into_bytes()),
+            Self::Json(serde_json::Value::Number(n)) => {
+                if let Some(i) = n.as_i64() {
+                    OwnedJsonStep::Integer(i)
+                } else if let Some(u) = n.as_u64() {
+                    OwnedJsonStep::Unsigned(u)
+                } else {
+                    OwnedJsonStep::Float(n.as_f64().unwrap_or(f64::INFINITY))
+                }
+            }
+            Self::Json(serde_json::Value::String(s)) => {
+                OwnedJsonStep::String(s.as_bytes().to_vec())
+            }
+            Self::List(values) => {
+                if values.len() > max_entries {
+                    return Err(EncodeError::ExpansionLimit);
+                }
+                let entries = values
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        (
+                            OwnedArrayKey::Integer(i as i64),
+                            Box::new(v) as Box<dyn OwnedJsonNode<'a> + 'a>,
+                        )
+                    })
+                    .collect();
+                OwnedJsonStep::Container {
+                    force_object: false,
+                    entries,
+                }
+            }
+            Self::Map(fields) => {
+                if fields.len() > max_entries {
+                    return Err(EncodeError::ExpansionLimit);
+                }
+                let entries = fields
+                    .into_iter()
+                    .map(|(k, v)| {
+                        let key = match laravel_rust_format_core::php::PhpKeyRef::from_string(&k) {
+                            laravel_rust_format_core::php::PhpKeyRef::Int(n) => {
+                                OwnedArrayKey::Integer(n)
+                            }
+                            laravel_rust_format_core::php::PhpKeyRef::String(s) => {
+                                OwnedArrayKey::String(s.as_bytes().to_vec())
+                            }
+                        };
+                        (key, Box::new(v) as Box<dyn OwnedJsonNode<'a> + 'a>)
+                    })
+                    .collect();
+                OwnedJsonStep::Container {
+                    force_object: false,
+                    entries,
+                }
+            }
+            Self::Json(serde_json::Value::Array(values)) => {
+                if values.len() > max_entries {
+                    return Err(EncodeError::ExpansionLimit);
+                }
+                let entries = values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        (
+                            OwnedArrayKey::Integer(i as i64),
+                            Box::new(Value::Json(v)) as Box<dyn OwnedJsonNode<'a> + 'a>,
+                        )
+                    })
+                    .collect();
+                OwnedJsonStep::Container {
+                    force_object: false,
+                    entries,
+                }
+            }
+            Self::Json(serde_json::Value::Object(fields)) => {
+                if fields.len() > max_entries {
+                    return Err(EncodeError::ExpansionLimit);
+                }
+                let entries = fields
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            OwnedArrayKey::String(k.as_bytes().to_vec()),
+                            Box::new(Value::Json(v)) as Box<dyn OwnedJsonNode<'a> + 'a>,
+                        )
+                    })
+                    .collect();
+                OwnedJsonStep::Container {
+                    force_object: true,
+                    entries,
+                }
+            }
+            Self::Object(object) => {
+                if let Some(handle) = object.php_collection() {
+                    let entries = handle
+                        .snapshot_for_json(max_entries)?
+                        .into_iter()
+                        .map(|(k, v)| (k, Box::new(v) as Box<dyn OwnedJsonNode<'a> + 'a>))
+                        .collect();
+                    return Ok(OwnedJsonStep::Container {
+                        force_object: false,
+                        entries,
+                    });
+                }
+                match object.json_kind() {
+                    JsonKind::Null => OwnedJsonStep::Null,
+                    JsonKind::Bool(v) => OwnedJsonStep::Bool(v),
+                    JsonKind::Integer(v) => OwnedJsonStep::Integer(v),
+                    JsonKind::Unsigned(v) => OwnedJsonStep::Unsigned(v),
+                    JsonKind::Float(v) => OwnedJsonStep::Float(v),
+                    JsonKind::String(bytes) => OwnedJsonStep::String(bytes.to_vec()),
+                    JsonKind::Array(_) | JsonKind::Object(_) => {
+                        let force_object = matches!(object.json_kind(), JsonKind::Object(_));
+                        let entries = object
+                            .entries(max_entries)
+                            .map_err(|_| EncodeError::ExpansionLimit)?
+                            .into_iter()
+                            .map(|(k, v)| {
+                                let key = match k {
+                                    Value::Int(n) => OwnedArrayKey::Integer(n),
+                                    Value::Str(s) => OwnedArrayKey::String(s.as_bytes().to_vec()),
+                                    other => OwnedArrayKey::String(
+                                        other.display().unwrap_or_default().into_bytes(),
+                                    ),
+                                };
+                                (key, Box::new(v) as Box<dyn OwnedJsonNode<'a> + 'a>)
+                            })
+                            .collect();
+                        OwnedJsonStep::Container {
+                            force_object,
+                            entries,
+                        }
+                    }
+                }
+            }
+        })
+    }
+}
+
 impl crate::encode::JsonValue for Value<'_> {
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {
         use crate::encode::{ArrayKey, JsonKind, JsonValue};
@@ -1205,5 +1379,33 @@ impl crate::encode::JsonValue for Value<'_> {
             }
             Self::Object(object) => object.json_kind(),
         }
+    }
+
+    fn json_identity(&self) -> usize {
+        if let Some(handle) = self.php_collection() {
+            return handle.identity();
+        }
+        std::ptr::from_ref(self) as usize
+    }
+
+    fn json_owned_container<'a>(
+        &'a self,
+        max_entries: usize,
+    ) -> Option<
+        std::result::Result<crate::encode::OwnedJsonContainer<'a>, crate::encode::EncodeError>,
+    > {
+        let handle = self.php_collection()?;
+        Some(handle.snapshot_for_json(max_entries).map(|items| {
+            let boxed = items
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k,
+                        Box::new(v) as Box<dyn crate::encode::OwnedJsonNode<'a> + 'a>,
+                    )
+                })
+                .collect();
+            (false, boxed)
+        }))
     }
 }

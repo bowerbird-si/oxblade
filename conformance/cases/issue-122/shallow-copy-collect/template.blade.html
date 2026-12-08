@@ -1,0 +1,8 @@
+@code
+let inner = php::collect({ 'x': 1 });
+let c1 = php::collect({ 'a': inner, 'n': 1 });
+let mut c2 = php::collect(c1);
+c2['n'] = 9;
+c2['a']['x'] = 7;
+@endcode
+{{ c1['n'] }}|{{ c2['n'] }}|{{ inner['x'] }}

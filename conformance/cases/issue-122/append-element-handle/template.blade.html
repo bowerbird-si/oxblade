@@ -1,0 +1,6 @@
+@code
+let c = php::collect(['a']);
+let mut b = c;
+b.push('b');
+@endcode
+{{ php::echo(c) }}|{{ php::echo(b) }}

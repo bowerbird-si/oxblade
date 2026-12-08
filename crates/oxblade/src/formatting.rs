@@ -8,7 +8,8 @@ mod character_offsets;
 mod dates;
 mod json_predicate;
 mod numbers;
-mod php_migration;
+#[doc(hidden)]
+pub mod php_migration;
 mod php_replacement;
 mod php_strings;
 mod php_values;

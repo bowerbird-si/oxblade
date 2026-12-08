@@ -1,0 +1,4 @@
+@code
+let a = [php::collect([])];
+@endcode
+<div @class({ 'on': php::boolval(a[0]), 'off': false }) @style({ 'color: red': php::boolval(a[0]) })></div>

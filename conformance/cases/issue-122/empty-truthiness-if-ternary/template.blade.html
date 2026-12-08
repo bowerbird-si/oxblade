@@ -1,0 +1,4 @@
+@code
+let a = [php::collect([])];
+@endcode
+@if(php::boolval(a[0]))T @else F @endif|{{ if php::boolval(a[0]) { 'T' } else { 'F' } }}|{{ if php::boolval(a[0]) { php::echo(a[0]) } else { 'F' } }}|@if(php::offset_empty(a, 0))E @else NE @endif

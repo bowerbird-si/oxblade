@@ -251,7 +251,7 @@ EXPECTED
 <p>{{ prices.map(|p, item| format('{item}: {p}')).join(' / ') }}</p>
 GENERATED (0 TODOs)
 <p>{{ codes.map(|c| php::strtoupper(c)).join(', ') }}</p>
-<p>{{ php::collection_implode(collect(prices).map(|_oxblade_item, _oxblade_key| (|p, item| format('{}: {}', php::strval(item), php::strval(p)))(_oxblade_item, php::array_key(_oxblade_key))), ' / ') }}</p>
+<p>{{ php::collection_implode(php::collect(prices).map(|_oxblade_item, _oxblade_key| (|p, item| format('{}: {}', php::strval(item), php::strval(p)))(_oxblade_item, php::array_key(_oxblade_key))), ' / ') }}</p>
 
 24.0 PHP functions you meet in views
 EXPECTED

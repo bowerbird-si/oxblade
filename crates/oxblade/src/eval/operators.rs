@@ -106,6 +106,9 @@ fn equal_at(
     if left.type_name() != right.type_name() {
         return Err(incompatible(left, right));
     }
+    if let (Some(a), Some(b)) = (left.php_collection(), right.php_collection()) {
+        return Ok(a.identity() == b.identity());
+    }
     if crate::collections::is_collection(left) && crate::collections::is_collection(right) {
         let left_len = crate::collections::size(left);
         let right_len = crate::collections::size(right);

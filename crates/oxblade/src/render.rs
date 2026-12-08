@@ -1561,6 +1561,31 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             out.text.push_str(content);
             return Ok(());
         }
+        if value.php_collection().is_some() && kind != EchoKind::Raw {
+            let limits = crate::library::CallLimits {
+                output: self.budget.remaining_output(),
+                expansion: self.env.limits().expansion,
+                depth: self.env.limits().depth,
+                work: Some(&self.budget),
+                shared_budget: false,
+            };
+            let json = crate::formatting::php_migration::PhpCollection::display_with_limits(
+                value,
+                crate::encode::JsonFlags::default(),
+                limits,
+            )?;
+            let encoded = Value::string(json);
+            return echo_value(
+                kind,
+                &encoded,
+                self.env.plain_text,
+                self.env.options.double_encode,
+                |part| match part {
+                    EchoPart::Text(text) => self.write(out, text),
+                    EchoPart::Number(number) => self.write_number(out, number),
+                },
+            );
+        }
         echo_value(
             kind,
             value,

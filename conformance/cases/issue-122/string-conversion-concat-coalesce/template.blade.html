@@ -1,0 +1,4 @@
+@code
+let a = [php::collect([]), php::collect({ 'k': 'v' })];
+@endcode
+{{ php::echo(a[0]) }}|{{ format('x={}', php::strval(a[0])) }}|{{ php::echo(a[1] ?? 'none') }}|{{ php::strval(a[1]) }}

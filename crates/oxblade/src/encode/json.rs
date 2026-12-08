@@ -100,6 +100,38 @@ impl<'a> From<&'a str> for ArrayKey<'a> {
     }
 }
 
+/// Owned array key used by interior-mutable engine containers during JSON encoding.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnedArrayKey {
+    /// A signed integer key.
+    Integer(i64),
+    /// A string key as UTF-8 bytes.
+    String(Vec<u8>),
+}
+
+/// One step of an owned JSON value consumed lazily by the iterative JSON encoder.
+#[doc(hidden)]
+pub enum OwnedJsonStep<'a> {
+    Null,
+    Bool(bool),
+    Integer(i64),
+    Unsigned(u64),
+    Float(f64),
+    String(Vec<u8>),
+    Container {
+        force_object: bool,
+        entries: Vec<(OwnedArrayKey, Box<dyn OwnedJsonNode<'a> + 'a>)>,
+    },
+}
+
+/// Crate-internal owned JSON node for interior-mutable containers (such as PHP collections).
+#[doc(hidden)]
+pub trait OwnedJsonNode<'a> {
+    fn identity(&self) -> usize;
+    fn into_step(self: Box<Self>, max_entries: usize) -> Result<OwnedJsonStep<'a>, EncodeError>;
+}
+
 /// An iterator in the order keys were inserted.
 pub type Entries<'a> = Box<dyn Iterator<Item = (ArrayKey<'a>, &'a dyn JsonValue)> + 'a>;
 
@@ -124,10 +156,29 @@ pub enum JsonKind<'a> {
     Object(Entries<'a>),
 }
 
+/// Owned snapshot of an interior-mutable JSON container's entries.
+#[doc(hidden)]
+pub type OwnedJsonContainer<'a> = (bool, Vec<(OwnedArrayKey, Box<dyn OwnedJsonNode<'a> + 'a>)>);
+
 /// Provide a value to Blade's encoders without converting ordered PHP keys to JSON strings.
 pub trait JsonValue {
     /// Borrow the value's encoding representation.
     fn json_kind(&self) -> JsonKind<'_>;
+
+    /// Stable identity for cycle detection during JSON encoding.
+    #[doc(hidden)]
+    fn json_identity(&self) -> usize {
+        std::ptr::from_ref(self) as *const () as usize
+    }
+
+    /// Snapshots entries for interior-mutable containers (such as PHP collection handles).
+    #[doc(hidden)]
+    fn json_owned_container<'a>(
+        &'a self,
+        _max_entries: usize,
+    ) -> Option<Result<OwnedJsonContainer<'a>, EncodeError>> {
+        None
+    }
 }
 
 impl JsonValue for serde_json::Value {
@@ -258,7 +309,7 @@ pub(crate) struct EncodingLimits<'b> {
 }
 
 impl EncodingLimits<'_> {
-    const UNBOUNDED: Self = Self {
+    pub(crate) const UNBOUNDED: Self = Self {
         output: usize::MAX,
         expansion: usize::MAX,
         work: None,
@@ -383,8 +434,13 @@ struct Encoder<'b> {
     output: Sink<'b>,
 }
 
+enum EntrySource<'a> {
+    Borrowed(Entries<'a>),
+    Owned(std::vec::IntoIter<(OwnedArrayKey, Box<dyn OwnedJsonNode<'a> + 'a>)>),
+}
+
 struct Container<'a> {
-    entries: Entries<'a>,
+    entries: EntrySource<'a>,
     list: bool,
     first: bool,
     entries_reserved: bool,
@@ -412,7 +468,7 @@ impl<'b> Encoder<'b> {
     fn array<'a>(&mut self, entries: Entries<'a>) -> Result<Container<'a>, EncodeError> {
         if self.flags.contains(JsonFlags::FORCE_OBJECT) {
             return Ok(Container {
-                entries,
+                entries: EntrySource::Borrowed(entries),
                 list: false,
                 first: true,
                 entries_reserved: false,
@@ -430,11 +486,85 @@ impl<'b> Encoder<'b> {
             items.push((key, value));
         }
         Ok(Container {
-            entries: Box::new(items.into_iter()),
+            entries: EntrySource::Borrowed(Box::new(items.into_iter())),
             list,
             first: true,
             entries_reserved: true,
         })
+    }
+
+    fn owned_container<'a>(
+        &mut self,
+        force_object: bool,
+        items: Vec<(OwnedArrayKey, Box<dyn OwnedJsonNode<'a> + 'a>)>,
+        depth: usize,
+    ) -> Result<Container<'a>, EncodeError> {
+        if depth >= self.max_depth && !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
+            return Err(EncodeError::Depth);
+        }
+        let is_object = force_object || self.flags.contains(JsonFlags::FORCE_OBJECT);
+        let mut list = !is_object;
+        for (index, (key, _)) in items.iter().enumerate() {
+            self.charge_entry()?;
+            if !is_object {
+                if index >= self.output.remaining() {
+                    return Err(EncodeError::OutputLimit);
+                }
+                list &= *key == OwnedArrayKey::Integer(index as i64);
+            }
+        }
+        self.output.push(if list { '[' } else { '{' })?;
+        Ok(Container {
+            entries: EntrySource::Owned(items.into_iter()),
+            list,
+            first: true,
+            entries_reserved: true,
+        })
+    }
+
+    fn write_owned_value<'a>(
+        &mut self,
+        value: Box<dyn OwnedJsonNode<'a> + 'a>,
+        depth: usize,
+    ) -> Result<Option<Container<'a>>, EncodeError> {
+        match value.into_step(self.remaining_entries)? {
+            OwnedJsonStep::Null => {
+                self.output.push_str("null")?;
+                Ok(None)
+            }
+            OwnedJsonStep::Bool(value) => {
+                self.output.push_str(if value { "true" } else { "false" })?;
+                Ok(None)
+            }
+            OwnedJsonStep::Integer(value) => {
+                self.output.formatted(format_args!("{value}"))?;
+                Ok(None)
+            }
+            OwnedJsonStep::Unsigned(value) => {
+                self.output.formatted(format_args!("{value}"))?;
+                Ok(None)
+            }
+            OwnedJsonStep::Float(value) => self.float(value).map(|()| None),
+            OwnedJsonStep::String(bytes) => self.string(&bytes, false).map(|()| None),
+            OwnedJsonStep::Container {
+                force_object,
+                entries,
+            } => self.owned_container(force_object, entries, depth).map(Some),
+        }
+    }
+
+    fn write_key(&mut self, key: ArrayKey<'_>) -> Result<(), EncodeError> {
+        match key {
+            ArrayKey::Integer(key) => {
+                self.output.formatted(format_args!("\"{key}\""))?;
+            }
+            ArrayKey::String(key) => self.string(key, true)?,
+        }
+        self.output.push(':')?;
+        if self.flags.contains(JsonFlags::PRETTY_PRINT) {
+            self.output.push(' ')?;
+        }
+        Ok(())
     }
 
     fn value<'a>(
@@ -442,52 +572,116 @@ impl<'b> Encoder<'b> {
         value: &'a dyn JsonValue,
         kind: JsonKind<'a>,
     ) -> Result<(), EncodeError> {
-        let Some(container) = self.write_value(kind, 0)? else {
+        let container = if let Some(owned) = value.json_owned_container(self.remaining_entries) {
+            let (force_object, items) = owned?;
+            Some(self.owned_container(force_object, items, 0)?)
+        } else {
+            self.write_value(kind, 0)?
+        };
+        let Some(container) = container else {
             return Ok(());
         };
-        let root = std::ptr::from_ref(value);
+        let root = value.json_identity();
         let mut ancestors = HashSet::from([root]);
         let mut containers = vec![(root, container)];
         while let Some(depth) = containers.len().checked_sub(1) {
-            let (origin, frame) = &mut containers[depth];
-            if let Some((key, value)) = frame.entries.next() {
-                if !frame.entries_reserved {
-                    self.charge_entry()?;
-                }
-                if !frame.first {
-                    self.output.push(',')?;
-                }
-                frame.first = false;
-                self.indent(depth + 1)?;
-                if !frame.list {
-                    match key {
-                        ArrayKey::Integer(key) => {
-                            self.output.formatted(format_args!("\"{key}\""))?;
+            enum Next<'a> {
+                Borrowed(&'a dyn JsonValue),
+                Owned(Box<dyn OwnedJsonNode<'a> + 'a>),
+                Done(usize, bool, bool),
+            }
+            let next = {
+                let (origin, frame) = &mut containers[depth];
+                match &mut frame.entries {
+                    EntrySource::Borrowed(entries) => match entries.next() {
+                        Some((key, child)) => {
+                            let reserved = frame.entries_reserved;
+                            let first = frame.first;
+                            let list = frame.list;
+                            frame.first = false;
+                            if !reserved {
+                                self.charge_entry()?;
+                            }
+                            if !first {
+                                self.output.push(',')?;
+                            }
+                            self.indent(depth + 1)?;
+                            if !list {
+                                self.write_key(key)?;
+                            }
+                            Next::Borrowed(child)
                         }
-                        ArrayKey::String(key) => self.string(key, true)?,
-                    }
-                    self.output.push(':')?;
-                    if self.flags.contains(JsonFlags::PRETTY_PRINT) {
-                        self.output.push(' ')?;
+                        None => Next::Done(*origin, frame.first, frame.list),
+                    },
+                    EntrySource::Owned(entries) => match entries.next() {
+                        Some((key, child)) => {
+                            let reserved = frame.entries_reserved;
+                            let first = frame.first;
+                            let list = frame.list;
+                            frame.first = false;
+                            if !reserved {
+                                self.charge_entry()?;
+                            }
+                            if !first {
+                                self.output.push(',')?;
+                            }
+                            self.indent(depth + 1)?;
+                            if !list {
+                                match &key {
+                                    OwnedArrayKey::Integer(n) => {
+                                        self.write_key(ArrayKey::Integer(*n))?;
+                                    }
+                                    OwnedArrayKey::String(bytes) => {
+                                        self.write_key(ArrayKey::String(bytes))?;
+                                    }
+                                }
+                            }
+                            Next::Owned(child)
+                        }
+                        None => Next::Done(*origin, frame.first, frame.list),
+                    },
+                }
+            };
+            match next {
+                Next::Borrowed(child) => {
+                    let origin = child.json_identity();
+                    if ancestors.contains(&origin) {
+                        if !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
+                            return Err(EncodeError::Recursion);
+                        }
+                        self.output.push_str("null")?;
+                    } else if let Some(owned) = child.json_owned_container(self.remaining_entries) {
+                        let (force_object, items) = owned?;
+                        let container = self.owned_container(force_object, items, depth + 1)?;
+                        ancestors.insert(origin);
+                        containers.push((origin, container));
+                    } else if let Some(container) =
+                        self.write_value(child.json_kind(), depth + 1)?
+                    {
+                        ancestors.insert(origin);
+                        containers.push((origin, container));
                     }
                 }
-                let origin = std::ptr::from_ref(value);
-                if ancestors.contains(&origin) {
-                    if !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
-                        return Err(EncodeError::Recursion);
+                Next::Owned(child) => {
+                    let origin = child.identity();
+                    if ancestors.contains(&origin) {
+                        if !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
+                            return Err(EncodeError::Recursion);
+                        }
+                        self.output.push_str("null")?;
+                    } else if let Some(container) = self.write_owned_value(child, depth + 1)? {
+                        ancestors.insert(origin);
+                        containers.push((origin, container));
                     }
-                    self.output.push_str("null")?;
-                } else if let Some(container) = self.write_value(value.json_kind(), depth + 1)? {
-                    ancestors.insert(origin);
-                    containers.push((origin, container));
                 }
-            } else {
-                if !frame.first {
-                    self.indent(depth)?;
+                Next::Done(origin, first, list) => {
+                    if !first {
+                        self.indent(depth)?;
+                    }
+                    self.output.push(if list { ']' } else { '}' })?;
+                    ancestors.remove(&origin);
+                    containers.pop();
                 }
-                self.output.push(if frame.list { ']' } else { '}' })?;
-                ancestors.remove(origin);
-                containers.pop();
             }
         }
         Ok(())
@@ -527,7 +721,7 @@ impl<'b> Encoder<'b> {
             JsonKind::Object(entries) => Container {
                 list: false,
                 first: true,
-                entries,
+                entries: EntrySource::Borrowed(entries),
                 entries_reserved: false,
             },
         };

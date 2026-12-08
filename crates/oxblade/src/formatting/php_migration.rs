@@ -2,7 +2,7 @@ use super::{arguments::Args, dispatch, render_error};
 use crate::{
     error::{LimitDiagnostic, Result},
     library::{CallLimits, data_depth_error},
-    value::{Value, ValueMap, expansion_error},
+    value::{Arg, Value, ValueMap, expansion_error},
 };
 use laravel_rust_format_core::{
     ErrorKind as FormatErrorKind, PhpNumber,
@@ -12,8 +12,12 @@ use laravel_rust_format_core::{
 use serde_json::Value as Json;
 
 mod array_search;
+pub(crate) mod collection;
 mod decode;
 pub(super) mod numeric;
+#[doc(hidden)]
+pub use collection::PhpCollection;
+pub(crate) use collection::{HandleArena, contains_php_collection, loose_eq_with_collections};
 pub(super) use decode::{contains_decoded_object, encode_decoded};
 
 pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
@@ -38,7 +42,95 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "array_column" => 2..=3, array_column(args);
         "json_decode" => 1..=4, decode::json_decode(args);
         "preg_match" => 2..=2, preg_match(args);
+        "collect" => 0..=1, collect_handle(args, None);
+        "collection_empty" => 0..=0, Ok(Value::Object(PhpCollection::new(ValueMap::new(), None)));
+        "collection_wrap" => 0..=1, collect_handle(args, None);
     })
+}
+
+pub(crate) fn collect_with_arena<'a>(
+    name: &str,
+    args: &[Arg<'a, '_>],
+    limits: CallLimits<'_>,
+    arena: &HandleArena<'a>,
+) -> Option<Result<Value<'a>>> {
+    let args = Args::new(name, args).with_limits(limits);
+    match name {
+        "collect" | "collection_wrap" => Some((|| {
+            args.check(0, 1)?;
+            collect_handle(args, Some(arena))
+        })()),
+        "collection_empty" => Some((|| {
+            args.check(0, 0)?;
+            Ok(Value::Object(PhpCollection::new(
+                ValueMap::new(),
+                Some(arena),
+            )))
+        })()),
+        "collection_chunk" => {
+            if args.len() >= 1
+                && args
+                    .value(0)
+                    .ok()
+                    .is_some_and(|v| v.php_collection().is_some())
+            {
+                return Some(collection_chunk_handles(args, arena));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn collection_chunk_handles<'a>(
+    args: Args<'_, 'a, '_>,
+    arena: &HandleArena<'a>,
+) -> Result<Value<'a>> {
+    args.check(2, 3)?;
+    let size = args.int(1)?;
+    let preserve = args.bool_or(2, true)?;
+    if size <= 0 {
+        return Ok(Value::Object(PhpCollection::new(
+            ValueMap::new(),
+            Some(arena),
+        )));
+    }
+    let receiver = args.value(0)?;
+    let entries = receiver.entries(args.limits.expansion)?;
+    let size = usize::try_from(size).unwrap_or(usize::MAX);
+    let count = entries.len().div_ceil(size);
+    let mut limits = args.limits;
+    limits.charge_entries(entries.len())?;
+    limits.charge_entries(count)?;
+    let mut iter = entries.into_iter();
+    let mut outer = ValueMap::with_capacity(count);
+    for idx in 0..count {
+        let mut inner = ValueMap::new();
+        for (pos, (k, v)) in iter.by_ref().take(size).enumerate() {
+            let key = if preserve {
+                array_key(&k)?
+            } else {
+                pos.to_string()
+            };
+            inner.insert(key, v);
+        }
+        outer.insert(
+            idx.to_string(),
+            Value::Object(PhpCollection::new(inner, Some(arena))),
+        );
+    }
+    Ok(Value::Object(PhpCollection::new(outer, Some(arena))))
+}
+
+fn collect_handle<'a>(
+    args: Args<'_, 'a, '_>,
+    arena: Option<&HandleArena<'a>>,
+) -> Result<Value<'a>> {
+    if args.len() == 0 {
+        return Ok(Value::Object(PhpCollection::new(ValueMap::new(), arena)));
+    }
+    let handle = PhpCollection::from_value(args.value(0)?, args.limits, arena)?;
+    Ok(Value::Object(handle))
 }
 
 fn numeric_bound<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
@@ -187,6 +279,11 @@ fn array_key_exists<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
 
 fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
     let input = args.value(0)?;
+    if input.php_collection().is_some() {
+        let entries = input.entries(args.limits.expansion)?;
+        args.limits.charge_work(entries.len())?;
+        return Ok(entries);
+    }
     if !is_array(input) {
         return Err(args.invalid(0, "an array"));
     }
@@ -244,6 +341,10 @@ fn set_array_path<'a>(
         && let Some(text) = input.as_str()
     {
         return write_string_offset(text, key, &value, *limits);
+    }
+    if let Some(handle) = input.php_collection() {
+        handle.set_path(keys, append, value, limits)?;
+        return Ok(input);
     }
     let mut fields: ValueMap<'a> = match input {
         Value::List(items) => {
@@ -540,6 +641,10 @@ fn array_column<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         fields.insert(key, value);
     }
     Ok(array_value(fields))
+}
+
+pub(crate) fn array_key_pub(value: &Value<'_>) -> Result<String> {
+    array_key(value)
 }
 
 fn array_value<'a>(fields: ValueMap<'a>) -> Value<'a> {

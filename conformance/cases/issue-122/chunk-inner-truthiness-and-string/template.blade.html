@@ -1,0 +1,5 @@
+@code
+let chunks = php::collection_chunk(php::collect([1, 2]), 1);
+let first = chunks.first();
+@endcode
+@if(php::boolval(first))T @else F @endif|{{ format('c={}', php::strval(first)) }}

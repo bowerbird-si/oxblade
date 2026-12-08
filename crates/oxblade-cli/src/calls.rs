@@ -124,6 +124,24 @@ impl Translator<'_> {
                     "Str" | "Illuminate\\Support\\Str" => "str",
                     "Number" | "Illuminate\\Support\\Number" => "number",
                     "Arr" | "Illuminate\\Support\\Arr" => "arr",
+                    "Collection" | "Illuminate\\Support\\Collection" => {
+                        let args = self.arguments(&s.argument_list)?;
+                        return match (lower.as_str(), args.as_slice()) {
+                            ("make", [v]) => Ok(Value::collect(v)),
+                            ("make" | "empty", []) => {
+                                Ok(Value::new("php::collect()", Ty::Collection))
+                            }
+                            ("wrap", [v]) => Ok(Value::new(
+                                format!("php::collection_wrap({})", v.code),
+                                Ty::Collection,
+                            )),
+                            ("wrap", []) => Ok(Value::new("php::collect()", Ty::Collection)),
+                            _ => Err(Issue(
+                                "static-call",
+                                "move this Collection factory call to the view model or map it in [helpers]",
+                            )),
+                        };
+                    }
                     "Js" | "Illuminate\\Support\\Js" if lower == "from" => {
                         return Ok(call_value(
                             "js",
@@ -1213,7 +1231,7 @@ impl Translator<'_> {
                 ));
             }
             ("collect", [v]) => return Ok(Value::collect(v)),
-            ("collect", []) => return Ok(Value::new("[]", Ty::Collection)),
+            ("collect", []) => return Ok(Value::new("php::collect()", Ty::Collection)),
             ("range", [start, end]) if ascending_literals(start, end) => {
                 let mut shape = WriteShape::plain();
                 shape.array_or_empty = true;

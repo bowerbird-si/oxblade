@@ -548,13 +548,9 @@ impl Value {
         self
     }
 
-    /// Construct a Laravel collection without dropping item type and helper mappings.
+    /// Construct a Laravel collection handle without dropping item type and helper mappings.
     pub(crate) fn collect(input: &Self) -> Self {
-        let code = if input.ty.is_collection() {
-            input.wrap(90)
-        } else {
-            format!("collect({})", input.code)
-        };
+        let code = format!("php::collect({})", input.code);
         let ty = if input.ty.group_depth() == 0 {
             Ty::Collection
         } else {

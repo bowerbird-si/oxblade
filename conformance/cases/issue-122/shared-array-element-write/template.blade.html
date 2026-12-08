@@ -1,0 +1,6 @@
+@code
+let c = php::collect({ 'x': 1 });
+let mut a = [c];
+a[0]['x'] = 7;
+@endcode
+{{ c['x'] }}|{{ a[0]['x'] }}

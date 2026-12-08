@@ -234,6 +234,9 @@ pub(super) fn get_key<'a>(
     limits: CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
     limits.charge_work(1 + key.len())?;
+    if let Some(handle) = value.php_collection() {
+        return handle.get_key(key, limits);
+    }
     let owned_list = matches!(value, Value::List(_));
     key_ref(value, key)
         .map(|value| {
@@ -365,27 +368,51 @@ fn data_get_path<'a>(
         let mut current = Cow::Borrowed(value);
         for (i, segment) in path.iter().enumerate() {
             let next = match *segment {
-                "*" if is_collection(&current) => {
+                "*" if is_collection(&current) || current.php_collection().is_some() => {
                     let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
                     let rest = &path[i + 1..];
                     let flatten = rest.contains(&"*");
                     let mut found = Vec::new();
-                    for child in values(&current, limits)? {
+                    let children = if current.php_collection().is_some() {
+                        current
+                            .entries(limits.expansion)?
+                            .into_iter()
+                            .map(|(_, v)| v)
+                            .collect()
+                    } else {
+                        values(&current, limits)?
+                    };
+                    for child in children {
                         let hit = descend(&child, rest, depth, limits, strict_endpoints)?
                             .unwrap_or(Value::Null);
                         if !flatten {
                             found.push(hit);
                         } else if is_collection(&hit) {
                             found.extend(values(&hit, limits)?);
+                        } else if hit.php_collection().is_some() {
+                            found
+                                .extend(hit.entries(limits.expansion)?.into_iter().map(|(_, v)| v));
                         }
                     }
                     return Ok(Some(Value::List(found)));
                 }
                 "*" => return Ok(None),
-                "{first}" | "{last}" if strict_endpoints && !is_collection(&current) => {
+                "{first}" | "{last}"
+                    if strict_endpoints
+                        && !is_collection(&current)
+                        && current.php_collection().is_none() =>
+                {
                     // Laravel's Arr::from rejects a scalar when resolving
                     // these selectors, even when a default was supplied.
                     return Err(error("data_get endpoint selectors require an array"));
+                }
+                "{first}" | "{last}" if current.php_collection().is_some() => {
+                    let entries = current.entries(limits.expansion)?;
+                    if *segment == "{last}" {
+                        entries.into_iter().next_back().map(|(_, v)| v)
+                    } else {
+                        entries.into_iter().next().map(|(_, v)| v)
+                    }
                 }
                 "{first}" | "{last}" => endpoint(&current, *segment == "{last}", limits)?,
                 "\\*" | "\\{first}" | "\\{last}" => get_key(&current, &segment[1..], limits)?,

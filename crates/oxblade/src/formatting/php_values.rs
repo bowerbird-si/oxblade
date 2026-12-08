@@ -1,5 +1,5 @@
 use super::arguments::{Args, formatted};
-use super::{dispatch, numbers, php_migration, render_error, sprintf, upstream};
+use super::{dispatch, numbers, php_migration, render_error, sprintf};
 use crate::error::{ErrorKind, Result};
 use crate::library::{CallLimits, data_depth_error};
 use crate::value::{Arg, Value, ValueMap};
@@ -23,6 +23,12 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             // echo still escapes ordinary adapter output and charges its bytes.
             if trusted_html(value) || matches!(value, Value::Object(object) if object.underlying().is_some()) {
                 Ok(value.clone())
+            } else if value.php_collection().is_some() {
+                formatted(php_migration::PhpCollection::display_with_limits(
+                    value,
+                    crate::encode::JsonFlags::default(),
+                    args.limits,
+                )?)
             } else {
                 formatted(php::echo(view(0)?))
             }
@@ -38,8 +44,30 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             charge_numeric_cast(&value, args.limits)?;
             Ok(Value::Float(php::floatval(&value)))
         };
-        "strval" => 1..=1, formatted(php::strval(&view(0)?));
-        "loose_eq" => 2..=2, loose_eq(&view(0)?, &view(1)?, args.limits).map(Value::Bool);
+        "strval" => 1..=1, {
+            let value = args.value(0)?;
+            if value.php_collection().is_some() {
+                formatted(php_migration::PhpCollection::display_with_limits(
+                    value,
+                    crate::encode::JsonFlags::default(),
+                    args.limits,
+                )?)
+            } else {
+                formatted(php::strval(&view(0)?))
+            }
+        };
+        "loose_eq" => 2..=2, {
+            let left = args.value(0)?;
+            let right = args.value(1)?;
+            let depth = args.limits.data_depth() + 1;
+            if php_migration::contains_php_collection(left, depth)
+                || php_migration::contains_php_collection(right, depth)
+            {
+                php_migration::loose_eq_with_collections(left, right, args.limits).map(Value::Bool)
+            } else {
+                loose_eq(&view(0)?, &view(1)?, args.limits).map(Value::Bool)
+            }
+        };
         "sprintf" | "sprintf_bytes" => 1..=UNBOUNDED, {
             let parameters = (1..args.len()).map(view).collect::<Result<Vec<_>>>()?;
             let mut limits = args.limits;
@@ -53,7 +81,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             formatted(String::from_utf8(bytes).map_err(|_| render_error("PHP sprintf produced a non-UTF-8 byte string"))?)
         };
         "array_filter" => 1..=1, {
-            let entries = array_entries(args)?;
+            let entries = collection_or_array_entries(args)?;
             php_array(entries.into_iter().filter(|(_, value)| php_truth(value)))
         };
         "data_get" => 2..=3, php_data_get(args);
@@ -92,7 +120,7 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             }))
         };
         "collection_entries" => 1..=1, {
-            let entries = array_entries(args)?;
+            let entries = collection_or_array_entries(args)?;
             let mut limits = args.limits;
             limits.charge_entries(entries.len().saturating_mul(3))?;
             Ok(Value::List(entries.into_iter().map(|(key, value)| {
@@ -100,7 +128,12 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             }).collect()))
         };
         "collection_chunk" => 2..=3, collection_chunk(args);
-        "array_values" => 1..=1, array_result(php::array_values(&view(0)?));
+        "array_values" => 1..=1, {
+            let entries = array_entries(args)?;
+            let mut limits = args.limits;
+            limits.charge_entries(entries.len())?;
+            Ok(Value::List(entries.into_iter().map(|(_, value)| value).collect()))
+        };
         "json_encode" => 1..=2, {
             let flags = json_flags(args)?;
             match view(0) {
@@ -109,7 +142,16 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
                     formatted(php::json_encode(&value, flags)
                         .map_err(|error| render_error(error.to_string()))?)
                 },
-                Err(error) if error.kind != ErrorKind::Limit && php_migration::contains_decoded_object(args.value(0)?, args.limits.data_depth() + 1) => {
+                Err(error)
+                    if error.kind != ErrorKind::Limit
+                        && (php_migration::contains_decoded_object(
+                            args.value(0)?,
+                            args.limits.data_depth() + 1,
+                        ) || php_migration::contains_php_collection(
+                            args.value(0)?,
+                            args.limits.data_depth() + 1,
+                        )) =>
+                {
                     php_migration::encode_decoded(args.value(0)?, args)
                 }
                 Err(error) => Err(error),
@@ -138,6 +180,16 @@ pub(super) fn charge_numeric_cast(value: &PhpView<'_>, limits: CallLimits<'_>) -
         crate::library::numeric_work::charge(text, false, limits)?;
     }
     Ok(())
+}
+
+pub(super) fn loose_eq_plain(
+    left: &Value<'_>,
+    right: &Value<'_>,
+    mut limits: CallLimits<'_>,
+) -> Result<bool> {
+    let left_view = PhpView::bounded(left, &mut limits)?;
+    let right_view = PhpView::bounded(right, &mut limits)?;
+    loose_eq(&left_view, &right_view, limits)
 }
 
 fn loose_eq(left: &PhpView<'_>, right: &PhpView<'_>, limits: CallLimits<'_>) -> Result<bool> {
@@ -499,7 +551,7 @@ fn collection_pluck<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         .then(|| offset_array_key(path, args.limits))
         .transpose()?;
     let key = args.opt_str(2)?;
-    let input = array_entries(args)?;
+    let input = collection_or_array_entries(args)?;
     let mut limits = args.limits;
     limits.charge_entries(input.len())?;
     if let Some(key) = key {
@@ -600,7 +652,7 @@ fn project<'a>(value: &Value<'a>, path: &str, limits: CallLimits<'_>) -> Result<
 fn collection_join<'a>(args: Args<'_, 'a, '_>, implode: bool) -> Result<Value<'a>> {
     let field_or_glue = args.opt_str(1)?.unwrap_or("");
     let glue_or_final = args.opt_str(2)?.unwrap_or("");
-    let mut parts = array_entries(args)?;
+    let mut parts = collection_or_array_entries(args)?;
     let mut limits = args.limits;
     limits.charge_entries(parts.len())?;
     let mut output = String::new();
@@ -669,6 +721,17 @@ fn append_text(output: &mut String, fragment: &str, limits: CallLimits<'_>) -> R
 
 fn array_keys<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     let value = args.value(0)?;
+    if value.php_collection().is_some() {
+        let entries = value.entries(args.limits.expansion)?;
+        let mut limits = args.limits;
+        limits.charge_entries(entries.len())?;
+        return Ok(Value::List(
+            entries
+                .into_iter()
+                .map(|(key, _)| normalize_key(key))
+                .collect(),
+        ));
+    }
     let len = match value {
         Value::List(items) => items.len(),
         Value::Map(items) => items.len(),
@@ -709,6 +772,16 @@ fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>
     value.entries(args.limits.expansion)
 }
 
+fn collection_or_array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+    let value = args.value(0)?;
+    if value.php_collection().is_some() {
+        let entries = value.entries(args.limits.expansion)?;
+        args.limits.charge_work(entries.len())?;
+        return Ok(entries);
+    }
+    array_entries(args)
+}
+
 fn normalize_key(key: Value<'_>) -> Value<'_> {
     if let Some(key) = key.as_str()
         && let PhpKeyRef::Int(key) = PhpKeyRef::from_string(key)
@@ -747,7 +820,7 @@ fn collection_chunk<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     if size <= 0 {
         return Ok(Value::List(Vec::new()));
     }
-    let entries = array_entries(args)?;
+    let entries = collection_or_array_entries(args)?;
     let size = usize::try_from(size).unwrap_or(usize::MAX);
     let count = entries.len().div_ceil(size);
     let mut limits = args.limits;
@@ -935,11 +1008,6 @@ impl AsPhpValue for PhpView<'_> {
         };
         entries.iter().map(|(key, value)| (*key, value))
     }
-}
-
-fn array_result<'a>(result: laravel_rust_format_core::Result<PhpArray>) -> Result<Value<'a>> {
-    let array = upstream(result)?;
-    Ok(from_php(&array))
 }
 
 pub(super) fn from_php<'a>(value: &(impl AsPhpValue + ?Sized)) -> Value<'a> {

@@ -7,17 +7,15 @@ use oxblade_conformance::{
 
 use super::*;
 
-// These caller-owned writes and untyped ordering comparisons retain a v0.3.3
-// visible failure, not a new pending marker or silent coercion. Reference
-// identity is #122; unproven ordering operands are #123.
+// These legacy writes and untyped ordering comparisons retain a v0.3.3 visible
+// failure, not a new pending marker or silent coercion. Unproven ordering
+// operands are #123; template-created collection handles (#122) now resolve
+// the caller-write-* fixtures cleanly to `7|7`.
 fn legacy_migration_render_error(id: &str) -> Option<&'static str> {
     if id == "issue-31/converted-comparisons" {
         return Some("expected integer, got string");
     }
     Some(match id.strip_prefix("issue-93/")? {
-        "caller-write-partial-tree" | "caller-write-aware" | "caller-write-dynamic-each" => {
-            "`bag` is not a mutable local binding"
-        }
         "review-data-get-object-default"
         | "review-data-get-null-wildcard"
         | "switch-cast-default" => "unknown function `data_get`",
@@ -62,7 +60,7 @@ fn check_legacy_migration_render_error(case: &mut Case, expected: &str) -> Strin
 // These are results on main, not new PHP parity claims.
 fn main_render_difference(id: &str) -> Option<&'static str> {
     Some(match id {
-        "issue-93/switch-escaped-key" | "issue-93/switch-shape-equal-break" => "0\n",
+        "issue-93/switch-escaped-key" => "0\n",
         "issue-93/nested-named-attribute-keys" => {
             "2=\"ignore\"    title=\"Name\"    class=\"form-control\"    2=\"object\""
         }
@@ -79,20 +77,10 @@ fn legacy_migration_checker_errors(id: &str) -> Vec<String> {
     if missing_data_get != 0 {
         return vec!["[unknown-helper] unknown helper `data_get`".into(); missing_data_get];
     }
-    match id {
-        "issue-93/coolify-method-fallback" => {
-            return vec![
-                "[pattern-type] list literal | list literal cannot be destructured as a sequence"
-                    .into(),
-            ];
-        }
-        "issue-93/switch-shadowed-counter" => {
-            return vec![
-                "[immutable-binding] `i` must be declared with `let mut` before mutation".into(),
-                "[assignment-type] expected Int, found list literal".into(),
-            ];
-        }
-        _ => {}
+    if id == "issue-93/switch-shadowed-counter" {
+        return vec![
+            "[immutable-binding] `i` must be declared with `let mut` before mutation".into(),
+        ];
     }
     let (binding, count) = match id.strip_prefix("issue-93/") {
         Some("caller-write-aware" | "caller-write-partial-tree") => ("bag", 1),
@@ -916,7 +904,16 @@ fn wp72_new_value_lowerings_require_proven_plain_operands() {
         checked += 1;
         let pending = migrate_case(&mut case);
         let old = fs::read_to_string(case.path.join("v0.3.3-migrated.txt")).unwrap();
-        assert_eq!(case.template, old, "{}", case.id);
+        let expected = match case.id.as_str() {
+            "issue-93/review-data-get-object-default" => {
+                old.replace("missing', [])", "missing', php::collect([]))")
+            }
+            "issue-93/review-keyed-object" => {
+                old.replace("{ key: [] }", "{ key: php::collect([]) }")
+            }
+            _ => old.clone(),
+        };
+        assert_eq!(case.template, expected, "{}", case.id);
         match legacy_migration_render_error(&case.id) {
             Some(error) => {
                 assert_eq!(pending, 0, "{}", case.id);
@@ -962,32 +959,31 @@ fn wp72_data_get_endpoints_do_not_hide_scalar_errors() {
 }
 
 #[test]
-fn wp72_caller_owned_writes_keep_v033_output_and_error() {
+fn wp122_caller_owned_collection_writes_match_laravel() {
     let ids = [
-        ("caller-write-partial-tree", "child.blade.html", 7),
-        ("caller-write-aware", "components/inner.blade.html", 18),
-        ("caller-write-dynamic-each", "child.blade.html", 7),
+        ("caller-write-partial-tree", "child.blade.html"),
+        ("caller-write-aware", "components/inner.blade.html"),
+        ("caller-write-dynamic-each", "child.blade.html"),
     ];
     let mut fixtures: std::collections::BTreeMap<_, _> = load_cases(&default_cases_dir())
         .unwrap()
         .into_iter()
         .map(|case| (case.id.clone(), case))
         .collect();
-    for (id, child, column) in ids {
+    for (id, child) in ids {
         let mut case = fixtures.remove(&format!("issue-93/{id}")).unwrap();
         assert_eq!(migrate_case(&mut case), 0, "{id}");
-        let expected = fs::read_to_string(case.path.join("v0.3.3-child.txt")).unwrap();
-        let actual = case
+        let expected_child = fs::read_to_string(case.path.join("v0.3.3-child.txt")).unwrap();
+        let actual_child = case
             .views
             .iter()
             .find(|view| view.path == Path::new(child))
             .unwrap();
-        assert_eq!(actual.template, expected, "{id}");
-        let error = legacy_migration_render_error(&case.id).unwrap();
-        let actual = check_legacy_migration_render_error(&mut case, error);
+        assert_eq!(actual_child.template, expected_child, "{id}");
         assert_eq!(
-            actual,
-            format!("{error} at issue-93/{id}/views/{child}:1:{column}")
+            EnvironmentRenderer.render(&case),
+            Ok(Expected::Html(b"7|7".to_vec())),
+            "{id}"
         );
     }
 
@@ -1142,4 +1138,81 @@ fn wp72_unproven_writes_keep_byte_guards_and_destructures_keep_legacy_binding() 
     );
     assert_eq!(report.pending, 0, "{output}");
     assert!(output.contains("@let([i, fresh] = values)"), "{output}");
+}
+
+#[test]
+fn wp122_migrated_collection_handles_match_laravel() {
+    use oxblade::{engine::Environment, loader::MemoryLoader};
+
+    check_migrated_fixtures([
+        "issue-122/shared-copy-write",
+        "issue-122/shared-array-element-write",
+        "issue-122/shared-array-values-write",
+        "issue-122/shared-array-slice-write",
+        "issue-122/shared-all-write",
+        "issue-122/shallow-copy-collect",
+        "issue-122/empty-truthiness-if-ternary",
+        "issue-122/empty-truthiness-class-style",
+        "issue-122/string-conversion-concat-coalesce",
+        "issue-122/string-conversion-concat-assign",
+        "issue-122/collection-factories-empty-wrap-make",
+        "issue-122/filter-empty-remains-truthy",
+        "issue-122/nested-collection-write",
+        "issue-122/append-element-handle",
+        "issue-122/chunk-inner-truthiness-and-string",
+    ]);
+
+    for (source, expected) in [
+        (
+            "@php\n$c = collect(['x' => 1]);\n$rows = [[$c]];\nforeach ($rows as [$item]) { $item['x'] = 7; }\n@endphp\n{{ $c['x'] }}",
+            Ok("7"),
+        ),
+        (
+            "@php\n$c = collect(['x' => 1]);\n$rows = [[$c]];\n[[$item]] = $rows;\n$item['x'] = 7;\n@endphp\n{{ $c['x'] }}",
+            Ok("7"),
+        ),
+        (
+            "@php\n$outer = collect(['sub' => ['k' => 1]]);\n$outer['sub']['k'] = 9;\n@endphp\n",
+            Err("indirect modification of overloaded Collection element has no effect"),
+        ),
+        (
+            "@php\n$c = collect([]);\n$c['self'] = $c;\n@endphp\n{{ $c }}",
+            Err("Recursion detected"),
+        ),
+    ] {
+        let (output, report, _) = migration::migrate(source, "page.blade.php", &Config::default());
+        assert_eq!(report.pending, 0, "{source} -> {output}");
+        let env = Environment::builder(MemoryLoader::new().view("page", output)).build();
+        let actual = env
+            .render_json("page", &serde_json::json!({}))
+            .map_err(|error| error.message);
+        assert_eq!(
+            actual.as_deref().map_err(|error| without_location(error)),
+            expected,
+            "{source}"
+        );
+    }
+
+    let (parent, parent_report, _) = migration::migrate(
+        "@php($c = collect(['x' => 1]))<x-box :bag=\"[$c]\" />|{{ $c['x'] }}",
+        "page.blade.php",
+        &Config::default(),
+    );
+    let (box_comp, comp_report, _) = migration::migrate(
+        "@props(['bag'])@php($bag[0]['x'] = 7){{ $bag[0]['x'] }}",
+        "components/box.blade.php",
+        &Config::default(),
+    );
+    assert_eq!(parent_report.pending, 0, "{parent}");
+    assert_eq!(comp_report.pending, 0, "{box_comp}");
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("page", parent)
+            .view("components.box", box_comp),
+    )
+    .build();
+    assert_eq!(
+        env.render_json("page", &serde_json::json!({})).unwrap(),
+        "7|7"
+    );
 }

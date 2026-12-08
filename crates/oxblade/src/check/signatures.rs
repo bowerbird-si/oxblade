@@ -212,6 +212,8 @@ fn helper(name: &str) -> Option<Builtin> {
             a(2, vec![Any, Any], Any)
         }
         "php::array_set" | "php::array_append" => a(3, vec![Any, Any, Any], Any),
+        "php::collect" | "php::collection_wrap" => a(0, vec![Any], Any),
+        "php::collection_empty" => a(0, vec![], Any),
         "php::inc" | "php::dec" => a(1, vec![Any], Any),
         "php::offset_isset" | "php::offset_empty" => a(2, vec![Any, Any], Bool),
         "php::array_key_exists" => a(2, vec![Any, Any], Bool),
