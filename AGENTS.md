@@ -4,7 +4,7 @@ Blade templates for [Laravel for Rust](https://github.com/laravel/rust-framework
 with Blade's markup and directives, Laravel's helpers, and Rust's expressions. A community package, not
 affiliated with Laravel.
 
-This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/49661a9fb6e2b4bcbe31a5624e9ac24ecae08333/STANDARDS.md)
+This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/56437ad8a04597c528b4e889b280136941912660/STANDARDS.md)
 at the kit commit pinned in `kit.toml`. Read the applicable skill in `.agents/skills/` before you start.
 
 | Task | Skill |
