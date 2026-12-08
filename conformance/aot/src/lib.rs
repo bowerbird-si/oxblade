@@ -477,27 +477,22 @@ mod tests {
         let generated = oxblade::aot::compile_views(&map)
             .unwrap_or_else(|e| panic!("compile_views failed: {e}"));
 
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "oxblade-aot-compile-fail-{}-{nanos}",
-            std::process::id()
-        ));
-        let _ = fs::create_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let dir = tmp.path();
         // Build a minimal offline crate referencing the local oxblade crate so this test works
         // across both classic and Cargo 1.99 build-dir layouts without probing target internals.
-        let oxblade_crate = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crates/oxblade")
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
             .canonicalize()
-            .unwrap_or_else(|e| panic!("canonicalize oxblade path: {e}"));
+            .unwrap_or_else(|e| panic!("canonicalize workspace root: {e}"));
+        let oxblade_crate = workspace_root.join("crates/oxblade");
         let _ = fs::create_dir_all(dir.join("src"));
         let cargo_toml = format!(
             "[package]\nname = \"aot-compile-fail-check\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\noxblade = {{ path = {:?}, default-features = false }}\n",
             oxblade_crate
         );
         let _ = fs::write(dir.join("Cargo.toml"), cargo_toml);
+        let _ = fs::copy(workspace_root.join("Cargo.lock"), dir.join("Cargo.lock"));
         let src_path = dir.join("src/main.rs");
         let source = format!(
             "{generated}\nstruct Bad {{ untrusted: String }}\nbind_template!(Bad => \"bad\");\nfn main() {{ let _ = oxblade::aot::CompiledTemplate::render(&Bad {{ untrusted: String::new() }}); }}\n"
@@ -517,8 +512,6 @@ mod tests {
             .output()
             .unwrap_or_else(|e| panic!("failed to invoke cargo check: {e}"));
 
-        let _ = fs::remove_dir_all(&dir);
-
         assert!(
             !output.status.success(),
             "expected `{{!! untrusted !!}}` with String to fail rustc type-checking!"
@@ -528,5 +521,184 @@ mod tests {
             stderr.contains("AotRaw"),
             "expected AotRaw trait-bound error, got:\n{stderr}"
         );
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. Advanced layouts: 3-level @parent, @push inside @section, conditional
+    //     @section, and trimmed @hasSection semantics
+    // -------------------------------------------------------------------------
+    #[derive(Serialize)]
+    struct LayoutAdvancedView {
+        label: String,
+        show_extra: bool,
+    }
+    bind_template!(LayoutAdvancedView => "layout_advanced");
+
+    #[test]
+    fn dual_mode_layout_advanced_sections_and_stacks() {
+        for show_extra in [true, false] {
+            let view = LayoutAdvancedView {
+                label: "hi".to_owned(),
+                show_extra,
+            };
+            let json = serde_json::to_value(&view).unwrap_or_else(|e| panic!("{e}"));
+            let aot = view.render().unwrap_or_else(|e| panic!("aot failed: {e}"));
+            let rt = runtime_env()
+                .render("layout_advanced", json_to_map(&json))
+                .unwrap_or_else(|e| panic!("runtime failed: {e}"));
+            assert_eq!(
+                aot, rt,
+                "layout_advanced mismatch for show_extra={show_extra}"
+            );
+            assert!(aot.contains("<head><script src=\"from-section.js\"></script></head>"));
+            assert!(aot.contains("[G [M [B]]]"));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 15. Advanced @switch: @default before @case, nested @foreach + @break(2),
+    //     and @continue exiting @switch
+    // -------------------------------------------------------------------------
+    #[derive(Serialize)]
+    struct SwitchAdvancedView {
+        mode: String,
+        nums: Vec<i64>,
+    }
+    bind_template!(SwitchAdvancedView => "switch_advanced");
+
+    #[test]
+    fn dual_mode_switch_advanced_break_continue_and_default_order() {
+        for mode in ["alpha", "beta", "gamma", "other"] {
+            let view = SwitchAdvancedView {
+                mode: mode.to_owned(),
+                nums: vec![1, 2, 3],
+            };
+            let json = serde_json::to_value(&view).unwrap_or_else(|e| panic!("{e}"));
+            let aot = view.render().unwrap_or_else(|e| panic!("aot failed: {e}"));
+            let rt = runtime_env()
+                .render("switch_advanced", json_to_map(&json))
+                .unwrap_or_else(|e| panic!("runtime failed: {e}"));
+            assert_eq!(aot, rt, "switch_advanced mismatch for mode={mode}");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 16. Round-2 parity: blank/empty/filled, @includeIsolated, @each key+raw|,
+    //     map/pair @foreach, loop in included partial, advanced components,
+    //     @json flags & depth, @let(mut (a, b)) and None comparisons
+    // -------------------------------------------------------------------------
+    #[derive(Serialize)]
+    struct ParityRound2View {
+        zero_num: i64,
+        zero_str: String,
+        false_flag: bool,
+        spaces: String,
+        opt_none: Option<i64>,
+        opt_some: Option<i64>,
+        greeting: String,
+        items: Vec<String>,
+        empty_items: Vec<String>,
+        map: indexmap::IndexMap<String, String>,
+        payload: Payload,
+    }
+    bind_template!(ParityRound2View => "parity_round2");
+
+    #[test]
+    fn dual_mode_round2_parity() {
+        let mut map = indexmap::IndexMap::new();
+        map.insert("k1".to_owned(), "v1".to_owned());
+        map.insert("k2".to_owned(), "v2".to_owned());
+
+        let view = ParityRound2View {
+            zero_num: 0,
+            zero_str: "0".to_owned(),
+            false_flag: false,
+            spaces: "  \t\n ".to_owned(),
+            opt_none: None,
+            opt_some: Some(42),
+            greeting: "hello".to_owned(),
+            items: vec!["a".to_owned(), "b".to_owned()],
+            empty_items: Vec::new(),
+            map,
+            payload: Payload {
+                label: "ok".to_owned(),
+                nums: vec![1, 2],
+            },
+        };
+        let json = serde_json::to_value(&view).unwrap_or_else(|e| panic!("{e}"));
+        let aot = view.render().unwrap_or_else(|e| panic!("aot failed: {e}"));
+        let rt = runtime_env()
+            .render("parity_round2", json_to_map(&json))
+            .unwrap_or_else(|e| panic!("runtime failed: {e}"));
+        assert_eq!(aot, rt);
+    }
+
+    // -------------------------------------------------------------------------
+    // 17. Checked indexing and arithmetic return ErrorKind::Render, never panic
+    // -------------------------------------------------------------------------
+    struct CheckedOpsView {
+        op: &'static str,
+        items: Vec<String>,
+        idx: i64,
+        a: i64,
+        b: i64,
+    }
+    bind_template!(CheckedOpsView => "checked_ops");
+
+    #[test]
+    fn aot_checked_ops_return_render_error_instead_of_panicking() {
+        let cases = [
+            CheckedOpsView {
+                op: "index",
+                items: vec!["a".to_owned()],
+                idx: 99,
+                a: 0,
+                b: 1,
+            },
+            CheckedOpsView {
+                op: "index",
+                items: vec!["a".to_owned()],
+                idx: -1,
+                a: 0,
+                b: 1,
+            },
+            CheckedOpsView {
+                op: "div",
+                items: Vec::new(),
+                idx: 0,
+                a: 10,
+                b: 0,
+            },
+            CheckedOpsView {
+                op: "div",
+                items: Vec::new(),
+                idx: 0,
+                a: i64::MIN,
+                b: -1,
+            },
+            CheckedOpsView {
+                op: "rem",
+                items: Vec::new(),
+                idx: 0,
+                a: 10,
+                b: 0,
+            },
+            CheckedOpsView {
+                op: "add",
+                items: Vec::new(),
+                idx: 0,
+                a: i64::MAX,
+                b: 1,
+            },
+        ];
+        for (i, case) in cases.iter().enumerate() {
+            let err = case.render().err();
+            assert_eq!(
+                err.map(|e| e.kind),
+                Some(ErrorKind::Render),
+                "case {i} ({}) must return ErrorKind::Render",
+                case.op
+            );
+        }
     }
 }

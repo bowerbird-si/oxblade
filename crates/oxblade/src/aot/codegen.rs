@@ -5,8 +5,10 @@
 //! [`AotBudget`] limits and compile-time `AotRaw` trust enforcement.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
+    rc::Rc,
 };
 
 use crate::{
@@ -40,8 +42,8 @@ const UNRAWABLE_KEYWORDS: &[&str] = &["self", "Self", "super", "crate"];
 /// `.blade.html` sources into a Rust source file defining `bind_template!`, `render_template!`,
 /// and `render_template_into!`.
 ///
-/// Every view is parsed with oxblade's own lexer and parser. Static `@extends`, `@include*`,
-/// `@each`, and anonymous `<x-...>` components are resolved against `views` at compile time.
+/// Every selected view (and any view it statically extends, includes, or invokes as an anonymous
+/// component) is parsed on demand with oxblade's own lexer and parser.
 pub fn compile_views(views: &BTreeMap<String, String>) -> Result<String> {
     compile_selected_views(views, None)
 }
@@ -50,24 +52,20 @@ pub(crate) fn compile_selected_views(
     views: &BTreeMap<String, String>,
     selected: Option<&BTreeSet<String>>,
 ) -> Result<String> {
-    let directives = DirectiveTable::new();
-    let mut parsed: BTreeMap<String, Program> = BTreeMap::new();
-    for (idx, (name, source)) in views.iter().enumerate() {
-        let program = Program::compile(FileId(idx as u32), source, &directives).map_err(|err| {
-            Error::new(err.kind, format!("aot ({name}): {}", err.message), err.span)
-        })?;
-        parsed.insert(name.clone(), program);
-    }
-
+    let mut cache = ViewCache::new(views);
     let mut compiled: Vec<CompiledView> = Vec::new();
-    for (name, program) in &parsed {
+    for name in views.keys() {
         if let Some(filter) = selected
             && !filter.contains(name)
         {
             continue;
         }
-        let mut ctx = LowerCtx::new(&parsed, name);
-        let (body, size_hint, uses_stacks) = ctx.lower_entry(name, &program.template.nodes)?;
+        let Some(program) = cache.get(name)? else {
+            continue;
+        };
+        let mut ctx = LowerCtx::new(&mut cache, name);
+        let (body, size_hint, uses_stacks, uses_sections) =
+            ctx.lower_entry(&program.template.nodes)?;
         let free_vars = ctx.free_vars;
         compiled.push(CompiledView {
             name: name.clone(),
@@ -75,10 +73,50 @@ pub(crate) fn compile_selected_views(
             body,
             size_hint,
             uses_stacks,
+            uses_sections,
         });
     }
 
     Ok(emit_module(&compiled))
+}
+
+struct ViewCache<'a> {
+    sources: &'a BTreeMap<String, String>,
+    directives: DirectiveTable,
+    parsed: BTreeMap<String, Rc<Program>>,
+    next_file_id: u32,
+}
+
+impl<'a> ViewCache<'a> {
+    fn new(sources: &'a BTreeMap<String, String>) -> Self {
+        Self {
+            sources,
+            directives: DirectiveTable::new(),
+            parsed: BTreeMap::new(),
+            next_file_id: 0,
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.sources.contains_key(name)
+    }
+
+    fn get(&mut self, name: &str) -> Result<Option<Rc<Program>>> {
+        if let Some(existing) = self.parsed.get(name) {
+            return Ok(Some(Rc::clone(existing)));
+        }
+        let Some(source) = self.sources.get(name) else {
+            return Ok(None);
+        };
+        let id = FileId(self.next_file_id);
+        self.next_file_id = self.next_file_id.saturating_add(1);
+        let program = Program::compile(id, source, &self.directives).map_err(|err| {
+            Error::new(err.kind, format!("aot ({name}): {}", err.message), err.span)
+        })?;
+        let rc = Rc::new(program);
+        self.parsed.insert(name.to_owned(), Rc::clone(&rc));
+        Ok(Some(rc))
+    }
 }
 
 struct CompiledView {
@@ -87,6 +125,7 @@ struct CompiledView {
     body: String,
     size_hint: usize,
     uses_stacks: bool,
+    uses_sections: bool,
 }
 
 fn emit_module(views: &[CompiledView]) -> String {
@@ -115,7 +154,7 @@ fn emit_module(views: &[CompiledView]) -> String {
         );
         out.push_str("        #[allow(non_snake_case, unused_imports, unused_variables, unused_mut, unused_parens, unreachable_code, clippy::all)]\n");
         out.push_str("        {\n");
-        out.push_str("            use ::oxblade::aot::rt::{AotCmpDeref1 as _, AotCmpDeref2 as _, AotCmpStr as _, AotNotEmpty as _};\n");
+        out.push_str("            use ::oxblade::aot::rt::{AotCmpDeref1 as _, AotCmpDeref2 as _, AotCmpDeref3 as _, AotCmpStr as _, AotNotEmpty as _, AotPropOption as _, AotPropValue as _};\n");
         out.push_str("            let __oxblade_view_start = $out.len();\n");
         for var in &v.free_vars {
             let ident = format_ident(var);
@@ -124,6 +163,11 @@ fn emit_module(views: &[CompiledView]) -> String {
         if v.uses_stacks {
             out.push_str(
                 "            let mut __oxblade_stacks = ::oxblade::aot::rt::AotStacks::new();\n",
+            );
+        }
+        if v.uses_sections {
+            out.push_str(
+                "            let mut __oxblade_sections = ::oxblade::aot::rt::AotSections::new();\n",
             );
         }
         for line in v.body.lines() {
@@ -209,6 +253,7 @@ macro_rules! bind_template {
 #[allow(unused_macros)]
 macro_rules! render_template_into {
     ($name:tt, $out:expr, $budget:expr $(,)?) => {{
+        #[allow(dead_code)]
         struct __OxbladeArgs;
         let __oxblade_args = __OxbladeArgs;
         let __oxblade_out: &mut ::std::string::String = $out;
@@ -219,7 +264,7 @@ macro_rules! render_template_into {
         })()
     }};
     ($name:tt, $out:expr, $budget:expr, $($field:ident = $val:expr),+ $(,)?) => {{
-        #[allow(non_camel_case_types)]
+        #[allow(dead_code, non_camel_case_types)]
         struct __OxbladeArgs<$($field),+> { $($field: $field),+ }
         let __oxblade_args = __OxbladeArgs { $($field: $val),+ };
         let __oxblade_out: &mut ::std::string::String = $out;
@@ -235,12 +280,14 @@ macro_rules! render_template_into {
 macro_rules! render_template {
     ($name:tt $(,)?) => {{
         let mut __oxblade_budget = ::oxblade::aot::AotBudget::default();
-        let mut __oxblade_out = ::std::string::String::with_capacity(__oxblade_aot_size_hint!($name));
+        let __oxblade_cap = __oxblade_aot_size_hint!($name).min(__oxblade_budget.remaining_output());
+        let mut __oxblade_out = ::std::string::String::with_capacity(__oxblade_cap);
         render_template_into!($name, &mut __oxblade_out, &mut __oxblade_budget).map(|()| __oxblade_out)
     }};
     ($name:tt, $($field:ident = $val:expr),+ $(,)?) => {{
         let mut __oxblade_budget = ::oxblade::aot::AotBudget::default();
-        let mut __oxblade_out = ::std::string::String::with_capacity(__oxblade_aot_size_hint!($name));
+        let __oxblade_cap = __oxblade_aot_size_hint!($name).min(__oxblade_budget.remaining_output());
+        let mut __oxblade_out = ::std::string::String::with_capacity(__oxblade_cap);
         render_template_into!($name, &mut __oxblade_out, &mut __oxblade_budget, $($field = $val),+).map(|()| __oxblade_out)
     }};
 }
@@ -250,50 +297,44 @@ macro_rules! render_template {
     out
 }
 
-#[derive(Clone)]
-enum SectionBody {
-    Inline(Expr),
-    Nodes(Vec<Node>),
+#[derive(Clone, Debug)]
+enum BreakTarget {
+    Loop(String),
+    Switch(String),
 }
 
-#[derive(Clone)]
-struct SectionEntry {
-    body: SectionBody,
-    end: SectionEnd,
-}
-
-struct LowerCtx<'a> {
-    views: &'a BTreeMap<String, Program>,
-    entry_name: &'a str,
+struct LowerCtx<'c, 's> {
+    cache: &'c mut ViewCache<'s>,
+    entry_name: &'s str,
     free_vars: BTreeSet<String>,
     scopes: Vec<BTreeSet<String>>,
+    isolated_depth: usize,
     view_stack: Vec<String>,
-    loop_labels: Vec<String>,
+    break_targets: Vec<BreakTarget>,
     loop_var_stack: Vec<Option<String>>,
-    switch_stack: Vec<String>,
-    sections: BTreeMap<String, Vec<SectionEntry>>,
-    parent_section_stack: Vec<Vec<Node>>,
+    section_parent_stack: Vec<(String, String)>,
     next_id: usize,
     uses_stacks: bool,
+    uses_sections: bool,
     static_literal_bytes: usize,
     has_loops: bool,
 }
 
-impl<'a> LowerCtx<'a> {
-    fn new(views: &'a BTreeMap<String, Program>, entry_name: &'a str) -> Self {
+impl<'c, 's> LowerCtx<'c, 's> {
+    fn new(cache: &'c mut ViewCache<'s>, entry_name: &'s str) -> Self {
         Self {
-            views,
+            cache,
             entry_name,
             free_vars: BTreeSet::new(),
             scopes: vec![BTreeSet::new()],
+            isolated_depth: 0,
             view_stack: vec![entry_name.to_owned()],
-            loop_labels: Vec::new(),
+            break_targets: Vec::new(),
             loop_var_stack: Vec::new(),
-            switch_stack: Vec::new(),
-            sections: BTreeMap::new(),
-            parent_section_stack: Vec::new(),
+            section_parent_stack: Vec::new(),
             next_id: 0,
             uses_stacks: false,
+            uses_sections: false,
             static_literal_bytes: 0,
             has_loops: false,
         }
@@ -320,6 +361,12 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn check_ident(&self, name: &str, span: Option<Span>) -> Result<()> {
+        if !is_valid_ascii_ident(name) {
+            return Err(self.compile_err(
+                format!("identifier `{name}` is not a valid Rust identifier in AOT mode"),
+                span,
+            ));
+        }
         if name.starts_with("__oxblade_") {
             return Err(self.compile_err(
                 format!("identifier `{name}` uses the reserved `__oxblade_` prefix"),
@@ -360,16 +407,22 @@ impl<'a> LowerCtx<'a> {
         if name == "loop" && self.loop_var_stack.iter().any(Option::is_some) {
             return Ok(());
         }
-        if matches!(name, "true" | "false" | "None" | "Some" | "Ok" | "Err") {
+        if matches!(name, "Some" | "Ok" | "Err") {
             return Ok(());
         }
         if !self.is_bound(name) {
+            if self.isolated_depth > 0 {
+                return Err(self.compile_err(
+                    format!("undefined variable `{name}` in isolated scope"),
+                    span,
+                ));
+            }
             self.free_vars.insert(name.to_owned());
         }
         Ok(())
     }
 
-    fn enter_view(&mut self, name: &str, span: Option<Span>) -> Result<&'a Program> {
+    fn enter_view(&mut self, name: &str, span: Option<Span>) -> Result<Rc<Program>> {
         if self.view_stack.len() >= MAX_STATIC_DEPTH {
             return Err(self.compile_err(
                 format!("static view nesting depth exceeded {MAX_STATIC_DEPTH} at `{name}`"),
@@ -382,7 +435,7 @@ impl<'a> LowerCtx<'a> {
                 span,
             ));
         }
-        let Some(program) = self.views.get(name) else {
+        let Some(program) = self.cache.get(name)? else {
             return Err(self.compile_err(format!("view `{name}` not found"), span));
         };
         self.view_stack.push(name.to_owned());
@@ -393,7 +446,7 @@ impl<'a> LowerCtx<'a> {
         self.view_stack.pop();
     }
 
-    fn lower_entry(&mut self, _name: &str, nodes: &[Node]) -> Result<(String, usize, bool)> {
+    fn lower_entry(&mut self, nodes: &[Node]) -> Result<(String, usize, bool, bool)> {
         let mut out = String::new();
         self.lower_view_root(nodes, &mut out, "$out")?;
         let hint = if self.has_loops {
@@ -401,7 +454,7 @@ impl<'a> LowerCtx<'a> {
         } else {
             self.static_literal_bytes.max(64)
         };
-        Ok((out, hint, self.uses_stacks))
+        Ok((out, hint, self.uses_stacks, self.uses_sections))
     }
 
     #[inline(never)]
@@ -444,7 +497,7 @@ impl<'a> LowerCtx<'a> {
                         let candidates = self.static_string_list(first, "@extendsFirst")?;
                         candidates
                             .into_iter()
-                            .find(|c| self.views.contains_key(c))
+                            .find(|c| self.cache.contains(c))
                             .ok_or_else(|| {
                                 self.compile_err(
                                     "none of the @extendsFirst views exist",
@@ -470,7 +523,13 @@ impl<'a> LowerCtx<'a> {
         out: &mut String,
         buf: &str,
     ) -> Result<()> {
-        // Collect child sections & execute top-level side effects (@push/@prepend/@once/@let).
+        self.uses_sections = true;
+        // Execute the child view into a discard buffer so all @section, @push, @prepend,
+        // @once, @if, @foreach, @code, @include, and <x-...> side effects run before the
+        // parent layout renders (matching runtime Blade order).
+        let discard = self.fresh("ext_discard");
+        let _ = writeln!(out, "let mut {discard} = ::std::string::String::new();");
+        let discard_ref = format!("&mut {discard}");
         for node in nodes {
             match &node.kind {
                 NodeKind::Inline {
@@ -478,48 +537,21 @@ impl<'a> LowerCtx<'a> {
                     ..
                 }
                 | NodeKind::Text(_)
-                | NodeKind::Comment => {}
-                NodeKind::Section {
-                    name,
-                    content,
-                    body,
-                    end,
-                } => {
-                    let sec_name = self.static_string_expr(name, "@section")?;
-                    let entry = SectionEntry {
-                        body: match content {
-                            Some(expr) => SectionBody::Inline(expr.clone()),
-                            None => SectionBody::Nodes(body.clone()),
-                        },
-                        end: end.clone(),
-                    };
-                    self.record_section(sec_name, entry);
-                }
-                NodeKind::Block {
-                    kind:
-                        BlockKind::Push
-                        | BlockKind::Prepend
-                        | BlockKind::PushOnce
-                        | BlockKind::PrependOnce
-                        | BlockKind::Once,
-                    ..
-                }
-                | NodeKind::PushIf(_)
-                | NodeKind::Code(_) => {
-                    self.lower_node(node, out, buf)?;
-                }
+                | NodeKind::Comment
+                | NodeKind::Props(_) => {}
                 _ => {
-                    // Blade discards non-section output in child views extending a layout,
-                    // except side-effecting directives already handled above.
+                    self.lower_node(node, out, &discard_ref)?;
                 }
             }
         }
+        let _ = writeln!(out, "::core::mem::drop({discard});");
 
         let parent_program = self.enter_view(&parent_name, Some(span))?;
         if let Some(extra) = extra_data {
             out.push_str("{\n");
+            let tmps = self.eval_map_bindings(&extra, out)?;
             self.push_scope();
-            self.emit_map_bindings(&extra, out)?;
+            self.bind_map_tmps(tmps, Some(extra.span), out)?;
             self.lower_view_root(&parent_program.template.nodes, out, buf)?;
             self.pop_scope();
             out.push_str("}\n");
@@ -527,51 +559,6 @@ impl<'a> LowerCtx<'a> {
             self.lower_view_root(&parent_program.template.nodes, out, buf)?;
         }
         self.leave_view();
-        Ok(())
-    }
-
-    fn record_section(&mut self, name: String, entry: SectionEntry) {
-        let list = self.sections.entry(name).or_default();
-        match entry.end {
-            SectionEnd::Overwrite => {
-                list.clear();
-                list.push(entry);
-            }
-            SectionEnd::Append => {
-                list.push(entry);
-            }
-            SectionEnd::Stop | SectionEnd::Show => {
-                if list.is_empty() {
-                    list.push(entry);
-                }
-            }
-        }
-    }
-
-    fn emit_section_entries(
-        &mut self,
-        entries: &[SectionEntry],
-        parent_body: Option<&[Node]>,
-        out: &mut String,
-        buf: &str,
-    ) -> Result<()> {
-        if let Some(parent) = parent_body {
-            self.parent_section_stack.push(parent.to_vec());
-        }
-        for entry in entries {
-            match &entry.body {
-                SectionBody::Inline(expr) => {
-                    let e = self.lower_expr(expr)?;
-                    let _ = writeln!(out, "$budget.write_escaped(&({e}), {buf}, false)?;");
-                }
-                SectionBody::Nodes(nodes) => {
-                    self.lower_nodes(nodes, out, buf)?;
-                }
-            }
-        }
-        if parent_body.is_some() {
-            self.parent_section_stack.pop();
-        }
         Ok(())
     }
 
@@ -673,15 +660,17 @@ impl<'a> LowerCtx<'a> {
         buf: &str,
     ) -> Result<()> {
         let rendered = self.lower_expr(expr)?;
+        let val = self.fresh("echo");
+        let _ = writeln!(out, "let {val} = &({rendered});");
         match kind {
             EchoKind::Escaped => {
-                let _ = writeln!(out, "$budget.write_escaped(&({rendered}), {buf}, false)?;");
+                let _ = writeln!(out, "$budget.write_escaped({val}, {buf}, false)?;");
             }
             EchoKind::Legacy => {
-                let _ = writeln!(out, "$budget.write_escaped(&({rendered}), {buf}, true)?;");
+                let _ = writeln!(out, "$budget.write_escaped({val}, {buf}, true)?;");
             }
             EchoKind::Raw => {
-                let _ = writeln!(out, "$budget.write_raw(&({rendered}), {buf})?;");
+                let _ = writeln!(out, "$budget.write_raw({val}, {buf})?;");
             }
         }
         Ok(())
@@ -735,7 +724,9 @@ impl<'a> LowerCtx<'a> {
         self.has_loops = true;
         let iter_expr = self.lower_expr(iterable)?;
         let needs_loop_meta = matches!(kind, LoopKind::Foreach | LoopKind::Forelse)
-            && nodes_reference_ident(body, "loop");
+            && self.nodes_reference_ident_deep(body, "loop")?;
+        let use_pairs = matches!(kind, LoopKind::Foreach | LoopKind::Forelse)
+            && matches!(&pattern.kind, PatternKind::Tuple(items) if items.len() == 2);
         let label = format!("'{}", self.fresh("loop"));
         let iter_var = self.fresh("iter");
         let len_var = self.fresh("len");
@@ -746,16 +737,23 @@ impl<'a> LowerCtx<'a> {
         if empty.is_some() {
             let _ = writeln!(out, "let mut {empty_var} = true;");
         }
-        let _ = writeln!(
-            out,
-            "let ({iter_var}, {len_var}) = ::oxblade::aot::rt::AotIter::aot_iter(&({iter_expr}));"
-        );
+        if use_pairs {
+            let _ = writeln!(
+                out,
+                "let ({iter_var}, {len_var}) = ::oxblade::aot::rt::AotIterPairs::aot_iter_pairs(&({iter_expr}));"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "let ({iter_var}, {len_var}) = ::oxblade::aot::rt::AotIter::aot_iter(&({iter_expr}));"
+            );
+        }
         if needs_loop_meta {
             let _ = writeln!(out, "let mut {idx_var}: usize = 0usize;");
         }
 
         self.push_scope();
-        let pat_code = self.lower_pattern(pattern)?;
+        let pat_code = self.lower_pattern_with_mut(pattern, false)?;
         let _ = writeln!(out, "{label}: for {pat_code} in {iter_var} {{");
         out.push_str("    $budget.tick_iteration()?;\n");
         if empty.is_some() {
@@ -766,7 +764,7 @@ impl<'a> LowerCtx<'a> {
                 .loop_var_stack
                 .iter()
                 .rev()
-                .find_map(|entry| entry.as_ref())
+                .find_map(Option::as_ref)
                 .map_or_else(
                     || "::core::option::Option::None".to_owned(),
                     |p| format!("::core::option::Option::Some(&{p})"),
@@ -778,11 +776,11 @@ impl<'a> LowerCtx<'a> {
             let _ = writeln!(out, "    {idx_var} += 1;");
         }
 
-        self.loop_labels.push(label);
+        self.break_targets.push(BreakTarget::Loop(label));
         self.loop_var_stack.push(loop_var);
         self.lower_nodes(body, out, buf)?;
         self.loop_var_stack.pop();
-        self.loop_labels.pop();
+        self.break_targets.pop();
         self.pop_scope();
         out.push_str("}\n");
 
@@ -813,11 +811,11 @@ impl<'a> LowerCtx<'a> {
         );
         out.push_str("    $budget.tick_iteration()?;\n");
         self.push_scope();
-        self.loop_labels.push(label);
+        self.break_targets.push(BreakTarget::Loop(label));
         self.loop_var_stack.push(None);
         self.lower_nodes(body, out, buf)?;
         self.loop_var_stack.pop();
-        self.loop_labels.pop();
+        self.break_targets.pop();
         self.pop_scope();
         out.push_str("}\n");
         Ok(())
@@ -833,31 +831,59 @@ impl<'a> LowerCtx<'a> {
     ) -> Result<()> {
         let scrutinee = self.lower_expr(value)?;
         let val_var = self.fresh("sw_val");
-        let matched_var = self.fresh("sw_hit");
+        let start_var = self.fresh("sw_start");
         let sw_label = format!("'{}", self.fresh("sw"));
         let _ = writeln!(out, "let {val_var} = &({scrutinee});");
-        let _ = writeln!(out, "let mut {matched_var} = false;");
-        let _ = writeln!(out, "{sw_label}: loop {{");
-        self.switch_stack.push(sw_label.clone());
-        for arm in arms {
+        let _ = writeln!(
+            out,
+            "let mut {start_var}: ::core::option::Option<usize> = ::core::option::Option::None;"
+        );
+
+        // Pass 1: evaluate all @case arms before falling back to @default, matching runtime Blade.
+        let mut default_idx: Option<usize> = None;
+        for (idx, arm) in arms.iter().enumerate() {
             if let Some(test) = &arm.test {
-                let case_expr = self.lower_expr(test)?;
-                let _ = writeln!(
-                    out,
-                    "    if !{matched_var} && ((&&&::oxblade::aot::rt::AotCmp({val_var})).aot_cmp() == (&&&::oxblade::aot::rt::AotCmp(&({case_expr}))).aot_cmp()) {{ {matched_var} = true; }}"
-                );
-                let _ = writeln!(out, "    if {matched_var} {{");
-            } else {
-                let _ = writeln!(out, "    {matched_var} = true;");
-                out.push_str("    {\n");
+                if is_null_literal(test) {
+                    let _ = writeln!(
+                        out,
+                        "if {start_var}.is_none() && !::oxblade::aot::rt::AotIsset::aot_is_set({val_var}) {{ {start_var} = ::core::option::Option::Some({idx}usize); }}"
+                    );
+                } else {
+                    let case_expr = self.lower_expr(test)?;
+                    let _ = writeln!(
+                        out,
+                        "if {start_var}.is_none() && ((&&&&::oxblade::aot::rt::AotCmp({val_var})).aot_cmp() == (&&&&::oxblade::aot::rt::AotCmp(&({case_expr}))).aot_cmp()) {{ {start_var} = ::core::option::Option::Some({idx}usize); }}"
+                    );
+                }
+            } else if default_idx.is_none() {
+                default_idx = Some(idx);
             }
+        }
+        if let Some(def_idx) = default_idx {
+            let _ = writeln!(
+                out,
+                "if {start_var}.is_none() {{ {start_var} = ::core::option::Option::Some({def_idx}usize); }}"
+            );
+        }
+
+        // Pass 2: execute from matched arm onward with fall-through until @break/@continue.
+        let _ = writeln!(
+            out,
+            "if let ::core::option::Option::Some({start_var}) = {start_var} {{"
+        );
+        let _ = writeln!(out, "    {sw_label}: loop {{");
+        self.break_targets
+            .push(BreakTarget::Switch(sw_label.clone()));
+        for (idx, arm) in arms.iter().enumerate() {
+            let _ = writeln!(out, "        if {start_var} <= {idx}usize {{");
             self.push_scope();
             self.lower_nodes(&arm.body, out, buf)?;
             self.pop_scope();
-            out.push_str("    }\n");
+            out.push_str("        }\n");
         }
-        self.switch_stack.pop();
-        let _ = writeln!(out, "    break {sw_label};");
+        self.break_targets.pop();
+        let _ = writeln!(out, "        break {sw_label};");
+        out.push_str("    }\n");
         out.push_str("}\n");
         Ok(())
     }
@@ -872,28 +898,46 @@ impl<'a> LowerCtx<'a> {
         out: &mut String,
         buf: &str,
     ) -> Result<()> {
-        let sec_name = self.static_string_expr(name, "@section")?;
-        match end {
-            SectionEnd::Show => {
-                if let Some(child_entries) = self.sections.get(&sec_name).cloned() {
-                    self.emit_section_entries(&child_entries, Some(body), out, buf)?;
-                } else if let Some(expr) = content {
-                    let e = self.lower_expr(expr)?;
-                    let _ = writeln!(out, "$budget.write_escaped(&({e}), {buf}, false)?;");
-                } else {
-                    self.lower_nodes(body, out, buf)?;
-                }
-            }
-            _ => {
-                let entry = SectionEntry {
-                    body: match content {
-                        Some(expr) => SectionBody::Inline(expr.clone()),
-                        None => SectionBody::Nodes(body.to_vec()),
-                    },
-                    end: end.clone(),
-                };
-                self.record_section(sec_name, entry);
-            }
+        self.uses_sections = true;
+        let name_expr = self.lower_expr(name)?;
+        let name_var = self.fresh("sec_name");
+        let sbuf = self.fresh("sec_buf");
+        let sparents = self.fresh("sec_parents");
+        let _ = writeln!(out, "let {name_var} = &({name_expr});");
+        let _ = writeln!(out, "let mut {sbuf} = ::std::string::String::new();");
+        let _ = writeln!(
+            out,
+            "let mut {sparents}: ::std::vec::Vec<usize> = ::std::vec::Vec::new();"
+        );
+        if let Some(expr) = content {
+            let e = self.lower_expr(expr)?;
+            let sv = self.fresh("sec_val");
+            let _ = writeln!(out, "let {sv} = &({e});");
+            let _ = writeln!(out, "$budget.write_escaped({sv}, &mut {sbuf}, false)?;");
+        } else {
+            self.section_parent_stack
+                .push((sbuf.clone(), sparents.clone()));
+            self.push_scope();
+            let sbuf_ref = format!("&mut {sbuf}");
+            self.lower_nodes(body, out, &sbuf_ref)?;
+            self.pop_scope();
+            self.section_parent_stack.pop();
+        }
+        let end_variant = match end {
+            SectionEnd::Stop => "Stop",
+            SectionEnd::Append => "Append",
+            SectionEnd::Overwrite => "Overwrite",
+            SectionEnd::Show => "Show",
+        };
+        let _ = writeln!(
+            out,
+            "__oxblade_sections.define((&&&&::oxblade::aot::rt::AotCmp({name_var})).aot_cmp(), {sbuf}, {sparents}, ::oxblade::aot::rt::AotSectionEnd::{end_variant}, $budget)?;"
+        );
+        if matches!(end, SectionEnd::Show) {
+            let _ = writeln!(
+                out,
+                "let _ = __oxblade_sections.write((&&&&::oxblade::aot::rt::AotCmp({name_var})).aot_cmp(), {buf}, $budget)?;"
+            );
         }
         Ok(())
     }
@@ -926,13 +970,15 @@ impl<'a> LowerCtx<'a> {
                 out.push_str("} else {\n");
             }
             let cap = self.fresh("stack_buf");
+            let sname_var = self.fresh("stack_name");
+            let _ = writeln!(out, "let {sname_var} = &({stack_name});");
             let _ = writeln!(out, "let mut {cap} = ::std::string::String::new();");
             self.push_scope();
             self.lower_nodes(&branch.body, out, &format!("&mut {cap}"))?;
             self.pop_scope();
             let _ = writeln!(
                 out,
-                "__oxblade_stacks.push(({stack_name}).to_string(), {cap});"
+                "__oxblade_stacks.push_metered((&&&&::oxblade::aot::rt::AotCmp({sname_var})).aot_cmp(), {cap}, $budget)?;"
             );
         }
         if !first {
@@ -953,13 +999,21 @@ impl<'a> LowerCtx<'a> {
         match kind {
             BlockKind::Once => {
                 self.uses_stacks = true;
-                let key = if let Some(expr) = args.first() {
+                if let Some(expr) = args.first() {
                     let e = self.lower_expr(expr)?;
-                    format!("({e}).to_string()")
+                    let kv = self.fresh("once_key");
+                    let _ = writeln!(out, "let {kv} = &({e});");
+                    let _ = writeln!(
+                        out,
+                        "if __oxblade_stacks.mark_once_metered((&&&&::oxblade::aot::rt::AotCmp({kv})).aot_cmp(), $budget)? {{"
+                    );
                 } else {
-                    format!("{:?}.to_owned()", format!("once:{}:{}", self.current_view(), span.start))
-                };
-                let _ = writeln!(out, "if __oxblade_stacks.mark_once({key}) {{");
+                    let key = format!("once:{}:{}", self.current_view(), span.start);
+                    let _ = writeln!(
+                        out,
+                        "if __oxblade_stacks.mark_implicit_once_metered({key:?}, $budget)? {{"
+                    );
+                }
                 self.push_scope();
                 self.lower_nodes(body, out, buf)?;
                 self.pop_scope();
@@ -972,27 +1026,41 @@ impl<'a> LowerCtx<'a> {
                     .first()
                     .ok_or_else(|| self.compile_err("stack directive requires a stack name", Some(span)))?;
                 let stack_name = self.lower_expr(stack_expr)?;
+                let sname_var = self.fresh("stack_name");
+                let _ = writeln!(out, "let {sname_var} = &({stack_name});");
                 let is_once = matches!(kind, BlockKind::PushOnce | BlockKind::PrependOnce);
                 let is_prepend = matches!(kind, BlockKind::Prepend | BlockKind::PrependOnce);
                 if is_once {
-                    let once_key = if let Some(explicit) = args.get(1) {
+                    if let Some(explicit) = args.get(1) {
                         let e = self.lower_expr(explicit)?;
-                        format!("({e}).to_string()")
+                        let kv = self.fresh("once_key");
+                        let _ = writeln!(out, "let {kv} = &({e});");
+                        let _ = writeln!(
+                            out,
+                            "if __oxblade_stacks.mark_once_metered((&&&&::oxblade::aot::rt::AotCmp({kv})).aot_cmp(), $budget)? {{"
+                        );
                     } else {
-                        format!(
-                            "{:?}.to_owned()",
-                            format!("push_once:{}:{}", self.current_view(), span.start)
-                        )
-                    };
-                    let _ = writeln!(out, "if __oxblade_stacks.mark_once({once_key}) {{");
+                        let key = format!("push_once:{}:{}", self.current_view(), span.start);
+                        let _ = writeln!(
+                            out,
+                            "if __oxblade_stacks.mark_implicit_once_metered({key:?}, $budget)? {{"
+                        );
+                    }
                 }
                 let cap = self.fresh("stack_buf");
                 let _ = writeln!(out, "let mut {cap} = ::std::string::String::new();");
                 self.push_scope();
                 self.lower_nodes(body, out, &format!("&mut {cap}"))?;
                 self.pop_scope();
-                let method = if is_prepend { "prepend" } else { "push" };
-                let _ = writeln!(out, "__oxblade_stacks.{method}(({stack_name}).to_string(), {cap});");
+                let method = if is_prepend {
+                    "prepend_metered"
+                } else {
+                    "push_metered"
+                };
+                let _ = writeln!(
+                    out,
+                    "__oxblade_stacks.{method}((&&&&::oxblade::aot::rt::AotCmp({sname_var})).aot_cmp(), {cap}, $budget)?;"
+                );
                 if is_once {
                     out.push_str("}\n");
                 }
@@ -1022,21 +1090,31 @@ impl<'a> LowerCtx<'a> {
         match kind {
             InlineKind::Extends | InlineKind::ExtendsFirst => Ok(()),
             InlineKind::Yield => {
+                self.uses_sections = true;
                 let name_expr = args.first().ok_or_else(|| {
                     self.compile_err("@yield requires a section name", Some(span))
                 })?;
-                let sec_name = self.static_string_expr(name_expr, "@yield")?;
-                if let Some(entries) = self.sections.get(&sec_name).cloned() {
-                    self.emit_section_entries(&entries, None, out, buf)?;
-                } else if let Some(default) = args.get(1) {
+                let sec_name = self.lower_expr(name_expr)?;
+                let nv = self.fresh("yield_name");
+                let _ = writeln!(out, "let {nv} = &({sec_name});");
+                if let Some(default) = args.get(1) {
                     let d = self.lower_expr(default)?;
-                    let _ = writeln!(out, "$budget.write_escaped(&({d}), {buf}, false)?;");
+                    let dv = self.fresh("yield_def");
+                    let _ = writeln!(
+                        out,
+                        "if !__oxblade_sections.write((&&&&::oxblade::aot::rt::AotCmp({nv})).aot_cmp(), {buf}, $budget)? {{ let {dv} = &({d}); $budget.write_escaped({dv}, {buf}, false)?; }}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "let _ = __oxblade_sections.write((&&&&::oxblade::aot::rt::AotCmp({nv})).aot_cmp(), {buf}, $budget)?;"
+                    );
                 }
                 Ok(())
             }
             InlineKind::Parent => {
-                if let Some(parent_nodes) = self.parent_section_stack.last().cloned() {
-                    self.lower_nodes(&parent_nodes, out, buf)?;
+                if let Some((sbuf, sparents)) = self.section_parent_stack.last() {
+                    let _ = writeln!(out, "{sparents}.push({sbuf}.len());");
                 }
                 Ok(())
             }
@@ -1046,16 +1124,19 @@ impl<'a> LowerCtx<'a> {
                     .first()
                     .ok_or_else(|| self.compile_err("@stack requires a stack name", Some(span)))?;
                 let stack_name = self.lower_expr(name_expr)?;
+                let nv = self.fresh("stack_name");
+                let _ = writeln!(out, "let {nv} = &({stack_name});");
                 if let Some(default) = args.get(1) {
                     let d = self.lower_expr(default)?;
+                    let dv = self.fresh("stack_def");
                     let _ = writeln!(
                         out,
-                        "if !__oxblade_stacks.write(&({stack_name}), {buf}, $budget)? {{ $budget.write_escaped(&({d}), {buf}, false)?; }}"
+                        "if !__oxblade_stacks.write((&&&&::oxblade::aot::rt::AotCmp({nv})).aot_cmp(), {buf}, $budget)? {{ let {dv} = &({d}); $budget.write_escaped({dv}, {buf}, false)?; }}"
                     );
                 } else {
                     let _ = writeln!(
                         out,
-                        "let _ = __oxblade_stacks.write(&({stack_name}), {buf}, $budget)?;"
+                        "let _ = __oxblade_stacks.write((&&&&::oxblade::aot::rt::AotCmp({nv})).aot_cmp(), {buf}, $budget)?;"
                     );
                 }
                 Ok(())
@@ -1065,10 +1146,11 @@ impl<'a> LowerCtx<'a> {
                     .first()
                     .ok_or_else(|| self.compile_err("@include requires a view name", Some(span)))?;
                 let view_name = self.static_string_expr(name_expr, "@include")?;
-                if matches!(kind, InlineKind::IncludeIf) && !self.views.contains_key(&view_name) {
+                if matches!(kind, InlineKind::IncludeIf) && !self.cache.contains(&view_name) {
                     return Ok(());
                 }
-                self.inline_view(&view_name, args.get(1), span, out, buf)
+                let isolated = matches!(kind, InlineKind::IncludeIsolated);
+                self.inline_view(&view_name, args.get(1), isolated, span, out, buf)
             }
             InlineKind::IncludeWhen | InlineKind::IncludeUnless => {
                 let cond_expr = args.first().ok_or_else(|| {
@@ -1097,7 +1179,7 @@ impl<'a> LowerCtx<'a> {
                         "if !::oxblade::aot::rt::AotBool::aot_bool(&({cond})) {{"
                     );
                 }
-                self.inline_view(&view_name, args.get(2), span, out, buf)?;
+                self.inline_view(&view_name, args.get(2), false, span, out, buf)?;
                 out.push_str("}\n");
                 Ok(())
             }
@@ -1106,13 +1188,12 @@ impl<'a> LowerCtx<'a> {
                     self.compile_err("@includeFirst requires a view list", Some(span))
                 })?;
                 let candidates = self.static_string_list(list_expr, "@includeFirst")?;
-                let Some(found) = candidates.into_iter().find(|c| self.views.contains_key(c))
-                else {
+                let Some(found) = candidates.into_iter().find(|c| self.cache.contains(c)) else {
                     return Err(
                         self.compile_err("none of the @includeFirst views exist", Some(span))
                     );
                 };
-                self.inline_view(&found, args.get(1), span, out, buf)
+                self.inline_view(&found, args.get(1), false, span, out, buf)
             }
             InlineKind::Each => {
                 let view_expr = args
@@ -1136,6 +1217,8 @@ impl<'a> LowerCtx<'a> {
                 let items_code = self.lower_expr(items_expr)?;
                 let iter_var = self.fresh("each_iter");
                 let empty_var = self.fresh("each_empty");
+                let key_tmp = self.fresh("each_key");
+                let val_tmp = self.fresh("each_val");
                 let var_ident = format_ident(&var_name);
 
                 if empty_view.is_some() {
@@ -1143,22 +1226,35 @@ impl<'a> LowerCtx<'a> {
                 }
                 let _ = writeln!(
                     out,
-                    "let ({iter_var}, _) = ::oxblade::aot::rt::AotIter::aot_iter(&({items_code}));"
+                    "let ({iter_var}, _) = ::oxblade::aot::rt::AotIterPairs::aot_iter_pairs(&({items_code}));"
                 );
-                let _ = writeln!(out, "for {var_ident} in {iter_var} {{");
+                let _ = writeln!(out, "for ({key_tmp}, {val_tmp}) in {iter_var} {{");
                 out.push_str("    $budget.tick_iteration()?;\n");
                 if empty_view.is_some() {
                     let _ = writeln!(out, "    {empty_var} = false;");
                 }
-                self.push_scope();
+                // @each renders the child view in an isolated scope with `key` and `<var_name>`.
+                let saved_scopes = std::mem::replace(&mut self.scopes, vec![BTreeSet::new()]);
+                self.isolated_depth += 1;
+                if var_name != "key" {
+                    let _ = writeln!(out, "    let key = {key_tmp};");
+                    self.bind_local("key", Some(span))?;
+                }
+                let _ = writeln!(out, "    let {var_ident} = {val_tmp};");
                 self.bind_local(&var_name, Some(var_expr.span))?;
-                self.inline_view(&view_name, None, span, out, buf)?;
-                self.pop_scope();
+                let each_res = self.inline_view(&view_name, None, false, span, out, buf);
+                self.isolated_depth -= 1;
+                self.scopes = saved_scopes;
+                each_res?;
                 out.push_str("}\n");
 
                 if let Some(ev) = empty_view {
                     let _ = writeln!(out, "if {empty_var} {{");
-                    self.inline_view(&ev, None, span, out, buf)?;
+                    if let Some(raw) = ev.strip_prefix("raw|") {
+                        let _ = writeln!(out, "    $budget.write_str({buf}, {raw:?})?;");
+                    } else {
+                        self.inline_view(&ev, None, true, span, out, buf)?;
+                    }
                     out.push_str("}\n");
                 }
                 Ok(())
@@ -1169,9 +1265,11 @@ impl<'a> LowerCtx<'a> {
                 })?;
                 let is_class = matches!(kind, InlineKind::Class);
                 let entries = self.lower_css_entries(arg)?;
+                let ev = self.fresh("css");
+                let _ = writeln!(out, "let {ev} = [{entries}];");
                 let _ = writeln!(
                     out,
-                    "::oxblade::aot::rt::write_css_directive({buf}, $budget, {is_class}, &[{entries}])?;"
+                    "::oxblade::aot::rt::write_css_directive({buf}, $budget, {is_class}, &{ev})?;"
                 );
                 Ok(())
             }
@@ -1212,48 +1310,58 @@ impl<'a> LowerCtx<'a> {
                 Ok(())
             }
             InlineKind::Json | InlineKind::Js => {
+                if args.len() > 3 {
+                    return Err(self.compile_err(
+                        "@json/@js accepts at most 3 arguments (value, flags, depth)",
+                        Some(span),
+                    ));
+                }
                 let arg = args
                     .first()
                     .ok_or_else(|| self.compile_err("@json/@js requires a value", Some(span)))?;
                 let val = self.lower_expr(arg)?;
-                let flags = match args.get(1) {
+                let is_js = matches!(kind, InlineKind::Js);
+                let val_var = self.fresh("jval");
+                let _ = writeln!(out, "let {val_var} = &({val});");
+                let flags_code = match args.get(1) {
                     Some(expr) => {
-                        let e = self.lower_expr(expr)?;
-                        format!("::core::option::Option::Some(&({e})[..])")
+                        let lowered = self.lower_json_flags(expr)?;
+                        let fv = self.fresh("jflags");
+                        let _ = writeln!(out, "let {fv} = &({lowered});");
+                        format!("::core::option::Option::Some({fv})")
                     }
-                    None => "::core::option::Option::None".to_owned(),
+                    None => "::core::option::Option::<&[&str]>::None".to_owned(),
                 };
                 let depth = match args.get(2) {
                     Some(expr) => {
-                        let e = self.lower_expr(expr)?;
-                        format!("::core::option::Option::Some(({e}) as i32)")
+                        let e = self.lower_int_expr(expr)?;
+                        let dv = self.fresh("jdepth");
+                        let _ = writeln!(out, "let {dv} = &({e});");
+                        format!(
+                            "::core::option::Option::Some(::oxblade::aot::rt::checked_json_depth((&&&&::oxblade::aot::rt::AotCmp({dv})).aot_cmp())?)"
+                        )
                     }
                     None => "::core::option::Option::None".to_owned(),
                 };
-                let method = if matches!(kind, InlineKind::Js) {
-                    "write_js"
-                } else {
-                    "write_json"
-                };
-                let _ = writeln!(out, "$budget.{method}(&({val}), {buf}, {flags}, {depth})?;");
+                let _ = writeln!(
+                    out,
+                    "$budget.write_json_or_js({val_var}, {buf}, {is_js}, {flags_code}, {depth})?;"
+                );
                 Ok(())
             }
             InlineKind::Break | InlineKind::Continue => {
                 let is_break = matches!(kind, InlineKind::Break);
-                if is_break
-                    && args.is_empty()
-                    && let Some(sw) = self.switch_stack.last()
-                {
-                    let _ = writeln!(out, "break {sw};");
-                    return Ok(());
-                }
                 let kw = if is_break { "break" } else { "continue" };
                 match args.first() {
                     None => {
-                        let label = self.loop_labels.last().ok_or_else(|| {
-                            self.compile_err(format!("@{kw} outside of a loop"), Some(span))
+                        let target = self.break_targets.last().ok_or_else(|| {
+                            self.compile_err(
+                                format!("@{kw} outside of a loop or switch"),
+                                Some(span),
+                            )
                         })?;
-                        let _ = writeln!(out, "{kw} {label};");
+                        let stmt = emit_jump(target, is_break);
+                        let _ = writeln!(out, "{stmt}");
                     }
                     Some(Expr {
                         kind: ExprKind::Literal(Literal::Int(depth)),
@@ -1269,31 +1377,28 @@ impl<'a> LowerCtx<'a> {
                                         Some(span),
                                     )
                                 })?;
-                        let idx = self.loop_labels.len().checked_sub(depth).ok_or_else(|| {
+                        let idx = self.break_targets.len().checked_sub(depth).ok_or_else(|| {
                             self.compile_err(
-                                format!("@{kw}({depth}) exceeds loop nesting depth"),
+                                format!("@{kw}({depth}) exceeds loop/switch nesting depth"),
                                 Some(span),
                             )
                         })?;
-                        let label = &self.loop_labels[idx];
-                        let _ = writeln!(out, "{kw} {label};");
+                        let stmt = emit_jump(&self.break_targets[idx], is_break);
+                        let _ = writeln!(out, "{stmt}");
                     }
                     Some(cond_expr) => {
                         let cond = self.lower_expr(cond_expr)?;
-                        if is_break && let Some(sw) = self.switch_stack.last() {
-                            let _ = writeln!(
-                                out,
-                                "if ::oxblade::aot::rt::AotBool::aot_bool(&({cond})) {{ break {sw}; }}"
-                            );
-                        } else {
-                            let label = self.loop_labels.last().ok_or_else(|| {
-                                self.compile_err(format!("@{kw} outside of a loop"), Some(span))
-                            })?;
-                            let _ = writeln!(
-                                out,
-                                "if ::oxblade::aot::rt::AotBool::aot_bool(&({cond})) {{ {kw} {label}; }}"
-                            );
-                        }
+                        let target = self.break_targets.last().ok_or_else(|| {
+                            self.compile_err(
+                                format!("@{kw} outside of a loop or switch"),
+                                Some(span),
+                            )
+                        })?;
+                        let stmt = emit_jump(target, is_break);
+                        let _ = writeln!(
+                            out,
+                            "if ::oxblade::aot::rt::AotBool::aot_bool(&({cond})) {{ {stmt} }}"
+                        );
                     }
                 }
                 Ok(())
@@ -1305,41 +1410,84 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
+    fn lower_json_flags(&mut self, expr: &Expr) -> Result<String> {
+        if let ExprKind::List(items) = &expr.kind {
+            if items.is_empty() {
+                return Ok("[] as [&str; 0]".to_owned());
+            }
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                if let ExprKind::Path(segments) = &item.kind
+                    && segments.len() == 1
+                {
+                    parts.push(format!("{:?}", segments[0].as_str()));
+                } else {
+                    parts.push(self.lower_expr(item)?);
+                }
+            }
+            return Ok(format!("[{}]", parts.join(", ")));
+        }
+        self.lower_expr(expr)
+    }
+
     fn inline_view(
         &mut self,
         view_name: &str,
         data: Option<&Expr>,
+        isolated: bool,
         span: Span,
         out: &mut String,
         buf: &str,
     ) -> Result<()> {
         let program = self.enter_view(view_name, Some(span))?;
         out.push_str("{\n");
-        self.push_scope();
-        if let Some(extra) = data {
-            self.emit_map_bindings(extra, out)?;
+        let map_tmps = match data {
+            Some(extra) => Some((self.eval_map_bindings(extra, out)?, extra.span)),
+            None => None,
+        };
+        let saved_scopes = if isolated {
+            self.isolated_depth += 1;
+            Some(std::mem::replace(&mut self.scopes, vec![BTreeSet::new()]))
+        } else {
+            self.push_scope();
+            None
+        };
+        let res = (|| -> Result<()> {
+            if let Some((tmps, data_span)) = map_tmps {
+                self.bind_map_tmps(tmps, Some(data_span), out)?;
+            }
+            let start_var = self.fresh("inc_start");
+            let _ = writeln!(out, "let {start_var} = ({buf}).len();");
+            self.lower_view_root(&program.template.nodes, out, buf)?;
+            let _ = writeln!(
+                out,
+                "::oxblade::aot::rt::trim_view_start({buf}, {start_var});"
+            );
+            Ok(())
+        })();
+        if let Some(prev) = saved_scopes {
+            self.isolated_depth -= 1;
+            self.scopes = prev;
+        } else {
+            self.pop_scope();
         }
-        let start_var = self.fresh("inc_start");
-        let _ = writeln!(out, "let {start_var} = ({buf}).len();");
-        self.lower_view_root(&program.template.nodes, out, buf)?;
-        let _ = writeln!(
-            out,
-            "::oxblade::aot::rt::trim_view_start({buf}, {start_var});"
-        );
-        self.pop_scope();
         out.push_str("}\n");
         self.leave_view();
-        Ok(())
+        res
     }
 
-    fn emit_map_bindings(&mut self, expr: &Expr, out: &mut String) -> Result<()> {
+    fn eval_map_bindings(
+        &mut self,
+        expr: &Expr,
+        out: &mut String,
+    ) -> Result<Vec<(String, String)>> {
         let ExprKind::Map(entries) = &expr.kind else {
             return Err(self.compile_err(
                 "AOT @include/@extends extra data must be a static map literal",
                 Some(expr.span),
             ));
         };
-        let mut evaluated = Vec::with_capacity(entries.len());
+        let mut tmps = Vec::with_capacity(entries.len());
         for (key, val) in entries {
             let MapKey::Static(name) = key else {
                 return Err(self.compile_err(
@@ -1349,28 +1497,39 @@ impl<'a> LowerCtx<'a> {
             };
             self.check_ident(name, Some(expr.span))?;
             let val_code = self.lower_expr(val)?;
-            evaluated.push((name.clone(), val_code));
+            let tmp = self.fresh("data");
+            let _ = writeln!(out, "let {tmp} = &({val_code});");
+            tmps.push((name.clone(), tmp));
         }
-        for (name, val_code) in evaluated {
-            self.bind_local(&name, Some(expr.span))?;
+        Ok(tmps)
+    }
+
+    fn bind_map_tmps(
+        &mut self,
+        tmps: Vec<(String, String)>,
+        span: Option<Span>,
+        out: &mut String,
+    ) -> Result<()> {
+        for (name, tmp) in tmps {
+            self.bind_local(&name, span)?;
             let ident = format_ident(&name);
-            let _ = writeln!(out, "let {ident} = &({val_code});");
+            let _ = writeln!(out, "let {ident} = {tmp};");
         }
         Ok(())
     }
 
     fn resolve_component_view(&self, name: &str) -> Option<String> {
         let base = format!("components.{name}");
-        if self.views.contains_key(&base) {
+        if self.cache.contains(&base) {
             return Some(base);
         }
         let index = format!("{base}.index");
-        if self.views.contains_key(&index) {
+        if self.cache.contains(&index) {
             return Some(index);
         }
         let leaf = name.rsplit(['.', ':']).next().unwrap_or(name);
         let repeated = format!("{base}.{leaf}");
-        if self.views.contains_key(&repeated) {
+        if self.cache.contains(&repeated) {
             return Some(repeated);
         }
         None
@@ -1398,23 +1557,28 @@ impl<'a> LowerCtx<'a> {
         let program = self.enter_view(&view_name, Some(span))?;
         let comp_nodes = &program.template.nodes;
 
-        // Collect @props declarations from component AST.
+        // Collect @props declarations from component AST and index by normalized snake_case name.
         let mut props: Vec<FieldDecl> = Vec::new();
         for node in comp_nodes {
             if let NodeKind::Props(decls) = &node.kind {
                 props.extend(decls.iter().cloned());
             }
         }
-        let prop_names: BTreeSet<String> = props.iter().map(|p| p.name.clone()).collect();
-        let uses_slot = nodes_reference_ident(comp_nodes, "slot");
-        let uses_attrs = nodes_reference_ident(comp_nodes, "attributes");
+        let mut prop_by_norm: BTreeMap<String, String> = BTreeMap::new();
+        for p in &props {
+            self.check_ident(&p.name, Some(p.span))?;
+            prop_by_norm.insert(snake_case(&p.name).into_owned(), p.name.clone());
+        }
+        let uses_slot = self.nodes_reference_ident_deep(comp_nodes, "slot")?;
+        let uses_attrs = self.nodes_reference_ident_deep(comp_nodes, "attributes")?;
 
         // Partition component child nodes into named slots and default slot.
         let mut named_slots: Vec<(&Slot, String)> = Vec::new();
         let mut default_slot_nodes: Vec<&Node> = Vec::new();
         for child in &comp.body {
             if let NodeKind::Slot(slot) = &child.kind {
-                let sname = self.slot_name(slot, child.span)?;
+                let raw_name = self.slot_name(slot, child.span)?;
+                let sname = snake_case(&raw_name).into_owned();
                 self.check_ident(&sname, Some(child.span))?;
                 named_slots.push((slot, sname));
             } else {
@@ -1440,38 +1604,24 @@ impl<'a> LowerCtx<'a> {
         for attr in &comp.attributes {
             match &attr.kind {
                 ComponentAttrKind::Literal { name, parts } => {
-                    let param = crate::lexer::component_parameter(name);
-                    let matched_prop = if prop_names.contains(name) {
-                        Some(name.clone())
-                    } else if prop_names.contains(&param) {
-                        Some(param)
-                    } else {
-                        None
-                    };
-                    if let Some(prop_name) = matched_prop {
+                    let norm = snake_case(name);
+                    if let Some(prop_name) = prop_by_norm.get(norm.as_ref()) {
                         let tmp = self.fresh("prop");
                         let val_expr = self.lower_attr_parts(parts, false, out)?;
                         let _ = writeln!(out, "let {tmp} = {val_expr};");
-                        supplied_props.insert(prop_name, tmp);
+                        supplied_props.insert(prop_name.clone(), tmp);
                     } else if let Some(ref at) = attrs_tmp {
                         let val_expr = self.lower_attr_parts(parts, true, out)?;
                         let _ = writeln!(out, "{at}.set_text({name:?}, {val_expr})?;");
                     }
                 }
                 ComponentAttrKind::Bound { name, value } => {
-                    let param = crate::lexer::component_parameter(name);
-                    let matched_prop = if prop_names.contains(name) {
-                        Some(name.clone())
-                    } else if prop_names.contains(&param) {
-                        Some(param)
-                    } else {
-                        None
-                    };
+                    let norm = snake_case(name);
                     let val_code = self.lower_expr(value)?;
-                    if let Some(prop_name) = matched_prop {
+                    if let Some(prop_name) = prop_by_norm.get(norm.as_ref()) {
                         let tmp = self.fresh("prop");
                         let _ = writeln!(out, "let {tmp} = &({val_code});");
-                        supplied_props.insert(prop_name, tmp);
+                        supplied_props.insert(prop_name.clone(), tmp);
                     } else if let Some(ref at) = attrs_tmp {
                         let _ = writeln!(out, "{at}.set_bound({name:?}, &({val_code}))?;");
                     }
@@ -1479,27 +1629,21 @@ impl<'a> LowerCtx<'a> {
                 ComponentAttrKind::Shorthand(name) => {
                     self.record_var_use(name, Some(attr.span))?;
                     let ident = format_ident(name);
-                    if prop_names.contains(name) {
+                    let norm = snake_case(name);
+                    if let Some(prop_name) = prop_by_norm.get(norm.as_ref()) {
                         let tmp = self.fresh("prop");
                         let _ = writeln!(out, "let {tmp} = &({ident});");
-                        supplied_props.insert(name.clone(), tmp);
+                        supplied_props.insert(prop_name.clone(), tmp);
                     } else if let Some(ref at) = attrs_tmp {
                         let _ = writeln!(out, "{at}.set_bound({name:?}, &({ident}))?;");
                     }
                 }
                 ComponentAttrKind::Bare(name) => {
-                    let param = crate::lexer::component_parameter(name);
-                    let matched_prop = if prop_names.contains(name) {
-                        Some(name.clone())
-                    } else if prop_names.contains(&param) {
-                        Some(param)
-                    } else {
-                        None
-                    };
-                    if let Some(prop_name) = matched_prop {
+                    let norm = snake_case(name);
+                    if let Some(prop_name) = prop_by_norm.get(norm.as_ref()) {
                         let tmp = self.fresh("prop");
                         let _ = writeln!(out, "let {tmp} = true;");
-                        supplied_props.insert(prop_name, tmp);
+                        supplied_props.insert(prop_name.clone(), tmp);
                     } else if let Some(ref at) = attrs_tmp {
                         let _ = writeln!(out, "{at}.set_bool({name:?}, true)?;");
                     }
@@ -1517,13 +1661,17 @@ impl<'a> LowerCtx<'a> {
                 ComponentAttrKind::Class(expr) => {
                     if let Some(ref at) = attrs_tmp {
                         let entries = self.lower_css_entries(expr)?;
-                        let _ = writeln!(out, "{at} = {at}.class([{entries}]);");
+                        let ev = self.fresh("css");
+                        let _ = writeln!(out, "let {ev} = [{entries}];");
+                        let _ = writeln!(out, "{at}.set_class_overwrite(&{ev}, $budget)?;");
                     }
                 }
                 ComponentAttrKind::Style(expr) => {
                     if let Some(ref at) = attrs_tmp {
                         let entries = self.lower_css_entries(expr)?;
-                        let _ = writeln!(out, "{at} = {at}.style([{entries}]);");
+                        let ev = self.fresh("css");
+                        let _ = writeln!(out, "let {ev} = [{entries}];");
+                        let _ = writeln!(out, "{at}.set_style_overwrite(&{ev}, $budget)?;");
                     }
                 }
                 ComponentAttrKind::Spread(_) => {
@@ -1547,6 +1695,13 @@ impl<'a> LowerCtx<'a> {
                 "let {svar} = ::oxblade::aot::rt::AotSlot::new({sbuf}, ::oxblade::aot::rt::AotAttributes::new());"
             );
             Some(svar)
+        } else if default_slot_nodes.iter().any(|n| node_has_side_effects(n)) {
+            let sbuf = self.fresh("slot_discard");
+            let _ = writeln!(out, "let mut {sbuf} = ::std::string::String::new();");
+            let owned_default: Vec<Node> = default_slot_nodes.into_iter().cloned().collect();
+            self.lower_nodes(&owned_default, out, &format!("&mut {sbuf}"))?;
+            let _ = writeln!(out, "::core::mem::drop({sbuf});");
+            None
         } else {
             None
         };
@@ -1561,20 +1716,63 @@ impl<'a> LowerCtx<'a> {
                 out,
                 "let mut {sattrs} = ::oxblade::aot::rt::AotAttributes::new();"
             );
+            let skip_name_attr = slot.name.is_none();
             for sattr in &slot.attributes {
                 match &sattr.kind {
-                    ComponentAttrKind::Literal { name, parts } if name != "name" => {
+                    ComponentAttrKind::Literal { name, parts } => {
+                        if skip_name_attr && name == "name" {
+                            continue;
+                        }
                         let val_expr = self.lower_attr_parts(parts, true, out)?;
                         let _ = writeln!(out, "{sattrs}.set_text({name:?}, {val_expr})?;");
                     }
-                    ComponentAttrKind::Bound { name, value } if name != "name" => {
+                    ComponentAttrKind::Bound { name, value } => {
+                        if skip_name_attr && name == "name" {
+                            continue;
+                        }
                         let val_code = self.lower_expr(value)?;
                         let _ = writeln!(out, "{sattrs}.set_bound({name:?}, &({val_code}))?;");
                     }
+                    ComponentAttrKind::Shorthand(name) => {
+                        if skip_name_attr && name == "name" {
+                            continue;
+                        }
+                        self.record_var_use(name, Some(sattr.span))?;
+                        let ident = format_ident(name);
+                        let _ = writeln!(out, "{sattrs}.set_bound({name:?}, &({ident}))?;");
+                    }
                     ComponentAttrKind::Bare(name) => {
+                        if skip_name_attr && name == "name" {
+                            continue;
+                        }
                         let _ = writeln!(out, "{sattrs}.set_bool({name:?}, true)?;");
                     }
-                    _ => {}
+                    ComponentAttrKind::Escaped { name, parts } => {
+                        if let Some(parts) = parts {
+                            let val_expr = self.lower_attr_parts(parts, true, out)?;
+                            let _ = writeln!(out, "{sattrs}.set_text({name:?}, {val_expr})?;");
+                        } else {
+                            let _ = writeln!(out, "{sattrs}.set_bool({name:?}, true)?;");
+                        }
+                    }
+                    ComponentAttrKind::Class(expr) => {
+                        let entries = self.lower_css_entries(expr)?;
+                        let ev = self.fresh("css");
+                        let _ = writeln!(out, "let {ev} = [{entries}];");
+                        let _ = writeln!(out, "{sattrs}.set_class_overwrite(&{ev}, $budget)?;");
+                    }
+                    ComponentAttrKind::Style(expr) => {
+                        let entries = self.lower_css_entries(expr)?;
+                        let ev = self.fresh("css");
+                        let _ = writeln!(out, "let {ev} = [{entries}];");
+                        let _ = writeln!(out, "{sattrs}.set_style_overwrite(&{ev}, $budget)?;");
+                    }
+                    ComponentAttrKind::Spread(_) => {
+                        return Err(self.compile_err(
+                            "spread attribute bags on <x-slot> are not supported in AOT mode",
+                            Some(sattr.span),
+                        ));
+                    }
                 }
             }
             self.lower_nodes(&slot.body, out, &format!("&mut {sbuf}"))?;
@@ -1587,49 +1785,81 @@ impl<'a> LowerCtx<'a> {
 
         // 3. Re-enter component view with an ISOLATED lexical scope.
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![BTreeSet::new()]);
+        self.isolated_depth += 1;
         let program = self.enter_view(&view_name, Some(span))?;
 
-        // Bind props, slot, named slots, and attributes inside the component scope.
-        for prop in &props {
-            self.bind_local(&prop.name, Some(prop.span))?;
-            let ident = format_ident(&prop.name);
-            if let Some(tmp) = supplied_props.get(&prop.name) {
-                let _ = writeln!(out, "let {ident} = {tmp};");
-            } else if let Some(default_expr) = &prop.default {
-                let def = self.lower_expr(default_expr)?;
-                let _ = writeln!(out, "let {ident} = {def};");
-            } else {
-                let _ = writeln!(
-                    out,
-                    "let {ident}: ::core::option::Option<&str> = ::core::option::Option::None;"
-                );
+        let comp_res = (|| -> Result<()> {
+            // Bind props, slot, named slots, and attributes inside the component scope.
+            for prop in &props {
+                let ident = format_ident(&prop.name);
+                if let Some(tmp) = supplied_props.get(&prop.name) {
+                    if let Some(default_expr) = &prop.default
+                        && !matches!(default_expr.kind, ExprKind::Literal(Literal::Null))
+                    {
+                        let def = self.lower_expr(default_expr)?;
+                        let _ = writeln!(
+                            out,
+                            "let {ident} = (&&::oxblade::aot::rt::AotPropWrap(&{tmp})).aot_prop_or(|| {def});"
+                        );
+                    } else {
+                        let _ = writeln!(out, "let {ident} = &{tmp};");
+                    }
+                } else if let Some(default_expr) = &prop.default {
+                    let def = self.lower_expr(default_expr)?;
+                    let _ = writeln!(out, "let {ident} = {def};");
+                } else {
+                    let _ = writeln!(out, "let {ident} = ::oxblade::aot::rt::AotNull;");
+                }
+                self.bind_local(&prop.name, Some(prop.span))?;
             }
-        }
-        if let Some(svar) = slot_tmp {
-            self.bind_local("slot", Some(span))?;
-            let _ = writeln!(out, "let slot = {svar};");
-        }
-        for (sname, svar) in named_slot_tmps {
-            self.bind_local(&sname, Some(span))?;
-            let ident = format_ident(&sname);
-            let _ = writeln!(out, "let {ident} = {svar};");
-        }
-        if let Some(at) = attrs_tmp {
-            self.bind_local("attributes", Some(span))?;
-            let _ = writeln!(out, "let attributes = {at};");
-        }
+            if let Some(svar) = slot_tmp {
+                self.bind_local("slot", Some(span))?;
+                let _ = writeln!(out, "let slot = {svar};");
+            }
+            for (sname, svar) in named_slot_tmps {
+                self.bind_local(&sname, Some(span))?;
+                let ident = format_ident(&sname);
+                let _ = writeln!(out, "let {ident} = {svar};");
+            }
+            if let Some(at) = attrs_tmp {
+                self.bind_local("attributes", Some(span))?;
+                let _ = writeln!(out, "let attributes = {at};");
+            }
 
-        let comp_start = self.fresh("comp_start");
-        let _ = writeln!(out, "let {comp_start} = ({buf}).len();");
-        self.lower_view_root(&program.template.nodes, out, buf)?;
-        let _ = writeln!(
-            out,
-            "::oxblade::aot::rt::trim_view_start({buf}, {comp_start});"
-        );
+            // Pre-bind omitted optional named slots checked via @isset(...) or @empty(...)
+            // inside the component body as `Option::<AotSlot>::None` so optional slots compile
+            // cleanly while undeclared caller variables still fail isolation checks.
+            let mut optional_slot_names = BTreeSet::new();
+            collect_isset_empty_idents(&program.template.nodes, &mut optional_slot_names);
+            for opt_name in optional_slot_names {
+                if !self.is_bound(&opt_name)
+                    && self.check_ident(&opt_name, None).is_ok()
+                    && !matches!(opt_name.as_str(), "loop" | "Some" | "Ok" | "Err")
+                {
+                    let ident = format_ident(&opt_name);
+                    let _ = writeln!(
+                        out,
+                        "let {ident}: ::core::option::Option<::oxblade::aot::rt::AotSlot> = ::core::option::Option::None;"
+                    );
+                    self.bind_local(&opt_name, Some(span))?;
+                }
+            }
+
+            let comp_start = self.fresh("comp_start");
+            let _ = writeln!(out, "let {comp_start} = ({buf}).len();");
+            self.lower_view_root(&program.template.nodes, out, buf)?;
+            let _ = writeln!(
+                out,
+                "::oxblade::aot::rt::trim_view_start({buf}, {comp_start});"
+            );
+            Ok(())
+        })();
+
         self.leave_view();
+        self.isolated_depth -= 1;
         self.scopes = saved_scopes;
         out.push_str("}\n");
-        Ok(())
+        comp_res
     }
 
     fn slot_name(&self, slot: &Slot, span: Span) -> Result<String> {
@@ -1671,15 +1901,17 @@ impl<'a> LowerCtx<'a> {
                 }
                 AttributePart::Echo(kind, expr) => {
                     let e = self.lower_expr(expr)?;
+                    let av = self.fresh("attr_val");
+                    let _ = writeln!(out, "let {av} = &({e});");
                     if !for_bag {
                         match kind {
                             EchoKind::Raw => {
-                                let _ = writeln!(out, "$budget.write_raw(&({e}), &mut {abuf})?;");
+                                let _ = writeln!(out, "$budget.write_raw({av}, &mut {abuf})?;");
                             }
                             EchoKind::Escaped | EchoKind::Legacy => {
                                 let _ = writeln!(
                                     out,
-                                    "::oxblade::aot::rt::AotPlainText::aot_plain_text(&({e}), &mut {abuf}, $budget)?;"
+                                    "::oxblade::aot::rt::AotPlainText::aot_plain_text({av}, &mut {abuf}, $budget)?;"
                                 );
                             }
                         }
@@ -1688,17 +1920,17 @@ impl<'a> LowerCtx<'a> {
                             EchoKind::Escaped => {
                                 let _ = writeln!(
                                     out,
-                                    "$budget.write_escaped(&({e}), &mut {abuf}, false)?;"
+                                    "$budget.write_escaped({av}, &mut {abuf}, false)?;"
                                 );
                             }
                             EchoKind::Legacy => {
                                 let _ = writeln!(
                                     out,
-                                    "$budget.write_escaped(&({e}), &mut {abuf}, true)?;"
+                                    "$budget.write_escaped({av}, &mut {abuf}, true)?;"
                                 );
                             }
                             EchoKind::Raw => {
-                                let _ = writeln!(out, "$budget.write_raw(&({e}), &mut {abuf})?;");
+                                let _ = writeln!(out, "$budget.write_raw({av}, &mut {abuf})?;");
                             }
                         }
                     }
@@ -1718,12 +1950,14 @@ impl<'a> LowerCtx<'a> {
                             let v = self.lower_expr(value)?;
                             let c = self.lower_expr(condition)?;
                             items.push(format!(
-                                "(&({v}), ::oxblade::aot::rt::AotBool::aot_bool(&({c})))"
+                                "((&&&&::oxblade::aot::rt::AotCmp(&({v}))).aot_cmp(), ::oxblade::aot::rt::AotBool::aot_bool(&({c})))"
                             ));
                         }
                         _ => {
                             let v = self.lower_expr(el)?;
-                            items.push(format!("(&({v}), true)"));
+                            items.push(format!(
+                                "((&&&&::oxblade::aot::rt::AotCmp(&({v}))).aot_cmp(), true)"
+                            ));
                         }
                     }
                 }
@@ -1744,7 +1978,9 @@ impl<'a> LowerCtx<'a> {
             }
             _ => {
                 let v = self.lower_expr(expr)?;
-                items.push(format!("(&({v}), true)"));
+                items.push(format!(
+                    "((&&&&::oxblade::aot::rt::AotCmp(&({v}))).aot_cmp(), true)"
+                ));
             }
         }
         Ok(items.join(", "))
@@ -1790,18 +2026,24 @@ impl<'a> LowerCtx<'a> {
                 ))
             }
             ConditionKind::HasSection => {
+                self.uses_sections = true;
                 let arg = cond.args.first().ok_or_else(|| {
                     self.compile_err("@hasSection requires a section name", Some(span))
                 })?;
-                let name = self.static_string_expr(arg, "@hasSection")?;
-                Ok(self.sections.contains_key(&name).to_string())
+                let e = self.lower_expr(arg)?;
+                Ok(format!(
+                    "__oxblade_sections.has_content((&&&&::oxblade::aot::rt::AotCmp(&({e}))).aot_cmp())"
+                ))
             }
             ConditionKind::SectionMissing => {
+                self.uses_sections = true;
                 let arg = cond.args.first().ok_or_else(|| {
                     self.compile_err("@sectionMissing requires a section name", Some(span))
                 })?;
-                let name = self.static_string_expr(arg, "@sectionMissing")?;
-                Ok((!self.sections.contains_key(&name)).to_string())
+                let e = self.lower_expr(arg)?;
+                Ok(format!(
+                    "!__oxblade_sections.has_content((&&&&::oxblade::aot::rt::AotCmp(&({e}))).aot_cmp())"
+                ))
             }
             ConditionKind::HasStack => {
                 self.uses_stacks = true;
@@ -1809,7 +2051,9 @@ impl<'a> LowerCtx<'a> {
                     self.compile_err("@hasStack requires a stack name", Some(span))
                 })?;
                 let e = self.lower_expr(arg)?;
-                Ok(format!("__oxblade_stacks.has(&({e}))"))
+                Ok(format!(
+                    "__oxblade_stacks.has((&&&&::oxblade::aot::rt::AotCmp(&({e}))).aot_cmp())"
+                ))
             }
             _ => Err(self.compile_err(
                 format!("condition `{:?}` requires runtime Environment", cond.kind),
@@ -1827,24 +2071,54 @@ impl<'a> LowerCtx<'a> {
                 ..
             } => {
                 let val = self.lower_expr(value)?;
-                let pat = self.lower_pattern(pattern)?;
-                let mut_kw = if *mutable { "mut " } else { "" };
-                let _ = writeln!(out, "let {mut_kw}{pat} = {val};");
+                let pat = self.lower_pattern_with_mut(pattern, *mutable)?;
+                let _ = writeln!(out, "let {pat} = {val};");
                 Ok(())
             }
             StmtKind::Assign { target, op, value } => {
                 let lhs = self.lower_expr(target)?;
                 let rhs = self.lower_expr(value)?;
-                let op_str = match op {
-                    AssignOp::Set => "=",
-                    AssignOp::Add => "+=",
-                    AssignOp::Sub => "-=",
-                    AssignOp::Mul => "*=",
-                    AssignOp::Div => "/=",
-                    AssignOp::Rem => "%=",
-                    AssignOp::Xor => "^=",
-                };
-                let _ = writeln!(out, "{lhs} {op_str} {rhs};");
+                match op {
+                    AssignOp::Set => {
+                        let _ = writeln!(out, "{lhs} = {rhs};");
+                    }
+                    AssignOp::Add => {
+                        let _ = writeln!(
+                            out,
+                            "{lhs} = ::oxblade::aot::rt::AotAdd::aot_add((&&&&::oxblade::aot::rt::AotCmp(&({lhs}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({rhs}))).aot_cmp(), $budget)?;"
+                        );
+                    }
+                    AssignOp::Sub => {
+                        let _ = writeln!(
+                            out,
+                            "{lhs} = ::oxblade::aot::rt::AotSub::aot_sub((&&&&::oxblade::aot::rt::AotCmp(&({lhs}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({rhs}))).aot_cmp())?;"
+                        );
+                    }
+                    AssignOp::Mul => {
+                        let _ = writeln!(
+                            out,
+                            "{lhs} = ::oxblade::aot::rt::AotMul::aot_mul((&&&&::oxblade::aot::rt::AotCmp(&({lhs}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({rhs}))).aot_cmp())?;"
+                        );
+                    }
+                    AssignOp::Div => {
+                        let _ = writeln!(
+                            out,
+                            "{lhs} = ::oxblade::aot::rt::AotDiv::aot_div((&&&&::oxblade::aot::rt::AotCmp(&({lhs}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({rhs}))).aot_cmp())?;"
+                        );
+                    }
+                    AssignOp::Rem => {
+                        let _ = writeln!(
+                            out,
+                            "{lhs} = ::oxblade::aot::rt::AotRem::aot_rem((&&&&::oxblade::aot::rt::AotCmp(&({lhs}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({rhs}))).aot_cmp())?;"
+                        );
+                    }
+                    AssignOp::Xor => {
+                        let _ = writeln!(
+                            out,
+                            "{lhs} = (::oxblade::aot::rt::AotBool::aot_bool(&({lhs})) != ::oxblade::aot::rt::AotBool::aot_bool(&({rhs})));"
+                        );
+                    }
+                }
                 Ok(())
             }
             StmtKind::Expr(expr) => {
@@ -1860,7 +2134,7 @@ impl<'a> LowerCtx<'a> {
                 self.has_loops = true;
                 let iter = self.lower_expr(iterable)?;
                 self.push_scope();
-                let pat = self.lower_pattern(pattern)?;
+                let pat = self.lower_pattern_with_mut(pattern, false)?;
                 let _ = writeln!(
                     out,
                     "for {pat} in ::oxblade::aot::rt::AotIter::aot_iter(&({iter})).0 {{"
@@ -1908,46 +2182,73 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
-    fn lower_pattern(&mut self, pattern: &Pattern) -> Result<String> {
+    fn lower_pattern_with_mut(&mut self, pattern: &Pattern, mutable: bool) -> Result<String> {
         match &pattern.kind {
             PatternKind::Binding(name) => {
                 self.bind_local(name, Some(pattern.span))?;
-                Ok(format_ident(name))
+                let ident = format_ident(name);
+                if mutable {
+                    Ok(format!("mut {ident}"))
+                } else {
+                    Ok(ident)
+                }
             }
             PatternKind::Wildcard => Ok("_".to_owned()),
-            PatternKind::Literal(lit) => Ok(lower_literal(lit)),
+            PatternKind::Literal(lit) => Ok(lower_pattern_literal(lit)),
             PatternKind::Tuple(items) => {
                 let mut parts = Vec::with_capacity(items.len());
                 for item in items {
-                    parts.push(self.lower_pattern(item)?);
+                    parts.push(self.lower_pattern_with_mut(item, mutable)?);
                 }
-                Ok(format!("({})", parts.join(", ")))
+                if parts.len() == 1 {
+                    Ok(format!("({},)", parts[0]))
+                } else {
+                    Ok(format!("({})", parts.join(", ")))
+                }
             }
             PatternKind::List(items) => {
                 let mut parts = Vec::with_capacity(items.len());
                 for item in items {
-                    parts.push(self.lower_pattern(item)?);
+                    parts.push(self.lower_pattern_with_mut(item, mutable)?);
                 }
                 Ok(format!("[{}]", parts.join(", ")))
             }
             PatternKind::Or(alts) => {
                 let mut parts = Vec::with_capacity(alts.len());
                 for alt in alts {
-                    parts.push(self.lower_pattern(alt)?);
+                    parts.push(self.lower_pattern_with_mut(alt, mutable)?);
                 }
                 Ok(parts.join(" | "))
             }
-            PatternKind::Path(segments) => {
-                for seg in segments {
-                    self.check_ident(seg, Some(pattern.span))?;
+            PatternKind::Path(segments) => match segments.as_slice() {
+                [single] if single == "None" => Ok("::core::option::Option::None".to_owned()),
+                [a, b] if a == "Option" && b == "None" => {
+                    Ok("::core::option::Option::None".to_owned())
                 }
-                Ok(segments
-                    .iter()
-                    .map(|s| format_ident(s))
-                    .collect::<Vec<_>>()
-                    .join("::"))
-            }
+                _ => Err(self.compile_err(
+                    format!(
+                        "path pattern `{}` is not supported in AOT mode",
+                        segments.join("::")
+                    ),
+                    Some(pattern.span),
+                )),
+            },
         }
+    }
+
+    fn lower_int_expr(&mut self, expr: &Expr) -> Result<String> {
+        if let ExprKind::Literal(Literal::Int(n)) = &expr.kind {
+            return Ok(format!("{n}i64"));
+        }
+        if let ExprKind::Unary {
+            op: UnaryOp::Negate,
+            value,
+        } = &expr.kind
+            && let ExprKind::Literal(Literal::Int(n)) = &value.kind
+        {
+            return Ok(format!("(-({n}i64))"));
+        }
+        self.lower_expr(expr)
     }
 
     fn lower_expr(&mut self, expr: &Expr) -> Result<String> {
@@ -1957,21 +2258,29 @@ impl<'a> LowerCtx<'a> {
                 if segments.len() == 1 {
                     let name = &segments[0];
                     if name == "loop"
-                        && let Some(Some(loop_var)) = self.loop_var_stack.last()
+                        && let Some(loop_var) =
+                            self.loop_var_stack.iter().rev().find_map(Option::as_ref)
                     {
                         return Ok(loop_var.clone());
                     }
                     self.record_var_use(name, Some(expr.span))?;
                     Ok(format_ident(name))
                 } else {
-                    for seg in segments {
-                        self.check_ident(seg, Some(expr.span))?;
+                    match segments.as_slice() {
+                        [a, b] if a == "Option" && b == "None" => {
+                            Ok("::oxblade::aot::rt::AotNull".to_owned())
+                        }
+                        [a, b] if a == "Option" && b == "Some" => {
+                            Ok("::core::option::Option::Some".to_owned())
+                        }
+                        _ => Err(self.compile_err(
+                            format!(
+                                "qualified path `{}` is not supported in AOT mode",
+                                segments.join("::")
+                            ),
+                            Some(expr.span),
+                        )),
                     }
-                    Ok(segments
-                        .iter()
-                        .map(|s| format_ident(s))
-                        .collect::<Vec<_>>()
-                        .join("::"))
                 }
             }
             ExprKind::List(items) => {
@@ -2009,8 +2318,12 @@ impl<'a> LowerCtx<'a> {
                 name,
                 optional,
             } => {
-                self.check_ident(name, Some(expr.span))?;
-                let field = format_ident(name);
+                let field = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+                    name.clone()
+                } else {
+                    self.check_ident(name, Some(expr.span))?;
+                    format_ident(name)
+                };
                 if !*optional && let Some(parent_lv) = self.resolve_loop_parent_chain(receiver) {
                     return Ok(format!("({parent_lv}).{field}"));
                 }
@@ -2029,68 +2342,140 @@ impl<'a> LowerCtx<'a> {
                 optional,
             } => {
                 let recv = self.lower_expr(receiver)?;
-                let idx = self.lower_expr(index)?;
+                let idx = self.lower_int_expr(index)?;
                 if *optional {
-                    Ok(format!("({recv}).get(({idx}) as usize)"))
+                    Ok(format!(
+                        "::oxblade::aot::rt::AotIndex::aot_get((&&&&::oxblade::aot::rt::AotCmp(&({recv}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({idx}))).aot_cmp())"
+                    ))
                 } else {
-                    Ok(format!("({recv})[({idx}) as usize]"))
+                    Ok(format!(
+                        "::oxblade::aot::rt::AotIndex::aot_index((&&&&::oxblade::aot::rt::AotCmp(&({recv}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({idx}))).aot_cmp())?"
+                    ))
                 }
             }
-            ExprKind::Unary { op, value } => {
-                let inner = self.lower_expr(value)?;
-                match op {
-                    UnaryOp::Not => Ok(format!(
+            ExprKind::Unary { op, value } => match op {
+                UnaryOp::Not => {
+                    let inner = self.lower_expr(value)?;
+                    Ok(format!(
                         "(!::oxblade::aot::rt::AotBool::aot_bool(&({inner})))"
-                    )),
-                    UnaryOp::Negate => Ok(format!("(-({inner}))")),
+                    ))
                 }
-            }
-            ExprKind::Binary { op, left, right } => {
-                let l = self.lower_expr(left)?;
-                let r = self.lower_expr(right)?;
-                match op {
-                    BinaryOp::Coalesce => Ok(format!(
+                UnaryOp::Negate => {
+                    let inner = self.lower_int_expr(value)?;
+                    Ok(format!(
+                        "::oxblade::aot::rt::AotNeg::aot_neg((&&&&::oxblade::aot::rt::AotCmp(&({inner}))).aot_cmp())?"
+                    ))
+                }
+            },
+            ExprKind::Binary { op, left, right } => match op {
+                BinaryOp::Coalesce => {
+                    let l = self.lower_expr(left)?;
+                    let r = self.lower_expr(right)?;
+                    Ok(format!(
                         "::oxblade::aot::rt::AotCoalesce::aot_coalesce(&({l}), || ({r}))"
-                    )),
-                    BinaryOp::Or => Ok(format!(
+                    ))
+                }
+                BinaryOp::Or => {
+                    let l = self.lower_expr(left)?;
+                    let r = self.lower_expr(right)?;
+                    Ok(format!(
                         "(::oxblade::aot::rt::AotBool::aot_bool(&({l})) || ::oxblade::aot::rt::AotBool::aot_bool(&({r})))"
-                    )),
-                    BinaryOp::And => Ok(format!(
+                    ))
+                }
+                BinaryOp::And => {
+                    let l = self.lower_expr(left)?;
+                    let r = self.lower_expr(right)?;
+                    Ok(format!(
                         "(::oxblade::aot::rt::AotBool::aot_bool(&({l})) && ::oxblade::aot::rt::AotBool::aot_bool(&({r})))"
-                    )),
-                    BinaryOp::Eq
-                    | BinaryOp::Ne
-                    | BinaryOp::Lt
-                    | BinaryOp::Le
-                    | BinaryOp::Gt
-                    | BinaryOp::Ge => {
-                        let sym = match op {
-                            BinaryOp::Eq => "==",
-                            BinaryOp::Ne => "!=",
-                            BinaryOp::Lt => "<",
-                            BinaryOp::Le => "<=",
-                            BinaryOp::Gt => ">",
-                            BinaryOp::Ge => ">=",
-                            _ => unreachable!(),
-                        };
-                        Ok(format!(
-                            "((&&&::oxblade::aot::rt::AotCmp(&({l}))).aot_cmp() {sym} (&&&::oxblade::aot::rt::AotCmp(&({r}))).aot_cmp())"
-                        ))
+                    ))
+                }
+                BinaryOp::Xor => {
+                    let l = self.lower_expr(left)?;
+                    let r = self.lower_expr(right)?;
+                    Ok(format!(
+                        "(::oxblade::aot::rt::AotBool::aot_bool(&({l})) != ::oxblade::aot::rt::AotBool::aot_bool(&({r})))"
+                    ))
+                }
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge => {
+                    if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                        if is_null_literal(right) {
+                            let l = self.lower_expr(left)?;
+                            return Ok(if matches!(op, BinaryOp::Eq) {
+                                format!("(!::oxblade::aot::rt::AotIsset::aot_is_set(&({l})))")
+                            } else {
+                                format!("::oxblade::aot::rt::AotIsset::aot_is_set(&({l}))")
+                            });
+                        }
+                        if is_null_literal(left) {
+                            let r = self.lower_expr(right)?;
+                            return Ok(if matches!(op, BinaryOp::Eq) {
+                                format!("(!::oxblade::aot::rt::AotIsset::aot_is_set(&({r})))")
+                            } else {
+                                format!("::oxblade::aot::rt::AotIsset::aot_is_set(&({r}))")
+                            });
+                        }
                     }
-                    _ => {
-                        let sym = match op {
-                            BinaryOp::Xor => "^",
-                            BinaryOp::Add => "+",
-                            BinaryOp::Sub => "-",
-                            BinaryOp::Mul => "*",
-                            BinaryOp::Div => "/",
-                            BinaryOp::Rem => "%",
-                            _ => unreachable!(),
-                        };
-                        Ok(format!("(({l}) {sym} ({r}))"))
+                    let both_int_lits = is_int_literal(left) && is_int_literal(right);
+                    let l = if both_int_lits {
+                        self.lower_int_expr(left)?
+                    } else {
+                        self.lower_expr(left)?
+                    };
+                    let r = if both_int_lits {
+                        self.lower_int_expr(right)?
+                    } else {
+                        self.lower_expr(right)?
+                    };
+                    let sym = match op {
+                        BinaryOp::Eq => "==",
+                        BinaryOp::Ne => "!=",
+                        BinaryOp::Lt => "<",
+                        BinaryOp::Le => "<=",
+                        BinaryOp::Gt => ">",
+                        BinaryOp::Ge => ">=",
+                        _ => unreachable!(),
+                    };
+                    Ok(format!(
+                        "((&&&&::oxblade::aot::rt::AotCmp(&({l}))).aot_cmp() {sym} (&&&&::oxblade::aot::rt::AotCmp(&({r}))).aot_cmp())"
+                    ))
+                }
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                    let both_int_lits = is_int_literal(left) && is_int_literal(right);
+                    let l = if both_int_lits {
+                        self.lower_int_expr(left)?
+                    } else {
+                        self.lower_expr(left)?
+                    };
+                    let r = if both_int_lits {
+                        self.lower_int_expr(right)?
+                    } else {
+                        self.lower_expr(right)?
+                    };
+                    match op {
+                        BinaryOp::Add => Ok(format!(
+                            "::oxblade::aot::rt::AotAdd::aot_add((&&&&::oxblade::aot::rt::AotCmp(&({l}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({r}))).aot_cmp(), $budget)?"
+                        )),
+                        BinaryOp::Sub => Ok(format!(
+                            "::oxblade::aot::rt::AotSub::aot_sub((&&&&::oxblade::aot::rt::AotCmp(&({l}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({r}))).aot_cmp())?"
+                        )),
+                        BinaryOp::Mul => Ok(format!(
+                            "::oxblade::aot::rt::AotMul::aot_mul((&&&&::oxblade::aot::rt::AotCmp(&({l}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({r}))).aot_cmp())?"
+                        )),
+                        BinaryOp::Div => Ok(format!(
+                            "::oxblade::aot::rt::AotDiv::aot_div((&&&&::oxblade::aot::rt::AotCmp(&({l}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({r}))).aot_cmp())?"
+                        )),
+                        BinaryOp::Rem => Ok(format!(
+                            "::oxblade::aot::rt::AotRem::aot_rem((&&&&::oxblade::aot::rt::AotCmp(&({l}))).aot_cmp(), (&&&&::oxblade::aot::rt::AotCmp(&({r}))).aot_cmp())?"
+                        )),
+                        _ => unreachable!(),
                     }
                 }
-            }
+            },
             ExprKind::Range {
                 start,
                 end,
@@ -2120,30 +2505,29 @@ impl<'a> LowerCtx<'a> {
                 Ok(format!("({s}{dots}{e})"))
             }
             ExprKind::Cast { value, ty } => {
-                let v = self.lower_expr(value)?;
+                let v = self.lower_int_expr(value)?;
                 if !matches!(
                     ty.as_str(),
                     "i8" | "i16"
                         | "i32"
                         | "i64"
-                        | "i128"
                         | "isize"
                         | "u8"
                         | "u16"
                         | "u32"
                         | "u64"
-                        | "u128"
                         | "usize"
                         | "f32"
                         | "f64"
-                        | "bool"
                 ) {
                     return Err(self.compile_err(
                         format!("unsupported cast target `{ty}` in AOT mode"),
                         Some(expr.span),
                     ));
                 }
-                Ok(format!("(({v}) as {ty})"))
+                Ok(format!(
+                    "::oxblade::aot::rt::AotCast::<{ty}>::aot_cast((&&&&::oxblade::aot::rt::AotCmp(&({v}))).aot_cmp())?"
+                ))
             }
             ExprKind::If {
                 test,
@@ -2151,9 +2535,29 @@ impl<'a> LowerCtx<'a> {
                 otherwise,
             } => {
                 let c = self.lower_expr(test)?;
-                let then_code = self.lower_block_expr(then)?;
+                let then_is_some = then.tail.as_deref().is_some_and(is_some_call);
+                let else_is_some = otherwise.as_deref().is_some_and(is_some_call);
+                let then_code = if else_is_some
+                    && then.statements.is_empty()
+                    && matches!(
+                        then.tail.as_deref().map(|e| &e.kind),
+                        Some(ExprKind::Literal(Literal::Null))
+                    ) {
+                    "::core::option::Option::None".to_owned()
+                } else {
+                    self.lower_block_expr(then)?
+                };
                 let else_code = match otherwise {
-                    Some(other) => format!(" else {{ {} }}", self.lower_expr(other)?),
+                    Some(other) => {
+                        let o = if then_is_some
+                            && matches!(other.kind, ExprKind::Literal(Literal::Null))
+                        {
+                            "::core::option::Option::None".to_owned()
+                        } else {
+                            self.lower_expr(other)?
+                        };
+                        format!(" else {{ {o} }}")
+                    }
                     None => String::new(),
                 };
                 Ok(format!(
@@ -2166,15 +2570,25 @@ impl<'a> LowerCtx<'a> {
             }
             ExprKind::Match { value, arms } => {
                 let scrut = self.lower_expr(value)?;
-                let mut code = format!("match {scrut} {{ ");
+                let any_some = arms.iter().any(|a| is_some_call(&a.value));
+                let mut code =
+                    format!("match (&&&&::oxblade::aot::rt::AotCmp(&({scrut}))).aot_cmp() {{ ");
                 for arm in arms {
                     self.push_scope();
-                    let pat = self.lower_pattern(&arm.pattern)?;
+                    let pat = self.lower_pattern_with_mut(&arm.pattern, false)?;
                     let guard = match &arm.guard {
-                        Some(g) => format!(" if {}", self.lower_expr(g)?),
+                        Some(g) => format!(
+                            " if ::oxblade::aot::rt::AotBool::aot_bool(&({}))",
+                            self.lower_expr(g)?
+                        ),
                         None => String::new(),
                     };
-                    let val = self.lower_expr(&arm.value)?;
+                    let val =
+                        if any_some && matches!(arm.value.kind, ExprKind::Literal(Literal::Null)) {
+                            "::core::option::Option::None".to_owned()
+                        } else {
+                            self.lower_expr(&arm.value)?
+                        };
                     self.pop_scope();
                     let _ = write!(code, "{pat}{guard} => {val}, ");
                 }
@@ -2187,34 +2601,12 @@ impl<'a> LowerCtx<'a> {
                 name,
                 optional,
                 args,
-            } => {
-                self.check_ident(name, Some(expr.span))?;
-                let recv = self.lower_expr(receiver)?;
-                let joined = if matches!(name.as_str(), "class" | "style")
-                    && args.values.len() == 1
-                    && !*optional
-                {
-                    let entries = self.lower_css_entries(&args.values[0])?;
-                    format!("[{entries}]")
-                } else {
-                    let mut arg_codes = Vec::with_capacity(args.values.len());
-                    for a in &args.values {
-                        arg_codes.push(self.lower_expr(a)?);
-                    }
-                    arg_codes.join(", ")
-                };
-                let method = format_ident(name);
-                if *optional {
-                    Ok(format!(
-                        "({recv}).as_ref().map(|__oxblade_r| __oxblade_r.{method}({joined}))"
-                    ))
-                } else {
-                    Ok(format!("({recv}).{method}({joined})"))
-                }
-            }
+            } => self.lower_method(receiver, name, *optional, &args.values, expr.span),
             ExprKind::Try(inner) => {
                 let inner_code = self.lower_expr(inner)?;
-                Ok(format!("({inner_code})?"))
+                Ok(format!(
+                    "::oxblade::aot::rt::AotTry::aot_try({inner_code})?"
+                ))
             }
             ExprKind::ConditionalEntry { .. }
             | ExprKind::NamedArgument { .. }
@@ -2222,6 +2614,135 @@ impl<'a> LowerCtx<'a> {
                 format!("expression `{:?}` is not supported in AOT mode", expr.kind),
                 Some(expr.span),
             )),
+        }
+    }
+
+    fn lower_method(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        optional: bool,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<String> {
+        self.check_ident(name, Some(span))?;
+        let recv = self.lower_expr(receiver)?;
+
+        // Metered string case conversions (prevent unbounded allocation bypass).
+        if matches!(
+            name,
+            "to_lowercase" | "to_uppercase" | "to_ascii_lowercase" | "to_ascii_uppercase"
+        ) && args.is_empty()
+        {
+            let upper = name.contains("uppercase");
+            let ascii = name.contains("ascii");
+            return if optional {
+                Ok(format!(
+                    "match ({recv}).as_ref() {{ ::core::option::Option::Some(__oxblade_r) => ::core::option::Option::Some(::oxblade::aot::rt::metered_str_case((&&&&::oxblade::aot::rt::AotCmp(&__oxblade_r)).aot_cmp(), {upper}, {ascii}, $budget)?), ::core::option::Option::None => ::core::option::Option::None }}"
+                ))
+            } else {
+                Ok(format!(
+                    "::oxblade::aot::rt::metered_str_case((&&&&::oxblade::aot::rt::AotCmp(&({recv}))).aot_cmp(), {upper}, {ascii}, $budget)?"
+                ))
+            };
+        }
+
+        // Metered `.to_html()` on slots / attribute bags.
+        if name == "to_html" && args.is_empty() {
+            return if optional {
+                Ok(format!(
+                    "match ({recv}).as_ref() {{ ::core::option::Option::Some(__oxblade_r) => ::core::option::Option::Some(__oxblade_r.to_html_metered($budget)?), ::core::option::Option::None => ::core::option::Option::None }}"
+                ))
+            } else {
+                Ok(format!("({recv}).to_html_metered($budget)?"))
+            };
+        }
+
+        // Attribute bag `.class([...])` / `.style([...])` — scoped strictly to attributes bags.
+        if matches!(name, "class" | "style") {
+            if !is_attributes_receiver(receiver) || args.len() != 1 || optional {
+                return Err(self.compile_err(
+                    format!(
+                        "method `.{name}()` is only supported on `attributes` bags in AOT mode"
+                    ),
+                    Some(span),
+                ));
+            }
+            let entries = self.lower_css_entries(&args[0])?;
+            return Ok(format!("({recv}).{name}([{entries}])"));
+        }
+
+        // Attribute bag `.merge({ ... })` supporting heterogeneous map values (`bool`, `int`, `str`).
+        if name == "merge" {
+            if !is_attributes_receiver(receiver) || args.len() != 1 || optional {
+                return Err(self.compile_err(
+                    "method `.merge()` is only supported on `attributes` bags in AOT mode",
+                    Some(span),
+                ));
+            }
+            let ExprKind::Map(entries) = &args[0].kind else {
+                return Err(self.compile_err(
+                    "AOT `attributes.merge(...)` requires a static map literal",
+                    Some(args[0].span),
+                ));
+            };
+            let mut parts = Vec::with_capacity(entries.len());
+            for (k, v) in entries {
+                let k_code = match k {
+                    MapKey::Static(s) => format!("{s:?}"),
+                    MapKey::Computed(e) => {
+                        let e_code = self.lower_expr(e)?;
+                        format!("(&&&&::oxblade::aot::rt::AotCmp(&({e_code}))).aot_cmp()")
+                    }
+                };
+                let v_code = self.lower_expr(v)?;
+                parts.push(format!(
+                    "({k_code}, ::oxblade::aot::rt::AotAttrValue::to_attr_value(&({v_code})))"
+                ));
+            }
+            return Ok(format!("({recv}).merge([{}])", parts.join(", ")));
+        }
+
+        // Explicit safe method allowlist (blocks `.repeat()`, `.unwrap()`, `.expect()`, etc.).
+        if !matches!(
+            name,
+            "len"
+                | "is_empty"
+                | "is_not_empty"
+                | "trim"
+                | "trim_start"
+                | "trim_end"
+                | "starts_with"
+                | "ends_with"
+                | "contains"
+                | "abs"
+                | "min"
+                | "max"
+                | "has_actual_content"
+                | "only"
+                | "except"
+                | "has"
+                | "get"
+                | "as_str"
+        ) {
+            return Err(self.compile_err(
+                format!("method `.{name}()` is not supported in AOT mode; use runtime Environment"),
+                Some(span),
+            ));
+        }
+
+        let mut arg_codes = Vec::with_capacity(args.len());
+        for a in args {
+            arg_codes.push(self.lower_expr(a)?);
+        }
+        let joined = arg_codes.join(", ");
+        let method = format_ident(name);
+        if optional {
+            Ok(format!(
+                "({recv}).as_ref().map(|__oxblade_r| __oxblade_r.{method}({joined}))"
+            ))
+        } else {
+            Ok(format!("({recv}).{method}({joined})"))
         }
     }
 
@@ -2253,14 +2774,16 @@ impl<'a> LowerCtx<'a> {
                     .first()
                     .ok_or_else(|| self.compile_err("e() requires 1 argument", Some(span)))?;
                 let a = self.lower_expr(arg)?;
-                Ok(format!("::oxblade::aot::rt::e_helper(&({a}))"))
+                Ok(format!("::oxblade::aot::rt::e_metered(&({a}), $budget)?"))
             }
             "nl2br" => {
                 let arg = args
                     .first()
                     .ok_or_else(|| self.compile_err("nl2br() requires 1 argument", Some(span)))?;
                 let a = self.lower_expr(arg)?;
-                Ok(format!("::oxblade::aot::rt::nl2br_helper(&({a}))"))
+                Ok(format!(
+                    "::oxblade::aot::rt::nl2br_metered((&&&&::oxblade::aot::rt::AotCmp(&({a}))).aot_cmp(), $budget)?"
+                ))
             }
             "isset" => {
                 let arg = args
@@ -2275,7 +2798,7 @@ impl<'a> LowerCtx<'a> {
                 })?;
                 let a = self.lower_expr(arg)?;
                 Ok(format!(
-                    "::oxblade::aot::rt::AotEmpty::aot_is_empty(&({a}))"
+                    "::oxblade::aot::rt::AotBlank::aot_is_blank(&({a}))"
                 ))
             }
             "filled" => {
@@ -2284,10 +2807,10 @@ impl<'a> LowerCtx<'a> {
                     .ok_or_else(|| self.compile_err("filled() requires 1 argument", Some(span)))?;
                 let a = self.lower_expr(arg)?;
                 Ok(format!(
-                    "!::oxblade::aot::rt::AotEmpty::aot_is_empty(&({a}))"
+                    "!::oxblade::aot::rt::AotBlank::aot_is_blank(&({a}))"
                 ))
             }
-            "Some" => {
+            "Some" | "Option::Some" => {
                 let arg = args
                     .first()
                     .ok_or_else(|| self.compile_err("Some() requires 1 argument", Some(span)))?;
@@ -2358,11 +2881,186 @@ impl<'a> LowerCtx<'a> {
             }
         }
     }
+
+    fn nodes_reference_ident_deep(&mut self, nodes: &[Node], target: &str) -> Result<bool> {
+        let mut visited = BTreeSet::new();
+        self.nodes_reference_ident_inner(nodes, target, &mut visited)
+    }
+
+    fn nodes_reference_ident_inner(
+        &mut self,
+        nodes: &[Node],
+        target: &str,
+        visited: &mut BTreeSet<String>,
+    ) -> Result<bool> {
+        for node in nodes {
+            if node_references_ident(node, target) {
+                return Ok(true);
+            }
+            // Also scan statically included non-isolated partials for `target` (e.g. `loop`).
+            if let NodeKind::Inline { kind, args, .. } = &node.kind {
+                let candidate_views: Vec<String> = match kind {
+                    InlineKind::Include | InlineKind::IncludeIf => {
+                        args.first().and_then(static_str_opt).into_iter().collect()
+                    }
+                    InlineKind::IncludeWhen | InlineKind::IncludeUnless => {
+                        args.get(1).and_then(static_str_opt).into_iter().collect()
+                    }
+                    InlineKind::IncludeFirst => args
+                        .first()
+                        .and_then(|e| match &e.kind {
+                            ExprKind::List(items) => items
+                                .iter()
+                                .filter_map(static_str_opt)
+                                .find(|c| self.cache.contains(c)),
+                            _ => None,
+                        })
+                        .into_iter()
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for view in candidate_views {
+                    if visited.insert(view.clone())
+                        && let Some(prog) = self.cache.get(&view)?
+                        && self.nodes_reference_ident_inner(
+                            &prog.template.nodes,
+                            target,
+                            visited,
+                        )?
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn emit_jump(target: &BreakTarget, is_break: bool) -> String {
+    match target {
+        BreakTarget::Switch(label) => format!("break {label};"),
+        BreakTarget::Loop(label) => {
+            if is_break {
+                format!("break {label};")
+            } else {
+                format!("continue {label};")
+            }
+        }
+    }
+}
+
+fn is_valid_ascii_ident(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if name == "_" {
+        return false;
+    }
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_null_literal(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Literal(Literal::Null))
+        || matches!(
+            &expr.kind,
+            ExprKind::Path(segments) if matches!(segments.as_slice(), [a, b] if a == "Option" && b == "None")
+        )
+}
+
+fn is_int_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(Literal::Int(_)) => true,
+        ExprKind::Unary {
+            op: UnaryOp::Negate,
+            value,
+        } => matches!(value.kind, ExprKind::Literal(Literal::Int(_))),
+        _ => false,
+    }
+}
+
+fn is_some_call(expr: &Expr) -> bool {
+    if let ExprKind::Call { callee, .. } = &expr.kind
+        && let ExprKind::Path(segments) = &callee.kind
+    {
+        return matches!(
+            segments.as_slice(),
+            [s] if s == "Some"
+        ) || matches!(
+            segments.as_slice(),
+            [a, b] if a == "Option" && b == "Some"
+        );
+    }
+    false
+}
+
+fn is_attributes_receiver(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Path(segments) => segments.len() == 1 && segments[0] == "attributes",
+        ExprKind::Field { name, .. } => name == "attributes",
+        ExprKind::Method { receiver, name, .. }
+            if matches!(
+                name.as_str(),
+                "merge" | "class" | "style" | "only" | "except"
+            ) =>
+        {
+            is_attributes_receiver(receiver)
+        }
+        _ => false,
+    }
+}
+
+fn static_str_opt(expr: &Expr) -> Option<String> {
+    if let ExprKind::Literal(Literal::String(s)) = &expr.kind {
+        Some(s.clone())
+    } else {
+        None
+    }
+}
+
+fn node_has_side_effects(node: &Node) -> bool {
+    !matches!(
+        node.kind,
+        NodeKind::Text(_) | NodeKind::Comment | NodeKind::Props(_)
+    )
+}
+
+fn snake_case(name: &str) -> Cow<'_, str> {
+    if name
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        && !name.starts_with('_')
+        && !name.contains("__")
+    {
+        return Cow::Borrowed(name);
+    }
+    let mut result = String::with_capacity(name.len());
+    let mut previous_lowercase = false;
+    for ch in name.chars() {
+        if matches!(ch, '-' | '_' | ' ') {
+            if !result.is_empty() && !result.ends_with('_') {
+                result.push('_');
+            }
+        } else {
+            if ch.is_uppercase() && previous_lowercase {
+                result.push('_');
+            }
+            result.extend(ch.to_lowercase());
+        }
+        previous_lowercase = ch.is_lowercase() || ch.is_ascii_digit();
+    }
+    Cow::Owned(result)
 }
 
 fn lower_literal(lit: &Literal) -> String {
     match lit {
-        Literal::Null => "::core::option::Option::<&str>::None".to_owned(),
+        Literal::Null => "::oxblade::aot::rt::AotNull".to_owned(),
         Literal::Bool(b) => b.to_string(),
         Literal::Int(n) => {
             if i32::try_from(*n).is_ok() {
@@ -2376,6 +3074,13 @@ fn lower_literal(lit: &Literal) -> String {
     }
 }
 
+fn lower_pattern_literal(lit: &Literal) -> String {
+    match lit {
+        Literal::Null => "::core::option::Option::None".to_owned(),
+        other => lower_literal(other),
+    }
+}
+
 fn format_ident(name: &str) -> String {
     if RAW_KEYWORDS.contains(&name) {
         format!("r#{name}")
@@ -2384,8 +3089,72 @@ fn format_ident(name: &str) -> String {
     }
 }
 
+fn collect_isset_empty_idents(nodes: &[Node], out: &mut BTreeSet<String>) {
+    for node in nodes {
+        match &node.kind {
+            NodeKind::Conditional(branches) => {
+                for b in branches {
+                    if let Some(cond) = &b.test
+                        && matches!(cond.kind, ConditionKind::Isset | ConditionKind::Empty)
+                    {
+                        for arg in &cond.args {
+                            if let ExprKind::Path(segments) = &arg.kind
+                                && segments.len() == 1
+                            {
+                                out.insert(segments[0].clone());
+                            }
+                        }
+                    }
+                    collect_isset_empty_idents(&b.body, out);
+                }
+            }
+            NodeKind::Loop { body, empty, .. } => {
+                collect_isset_empty_idents(body, out);
+                if let Some(e) = empty {
+                    collect_isset_empty_idents(e, out);
+                }
+            }
+            NodeKind::While { body, .. }
+            | NodeKind::Block { body, .. }
+            | NodeKind::Section { body, .. } => collect_isset_empty_idents(body, out),
+            NodeKind::Switch { arms, .. } => {
+                for arm in arms {
+                    collect_isset_empty_idents(&arm.body, out);
+                }
+            }
+            NodeKind::PushIf(branches) => {
+                for b in branches {
+                    collect_isset_empty_idents(&b.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn nodes_reference_ident(nodes: &[Node], target: &str) -> bool {
     nodes.iter().any(|node| node_references_ident(node, target))
+}
+
+fn attr_list_references_ident(attrs: &[crate::ast::ComponentAttr], target: &str) -> bool {
+    attrs.iter().any(|a| match &a.kind {
+        ComponentAttrKind::Literal { parts, .. } => parts.iter().any(|p| match p {
+            AttributePart::Echo(_, e) => expr_references_ident(e, target),
+            AttributePart::Text(_) => false,
+        }),
+        ComponentAttrKind::Escaped { parts, .. } => parts.as_ref().is_some_and(|ps| {
+            ps.iter().any(|p| match p {
+                AttributePart::Echo(_, e) => expr_references_ident(e, target),
+                AttributePart::Text(_) => false,
+            })
+        }),
+        ComponentAttrKind::Bound { value, .. }
+        | ComponentAttrKind::Spread(value)
+        | ComponentAttrKind::Class(value)
+        | ComponentAttrKind::Style(value) => expr_references_ident(value, target),
+        ComponentAttrKind::Shorthand(name) => name == target,
+        ComponentAttrKind::Bare(_) => false,
+    })
 }
 
 fn node_references_ident(node: &Node, target: &str) -> bool {
@@ -2447,26 +3216,13 @@ fn node_references_ident(node: &Node, target: &str) -> bool {
                 || nodes_reference_ident(&b.body, target)
         }),
         NodeKind::Component(comp) => {
-            comp.attributes.iter().any(|a| match &a.kind {
-                ComponentAttrKind::Literal { parts, .. } => parts.iter().any(|p| match p {
-                    AttributePart::Echo(_, e) => expr_references_ident(e, target),
-                    AttributePart::Text(_) => false,
-                }),
-                ComponentAttrKind::Escaped { parts, .. } => parts.as_ref().is_some_and(|ps| {
-                    ps.iter().any(|p| match p {
-                        AttributePart::Echo(_, e) => expr_references_ident(e, target),
-                        AttributePart::Text(_) => false,
-                    })
-                }),
-                ComponentAttrKind::Bound { value, .. }
-                | ComponentAttrKind::Spread(value)
-                | ComponentAttrKind::Class(value)
-                | ComponentAttrKind::Style(value) => expr_references_ident(value, target),
-                ComponentAttrKind::Shorthand(name) => name == target,
-                ComponentAttrKind::Bare(_) => false,
-            }) || nodes_reference_ident(&comp.body, target)
+            attr_list_references_ident(&comp.attributes, target)
+                || nodes_reference_ident(&comp.body, target)
         }
-        NodeKind::Slot(slot) => nodes_reference_ident(&slot.body, target),
+        NodeKind::Slot(slot) => {
+            attr_list_references_ident(&slot.attributes, target)
+                || nodes_reference_ident(&slot.body, target)
+        }
         _ => false,
     }
 }

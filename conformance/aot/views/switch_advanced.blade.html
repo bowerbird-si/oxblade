@@ -1,0 +1,22 @@
+@switch(mode)
+@default
+default-hit
+@break
+@case('alpha')
+@foreach(n in nums)
+@if(n == 2) @break @endif
+[{{ n }}]
+@endforeach
+after-inner-loop
+@break
+@case('beta')
+@foreach(n in nums)
+@if(n == 2) @break(2) @endif
+({{ n }})
+@endforeach
+should-not-run
+@case('gamma')
+gamma-before
+@continue
+gamma-after
+@endswitch

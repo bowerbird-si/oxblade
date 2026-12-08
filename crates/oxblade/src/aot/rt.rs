@@ -14,11 +14,13 @@ use std::{
 use indexmap::IndexMap;
 use serde::Serialize;
 
+use super::json_ser::serialize_bounded;
+pub use super::ops::*;
 use crate::{
     attributes::{
         AttributeBag, AttributeError, AttributeValue, Attributes, CssEntry, validate_name,
     },
-    encode::{EncodingLimits, JsonFlags, encode_js, encode_json, escape_parts},
+    encode::{EncodeError, EncodingLimits, JsonFlags, encode_js, encode_json, escape_parts},
     engine::Limits,
     error::{Error, ErrorKind, LimitDiagnostic, Result},
     shape::{Html, Text},
@@ -26,7 +28,10 @@ use crate::{
 };
 
 fn attr_err(err: AttributeError) -> Error {
-    Error::new(ErrorKind::Render, err.to_string(), None)
+    match err {
+        AttributeError::OutputLimit => LimitDiagnostic::AttributeOutput.error(None),
+        other => Error::new(ErrorKind::Render, other.to_string(), None),
+    }
 }
 
 /// A Rust type bound to an ahead-of-time compiled Blade template.
@@ -60,7 +65,8 @@ pub trait CompiledTemplate {
 pub struct AotBudget {
     remaining_output: usize,
     remaining_iterations: usize,
-    expansion: usize,
+    remaining_expansion: usize,
+    expansion_limit: usize,
     double_encode: bool,
 }
 
@@ -77,7 +83,8 @@ impl AotBudget {
         Self {
             remaining_output: limits.output,
             remaining_iterations: limits.iterations,
-            expansion: limits.expansion,
+            remaining_expansion: limits.expansion,
+            expansion_limit: limits.expansion,
             double_encode: true,
         }
     }
@@ -95,6 +102,12 @@ impl AotBudget {
         self.remaining_output
     }
 
+    /// Returns remaining expansion-unit budget.
+    #[inline]
+    pub fn remaining_expansion(&self) -> usize {
+        self.remaining_expansion
+    }
+
     /// Charges `bytes` against the output cap.
     #[inline]
     pub fn charge_output(&mut self, bytes: usize) -> Result<()> {
@@ -102,6 +115,16 @@ impl AotBudget {
             return Err(LimitDiagnostic::Output.error(None));
         }
         self.remaining_output -= bytes;
+        Ok(())
+    }
+
+    /// Charges `units` against the expansion cap.
+    #[inline]
+    pub fn charge_expansion(&mut self, units: usize) -> Result<()> {
+        if units > self.remaining_expansion {
+            return Err(LimitDiagnostic::Expansion.error(None));
+        }
+        self.remaining_expansion -= units;
         Ok(())
     }
 
@@ -202,29 +225,7 @@ impl AotBudget {
         flags: Option<&[&str]>,
         depth: Option<i32>,
     ) -> Result<()> {
-        let json_val = serde_json::to_value(value).map_err(|err| {
-            Error::new(
-                ErrorKind::Render,
-                format!("JSON serialization failed: {err}"),
-                None,
-            )
-        })?;
-        let val = Value::Json(&json_val);
-        let flags = parse_json_flags(flags)?;
-        let limits = EncodingLimits {
-            output: self.remaining_output,
-            expansion: self.expansion,
-            work: None,
-        };
-        let (encoded, _) = encode_json(&val, flags, depth, limits).map_err(|err| {
-            let kind = if err.limit_diagnostic().is_some() {
-                ErrorKind::Limit
-            } else {
-                ErrorKind::Render
-            };
-            Error::new(kind, err.to_string(), None)
-        })?;
-        self.write_str(out, &encoded)
+        self.write_json_inner(value, out, false, flags, depth)
     }
 
     /// Encodes a serializable value for `@js(...)`.
@@ -235,35 +236,82 @@ impl AotBudget {
         flags: Option<&[&str]>,
         depth: Option<i32>,
     ) -> Result<()> {
-        let json_val = serde_json::to_value(value).map_err(|err| {
-            Error::new(
-                ErrorKind::Render,
-                format!("JSON serialization failed: {err}"),
-                None,
-            )
-        })?;
-        let val = Value::Json(&json_val);
-        let flags = parse_json_flags(flags)?.unwrap_or_default();
-        let limits = EncodingLimits {
-            output: self.remaining_output,
-            expansion: self.expansion,
-            work: None,
-        };
-        let (encoded, _) = encode_js(&val, flags, depth, limits).map_err(|err| {
-            let kind = if err.limit_diagnostic().is_some() {
-                ErrorKind::Limit
-            } else {
-                ErrorKind::Render
-            };
-            Error::new(kind, err.to_string(), None)
-        })?;
-        self.write_str(out, &encoded)
+        self.write_json_inner(value, out, true, flags, depth)
     }
 
-    /// Returns the active expansion cap.
+    /// Encodes a serializable value for `@json(...)` or `@js(...)` using any [`AotFlagList`].
+    #[doc(hidden)]
+    pub fn write_json_or_js<T: Serialize + ?Sized, F: AotFlagList + ?Sized>(
+        &mut self,
+        value: &T,
+        out: &mut String,
+        is_js: bool,
+        flags: Option<&F>,
+        depth: Option<i32>,
+    ) -> Result<()> {
+        let mut names = Vec::new();
+        let flag_slice = flags.map(|f| {
+            f.collect_flags(&mut names);
+            names.as_slice()
+        });
+        self.write_json_inner(value, out, is_js, flag_slice, depth)
+    }
+
+    fn write_json_inner<T: Serialize + ?Sized>(
+        &mut self,
+        value: &T,
+        out: &mut String,
+        is_js: bool,
+        flags: Option<&[&str]>,
+        depth: Option<i32>,
+    ) -> Result<()> {
+        let parsed_flags = parse_json_flags(flags)?;
+        let throw_on_error =
+            is_js || parsed_flags.is_some_and(|f| f.contains(JsonFlags::THROW_ON_ERROR));
+        let json_val =
+            match serialize_bounded(value, self.remaining_output, self.remaining_expansion) {
+                Ok(v) => v,
+                Err(err) => {
+                    if err.kind == ErrorKind::Limit || throw_on_error {
+                        return Err(err);
+                    }
+                    return Ok(());
+                }
+            };
+        let val = Value::Json(&json_val);
+        let limits = EncodingLimits {
+            output: self.remaining_output,
+            expansion: self.remaining_expansion,
+            work: None,
+        };
+        let encoded = if is_js {
+            encode_js(&val, parsed_flags.unwrap_or_default(), depth, limits)
+        } else {
+            encode_json(&val, parsed_flags, depth, limits)
+        };
+        match encoded {
+            Ok((text, expansion_used)) => {
+                self.charge_expansion(expansion_used)?;
+                self.write_str(out, &text)
+            }
+            Err(err) => {
+                if let Some(diagnostic) = err.limit_diagnostic()
+                    && err != EncodeError::Depth
+                {
+                    Err(diagnostic.error(None))
+                } else if throw_on_error {
+                    Err(Error::new(ErrorKind::Render, err.to_string(), None))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    /// Returns the configured expansion cap.
     #[inline]
     pub fn expansion_limit(&self) -> usize {
-        self.expansion
+        self.expansion_limit
     }
 }
 
@@ -556,14 +604,18 @@ pub struct AotSlot {
 }
 
 #[inline]
-fn is_php_space(ch: char) -> bool {
+pub(super) fn is_php_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\0')
 }
 
 /// Trims leading PHP whitespace (`' '`, `\t`, `\n`, `\r`, `\x0b`, `\0`) from the slice of `out`
 /// written since `start_len`, matching Blade's `ltrim` on rendered views.
+#[doc(hidden)]
 #[inline]
 pub fn trim_view_start(out: &mut String, start_len: usize) {
+    if start_len >= out.len() || !out.is_char_boundary(start_len) {
+        return;
+    }
     let written = &out[start_len..];
     let trimmed = written.trim_start_matches(is_php_space).len();
     let drop = written.len() - trimmed;
@@ -608,16 +660,37 @@ impl AotSlot {
         !self.html.is_empty()
     }
 
-    /// Returns whether the slot has any non-whitespace content.
+    /// Returns whether the slot has any non-whitespace, non-HTML-comment content.
     #[inline]
     pub fn has_actual_content(&self) -> bool {
-        !self.html.trim().is_empty()
+        let mut text = self.html.as_str();
+        loop {
+            text = text.trim_start_matches(is_php_space);
+            if text.is_empty() {
+                return false;
+            }
+            let Some(comment) = text.strip_prefix("<!--") else {
+                return true;
+            };
+            let Some(end) = comment.find("-->") else {
+                return true;
+            };
+            text = &comment[end + 3..];
+        }
     }
 
     /// Converts this slot into trusted [`Html`].
     #[inline]
     pub fn to_html(&self) -> Html {
         Html::new(self.html.clone())
+    }
+
+    /// Converts this slot into trusted [`Html`] while charging `budget`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn to_html_metered(&self, budget: &mut AotBudget) -> Result<Html> {
+        budget.charge_output(self.html.len())?;
+        Ok(Html::new(self.html.clone()))
     }
 }
 
@@ -706,6 +779,13 @@ impl_aot_attr_num!(
     i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64
 );
 
+impl AotAttrValue for AttributeValue {
+    #[inline]
+    fn to_attr_value(&self) -> AttributeValue {
+        self.clone()
+    }
+}
+
 impl<T: AotAttrValue> AotAttrValue for Option<T> {
     #[inline]
     fn to_attr_value(&self) -> AttributeValue {
@@ -717,6 +797,34 @@ impl<T: AotAttrValue> AotAttrValue for Option<T> {
 }
 
 impl<T: AotAttrValue + ?Sized> AotAttrValue for &T {
+    #[inline]
+    fn to_attr_value(&self) -> AttributeValue {
+        (**self).to_attr_value()
+    }
+}
+
+impl<T: AotAttrValue + ?Sized> AotAttrValue for &mut T {
+    #[inline]
+    fn to_attr_value(&self) -> AttributeValue {
+        (**self).to_attr_value()
+    }
+}
+
+impl<T: AotAttrValue + ?Sized> AotAttrValue for Box<T> {
+    #[inline]
+    fn to_attr_value(&self) -> AttributeValue {
+        (**self).to_attr_value()
+    }
+}
+
+impl<T: AotAttrValue + ?Sized> AotAttrValue for Rc<T> {
+    #[inline]
+    fn to_attr_value(&self) -> AttributeValue {
+        (**self).to_attr_value()
+    }
+}
+
+impl<T: AotAttrValue + ?Sized> AotAttrValue for Arc<T> {
     #[inline]
     fn to_attr_value(&self) -> AttributeValue {
         (**self).to_attr_value()
@@ -817,8 +925,32 @@ impl AotAttributes {
         Ok(())
     }
 
+    /// Overwrites the `class` attribute from a component tag's `@class([...])` directive.
+    #[doc(hidden)]
+    pub fn set_class_overwrite(
+        &mut self,
+        entries: &[(&str, bool)],
+        budget: &mut AotBudget,
+    ) -> Result<()> {
+        let css = build_css_list(entries, true, budget.remaining_output())?;
+        self.bag.insert_bound("class", AttributeValue::Text(css));
+        Ok(())
+    }
+
+    /// Overwrites the `style` attribute from a component tag's `@style([...])` directive.
+    #[doc(hidden)]
+    pub fn set_style_overwrite(
+        &mut self,
+        entries: &[(&str, bool)],
+        budget: &mut AotBudget,
+    ) -> Result<()> {
+        let css = build_css_list(entries, false, budget.remaining_output())?;
+        self.bag.insert_bound("style", AttributeValue::Text(css));
+        Ok(())
+    }
+
     /// Merges default attributes into this bag, matching Blade's `attributes.merge(...)`.
-    pub fn merge<const N: usize>(&self, defaults: [(&str, &str); N]) -> Self {
+    pub fn merge<const N: usize, V: AotAttrValue>(&self, defaults: [(&str, V); N]) -> Self {
         if let Some(err) = &self.error {
             return Self {
                 bag: self.bag.clone(),
@@ -827,7 +959,7 @@ impl AotAttributes {
         }
         let mut extra = Attributes::with_capacity(N);
         for (k, v) in defaults {
-            extra.insert(k.to_owned(), AttributeValue::Text(v.to_owned()));
+            extra.insert(k.to_owned(), v.to_attr_value());
         }
         match self.bag.merge(&extra, true) {
             Ok(bag) => Self { bag, error: None },
@@ -913,13 +1045,16 @@ impl AotAttributes {
         }
     }
 
-    /// Returns whether the bag has no attributes.
+    /// Returns whether the bag has no renderable attributes.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.bag.is_empty().unwrap_or(true)
+        self.bag
+            .get_attributes()
+            .values()
+            .all(|v| matches!(v, AttributeValue::Null | AttributeValue::Bool(false)))
     }
 
-    /// Returns whether the bag has at least one attribute.
+    /// Returns whether the bag has at least one renderable attribute.
     #[inline]
     pub fn is_not_empty(&self) -> bool {
         !self.is_empty()
@@ -932,6 +1067,20 @@ impl AotAttributes {
         }
         Ok(Html::new(self.bag.to_html().map_err(attr_err)?))
     }
+
+    /// Renders the bag to trusted HTML while enforcing `budget`.
+    #[doc(hidden)]
+    pub fn to_html_metered(&self, budget: &mut AotBudget) -> Result<Html> {
+        if let Some(err) = &self.error {
+            return Err(Error::new(ErrorKind::Render, err.clone(), None));
+        }
+        let html = self
+            .bag
+            .to_html_bounded(budget.remaining_output())
+            .map_err(attr_err)?;
+        budget.charge_output(html.len())?;
+        Ok(Html::new(html))
+    }
 }
 
 impl AotRender for AotAttributes {
@@ -940,7 +1089,10 @@ impl AotRender for AotAttributes {
         if let Some(err) = &self.error {
             return Err(Error::new(ErrorKind::Render, err.clone(), None));
         }
-        let rendered = self.bag.to_html().map_err(attr_err)?;
+        let rendered = self
+            .bag
+            .to_html_bounded(budget.remaining_output())
+            .map_err(attr_err)?;
         budget.write_str(out, &rendered)
     }
 }
@@ -951,7 +1103,10 @@ impl AotRaw for AotAttributes {
         if let Some(err) = &self.error {
             return Err(Error::new(ErrorKind::Render, err.clone(), None));
         }
-        let rendered = self.bag.to_html().map_err(attr_err)?;
+        let rendered = self
+            .bag
+            .to_html_bounded(budget.remaining_output())
+            .map_err(attr_err)?;
         budget.write_str(out, &rendered)
     }
 }
@@ -985,15 +1140,15 @@ impl<'p> AotLoop<'p> {
     /// Builds loop metadata for iteration `index` out of optional `len`.
     #[inline]
     pub fn new(index: usize, len: Option<usize>, parent: Option<&'p AotLoop<'p>>) -> Self {
-        let idx = index as i64;
-        let iteration = idx + 1;
-        let count = len.map(|n| n as i64);
-        let remaining = count.map(|c| (c - iteration).max(0));
+        let idx = i64::try_from(index).unwrap_or(i64::MAX);
+        let iteration = idx.saturating_add(1);
+        let count = len.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        let remaining = count.map(|c| c.saturating_sub(iteration).max(0));
         let first = index == 0;
-        let last = len.is_some_and(|n| index + 1 == n);
+        let last = len.is_some_and(|n| index.checked_add(1) == Some(n));
         let even = iteration % 2 == 0;
         let odd = !even;
-        let depth = parent.map_or(1, |p| p.depth + 1);
+        let depth = parent.map_or(1, |p| p.depth.saturating_add(1));
         Self {
             index: idx,
             iteration,
@@ -1061,22 +1216,22 @@ impl<'a, T> AotIter<'a> for &'a VecDeque<T> {
 }
 
 impl<'a, K, V> AotIter<'a> for &'a BTreeMap<K, V> {
-    type Item = (&'a K, &'a V);
-    type Iter = std::collections::btree_map::Iter<'a, K, V>;
+    type Item = &'a V;
+    type Iter = std::collections::btree_map::Values<'a, K, V>;
 
     #[inline]
     fn aot_iter(self) -> (Self::Iter, Option<usize>) {
-        (self.iter(), Some(self.len()))
+        (self.values(), Some(self.len()))
     }
 }
 
 impl<'a, K, V> AotIter<'a> for &'a IndexMap<K, V> {
-    type Item = (&'a K, &'a V);
-    type Iter = indexmap::map::Iter<'a, K, V>;
+    type Item = &'a V;
+    type Iter = indexmap::map::Values<'a, K, V>;
 
     #[inline]
     fn aot_iter(self) -> (Self::Iter, Option<usize>) {
-        (self.iter(), Some(self.len()))
+        (self.values(), Some(self.len()))
     }
 }
 
@@ -1110,9 +1265,9 @@ impl<'a, T> AotIter<'a> for &&'a Vec<T> {
     }
 }
 
-impl<'a, K, V> AotIter<'a> for &&'a BTreeMap<K, V> {
-    type Item = (&'a K, &'a V);
-    type Iter = std::collections::btree_map::Iter<'a, K, V>;
+impl<'a, T> AotIter<'a> for &&'a VecDeque<T> {
+    type Item = &'a T;
+    type Iter = std::collections::vec_deque::Iter<'a, T>;
 
     #[inline]
     fn aot_iter(self) -> (Self::Iter, Option<usize>) {
@@ -1120,13 +1275,23 @@ impl<'a, K, V> AotIter<'a> for &&'a BTreeMap<K, V> {
     }
 }
 
-impl<'a, K, V> AotIter<'a> for &&'a IndexMap<K, V> {
-    type Item = (&'a K, &'a V);
-    type Iter = indexmap::map::Iter<'a, K, V>;
+impl<'a, K, V> AotIter<'a> for &&'a BTreeMap<K, V> {
+    type Item = &'a V;
+    type Iter = std::collections::btree_map::Values<'a, K, V>;
 
     #[inline]
     fn aot_iter(self) -> (Self::Iter, Option<usize>) {
-        (self.iter(), Some(self.len()))
+        (self.values(), Some(self.len()))
+    }
+}
+
+impl<'a, K, V> AotIter<'a> for &&'a IndexMap<K, V> {
+    type Item = &'a V;
+    type Iter = indexmap::map::Values<'a, K, V>;
+
+    #[inline]
+    fn aot_iter(self) -> (Self::Iter, Option<usize>) {
+        (self.values(), Some(self.len()))
     }
 }
 
@@ -1160,9 +1325,9 @@ impl<'a, T> AotIter<'a> for &&&'a Vec<T> {
     }
 }
 
-impl<'a, K, V> AotIter<'a> for &&&'a BTreeMap<K, V> {
-    type Item = (&'a K, &'a V);
-    type Iter = std::collections::btree_map::Iter<'a, K, V>;
+impl<'a, T> AotIter<'a> for &&&'a VecDeque<T> {
+    type Item = &'a T;
+    type Iter = std::collections::vec_deque::Iter<'a, T>;
 
     #[inline]
     fn aot_iter(self) -> (Self::Iter, Option<usize>) {
@@ -1170,13 +1335,23 @@ impl<'a, K, V> AotIter<'a> for &&&'a BTreeMap<K, V> {
     }
 }
 
-impl<'a, K, V> AotIter<'a> for &&&'a IndexMap<K, V> {
-    type Item = (&'a K, &'a V);
-    type Iter = indexmap::map::Iter<'a, K, V>;
+impl<'a, K, V> AotIter<'a> for &&&'a BTreeMap<K, V> {
+    type Item = &'a V;
+    type Iter = std::collections::btree_map::Values<'a, K, V>;
 
     #[inline]
     fn aot_iter(self) -> (Self::Iter, Option<usize>) {
-        (self.iter(), Some(self.len()))
+        (self.values(), Some(self.len()))
+    }
+}
+
+impl<'a, K, V> AotIter<'a> for &&&'a IndexMap<K, V> {
+    type Item = &'a V;
+    type Iter = indexmap::map::Values<'a, K, V>;
+
+    #[inline]
+    fn aot_iter(self) -> (Self::Iter, Option<usize>) {
+        (self.values(), Some(self.len()))
     }
 }
 
@@ -1276,6 +1451,48 @@ impl<T: AotIsset + ?Sized> AotIsset for &T {
     #[inline]
     fn aot_is_set(&self) -> bool {
         (**self).aot_is_set()
+    }
+}
+
+impl<T: AotIsset + ?Sized> AotIsset for &mut T {
+    #[inline]
+    fn aot_is_set(&self) -> bool {
+        (**self).aot_is_set()
+    }
+}
+
+impl<T: AotIsset + ?Sized> AotIsset for Box<T> {
+    #[inline]
+    fn aot_is_set(&self) -> bool {
+        (**self).aot_is_set()
+    }
+}
+
+impl<T: AotIsset + ?Sized> AotIsset for Rc<T> {
+    #[inline]
+    fn aot_is_set(&self) -> bool {
+        (**self).aot_is_set()
+    }
+}
+
+impl<T: AotIsset + ?Sized> AotIsset for Arc<T> {
+    #[inline]
+    fn aot_is_set(&self) -> bool {
+        (**self).aot_is_set()
+    }
+}
+
+impl AotIsset for Cow<'_, str> {
+    #[inline]
+    fn aot_is_set(&self) -> bool {
+        true
+    }
+}
+
+impl<T> AotIsset for VecDeque<T> {
+    #[inline]
+    fn aot_is_set(&self) -> bool {
+        true
     }
 }
 
@@ -1489,6 +1706,13 @@ impl<T: AotEmpty> AotEmpty for Option<T> {
     }
 }
 
+impl<T> AotEmpty for VecDeque<T> {
+    #[inline]
+    fn aot_is_empty(&self) -> bool {
+        self.is_empty()
+    }
+}
+
 impl<T: AotEmpty + ?Sized> AotEmpty for &T {
     #[inline]
     fn aot_is_empty(&self) -> bool {
@@ -1496,16 +1720,37 @@ impl<T: AotEmpty + ?Sized> AotEmpty for &T {
     }
 }
 
-/// Renders a `@class(...)` or `@style(...)` directive from `(text, condition)` entries.
-pub fn write_css_directive(
-    out: &mut String,
-    budget: &mut AotBudget,
-    is_class: bool,
-    entries: &[(&str, bool)],
-) -> Result<()> {
+impl<T: AotEmpty + ?Sized> AotEmpty for &mut T {
+    #[inline]
+    fn aot_is_empty(&self) -> bool {
+        (**self).aot_is_empty()
+    }
+}
+
+impl<T: AotEmpty + ?Sized> AotEmpty for Box<T> {
+    #[inline]
+    fn aot_is_empty(&self) -> bool {
+        (**self).aot_is_empty()
+    }
+}
+
+impl<T: AotEmpty + ?Sized> AotEmpty for Rc<T> {
+    #[inline]
+    fn aot_is_empty(&self) -> bool {
+        (**self).aot_is_empty()
+    }
+}
+
+impl<T: AotEmpty + ?Sized> AotEmpty for Arc<T> {
+    #[inline]
+    fn aot_is_empty(&self) -> bool {
+        (**self).aot_is_empty()
+    }
+}
+
+fn build_css_list(entries: &[(&str, bool)], is_class: bool, max_bytes: usize) -> Result<String> {
     let mut css = String::new();
     let mut first = true;
-    let max_bytes = budget.remaining_output();
     for &(raw, enabled) in entries {
         if !enabled {
             continue;
@@ -1531,6 +1776,17 @@ pub fn write_css_directive(
         }
         first = false;
     }
+    Ok(css)
+}
+
+/// Renders a `@class(...)` or `@style(...)` directive from `(text, condition)` entries.
+pub fn write_css_directive(
+    out: &mut String,
+    budget: &mut AotBudget,
+    is_class: bool,
+    entries: &[(&str, bool)],
+) -> Result<()> {
+    let css = build_css_list(entries, is_class, budget.remaining_output())?;
     budget.write_str(out, if is_class { "class=\"" } else { "style=\"" })?;
     budget.write_escaped_str(out, &css, true)?;
     budget.write_str(out, "\"")
@@ -1554,6 +1810,34 @@ impl AotBool for bool {
 }
 
 impl<T: AotBool + ?Sized> AotBool for &T {
+    #[inline]
+    fn aot_bool(&self) -> bool {
+        (**self).aot_bool()
+    }
+}
+
+impl<T: AotBool + ?Sized> AotBool for &mut T {
+    #[inline]
+    fn aot_bool(&self) -> bool {
+        (**self).aot_bool()
+    }
+}
+
+impl<T: AotBool + ?Sized> AotBool for Box<T> {
+    #[inline]
+    fn aot_bool(&self) -> bool {
+        (**self).aot_bool()
+    }
+}
+
+impl<T: AotBool + ?Sized> AotBool for Rc<T> {
+    #[inline]
+    fn aot_bool(&self) -> bool {
+        (**self).aot_bool()
+    }
+}
+
+impl<T: AotBool + ?Sized> AotBool for Arc<T> {
     #[inline]
     fn aot_bool(&self) -> bool {
         (**self).aot_bool()
@@ -1640,7 +1924,16 @@ pub trait AotCmpStr {
     fn aot_cmp(self) -> Self::Target;
 }
 
-/// Second-priority comparison normalization peeling one layer of shared reference (`&&T` -> `&T`).
+/// Second-priority comparison normalization peeling two layers of shared reference (`&&&T` -> `&T`).
+#[doc(hidden)]
+pub trait AotCmpDeref3 {
+    /// Normalized comparison value.
+    type Target;
+    /// Normalizes the wrapped value.
+    fn aot_cmp(self) -> Self::Target;
+}
+
+/// Third-priority comparison normalization peeling one layer of shared reference (`&&T` -> `&T`).
 #[doc(hidden)]
 pub trait AotCmpDeref2 {
     /// Normalized comparison value.
@@ -1658,7 +1951,7 @@ pub trait AotCmpDeref1 {
     fn aot_cmp(self) -> Self::Target;
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&'a String> {
+impl<'a> AotCmpStr for &&&&AotCmp<&'a String> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1666,7 +1959,7 @@ impl<'a> AotCmpStr for &&&AotCmp<&'a String> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&&'a String> {
+impl<'a> AotCmpStr for &&&&AotCmp<&&'a String> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1674,7 +1967,7 @@ impl<'a> AotCmpStr for &&&AotCmp<&&'a String> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&&&'a String> {
+impl<'a> AotCmpStr for &&&&AotCmp<&&&'a String> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1682,7 +1975,7 @@ impl<'a> AotCmpStr for &&&AotCmp<&&&'a String> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&'a str> {
+impl<'a> AotCmpStr for &&&&AotCmp<&'a str> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1690,7 +1983,7 @@ impl<'a> AotCmpStr for &&&AotCmp<&'a str> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&&'a str> {
+impl<'a> AotCmpStr for &&&&AotCmp<&&'a str> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1698,7 +1991,7 @@ impl<'a> AotCmpStr for &&&AotCmp<&&'a str> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&&&'a str> {
+impl<'a> AotCmpStr for &&&&AotCmp<&&&'a str> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1706,7 +1999,15 @@ impl<'a> AotCmpStr for &&&AotCmp<&&&'a str> {
     }
 }
 
-impl<'a, 'b> AotCmpStr for &&&AotCmp<&'a Cow<'b, str>> {
+impl<'a> AotCmpStr for &&&&AotCmp<&&&&'a str> {
+    type Target = &'a str;
+    #[inline]
+    fn aot_cmp(self) -> &'a str {
+        self.0
+    }
+}
+
+impl<'a, 'b> AotCmpStr for &&&&AotCmp<&'a Cow<'b, str>> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1714,7 +2015,7 @@ impl<'a, 'b> AotCmpStr for &&&AotCmp<&'a Cow<'b, str>> {
     }
 }
 
-impl<'a, 'b> AotCmpStr for &&&AotCmp<&&'a Cow<'b, str>> {
+impl<'a, 'b> AotCmpStr for &&&&AotCmp<&&'a Cow<'b, str>> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1722,7 +2023,7 @@ impl<'a, 'b> AotCmpStr for &&&AotCmp<&&'a Cow<'b, str>> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&'a Html> {
+impl<'a> AotCmpStr for &&&&AotCmp<&'a Html> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1730,7 +2031,7 @@ impl<'a> AotCmpStr for &&&AotCmp<&'a Html> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&&'a Html> {
+impl<'a> AotCmpStr for &&&&AotCmp<&&'a Html> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1738,7 +2039,7 @@ impl<'a> AotCmpStr for &&&AotCmp<&&'a Html> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&'a AotSlot> {
+impl<'a> AotCmpStr for &&&&AotCmp<&'a AotSlot> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
@@ -1746,11 +2047,19 @@ impl<'a> AotCmpStr for &&&AotCmp<&'a AotSlot> {
     }
 }
 
-impl<'a> AotCmpStr for &&&AotCmp<&&'a AotSlot> {
+impl<'a> AotCmpStr for &&&&AotCmp<&&'a AotSlot> {
     type Target = &'a str;
     #[inline]
     fn aot_cmp(self) -> &'a str {
         (*self.0).as_str()
+    }
+}
+
+impl<'a, T: ?Sized> AotCmpDeref3 for &&&AotCmp<&&&'a T> {
+    type Target = &'a T;
+    #[inline]
+    fn aot_cmp(self) -> &'a T {
+        self.0
     }
 }
 
@@ -1963,6 +2272,19 @@ impl AotPlainText for f64 {
     }
 }
 
+impl AotPlainText for Text {
+    #[inline]
+    fn aot_plain_text(&self, out: &mut String, budget: &mut AotBudget) -> Result<()> {
+        match self {
+            Text::String(s) => budget.write_str(out, s),
+            Text::Int(n) => budget.write_signed(out, i128::from(*n)),
+            Text::Unsigned(n) => budget.write_unsigned(out, u128::from(*n)),
+            Text::Float(f) => f.aot_render(out, budget, false),
+            Text::Empty => Ok(()),
+        }
+    }
+}
+
 impl<T: AotPlainText> AotPlainText for Option<T> {
     #[inline]
     fn aot_plain_text(&self, out: &mut String, budget: &mut AotBudget) -> Result<()> {
@@ -1980,11 +2302,40 @@ impl<T: AotPlainText + ?Sized> AotPlainText for &T {
     }
 }
 
+impl<T: AotPlainText + ?Sized> AotPlainText for &mut T {
+    #[inline]
+    fn aot_plain_text(&self, out: &mut String, budget: &mut AotBudget) -> Result<()> {
+        (**self).aot_plain_text(out, budget)
+    }
+}
+
+impl<T: AotPlainText + ?Sized> AotPlainText for Box<T> {
+    #[inline]
+    fn aot_plain_text(&self, out: &mut String, budget: &mut AotBudget) -> Result<()> {
+        (**self).aot_plain_text(out, budget)
+    }
+}
+
+impl<T: AotPlainText + ?Sized> AotPlainText for Rc<T> {
+    #[inline]
+    fn aot_plain_text(&self, out: &mut String, budget: &mut AotBudget) -> Result<()> {
+        (**self).aot_plain_text(out, budget)
+    }
+}
+
+impl<T: AotPlainText + ?Sized> AotPlainText for Arc<T> {
+    #[inline]
+    fn aot_plain_text(&self, out: &mut String, budget: &mut AotBudget) -> Result<()> {
+        (**self).aot_plain_text(out, budget)
+    }
+}
+
 /// Render-local stacks and `@once` state (instantiated only when a template uses stacks or `@once`).
 #[derive(Default, Debug)]
 pub struct AotStacks {
-    stacks: BTreeMap<String, Vec<String>>,
-    once_keys: BTreeSet<String>,
+    stacks: BTreeMap<String, VecDeque<String>>,
+    implicit_once: BTreeSet<String>,
+    explicit_once: BTreeSet<String>,
 }
 
 impl AotStacks {
@@ -1993,14 +2344,62 @@ impl AotStacks {
         Self::default()
     }
 
-    /// Marks `key` as rendered once; returns `true` only on the first call.
+    /// Marks an explicit `@once('key')` key as rendered; returns `true` only on the first call.
     pub fn mark_once(&mut self, key: impl Into<String>) -> bool {
-        self.once_keys.insert(key.into())
+        self.explicit_once.insert(key.into())
+    }
+
+    /// Marks an explicit `@once('key')` key while charging `budget`.
+    #[doc(hidden)]
+    pub fn mark_once_metered(&mut self, key: &str, budget: &mut AotBudget) -> Result<bool> {
+        if self.explicit_once.contains(key) {
+            return Ok(false);
+        }
+        budget.charge_expansion(1)?;
+        budget.charge_output(key.len())?;
+        Ok(self.explicit_once.insert(key.to_owned()))
+    }
+
+    /// Marks an implicit source-location `@once` key (disjoint from explicit keys) while charging
+    /// `budget`.
+    #[doc(hidden)]
+    pub fn mark_implicit_once_metered(
+        &mut self,
+        key: &str,
+        budget: &mut AotBudget,
+    ) -> Result<bool> {
+        if self.implicit_once.contains(key) {
+            return Ok(false);
+        }
+        budget.charge_expansion(1)?;
+        Ok(self.implicit_once.insert(key.to_owned()))
     }
 
     /// Appends content to a named stack (`@push`).
     pub fn push(&mut self, name: impl Into<String>, content: String) {
-        self.stacks.entry(name.into()).or_default().push(content);
+        self.stacks
+            .entry(name.into())
+            .or_default()
+            .push_back(content);
+    }
+
+    /// Appends content to a named stack (`@push`) while charging `budget`.
+    #[doc(hidden)]
+    pub fn push_metered(
+        &mut self,
+        name: &str,
+        content: String,
+        budget: &mut AotBudget,
+    ) -> Result<()> {
+        budget.charge_expansion(1)?;
+        if !self.stacks.contains_key(name) {
+            budget.charge_output(name.len())?;
+        }
+        self.stacks
+            .entry(name.to_owned())
+            .or_default()
+            .push_back(content);
+        Ok(())
     }
 
     /// Prepends content to a named stack (`@prepend`).
@@ -2008,7 +2407,26 @@ impl AotStacks {
         self.stacks
             .entry(name.into())
             .or_default()
-            .insert(0, content);
+            .push_front(content);
+    }
+
+    /// Prepends content to a named stack (`@prepend`) while charging `budget`.
+    #[doc(hidden)]
+    pub fn prepend_metered(
+        &mut self,
+        name: &str,
+        content: String,
+        budget: &mut AotBudget,
+    ) -> Result<()> {
+        budget.charge_expansion(1)?;
+        if !self.stacks.contains_key(name) {
+            budget.charge_output(name.len())?;
+        }
+        self.stacks
+            .entry(name.to_owned())
+            .or_default()
+            .push_front(content);
+        Ok(())
     }
 
     /// Returns whether a named stack has any entries (`@hasStack`).

@@ -1,0 +1,7 @@
+@props(alert_type = 'info', count = 99)
+<div {{ attributes.merge({ 'class': 'base', 'disabled': true, 'data-n': 7 }) }} data-type="{{ alert_type }}" data-count="{{ count }}">
+@isset(header)<h2 {{ header.attributes }}>{{ header }}</h2>@endisset
+<div class="body" data-actual="@bool(slot.has_actual_content())">{{ slot }}</div>
+@isset(footer)<footer>{{ footer }}</footer>@endisset
+@empty(footer)<span class="no-footer">none</span>@endempty
+</div>

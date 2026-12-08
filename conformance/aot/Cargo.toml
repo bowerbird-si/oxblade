@@ -16,5 +16,8 @@ serde_json.workspace = true
 [build-dependencies]
 oxblade = { path = "../../crates/oxblade", default-features = false }
 
+[dev-dependencies]
+tempfile = "3"
+
 [lints]
 workspace = true

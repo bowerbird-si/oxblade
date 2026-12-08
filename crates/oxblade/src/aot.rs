@@ -6,6 +6,8 @@
 
 mod builder;
 mod codegen;
+mod json_ser;
+mod ops;
 pub mod rt;
 
 pub use builder::Builder;

@@ -99,7 +99,7 @@ Measured on 2026-12-08 on an AMD Ryzen 5 3600 (6 cores / 12 logical CPUs, Linux 
 | Conditionals | 1.289 | 0.197 | 0.549 | 1.003 | 0.289 | 0.187 | 0.057 |
 | 1,000-row loop | 290.574 | 89.955 | 318.390 | 293.573 | 78.553 | 69.545 | 24.070 |
 | 1,000 includes | 819.629 | 94.010 | 473.180 | 627.248 | 84.001 | 62.427 | 23.719 |
-| Layout | 2.154 | 0.188 | 1.213 | 2.120 | 0.367 | 0.119 | — |
+| Layout | 2.154 | 0.431 | 1.213 | 2.120 | 0.367 | 0.119 | — |
 | 1,000 components / macros | 923.080 | 93.195 | 898.462 | 1,501.923 | 126.978 | 66.811 | — |
 | Rust struct to HTML, 1,000 rows | 520.789 (227.785 native) | 88.635 | 419.924 | 608.867 | 84.979 | 70.788 | 24.161 |
 
@@ -119,7 +119,7 @@ Compile time and release binary size for a minimal single-engine binary renderin
 
 **Reading the trade-offs:**
 
-- **Runtime speed:** among the runtime interpreters, `oxblade` leads on the 1,000-row loop, matches MiniJinja within 1.03× on 1,000 components/macros, and runs 1.84× faster than MiniJinja on struct-to-HTML when using `#[derive(TemplateData)]` + `Environment::render_data` (227.8 µs vs 419.9 µs). Ahead-of-time `oxblade::aot` compiles static templates to direct Rust code with active `AotBudget` limits and compile-time `AotRaw` trust enforcement, running 3.2×–24× faster than runtime `oxblade` (15 ns plain text, 132 ns interpolation, 188 ns layout, 90 µs 1,000-row loop, 93 µs 1,000 components).
+- **Runtime speed:** among the runtime interpreters, `oxblade` leads on the 1,000-row loop, matches MiniJinja within 1.03× on 1,000 components/macros, and runs 1.84× faster than MiniJinja on struct-to-HTML when using `#[derive(TemplateData)]` + `Environment::render_data` (227.8 µs vs 419.9 µs). Ahead-of-time `oxblade::aot` compiles static templates to direct Rust code with active `AotBudget` limits and compile-time `AotRaw` trust enforcement, running 3.2×–24× faster than runtime `oxblade` (15 ns plain text, 132 ns interpolation, 431 ns layout, 90 µs 1,000-row loop, 91 µs 1,000 components).
 - **Compile time and binary size:** disabling the five default opt-out features (`markdown`, `format`, `check`, `derive`, `structural`) cuts the runtime binary by 72% (12.6 MiB → 3.55 MiB) and clean build time by 63% (86.8 s → 32.1 s). Using `oxblade::aot` with `default-features = false` lets the linker dead-strip the runtime interpreter altogether, yielding a **339.6 KiB** stripped binary with **0.28 s** incremental template-edit rebuilds. See [Compile-to-Rust mode](compile-to-rust.md).
 
 See `design/PERFORMANCE.md` for full methodology, historical WP17a/WP20/WP20b profiles, and reproduction commands.

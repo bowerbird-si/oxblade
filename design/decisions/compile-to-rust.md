@@ -35,8 +35,9 @@ interpreter is dead-stripped.
    `@json`/`@js` match the runtime engine byte-for-byte.
 3. **Compile-time safety and runtime resource limits.**
    - Raw echo `{!! expr !!}` requires the `AotRaw` trait, implemented only for `oxblade::Html`,
-     `Option<Html>`, references to them, and compiled component slots (`AotSlot`). Passing a plain
-     `String` or `&str` to `{!! ... !!}` fails to compile in `rustc`.
+     `Option<Html>`, references to them, compiled component slots (`AotSlot`), and attribute bags
+     (`AotAttributes`). Passing a plain `String` or `&str` to `{!! ... !!}` fails to compile in
+     `rustc`.
    - `AotBudget` enforces `Limits::output` (default 8 MiB) on every buffer write and
      `Limits::iterations` (default 100,000) on every loop iteration, returning `ErrorKind::Limit`
      on exhaustion.
@@ -83,7 +84,7 @@ Include the generated templates in application code:
 oxblade::include_compiled_templates!();
 ```
 
-The generated file defines two declarative macros in the current module:
+The generated file defines three declarative macros in the current module:
 
 1. **`bind_template!`** — implements `oxblade::aot::CompiledTemplate` for a user struct by
    automatically binding the template's free root variables to fields of `self`:
@@ -131,13 +132,13 @@ The generated file defines two declarative macros in the current module:
   `has`, `get`, `is_empty`, `is_not_empty`, echo).
 - **HTML helpers:** `@class`, `@style`, `@checked`, `@selected`, `@disabled`, `@readonly`,
   `@required`, `@bool`, `@json`, `@js`.
-- **Expressions and locals:** `@let` / `@php` pure statements (`let`, `let mut`, assignments),
-  literals, paths, field access (`a.b`, `a?.b`), indexing (`a[i]`, `a?.[i]`), null coalescing
-  (`??`), unary/binary operators, ranges (`..`, `..=`), `if` expressions, `match` expressions,
-  tuples, lists, casts, and pure built-in methods/functions (`len`, `is_empty`, `is_not_empty`,
-  `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase`, `to_ascii_uppercase`,
-  `to_ascii_lowercase`, `starts_with`, `ends_with`, `contains`, `replace`, `abs`, `min`, `max`,
-  `e`, `nl2br`, `blank`, `filled`, `isset`, `empty`, `json`, `js`).
+- **Expressions and locals:** `@let` / `@code` pure statements (`let`, `let mut`, assignments),
+  literals, single-segment paths, field access (`a.b`, `a?.b`), checked indexing (`a[i]`, `a?.[i]`),
+  null coalescing (`??`), checked unary/binary operators, ranges (`..`, `..=`), `if` expressions,
+  `match` expressions, tuples, lists, numeric casts, and allowlisted pure built-in methods/functions
+  (`len`, `is_empty`, `is_not_empty`, `trim`, `trim_start`, `trim_end`, `to_uppercase`,
+  `to_lowercase`, `to_ascii_uppercase`, `to_ascii_lowercase`, `starts_with`, `ends_with`,
+  `contains`, `abs`, `min`, `max`, `e`, `nl2br`, `blank`, `filled`, `isset`, `empty`).
 
 ### Explicit build-time diagnostics for dynamic-only features
 

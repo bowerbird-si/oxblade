@@ -1,0 +1,11 @@
+<!doctype html>
+<html>
+<head>@stack('scripts')</head>
+<body>
+<div class="chain">@section('chain')[B]@show</div>
+<div class="body">@yield('body')</div>
+@hasSection('extra')<div class="extra">@yield('extra')</div>@endif
+@hasSection('blank_sec')<div class="blank">yes</div>@else<div class="blank">no</div>@endif
+@hasSection('zero_sec')<div class="zero">yes</div>@else<div class="zero">no</div>@endif
+</body>
+</html>

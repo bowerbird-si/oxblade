@@ -1039,6 +1039,9 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/render/marked.rs into_response_bytes` | Consumes the opaque HTTP body |
 | `crates/oxblade/src/render/marked.rs into_response` | Explicit assembled response boundary |
 | `crates/oxblade/src/render/marked.rs write_marked` | Typed splice into an explicit response assembler |
+| `crates/oxblade/src/aot/rt.rs CompiledTemplate::render` | Clean value (ahead-of-time compiled template; never emits structural markers) |
+| `crates/oxblade/src/aot/rt.rs CompiledTemplate::render_into` | Clean value (ahead-of-time compiled template writer; never emits structural markers) |
+| `crates/oxblade/src/aot/rt.rs CompiledTemplate::render_with_limits` | Clean value (ahead-of-time compiled template with explicit limits; never emits structural markers) |
 | `crates/oxblade/src/restricted/mod.rs render_str` | Clean value (restricted untrusted-template executor; never emits structural markers) |
 
 #### PR 1a — typed marker sites

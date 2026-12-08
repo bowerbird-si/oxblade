@@ -1,0 +1,17 @@
+<p class="blank">@bool(blank(zero_num))|@bool(blank(zero_str))|@bool(blank(false_flag))|@bool(blank(spaces))|@bool(blank(opt_none))|@bool(empty(zero_str))|@bool(filled(zero_num))|@bool(filled(spaces))</p>
+<p class="iso">@includeIsolated('partials.isolated', { 'msg': greeting })</p>
+<p class="each1">@each('partials.each_keyed', items, 'item', 'raw|<span>empty</span>')</p>
+<p class="each2">@each('partials.each_keyed', empty_items, 'item', 'raw|<span>empty</span>')</p>
+<p class="pairs-seq">@foreach((k, v) in items)[{{ k }}:{{ v }}]@endforeach</p>
+<p class="pairs-map">@foreach((k, v) in map)[{{ k }}={{ v }}]@endforeach</p>
+<p class="vals-map">@foreach(v in map)[{{ v }}]@endforeach</p>
+<p class="loop-inc">@foreach(item in items)@include('partials.loop_row')@endforeach</p>
+<x-advanced alert-type="warn" :count="opt_none" class="initial" @class(['override' => true])><x-slot:header name="custom-name" class="hdr">Title</x-slot><!-- comment only --></x-advanced>
+<p class="json-flags">@json(payload, [pretty_print])</p>
+<p class="json-depth">@json(payload, [], 1)</p>
+@code
+let mut (a, b) = (1, 2);
+a += 3;
+b *= 4;
+@endcode
+<p class="math">{{ a }}:{{ b }}:@bool(opt_none == None):@bool(isset(opt_some)):@bool(isset(opt_none))</p>

@@ -1,0 +1,11 @@
+@extends('layouts.parent_mid')
+@section('chain')[G @parent]@endsection
+@section('body')
+@push('scripts')<script src="from-section.js"></script>@endpush
+<p>Body: {{ label }}</p>
+@endsection
+@if(show_extra)
+@section('extra')<em>Extra!</em>@endsection
+@endif
+@section('blank_sec')   @endsection
+@section('zero_sec', '0')

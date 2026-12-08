@@ -88,15 +88,27 @@ impl Builder {
             ));
         }
 
-        if self.emit_rerun {
-            println!("cargo:rerun-if-changed={}", root.display());
-        }
+        self.emit_rerun_path(&root)?;
 
         let mut views = BTreeMap::new();
-        self.collect_views(&root, &root, &mut views)?;
+        let mut active_dirs = BTreeSet::new();
+        active_dirs.insert(root.clone());
+        self.collect_views(&root, &root, Path::new(""), &mut active_dirs, &mut views)?;
 
         let selected: Option<BTreeSet<String>> =
             if !self.include.is_empty() || !self.exclude.is_empty() {
+                for name in &self.include {
+                    if !views.contains_key(name) {
+                        return Err(Error::new(
+                            ErrorKind::Load,
+                            format!(
+                                "included view `{name}` not found under `{}`",
+                                root.display()
+                            ),
+                            None,
+                        ));
+                    }
+                }
                 let mut set = if self.include.is_empty() {
                     views.keys().cloned().collect()
                 } else {
@@ -156,10 +168,37 @@ impl Builder {
         Ok(out_path)
     }
 
+    fn emit_rerun_path(&self, path: &Path) -> Result<()> {
+        if !self.emit_rerun {
+            return Ok(());
+        }
+        let text = path.to_str().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Compile,
+                format!("non-UTF-8 template path `{}`", path.display()),
+                None,
+            )
+        })?;
+        if text.contains(['\n', '\r']) {
+            return Err(Error::new(
+                ErrorKind::Compile,
+                format!(
+                    "template path `{}` contains newline characters",
+                    path.display()
+                ),
+                None,
+            ));
+        }
+        println!("cargo:rerun-if-changed={text}");
+        Ok(())
+    }
+
     fn collect_views(
         &self,
         root: &Path,
         dir: &Path,
+        logical_prefix: &Path,
+        active_dirs: &mut BTreeSet<PathBuf>,
         out: &mut BTreeMap<String, String>,
     ) -> Result<()> {
         let mut entries: Vec<PathBuf> = fs::read_dir(dir)
@@ -184,6 +223,11 @@ impl Builder {
         entries.sort();
 
         for path in entries {
+            let Some(file_name) = path.file_name() else {
+                continue;
+            };
+            let logical_rel = logical_prefix.join(file_name);
+
             let meta = fs::symlink_metadata(&path).map_err(|err| {
                 Error::new(
                     ErrorKind::Load,
@@ -191,26 +235,7 @@ impl Builder {
                     None,
                 )
             })?;
-            if meta.file_type().is_symlink() {
-                let target = fs::canonicalize(&path).map_err(|err| {
-                    Error::new(
-                        ErrorKind::Load,
-                        format!("cannot resolve symlink `{}`: {err}", path.display()),
-                        None,
-                    )
-                })?;
-                if !target.starts_with(root) {
-                    return Err(Error::new(
-                        ErrorKind::Compile,
-                        format!(
-                            "template symlink `{}` escapes views root `{}`",
-                            path.display(),
-                            root.display()
-                        ),
-                        None,
-                    ));
-                }
-            }
+            let is_symlink = meta.file_type().is_symlink();
             let canonical = fs::canonicalize(&path).map_err(|err| {
                 Error::new(
                     ErrorKind::Load,
@@ -219,10 +244,15 @@ impl Builder {
                 )
             })?;
             if !canonical.starts_with(root) {
+                let kind_word = if is_symlink {
+                    "template symlink"
+                } else {
+                    "template path"
+                };
                 return Err(Error::new(
                     ErrorKind::Compile,
                     format!(
-                        "template path `{}` escapes views root `{}`",
+                        "{kind_word} `{}` escapes views root `{}`",
                         path.display(),
                         root.display()
                     ),
@@ -230,33 +260,38 @@ impl Builder {
                 ));
             }
             if canonical.is_dir() {
-                if self.emit_rerun {
-                    println!("cargo:rerun-if-changed={}", canonical.display());
-                }
-                self.collect_views(root, &canonical, out)?;
-            } else if canonical.is_file() {
-                let rel = canonical.strip_prefix(root).map_err(|_| {
-                    Error::new(
+                if !active_dirs.insert(canonical.clone()) {
+                    return Err(Error::new(
                         ErrorKind::Compile,
-                        format!(
-                            "template path `{}` is outside views root",
-                            canonical.display()
-                        ),
+                        format!("directory symlink cycle detected at `{}`", path.display()),
                         None,
-                    )
-                })?;
-                let rel_str = rel.to_str().ok_or_else(|| {
+                    ));
+                }
+                self.emit_rerun_path(&path)?;
+                let res = self.collect_views(root, &canonical, &logical_rel, active_dirs, out);
+                active_dirs.remove(&canonical);
+                res?;
+            } else if canonical.is_file() {
+                // Skip non-.blade.html files before UTF-8 validation so unrelated assets do not fail builds.
+                if !file_name
+                    .as_encoded_bytes()
+                    .ends_with(VIEW_SUFFIX.as_bytes())
+                {
+                    continue;
+                }
+                let rel_str = logical_rel.to_str().ok_or_else(|| {
                     Error::new(
                         ErrorKind::Compile,
-                        format!("non-UTF-8 template path `{}`", rel.display()),
+                        format!("non-UTF-8 template path `{}`", logical_rel.display()),
                         None,
                     )
                 })?;
                 let Some(stem) = rel_str.strip_suffix(VIEW_SUFFIX) else {
                     continue;
                 };
-                if self.emit_rerun {
-                    println!("cargo:rerun-if-changed={}", canonical.display());
+                self.emit_rerun_path(&path)?;
+                if is_symlink && canonical != path {
+                    self.emit_rerun_path(&canonical)?;
                 }
                 let view_name = stem.replace([std::path::MAIN_SEPARATOR, '/'], ".");
                 let source = fs::read_to_string(&canonical).map_err(|err| {
@@ -266,7 +301,13 @@ impl Builder {
                         None,
                     )
                 })?;
-                out.insert(view_name, source);
+                if out.insert(view_name.clone(), source).is_some() {
+                    return Err(Error::new(
+                        ErrorKind::Compile,
+                        format!("duplicate view name `{view_name}` at `{}`", path.display()),
+                        None,
+                    ));
+                }
             }
         }
         Ok(())
