@@ -192,12 +192,20 @@ impl ComponentServices {
     }
 }
 
+/// Borrowed slot storage passed from component dispatch to [`ComponentContext`].
+#[derive(Clone, Copy)]
+pub(super) struct ComponentSlots<'cx, 'a> {
+    pub(super) slots: &'cx ValueMap<'a>,
+    pub(super) raw_slots: Option<&'cx ValueMap<'a>>,
+    pub(super) default_slot: &'cx Value<'a>,
+    pub(super) had_named_default: bool,
+}
+
 /// Data available after the caller's slots have rendered.
 pub struct ComponentContext<'cx, 'a> {
     attributes: &'cx AttributeBag,
     data: &'cx ValueMap<'a>,
-    slots: &'cx ValueMap<'a>,
-    raw_slots: Option<&'cx ValueMap<'a>>,
+    slots: ComponentSlots<'cx, 'a>,
     services: &'cx ComponentServices,
     stacks: StackContext<'cx>,
     request: &'cx crate::engine::RequestContext<'a>,
@@ -219,7 +227,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     pub(super) fn new(
         attributes: &'cx AttributeBag,
         data: &'cx ValueMap<'a>,
-        (slots, raw_slots): (&'cx ValueMap<'a>, Option<&'cx ValueMap<'a>>),
+        slots: ComponentSlots<'cx, 'a>,
         services: &'cx ComponentServices,
         stacks: StackContext<'cx>,
         request: &'cx crate::engine::RequestContext<'a>,
@@ -229,7 +237,6 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
             attributes,
             data,
             slots,
-            raw_slots,
             services,
             stacks,
             request,
@@ -293,8 +300,10 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     /// Reads the rendered default and named slots.
     pub fn slots(&self) -> Slots<'cx, 'a> {
         Slots {
-            slots: self.slots,
-            raw_slots: self.raw_slots,
+            slots: self.slots.slots,
+            raw_slots: self.slots.raw_slots,
+            default_slot: self.slots.default_slot,
+            had_named_default: self.slots.had_named_default,
             budget: self.stacks.budget(),
             marked: self.stacks.marked(),
         }
@@ -305,6 +314,8 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
 pub struct Slots<'cx, 'a> {
     slots: &'cx ValueMap<'a>,
     raw_slots: Option<&'cx ValueMap<'a>>,
+    default_slot: &'cx Value<'a>,
+    had_named_default: bool,
     budget: &'cx crate::engine::RenderBudget,
     marked: bool,
 }
@@ -322,6 +333,22 @@ impl<'cx, 'a> Slots<'cx, 'a> {
             .map(String::as_str)
     }
 
+    /// Iterates over only the explicitly authored named slots (`<x-slot>` / `@slot`)
+    /// in capture order, excluding the implicit default body.
+    ///
+    /// `"slot"` is yielded if and only if the template explicitly authored a named
+    /// slot called `"slot"`. Stock components normalize names to snake case; prefix
+    /// components configured with [`PrefixComponentOptions::preserve_slots`] yield
+    /// the authored names unchanged.
+    pub fn named_names(&self) -> impl Iterator<Item = &'cx str> + use<'cx, 'a> {
+        let had_named_default = self.had_named_default;
+        self.raw_slots
+            .unwrap_or(self.slots)
+            .keys()
+            .map(String::as_str)
+            .filter(move |name| had_named_default || *name != crate::implicit::SLOT)
+    }
+
     /// Returns the rendered slot contents, or an empty string if it was omitted.
     ///
     /// Plain-text renders return unescaped text. Use an escaped writer when forwarding
@@ -331,6 +358,15 @@ impl<'cx, 'a> Slots<'cx, 'a> {
             .get(snake_case(name).as_ref())
             .and_then(|value| value.display().ok())
             .unwrap_or_default()
+    }
+
+    /// Returns the implicit default component body (outside any `<x-slot>` or `@slot`
+    /// blocks), independent of any authored slot named `"slot"`.
+    ///
+    /// Plain-text renders return unescaped text. Use an escaped writer when forwarding
+    /// it into HTML.
+    pub fn default_text(&self) -> String {
+        self.default_slot.display().unwrap_or_default()
     }
 
     /// Returns the rendered slot contents as a forwardable [`MarkedHtml`](crate::MarkedHtml)
@@ -358,6 +394,26 @@ impl<'cx, 'a> Slots<'cx, 'a> {
         let Some(value) = value else {
             return Ok(None);
         };
+        self.value_to_marked(value).map(Some)
+    }
+
+    /// Returns the implicit default component body (outside any `<x-slot>` or `@slot`
+    /// blocks) as a forwardable [`MarkedHtml`](crate::MarkedHtml) carrier, independent
+    /// of any authored slot named `"slot"`.
+    ///
+    /// Prefix components configured with [`PrefixComponentOptions::preserve_slots`]
+    /// preserve untrimmed bytes and marker sites, matching [`Slots::marked`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a render error when called in a plain-text render or if the slot holds a
+    /// non-HTML value, or a limit error when copying the slot exceeds the active render's
+    /// work or output budget.
+    pub fn default_marked(&self) -> Result<crate::MarkedHtml> {
+        self.value_to_marked(self.default_slot)
+    }
+
+    fn value_to_marked(&self, value: &Value<'a>) -> Result<crate::MarkedHtml> {
         let Some((content, trusted_html, ledger)) = super::slot_parts(value) else {
             return Err(crate::library::fault("slot value is not trusted HTML"));
         };
@@ -366,7 +422,7 @@ impl<'cx, 'a> Slots<'cx, 'a> {
                 "a plain-text slot is not trusted HTML",
             ));
         }
-        crate::MarkedHtml::from_slot(content, ledger, self.budget, self.marked).map(Some)
+        crate::MarkedHtml::from_slot(content, ledger, self.budget, self.marked)
     }
 }
 

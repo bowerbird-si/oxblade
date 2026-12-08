@@ -2028,3 +2028,213 @@ fn shared_prefix_anonymous_component_paths_project_the_winning_candidate_view() 
     );
     Ok(())
 }
+
+#[test]
+fn slots_default_and_named_names_separate_authored_slot_named_slot_from_implicit_body() -> Result<()>
+{
+    use oxblade::extend::{PrefixComponentOptions, PrefixComponentRender};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Seen {
+        names: Vec<String>,
+        named_names: Vec<String>,
+        named_marked: Vec<(String, String)>,
+        default_marked: String,
+        default_text: String,
+        slot_marked: Option<String>,
+        slot_text: String,
+    }
+
+    let cases = [
+        (
+            "authored_slot_and_body",
+            "<x-probe-c><x-slot name=\"slot\"> named </x-slot> body </x-probe-c>",
+            true,
+            Seen {
+                names: vec!["slot".into()],
+                named_names: vec!["slot".into()],
+                named_marked: vec![("slot".into(), " named ".into())],
+                default_marked: " body ".into(),
+                default_text: "body".into(),
+                slot_marked: Some(" named ".into()),
+                slot_text: "named".into(),
+            },
+        ),
+        (
+            "authored_slot_and_markers",
+            "<x-probe-c><x-slot name=\"slot\">@if(true)N @endif</x-slot>@if(true)B @endif</x-probe-c>",
+            true,
+            Seen {
+                names: vec!["slot".into()],
+                named_names: vec!["slot".into()],
+                named_marked: vec![("slot".into(), format!("{OPEN}N {CLOSE}"))],
+                default_marked: format!("{OPEN}B {CLOSE}"),
+                default_text: "B".into(),
+                slot_marked: Some(format!("{OPEN}N {CLOSE}")),
+                slot_text: "N".into(),
+            },
+        ),
+        (
+            "only_default_body",
+            "<x-probe-c> body </x-probe-c>",
+            true,
+            Seen {
+                names: vec!["slot".into()],
+                named_names: vec![],
+                named_marked: vec![],
+                default_marked: " body ".into(),
+                default_text: "body".into(),
+                slot_marked: Some(" body ".into()),
+                slot_text: "body".into(),
+            },
+        ),
+        (
+            "capitalized_slot_and_body",
+            "<x-probe-c><x-slot name=\"Slot\"> cap </x-slot> body </x-probe-c>",
+            true,
+            Seen {
+                names: vec!["Slot".into(), "slot".into()],
+                named_names: vec!["Slot".into()],
+                named_marked: vec![("Slot".into(), " cap ".into())],
+                default_marked: " body ".into(),
+                default_text: "body".into(),
+                slot_marked: Some(" body ".into()),
+                slot_text: "cap".into(),
+            },
+        ),
+        (
+            "both_capitalized_and_lowercase_slot_plus_body",
+            "<x-probe-c><x-slot name=\"Slot\"> cap </x-slot><x-slot name=\"slot\"> low </x-slot> body </x-probe-c>",
+            true,
+            Seen {
+                names: vec!["Slot".into(), "slot".into()],
+                named_names: vec!["Slot".into(), "slot".into()],
+                named_marked: vec![
+                    ("Slot".into(), " cap ".into()),
+                    ("slot".into(), " low ".into()),
+                ],
+                default_marked: " body ".into(),
+                default_text: "body".into(),
+                slot_marked: Some(" low ".into()),
+                slot_text: "low".into(),
+            },
+        ),
+        (
+            "authored_slot_and_empty_body",
+            "<x-probe-c><x-slot name=\"slot\">named</x-slot></x-probe-c>",
+            true,
+            Seen {
+                names: vec!["slot".into()],
+                named_names: vec!["slot".into()],
+                named_marked: vec![("slot".into(), "named".into())],
+                default_marked: String::new(),
+                default_text: String::new(),
+                slot_marked: Some("named".into()),
+                slot_text: "named".into(),
+            },
+        ),
+        (
+            "stock_prefix_authored_slot_and_body",
+            "<x-probe-c><x-slot name=\"slot\"> named </x-slot> body </x-probe-c>",
+            false,
+            Seen {
+                names: vec!["slot".into()],
+                named_names: vec!["slot".into()],
+                named_marked: vec![("slot".into(), "named".into())],
+                default_marked: "body".into(),
+                default_text: "body".into(),
+                slot_marked: Some("named".into()),
+                slot_text: "named".into(),
+            },
+        ),
+    ];
+
+    for (label, template, preserve, expected) in cases {
+        let recorded = Arc::new(Mutex::new(Seen::default()));
+        let recorded_cb = Arc::clone(&recorded);
+        let options = PrefixComponentOptions::new().preserve_slots(preserve);
+        let env = Environment::builder(MemoryLoader::new().view("page", template))
+            .structural_instrumentation(registration())?
+            .component_prefix_with_options("probe", options, move |_, _, cx, _| {
+                let slots = cx.slots();
+                let budget = cx.request().budget.as_ref().unwrap();
+                let to_bytes = |html| -> Result<String> {
+                    let mut resp = oxblade::extend::MarkedResponse::new(budget);
+                    resp.write_marked(html)?;
+                    Ok(String::from_utf8(resp.into_response().into_response_bytes()).unwrap())
+                };
+                let named_names: Vec<String> = slots.named_names().map(str::to_owned).collect();
+                let mut named_marked = Vec::new();
+                for name in &named_names {
+                    let html = slots.marked(name)?.expect("authored named slot");
+                    named_marked.push((name.clone(), to_bytes(html)?));
+                }
+                let slot_marked = match slots.marked("slot")? {
+                    Some(html) => Some(to_bytes(html)?),
+                    None => None,
+                };
+                *recorded_cb.lock().unwrap() = Seen {
+                    names: slots.names().map(str::to_owned).collect(),
+                    named_names,
+                    named_marked,
+                    default_marked: to_bytes(slots.default_marked()?)?,
+                    default_text: slots.default_text(),
+                    slot_marked,
+                    slot_text: slots.text("slot"),
+                };
+                Ok(PrefixComponentRender::Direct)
+            })
+            .build();
+        let req = request(RenderBudget::new(Limits::default()));
+        let _ = env.render_marked_layers("page", [], &req, None)?;
+        assert_eq!(*recorded.lock().unwrap(), expected, "{label}");
+    }
+
+    // Plain-text render rejects default_marked() with the same error as marked().
+    let plain_env =
+        Environment::builder(MemoryLoader::new().view("page", "<x-probe-c>plain body</x-probe-c>"))
+            .plain_text(true)
+            .component_prefix_with_options(
+                "probe",
+                PrefixComponentOptions::new().preserve_slots(true),
+                |_, _, cx, out| {
+                    assert_eq!(cx.slots().default_text(), "plain body");
+                    let err = cx.slots().default_marked().err().expect("plain-text error");
+                    assert_eq!(err.kind, ErrorKind::Render);
+                    assert!(
+                        err.message.contains("plain-text slot is not trusted HTML"),
+                        "{err}"
+                    );
+                    out.raw("ok")?;
+                    Ok(PrefixComponentRender::Direct)
+                },
+            )
+            .build();
+    assert_eq!(plain_env.render("page", ValueMap::new())?, "ok");
+
+    // Tight output/work budget rejects default_marked() before copying.
+    let big_body = "x".repeat(4_096);
+    let budget_env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        format!("<x-probe-c><x-slot name=\"slot\">s</x-slot>{big_body}</x-probe-c>"),
+    ))
+    .component_prefix_with_options(
+        "probe",
+        PrefixComponentOptions::new().preserve_slots(true),
+        |_, _, cx, _| {
+            let _ = cx.slots().default_marked()?;
+            Ok(PrefixComponentRender::Direct)
+        },
+    )
+    .build();
+    let tight_work = RequestContext {
+        budget: Some(RenderBudget::new(Limits::default()).with_work_limit(512)),
+        ..RequestContext::default()
+    };
+    let err = budget_env
+        .render_layers("page", [], &tight_work, None)
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit);
+    Ok(())
+}

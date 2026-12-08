@@ -410,13 +410,19 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 !plain_text,
                 preserve_slots,
             )?;
+            let had_named_default = raw_slots.as_ref().map_or_else(
+                || slots.contains_key(crate::implicit::SLOT),
+                |raw| raw.contains_key(crate::implicit::SLOT),
+            );
             data.insert(crate::implicit::SLOT.into(), default.clone());
             if let Some(raw) = &mut raw_slots {
                 raw.entry(crate::implicit::SLOT.into())
                     .or_insert_with(|| default.clone());
             }
             if class.is_some() || matches!(target, Target::Prefix(..)) {
-                slots.entry(crate::implicit::SLOT.into()).or_insert(default);
+                slots
+                    .entry(crate::implicit::SLOT.into())
+                    .or_insert_with(|| default.clone());
                 data.extend(slots.clone());
             } else {
                 data.extend(std::mem::take(&mut slots));
@@ -443,10 +449,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     })?,
                 (Target::Class(_, component_name), Some(instance)) => {
                     let structural = self.structural_snapshot()?;
+                    let component_slots = ComponentSlots {
+                        slots: &slots,
+                        raw_slots: None,
+                        default_slot: &default,
+                        had_named_default,
+                    };
                     let context = ComponentContext::new(
                         &markup.bag,
                         &data,
-                        (&slots, None),
+                        component_slots,
                         &self.env.component_services,
                         self.stack_context(1),
                         request,
@@ -476,7 +488,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                             let context = ComponentContext::new(
                                 &markup.bag,
                                 data,
-                                (&slots, None),
+                                component_slots,
                                 services,
                                 stacks,
                                 request,
@@ -494,6 +506,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 (Target::Prefix(render, name, suffix_start, _), None) => {
                     let services = &self.env.component_services;
                     let structural = self.structural_snapshot()?;
+                    let component_slots = ComponentSlots {
+                        slots: &slots,
+                        raw_slots: raw_slots.as_ref(),
+                        default_slot: &default,
+                        had_named_default,
+                    };
                     self.render_registered_component(
                         &name,
                         eval,
@@ -503,7 +521,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                             let context = ComponentContext::new(
                                 &markup.bag,
                                 data,
-                                (&slots, raw_slots.as_ref()),
+                                component_slots,
                                 services,
                                 stacks,
                                 request,
