@@ -303,3 +303,232 @@ fn anonymous_path_and_namespace_resolve_index_components() {
         );
     }
 }
+
+#[test]
+fn component_context_opener_reports_direct_namespaced_dynamic_and_forged_invocations() {
+    use oxblade::extend::{ComponentOpener, PrefixComponentRender};
+    use std::sync::Mutex;
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Seen {
+        target: String,
+        suffix: String,
+        opener: Option<(String, bool, bool)>,
+        body: String,
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
+    let log = Arc::clone(&seen);
+
+    let env = Environment::builder(Views(&[
+        ("direct_self", "<x-wire-counter />"),
+        ("direct_paired_empty", "<x-wire-counter></x-wire-counter>"),
+        ("ns_self", "<wire:counter />"),
+        ("ns_paired_empty", "<wire:counter></wire:counter>"),
+        (
+            "dynamic_self",
+            r#"<x-dynamic-component component="wire-counter" />"#,
+        ),
+        (
+            "dynamic_bound_paired_empty",
+            r#"<x-dynamic-component :component="target"></x-dynamic-component>"#,
+        ),
+        (
+            "forged_direct",
+            r#"<x-wire-counter component="wire-counter" dynamic-component="true" />"#,
+        ),
+        (
+            "nested",
+            r#"<x-dynamic-component component="wire-outer"><x-wire-inner /></x-dynamic-component>"#,
+        ),
+    ]))
+    .tag_namespace("wire", "wire")
+    .unwrap()
+    .component_prefix("wire", move |name, suffix, cx, out| {
+        let opener: Option<ComponentOpener<'_>> = cx.opener();
+        let body = cx.slots().default_text();
+        log.lock().unwrap().push(Seen {
+            target: name.to_owned(),
+            suffix: suffix.to_owned(),
+            opener: opener.map(|o| (o.name().to_owned(), o.self_closing(), o.is_dynamic())),
+            body: body.clone(),
+        });
+        out.escaped(&format!("[{suffix}:{body}]"))?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    let mut data = ValueMap::new();
+    data.insert("target".into(), Value::string("wire-counter"));
+
+    assert_eq!(
+        env.render("direct_self", ValueMap::new()).unwrap(),
+        "[counter:]"
+    );
+    assert_eq!(
+        env.render("direct_paired_empty", ValueMap::new()).unwrap(),
+        "[counter:]"
+    );
+    assert_eq!(
+        env.render("ns_self", ValueMap::new()).unwrap(),
+        "[counter:]"
+    );
+    assert_eq!(
+        env.render("ns_paired_empty", ValueMap::new()).unwrap(),
+        "[counter:]"
+    );
+    assert_eq!(
+        env.render("dynamic_self", ValueMap::new()).unwrap(),
+        "[counter:]"
+    );
+    assert_eq!(
+        env.render("dynamic_bound_paired_empty", data).unwrap(),
+        "[counter:]"
+    );
+    assert_eq!(
+        env.render("forged_direct", ValueMap::new()).unwrap(),
+        "[counter:]"
+    );
+    assert_eq!(
+        env.render("nested", ValueMap::new()).unwrap(),
+        "[outer:[inner:]]"
+    );
+    // Programmatic Rust invocation without a template tag has no opener.
+    assert_eq!(
+        env.render_component("wire-counter", ValueMap::new())
+            .unwrap(),
+        "[counter:]"
+    );
+
+    let recorded = seen.lock().unwrap();
+    assert_eq!(
+        recorded.as_slice(),
+        &[
+            Seen {
+                target: "wire-counter".into(),
+                suffix: "counter".into(),
+                opener: Some(("wire-counter".into(), true, false)),
+                body: String::new(),
+            },
+            Seen {
+                target: "wire-counter".into(),
+                suffix: "counter".into(),
+                opener: Some(("wire-counter".into(), false, false)),
+                body: String::new(),
+            },
+            Seen {
+                target: "wire-counter".into(),
+                suffix: "counter".into(),
+                opener: Some(("wire-counter".into(), true, false)),
+                body: String::new(),
+            },
+            Seen {
+                target: "wire-counter".into(),
+                suffix: "counter".into(),
+                opener: Some(("wire-counter".into(), false, false)),
+                body: String::new(),
+            },
+            Seen {
+                target: "wire-counter".into(),
+                suffix: "counter".into(),
+                opener: Some(("dynamic-component".into(), true, true)),
+                body: String::new(),
+            },
+            Seen {
+                target: "wire-counter".into(),
+                suffix: "counter".into(),
+                opener: Some(("dynamic-component".into(), false, true)),
+                body: String::new(),
+            },
+            Seen {
+                target: "wire-counter".into(),
+                suffix: "counter".into(),
+                opener: Some(("wire-counter".into(), true, false)),
+                body: String::new(),
+            },
+            // Inner renders first while outer captures its default slot.
+            Seen {
+                target: "wire-inner".into(),
+                suffix: "inner".into(),
+                opener: Some(("wire-inner".into(), true, false)),
+                body: String::new(),
+            },
+            Seen {
+                target: "wire-outer".into(),
+                suffix: "outer".into(),
+                opener: Some(("dynamic-component".into(), false, true)),
+                body: "[inner:]".into(),
+            },
+            Seen {
+                target: "wire-counter".into(),
+                suffix: "counter".into(),
+                opener: None,
+                body: String::new(),
+            },
+        ]
+    );
+}
+
+#[derive(Deserialize, Shape)]
+struct OpenerProbe {}
+
+#[derive(Serialize)]
+struct OpenerProbeView {
+    view_opener: String,
+}
+
+#[oxblade::component("opener-probe")]
+impl OpenerProbe {
+    fn view(&self, cx: &ComponentContext<'_, '_>) -> OpenerProbeView {
+        let view_opener = match cx.opener() {
+            Some(o) => format!("{}:{}:{}", o.name(), o.self_closing(), o.is_dynamic()),
+            None => "none".into(),
+        };
+        OpenerProbeView { view_opener }
+    }
+
+    fn render(
+        &self,
+        cx: &ComponentContext<'_, '_>,
+        out: &mut Output,
+    ) -> oxblade::error::Result<()> {
+        let render_opener = match cx.opener() {
+            Some(o) => format!("{}:{}:{}", o.name(), o.self_closing(), o.is_dynamic()),
+            None => "none".into(),
+        };
+        let view_opener = cx
+            .data()
+            .get("view_opener")
+            .and_then(|v| v.display().ok())
+            .unwrap_or_else(|| "missing".into());
+        out.escaped(&format!("view={view_opener}|render={render_opener}"))
+    }
+}
+
+#[test]
+fn component_context_opener_reaches_class_components_and_aliases() {
+    let env = Environment::builder(Views(&[
+        ("alias_self", "<x-probe-alias />"),
+        (
+            "dynamic_alias_paired",
+            r#"<x-dynamic-component component="probe-alias"></x-dynamic-component>"#,
+        ),
+    ]))
+    .component(OpenerProbe::OXBLADE_COMPONENT)
+    .alias_component("opener-probe", "probe-alias")
+    .build();
+
+    assert_eq!(
+        env.render("alias_self", ValueMap::new()).unwrap(),
+        "view=probe-alias:true:false|render=probe-alias:true:false"
+    );
+    assert_eq!(
+        env.render("dynamic_alias_paired", ValueMap::new()).unwrap(),
+        "view=dynamic-component:false:true|render=dynamic-component:false:true"
+    );
+    assert_eq!(
+        env.render_component("opener-probe", ValueMap::new())
+            .unwrap(),
+        "view=none|render=none"
+    );
+}

@@ -68,6 +68,29 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         out: &mut Buffer,
         span: Span,
     ) -> Result<Flow> {
+        self.component_inner(component, eval, state, out, span, true)
+    }
+
+    pub(super) fn component_without_tag<'p>(
+        &mut self,
+        component: &'p Component,
+        eval: &mut Eval<'a, '_>,
+        state: &mut ViewState<'a, 'p>,
+        out: &mut Buffer,
+        span: Span,
+    ) -> Result<Flow> {
+        self.component_inner(component, eval, state, out, span, false)
+    }
+
+    fn component_inner<'p>(
+        &mut self,
+        component: &'p Component,
+        eval: &mut Eval<'a, '_>,
+        state: &mut ViewState<'a, 'p>,
+        out: &mut Buffer,
+        span: Span,
+        from_tag: bool,
+    ) -> Result<Flow> {
         let ordinal = self.mount_ordinal(state, span);
         let (buffer, flow) = self.component_frame(&component.name, span, |renderer| {
             if renderer.structural_render.is_none()
@@ -77,7 +100,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 return result.map(|buffer| (buffer, Flow::Normal));
             }
             let mut markup = renderer.component_attributes(&component.attributes, eval)?;
-            let name = if component.name == "dynamic-component" {
+            let is_dynamic = component.name == "dynamic-component";
+            let name = if is_dynamic {
                 let name = markup
                     .supplied
                     .shift_remove("component")
@@ -94,6 +118,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .transpose()?
                 .unwrap_or(&component.name);
             let target = renderer.component_target(name)?;
+            let opener_tag = from_tag
+                .then(|| ComponentOpener::new(&component.name, component.self_closing, is_dynamic));
             renderer.invoke_component(
                 target,
                 markup,
@@ -101,6 +127,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 eval,
                 state,
                 (span, ordinal),
+                opener_tag,
             )
         })?;
         self.append(out, buffer)?;
@@ -295,6 +322,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn invoke_component<'p>(
         &mut self,
         target: Target,
@@ -303,6 +331,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         (span, ordinal): (Span, Option<u32>),
+        opener_tag: Option<ComponentOpener<'p>>,
     ) -> Result<(Buffer, Flow)> {
         if self.component_data.len() >= self.budget.limits().depth.min(128) {
             return Err(LimitDiagnostic::ComponentDepth.error(span));
@@ -464,6 +493,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         request,
                         ComponentOrigin {
                             opener,
+                            opener_tag,
                             plain_text,
                             mount: None,
                             structural: structural.as_deref(),
@@ -494,6 +524,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 request,
                                 ComponentOrigin {
                                     opener,
+                                    opener_tag,
                                     plain_text,
                                     mount: None,
                                     structural: structural.as_deref(),
@@ -527,6 +558,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 request,
                                 ComponentOrigin {
                                     opener,
+                                    opener_tag,
                                     plain_text,
                                     mount: state.mount_site(ordinal),
                                     structural: structural.as_deref(),
@@ -626,6 +658,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 eval,
                 state,
                 (span, None),
+                None,
             )
         })
     }

@@ -164,7 +164,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         };
         let mut out = Buffer::default();
         let flow = self
-            .component(&component, eval, &mut ViewState::default(), &mut out, span)
+            .component_without_tag(&component, eval, &mut ViewState::default(), &mut out, span)
             .map_err(|error| self.diagnostic(at(error, span)))?;
         if flow != Flow::Normal {
             return Err(fault("component flow exceeds enclosing loop depth"));

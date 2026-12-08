@@ -201,6 +201,45 @@ pub(super) struct ComponentSlots<'cx, 'a> {
     pub(super) had_named_default: bool,
 }
 
+/// Opening tag metadata for a template component invocation.
+///
+/// Reflects the tag written in the calling template even when an alias or
+/// `<x-dynamic-component>` resolves to another target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ComponentOpener<'a> {
+    name: &'a str,
+    self_closing: bool,
+    dynamic: bool,
+}
+
+impl<'a> ComponentOpener<'a> {
+    pub(crate) const fn new(name: &'a str, self_closing: bool, dynamic: bool) -> Self {
+        Self {
+            name,
+            self_closing,
+            dynamic,
+        }
+    }
+
+    /// Canonical component tag name from the caller (without `x-`, and with any
+    /// registered tag namespace expanded to its component prefix).
+    ///
+    /// For `<x-dynamic-component ...>`, this is `"dynamic-component"`.
+    pub const fn name(self) -> &'a str {
+        self.name
+    }
+
+    /// Whether the calling tag was written in self-closing form (`<x-... />`).
+    pub const fn self_closing(self) -> bool {
+        self.self_closing
+    }
+
+    /// Whether this invocation arrived through Blade's `<x-dynamic-component>`.
+    pub const fn is_dynamic(self) -> bool {
+        self.dynamic
+    }
+}
+
 /// Data available after the caller's slots have rendered.
 pub struct ComponentContext<'cx, 'a> {
     attributes: &'cx AttributeBag,
@@ -210,6 +249,7 @@ pub struct ComponentContext<'cx, 'a> {
     stacks: StackContext<'cx>,
     request: &'cx crate::engine::RequestContext<'a>,
     opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
+    opener_tag: Option<ComponentOpener<'cx>>,
     plain_text: bool,
     mount: Option<crate::extend::MountSite<'cx>>,
     structural: Option<&'cx crate::extend::FrameFacts>,
@@ -218,6 +258,7 @@ pub struct ComponentContext<'cx, 'a> {
 /// Where a component was invoked from and how its render escapes echoes.
 pub(crate) struct ComponentOrigin<'cx> {
     pub(crate) opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
+    pub(crate) opener_tag: Option<ComponentOpener<'cx>>,
     pub(crate) plain_text: bool,
     pub(crate) mount: Option<crate::extend::MountSite<'cx>>,
     pub(crate) structural: Option<&'cx crate::extend::FrameFacts>,
@@ -241,6 +282,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
             stacks,
             request,
             opener: origin.opener,
+            opener_tag: origin.opener_tag,
             plain_text: origin.plain_text,
             mount: origin.mount,
             structural: origin.structural,
@@ -290,6 +332,15 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     /// directly without a tag.
     pub fn site(&self) -> Option<Site> {
         self.opener.map(|(source, offset)| source.site(offset))
+    }
+
+    /// Returns metadata about the calling template tag that opened this component.
+    ///
+    /// For an alias or `<x-dynamic-component>`, this describes the tag written in the
+    /// caller rather than the resolved target. Returns `None` if Rust invoked the
+    /// component directly without a tag.
+    pub fn opener(&self) -> Option<ComponentOpener<'cx>> {
+        self.opener_tag
     }
 
     /// Returns whether the current render disables HTML escaping for ordinary echoes.
