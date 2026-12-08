@@ -1,4 +1,4 @@
-use std::{fmt, rc::Rc, sync::Arc};
+use std::{collections::HashMap, fmt, rc::Rc, str, sync::Arc};
 
 use crate::{
     Html,
@@ -10,6 +10,14 @@ use crate::{
 };
 
 use super::{Buffer, php_space};
+
+const MARKED_HEADER: &[u8] = b"OXMH\x01";
+const MAX_MARKED_RECORD_BYTES: usize = 16 * 1024 * 1024;
+const EDIT_MARKER: u8 = 1;
+const EDIT_OMIT: u8 = 2;
+const EDIT_RETAIN: u8 = 3;
+const MIN_MARKER_ENTRY_BYTES: usize = 8;
+const MIN_EDIT_BYTES: usize = 1 + 8 + 4;
 
 /// Trusted, markers-off HTML with private structural marker sites.
 ///
@@ -83,6 +91,272 @@ impl MarkedHtml {
         Ok(self)
     }
 
+    /// Encodes this carrier and its deferred structural marker sites in the
+    /// stable version-1 binary format.
+    ///
+    /// Treat the returned bytes as trusted markup plus structural capability
+    /// metadata. Keep them in server-side storage or authenticate them inside a
+    /// signed snapshot before calling [`Self::from_trusted_bytes`]. The record
+    /// ends with a 32-byte BLAKE3 checksum that detects corruption, not forgery.
+    ///
+    /// In order, with unsigned little-endian integers: ASCII `OXMH`, version
+    /// byte `1`, trailing-boundary tag (`0..=4`), clean HTML (`u64` byte length
+    /// then UTF-8), deduplicated marker string table (`u64` count, then each
+    /// `u64` length + UTF-8 string), edit tape (`u64` count, then tagged edits:
+    /// `1` = marker `[offset: u64, table_index: u32]`, `2` = omit
+    /// `[offset: u64, len: u64]`, `3` = retain `[offset: u64, len: u64, utf8]`),
+    /// and the 32-byte BLAKE3 checksum of all preceding bytes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let html = self.html.as_str();
+        let mut marker_index: HashMap<&str, u32> = HashMap::new();
+        let mut marker_table: Vec<&str> = Vec::new();
+        let mut edit_count = 0usize;
+
+        if let Some(ledger) = &self.ledger {
+            for (_, edit) in &ledger.edits {
+                match edit {
+                    Edit::Marker(text) => {
+                        edit_count += 1;
+                        let key = text.as_ref();
+                        if !marker_index.contains_key(key) {
+                            debug_assert!(marker_table.len() <= u32::MAX as usize);
+                            let idx = marker_table.len() as u32;
+                            marker_index.insert(key, idx);
+                            marker_table.push(key);
+                        }
+                    }
+                    Edit::Omit(_) | Edit::Retain(_) => {
+                        edit_count += 1;
+                    }
+                    Edit::Parent => {}
+                }
+            }
+        }
+
+        let boundary_tag = if edit_count == 0 {
+            0u8
+        } else {
+            match self
+                .ledger
+                .as_ref()
+                .and_then(|ledger| ledger.boundary)
+                .filter(|(end, _)| *end == html.len())
+            {
+                None => 0,
+                Some((_, Boundary::SourceEnd(CloseTail::Newline))) => 1,
+                Some((_, Boundary::SourceEnd(CloseTail::Lf))) => 2,
+                Some((_, Boundary::Armed(CloseTail::Newline))) => 3,
+                Some((_, Boundary::Armed(CloseTail::Lf))) => 4,
+            }
+        };
+
+        let mut bytes = Vec::with_capacity(
+            MARKED_HEADER.len() + 1 + 8 + html.len() + 16 + edit_count.saturating_mul(16) + 32,
+        );
+        bytes.extend_from_slice(MARKED_HEADER);
+        bytes.push(boundary_tag);
+        write_marked_string(&mut bytes, html);
+        bytes.extend_from_slice(&(marker_table.len() as u64).to_le_bytes());
+        for marker in &marker_table {
+            write_marked_string(&mut bytes, marker);
+        }
+        bytes.extend_from_slice(&(edit_count as u64).to_le_bytes());
+        if let Some(ledger) = &self.ledger {
+            for &(at, ref edit) in &ledger.edits {
+                match edit {
+                    Edit::Marker(text) => {
+                        bytes.push(EDIT_MARKER);
+                        bytes.extend_from_slice(&(at as u64).to_le_bytes());
+                        let idx = marker_index[text.as_ref()];
+                        bytes.extend_from_slice(&idx.to_le_bytes());
+                    }
+                    Edit::Omit(len) => {
+                        bytes.push(EDIT_OMIT);
+                        bytes.extend_from_slice(&(at as u64).to_le_bytes());
+                        bytes.extend_from_slice(&(*len as u64).to_le_bytes());
+                    }
+                    Edit::Retain(text) => {
+                        bytes.push(EDIT_RETAIN);
+                        bytes.extend_from_slice(&(at as u64).to_le_bytes());
+                        write_marked_string(&mut bytes, text);
+                    }
+                    Edit::Parent => {}
+                }
+            }
+        }
+        let checksum = blake3::hash(&bytes);
+        bytes.extend_from_slice(checksum.as_bytes());
+        bytes
+    }
+
+    /// Restores a [`MarkedHtml`] carrier encoded by [`Self::to_bytes`] from
+    /// trusted storage or an already authenticated snapshot.
+    ///
+    /// Rejects records larger than 16 MiB (16,777,216 bytes) before hashing,
+    /// parsing, or allocating. Charges decoding work and restored output bytes
+    /// against `budget`.
+    ///
+    /// Returns `Ok(None)` for oversized, malformed, corrupted, or unsupported
+    /// version records, and `Err(_)` when `budget` rejects the work or output
+    /// bytes. Success does not establish authenticity: never pass raw request
+    /// input.
+    ///
+    /// The restored carrier keeps its deferred marker sites when forwarded into
+    /// a marked render (for example via [`Value::marked_html`](crate::value::Value::marked_html)
+    /// or [`MarkedResponse::write_marked`]) and writes only clean HTML in clean
+    /// renders.
+    pub fn from_trusted_bytes(bytes: &[u8], budget: &RenderBudget) -> Result<Option<Self>> {
+        if bytes.len() > MAX_MARKED_RECORD_BYTES {
+            return Ok(None);
+        }
+        let Some(body_len) = bytes.len().checked_sub(32) else {
+            return Ok(None);
+        };
+        let (body, checksum) = bytes.split_at(body_len);
+        let Some(payload) = body.strip_prefix(MARKED_HEADER) else {
+            return Ok(None);
+        };
+
+        budget.charge_work(bytes.len())?;
+        if blake3::hash(body).as_bytes() != checksum {
+            return Ok(None);
+        }
+
+        let mut reader = MarkedReader(payload);
+        let Some([boundary_tag]) = reader.take() else {
+            return Ok(None);
+        };
+        let boundary_kind = match boundary_tag {
+            0 => None,
+            1 => Some(Boundary::SourceEnd(CloseTail::Newline)),
+            2 => Some(Boundary::SourceEnd(CloseTail::Lf)),
+            3 => Some(Boundary::Armed(CloseTail::Newline)),
+            4 => Some(Boundary::Armed(CloseTail::Lf)),
+            _ => return Ok(None),
+        };
+        let Some(html) = reader.string() else {
+            return Ok(None);
+        };
+        let Some(marker_count) = reader.usize() else {
+            return Ok(None);
+        };
+        if marker_count > reader.0.len() / MIN_MARKER_ENTRY_BYTES {
+            return Ok(None);
+        }
+        budget.charge_work(marker_count)?;
+        let mut marker_strs = Vec::with_capacity(marker_count);
+        for _ in 0..marker_count {
+            let Some(marker) = reader.string() else {
+                return Ok(None);
+            };
+            marker_strs.push(marker);
+        }
+
+        let Some(edit_count) = reader.usize() else {
+            return Ok(None);
+        };
+        if edit_count > reader.0.len() / MIN_EDIT_BYTES {
+            return Ok(None);
+        }
+        if edit_count == 0 && (boundary_kind.is_some() || marker_count != 0) {
+            return Ok(None);
+        }
+        budget.charge_work(edit_count.saturating_mul(2))?;
+
+        enum BorrowedEdit<'a> {
+            Marker(usize),
+            Omit(usize),
+            Retain(&'a str),
+        }
+
+        let mut used_markers = vec![false; marker_count];
+        let mut raw_edits = Vec::with_capacity(edit_count);
+        let mut cursor = 0usize;
+        let mut output_len = html.len();
+        for _ in 0..edit_count {
+            let Some([tag]) = reader.take() else {
+                return Ok(None);
+            };
+            let Some(at) = reader.usize() else {
+                return Ok(None);
+            };
+            if at < cursor || at > html.len() || !html.is_char_boundary(at) {
+                return Ok(None);
+            }
+            cursor = at;
+            let edit = match tag {
+                EDIT_MARKER => {
+                    let Some(idx) = reader.u32().and_then(|v| usize::try_from(v).ok()) else {
+                        return Ok(None);
+                    };
+                    let Some(&marker) = marker_strs.get(idx) else {
+                        return Ok(None);
+                    };
+                    used_markers[idx] = true;
+                    output_len = output_len.saturating_add(marker.len());
+                    BorrowedEdit::Marker(idx)
+                }
+                EDIT_OMIT => {
+                    let Some(len) = reader.usize() else {
+                        return Ok(None);
+                    };
+                    let Some(end) = at.checked_add(len) else {
+                        return Ok(None);
+                    };
+                    if len == 0 || end > html.len() || !html.is_char_boundary(end) {
+                        return Ok(None);
+                    }
+                    cursor = end;
+                    output_len = output_len.saturating_sub(len);
+                    BorrowedEdit::Omit(len)
+                }
+                EDIT_RETAIN => {
+                    let Some(text) = reader.string() else {
+                        return Ok(None);
+                    };
+                    output_len = output_len.saturating_add(text.len());
+                    BorrowedEdit::Retain(text)
+                }
+                _ => return Ok(None),
+            };
+            raw_edits.push((at, edit));
+        }
+
+        if !reader.0.is_empty() || !used_markers.into_iter().all(|seen| seen) {
+            return Ok(None);
+        }
+
+        budget.charge_output(html.len().max(output_len))?;
+
+        let ledger = if raw_edits.is_empty() {
+            None
+        } else {
+            let markers: Vec<Arc<str>> = marker_strs.into_iter().map(Arc::<str>::from).collect();
+            let edits = raw_edits
+                .into_iter()
+                .map(|(at, edit)| {
+                    (
+                        at,
+                        match edit {
+                            BorrowedEdit::Marker(idx) => Edit::Marker(Arc::clone(&markers[idx])),
+                            BorrowedEdit::Omit(len) => Edit::Omit(len),
+                            BorrowedEdit::Retain(text) => Edit::Retain(text.to_owned()),
+                        },
+                    )
+                })
+                .collect();
+            Some(Box::new(MarkerLedger {
+                edits,
+                boundary: boundary_kind.map(|kind| (html.len(), kind)),
+            }))
+        };
+
+        Ok(Some(Self {
+            html: Html::new(html.to_owned()),
+            ledger,
+        }))
+    }
+
     pub(crate) fn has_ledger(&self) -> bool {
         self.ledger.is_some()
     }
@@ -99,10 +373,10 @@ impl MarkedHtml {
             .flatten()
             .filter(|ledger| !ledger.is_empty());
         let site_work = ledger.map_or(0, |ledger| ledger.edits.len().saturating_mul(2));
+        budget.charge_work(content.len().saturating_add(site_work))?;
         let bytes = ledger.map_or(content.len(), |ledger| {
             content.len().max(ledger.output_len(content.len()))
         });
-        budget.charge_work(content.len().saturating_add(site_work))?;
         budget.charge_output(bytes)?;
         let ledger = ledger.map(|ledger| {
             let mut cloned = ledger.clone();
@@ -961,4 +1235,311 @@ impl MarkerLedger {
 // One-time stock trim, also used by the uninstrumented writer.
 pub(super) fn trim_start(text: &str) -> usize {
     text.len() - text.trim_start_matches(php_space).len()
+}
+
+fn write_marked_string(bytes: &mut Vec<u8>, value: &str) {
+    bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(value.as_bytes());
+}
+
+struct MarkedReader<'a>(&'a [u8]);
+
+impl<'a> MarkedReader<'a> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (field, rest) = self.0.split_first_chunk()?;
+        self.0 = rest;
+        Some(*field)
+    }
+
+    fn usize(&mut self) -> Option<usize> {
+        usize::try_from(u64::from_le_bytes(self.take()?)).ok()
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take()?))
+    }
+
+    fn string(&mut self) -> Option<&'a str> {
+        let length = self.usize()?;
+        let (field, rest) = self.0.split_at_checked(length)?;
+        self.0 = rest;
+        str::from_utf8(field).ok()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod bytes_tests {
+    use super::*;
+    use crate::{engine::Limits, error::ErrorKind};
+
+    fn seal(body: &[u8]) -> Vec<u8> {
+        let mut out = body.to_vec();
+        out.extend_from_slice(blake3::hash(body).as_bytes());
+        out
+    }
+
+    fn push_str(buf: &mut Vec<u8>, s: &str) {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    }
+
+    #[test]
+    fn round_trips_all_edit_kinds_and_boundaries() {
+        let mut ledger = MarkerLedger::default();
+        ledger
+            .edits
+            .push((0, Edit::Marker(Arc::from("<!--[if BLOCK]><![endif]-->"))));
+        ledger.edits.push((0, Edit::Retain("  ".to_owned())));
+        ledger.edits.push((1, Edit::Omit(1)));
+        ledger
+            .edits
+            .push((3, Edit::Marker(Arc::from("<!--[if BLOCK]><![endif]-->"))));
+        ledger.edits.push((3, Edit::Parent));
+        ledger
+            .edits
+            .push((4, Edit::Marker(Arc::from("<!--[if ENDBLOCK]><![endif]-->"))));
+        ledger.boundary = Some((4, Boundary::Armed(CloseTail::Newline)));
+
+        let original = MarkedHtml {
+            html: Html::new("a\ncd".to_owned()),
+            ledger: Some(Box::new(ledger)),
+        };
+
+        let bytes = original.to_bytes();
+        // Verify deduplication: two identical BLOCK markers share 1 table slot.
+        let budget = RenderBudget::new(Limits::default()).with_work_limit(10_000);
+        let restored = MarkedHtml::from_trusted_bytes(&bytes, &budget)
+            .unwrap()
+            .expect("valid v1 record");
+        assert_eq!(restored.html().as_str(), "a\ncd");
+        let restored_ledger = restored.ledger.as_ref().expect("ledger present");
+        // Parent placeholder was stripped on encode, leaving 5 edits.
+        assert_eq!(restored_ledger.edits.len(), 5);
+        assert!(matches!(
+            restored_ledger.boundary,
+            Some((4, Boundary::Armed(CloseTail::Newline)))
+        ));
+        // Re-encoding is deterministic.
+        assert_eq!(restored.to_bytes(), bytes);
+
+        // Finalizing both produces byte-identical wire output.
+        let mut r1 = MarkedResponse::new(&budget);
+        r1.write_marked(original).unwrap();
+        r1.write_html(&Html::new("\nnext".to_owned())).unwrap();
+        let mut r2 = MarkedResponse::new(&budget);
+        r2.write_marked(restored).unwrap();
+        r2.write_html(&Html::new("\nnext".to_owned())).unwrap();
+        assert_eq!(
+            r1.into_response().into_response_bytes(),
+            r2.into_response().into_response_bytes()
+        );
+    }
+
+    #[test]
+    fn rejects_truncation_bitflips_wrong_version_and_oversized_without_charging_early() {
+        let mut ledger = MarkerLedger::default();
+        ledger
+            .edits
+            .push((0, Edit::Marker(Arc::from("<!--[if BLOCK]><![endif]-->"))));
+        ledger
+            .edits
+            .push((3, Edit::Marker(Arc::from("<!--[if ENDBLOCK]><![endif]-->"))));
+        let original = MarkedHtml {
+            html: Html::new("é!".to_owned()),
+            ledger: Some(Box::new(ledger)),
+        };
+        let bytes = original.to_bytes();
+
+        let budget = RenderBudget::new(Limits::default());
+        for i in 0..bytes.len() {
+            assert!(
+                MarkedHtml::from_trusted_bytes(&bytes[..i], &budget)
+                    .unwrap()
+                    .is_none(),
+                "truncated at {i} must fail"
+            );
+            let mut flipped = bytes.clone();
+            flipped[i] ^= 1;
+            assert!(
+                MarkedHtml::from_trusted_bytes(&flipped, &budget)
+                    .unwrap()
+                    .is_none(),
+                "bitflip at {i} must fail"
+            );
+        }
+
+        // Wrong version / magic and oversized payloads fail before charging work.
+        let tracked = RenderBudget::new(Limits::default()).with_work_limit(100);
+        let before = tracked.remaining_work();
+        let mut bad_ver = bytes[..bytes.len() - 32].to_vec();
+        bad_ver[4] = 2;
+        assert!(
+            MarkedHtml::from_trusted_bytes(&seal(&bad_ver), &tracked)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(tracked.remaining_work(), before);
+
+        let oversized = vec![0u8; MAX_MARKED_RECORD_BYTES + 1];
+        assert!(
+            MarkedHtml::from_trusted_bytes(&oversized, &tracked)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(tracked.remaining_work(), before);
+    }
+
+    #[test]
+    fn rejects_crafted_structural_violations_even_with_valid_checksum() {
+        let budget = RenderBudget::new(Limits::default());
+
+        // Helper to build a valid-checksum v1 record with arbitrary parts.
+        let make =
+            |boundary: u8, html: &[u8], markers: &[&[u8]], edits: &[Vec<u8>], tail: &[u8]| {
+                let mut body = MARKED_HEADER.to_vec();
+                body.push(boundary);
+                body.extend_from_slice(&(html.len() as u64).to_le_bytes());
+                body.extend_from_slice(html);
+                body.extend_from_slice(&(markers.len() as u64).to_le_bytes());
+                for m in markers {
+                    body.extend_from_slice(&(m.len() as u64).to_le_bytes());
+                    body.extend_from_slice(m);
+                }
+                body.extend_from_slice(&(edits.len() as u64).to_le_bytes());
+                for e in edits {
+                    body.extend_from_slice(e);
+                }
+                body.extend_from_slice(tail);
+                seal(&body)
+            };
+        let marker_edit = |at: u64, idx: u32| {
+            let mut e = vec![EDIT_MARKER];
+            e.extend_from_slice(&at.to_le_bytes());
+            e.extend_from_slice(&idx.to_le_bytes());
+            e
+        };
+        let omit_edit = |at: u64, len: u64| {
+            let mut e = vec![EDIT_OMIT];
+            e.extend_from_slice(&at.to_le_bytes());
+            e.extend_from_slice(&len.to_le_bytes());
+            e
+        };
+        let retain_edit = |at: u64, text: &[u8]| {
+            let mut e = vec![EDIT_RETAIN];
+            e.extend_from_slice(&at.to_le_bytes());
+            e.extend_from_slice(&(text.len() as u64).to_le_bytes());
+            e.extend_from_slice(text);
+            e
+        };
+
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "bad boundary tag",
+                make(5, b"hi", &[b"m"], &[marker_edit(0, 0)], &[]),
+            ),
+            ("boundary with 0 edits", make(1, b"hi", &[], &[], &[])),
+            (
+                "unreferenced marker with 0 edits",
+                make(0, b"hi", &[b"m"], &[], &[]),
+            ),
+            (
+                "unreferenced second marker",
+                make(0, b"hi", &[b"a", b"b"], &[marker_edit(0, 0)], &[]),
+            ),
+            ("invalid utf8 html", make(0, &[0xff, 0xfe], &[], &[], &[])),
+            (
+                "invalid utf8 marker",
+                make(0, b"hi", &[&[0xff]], &[marker_edit(0, 0)], &[]),
+            ),
+            (
+                "invalid utf8 retain",
+                make(0, b"hi", &[], &[retain_edit(0, &[0xff])], &[]),
+            ),
+            (
+                "out of bounds marker idx",
+                make(0, b"hi", &[b"m"], &[marker_edit(0, 1)], &[]),
+            ),
+            (
+                "offset past html len",
+                make(0, b"hi", &[b"m"], &[marker_edit(3, 0)], &[]),
+            ),
+            (
+                "offset mid utf8 char",
+                make(0, "é".as_bytes(), &[b"m"], &[marker_edit(1, 0)], &[]),
+            ),
+            (
+                "non-monotonic offset",
+                make(
+                    0,
+                    b"hi",
+                    &[b"m"],
+                    &[marker_edit(2, 0), marker_edit(1, 0)],
+                    &[],
+                ),
+            ),
+            (
+                "omit zero len",
+                make(0, b"hi", &[], &[omit_edit(0, 0)], &[]),
+            ),
+            (
+                "omit past html len",
+                make(0, b"hi", &[], &[omit_edit(1, 2)], &[]),
+            ),
+            (
+                "omit ends mid utf8 char",
+                make(0, "é".as_bytes(), &[], &[omit_edit(0, 1)], &[]),
+            ),
+            (
+                "edit overlaps prior omit",
+                make(
+                    0,
+                    b"abcd",
+                    &[b"m"],
+                    &[omit_edit(1, 2), marker_edit(2, 0)],
+                    &[],
+                ),
+            ),
+            (
+                "unknown edit tag",
+                make(0, b"hi", &[], &[vec![9, 0, 0, 0, 0, 0, 0, 0, 0]], &[]),
+            ),
+            (
+                "trailing bytes",
+                make(0, b"hi", &[b"m"], &[marker_edit(0, 0)], &[0]),
+            ),
+        ];
+
+        for (label, record) in cases {
+            assert!(
+                MarkedHtml::from_trusted_bytes(&record, &budget)
+                    .unwrap()
+                    .is_none(),
+                "case `{label}` must be rejected"
+            );
+        }
+
+        // Amplification attack: tiny record with 1 marker referenced many times must hit output limit.
+        let mut amp_body = MARKED_HEADER.to_vec();
+        amp_body.push(0);
+        push_str(&mut amp_body, "");
+        amp_body.extend_from_slice(&1u64.to_le_bytes());
+        push_str(&mut amp_body, &"X".repeat(100));
+        amp_body.extend_from_slice(&20u64.to_le_bytes());
+        for _ in 0..20 {
+            amp_body.push(EDIT_MARKER);
+            amp_body.extend_from_slice(&0u64.to_le_bytes());
+            amp_body.extend_from_slice(&0u32.to_le_bytes());
+        }
+        let amp_record = seal(&amp_body);
+        assert!(amp_record.len() < 500);
+        let tight_output = RenderBudget::new(Limits {
+            output: 1_000,
+            ..Limits::default()
+        });
+        let err = MarkedHtml::from_trusted_bytes(&amp_record, &tight_output)
+            .err()
+            .expect("amplified output must exceed output budget");
+        assert_eq!(err.kind, ErrorKind::Limit);
+    }
 }

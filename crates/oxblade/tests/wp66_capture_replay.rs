@@ -1059,3 +1059,156 @@ fn direct_prefix_slots_marked_forwards_markers_and_enforces_budgets() {
     let err = render_marked(&budget_env, "big", &tight_work, None).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Limit, "{err}");
 }
+
+#[test]
+fn marked_html_trusted_bytes_round_trips_lazy_slot_across_requests_and_enforces_budgets() {
+    use oxblade::{
+        extend::{MarkedHtml, MarkedResponse},
+        value::{Value, ValueMap},
+    };
+
+    // Request 1 (mount): capture default & named slots from a direct prefix callback
+    // and serialize them to bytes as if persisting inside a signed snapshot.
+    type SavedSlots = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+    let saved_slots: SavedSlots = Arc::new(Mutex::new(Vec::new()));
+    let saved_for_cb = Arc::clone(&saved_slots);
+
+    let mount_env = Environment::builder(MemoryLoader::new().view(
+        "parent",
+        "<section><x-ox-lazy><x-slot:header>@if(true)<h1>H</h1>@endif</x-slot:header> @if(true)<b>slot</b>@endif</x-ox-lazy></section>",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .component_prefix("ox", move |_, _, context, output| {
+        let slots = context.slots();
+        let default_slot = slots.marked("slot")?.expect("default slot present");
+        let header_slot = slots.marked("header")?.expect("named slot present");
+        *saved_for_cb.lock().unwrap() = vec![
+            ("slot".to_owned(), default_slot.to_bytes()),
+            ("header".to_owned(), header_slot.to_bytes()),
+        ];
+        output.raw("<div wire:lazy></div>")?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    let mount_req = marked_request(RenderBudget::new(Limits::default()));
+    let mount_html = render_marked(&mount_env, "parent", &mount_req, None).unwrap();
+    assert_eq!(mount_html, "<section><div wire:lazy></div></section>");
+    let persisted = saved_slots.lock().unwrap().clone();
+    assert_eq!(persisted.len(), 2);
+
+    // Request 2 (__lazyLoad): fresh Environment and fresh RenderBudget restore both slots.
+    let resume_env = Environment::builder(MemoryLoader::new().view(
+        "lazy_child",
+        "<article><header>{{ header }}</header>{{ slot }}</article>",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .build();
+
+    let resume_budget = RenderBudget::new(Limits::default()).with_work_limit(100_000);
+    let resume_req = marked_request(resume_budget.clone());
+    let slot_carrier = MarkedHtml::from_trusted_bytes(&persisted[0].1, &resume_budget)
+        .unwrap()
+        .expect("default slot restores");
+    let header_carrier = MarkedHtml::from_trusted_bytes(&persisted[1].1, &resume_budget)
+        .unwrap()
+        .expect("header slot restores");
+
+    // Clean inspection and JSON serialization stay marker-free.
+    assert_eq!(slot_carrier.html().as_str(), "<b>slot</b>");
+    assert_eq!(
+        serde_json::to_string(&slot_carrier).unwrap(),
+        r#""<b>slot</b>""#
+    );
+
+    // Restored carrier works for both slotFragments (MarkedResponse) and marked child render.
+    let mut frag_resp = MarkedResponse::new(&resume_budget);
+    frag_resp
+        .write_marked(slot_carrier.forward_copy(&resume_budget).unwrap())
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(frag_resp.into_response().into_response_bytes()).unwrap(),
+        format!("{OPEN}<b>slot</b>{CLOSE}")
+    );
+
+    let child_marked = resume_env
+        .__adapter_render_marked_layers_with_top_level(
+            "lazy_child",
+            [],
+            ValueMap::from([
+                ("slot".into(), Value::marked_html(slot_carrier)),
+                ("header".into(), Value::marked_html(header_carrier)),
+            ]),
+            &resume_req,
+            None,
+        )
+        .unwrap();
+    let mut child_resp = MarkedResponse::new(&resume_budget);
+    child_resp.write_marked(child_marked).unwrap();
+    assert_eq!(
+        String::from_utf8(child_resp.into_response().into_response_bytes()).unwrap(),
+        format!(
+            "<article><header>{OPEN}<h1>H</h1>{CLOSE}</header>{OPEN}<b>slot</b>{CLOSE}</article>"
+        )
+    );
+
+    // Forwarding the restored carrier into a CLEAN render emits zero markers.
+    let clean_budget = RenderBudget::new(Limits::default());
+    let clean_slot = MarkedHtml::from_trusted_bytes(&persisted[0].1, &clean_budget)
+        .unwrap()
+        .unwrap();
+    let clean_header = MarkedHtml::from_trusted_bytes(&persisted[1].1, &clean_budget)
+        .unwrap()
+        .unwrap();
+    let clean_out = resume_env
+        .__adapter_render_layers_with_top_level(
+            "lazy_child",
+            [],
+            ValueMap::from([
+                ("slot".into(), Value::marked_html(clean_slot)),
+                ("header".into(), Value::marked_html(clean_header)),
+            ]),
+            &RequestContext::default(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        clean_out,
+        "<article><header><h1>H</h1></header><b>slot</b></article>"
+    );
+
+    // Clean (marker-free) MarkedHtml also round-trips cleanly.
+    let plain_env = Environment::builder(MemoryLoader::new().view("p", "<b>plain</b>")).build();
+    let plain_marked = plain_env
+        .render_marked_layers("p", [], &RequestContext::default(), None)
+        .unwrap();
+    let plain_bytes = plain_marked.to_bytes();
+    let restored_plain = MarkedHtml::from_trusted_bytes(&plain_bytes, &clean_budget)
+        .unwrap()
+        .expect("clean marked HTML restores");
+    assert_eq!(restored_plain.html().as_str(), "<b>plain</b>");
+    let mut plain_resp = MarkedResponse::new(&clean_budget);
+    plain_resp.write_marked(restored_plain).unwrap();
+    assert_eq!(
+        String::from_utf8(plain_resp.into_response().into_response_bytes()).unwrap(),
+        "<b>plain</b>"
+    );
+
+    // Budget enforcement on restore: work limit and output limit both return ErrorKind::Limit.
+    let tight_work = RenderBudget::new(Limits::default()).with_work_limit(10);
+    let err = MarkedHtml::from_trusted_bytes(&persisted[0].1, &tight_work)
+        .err()
+        .expect("work limit must reject restore");
+    assert_eq!(err.kind, ErrorKind::Limit, "{err}");
+
+    let tight_output = RenderBudget::new(Limits {
+        output: 20,
+        ..Limits::default()
+    });
+    let err = MarkedHtml::from_trusted_bytes(&persisted[0].1, &tight_output)
+        .err()
+        .expect("output limit must reject restore");
+    assert_eq!(err.kind, ErrorKind::Limit, "{err}");
+}
