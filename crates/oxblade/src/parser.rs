@@ -52,7 +52,7 @@ pub(crate) fn parse_with_echo_sources(
     echo: EchoOptions<'_>,
 ) -> (Parsed, Option<Arc<EchoSpans>>) {
     let lexed = lexer::lex(file, source, directives, Mode::Template);
-    let (parsed, spans, _) = parse_prepared(
+    let prepared = parse_prepared(
         file,
         source,
         &lexed.tokens,
@@ -61,7 +61,7 @@ pub(crate) fn parse_with_echo_sources(
         false,
         Some(&directives.compile_config),
     );
-    (parsed, spans)
+    (prepared.parsed, prepared.echo_spans)
 }
 
 pub(crate) fn parse_tokens_with_echo_sources(
@@ -71,11 +71,19 @@ pub(crate) fn parse_tokens_with_echo_sources(
     errors: Vec<Error>,
     echo: EchoOptions<'_>,
 ) -> (Parsed, Option<Arc<EchoSpans>>) {
-    let (parsed, spans, _) = parse_prepared(file, source, tokens, errors, echo, false, None);
-    (parsed, spans)
+    let prepared = parse_prepared(file, source, tokens, errors, echo, false, None);
+    (prepared.parsed, prepared.echo_spans)
 }
 
 pub(crate) type StructuralSites = std::collections::HashMap<Span, Boundaries>;
+pub(crate) type ComponentSourceNames = std::collections::HashMap<Span, Box<str>>;
+
+pub(crate) struct PreparedParse {
+    pub parsed: Parsed,
+    pub echo_spans: Option<Arc<EchoSpans>>,
+    pub sites: StructuralSites,
+    pub component_source_names: ComponentSourceNames,
+}
 
 #[derive(Debug)]
 pub(crate) struct Boundaries {
@@ -93,7 +101,7 @@ pub(crate) fn parse_prepared(
     echo: EchoOptions<'_>,
     structural: bool,
     compile_config: Option<&crate::loader::CompileConfig>,
-) -> (Parsed, Option<Arc<EchoSpans>>, StructuralSites) {
+) -> PreparedParse {
     let eof = u32::try_from(source.len()).unwrap_or(u32::MAX);
     let span = Span::new(file, 0, eof);
     let lex_error_offsets = errors
@@ -121,6 +129,7 @@ pub(crate) fn parse_prepared(
         preserve_slots: false,
         boundaries: None,
         sites: StructuralSites::new(),
+        component_source_names: ComponentSourceNames::new(),
         restricted: None,
         last_height: 0,
     };
@@ -128,14 +137,15 @@ pub(crate) fn parse_prepared(
     parser
         .errors
         .sort_by_key(|error| error.span.map(|span| span.start));
-    (
-        Parsed {
+    PreparedParse {
+        parsed: Parsed {
             template: Template { span, nodes },
             errors: parser.errors,
         },
-        parser.echo_sources.spans.shared(),
-        parser.sites,
-    )
+        echo_spans: parser.echo_sources.spans.shared(),
+        sites: parser.sites,
+        component_source_names: parser.component_source_names,
+    }
 }
 
 pub(crate) fn parse_restricted(
@@ -162,6 +172,7 @@ pub(crate) fn parse_restricted(
         preserve_slots: false,
         boundaries: None,
         sites: StructuralSites::new(),
+        component_source_names: ComponentSourceNames::new(),
         restricted: Some(meter),
         last_height: 0,
     };
@@ -235,6 +246,7 @@ struct Parser<'a, 'r> {
     preserve_slots: bool,
     boundaries: Option<Boundaries>,
     sites: StructuralSites,
+    component_source_names: ComponentSourceNames,
     restricted: Option<&'r mut crate::restricted::budget::CompileMeter>,
     last_height: usize,
 }
@@ -528,9 +540,19 @@ impl<'a> Parser<'a, '_> {
     fn node(&mut self, token: Token) -> Option<Node> {
         let mut span = token.span;
         let after_token = self.at;
+        let mut component_source_name = None;
         let kind = match token.kind {
             TokenKind::Directive(name, args) => self.directive(span, name, args)?,
-            TokenKind::Tag(tag) if !tag.closing => self.tag(span, tag)?,
+            TokenKind::Tag(tag) if !tag.closing => {
+                if self.restricted.is_none()
+                    && !tag.is_slot()
+                    && let Some(source_name) = tag.source_name(self.source, span)
+                    && source_name.strip_prefix("x-") != Some(tag.name.as_str())
+                {
+                    component_source_name = Some(source_name.into_owned().into_boxed_str());
+                }
+                self.tag(span, tag)?
+            }
             other => return self.node_leaf(span, other),
         };
         if self.restricted_failed() {
@@ -543,6 +565,11 @@ impl<'a> Parser<'a, '_> {
         if let Some(meter) = self.restricted.as_deref_mut() {
             meter.check_height(height, span.start).ok()?;
             meter.charge_ast_node(span.start, size_of::<Node>()).ok()?;
+        }
+        if let Some(source_name) = component_source_name
+            && matches!(kind, NodeKind::Component(_))
+        {
+            self.component_source_names.insert(span, source_name);
         }
         Some(Node { span, kind })
     }

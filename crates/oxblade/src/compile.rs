@@ -20,7 +20,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     eval::{FormatPiece, format_pieces},
     lexer::{self, DirectiveTable, Mode, Token, TokenKind},
-    parser::{self, EchoMemo, EchoOptions, Parsed, StructuralSites},
+    parser::{self, ComponentSourceNames, EchoMemo, EchoOptions, PreparedParse},
     span::{EchoSpans, FileId},
 };
 
@@ -42,7 +42,7 @@ pub struct Program {
     pub(crate) projected_component: bool,
     framed: Option<Result<Arc<Program>>>,
     pub(crate) row_programs: std::collections::HashMap<crate::span::Span, RowProgram>,
-    pub(crate) component_source_names: std::collections::HashMap<crate::span::Span, Box<str>>,
+    pub(crate) component_source_names: ComponentSourceNames,
 }
 
 impl Program {
@@ -137,7 +137,7 @@ impl Program {
         let eligibility = structural
             .then(|| lexer::structural_eligibility(source, tokens, directives, echo.memo));
         let framed = eligibility.as_ref().and_then(|sites| {
-            structural::framed_tokens(source, sites, tokens, &parsed.0.template.nodes)
+            structural::framed_tokens(source, sites, tokens, &parsed.parsed.template.nodes)
         });
         let mut program = Self::from_parsed(source, directives, tokens, parsed, eligibility)?;
         if let Some(tokens) = framed {
@@ -150,7 +150,7 @@ impl Program {
                 true,
                 Some(&directives.compile_config),
             );
-            parsed.1 = program.echo_spans.clone();
+            parsed.echo_spans = program.echo_spans.clone();
             let sites = lexer::structural_eligibility(source, &tokens, directives, echo.memo);
             program.framed = Some(
                 Self::from_parsed(source, directives, &tokens, parsed, Some(sites)).map(
@@ -193,19 +193,22 @@ impl Program {
         source: &str,
         directives: &DirectiveTable,
         tokens: &[Token],
-        (mut parsed, echo_spans, sites): (Parsed, Option<Arc<EchoSpans>>, StructuralSites),
+        PreparedParse {
+            mut parsed,
+            echo_spans,
+            sites,
+            component_source_names,
+        }: PreparedParse,
         eligibility: Option<lexer::StructuralEligibility>,
     ) -> Result<Self> {
         if let Some(error) = parsed.errors.into_iter().next() {
             return Err(error);
         }
         let mut walk = Walk {
-            source,
             planner: eligibility.map(|eligibility| {
                 structural::Planner::new(tokens, sites, &directives.compile_config, eligibility)
             }),
             loops: None,
-            component_source_names: std::collections::HashMap::new(),
         };
         walk.nodes(&mut parsed.template.nodes)?;
         let mut row_programs = std::collections::HashMap::new();
@@ -242,7 +245,7 @@ impl Program {
                 .planner
                 .map_or_else(Default::default, structural::Planner::finish),
             row_programs,
-            component_source_names: walk.component_source_names,
+            component_source_names,
             layout_separator: layout_separator(source, directives, tokens),
         })
     }
@@ -290,11 +293,9 @@ fn fields(fields: &[crate::ast::FieldDecl], loops: Option<usize>) -> Result<()> 
 }
 
 struct Walk<'a> {
-    source: &'a str,
     // None keeps code-transfer validation unchanged outside regions.
     loops: Option<usize>,
     planner: Option<structural::Planner<'a>>,
-    component_source_names: std::collections::HashMap<crate::span::Span, Box<str>>,
 }
 
 impl Walk<'_> {
@@ -395,12 +396,6 @@ impl Walk<'_> {
             NodeKind::Props(props) | NodeKind::Aware(props) => fields(props, loops)?,
             NodeKind::Inject(field) => fields(std::slice::from_ref(field), loops)?,
             NodeKind::Component(component) => {
-                if let Some(tag) = extract_source_tag_name(self.source, node.span.start)
-                    && tag.strip_prefix("x-") != Some(component.name.as_str())
-                {
-                    self.component_source_names
-                        .insert(node.span, tag.into_boxed_str());
-                }
                 attrs(&component.attributes, loops)?;
                 self.nodes(&mut component.body)?;
             }
@@ -571,27 +566,4 @@ fn validate_format(args: &[Expr], span: crate::span::Span) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-fn extract_source_tag_name(source: &str, start: u32) -> Option<String> {
-    let rest = source.get(start as usize..)?.strip_prefix('<')?;
-    let bytes = rest.as_bytes();
-    let mut at = 0;
-    let mut out = String::new();
-    while at < bytes.len() {
-        if rest[at..].starts_with("{{--")
-            && let Some(close) = rest[at + 4..].find("--}}")
-        {
-            at += 4 + close + 4;
-            continue;
-        }
-        let byte = bytes[at];
-        if byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>') {
-            break;
-        }
-        let ch = rest[at..].chars().next()?;
-        out.push(ch);
-        at += ch.len_utf8();
-    }
-    (!out.is_empty()).then_some(out)
 }

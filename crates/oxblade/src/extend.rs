@@ -1139,7 +1139,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// Without a stable identity, the transform runs again on each render. Use
     /// [`Self::prepare_source_with_registration`] for a deterministic transform.
     pub fn prepare_source(self, callback: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
-        self.source_hook(None, false, Arc::new(callback))
+        self.source_hook(None, Arc::new(callback))
     }
 
     /// Registers a source preparation transform whose result can be cached across renders.
@@ -1152,7 +1152,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         registration: crate::region::Registration,
         callback: impl Fn(&str) -> String + Send + Sync + 'static,
     ) -> Self {
-        self.source_hook(Some(registration), false, Arc::new(callback))
+        self.source_hook(Some(registration), Arc::new(callback))
     }
 
     /// Registers a source transform that sees opaque markers for raw regions and comments.
@@ -1252,7 +1252,6 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     fn source_hook(
         mut self,
         registration: Option<crate::region::Registration>,
-        precompiler: bool,
         callback: SourceHook,
     ) -> Self {
         let extensions = Arc::make_mut(&mut self.0.extensions);
@@ -1260,7 +1259,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             self.0
                 .directives
                 .compile_config
-                .register_source_hook(registration, precompiler);
+                .register_source_hook(registration, false);
         } else {
             extensions.has_unkeyed_source_hook = true;
         }

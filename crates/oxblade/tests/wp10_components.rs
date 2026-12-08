@@ -720,6 +720,95 @@ fn component_opener_distinguishes_source_name_and_namespace_across_aliases_comme
         alias_env.render("x_colon_alias", ValueMap::new()).unwrap(),
         "ui-alias|x:ui-alias|none"
     );
+
+    // Regression: raw blocks adjacent to a tag name (including unclosed `{{--` inside `@verbatim`)
+    // and paired tags opened by a template directive keep exact lexer-bounded source_name/namespace.
+    let edge_seen = Arc::new(Mutex::new(Vec::<(String, String, Option<String>)>::new()));
+    let edge_log = Arc::clone(&edge_seen);
+    let edge_env = Environment::builder(Views(&[
+        ("verbatim_x", "<x-oxwire-foo@verbatim-x@endverbatim/>"),
+        ("verbatim_ns", "<widgets:foo@verbatim-x@endverbatim/>"),
+        (
+            "verbatim_bleed_x",
+            "<x-oxwire-foo@verbatim{{--@endverbatim/>{{-- --}}SPOOFED",
+        ),
+        (
+            "verbatim_bleed_ns",
+            "<widgets:foo@verbatim{{--@endverbatim/>{{-- --}}SPOOFED",
+        ),
+        ("code_ns", "<widgets:foo@code-x@endcode/>"),
+        ("php_ns", "<widgets:foo@php-x@endphp/>"),
+        ("directive_open_ns", "@open_widget()body</widgets:foo>"),
+        (
+            "directive_open_x_colon",
+            "@open_x_colon()body</x-oxwire-foo>",
+        ),
+    ]))
+    .tag_namespace("widgets", "oxwire")
+    .unwrap()
+    .directive("open_widget", "<widgets:foo>")
+    .unwrap()
+    .directive("open_x_colon", "<x:oxwire-foo>")
+    .unwrap()
+    .component_prefix("oxwire", move |_name, suffix, cx, out| {
+        let opener = cx.opener().expect("opener present");
+        edge_log.lock().unwrap().push((
+            opener.name().to_owned(),
+            opener.source_name().to_owned(),
+            opener.namespace().map(str::to_owned),
+        ));
+        out.escaped(suffix)?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    for view in [
+        "verbatim_x",
+        "verbatim_ns",
+        "verbatim_bleed_x",
+        "verbatim_bleed_ns",
+        "code_ns",
+        "php_ns",
+        "directive_open_ns",
+        "directive_open_x_colon",
+    ] {
+        let html = edge_env.render(view, ValueMap::new()).unwrap();
+        assert!(html.starts_with("foo"), "{view}: {html}");
+    }
+
+    assert_eq!(
+        edge_seen.lock().unwrap().as_slice(),
+        &[
+            ("oxwire-foo".into(), "x-oxwire-foo".into(), None),
+            (
+                "oxwire-foo".into(),
+                "widgets:foo".into(),
+                Some("widgets".into())
+            ),
+            ("oxwire-foo".into(), "x-oxwire-foo".into(), None),
+            (
+                "oxwire-foo".into(),
+                "widgets:foo".into(),
+                Some("widgets".into())
+            ),
+            (
+                "oxwire-foo".into(),
+                "widgets:foo".into(),
+                Some("widgets".into())
+            ),
+            (
+                "oxwire-foo".into(),
+                "widgets:foo".into(),
+                Some("widgets".into())
+            ),
+            (
+                "oxwire-foo".into(),
+                "widgets:foo".into(),
+                Some("widgets".into())
+            ),
+            ("oxwire-foo".into(), "x:oxwire-foo".into(), None),
+        ]
+    );
 }
 
 #[test]

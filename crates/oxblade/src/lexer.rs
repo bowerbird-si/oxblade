@@ -323,12 +323,9 @@ impl Tag {
         self.name == "slot" || self.name.starts_with("slot:")
     }
 
-    /// The original name of a custom namespaced tag, before prefix resolution.
-    pub(crate) fn source_namespace_name<'a>(
-        &self,
-        source: &'a str,
-        span: Span,
-    ) -> Option<Cow<'a, str>> {
+    /// The original tag name as written in the template source (without `<`, `</`,
+    /// or embedded closed Blade comments), before `x-`/`x:` stripping or namespace resolution.
+    pub(crate) fn source_name<'a>(&self, source: &'a str, span: Span) -> Option<Cow<'a, str>> {
         let start = span.start.checked_add(1)?;
         let raw = Span::new(span.file, start, self.attributes.start).slice(source)?;
         let stripped = strip_closed_comments(raw);
@@ -340,6 +337,16 @@ impl Tag {
         } else {
             stripped
         };
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// The original name of a custom namespaced tag, before prefix resolution.
+    pub(crate) fn source_namespace_name<'a>(
+        &self,
+        source: &'a str,
+        span: Span,
+    ) -> Option<Cow<'a, str>> {
+        let name = self.source_name(source, span)?;
         (!name.starts_with("x-") && !name.starts_with("x:")).then_some(name)
     }
 }
