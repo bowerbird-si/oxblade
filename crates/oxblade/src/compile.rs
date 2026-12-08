@@ -229,7 +229,13 @@ fn layout_separator(source: &str, directives: &DirectiveTable, tokens: &[Token])
     !tail.is_some_and(|token| match &token.kind {
         TokenKind::Directive(name, args) => directives.whole_tag(name, args.is_some()),
         TokenKind::Echo(..) | TokenKind::Code(..) => true,
-        TokenKind::Tag(tag) => tag.closing || (tag.self_closing && !tag.is_slot()),
+        TokenKind::Tag(tag) => {
+            (tag.closing
+                && !directives
+                    .compile_config
+                    .preserves_closing_newline(&tag.name))
+                || (tag.self_closing && !tag.is_slot())
+        }
         _ => false,
     })
 }

@@ -1808,4 +1808,63 @@ fn prefix_options_partition_caches_resist_tag_contamination_and_meter_parent_rep
     .unwrap()
     .build();
     let _ = render_marked(&strip_env, "p", &req, None).unwrap();
+
+    // 4. Template directives (generated token chunks) inside preserve_slots components keep
+    // the enclosing component stack across segment boundaries, and @extends child views
+    // ending with a preserve_closing_newline tag keep the layout separator LF.
+    let gen_env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "directive_in_slot",
+                "<x-probe-panel><x-slot:h>@badge</x-slot:h>@if(true)<b>S</b>@endif</x-probe-panel>",
+            )
+            .view(
+                "directive_is_slot",
+                "<x-probe-panel>@slot_chunk</x-probe-panel>",
+            )
+            .view("base_layout", "L")
+            .view(
+                "extends_raw",
+                "@extends('base_layout')<x-probe-panel>P</x-probe-panel>",
+            )
+            .view(
+                "extends_stock",
+                "@extends('base_layout')<x-stock-panel>P</x-stock-panel>",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .directive("badge", "<span>B</span>")
+    .unwrap()
+    .directive(
+        "slot_chunk",
+        "<x-slot:h>H</x-slot:h>@if(true)<b>G</b>@endif",
+    )
+    .unwrap()
+    .component_prefix_with_options("probe", raw_opts, |_, _, cx, out| {
+        out.write_marked(cx.slots().marked("slot")?.unwrap())?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .component_prefix("stock", |_, _, cx, out| {
+        out.write_marked(cx.slots().marked("slot")?.unwrap())?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    assert_eq!(
+        render_marked(&gen_env, "directive_in_slot", &req, None).unwrap(),
+        format!("{OPEN}<b>S</b>{CLOSE}")
+    );
+    assert_eq!(
+        render_marked(&gen_env, "directive_is_slot", &req, None).unwrap(),
+        format!("{OPEN}<b>G</b>{CLOSE}")
+    );
+    assert_eq!(
+        gen_env.render("extends_raw", Default::default()).unwrap(),
+        "P\nL"
+    );
+    assert_eq!(
+        gen_env.render("extends_stock", Default::default()).unwrap(),
+        "PL"
+    );
 }

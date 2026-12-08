@@ -78,6 +78,11 @@ pub(crate) fn structural_eligibility(
         literal_markers: Vec::new(),
         removals: Vec::new(),
     };
+    let preserved_slot_tokens = table
+        .compile_config
+        .has_preserve_slots()
+        .then(|| preserved_slot_end_tokens(source, tokens, &table.compile_config));
+    let mut preserved_cursor = 0;
     let mut first = 0;
     for end in 1..=tokens.len() {
         if tokens
@@ -88,6 +93,18 @@ pub(crate) fn structural_eligibility(
             let is_final_segment = tokens[end..]
                 .iter()
                 .all(|token| matches!(token.kind, TokenKind::Comment));
+            let origin = tokens[first].span.start as usize;
+            let mut segment_preserved = HashSet::new();
+            if let Some(indices) = &preserved_slot_tokens {
+                while let Some(&index) = indices.get(preserved_cursor) {
+                    if index >= end {
+                        break;
+                    }
+                    segment_preserved
+                        .insert((tokens[index].span.start as usize).saturating_sub(origin));
+                    preserved_cursor += 1;
+                }
+            }
             project_segment(
                 source,
                 &tokens[first..end],
@@ -95,6 +112,7 @@ pub(crate) fn structural_eligibility(
                 first,
                 echo,
                 is_final_segment,
+                (!segment_preserved.is_empty()).then_some(&segment_preserved),
                 &mut result,
             );
             first = end;
@@ -103,28 +121,27 @@ pub(crate) fn structural_eligibility(
     result
 }
 
-fn preserved_slot_end_offsets(
+fn preserved_slot_end_tokens(
     source: &str,
     tokens: &[Token],
-    origin: usize,
     config: &crate::loader::CompileConfig,
-) -> HashSet<usize> {
+) -> Vec<usize> {
     #[derive(Clone, PartialEq, Eq, Hash)]
     enum CloseKey {
         Tag(String),
         NamespaceTag(String),
     }
 
-    let mut preserved = HashSet::new();
+    let mut preserved = Vec::new();
     let mut stack: Vec<(CloseKey, bool)> = Vec::new();
     let mut counts: HashMap<CloseKey, usize> = HashMap::new();
-    for token in tokens {
+    for (index, token) in tokens.iter().enumerate() {
         let TokenKind::Tag(tag) = &token.kind else {
             continue;
         };
         if tag.is_slot() {
             if tag.closing && stack.last().is_some_and(|(_, keep)| *keep) {
-                preserved.insert((token.span.start as usize).saturating_sub(origin));
+                preserved.push(index);
             }
             continue;
         }
@@ -152,6 +169,7 @@ fn preserved_slot_end_offsets(
     preserved
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project_segment(
     source: &str,
     tokens: &[Token],
@@ -159,14 +177,11 @@ fn project_segment(
     base: usize,
     echo: Option<&crate::parser::EchoMemo>,
     is_final_segment: bool,
+    preserved_slot_ends: Option<&HashSet<usize>>,
     result: &mut StructuralEligibility,
 ) {
     let origin = tokens[0].span.start as usize;
     let segment_end = tokens[tokens.len() - 1].span.end as usize;
-    let preserved_slot_ends = table
-        .compile_config
-        .has_preserve_slots()
-        .then(|| preserved_slot_end_offsets(source, tokens, origin, &table.compile_config));
     let projection = Projection::new_with_config(
         &source.as_bytes()[origin..segment_end],
         true,
@@ -175,7 +190,7 @@ fn project_segment(
             .compile_config
             .structural_components()
             .map(|(components, _)| components),
-        preserved_slot_ends.as_ref(),
+        preserved_slot_ends,
     );
     let text = projection.text.as_ref();
     let offsets: Vec<_> = tokens
