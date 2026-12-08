@@ -71,3 +71,10 @@ path = "fuzz_targets/migrate_cli.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "restricted"
+path = "fuzz_targets/restricted.rs"
+test = false
+doc = false
+bench = false

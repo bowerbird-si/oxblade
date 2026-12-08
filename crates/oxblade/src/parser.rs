@@ -106,6 +106,8 @@ pub(crate) fn parse_prepared(
         source,
         tokens,
         at: 0,
+        prev_non_comment: None,
+        curr_non_comment: None,
         stops: Vec::new(),
         errors,
         lex_error_offsets,
@@ -119,8 +121,10 @@ pub(crate) fn parse_prepared(
         preserve_slots: false,
         boundaries: None,
         sites: StructuralSites::new(),
+        restricted: None,
+        last_height: 0,
     };
-    let nodes = parser.nodes(Vec::new());
+    let nodes = parser.nodes_with_prefix_inner(Vec::new(), None, None);
     parser
         .errors
         .sort_by_key(|error| error.span.map(|span| span.start));
@@ -132,6 +136,41 @@ pub(crate) fn parse_prepared(
         parser.echo_sources.spans.shared(),
         parser.sites,
     )
+}
+
+pub(crate) fn parse_restricted(
+    file: FileId,
+    source: &str,
+    tokens: &[Token],
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<Template, crate::restricted::diag::RestrictedFailure> {
+    let eof = u32::try_from(source.len()).unwrap_or(u32::MAX);
+    let span = Span::new(file, 0, eof);
+    let mut parser = Parser {
+        source,
+        tokens,
+        at: 0,
+        prev_non_comment: None,
+        curr_non_comment: None,
+        stops: Vec::new(),
+        errors: Vec::new(),
+        lex_error_offsets: HashSet::new(),
+        echo_sources: EchoTransforms::default(),
+        eof: Span::new(file, eof, eof),
+        structural: false,
+        compile_config: None,
+        preserve_slots: false,
+        boundaries: None,
+        sites: StructuralSites::new(),
+        restricted: Some(meter),
+        last_height: 0,
+    };
+    let nodes = parser.nodes_with_prefix_inner(Vec::new(), None, None);
+    drop(parser);
+    if let Some(failure) = meter.failure {
+        return Err(failure);
+    }
+    Ok(Template { span, nodes })
 }
 
 #[derive(Clone)]
@@ -180,10 +219,12 @@ impl Stop {
 
 use DirectiveName as D;
 
-struct Parser<'a> {
+struct Parser<'a, 'r> {
     source: &'a str,
     tokens: &'a [Token],
     at: usize,
+    prev_non_comment: Option<(bool, bool)>,
+    curr_non_comment: Option<(bool, bool)>,
     stops: Vec<Vec<Stop>>,
     errors: Vec<Error>,
     lex_error_offsets: HashSet<(FileId, u32)>,
@@ -194,11 +235,34 @@ struct Parser<'a> {
     preserve_slots: bool,
     boundaries: Option<Boundaries>,
     sites: StructuralSites,
+    restricted: Option<&'r mut crate::restricted::budget::CompileMeter>,
+    last_height: usize,
 }
 
 const MAX_TEMPLATE_DEPTH: usize = 96;
 
-impl Parser<'_> {
+fn accepts_stop_args(name: &D) -> bool {
+    matches!(
+        name,
+        D::Elseif
+            | D::Case
+            | D::ElsePushIf
+            | D::ElsePush
+            | D::Elseauth
+            | D::Elseguest
+            | D::Elsecan
+            | D::Elsecannot
+            | D::Elsecanany
+            | D::ElseCondition(_)
+    )
+}
+
+impl<'a> Parser<'a, '_> {
+    #[inline]
+    fn restricted_failed(&self) -> bool {
+        self.restricted.as_deref().is_some_and(|meter| meter.failed())
+    }
+
     fn current(&self) -> Option<&Token> {
         self.tokens.get(self.at)
     }
@@ -212,42 +276,127 @@ impl Parser<'_> {
 
     fn advance(&mut self) -> Option<Token> {
         let token = self.current()?.clone();
+        self.prev_non_comment = self.curr_non_comment;
+        if !matches!(token.kind, TokenKind::Comment) {
+            let is_closing_slot =
+                matches!(&token.kind, TokenKind::Tag(tag) if tag.closing && tag.is_slot());
+            self.curr_non_comment = Some((token.consumes_newline, is_closing_slot));
+        }
         self.at += 1;
         Some(token)
     }
 
-    fn text(&self, span: Span) -> &str {
+    fn text(&self, span: Span) -> &'a str {
         span.slice(self.source).unwrap_or_default()
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.fail_syntax(
+                ErrorKind::Parse,
+                "restricted.parse-error",
+                span.start,
+                Some(span),
+            );
+            return;
+        }
         self.errors
             .push(Error::new(ErrorKind::Parse, message, span));
+    }
+
+    fn restricted_parse_fail(&mut self, code: &'static str, span: Span) {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.fail_syntax(ErrorKind::Parse, code, span.start, Some(span));
+        }
     }
 
     fn record<T>(&mut self, value: Result<T>) -> Option<T> {
         match value {
             Ok(value) => Some(value),
             Err(error) => {
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    let offset = error.span.map(|s| s.start).unwrap_or(0);
+                    meter.fail_syntax(error.kind, "restricted.syntax-error", offset, error.span);
+                    return None;
+                }
                 self.errors.push(error);
                 None
             }
         }
     }
 
-    fn nodes(&mut self, stops: Vec<Stop>) -> Vec<Node> {
-        self.nodes_with_prefix(stops, None)
+    #[inline(never)]
+    fn enter_restricted_block(&mut self, offset: u32) -> bool {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.enter_template_depth(offset).is_ok()
+        } else {
+            true
+        }
     }
 
-    fn nodes_with_prefix(&mut self, stops: Vec<Stop>, prefix: Option<Node>) -> Vec<Node> {
+    #[inline(never)]
+    fn leave_restricted_block(&mut self) {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.leave_template_depth();
+        }
+    }
+
+    #[inline(never)]
+    fn charge_restricted_step(&mut self, offset: u32) -> bool {
+        let depth = self.stops.len().max(1);
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            !meter.failed() && meter.charge_work(depth, Some(offset)).is_ok()
+        } else {
+            true
+        }
+    }
+
+    #[inline(never)]
+    fn charge_restricted_space(&mut self, offset: u32) -> bool {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.check_height(1, offset).is_ok()
+                && meter
+                    .charge_ast_node(offset, size_of::<Node>() + 1)
+                    .is_ok()
+        } else {
+            true
+        }
+    }
+
+    fn nodes(&mut self, stops: Vec<Stop>, opening: Span) -> Vec<Node> {
+        self.nodes_with_prefix_inner(stops, None, Some(opening.start))
+    }
+
+    fn nodes_with_prefix_inner(
+        &mut self,
+        stops: Vec<Stop>,
+        prefix: Option<Node>,
+        nested_offset: Option<u32>,
+    ) -> Vec<Node> {
+        if let Some(offset) = nested_offset
+            && self.restricted.is_some()
+            && !self.enter_restricted_block(offset)
+        {
+            self.last_height = 0;
+            return Vec::new();
+        }
         let mut nodes: Vec<_> = prefix.into_iter().collect();
+        let mut max_height = usize::from(!nodes.is_empty());
         self.stops.push(stops);
-        while let Some(token) = self.current() {
-            if self.at_stop(token) {
+        while let Some(token_start) = self.current().map(|token| token.span.start) {
+            if self.restricted.is_some() && !self.charge_restricted_step(token_start) {
+                break;
+            }
+            if let Some(token) = self.current()
+                && self.at_stop(token)
+            {
                 break;
             }
             let Some(token) = self.advance() else { break };
-            if self.stops.len() >= MAX_TEMPLATE_DEPTH && opens_block(&token.kind) {
+            if self.restricted.is_none()
+                && self.stops.len() >= MAX_TEMPLATE_DEPTH
+                && opens_block(&token.kind)
+            {
                 self.error(token.span, "template nesting limit exceeded");
                 continue;
             }
@@ -255,6 +404,10 @@ impl Parser<'_> {
             let pad_slot = !self.preserve_slots
                 && matches!(&token.kind, TokenKind::Tag(tag) if !tag.closing && tag.is_slot());
             if pad_slot {
+                if self.restricted.is_some() && !self.charge_restricted_space(token.span.start) {
+                    break;
+                }
+                max_height = max_height.max(1);
                 nodes.push(space(token.span.file, token.span.start));
             }
             let previous = self.boundaries.take();
@@ -267,12 +420,14 @@ impl Parser<'_> {
                     end_token: self.at - 1,
                 });
             }
+            self.last_height = 0;
             if let Some(node) = self.node(token) {
+                let node_height = self.last_height.max(1);
                 if let Some(boundaries) = self.boundaries.take() {
                     let prior = self.sites.insert(node.span, boundaries);
                     debug_assert!(prior.is_none(), "duplicate prepared structural site");
                 }
-                let trailing = (!self.preserve_slots
+                let trailing_pos = (!self.preserve_slots
                     && matches!(
                         &node.kind,
                         NodeKind::Slot(Slot {
@@ -280,13 +435,27 @@ impl Parser<'_> {
                             ..
                         })
                     ))
-                .then(|| space(node.span.file, node.span.end));
+                .then_some((node.span.file, node.span.end));
+                max_height = max_height.max(node_height);
                 nodes.push(node);
-                nodes.extend(trailing);
+                if let Some((file, end)) = trailing_pos {
+                    if self.restricted.is_some() && !self.charge_restricted_space(end) {
+                        self.boundaries = previous;
+                        break;
+                    }
+                    nodes.push(space(file, end));
+                }
             }
             self.boundaries = previous;
+            if self.restricted_failed() {
+                break;
+            }
         }
         self.stops.pop();
+        if nested_offset.is_some() && self.restricted.is_some() {
+            self.leave_restricted_block();
+        }
+        self.last_height = max_height;
         nodes
     }
 
@@ -304,9 +473,28 @@ impl Parser<'_> {
     }
 
     fn end(&mut self, stops: &[Stop], opening: Span) -> Option<Token> {
+        if self.restricted_failed() {
+            return None;
+        }
+        let offset = self.current().map_or(self.eof.start, |t| t.span.start);
+        if let Some(meter) = self.restricted.as_deref_mut()
+            && meter.charge_work(stops.len().max(1), Some(offset)).is_err()
+        {
+            return None;
+        }
         if stops.iter().any(|stop| self.matches(stop)) {
             let at = self.at;
             let token = self.advance();
+            if let Some(Token {
+                kind: TokenKind::Directive(ref name, Some(arg_span)),
+                ..
+            }) = token
+                && self.restricted.is_some()
+                && !accepts_stop_args(name)
+            {
+                self.restricted_parse_fail("restricted.unexpected-directive-args", arg_span);
+                return None;
+            }
             // The final consumed directive is a terminator even when it
             // normally emits no marker. Livewire can classify its arguments.
             if let Some(site) = &mut self.boundaries {
@@ -320,12 +508,16 @@ impl Parser<'_> {
             }
             return token;
         }
+        let span = self.current().map_or(self.eof, |token| token.span);
+        if self.restricted.is_some() {
+            self.restricted_parse_fail("restricted.unclosed-block", span);
+            return None;
+        }
         let expected = stops
             .iter()
             .map(Stop::label)
             .collect::<Vec<_>>()
             .join(" or ");
-        let span = self.current().map_or(self.eof, |token| token.span);
         self.errors.push(
             Error::new(ErrorKind::Parse, format!("expected {expected}"), span)
                 .with_help(format!("unclosed block starts at byte {}", opening.start)),
@@ -337,65 +529,148 @@ impl Parser<'_> {
         let mut span = token.span;
         let after_token = self.at;
         let kind = match token.kind {
+            TokenKind::Directive(name, args) => self.directive(span, name, args)?,
+            TokenKind::Tag(tag) if !tag.closing => self.tag(span, tag)?,
+            other => return self.node_leaf(span, other),
+        };
+        if self.restricted_failed() {
+            return None;
+        }
+        if self.at != after_token {
+            span = span.cover(self.previous());
+        }
+        let height = self.last_height;
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.check_height(height, span.start).ok()?;
+            meter.charge_ast_node(span.start, size_of::<Node>()).ok()?;
+        }
+        Some(Node { span, kind })
+    }
+
+    #[inline(never)]
+    fn node_leaf(&mut self, mut span: Span, token_kind: TokenKind) -> Option<Node> {
+        let kind = match token_kind {
             TokenKind::Text => {
-                let previous = self.tokens[..self.at - 1]
-                    .iter()
-                    .rev()
-                    .find(|token| !matches!(token.kind, TokenKind::Comment));
-                if previous.is_some_and(|token| {
-                    token.consumes_newline
-                        && !(self.preserve_slots
-                            && matches!(
-                                &token.kind,
-                                TokenKind::Tag(tag) if tag.closing && tag.is_slot()
-                            ))
-                }) {
+                if self.prev_non_comment.is_some_and(
+                    |(consumes_newline, is_closing_slot)| {
+                        consumes_newline && !(self.preserve_slots && is_closing_slot)
+                    },
+                ) {
                     span.start += lexer::newline_len(self.text(span).as_bytes()) as u32;
                 }
                 if span.start == span.end {
                     return None;
                 }
-                NodeKind::Text(self.text(span).to_owned())
-            }
-            TokenKind::Comment => NodeKind::Comment,
-            TokenKind::Escaped { head, arguments } => {
-                let mut text = self.text(head).to_owned();
-                if let Some(arguments) = arguments {
-                    text.push_str(self.text(arguments));
+                let text = self.text(span);
+                let len = text.len();
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    meter.check_height(1, span.start).ok()?;
+                    meter
+                        .charge_ast_node(span.start, size_of::<Node>().saturating_add(len))
+                        .ok()?;
                 }
-                NodeKind::Text(text)
+                self.last_height = 1;
+                return Some(Node {
+                    span,
+                    kind: NodeKind::Text(text.to_owned()),
+                });
             }
-            TokenKind::Verbatim(body) => NodeKind::Text(self.text(body).to_owned()),
+            TokenKind::Comment => {
+                self.last_height = 1;
+                NodeKind::Comment
+            }
+            TokenKind::Escaped { head, arguments } => {
+                let head_text = self.text(head);
+                let arg_text = arguments.map(|a| self.text(a)).unwrap_or("");
+                let total = head_text.len().saturating_add(arg_text.len());
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    meter.check_height(1, span.start).ok()?;
+                    meter
+                        .charge_ast_node(span.start, size_of::<Node>().saturating_add(total))
+                        .ok()?;
+                }
+                let mut text = String::with_capacity(total);
+                text.push_str(head_text);
+                text.push_str(arg_text);
+                self.last_height = 1;
+                return Some(Node {
+                    span,
+                    kind: NodeKind::Text(text),
+                });
+            }
+            TokenKind::Verbatim(body) => {
+                let body_text = self.text(body);
+                let len = body_text.len();
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    meter.check_height(1, span.start).ok()?;
+                    meter
+                        .charge_ast_node(span.start, size_of::<Node>().saturating_add(len))
+                        .ok()?;
+                }
+                self.last_height = 1;
+                return Some(Node {
+                    span,
+                    kind: NodeKind::Text(body_text.to_owned()),
+                });
+            }
             TokenKind::Code(body) => {
-                let (statements, errors) = syntax::parse_code(self.source, body);
-                self.errors.extend(errors);
-                NodeKind::Code(statements)
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    let (statements, body_h) =
+                        syntax::parse_code_restricted(self.source, body, meter).ok()?;
+                    self.last_height = 1 + body_h;
+                    NodeKind::Code(statements)
+                } else {
+                    let (statements, errors) = syntax::parse_code(self.source, body);
+                    self.errors.extend(errors);
+                    self.last_height = 1;
+                    NodeKind::Code(statements)
+                }
             }
             TokenKind::Php(_) | TokenKind::RawPhp(_) => {
                 self.php_error(span);
                 return None;
             }
             TokenKind::Echo(kind, body) => {
-                let expression = self.echo_sources.expression(self.source, kind, body);
-                NodeKind::Echo(kind, self.record(expression)?)
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    let (expression, expr_h) =
+                        syntax::parse_echo_expression_restricted(self.source, body, meter).ok()?;
+                    self.last_height = 1 + expr_h;
+                    NodeKind::Echo(kind, expression)
+                } else {
+                    let expression = self.echo_sources.expression(self.source, kind, body);
+                    self.last_height = 1;
+                    NodeKind::Echo(kind, self.record(expression)?)
+                }
             }
-            TokenKind::Directive(name, args) => self.directive(span, name, args)?,
-            TokenKind::Tag(tag) if !tag.closing => self.tag(span, tag),
             TokenKind::Tag(tag) => {
+                if self.restricted.is_some() {
+                    self.restricted_parse_fail("restricted.unexpected-closing-tag", span);
+                    return None;
+                }
                 let name = tag
                     .source_namespace_name(self.source, span)
                     .map_or_else(|| format!("x-{}", tag.name), std::borrow::Cow::into_owned);
                 self.error(span, format!("unexpected closing tag </{name}>"));
                 return None;
             }
+            TokenKind::Directive(..) => unreachable!(),
         };
-        if self.at != after_token {
-            span = span.cover(self.previous());
+        if self.restricted_failed() {
+            return None;
+        }
+        let height = self.last_height;
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.check_height(height, span.start).ok()?;
+            meter.charge_ast_node(span.start, size_of::<Node>()).ok()?;
         }
         Some(Node { span, kind })
     }
 
     fn php_error(&mut self, span: Span) {
+        if self.restricted.is_some() {
+            self.restricted_parse_fail("restricted.php-unsupported", span);
+            return;
+        }
         self.errors.push(
             Error::new(ErrorKind::Parse, "PHP is not supported in Rust Blade", span)
                 .with_help("use @code for Rust statements or migrate the PHP Blade source"),
@@ -403,9 +678,23 @@ impl Parser<'_> {
     }
 
     fn arguments(&mut self, args: Option<Span>) -> Option<Vec<Expr>> {
-        args.map_or(Some(Vec::new()), |span| {
-            self.record(syntax::parse_arguments(self.source, span))
-        })
+        match args {
+            None => {
+                self.last_height = 0;
+                Some(Vec::new())
+            }
+            Some(span) => {
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    let (exprs, h) =
+                        syntax::parse_arguments_restricted(self.source, span, meter).ok()?;
+                    self.last_height = h;
+                    Some(exprs)
+                } else {
+                    self.last_height = 1;
+                    self.record(syntax::parse_arguments(self.source, span))
+                }
+            }
+        }
     }
 
     fn labeled_arguments(&mut self, args: Option<Span>) -> Vec<Expr> {
@@ -416,6 +705,10 @@ impl Parser<'_> {
     fn required(&mut self, args: Option<Span>, opening: Span) -> Option<Span> {
         if args.is_none() {
             let at = Span::new(opening.file, opening.end, opening.end);
+            if self.restricted.is_some() {
+                self.restricted_parse_fail("restricted.missing-directive-args", at);
+                return None;
+            }
             let mut end = opening.end;
             loop {
                 let rest = self.source.as_bytes().get(end as usize..).unwrap_or(&[]);
@@ -443,19 +736,35 @@ impl Parser<'_> {
 
     fn directive(&mut self, span: Span, name: D, raw: Option<Span>) -> Option<NodeKind> {
         if let Some((test, branch, end, bounds)) = condition(&name, raw.is_some()) {
-            return Some(self.conditional(span, raw, test, branch, end, bounds));
+            return self.conditional(span, raw, test, branch, end, bounds);
         }
         if let Some((kind, end, bounds)) = block(&name, raw.map(|span| self.text(span))) {
-            return Some(self.block(span, raw, kind, end, bounds));
+            return self.block(span, raw, kind, end, bounds);
         }
+        match name {
+            D::Foreach | D::Forelse | D::For => self.iteration(span, raw, name),
+            D::Section => self.section(span, raw),
+            D::Switch => self.switch(span, raw),
+            D::PushIf => self.push_if(span, raw),
+            other => self.directive_other(span, other, raw),
+        }
+    }
+
+    #[inline(never)]
+    fn directive_other(&mut self, span: Span, name: D, raw: Option<Span>) -> Option<NodeKind> {
         if let Some((kind, bounds)) = inline(&name) {
-            let args = if matches!(kind, InlineKind::Custom(_)) {
-                self.labeled_arguments(raw)
+            let (args, arg_h) = if matches!(kind, InlineKind::Custom(_)) {
+                (self.labeled_arguments(raw), 1)
             } else if bounds == (0, 0) {
-                Vec::new()
+                (Vec::new(), 0)
             } else {
-                self.operands(span, raw, bounds)
+                let args = self.operands(span, raw, bounds);
+                (args, self.last_height)
             };
+            if self.restricted_failed() {
+                return None;
+            }
+            self.last_height = 1 + arg_h;
             return Some(NodeKind::Inline {
                 kind,
                 args,
@@ -467,7 +776,8 @@ impl Parser<'_> {
             D::CustomBlock(name, end) => {
                 let args = self.labeled_arguments(raw);
                 let stops = vec![D::EndCustomBlock(end).into()];
-                let body = self.nodes(stops.clone());
+                let body = self.nodes(stops.clone(), span);
+                let body_h = self.last_height;
                 if let Some(Token {
                     kind: TokenKind::Directive(_, Some(args)),
                     ..
@@ -475,6 +785,7 @@ impl Parser<'_> {
                 {
                     self.error(args, "block closing directive does not accept arguments");
                 }
+                self.last_height = 1 + body_h;
                 Some(NodeKind::Block {
                     kind: BlockKind::Custom(name),
                     args,
@@ -484,11 +795,13 @@ impl Parser<'_> {
             D::RegionOpen(kind, close) => {
                 let args = self.labeled_arguments(raw);
                 let stops = vec![D::RegionClose(close).into()];
-                let body = self.nodes(stops.clone());
+                let body = self.nodes(stops.clone(), span);
+                let body_h = self.last_height;
                 let end = self.end(&stops, span)?;
                 if let TokenKind::Directive(_, Some(args)) = end.kind {
                     self.error(args, "region closer does not accept arguments");
                 }
+                self.last_height = 1 + body_h;
                 Some(NodeKind::Region(RegionNode {
                     kind,
                     opener: span,
@@ -498,11 +811,11 @@ impl Parser<'_> {
                 }))
             }
             D::ClosureOpen(kind, close) => {
-                // The package parses the opener at compile time. A closer's arguments
-                // are dropped, as Laravel drops what it hands a directive that takes none.
                 let stops = vec![D::ClosureClose(close).into()];
-                let body = self.nodes(stops.clone());
+                let body = self.nodes(stops.clone(), span);
+                let body_h = self.last_height;
                 let end = self.end(&stops, span)?;
+                self.last_height = 1 + body_h;
                 Some(NodeKind::Region(RegionNode {
                     kind,
                     opener: span,
@@ -515,21 +828,39 @@ impl Parser<'_> {
             D::Foreach | D::Forelse | D::For => self.iteration(span, raw, name),
             D::While => {
                 let test = self.expression(span, raw);
+                let test_h = self.last_height;
                 let body = self.body(span, D::Endwhile);
+                let body_h = self.last_height;
+                self.last_height = 1 + test_h.max(body_h);
                 Some(NodeKind::While { test: test?, body })
             }
             D::Let | D::Code => {
                 let args = self.required(raw, span)?;
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    let (stmt, stmt_h) = if name == D::Let {
+                        syntax::parse_binding_restricted(self.source, args, meter).ok()?
+                    } else {
+                        syntax::parse_statement_restricted(self.source, args, meter).ok()?
+                    };
+                    self.last_height = 1 + stmt_h;
+                    return Some(NodeKind::Code(vec![stmt]));
+                }
                 let parse = if name == D::Let {
                     syntax::parse_binding
                 } else {
                     syntax::parse_statement
                 };
+                self.last_height = 1;
                 Some(NodeKind::Code(vec![self.record(parse(self.source, args))?]))
             }
             D::Props | D::Aware => {
                 let args = self.required(raw, span)?;
-                let fields = self.record(syntax::parse_fields(self.source, args))?;
+                let (fields, field_h) = if let Some(meter) = self.restricted.as_deref_mut() {
+                    syntax::parse_fields_restricted(self.source, args, meter).ok()?
+                } else {
+                    (self.record(syntax::parse_fields(self.source, args))?, 1)
+                };
+                self.last_height = 1 + field_h;
                 Some(if name == D::Props {
                     NodeKind::Props(fields)
                 } else {
@@ -538,28 +869,44 @@ impl Parser<'_> {
             }
             D::Inject => {
                 let args = self.required(raw, span)?;
-                Some(NodeKind::Inject(
-                    self.record(syntax::parse_injection(self.source, args))?,
-                ))
+                let (field, field_h) = if let Some(meter) = self.restricted.as_deref_mut() {
+                    syntax::parse_injection_restricted(self.source, args, meter).ok()?
+                } else {
+                    (self.record(syntax::parse_injection(self.source, args))?, 1)
+                };
+                self.last_height = 1 + field_h;
+                Some(NodeKind::Inject(field))
             }
             D::Use => {
                 let args = self.required(raw, span)?;
-                Some(NodeKind::Use(
-                    self.record(syntax::parse_import(self.source, args))?,
-                ))
+                let import = if let Some(meter) = self.restricted.as_deref_mut() {
+                    syntax::parse_import_restricted(self.source, args, meter).ok()?
+                } else {
+                    self.record(syntax::parse_import(self.source, args))?
+                };
+                self.last_height = 1;
+                Some(NodeKind::Use(import))
             }
             D::Section => self.section(span, raw),
-            D::PushIf => Some(self.push_if(span, raw)),
+            D::PushIf => self.push_if(span, raw),
             D::Php => {
                 self.php_error(span);
                 None
             }
             D::Verbatim => {
-                self.error(span, "unclosed @verbatim block");
+                if self.restricted.is_some() {
+                    self.restricted_parse_fail("restricted.unclosed-verbatim", span);
+                } else {
+                    self.error(span, "unclosed @verbatim block");
+                }
                 None
             }
             _ => {
-                self.error(span, format!("unexpected directive @{}", name.spelling()));
+                if self.restricted.is_some() {
+                    self.restricted_parse_fail("restricted.unexpected-directive", span);
+                } else {
+                    self.error(span, format!("unexpected directive @{}", name.spelling()));
+                }
                 None
             }
         }
@@ -568,12 +915,20 @@ impl Parser<'_> {
     fn operands(&mut self, opening: Span, raw: Option<Span>, bounds: Bounds) -> Vec<Expr> {
         let (minimum, maximum) = bounds;
         if maximum == 0 || (minimum > 0 && self.required(raw, opening).is_none()) {
+            self.last_height = 0;
             return Vec::new();
         }
         let Some(args) = self.arguments(raw) else {
+            self.last_height = 0;
             return Vec::new();
         };
         if !(minimum..=maximum).contains(&args.len()) {
+            let err_span = raw.unwrap_or(opening);
+            if self.restricted.is_some() {
+                self.restricted_parse_fail("restricted.directive-arity", err_span);
+                self.last_height = 0;
+                return Vec::new();
+            }
             let count = if minimum == maximum {
                 minimum.to_string()
             } else if maximum == usize::MAX {
@@ -581,23 +936,29 @@ impl Parser<'_> {
             } else {
                 format!("{minimum} to {maximum}")
             };
-            self.error(
-                raw.unwrap_or(opening),
-                format!("expected {count} directive arguments"),
-            );
+            self.error(err_span, format!("expected {count} directive arguments"));
         }
         args
     }
 
     fn expression(&mut self, opening: Span, raw: Option<Span>) -> Option<Expr> {
         let raw = self.required(raw, opening)?;
-        self.record(syntax::parse_expression(self.source, raw))
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            let (expr, h) = syntax::parse_expression_restricted(self.source, raw, meter).ok()?;
+            self.last_height = h;
+            Some(expr)
+        } else {
+            self.last_height = 1;
+            self.record(syntax::parse_expression(self.source, raw))
+        }
     }
 
     fn body(&mut self, opening: Span, end: D) -> Vec<Node> {
         let stops = vec![end.into()];
-        let body = self.nodes(stops.clone());
+        let body = self.nodes(stops.clone(), opening);
+        let h = self.last_height;
         self.end(&stops, opening);
+        self.last_height = h;
         body
     }
 
@@ -609,7 +970,7 @@ impl Parser<'_> {
         branch: Option<D>,
         end: D,
         bounds: Bounds,
-    ) -> NodeKind {
+    ) -> Option<NodeKind> {
         let close = Stop::from(end);
         let mut stops = vec![close.clone(), D::Else.into(), D::Elseif.into()];
         if let Some(branch) = &branch
@@ -617,16 +978,32 @@ impl Parser<'_> {
         {
             stops.push(branch.clone().into());
         }
+        let args = self.operands(opening, raw, bounds);
+        let mut max_h = self.last_height;
+        if self.restricted_failed() {
+            return None;
+        }
         let mut test = Some(Condition {
-            args: self.operands(opening, raw, bounds),
+            args,
             kind: kind.clone(),
         });
         let mut span = opening;
         let mut branches = Vec::new();
         loop {
-            let body = self.nodes(stops.clone());
+            let body = self.nodes(stops.clone(), span);
+            max_h = max_h.max(self.last_height);
             let final_else = test.is_none();
+            if let Some(meter) = self.restricted.as_deref_mut()
+                && meter
+                    .charge_owned(size_of::<Branch>(), 2, Some(span.start))
+                    .is_err()
+            {
+                return None;
+            }
             branches.push(Branch { test, body, span });
+            if self.restricted_failed() {
+                return None;
+            }
             if final_else {
                 self.end(&[close], opening);
                 break;
@@ -645,9 +1022,11 @@ impl Parser<'_> {
                 stops = vec![close.clone()];
                 None
             } else if name == D::Elseif {
+                let args = self.operands(span, raw, (1, 1));
+                max_h = max_h.max(self.last_height);
                 Some(Condition {
                     kind: ConditionKind::If,
-                    args: self.operands(span, raw, (1, 1)),
+                    args,
                 })
             } else if branch.as_ref() == Some(&name) {
                 let branch_kind = match &kind {
@@ -657,21 +1036,39 @@ impl Parser<'_> {
                     },
                     _ => kind.clone(),
                 };
+                let args = self.operands(span, raw, bounds);
+                max_h = max_h.max(self.last_height);
                 Some(Condition {
                     kind: branch_kind,
-                    args: self.operands(span, raw, bounds),
+                    args,
                 })
             } else {
                 break;
             };
+            if self.restricted_failed() {
+                return None;
+            }
         }
-        NodeKind::Conditional(branches)
+        self.last_height = 1 + max_h;
+        Some(NodeKind::Conditional(branches))
     }
 
     fn iteration(&mut self, span: Span, args: Option<Span>, name: D) -> Option<NodeKind> {
-        let iteration = self
-            .required(args, span)
-            .and_then(|raw| self.record(syntax::parse_iteration(self.source, raw)));
+        let mut iter_h = 0usize;
+        let iteration = self.required(args, span).and_then(|raw| {
+            if let Some(meter) = self.restricted.as_deref_mut() {
+                let (pattern, iterable, h) =
+                    syntax::parse_iteration_restricted(self.source, raw, meter).ok()?;
+                iter_h = h;
+                Some((pattern, iterable))
+            } else {
+                iter_h = 1;
+                self.record(syntax::parse_iteration(self.source, raw))
+            }
+        });
+        if self.restricted_failed() {
+            return None;
+        }
         let (kind, end) = match name {
             D::For => (LoopKind::For, D::Endfor),
             D::Foreach => (LoopKind::Foreach, D::Endforeach),
@@ -682,22 +1079,29 @@ impl Parser<'_> {
         if name == D::Forelse {
             stops.push(Stop::EmptyBranch);
         }
-        let body = self.nodes(stops.clone());
+        let body = self.nodes(stops.clone(), span);
+        let mut max_h = self.last_height;
         let empty = match self.end(&stops, span) {
             Some(Token {
                 kind: TokenKind::Directive(D::Empty, None),
+                span: empty_span,
                 ..
             }) => {
                 if let Some(site) = &mut self.boundaries {
                     site.transition = Some(self.at - 1);
                 }
-                let empty = self.nodes(vec![close.clone()]);
+                let empty = self.nodes(vec![close.clone()], empty_span);
+                max_h = max_h.max(self.last_height);
                 self.end(&[close], span);
                 Some(empty)
             }
             _ => None,
         };
+        if self.restricted_failed() {
+            return None;
+        }
         let (pattern, iterable) = iteration?;
+        self.last_height = 1 + max_h.max(iter_h);
         Some(NodeKind::Loop {
             kind,
             pattern,
@@ -709,6 +1113,10 @@ impl Parser<'_> {
 
     fn switch(&mut self, span: Span, args: Option<Span>) -> Option<NodeKind> {
         let value = self.expression(span, args);
+        let val_h = self.last_height;
+        if self.restricted_failed() {
+            return None;
+        }
         let stops = vec![D::Case.into(), D::Default.into(), D::Endswitch.into()];
         while let Some(token) = self.current() {
             if self.at_stop(token)
@@ -718,39 +1126,63 @@ impl Parser<'_> {
             {
                 break;
             }
-            if token.kind == TokenKind::Text
-                && let Some(space) = switch_prefix_whitespace(self.text(token.span))
-            {
-                let start = token.span.start + space.start as u32;
-                let end = token.span.start + space.end as u32;
-                self.error(
-                    Span::new(token.span.file, start, end),
-                    "non-ASCII whitespace before the first switch arm",
-                );
+            if token.kind == TokenKind::Text {
+                let tok_span = token.span;
+                let text = self.text(tok_span);
+                if let Some(meter) = self.restricted.as_deref_mut()
+                    && meter
+                        .charge_work(1 + text.len(), Some(tok_span.start))
+                        .is_err()
+                {
+                    return None;
+                }
+                if let Some(space) = switch_prefix_whitespace(text) {
+                    let start = tok_span.start + space.start as u32;
+                    let end = tok_span.start + space.end as u32;
+                    self.error(
+                        Span::new(tok_span.file, start, end),
+                        "non-ASCII whitespace before the first switch arm",
+                    );
+                    if self.restricted_failed() {
+                        return None;
+                    }
+                }
             }
             self.advance();
         }
         let mut arms = Vec::new();
         let mut default_seen = false;
+        let mut max_h = 0usize;
         while let Some(marker) = self.end(&stops, span) {
-            let test = match marker.kind {
-                TokenKind::Directive(D::Case, raw) => self.expression(marker.span, raw),
+            let (test, test_h) = match marker.kind {
+                TokenKind::Directive(D::Case, raw) => {
+                    let expr = self.expression(marker.span, raw);
+                    (expr, self.last_height)
+                }
                 TokenKind::Directive(D::Default, _) => {
                     if default_seen {
                         self.error(marker.span, "duplicate @default in switch");
                     }
                     default_seen = true;
-                    None
+                    (None, 0)
                 }
                 _ => break,
             };
-            let body = self.nodes(stops.clone());
+            if self.restricted_failed() {
+                return None;
+            }
+            let body = self.nodes(stops.clone(), marker.span);
+            max_h = max_h.max(test_h).max(self.last_height);
             arms.push(SwitchArm {
                 test,
                 body,
                 span: marker.span,
             });
+            if self.restricted_failed() {
+                return None;
+            }
         }
+        self.last_height = 1 + max_h.max(val_h);
         Some(NodeKind::Switch {
             value: value?,
             arms,
@@ -758,16 +1190,22 @@ impl Parser<'_> {
     }
 
     fn section(&mut self, span: Span, raw: Option<Span>) -> Option<NodeKind> {
-        let mut args = self.operands(span, raw, (1, 2)).into_iter();
+        let args = self.operands(span, raw, (1, 2));
+        let arg_h = self.last_height;
+        if self.restricted_failed() {
+            return None;
+        }
+        let mut args = args.into_iter();
         let name = args.next();
         let content = args.next();
         let mut section_end = SectionEnd::Stop;
-        let body = if content.is_none() {
+        let (body, body_h) = if content.is_none() {
             let stops: Vec<_> = [D::Endsection, D::Stop, D::Show, D::Append, D::Overwrite]
                 .into_iter()
                 .map(Stop::from)
                 .collect();
-            let body = self.nodes(stops.clone());
+            let body = self.nodes(stops.clone(), span);
+            let body_h = self.last_height;
             if let Some(end) = self.end(&stops, span) {
                 section_end = match end.kind {
                     TokenKind::Directive(D::Show, _) => SectionEnd::Show,
@@ -776,10 +1214,14 @@ impl Parser<'_> {
                     _ => SectionEnd::Stop,
                 };
             }
-            body
+            (body, body_h)
         } else {
-            Vec::new()
+            (Vec::new(), 0)
         };
+        if self.restricted_failed() {
+            return None;
+        }
+        self.last_height = 1 + arg_h.max(body_h);
         Some(NodeKind::Section {
             name: name?,
             content,
@@ -795,8 +1237,12 @@ impl Parser<'_> {
         kind: BlockKind,
         end: D,
         bounds: Bounds,
-    ) -> NodeKind {
+    ) -> Option<NodeKind> {
         let args = self.operands(span, raw, bounds);
+        let arg_h = self.last_height;
+        if self.restricted_failed() {
+            return None;
+        }
         let inline = match kind {
             BlockKind::Push | BlockKind::Prepend => args.len() == 2,
             BlockKind::Slot => {
@@ -807,33 +1253,45 @@ impl Parser<'_> {
             }
             _ => false,
         };
-        let body = if inline {
-            Vec::new()
+        let (body, body_h) = if inline {
+            (Vec::new(), 0)
         } else if kind == BlockKind::ComponentFirst {
             let stops = vec![D::Endcomponent.into(), D::Endcomponentfirst.into()];
-            let body = self.nodes(stops.clone());
+            let body = self.nodes(stops.clone(), span);
+            let body_h = self.last_height;
             self.end(&stops, span);
-            body
+            (body, body_h)
         } else {
-            self.body(span, end)
+            let body = self.body(span, end);
+            (body, self.last_height)
         };
-        NodeKind::Block { kind, args, body }
+        if self.restricted_failed() {
+            return None;
+        }
+        self.last_height = 1 + arg_h.max(body_h);
+        Some(NodeKind::Block { kind, args, body })
     }
 
-    fn push_if(&mut self, opening: Span, raw: Option<Span>) -> NodeKind {
+    fn push_if(&mut self, opening: Span, raw: Option<Span>) -> Option<NodeKind> {
         let mut stops = vec![
             D::ElsePushIf.into(),
             D::ElsePush.into(),
             D::Endpushif.into(),
         ];
         let mut span = opening;
-        let mut args = self.operands(span, raw, (2, 2)).into_iter();
+        let args_vec = self.operands(span, raw, (2, 2));
+        let mut max_h = self.last_height;
+        if self.restricted_failed() {
+            return None;
+        }
+        let mut args = args_vec.into_iter();
         let mut branches = Vec::new();
         let mut unconditional = false;
         loop {
             let test = if unconditional { None } else { args.next() };
             let stack = args.next();
-            let body = self.nodes(stops.clone());
+            let body = self.nodes(stops.clone(), span);
+            max_h = max_h.max(self.last_height);
             if let Some(stack) = stack {
                 branches.push(PushBranch {
                     condition: test,
@@ -857,16 +1315,28 @@ impl Parser<'_> {
                 stops = vec![D::Endpushif.into()];
             }
             let count = if unconditional { 1 } else { 2 };
-            args = self.operands(span, raw, (count, count)).into_iter();
+            let next_args = self.operands(span, raw, (count, count));
+            max_h = max_h.max(self.last_height);
+            args = next_args.into_iter();
+            if self.restricted_failed() {
+                return None;
+            }
         }
-        NodeKind::PushIf(branches)
+        self.last_height = 1 + max_h;
+        Some(NodeKind::PushIf(branches))
     }
 
-    fn tag(&mut self, span: Span, tag: Tag) -> NodeKind {
-        let (attributes, errors) = attributes(self.source, tag.attributes, &mut self.echo_sources);
-        self.errors.extend(errors);
+    fn tag(&mut self, span: Span, tag: Tag) -> Option<NodeKind> {
+        let (attributes, attr_h) = if let Some(meter) = self.restricted.as_deref_mut() {
+            attributes_restricted(self.source, tag.attributes, meter).ok()?
+        } else {
+            let (attrs, errors) = attributes(self.source, tag.attributes, &mut self.echo_sources);
+            self.errors.extend(errors);
+            (attrs, 0)
+        };
         let slot = tag.is_slot();
         let mut body = Vec::new();
+        let mut body_h = 0usize;
         if !tag.self_closing {
             let stop = tag.source_namespace_name(self.source, span).map_or_else(
                 || Stop::Tag(tag.name.clone()),
@@ -881,24 +1351,45 @@ impl Parser<'_> {
                     .is_some_and(|config| config.preserves_slots(&tag.name));
             }
             let prefix = pad_slot.then(|| space(span.file, span.end));
-            body = self.nodes_with_prefix(stops.clone(), prefix);
+            body = self.nodes_with_prefix_inner(stops.clone(), prefix, Some(span.start));
+            body_h = self.last_height;
             self.preserve_slots = previous_preserve_slots;
+            if self.restricted_failed() {
+                return None;
+            }
             if let Some(close) = self.end(&stops, span) {
-                if !lexer::strip_closed_comments(self.text(match close.kind {
+                let close_attr_span = match close.kind {
                     TokenKind::Tag(ref tag) => tag.attributes,
                     _ => close.span,
-                }))
-                .trim()
-                .is_empty()
+                };
+                let close_text = self.text(close_attr_span);
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    meter
+                        .charge_work(1 + close_text.len(), Some(close.span.start))
+                        .ok()?;
+                }
+                if !lexer::strip_closed_comments(self.text(close_attr_span))
+                    .trim()
+                    .is_empty()
                 {
                     self.error(close.span, "closing component tags cannot have attributes");
+                    if self.restricted_failed() {
+                        return None;
+                    }
                 }
                 if pad_slot {
+                    if let Some(meter) = self.restricted.as_deref_mut() {
+                        meter.check_height(1, close.span.start).ok()?;
+                        meter
+                            .charge_ast_node(close.span.start, size_of::<Node>() + 1)
+                            .ok()?;
+                    }
                     body.push(space(span.file, close.span.start));
                 }
             }
         }
-        if slot {
+        self.last_height = 1 + attr_h.max(body_h);
+        Some(if slot {
             let name = tag.name.strip_prefix("slot:").map(str::to_owned);
             NodeKind::Slot(Slot {
                 name,
@@ -913,7 +1404,7 @@ impl Parser<'_> {
                 body,
                 self_closing: tag.self_closing,
             })
-        }
+        })
     }
 }
 
@@ -1226,6 +1717,94 @@ impl CommentMap {
     }
 }
 
+fn attributes_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Vec<ComponentAttr>, usize), crate::restricted::diag::RestrictedFailure> {
+    let raw_text = span.slice(source).ok_or_else(|| {
+        meter.fail_syntax(
+            ErrorKind::Parse,
+            "restricted.parse-error",
+            span.start,
+            Some(span),
+        )
+    })?;
+    meter.charge_work(1usize.saturating_add(raw_text.len()), Some(span.start))?;
+    let (compact, comments) = CommentMap::strip(raw_text);
+    if matches!(compact, Cow::Owned(_)) {
+        let alloc = compact
+            .len()
+            .saturating_add(comments.removed.len().saturating_mul(size_of::<(usize, usize)>()));
+        meter.charge_owned(alloc, compact.len().max(1), Some(span.start))?;
+    }
+    let text = compact.as_ref();
+    let mut echo_sources = EchoTransforms::default();
+    let mut parser = Attributes {
+        source,
+        span,
+        text,
+        comments,
+        at: 0,
+        errors: Vec::new(),
+        echo_sources: &mut echo_sources,
+        restricted: Some(meter),
+        last_height: 0,
+    };
+    let mut attrs = Vec::new();
+    let mut max_h = 0usize;
+    parser.skip_spaces();
+    while parser.at < text.len() {
+        let start = parser.at;
+        parser.last_height = 0;
+        let attr_result = parser.attribute();
+        if let Some(failure) = parser.restricted.as_deref().and_then(|m| m.failure) {
+            return Err(failure);
+        }
+        match attr_result {
+            Ok(Some(kind)) => {
+                let attr_span = parser.span(start, parser.at);
+                let h = parser.last_height.max(1);
+                if let Some(meter) = parser.restricted.as_deref_mut() {
+                    meter.check_height(h, attr_span.start)?;
+                    meter.charge_ast_node(attr_span.start, size_of::<ComponentAttr>())?;
+                }
+                max_h = max_h.max(h);
+                attrs.push(ComponentAttr {
+                    span: attr_span,
+                    kind,
+                });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let offset = error.span.map(|s| s.start).unwrap_or(span.start);
+                if let Some(meter) = parser.restricted.as_deref_mut() {
+                    return Err(meter.fail_syntax(
+                        error.kind,
+                        "restricted.parse-error",
+                        offset,
+                        error.span,
+                    ));
+                }
+                return Err(crate::restricted::diag::RestrictedFailure::new(
+                    error.kind,
+                    "restricted.parse-error",
+                    Some(offset),
+                    error.span,
+                ));
+            }
+        }
+        if parser.at == start {
+            parser.at += text[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        parser.skip_spaces();
+    }
+    if let Some(failure) = parser.restricted.as_deref().and_then(|m| m.failure) {
+        return Err(failure);
+    }
+    Ok((attrs, max_h))
+}
+
 fn attributes<'a>(
     source: &'a str,
     span: Span,
@@ -1251,6 +1830,8 @@ fn attributes<'a>(
         at: 0,
         errors: Vec::new(),
         echo_sources,
+        restricted: None,
+        last_height: 0,
     };
     let mut attrs = Vec::new();
     parser.skip_spaces();
@@ -1272,7 +1853,7 @@ fn attributes<'a>(
     (attrs, parser.errors)
 }
 
-struct Attributes<'src, 'text, 'echo> {
+struct Attributes<'src, 'text, 'echo, 'r> {
     source: &'src str,
     span: Span,
     text: &'text str,
@@ -1280,9 +1861,39 @@ struct Attributes<'src, 'text, 'echo> {
     at: usize,
     errors: Vec<Error>,
     echo_sources: &'echo mut EchoTransforms<'src>,
+    restricted: Option<&'r mut crate::restricted::budget::CompileMeter>,
+    last_height: usize,
 }
 
-impl Attributes<'_, '_, '_> {
+impl Attributes<'_, '_, '_, '_> {
+    fn parse_attr_expr(&mut self, span: Span) -> Result<Expr> {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            match syntax::parse_expression_restricted(self.source, span, meter) {
+                Ok((expr, height)) => {
+                    self.last_height = self.last_height.max(height);
+                    Ok(expr)
+                }
+                Err(_) => Err(Error::new(ErrorKind::Syntax, "restricted syntax error", span)),
+            }
+        } else {
+            syntax::parse_expression(self.source, span)
+        }
+    }
+
+    fn parse_attr_echo(&mut self, kind: EchoKind, span: Span) -> Result<Expr> {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            match syntax::parse_echo_expression_restricted(self.source, span, meter) {
+                Ok((expr, height)) => {
+                    self.last_height = self.last_height.max(height);
+                    Ok(expr)
+                }
+                Err(_) => Err(Error::new(ErrorKind::Syntax, "restricted syntax error", span)),
+            }
+        } else {
+            self.echo_sources.expression(self.source, kind, span)
+        }
+    }
+
     fn span(&self, start: usize, end: usize) -> Span {
         if start == end {
             let at = self.comments.to_orig_end(start);
@@ -1316,6 +1927,16 @@ impl Attributes<'_, '_, '_> {
         let rest = &self.text[start..];
         if let Some((_, open, close)) = lexer::echo_delimiters(rest.as_bytes()) {
             let body = start + open;
+            if let Some(meter) = self.restricted.as_deref_mut()
+                && meter
+                    .charge_work(
+                        1 + self.text.len().saturating_sub(body),
+                        Some(self.span.start + start as u32),
+                    )
+                    .is_err()
+            {
+                return Err(LimitDiagnostic::Work.error(self.span(start, body)));
+            }
             let end =
                 lexer::echo_end(self.text.as_bytes(), body, close, false).ok_or_else(|| {
                     Error::new(
@@ -1325,10 +1946,8 @@ impl Attributes<'_, '_, '_> {
                     )
                 })?;
             self.at = end + close.len();
-            return Ok(Some(ComponentAttrKind::Spread(syntax::parse_expression(
-                self.source,
-                self.span(body, end),
-            )?)));
+            let expr = self.parse_attr_expr(self.span(body, end))?;
+            return Ok(Some(ComponentAttrKind::Spread(expr)));
         }
 
         let name_end = start
@@ -1356,6 +1975,16 @@ impl Attributes<'_, '_, '_> {
             _ => None,
         } {
             let opening = self.at;
+            if let Some(meter) = self.restricted.as_deref_mut()
+                && meter
+                    .charge_work(
+                        1 + self.text.len().saturating_sub(opening),
+                        Some(self.span.start + opening as u32),
+                    )
+                    .is_err()
+            {
+                return Err(LimitDiagnostic::Work.error(self.span(start, name_end)));
+            }
             let end = (self.text.as_bytes().get(opening) == Some(&b'('))
                 .then(|| lexer::argument_end(self.text.as_bytes(), opening, Mode::Template))
                 .flatten()
@@ -1367,7 +1996,7 @@ impl Attributes<'_, '_, '_> {
                     )
                 })?;
             self.at = end + 1;
-            let expr = syntax::parse_expression(self.source, self.span(opening + 1, end))?;
+            let expr = self.parse_attr_expr(self.span(opening + 1, end))?;
             return Ok(Some(if class {
                 ComponentAttrKind::Class(expr)
             } else {
@@ -1412,9 +2041,10 @@ impl Attributes<'_, '_, '_> {
                     self.span(start, name_end),
                 )
             })?;
+            let expr = self.parse_attr_expr(self.span(val_start, val_end))?;
             ComponentAttrKind::Bound {
                 name: name.to_owned(),
-                value: syntax::parse_expression(self.source, self.span(val_start, val_end))?,
+                value: expr,
             }
         } else if let Some((val_start, val_end)) = value {
             ComponentAttrKind::Literal {
@@ -1462,6 +2092,9 @@ impl Attributes<'_, '_, '_> {
         let mut start = 0;
         let mut at = 0;
         while at < text.len() {
+            if self.restricted.as_deref().is_some_and(|m| m.failed()) {
+                break;
+            }
             let escaped = text.as_bytes()[at] == b'@';
             let marker = at + usize::from(escaped);
             if let Some((kind, open, close)) = lexer::echo_delimiters(&text.as_bytes()[marker..]) {
@@ -1476,14 +2109,35 @@ impl Attributes<'_, '_, '_> {
                         parts.push(AttributePart::Text(text[marker..at].to_owned()));
                     } else {
                         let expr_span = self.span(val_start + body, val_start + end);
-                        match self.echo_sources.expression(self.source, kind, expr_span) {
+                        match self.parse_attr_echo(kind, expr_span) {
                             Ok(expr) => parts.push(AttributePart::Echo(kind, expr)),
-                            Err(error) => self.errors.push(error),
+                            Err(error) => {
+                                if let Some(meter) = self.restricted.as_deref_mut() {
+                                    let offset = error.span.map(|s| s.start).unwrap_or(expr_span.start);
+                                    meter.fail_syntax(
+                                        error.kind,
+                                        "restricted.syntax-error",
+                                        offset,
+                                        error.span,
+                                    );
+                                    break;
+                                }
+                                self.errors.push(error);
+                            }
                         }
                     }
                     continue;
                 }
                 let span = self.span(val_start + marker, val_start + body);
+                if let Some(meter) = self.restricted.as_deref_mut() {
+                    meter.fail_syntax(
+                        ErrorKind::Parse,
+                        "restricted.parse-error",
+                        span.start,
+                        Some(span),
+                    );
+                    break;
+                }
                 self.errors.push(Error::new(
                     ErrorKind::Parse,
                     "unclosed attribute echo",

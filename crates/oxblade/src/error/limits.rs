@@ -109,6 +109,40 @@ const MOUNT_ORDINAL_LIMIT: (&str, LimitKind) = ("mount ordinal overflow", LimitK
 const STRUCTURAL_LOOP_LIMIT: (&str, LimitKind) =
     ("structural loop counter overflow", LimitKind::Iterations);
 
+const RESTRICTED_LIMITS: &[(&str, LimitKind)] = &[
+    ("restricted.source-size-limit", LimitKind::SourceSize),
+    ("restricted.output-limit", LimitKind::Output),
+    ("restricted.iteration-limit", LimitKind::Iterations),
+    ("restricted.expansion-limit", LimitKind::Expansion),
+    ("restricted.json-value-limit", LimitKind::Expansion),
+    ("restricted.json-width-limit", LimitKind::Expansion),
+    ("restricted.json-string-limit", LimitKind::Expansion),
+    ("restricted.json-text-total-limit", LimitKind::Expansion),
+    ("restricted.number-length-limit", LimitKind::Expansion),
+    ("restricted.json-depth-limit", LimitKind::NestingDepth),
+    ("restricted.ast-depth-limit", LimitKind::NestingDepth),
+    ("restricted.template-depth-limit", LimitKind::NestingDepth),
+    ("restricted.syntax-depth-limit", LimitKind::NestingDepth),
+    ("restricted.admission-depth-limit", LimitKind::NestingDepth),
+    ("restricted.eval-depth-limit", LimitKind::NestingDepth),
+    ("restricted.prep-work-limit", LimitKind::Work),
+    ("restricted.prep-alloc-limit", LimitKind::Work),
+    ("restricted.compile-work-limit", LimitKind::Work),
+    ("restricted.compile-alloc-limit", LimitKind::Work),
+    ("restricted.blade-token-limit", LimitKind::Work),
+    ("restricted.syntax-token-limit", LimitKind::Work),
+    ("restricted.ast-node-limit", LimitKind::Work),
+    ("restricted.eval-work-limit", LimitKind::Work),
+    ("restricted.eval-alloc-limit", LimitKind::Work),
+    ("restricted.diag-work-limit", LimitKind::Work),
+    ("restricted.diag-alloc-limit", LimitKind::Work),
+    ("restricted.compile-permit-busy", LimitKind::Work),
+];
+
+pub(crate) fn restricted_limit(message: String, span: Option<Span>) -> Error {
+    Error::new(ErrorKind::Limit, message, span)
+}
+
 pub(crate) fn mount_ordinal_limit(span: Span) -> Error {
     Error::new(ErrorKind::Limit, MOUNT_ORDINAL_LIMIT.0, span)
 }
@@ -145,7 +179,10 @@ fn lookup(message: &str) -> Option<LimitKind> {
         ECHO_SOURCE_LIMIT,
         MOUNT_ORDINAL_LIMIT,
         STRUCTURAL_LOOP_LIMIT,
-    ] {
+    ]
+    .into_iter()
+    .chain(RESTRICTED_LIMITS.iter().copied())
+    {
         if message == diagnostic {
             return Some(kind);
         }

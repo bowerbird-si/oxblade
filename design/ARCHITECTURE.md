@@ -185,3 +185,33 @@ checks these against the current catalogue and compiler without entering the ren
 Compile-only validation uses `Loader::load_region_source_bounded`. Loaders that
 do not implement bounded source loading cannot re-mint or preflight selections.
 See [WP75](decisions/wp75.md).
+
+## Restricted environments
+
+`EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build()` builds a standalone
+`RestrictedEnvironment` with no `Deref` to `Environment`, no loader, no custom registrations and
+no raw program API. Every `check_str` and `render_str` call initializes four separate monotonic
+phase budgets:
+
+- **P (Preparation):** source length check (`<= 64 KiB`), single-slot cache probe and exact byte
+  comparison, permit recheck probe, and full iterative JSON data preflight (depth, total values,
+  container width, per-string and total text bytes, and bounded number inspection safe under
+  `serde_json/arbitrary_precision` feature unification).
+- **C (Compile and admission):** fail-fast restricted lexing (no recovery table allocation,
+  debited Blade tokens), restricted parsing (enclosing template depth, syntax recursion depth,
+  bottom-up AST height before boxing/linking, cumulative syntax tokens, AST node count, and
+  rejection of operands on no-arg separators and closers), line index construction, and exhaustive
+  AST admission rejecting executable side tables and every unlisted AST variant.
+- **E (Evaluation):** a dedicated executor that accepts only the private `CheckedProgram` handle
+  minted by admission, borrows JSON values without cloning collections, performs explicitly
+  charged object scans and metered string comparisons, uses exact mixed numeric equality, skips all
+  ambient lookup (`errors`, `user`, `loop`), and buffers output privately until `Ok`.
+- **D (Diagnostic):** reserved up front so even an exhausted phase formats one bounded (`<= 256`
+  UTF-8 byte) diagnostic with `<inline>:line:col` location (CRLF counted as one newline, Unicode
+  scalar column) without leaking values, keys or source text.
+
+One environment-local cache slot stores at most one admitted `CheckedProgram` up to 2 MiB, keyed
+by environment ID, policy revision, compile configuration, source name, file ID and exact prepared
+bytes. A nonblocking atomic compile permit allows at most one cold compilation in flight per
+environment; replaced handles are dropped outside the mutex with prepaid teardown credit.
+See [Restricted policy](decisions/restricted-policy.md).

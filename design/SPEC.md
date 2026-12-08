@@ -2941,6 +2941,17 @@ with the same structure and a tolerance for numeric comparisons), and migrate. P
   tests). Symlinks inside a root are trusted, as the finder trusts them.
 - Limits: deep nesting, huge loops and huge output fail cleanly.
 - Templates can't read the environment, files or configuration outside the `config()` allow-list.
+- **Restricted policy v1 (`RestrictedEnvironment`)** for untrusted inline template source: built via
+  `EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build()` with no loader, no custom registrations,
+  and borrowed JSON-only input. Exhaustive AST admission accepts only literal text, comments, double-encoded
+  `{{ }}`/`{{{ }}}` echoes, `@if`/`@unless`/`@elseif`/`@else`, `@foreach`/`@forelse` with a single borrowed
+  item binding, the six inline directives (`@checked`, `@selected`, `@disabled`, `@readonly`, `@required`,
+  `@bool`), and a fixed expression subset (literals, single-segment paths, field/index access, `!`, `??`,
+  `&&`, `||`, `==`, `!=`). `@class`, `@style`, raw echoes, code blocks, calls, methods, collections, ranges,
+  includes, layouts, components, regions and executable side tables are rejected with `ErrorKind::Check`.
+  Four separate monotonic phase budgets bound preparation (P), compilation and admission (C), evaluation (E),
+  and diagnostics (D). Escaping protects data interpolation; literal template markup is not sanitized.
+  See [the restricted policy design](decisions/restricted-policy.md).
 - An outside review of the escaping and the trusted-markup design before 1.0.
 
 ## Performance

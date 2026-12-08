@@ -178,24 +178,40 @@ chain. A panic is a bug; report it.
 - **Resource limits are approximate.** They bound output, iterations, depth, expansion and metered engine work, not wall-clock
   time or every intermediate value.
 
-## Untrusted templates (planned for 0.4)
+## Untrusted templates (`RestrictedEnvironment`)
 
-Ordinary environments trust their templates. Rendering templates written by
-untrusted users needs the restricted policy planned for 0.4: a separate sealed
-environment with JSON-only input, an allow-listed language checked before any of
-it runs, and bounds on compilation, preparation, evaluation and diagnostics. It
-protects the server and the data the template was not given; it does not
-sanitise output for browsers. See
-[the restricted policy design](decisions/restricted-policy.md).
+Ordinary environments trust their templates. For untrusted inline template source,
+`EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build()` provides a separate sealed
+environment with no loader, no application registrations, and explicit borrowed JSON-only input:
+
+- **Assets protected.** Host code and services, files and configuration, request and session data,
+  other tenants' views and inputs, and bounded per-call compute and memory.
+- **Enforcement boundary.** A fail-fast restricted compiler path with depth/token/AST/allocation
+  ceilings, exhaustive AST admission rejecting executable side tables and unlisted operations
+  (including `@class`, `@style`, raw echoes, calls, methods, collections, includes, components and
+  regions), a private `CheckedProgram` handle stored in a single environment-local slot (2 MiB cap,
+  exact-byte + identity match, nonblocking compile permit), full JSON preflight on every call
+  (including warm hits and feature-unification-safe bounded number inspection), a dedicated
+  borrowed-value evaluator with no ambient `errors`/`user`/`loop`, and four separate phase budgets
+  (preparation P, compile/admission C, evaluation E, reserved diagnostic D).
+- **Out of scope.** Literal markup authored in the template (including `@verbatim`) is emitted as
+  HTML and is not sanitized. HTML escaping does not make unquoted attributes, scripts, styles or
+  URLs safe. Sanitize output or isolate it in the browser if untrusted authors can produce markup
+  other users view. Process-wide quotas, input buffering and wall-clock timeouts belong to the host.
+
+See [the restricted policy design](decisions/restricted-policy.md).
 
 ## Testing
 
 - `cargo test -p oxblade --all-features --test wp17_output_safety --test wp17_limits`
 - `cargo test -p oxblade --all-features --test wp21_limits --test wp21_lexer` covers the configured limits
   and lexer recovery. [WP21's decision record](decisions/wp21.md) describes the fixes.
+- `cargo test -p oxblade --test restricted_policy` and `cargo test -p oxblade --lib restricted::`
+  cover restricted policy v1 admission, exact outputs, phase budgets, numeric boundaries and cache
+  isolation; `cargo test -p oxblade-laravel --test restricted_cli` covers `blade:check --restricted`.
 - Fuzzing, on rz or in CI, never on the Pi: `fuzz/seed.py` fills `fuzz/corpus` from `conformance/cases`, then
   `RUSTC_BOOTSTRAP=1 cargo fuzz run <target> --fuzz-dir fuzz -- -max_len=16384 -timeout=30`. Targets:
-  `lex_parse`, `expressions`, `render`, `escape`, `json_js`, `migrate_cli`. A crash lands in
+  `lex_parse`, `expressions`, `render`, `escape`, `json_js`, `migrate_cli`, `restricted`. A crash lands in
   `fuzz/artifacts/<target>/`.
 - An outside review of the escaping and the trusted-markup design is still due before 1.0.
 

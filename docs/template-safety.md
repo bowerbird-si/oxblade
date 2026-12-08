@@ -141,6 +141,49 @@ The adapter rejects JSON fields nested more than 128 containers deep before buil
 Typed view preparation also bounds Serde nesting. Pass the model or override by reference if the
 caller needs to dispose of deeply nested source data iteratively.
 
+## Untrusted templates (`RestrictedEnvironment`)
+
+Ordinary `Environment` instances trust their templates as application code. When a package or
+application renders inline template source supplied by untrusted authors (for example, stored
+notification templates), build a separate sealed restricted environment:
+
+```rust
+use oxblade::engine::{EnvironmentBuilder, RestrictedPolicy};
+use serde_json::{Map, Value, json};
+
+let env = EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build();
+
+let mut data = Map::new();
+data.insert("name".into(), json!("Ada <admin>"));
+data.insert("items".into(), json!(["one", "two"]));
+
+// Validate source on save without evaluating it.
+let source = "<p>Hello {{ name }}</p>@foreach(item in items)<li>{{ item }}</li>@endforeach";
+env.check_str(source).unwrap();
+
+// Render over explicit borrowed JSON data with no loader or request context.
+let html = env.render_str(source, &data).unwrap();
+assert_eq!(html, "<p>Hello Ada &lt;admin&gt;</p><li>one</li><li>two</li>");
+```
+
+Policy v1 allows only literal text, Blade comments, double-encoded `{{ }}` / `{{{ }}}` echoes,
+`@if` / `@unless` / `@elseif` / `@else`, `@foreach` / `@forelse` over JSON arrays with a single
+borrowed item binding, `@checked` / `@selected` / `@disabled` / `@readonly` / `@required` / `@bool`,
+and a small expression subset (literals, single-segment paths, field/index access, `!`, `??`,
+`&&`, `||`, `==`, `!=`). Raw echoes (`{!! !!}`), `@class`, `@style`, `@code`, `@let`, calls,
+methods, collections, ranges, includes, layouts, components and custom registrations are rejected
+with `ErrorKind::Check`.
+
+**Escaping vs. HTML sanitization:** Restricted mode double-encodes interpolated data values and
+protects the server and unexposed host data with finite preparation, compile, evaluation and
+diagnostic ceilings. It does **not** sanitize the template's own literal HTML (including
+`@verbatim`), nor does HTML escaping make unquoted attributes, `<script>`, `<style>` or `href` URL
+schemes safe. Sanitize the rendered HTML or serve it in an isolated origin if hostile template
+authors can write markup viewed by other users.
+
+To validate stored template files from a Laravel app CLI without inheriting application engine
+registrations, run `blade:check --restricted <file>...`.
+
 ## Reporting vulnerabilities
 
 See the [Security policy](../SECURITY.md) for private disclosure instructions, response timelines,

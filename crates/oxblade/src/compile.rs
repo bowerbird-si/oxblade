@@ -60,6 +60,38 @@ impl Program {
         Self::build(file, source, directives, &lexed.tokens, echo, lexed.errors)
     }
 
+    /// Builds a side-table-free program directly from a restricted template parse.
+    pub(crate) fn from_restricted_template(template: Template) -> Self {
+        Self {
+            template,
+            structural: structural::StructuralPlan::default(),
+            regions: None,
+            inline_regions: None,
+            echo_spans: None,
+            revision: None,
+            layout_separator: false,
+            read_only: false,
+            read_only_layout: None,
+            projected_component: false,
+            framed: None,
+            row_programs: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Returns `true` if this program carries any executable side tables or
+    /// optimized projections forbidden by restricted admission.
+    pub(crate) fn has_executable_side_tables(&self) -> bool {
+        self.regions.is_some()
+            || self.inline_regions.is_some()
+            || self.echo_spans.is_some()
+            || self.framed.is_some()
+            || !self.row_programs.is_empty()
+            || self.read_only
+            || self.read_only_layout.is_some()
+            || self.projected_component
+            || !self.structural.is_empty()
+    }
+
     /// Returns the parsed template after compilation, including generated directive bodies.
     pub fn template(&self) -> &Template {
         &self.template

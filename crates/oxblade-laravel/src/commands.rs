@@ -20,7 +20,7 @@ use oxblade::{
         Checker, ClassComponentCheck, ComponentDefinition, Diagnostic, DiagnosticKind, Report,
         Resolver, Scope, Signature,
     },
-    engine::Environment,
+    engine::{Environment, EnvironmentBuilder, RestrictedPolicy},
     loader::Source,
     shape::{TypeDesc, TypeRegistry, shared_models, view_models},
     span::{SourceMap, Span},
@@ -744,10 +744,48 @@ fn invalid_template_path(path: &Path) -> laravel::Error {
 
 pub(crate) struct CommandEngine(pub(crate) Arc<BladeEngine>);
 
+const RESTRICTED_SOURCE_CAP: usize = 64 * 1024;
+const MAX_RESTRICTED_FILE_LABEL_BYTES: usize = 128;
+
+fn bounded_file_label(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let sanitized: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .collect();
+    if sanitized.len() <= MAX_RESTRICTED_FILE_LABEL_BYTES {
+        sanitized
+    } else {
+        let cut = sanitized.floor_char_boundary(MAX_RESTRICTED_FILE_LABEL_BYTES.saturating_sub(3));
+        format!("{}...", &sanitized[..cut])
+    }
+}
+
+fn read_bounded_source(path: &Path) -> Result<String, &'static str> {
+    use std::io::Read as _;
+
+    let file = fs::File::open(path).map_err(|_| "restricted.io-error")?;
+    let mut bytes = Vec::new();
+    file.take((RESTRICTED_SOURCE_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "restricted.io-error")?;
+    if bytes.len() > RESTRICTED_SOURCE_CAP {
+        return Err("restricted.source-size-limit");
+    }
+    String::from_utf8(bytes).map_err(|_| "restricted.invalid-utf8")
+}
+
 #[derive(clap::Parser)]
 #[command(name = "blade:check")]
-/// Check Blade templates against linked view models.
-pub(crate) struct CheckCommand;
+/// Check Blade templates against linked view models, or check explicit files under restricted policy v1.
+pub(crate) struct CheckCommand {
+    /// Check explicit template files under restricted policy v1 without application registrations.
+    #[arg(long, requires = "files")]
+    restricted: bool,
+    /// Template files to check under --restricted.
+    #[arg(value_name = "FILE", requires = "restricted")]
+    files: Vec<PathBuf>,
+}
 
 #[laravel::console::command]
 impl CheckCommand {
@@ -757,6 +795,31 @@ impl CheckCommand {
         engine: Inject<CommandEngine>,
         console: &mut Console,
     ) -> laravel::Result<u8> {
+        if self.restricted {
+            let env = EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build();
+            let mut failed = false;
+            for path in &self.files {
+                let label = bounded_file_label(path);
+                match read_bounded_source(path) {
+                    Ok(source) => {
+                        if let Err(error) = env.check_str(&source) {
+                            failed = true;
+                            console.line(format!("{label}: {}", error.message));
+                        }
+                    }
+                    Err(code) => {
+                        failed = true;
+                        console.line(format!("{label}: {code} at <inline>:1:1"));
+                    }
+                }
+            }
+            console.line(format!(
+                "Checked {} restricted Blade templates",
+                self.files.len()
+            ));
+            return Ok(u8::from(failed));
+        }
+
         let live = LiveViews::new(app, &engine.0)?;
         let result = check(app).engine(&engine.0).run_with(Some(&live))?;
         let rendered = result.to_string();

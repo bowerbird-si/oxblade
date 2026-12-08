@@ -13,6 +13,301 @@ pub fn parse_expression(source: &str, span: Span) -> Result<Expr> {
     parse_with(source, span, |parser| parser.expr(0))
 }
 
+pub(crate) fn parse_expression_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Expr, usize), crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        let expr = parser.expr(0)?;
+        Ok((expr, parser.last_height))
+    })
+}
+
+pub(crate) fn parse_echo_expression_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Expr, usize), crate::restricted::diag::RestrictedFailure> {
+    let source_text = span.slice(source).ok_or_else(|| {
+        meter.fail_syntax(
+            ErrorKind::Syntax,
+            "restricted.syntax-error",
+            span.start,
+            Some(span),
+        )
+    })?;
+    meter.charge_work(1usize.saturating_add(source_text.len()), Some(span.start))?;
+    let (text, removed) = match without_comments(source_text) {
+        Some((compact, mut removed)) => {
+            let alloc = compact
+                .len()
+                .saturating_add(removed.len().saturating_mul(size_of::<(u32, u32)>()));
+            meter.charge_owned(alloc, compact.len().max(1), Some(span.start))?;
+            for (position, _) in &mut removed {
+                *position += span.start;
+            }
+            (Cow::Owned(compact), removed)
+        }
+        None => (Cow::Borrowed(source_text), Vec::new()),
+    };
+    let trimmed_start = text.trim_start_matches(echo_whitespace);
+    let lead = text.len() - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end_matches(echo_whitespace);
+    let trimmed_end = span.start + (lead + trimmed.len()) as u32;
+    let end = if removed.is_empty() {
+        trimmed_end
+    } else {
+        account_for_comments(&removed, trimmed_end, false)
+    };
+    let trimmed_span = Span::new(span.file, span.start + lead as u32, end);
+    let mut tokens = tokenize_restricted(trimmed, trimmed_span, meter)?;
+    if !removed.is_empty() {
+        remap_comment_tokens(&mut tokens, &removed);
+    }
+    let mut parser = Parser {
+        source: trimmed,
+        tokens,
+        at: 0,
+        depth: 0,
+        last_height: 0,
+        errors: None,
+        echo_spans: None,
+        restricted: Some(meter),
+    };
+    let result = (|| {
+        let expression = parser.expr(0)?;
+        let height = parser.last_height;
+        parser.expect("")?;
+        Ok((expression, height))
+    })();
+    drop(parser);
+    finish_restricted_parse(result, meter)
+}
+
+pub(crate) fn parse_arguments_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Vec<Expr>, usize), crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        let mut max_h = 0usize;
+        let items = parser.sequence("", |p| {
+            let expr = p.expr(0)?;
+            max_h = max_h.max(p.last_height);
+            Ok(expr)
+        })?;
+        Ok((items, max_h))
+    })
+}
+
+pub(crate) fn parse_iteration_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Pattern, Expr, usize), crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        let pattern = parser.binding_pattern()?;
+        let pat_h = parser.last_height;
+        parser.expect("in")?;
+        let iterable = parser.expr(0)?;
+        let iter_h = parser.last_height;
+        Ok((pattern, iterable, pat_h.max(iter_h)))
+    })
+}
+
+pub(crate) fn parse_binding_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Stmt, usize), crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        let start = parser.current().span;
+        let kind = parser.let_kind()?;
+        let height = parser.last_height;
+        Ok((
+            Stmt {
+                span: start.cover(parser.previous()),
+                kind,
+            },
+            height,
+        ))
+    })
+}
+
+pub(crate) fn parse_statement_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Stmt, usize), crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        let start = parser.current().span;
+        let kind = match parser.statement_kind()? {
+            Some(kind) => kind,
+            None => {
+                let expr = parser.expr(0)?;
+                parser.assignment(expr)?
+            }
+        };
+        let height = parser.last_height;
+        parser.eat(";");
+        Ok((
+            Stmt {
+                span: start.cover(parser.previous()),
+                kind,
+            },
+            height,
+        ))
+    })
+}
+
+pub(crate) fn parse_code_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Vec<Stmt>, usize), crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        let Block {
+            mut statements,
+            tail,
+        } = parser.statements("")?;
+        let height = parser.last_height;
+        if let Some(expr) = tail {
+            statements.push(Stmt {
+                span: expr.span,
+                kind: StmtKind::Expr(*expr),
+            });
+        }
+        Ok((statements, height))
+    })
+}
+
+pub(crate) fn parse_fields_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(Vec<FieldDecl>, usize), crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        let mut max_h = 1usize;
+        let fields = parser.sequence("", |p| {
+            let field = p.field()?;
+            max_h = max_h.max(p.last_height);
+            Ok(field)
+        })?;
+        Ok((fields, max_h))
+    })
+}
+
+pub(crate) fn parse_injection_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<(FieldDecl, usize), crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        let field = parser.field()?;
+        let height = parser.last_height.max(1);
+        if field.ty.is_some() && field.default.is_none() {
+            Ok((field, height))
+        } else {
+            Err(Error::new(
+                ErrorKind::Syntax,
+                "expected an injected name and service type",
+                field.span,
+            ))
+        }
+    })
+}
+
+pub(crate) fn parse_import_restricted(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<String, crate::restricted::diag::RestrictedFailure> {
+    parse_with_restricted(source, span, meter, |parser| {
+        parser.import_tree()?;
+        Ok(parser.source.trim().to_owned())
+    })
+}
+
+fn finish_restricted_parse<T>(
+    result: Result<T>,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<T, crate::restricted::diag::RestrictedFailure> {
+    if let Some(failure) = meter.failure {
+        return Err(failure);
+    }
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let offset = error.span.map(|s| s.start).unwrap_or(0);
+            Err(meter.fail_syntax(error.kind, "restricted.syntax-error", offset, error.span))
+        }
+    }
+}
+
+fn parse_with_restricted<T>(
+    source: &str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+    parse: impl for<'a> FnOnce(&mut Parser<'a, '_, '_>) -> Result<T>,
+) -> std::result::Result<T, crate::restricted::diag::RestrictedFailure> {
+    let source = span.slice(source).ok_or_else(|| {
+        meter.fail_syntax(
+            ErrorKind::Syntax,
+            "restricted.syntax-error",
+            span.start,
+            Some(span),
+        )
+    })?;
+    meter.charge_work(1usize.saturating_add(source.len()), Some(span.start))?;
+    if let Some((compact, mut removed)) = without_comments(source) {
+        let alloc = compact
+            .len()
+            .saturating_add(removed.len().saturating_mul(size_of::<(u32, u32)>()));
+        meter.charge_owned(alloc, compact.len().max(1), Some(span.start))?;
+        for (position, _) in &mut removed {
+            *position += span.start;
+        }
+        let mut tokens = tokenize_restricted(&compact, span, meter)?;
+        remap_comment_tokens(&mut tokens, &removed);
+        let mut parser = Parser {
+            source: &compact,
+            tokens,
+            at: 0,
+            depth: 0,
+            last_height: 0,
+            errors: None,
+            echo_spans: None,
+            restricted: Some(meter),
+        };
+        let result = (|| {
+            let value = parse(&mut parser)?;
+            parser.expect("")?;
+            Ok(value)
+        })();
+        drop(parser);
+        return finish_restricted_parse(result, meter);
+    }
+    let tokens = tokenize_restricted(source, span, meter)?;
+    let mut parser = Parser {
+        source,
+        tokens,
+        at: 0,
+        depth: 0,
+        last_height: 0,
+        errors: None,
+        echo_spans: None,
+        restricted: Some(meter),
+    };
+    let result = (|| {
+        let value = parse(&mut parser)?;
+        parser.expect("")?;
+        Ok(value)
+    })();
+    drop(parser);
+    finish_restricted_parse(result, meter)
+}
+
 /// Parse a Blade echo after removing the comments that Blade compiles away first and trimming
 /// Laravel's echo whitespace (including invisible Unicode characters such as U+200B and U+FEFF).
 pub(crate) fn parse_echo_expression(source: &str, span: Span) -> Result<Expr> {
@@ -294,7 +589,7 @@ pub fn parse_import(source: &str, span: Span) -> Result<String> {
 fn parse_with<T>(
     source: &str,
     span: Span,
-    parse: impl for<'a> FnOnce(&mut Parser<'a, '_>) -> Result<T>,
+    parse: impl for<'a> FnOnce(&mut Parser<'a, '_, '_>) -> Result<T>,
 ) -> Result<T> {
     let source = span
         .slice(source)
@@ -331,6 +626,93 @@ struct Token<'a> {
     text: &'a str,
     span: Span,
     offset: usize,
+}
+
+fn tokenize_restricted<'a>(
+    source: &'a str,
+    span: Span,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<Vec<Token<'a>>, crate::restricted::diag::RestrictedFailure> {
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    let tok_bytes = size_of::<Token<'_>>();
+    while let Some(first) = source[at..].chars().next() {
+        let start = at;
+        let kind = if first.is_whitespace() {
+            at += first.len_utf8();
+            meter.charge_work(1, Some(span.start + start as u32))?;
+            continue;
+        } else if let Some(end) = comment_end(source.as_bytes(), at, false) {
+            meter.charge_work(1usize.saturating_add(end - at), Some(span.start + start as u32))?;
+            if source[at..].starts_with("/*") && !source[at + 2..end].ends_with("*/") {
+                at = end;
+                Kind::Invalid
+            } else {
+                at = end;
+                continue;
+            }
+        } else if matches!(first, '\'' | '"') {
+            if let Some(end) = quoted_end(source.as_bytes(), at, true) {
+                at = end + 1;
+                meter.charge_work(at - start, Some(span.start + start as u32))?;
+                Kind::String
+            } else {
+                meter.charge_work(source.len() - start, Some(span.start + start as u32))?;
+                at = source.len();
+                Kind::Invalid
+            }
+        } else if first.is_ascii_digit() {
+            at = number_end(source.as_bytes(), at);
+            meter.charge_work(at - start, Some(span.start + start as u32))?;
+            Kind::Number
+        } else if identifier_start(first) {
+            if source[at..].starts_with("r#")
+                && source[at + 2..]
+                    .chars()
+                    .next()
+                    .is_some_and(identifier_start)
+            {
+                at += 2;
+            }
+            at += source[at..]
+                .chars()
+                .take_while(|ch| *ch == '_' || ch.is_alphanumeric())
+                .map(char::len_utf8)
+                .sum::<usize>();
+            meter.charge_work(at - start, Some(span.start + start as u32))?;
+            Kind::Identifier
+        } else {
+            let symbol = [
+                "..=", "??", "?.", "::", "&&", "||", "==", "!=", "<=", ">=", "=>", "+=", "-=",
+                "*=", "/=", "%=", "^=", "..",
+            ]
+            .into_iter()
+            .find(|symbol| source[at..].starts_with(symbol));
+            at += symbol.map_or(first.len_utf8(), str::len);
+            meter.charge_work(1, Some(span.start + start as u32))?;
+            if symbol.is_some() || "()[]{}.,:;=!?+-*/%<>^|".contains(first) {
+                Kind::Symbol
+            } else {
+                Kind::Invalid
+            }
+        };
+        let tok_span = Span::new(span.file, span.start + start as u32, span.start + at as u32);
+        meter.charge_syntax_token(tok_span.start, tok_bytes)?;
+        tokens.push(Token {
+            kind,
+            text: &source[start..at],
+            offset: start,
+            span: tok_span,
+        });
+    }
+    meter.charge_syntax_token(span.end, tok_bytes)?;
+    tokens.push(Token {
+        kind: Kind::End,
+        text: "",
+        offset: source.len(),
+        span: Span::new(span.file, span.end, span.end),
+    });
+    Ok(tokens)
 }
 
 fn tokenize(source: &str, span: Span) -> Vec<Token<'_>> {
@@ -443,27 +825,45 @@ fn number_end(bytes: &[u8], mut at: usize) -> usize {
     at
 }
 
-struct Parser<'a, 'e> {
+struct Parser<'a, 'e, 'r> {
     source: &'a str,
     tokens: Vec<Token<'a>>,
     at: usize,
     depth: usize,
+    last_height: usize,
     errors: Option<&'e mut Vec<Error>>,
     echo_spans: Option<&'e mut EchoSpans>,
+    restricted: Option<&'r mut crate::restricted::budget::CompileMeter>,
 }
 
 const MAX_DEPTH: usize = 96;
 
-impl<'a, 'e> Parser<'a, 'e> {
+impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
     fn new(source: &'a str, span: Span, errors: Option<&'e mut Vec<Error>>) -> Self {
         Self {
             source,
             tokens: tokenize(source, span),
             at: 0,
             depth: 0,
+            last_height: 0,
             errors,
             echo_spans: None,
+            restricted: None,
         }
+    }
+
+    #[inline]
+    fn check_node_build(&mut self, height: usize, span: Span, bytes: usize) -> Result<usize> {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            if let Err(failure) = meter.check_height(height, span.start) {
+                return Err(Error::new(ErrorKind::Syntax, failure.code, span));
+            }
+            if let Err(failure) = meter.charge_ast_node(span.start, bytes) {
+                return Err(Error::new(ErrorKind::Syntax, failure.code, span));
+            }
+        }
+        self.last_height = height;
+        Ok(height)
     }
 
     fn current(&self) -> Token<'a> {
@@ -510,6 +910,17 @@ impl<'a, 'e> Parser<'a, 'e> {
     }
 
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let offset = self.current().span.start;
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            if let Err(failure) = meter.enter_syntax_depth(offset) {
+                return Err(Error::new(ErrorKind::Syntax, failure.code, self.current().span));
+            }
+            let result = parse(self);
+            if let Some(meter) = self.restricted.as_deref_mut() {
+                meter.leave_syntax_depth();
+            }
+            return result;
+        }
         if self.depth >= MAX_DEPTH {
             return Err(self.error("syntax nesting limit exceeded"));
         }
@@ -526,7 +937,11 @@ impl<'a, 'e> Parser<'a, 'e> {
         Ok(name(self.bump().text))
     }
 
-    fn sequence<T>(&mut self, end: &str, parse: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+    fn sequence<T>(
+        &mut self,
+        end: &str,
+        mut parse: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
         let mut items = Vec::new();
         while !self.is(end) {
             items.push(parse(self)?);
@@ -544,16 +959,27 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     fn pratt(&mut self, min: u8) -> Result<Expr> {
         let mut left = self.primary()?;
+        let mut left_h = self.last_height;
         let mut comparison = false;
         let mut range = matches!(left.kind, ExprKind::Range { .. });
-        for _ in 0..MAX_DEPTH {
+        let loop_cap = self
+            .restricted
+            .as_ref()
+            .map_or(MAX_DEPTH, |m| m.limits.max_depth.saturating_add(1));
+        for _ in 0..loop_cap {
             let start = left.span;
             if min <= 13 && matches!(self.current().text, "." | "?." | "[" | "(" | "::" | "?") {
-                left = self.postfix(left)?;
+                left = self.postfix(left, left_h)?;
+                left_h = self.last_height;
                 continue;
             }
             if min <= 11 && self.eat("as") {
                 let ty = self.cast_type()?;
+                let next_h = self.check_node_build(
+                    left_h.saturating_add(1),
+                    start,
+                    size_of::<Expr>() + ty.len(),
+                )?;
                 left = self.expression(
                     start,
                     ExprKind::Cast {
@@ -561,20 +987,24 @@ impl<'a, 'e> Parser<'a, 'e> {
                         ty,
                     },
                 );
+                left_h = next_h;
                 continue;
             }
             if min <= 1 && matches!(self.current().text, ".." | "..=") {
                 if range {
                     return Err(self.error("range operators cannot be chained"));
                 }
-                left = self.range(start, Some(left))?;
+                left = self.range(start, Some((left, left_h)))?;
+                left_h = self.last_height;
                 range = true;
                 continue;
             }
             let Some((op, precedence, right_associative)) = infix(self.current().text) else {
+                self.last_height = left_h;
                 return Ok(left);
             };
             if precedence < min {
+                self.last_height = left_h;
                 return Ok(left);
             }
             if precedence == 5 && comparison {
@@ -583,6 +1013,12 @@ impl<'a, 'e> Parser<'a, 'e> {
             comparison |= precedence == 5;
             self.bump();
             let right = self.expr(precedence + u8::from(!right_associative))?;
+            let right_h = self.last_height;
+            let next_h = self.check_node_build(
+                left_h.max(right_h).saturating_add(1),
+                start,
+                size_of::<Expr>(),
+            )?;
             left = self.expression(
                 start,
                 ExprKind::Binary {
@@ -591,6 +1027,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                     right: Box::new(right),
                 },
             );
+            left_h = next_h;
         }
         Err(self.error("expression operator limit exceeded"))
     }
@@ -604,54 +1041,121 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     fn primary(&mut self) -> Result<Expr> {
         let start = self.current().span;
-        let kind = match self.current().text {
-            "!" | "-" => {
-                let operator = self.bump();
-                if operator.text == "-"
-                    && self.current().kind == Kind::Number
-                    && integer_magnitude(self.current().text) == Some(i64::MAX as u64 + 1)
-                    && !matches!(
-                        self.tokens.get(self.at + 1).map(|token| token.text),
-                        Some("." | "?." | "[" | "(" | "?")
-                    )
-                {
-                    self.bump();
-                    ExprKind::Literal(Literal::Int(i64::MIN))
-                } else {
-                    let op = if operator.text == "!" {
-                        UnaryOp::Not
-                    } else {
-                        UnaryOp::Negate
-                    };
-                    ExprKind::Unary {
-                        op,
-                        value: Box::new(self.expr(12)?),
-                    }
-                }
-            }
-            "(" => return self.parenthesized(),
-            "[" => {
-                self.bump();
-                ExprKind::List(self.sequence("]", Self::list_item)?)
-            }
-            "{" => self.map()?,
-            "if" => {
-                self.bump();
-                self.if_kind()?
-            }
-            "match" => {
-                self.bump();
-                self.match_kind()?
-            }
-            "|" | "||" => self.closure()?,
-            ".." | "..=" => return self.range(start, None),
-            "None" | "true" | "false" => ExprKind::Literal(literal(self.bump())?),
+        match self.current().text {
+            "(" => self.parenthesized(),
+            "!" | "-" => self.primary_unary(start),
+            "[" => self.primary_list(start),
+            "{" => self.primary_map(start),
+            "if" => self.primary_if(start),
+            "match" => self.primary_match(start),
+            "|" | "||" => self.primary_closure(start),
+            ".." | "..=" => self.range(start, None),
+            _ => self.primary_leaf(start),
+        }
+    }
+
+    #[inline(never)]
+    fn primary_unary(&mut self, start: Span) -> Result<Expr> {
+        let operator = self.bump();
+        if operator.text == "-"
+            && self.current().kind == Kind::Number
+            && integer_magnitude(self.current().text) == Some(i64::MAX as u64 + 1)
+            && !matches!(
+                self.tokens.get(self.at + 1).map(|token| token.text),
+                Some("." | "?." | "[" | "(" | "?")
+            )
+        {
+            self.bump();
+            self.check_node_build(1, start, size_of::<Expr>())?;
+            return Ok(self.expression(start, ExprKind::Literal(Literal::Int(i64::MIN))));
+        }
+        let op = if operator.text == "!" {
+            UnaryOp::Not
+        } else {
+            UnaryOp::Negate
+        };
+        let val = self.expr(12)?;
+        let h = self.last_height.saturating_add(1);
+        self.check_node_build(h, start, size_of::<Expr>())?;
+        Ok(self.expression(
+            start,
+            ExprKind::Unary {
+                op,
+                value: Box::new(val),
+            },
+        ))
+    }
+
+    #[inline(never)]
+    fn primary_list(&mut self, start: Span) -> Result<Expr> {
+        self.bump();
+        let mut child_h = 0usize;
+        let items = self.sequence("]", |p| {
+            let item = p.list_item()?;
+            child_h = child_h.max(p.last_height);
+            Ok(item)
+        })?;
+        let bytes = items.len().saturating_mul(size_of::<Expr>());
+        self.check_node_build(
+            child_h.saturating_add(1),
+            start,
+            size_of::<Expr>().saturating_add(bytes),
+        )?;
+        Ok(self.expression(start, ExprKind::List(items)))
+    }
+
+    #[inline(never)]
+    fn primary_map(&mut self, start: Span) -> Result<Expr> {
+        let (kind, height, extra) = self.map()?;
+        self.check_node_build(height, start, size_of::<Expr>().saturating_add(extra))?;
+        Ok(self.expression(start, kind))
+    }
+
+    #[inline(never)]
+    fn primary_if(&mut self, start: Span) -> Result<Expr> {
+        self.bump();
+        let (kind, height) = self.if_kind()?;
+        self.check_node_build(height, start, size_of::<Expr>())?;
+        Ok(self.expression(start, kind))
+    }
+
+    #[inline(never)]
+    fn primary_match(&mut self, start: Span) -> Result<Expr> {
+        self.bump();
+        let (kind, height) = self.match_kind()?;
+        self.check_node_build(height, start, size_of::<Expr>())?;
+        Ok(self.expression(start, kind))
+    }
+
+    #[inline(never)]
+    fn primary_closure(&mut self, start: Span) -> Result<Expr> {
+        let (kind, height) = self.closure()?;
+        self.check_node_build(height, start, size_of::<Expr>())?;
+        Ok(self.expression(start, kind))
+    }
+
+    #[inline(never)]
+    fn primary_leaf(&mut self, start: Span) -> Result<Expr> {
+        let (kind, extra) = match self.current().text {
+            "None" | "true" | "false" => (ExprKind::Literal(literal(self.bump())?), 0),
             _ => match self.current().kind {
-                Kind::String | Kind::Number => ExprKind::Literal(literal(self.bump())?),
-                Kind::Identifier => ExprKind::Path(self.path()?),
+                Kind::String | Kind::Number => {
+                    let lit = literal(self.bump())?;
+                    let extra = match &lit {
+                        Literal::String(s) => s.len(),
+                        _ => 0,
+                    };
+                    (ExprKind::Literal(lit), extra)
+                }
+                Kind::Identifier => {
+                    let path = self.path()?;
+                    let extra: usize = path.iter().map(String::len).sum();
+                    (ExprKind::Path(path), extra)
+                }
                 _ => return Err(self.error("expected an expression")),
             },
         };
+        self.check_node_build(1, start, size_of::<Expr>().saturating_add(extra))?;
         Ok(self.expression(start, kind))
     }
 
@@ -672,12 +1176,21 @@ impl<'a, 'e> Parser<'a, 'e> {
     fn parenthesized(&mut self) -> Result<Expr> {
         let start = self.expect("(")?.span;
         if self.eat(")") {
+            self.check_node_build(1, start, size_of::<Expr>())?;
             return Ok(self.expression(start, ExprKind::Tuple(Vec::new())));
         }
         let mut first = self.expr(0)?;
+        let mut max_h = self.last_height;
         if self.eat(",") {
             let mut items = vec![first];
-            items.extend(self.sequence(")", |parser| parser.expr(0))?);
+            let rest = self.sequence(")", |parser| {
+                let expr = parser.expr(0)?;
+                max_h = max_h.max(parser.last_height);
+                Ok(expr)
+            })?;
+            items.extend(rest);
+            let bytes = items.len().saturating_mul(size_of::<Expr>());
+            self.check_node_build(max_h.saturating_add(1), start, size_of::<Expr>() + bytes)?;
             Ok(self.expression(start, ExprKind::Tuple(items)))
         } else {
             let grouped = start.cover(self.expect(")")?.span);
@@ -687,44 +1200,59 @@ impl<'a, 'e> Parser<'a, 'e> {
                 echo_spans.widen_field(first.span, grouped, receiver.span);
             }
             first.span = grouped;
+            self.last_height = max_h;
             Ok(first)
         }
     }
 
     fn list_item(&mut self) -> Result<Expr> {
         let value = self.expr(0)?;
+        let val_h = self.last_height;
         if !self.eat("=>") {
+            self.last_height = val_h;
             return Ok(value);
         }
         let start = value.span;
-        let condition = Box::new(self.expr(0)?);
+        let cond = self.expr(0)?;
+        let cond_h = self.last_height;
+        self.check_node_build(val_h.max(cond_h).saturating_add(1), start, size_of::<Expr>())?;
         Ok(self.expression(
             start,
             ExprKind::ConditionalEntry {
                 value: Box::new(value),
-                condition,
+                condition: Box::new(cond),
             },
         ))
     }
 
-    fn map(&mut self) -> Result<ExprKind> {
+    fn map(&mut self) -> Result<(ExprKind, usize, usize)> {
         self.expect("{")?;
-        Ok(ExprKind::Map(self.sequence("}", |parser| {
+        let mut max_h = 0usize;
+        let mut extra = 0usize;
+        let entries = self.sequence("}", |parser| {
             let token = parser.current();
             if parser.eat("[") {
                 let key = parser.expr(0)?;
+                max_h = max_h.max(parser.last_height);
                 parser.expect("]")?;
                 parser.expect(":")?;
-                return Ok((MapKey::Computed(key), parser.expr(0)?));
+                let val = parser.expr(0)?;
+                max_h = max_h.max(parser.last_height);
+                return Ok((MapKey::Computed(key), val));
             }
             let key = match token.kind {
                 Kind::Identifier => parser.name()?,
                 Kind::String => decode(parser.bump())?,
                 _ => return Err(parser.error("expected a map key")),
             };
+            extra = extra.saturating_add(key.len());
             let value = if parser.eat(":") {
-                parser.expr(0)?
+                let val = parser.expr(0)?;
+                max_h = max_h.max(parser.last_height);
+                val
             } else if token.kind == Kind::Identifier {
+                parser.check_node_build(1, token.span, size_of::<Expr>() + key.len())?;
+                max_h = max_h.max(1);
                 Expr {
                     kind: ExprKind::Path(vec![key.clone()]),
                     span: token.span,
@@ -733,11 +1261,14 @@ impl<'a, 'e> Parser<'a, 'e> {
                 return Err(parser.error("expected `:` after map key"));
             };
             Ok((MapKey::Static(key), value))
-        })?))
+        })?;
+        extra = extra.saturating_add(entries.len().saturating_mul(size_of::<(MapKey, Expr)>()));
+        Ok((ExprKind::Map(entries), max_h.saturating_add(1), extra))
     }
 
-    fn range(&mut self, start: Span, lower: Option<Expr>) -> Result<Expr> {
+    fn range(&mut self, start: Span, lower: Option<(Expr, usize)>) -> Result<Expr> {
         let inclusive = self.bump().text == "..=";
+        let mut child_h = lower.as_ref().map_or(0, |(_, h)| *h);
         let end = if matches!(
             self.current().text,
             "" | "," | ";" | ")" | "]" | "}" | "{" | "=>"
@@ -747,31 +1278,34 @@ impl<'a, 'e> Parser<'a, 'e> {
             }
             None
         } else {
-            Some(Box::new(self.expr(2)?))
+            let expr = self.expr(2)?;
+            child_h = child_h.max(self.last_height);
+            Some(expr)
         };
+        self.check_node_build(child_h.saturating_add(1), start, size_of::<Expr>())?;
         Ok(self.expression(
             start,
             ExprKind::Range {
-                start: lower.map(Box::new),
-                end,
+                start: lower.map(|(expr, _)| Box::new(expr)),
+                end: end.map(Box::new),
                 inclusive,
             },
         ))
     }
 
-    fn postfix(&mut self, receiver: Expr) -> Result<Expr> {
+    fn postfix(&mut self, receiver: Expr, receiver_h: usize) -> Result<Expr> {
         let start = receiver.span;
-        let receiver = Box::new(receiver);
-        let kind = match self.current().text {
+        match self.current().text {
             "?" => {
                 self.bump();
-                ExprKind::Try(receiver)
+                self.check_node_build(receiver_h.saturating_add(1), start, size_of::<Expr>())?;
+                Ok(self.expression(start, ExprKind::Try(Box::new(receiver))))
             }
-            "[" => self.index(receiver, false)?,
+            "[" => self.index(start, receiver, receiver_h, false),
             "." | "?." => {
                 let optional = self.bump().text == "?.";
                 if optional && self.is("[") {
-                    self.index(receiver, true)?
+                    self.index(start, receiver, receiver_h, true)
                 } else {
                     let name = if self.current().kind == Kind::Number
                         && self
@@ -785,46 +1319,78 @@ impl<'a, 'e> Parser<'a, 'e> {
                         self.name()?
                     };
                     if matches!(self.current().text, "(" | "::") {
-                        ExprKind::Method {
-                            receiver,
-                            name,
-                            optional,
-                            args: self.call_args()?,
-                        }
+                        let (args, args_h) = self.call_args()?;
+                        let h = receiver_h.max(args_h).saturating_add(1);
+                        self.check_node_build(h, start, size_of::<Expr>() + name.len())?;
+                        Ok(self.expression(
+                            start,
+                            ExprKind::Method {
+                                receiver: Box::new(receiver),
+                                name,
+                                optional,
+                                args,
+                            },
+                        ))
                     } else {
                         let name_span = self.previous();
                         if let Some(echo_spans) = &mut self.echo_spans {
                             echo_spans.record_field(start.cover(name_span), start, name_span);
                         }
-                        ExprKind::Field {
-                            receiver,
-                            name,
-                            optional,
-                        }
+                        self.check_node_build(
+                            receiver_h.saturating_add(1),
+                            start,
+                            size_of::<Expr>() + name.len(),
+                        )?;
+                        Ok(self.expression(
+                            start,
+                            ExprKind::Field {
+                                receiver: Box::new(receiver),
+                                name,
+                                optional,
+                            },
+                        ))
                     }
                 }
             }
-            "(" | "::" => ExprKind::Call {
-                callee: receiver,
-                args: self.call_args()?,
-            },
-            _ => return Err(self.error("expected a postfix operator")),
-        };
-        Ok(self.expression(start, kind))
+            "(" | "::" => {
+                let (args, args_h) = self.call_args()?;
+                let h = receiver_h.max(args_h).saturating_add(1);
+                self.check_node_build(h, start, size_of::<Expr>())?;
+                Ok(self.expression(
+                    start,
+                    ExprKind::Call {
+                        callee: Box::new(receiver),
+                        args,
+                    },
+                ))
+            }
+            _ => Err(self.error("expected a postfix operator")),
+        }
     }
 
-    fn index(&mut self, receiver: Box<Expr>, optional: bool) -> Result<ExprKind> {
+    fn index(
+        &mut self,
+        start: Span,
+        receiver: Expr,
+        receiver_h: usize,
+        optional: bool,
+    ) -> Result<Expr> {
         self.expect("[")?;
-        let index = Box::new(self.expr(0)?);
+        let index = self.expr(0)?;
+        let idx_h = self.last_height;
         self.expect("]")?;
-        Ok(ExprKind::Index {
-            receiver,
-            index,
-            optional,
-        })
+        self.check_node_build(receiver_h.max(idx_h).saturating_add(1), start, size_of::<Expr>())?;
+        Ok(self.expression(
+            start,
+            ExprKind::Index {
+                receiver: Box::new(receiver),
+                index: Box::new(index),
+                optional,
+            },
+        ))
     }
 
-    fn call_args(&mut self) -> Result<CallArgs> {
+    fn call_args(&mut self) -> Result<(CallArgs, usize)> {
         let types = if self.eat("::") {
             self.expect("<")?;
             self.sequence(">", Self::type_spelling)?
@@ -832,8 +1398,13 @@ impl<'a, 'e> Parser<'a, 'e> {
             Vec::new()
         };
         self.expect("(")?;
-        let values = self.sequence(")", Self::argument)?;
-        Ok(CallArgs { types, values })
+        let mut max_h = 0usize;
+        let values = self.sequence(")", |p| {
+            let arg = p.argument()?;
+            max_h = max_h.max(p.last_height);
+            Ok(arg)
+        })?;
+        Ok((CallArgs { types, values }, max_h))
     }
 
     fn argument(&mut self) -> Result<Expr> {
@@ -843,8 +1414,16 @@ impl<'a, 'e> Parser<'a, 'e> {
             let start = self.current().span;
             let name = self.name()?;
             self.expect(":")?;
-            let value = Box::new(self.expr(0)?);
-            Ok(self.expression(start, ExprKind::NamedArgument { name, value }))
+            let value = self.expr(0)?;
+            let h = self.last_height.saturating_add(1);
+            self.check_node_build(h, start, size_of::<Expr>() + name.len())?;
+            Ok(self.expression(
+                start,
+                ExprKind::NamedArgument {
+                    name,
+                    value: Box::new(value),
+                },
+            ))
         } else {
             self.expr(0)
         }
@@ -910,63 +1489,98 @@ impl<'a, 'e> Parser<'a, 'e> {
         })
     }
 
-    fn closure(&mut self) -> Result<ExprKind> {
+    fn closure(&mut self) -> Result<(ExprKind, usize)> {
+        let mut child_h = 0usize;
         let params = if self.eat("||") {
             Vec::new()
         } else {
             self.expect("|")?;
-            self.sequence("|", Self::binding_pattern)?
+            self.sequence("|", |p| {
+                let pat = p.binding_pattern()?;
+                child_h = child_h.max(p.last_height);
+                Ok(pat)
+            })?
         };
         let body = if self.is("{") {
             let start = self.current().span;
             let block = self.block()?;
+            let bh = self.last_height.saturating_add(1);
+            self.check_node_build(bh, start, size_of::<Expr>())?;
             self.expression(start, ExprKind::Block(block))
         } else {
             self.expr(0)?
         };
-        Ok(ExprKind::Closure {
-            params,
-            body: Box::new(body),
-        })
+        child_h = child_h.max(self.last_height);
+        let h = child_h.saturating_add(1);
+        self.check_node_build(h, body.span, size_of::<Expr>())?;
+        Ok((
+            ExprKind::Closure {
+                params,
+                body: Box::new(body),
+            },
+            h,
+        ))
     }
 
-    fn if_kind(&mut self) -> Result<ExprKind> {
-        let test = Box::new(self.expr(0)?);
+    fn if_kind(&mut self) -> Result<(ExprKind, usize)> {
+        let test_expr = self.expr(0)?;
+        let mut child_h = self.last_height;
         let then = self.block()?;
+        child_h = child_h.max(self.last_height);
         let otherwise = if self.eat("else") {
             let start = self.current().span;
-            let kind = if self.eat("if") {
+            let (kind, oh) = if self.eat("if") {
                 self.nested(Self::if_kind)?
             } else {
-                ExprKind::Block(self.block()?)
+                let block = self.block()?;
+                (ExprKind::Block(block), self.last_height.saturating_add(1))
             };
+            self.check_node_build(oh, start, size_of::<Expr>())?;
+            child_h = child_h.max(oh);
             Some(Box::new(self.expression(start, kind)))
         } else {
             None
         };
-        Ok(ExprKind::If {
-            test,
-            then,
-            otherwise,
-        })
+        let h = child_h.saturating_add(1);
+        self.check_node_build(h, test_expr.span, size_of::<Expr>())?;
+        Ok((
+            ExprKind::If {
+                test: Box::new(test_expr),
+                then,
+                otherwise,
+            },
+            h,
+        ))
     }
 
-    fn match_kind(&mut self) -> Result<ExprKind> {
-        let value = Box::new(self.expr(0)?);
+    fn match_kind(&mut self) -> Result<(ExprKind, usize)> {
+        let scrutinee = self.expr(0)?;
+        let mut child_h = self.last_height;
         self.expect("{")?;
         let mut arms = Vec::new();
         while !self.eat("}") {
             let pattern = self.match_pattern()?;
-            let guard = self.eat("if").then(|| self.expr(0)).transpose()?;
+            let mut arm_h = self.last_height;
+            let guard = if self.eat("if") {
+                let g = self.expr(0)?;
+                arm_h = arm_h.max(self.last_height);
+                Some(g)
+            } else {
+                None
+            };
             self.expect("=>")?;
             let block = self.is("{");
             let value = if block {
                 let start = self.current().span;
                 let body = self.block()?;
+                let bh = self.last_height.saturating_add(1);
+                self.check_node_build(bh, start, size_of::<Expr>())?;
                 self.expression(start, ExprKind::Block(body))
             } else {
                 self.expr(0)?
             };
+            arm_h = arm_h.max(self.last_height);
+            child_h = child_h.max(arm_h.saturating_add(1));
             let can_omit_comma =
                 block || matches!(value.kind, ExprKind::If { .. } | ExprKind::Match { .. });
             arms.push(MatchArm {
@@ -979,7 +1593,15 @@ impl<'a, 'e> Parser<'a, 'e> {
                 break;
             }
         }
-        Ok(ExprKind::Match { value, arms })
+        let h = child_h.saturating_add(1);
+        self.check_node_build(h, scrutinee.span, size_of::<Expr>())?;
+        Ok((
+            ExprKind::Match {
+                value: Box::new(scrutinee),
+                arms,
+            },
+            h,
+        ))
     }
 
     fn binding_pattern(&mut self) -> Result<Pattern> {
@@ -989,17 +1611,25 @@ impl<'a, 'e> Parser<'a, 'e> {
     fn match_pattern(&mut self) -> Result<Pattern> {
         self.eat("|");
         let first = self.pattern(true)?;
+        let mut max_h = self.last_height;
         if !self.eat("|") {
+            self.last_height = max_h;
             return Ok(first);
         }
         let start = first.span;
         let mut alternatives = vec![first];
         loop {
             alternatives.push(self.pattern(true)?);
+            max_h = max_h.max(self.last_height);
             if !self.eat("|") {
                 break;
             }
         }
+        self.check_node_build(
+            max_h.saturating_add(1),
+            start,
+            size_of::<Pattern>() + alternatives.len().saturating_mul(size_of::<Pattern>()),
+        )?;
         Ok(Pattern {
             span: start.cover(self.previous()),
             kind: PatternKind::Or(alternatives),
@@ -1009,29 +1639,33 @@ impl<'a, 'e> Parser<'a, 'e> {
     fn pattern(&mut self, matching: bool) -> Result<Pattern> {
         self.nested(|parser| {
             let token = parser.current();
-            let kind = match token.text {
+            let (kind, height) = match token.text {
                 "_" => {
                     parser.bump();
-                    PatternKind::Wildcard
+                    (PatternKind::Wildcard, 1)
                 }
                 "(" | "[" => {
                     let tuple = parser.bump().text == "(";
                     let end = if tuple { ")" } else { "]" };
+                    let mut child_h = 0usize;
                     let values = parser.sequence(end, |p| {
-                        if matching {
-                            p.match_pattern()
+                        let pat = if matching {
+                            p.match_pattern()?
                         } else {
-                            p.binding_pattern()
-                        }
+                            p.binding_pattern()?
+                        };
+                        child_h = child_h.max(p.last_height);
+                        Ok(pat)
                     })?;
-                    if tuple {
+                    let kind = if tuple {
                         PatternKind::Tuple(values)
                     } else {
                         PatternKind::List(values)
-                    }
+                    };
+                    (kind, child_h.saturating_add(1))
                 }
                 "None" | "true" | "false" if matching => {
-                    PatternKind::Literal(literal(parser.bump())?)
+                    (PatternKind::Literal(literal(parser.bump())?), 1)
                 }
                 "-" if matching => {
                     parser.bump();
@@ -1043,20 +1677,22 @@ impl<'a, 'e> Parser<'a, 'e> {
                             number.span,
                         ));
                     }
-                    PatternKind::Literal(negative_number(number)?)
+                    (PatternKind::Literal(negative_number(number)?), 1)
                 }
                 _ if matching && matches!(token.kind, Kind::Number | Kind::String) => {
-                    PatternKind::Literal(literal(parser.bump())?)
+                    (PatternKind::Literal(literal(parser.bump())?), 1)
                 }
                 _ if matching => {
                     let path = parser.path()?;
-                    match path.as_slice() {
+                    let kind = match path.as_slice() {
                         [name] => PatternKind::Binding(name.clone()),
                         _ => PatternKind::Path(path),
-                    }
+                    };
+                    (kind, 1)
                 }
-                _ => PatternKind::Binding(parser.name()?),
+                _ => (PatternKind::Binding(parser.name()?), 1),
             };
+            parser.check_node_build(height, token.span, size_of::<Pattern>())?;
             Ok(Pattern {
                 span: token.span.cover(parser.previous()),
                 kind,
@@ -1072,22 +1708,36 @@ impl<'a, 'e> Parser<'a, 'e> {
     fn statements(&mut self, end: &str) -> Result<Block> {
         let mut statements = Vec::new();
         let mut tail = None;
+        let mut max_h = 1usize;
         while !self.is(end) && !self.is("") {
             let at = self.at;
             let start = self.current().span;
             match self.block_item(end) {
-                Ok((kind, false)) => statements.push(Stmt {
-                    span: start.cover(self.previous()),
-                    kind,
-                }),
+                Ok((kind, false)) => {
+                    let h = self.last_height.saturating_add(1);
+                    self.check_node_build(h, start, size_of::<Stmt>())?;
+                    max_h = max_h.max(h);
+                    statements.push(Stmt {
+                        span: start.cover(self.previous()),
+                        kind,
+                    });
+                }
                 Ok((StmtKind::Expr(expr), true)) => {
+                    let h = self.last_height.saturating_add(1);
+                    self.check_node_build(h, start, size_of::<Stmt>())?;
+                    max_h = max_h.max(h);
                     tail = Some(Box::new(expr));
                     break;
                 }
-                Ok((kind, true)) => statements.push(Stmt {
-                    span: start.cover(self.previous()),
-                    kind,
-                }),
+                Ok((kind, true)) => {
+                    let h = self.last_height.saturating_add(1);
+                    self.check_node_build(h, start, size_of::<Stmt>())?;
+                    max_h = max_h.max(h);
+                    statements.push(Stmt {
+                        span: start.cover(self.previous()),
+                        kind,
+                    });
+                }
                 Err(error) => {
                     match self.errors.as_deref_mut() {
                         Some(errors) => errors.push(error),
@@ -1098,6 +1748,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             }
         }
         self.expect(end)?;
+        self.last_height = max_h;
         Ok(Block { statements, tail })
     }
 

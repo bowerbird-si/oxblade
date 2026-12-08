@@ -157,3 +157,20 @@ standard output.
 ```sh
 oxblade report migration.json
 ```
+
+## Check untrusted templates in Laravel apps
+
+Applications using `oxblade-laravel` expose `blade:check --restricted <file>...` to check explicit
+template files against `RestrictedPolicy::v1()`:
+
+```sh
+cargo run -- blade:check --restricted templates/welcome.blade.html templates/receipt.blade.html
+```
+
+Each file is read up to the 64 KiB restricted source cap and validated through a standalone
+`RestrictedEnvironment::check_str` instance that does not inherit the application's render engine,
+view finder, callbacks or custom registrations. The command reports the first rejection per file
+prefixed with a bounded file label and exits nonzero if any file fails. Passing proves policy
+admission, not that a particular runtime JSON payload matches the template's expected types or
+evaluation budget. Ordinary `blade:check` (without `--restricted`) continues to check the
+application's linked view models.

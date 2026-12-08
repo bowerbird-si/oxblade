@@ -34,6 +34,9 @@ use crate::render::components::{
 };
 
 pub use crate::render::stacks::RenderState;
+pub use crate::restricted::{
+    RestrictedEnvironment, RestrictedEnvironmentBuilder, RestrictedPolicy,
+};
 
 /// Per-render resource limits.
 #[non_exhaustive]
@@ -1559,6 +1562,13 @@ impl<L: Loader> Environment<L> {
 
 /// Configures the loader's engine before rendering.
 pub struct EnvironmentBuilder<L>(pub(crate) Environment<L>);
+
+impl EnvironmentBuilder<crate::loader::MemoryLoader> {
+    /// Starts a restricted builder with no loader access or inherited registrations.
+    pub fn restricted(policy: RestrictedPolicy) -> RestrictedEnvironmentBuilder {
+        RestrictedEnvironmentBuilder::new(policy)
+    }
+}
 
 impl<L: Loader> EnvironmentBuilder<L> {
     /// Sets rendering options.

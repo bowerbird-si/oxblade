@@ -43,4 +43,5 @@ pub mod formatting;
 pub mod library;
 #[doc(hidden)]
 pub mod render;
+pub(crate) mod restricted;
 pub mod translate;

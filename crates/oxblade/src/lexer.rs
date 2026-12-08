@@ -415,6 +415,7 @@ pub fn lex(file: FileId, source: &str, table: &DirectiveTable, mode: Mode) -> Le
         mode,
         tokens: BTreeMap::new(),
         errors: Vec::new(),
+        restricted: None,
     };
     lexer.raw_blocks("verbatim", TokenKind::Verbatim, false);
     lexer.raw_blocks("php", TokenKind::Php, true);
@@ -430,6 +431,55 @@ pub fn lex(file: FileId, source: &str, table: &DirectiveTable, mode: Mode) -> Le
     lexer.finish()
 }
 
+/// Tokenizes a restricted template fail-fast under phase C token, work, and allocation budgets.
+///
+/// Never allocates the ordinary suffix recovery table (`Ends`), debits every Blade token
+/// (including text gaps and tokens later replaced) before insertion, and stops on the first
+/// lexical or budget error.
+pub(crate) fn lex_restricted(
+    file: FileId,
+    source: &str,
+    table: &DirectiveTable,
+    meter: &mut crate::restricted::budget::CompileMeter,
+) -> std::result::Result<Vec<Token>, crate::restricted::diag::RestrictedFailure> {
+    let len = source.len();
+    meter.charge_work(1usize.saturating_add(len), Some(0))?;
+    meter.charge_owned(len, len.max(1), Some(0))?;
+
+    let mut lexer = Lexer {
+        file,
+        source,
+        compact_source: Cow::Borrowed(source),
+        masked: source.as_bytes().to_vec(),
+        removed_comments: Vec::new(),
+        table,
+        mode: Mode::Template,
+        tokens: BTreeMap::new(),
+        errors: Vec::new(),
+        restricted: Some(meter),
+    };
+    lexer.raw_blocks("verbatim", TokenKind::Verbatim, false);
+    if !lexer.restricted_failed() {
+        lexer.raw_blocks("php", TokenKind::Php, true);
+    }
+    if !lexer.restricted_failed() {
+        lexer.raw_blocks("code", TokenKind::Code, true);
+    }
+    if !lexer.restricted_failed() {
+        lexer.comments();
+    }
+    if !lexer.restricted_failed() {
+        lexer.strip_comments();
+    }
+    if !lexer.restricted_failed() && table.compile_config.component_tags_enabled() {
+        lexer.tags();
+    }
+    if !lexer.restricted_failed() {
+        lexer.statements();
+    }
+    lexer.finish_restricted()
+}
+
 #[derive(Clone, Copy, Debug)]
 struct RemovedComment {
     /// Byte offset in the comment-stripped buffer where this comment stood.
@@ -438,7 +488,7 @@ struct RemovedComment {
     cumulative: usize,
 }
 
-struct Lexer<'a> {
+struct Lexer<'a, 'r> {
     file: FileId,
     source: &'a str,
     compact_source: Cow<'a, str>,
@@ -448,9 +498,51 @@ struct Lexer<'a> {
     mode: Mode,
     tokens: BTreeMap<usize, Token>,
     errors: Vec<Error>,
+    restricted: Option<&'r mut crate::restricted::budget::CompileMeter>,
 }
 
-impl Lexer<'_> {
+impl Lexer<'_, '_> {
+    #[inline]
+    fn is_restricted(&self) -> bool {
+        self.restricted.is_some()
+    }
+
+    #[inline]
+    fn restricted_failed(&self) -> bool {
+        self.restricted.as_ref().is_some_and(|m| m.failed())
+    }
+
+    #[inline]
+    fn charge_scan(&mut self, bytes: usize, offset: usize) -> bool {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.charge_work(bytes, Some(offset as u32)).is_ok()
+        } else {
+            true
+        }
+    }
+
+    #[inline]
+    fn probe_delim(
+        &mut self,
+        ends: &mut Ends,
+        at: usize,
+        scan: Scan,
+        forward: impl FnOnce(&[u8], usize) -> Option<usize>,
+    ) -> Option<usize> {
+        if self.is_restricted() {
+            // Restricted mode never builds the 18-u32/byte suffix recovery table (`Ends`).
+            // Charge the worst-case forward scan bytes BEFORE probing.
+            let rem = self.masked.len().saturating_sub(at);
+            if !self.charge_scan(1usize.saturating_add(rem), self.to_orig_start(at)) {
+                return None;
+            }
+            forward(&self.masked, at)
+        } else {
+            ends.find(&self.masked, at, scan, self.mode, || {
+                forward(&self.masked, at)
+            })
+        }
+    }
     fn span(&self, start: usize, end: usize) -> Span {
         Span::new(self.file, start as u32, end as u32)
     }
@@ -491,6 +583,15 @@ impl Lexer<'_> {
     }
 
     fn insert_token(&mut self, start: usize, end: usize, kind: TokenKind, whole_tag: bool) {
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            let extra = match &kind {
+                TokenKind::Tag(tag) => tag.name.len(),
+                _ => 0,
+            };
+            if meter.charge_blade_token(start as u32, extra).is_err() {
+                return;
+            }
+        }
         let span = self.span(start, end);
         if self
             .tokens
@@ -624,16 +725,21 @@ impl Lexer<'_> {
     }
 
     fn error(&mut self, start: usize, end: usize, message: impl Into<String>) {
-        self.errors
-            .push(Error::new(ErrorKind::Lex, message, self.span(start, end)));
+        let span = self.span(start, end);
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.fail_syntax(ErrorKind::Lex, "restricted.lex-error", span.start, Some(span));
+            return;
+        }
+        self.errors.push(Error::new(ErrorKind::Lex, message, span));
     }
 
     fn error_compact(&mut self, start: usize, end: usize, message: impl Into<String>) {
-        self.errors.push(Error::new(
-            ErrorKind::Lex,
-            message,
-            self.orig_span(start, end),
-        ));
+        let span = self.orig_span(start, end);
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            meter.fail_syntax(ErrorKind::Lex, "restricted.lex-error", span.start, Some(span));
+            return;
+        }
+        self.errors.push(Error::new(ErrorKind::Lex, message, span));
     }
 
     fn strip_comments(&mut self) {
@@ -645,6 +751,19 @@ impl Lexer<'_> {
             .collect();
         if comment_spans.is_empty() {
             return;
+        }
+        if let Some(meter) = self.restricted.as_deref_mut() {
+            let alloc = self
+                .masked
+                .len()
+                .saturating_add(self.source.len())
+                .saturating_add(comment_spans.len().saturating_mul(size_of::<RemovedComment>()));
+            if meter
+                .charge_owned(alloc, self.source.len().max(1), Some(0))
+                .is_err()
+            {
+                return;
+            }
         }
         let mut compact_masked = Vec::with_capacity(self.masked.len());
         let mut compact_source = String::with_capacity(self.source.len());
@@ -669,11 +788,16 @@ impl Lexer<'_> {
     }
 
     fn raw_blocks(&mut self, name: &str, token: fn(Span) -> TokenKind, whole_tag: bool) {
+        if !self.charge_scan(1usize.saturating_add(self.masked.len()), 0) {
+            return;
+        }
         let open = format!("@{name}");
         let close = format!("@end{name}");
         let mut cursor = 0;
         let mut ends = Ends::default();
-        while let Some(start) = find_ascii(&self.masked, cursor, open.as_bytes(), true) {
+        while !self.restricted_failed()
+            && let Some(start) = find_ascii(&self.masked, cursor, open.as_bytes(), true)
+        {
             let body = start + open.len();
             cursor = body;
             if self.masked.get(start.wrapping_sub(1)) == Some(&b'@')
@@ -688,10 +812,14 @@ impl Lexer<'_> {
             }
 
             let closing = if name == "code" {
-                ends.find(&self.masked, body, Scan::Code, self.mode, || {
-                    closing_code(&self.masked, body, close.as_bytes())
+                let close_bytes = close.as_bytes();
+                self.probe_delim(&mut ends, body, Scan::Code, |masked, at| {
+                    closing_code(masked, at, close_bytes)
                 })
             } else {
+                if !self.charge_scan(1usize.saturating_add(self.masked.len() - body), body) {
+                    return;
+                }
                 find_ascii(&self.masked, body, close.as_bytes(), true)
             };
             if let Some(closing) = closing {
@@ -704,30 +832,48 @@ impl Lexer<'_> {
     }
 
     fn comments(&mut self) {
+        if !self.charge_scan(1usize.saturating_add(self.masked.len()), 0) {
+            return;
+        }
         let mut cursor = 0;
         let mut has_closer = true;
-        while let Some(start) = find_ascii(&self.masked, cursor, b"{{--", false) {
+        while !self.restricted_failed()
+            && let Some(start) = find_ascii(&self.masked, cursor, b"{{--", false)
+        {
             cursor = start + 4;
+            if !self.charge_scan(1usize.saturating_add(self.masked.len() - cursor), start) {
+                return;
+            }
             if has_closer && let Some(close) = find_ascii(&self.masked, cursor, b"--}}", false) {
                 cursor = close + 4;
                 self.add(start, cursor, TokenKind::Comment, false);
             } else {
                 has_closer = false;
                 self.error(start, cursor, "unclosed Blade comment");
+                if self.restricted_failed() {
+                    return;
+                }
                 self.add(start, cursor, TokenKind::Text, false);
             }
         }
     }
 
     fn tags(&mut self) {
+        if !self.charge_scan(1usize.saturating_add(self.masked.len()), 0) {
+            return;
+        }
         let mut start = 0;
         let mut ends = Ends::default();
-        while let Some(at) = find_ascii(&self.masked, start, b"<", false) {
+        let mode = self.mode;
+        while !self.restricted_failed()
+            && let Some(at) = find_ascii(&self.masked, start, b"<", false)
+        {
             start = at + 1;
             let name_at = start + usize::from(self.masked.get(start) == Some(&b'/'));
             let Some((name_start, prefix)) = self.tag_prefix(name_at) else {
                 continue;
             };
+            let prefix = prefix.map(str::to_owned);
             let name_end = take_while(&self.masked, name_start, component_name_byte);
             if name_start == name_end
                 || !self
@@ -737,8 +883,8 @@ impl Lexer<'_> {
             {
                 continue;
             }
-            let Some(end_at) = ends.find(&self.masked, name_end, Scan::Tag, self.mode, || {
-                tag_end(&self.masked, name_end, self.mode)
+            let Some(end_at) = self.probe_delim(&mut ends, name_end, Scan::Tag, |masked, at| {
+                tag_end(masked, at, mode)
             }) else {
                 continue;
             };
@@ -824,11 +970,14 @@ impl Lexer<'_> {
     }
 
     fn statements(&mut self) {
+        if !self.charge_scan(1usize.saturating_add(self.masked.len()), 0) {
+            return;
+        }
         let mut start = 0;
         let mut statement_offset = 0;
         let mut statement_end = 0;
         let mut ends = Ends::default();
-        while start < self.masked.len() {
+        while start < self.masked.len() && !self.restricted_failed() {
             let rest = &self.masked[start..];
             if !matches!(rest[0], b'<' | b'@' | b'{') {
                 start += 1;
@@ -847,6 +996,9 @@ impl Lexer<'_> {
             };
             if php_open > 0 {
                 let body = start + php_open;
+                if !self.charge_scan(1usize.saturating_add(self.masked.len() - body), start) {
+                    return;
+                }
                 let close = php_end(&self.masked, body);
                 let body_end = close.unwrap_or(self.masked.len());
                 let end = close.map_or(body_end, |close| close + 2);
@@ -865,12 +1017,11 @@ impl Lexer<'_> {
             if let Some((kind, open, close)) = echo_delimiters(&self.masked[body_at..]) {
                 let body = body_at + open;
                 let opaque = escaped || self.mode == Mode::Lossless;
-                if let Some(end_at) = ends.find(
-                    &self.masked,
+                if let Some(end_at) = self.probe_delim(
+                    &mut ends,
                     body,
                     Ends::echo_scan(close, opaque),
-                    self.mode,
-                    || echo_end(&self.masked, body, close, opaque),
+                    |masked, at| echo_end(masked, at, close, opaque),
                 ) {
                     let end = end_at + close.len();
                     if escaped {
@@ -881,6 +1032,9 @@ impl Lexer<'_> {
                     }
                     start = end;
                 } else {
+                    if self.restricted_failed() {
+                        return;
+                    }
                     self.error_compact(start, body, "unclosed echo");
                     start = body;
                 }
@@ -910,15 +1064,17 @@ impl Lexer<'_> {
         let name = self.table.resolve(&self.compact_source[name_at..name_end]);
         let args_at = skip_horizontal(&self.masked, name_end);
         let mut end = name_end;
+        let mode = self.mode;
         let has_args = if self.masked.get(args_at) == Some(&b'(') {
-            if let Some(close) =
-                ends.find(&self.masked, args_at + 1, Scan::Paren, self.mode, || {
-                    argument_end(&self.masked, args_at, self.mode)
-                })
-            {
+            if let Some(close) = self.probe_delim(ends, args_at + 1, Scan::Paren, |masked, _| {
+                argument_end(masked, args_at, mode)
+            }) {
                 end = close + 1;
                 true
             } else {
+                if self.restricted_failed() {
+                    return (self.masked.len(), self.masked.len());
+                }
                 if !escaped && name.is_some() {
                     self.error_compact(args_at, args_at + 1, "unclosed directive arguments");
                 }
@@ -983,6 +1139,42 @@ impl Lexer<'_> {
             }
         }
         (name_end, end)
+    }
+
+    fn finish_restricted(
+        mut self,
+    ) -> std::result::Result<Vec<Token>, crate::restricted::diag::RestrictedFailure> {
+        let Some(meter) = self.restricted.take() else {
+            return Ok(Vec::new());
+        };
+        if let Some(failure) = meter.failure {
+            return Err(failure);
+        }
+        let mut cursor = 0;
+        let mut tokens = Vec::new();
+        for (at, token) in self.tokens {
+            if cursor < at {
+                meter.charge_blade_token(cursor as u32, 0)?;
+                tokens.push(text_token(self.file, cursor, at));
+            }
+            cursor = token.span.end as usize;
+            tokens.push(token);
+        }
+        if cursor < self.source.len() {
+            meter.charge_blade_token(cursor as u32, 0)?;
+            tokens.push(text_token(self.file, cursor, self.source.len()));
+        }
+        let mut following_newline = false;
+        for token in tokens.iter_mut().rev() {
+            meter.charge_work(1, Some(token.span.start))?;
+            if token.kind == TokenKind::Comment {
+                continue;
+            }
+            token.consumes_newline &= following_newline;
+            following_newline = token.kind == TokenKind::Text
+                && newline_len(&self.source.as_bytes()[token.span.start as usize..]) != 0;
+        }
+        Ok(tokens)
     }
 
     fn finish(mut self) -> Lexed {
