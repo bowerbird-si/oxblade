@@ -399,3 +399,180 @@ fn migrated_arithmetic_helpers_follow_php_numeric_strings() {
         "4.5"
     );
 }
+
+#[test]
+fn doc_template_safety_limit_kind_and_ceiling() {
+    use oxblade::error::{ErrorKind, LimitKind};
+
+    let env =
+        Environment::builder(MemoryLoader::new().view("page", "{{ items.multiply(20000).len() }}"))
+            .work_limit(RECOMMENDED_WORK_LIMIT)
+            .limit_ceiling(Limits {
+                depth: 32,
+                output: 2 * 1024 * 1024,
+                iterations: 50_000,
+                expansion: 50_000,
+            })
+            .build();
+
+    let err = env
+        .render_json("page", &json!({ "items": [1, 2, 3, 4] }))
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit);
+    let kind = err.limit_kind().expect("limit kind present");
+    assert!(kind.is_budget());
+    assert_eq!(kind, LimitKind::Expansion);
+}
+
+#[test]
+fn doc_troubleshooting_error_kind_matching() {
+    use oxblade::error::ErrorKind;
+
+    let env = Environment::builder(MemoryLoader::new().view("home", "{!! body !!}")).build();
+    let err = env
+        .render_json("home", &json!({ "body": "<b>untrusted</b>" }))
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Render);
+    assert!(err.limit_kind().is_none());
+}
+
+#[test]
+fn recipe_template_closure_directive() {
+    use oxblade::{
+        closures::{ClosureHeader, ClosureHeaderError, ClosureParameter, ClosureStyle},
+        region::Registration,
+    };
+
+    fn parse_capture(args: &str) -> Result<ClosureHeader, ClosureHeaderError> {
+        let base = args.as_ptr() as usize;
+        let mut parts = args.split(',').filter(|s| !s.trim().is_empty());
+        let first = parts.next().ok_or_else(|| ClosureHeaderError {
+            message: "expected a capture name".into(),
+            offset: 0,
+        })?;
+        let target = first.trim();
+        let target_offset = target.as_ptr() as usize - base;
+
+        let mut parameters = Vec::new();
+        for part in parts {
+            if let Some((name, default)) = part.split_once('=') {
+                let name = name.trim();
+                let default = default.trim();
+                let start = default.as_ptr() as usize - base;
+                parameters.push(ClosureParameter {
+                    name: name.to_owned(),
+                    offset: name.as_ptr() as usize - base,
+                    default: Some(start..start + default.len()),
+                });
+            } else {
+                let name = part.trim();
+                parameters.push(ClosureParameter {
+                    name: name.to_owned(),
+                    offset: name.as_ptr() as usize - base,
+                    default: None,
+                });
+            }
+        }
+        Ok(ClosureHeader {
+            target: target.to_owned(),
+            target_offset,
+            parameters,
+        })
+    }
+
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                "@capture(greet, who, prefix = 'Hello')<b>{{ prefix }}, {{ who }}!</b>@endcapture\n\
+                 {{ greet(name) }} / {{ greet(name, 'Hi') }}",
+            )
+            .view(
+                "catalog",
+                "@capture(badge, label, tone = 'info')<span class=\"badge-{{ tone }}\">{{ label }}</span>@endcapture\n\
+                 @foreach(item in items){{ badge(item.name) }}@endforeach",
+            ),
+    )
+    .closure_directive(
+        "capture",
+        "endcapture",
+        Registration::new("app.capture", "1"),
+        ClosureStyle::default(),
+        parse_capture,
+    )
+    .unwrap()
+    .build();
+
+    let html = env.render_json("page", &json!({ "name": "Ada" })).unwrap();
+    assert_eq!(html, "<b>Hello, Ada!</b> / <b>Hi, Ada!</b>");
+
+    let catalog = env
+        .render_json("catalog", &json!({ "items": [{ "name": "New" }] }))
+        .unwrap();
+    assert_eq!(catalog, r#"<span class="badge-info">New</span>"#);
+}
+
+#[test]
+fn recipe_marked_slots_and_lazy_slot_persistence() {
+    use std::sync::Mutex;
+
+    use oxblade::{
+        engine::{RenderBudget, RequestContext},
+        extend::{
+            MarkedHtml, MarkedResponse, PrefixComponentRender, StructuralInstrumentation,
+            StructuralRender,
+        },
+        region::Registration,
+    };
+
+    let instrumentation = StructuralInstrumentation::new(Registration::new("app.morph", "1"))
+        .markers(
+            "<!--[if BLOCK]><![endif]-->",
+            "<!--[if ENDBLOCK]><![endif]-->",
+        );
+
+    let persisted: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let persisted_cb = Arc::clone(&persisted);
+
+    let mount_env = Environment::builder(MemoryLoader::new().view(
+        "parent",
+        "<x-ui-lazy>@if(true)<b>slot</b>@endif</x-ui-lazy>",
+    ))
+    .structural_instrumentation(instrumentation)
+    .unwrap()
+    .component_prefix("ui", move |_, _, cx, out| {
+        let slot = cx.slots().marked("slot")?.expect("default slot");
+        *persisted_cb.lock().unwrap() = slot.to_bytes();
+        out.raw("<div data-lazy></div>")?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    let mount_budget =
+        RenderBudget::new(Limits::default()).with_extension(StructuralRender::new().markers(true));
+    let mount_req = RequestContext {
+        budget: Some(mount_budget),
+        ..RequestContext::default()
+    };
+    let mount_rendered = mount_env
+        .render_marked_layers("parent", [], &mount_req, None)
+        .unwrap();
+    assert_eq!(mount_rendered.html().as_str(), "<div data-lazy></div>");
+
+    let snapshot_bytes = persisted.lock().unwrap().clone();
+    let resume_budget =
+        RenderBudget::new(Limits::default()).with_extension(StructuralRender::new().markers(true));
+    let restored = MarkedHtml::from_trusted_bytes(&snapshot_bytes, &resume_budget)
+        .unwrap()
+        .expect("valid snapshot carrier");
+
+    assert_eq!(restored.html().as_str(), "<b>slot</b>");
+
+    let mut response = MarkedResponse::new(&resume_budget);
+    response.write_marked(restored).unwrap();
+    let wire = String::from_utf8(response.into_response().into_response_bytes()).unwrap();
+    assert_eq!(
+        wire,
+        "<!--[if BLOCK]><![endif]--><b>slot</b><!--[if ENDBLOCK]><![endif]-->"
+    );
+}

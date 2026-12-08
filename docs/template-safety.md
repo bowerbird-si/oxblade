@@ -25,6 +25,19 @@ and external services as untrusted data.
   formatting can remain active. Pass untrusted text through a Markdown-escaping step when
   it must appear literally.
 
+```blade
+{{-- Safe in HTML text and quoted attributes --}}
+<p>{{ user.bio }}</p>
+<a href="{{ validated_url }}" title="{{ user.name }}">Profile</a>
+
+{{-- Safe in script blocks and JS event attributes --}}
+<script>const user = @js(user);</script>
+<script type="application/json" id="boot">@json(state)</script>
+
+{{-- Safe dynamic translations (escaped) instead of raw @lang --}}
+<p>{{ __('Hello, :name', { name: user.name }) }}</p>
+```
+
 ## Validate view and fragment selections
 
 The core filesystem loader accepts dot-separated view names, with an optional namespace.
@@ -35,11 +48,51 @@ a request chooses a view.
 Each missing fragment name contributes the whole rendered view. Validate names against an
 allowlist if the requested fragment controls what a caller may see.
 
+### Serialized region and marked HTML carriers
+
+When persisting structural region selections (`SelectionDescriptor::to_bytes`) or marked slot
+carriers (`MarkedHtml::to_bytes`) across requests, treat the bytes as trusted markup and
+capability metadata. Their trailing 32-byte BLAKE3 checksum detects corruption, not forgery.
+Store them server-side or inside an HMAC-signed snapshot and call `from_trusted_bytes` only
+after verifying the signature and mount association. Never pass unauthenticated request input.
+
 ## Resource limits
 
 Use `Error::limit_kind()` to distinguish limits without parsing diagnostic text. If
 request data exhausted a budget (`LimitKind::is_budget()`), map it to a client error.
 Treat authoring limits as server errors and log the diagnostic for the template maintainer.
+
+```rust
+use oxblade::{
+    engine::{Environment, Limits, RECOMMENDED_WORK_LIMIT},
+    error::{ErrorKind, LimitKind},
+    loader::MemoryLoader,
+};
+use serde_json::json;
+
+let env = Environment::builder(MemoryLoader::new().view("page", "{{ items.multiply(20000).len() }}"))
+    .work_limit(RECOMMENDED_WORK_LIMIT)
+    .limit_ceiling(Limits {
+        depth: 32,
+        output: 2 * 1024 * 1024,
+        iterations: 50_000,
+        expansion: 50_000,
+    })
+    .build();
+
+let err = env.render_json("page", &json!({ "items": [1, 2, 3, 4] })).unwrap_err();
+if err.kind == ErrorKind::Limit {
+    match err.limit_kind() {
+        Some(kind) if kind.is_budget() => {
+            // Map Output, Iterations, Expansion, or Work to a client/4xx error.
+            assert_eq!(kind, LimitKind::Expansion);
+        }
+        _ => {
+            // Authoring limits (Depth, NestingDepth, DirectiveExpansion, etc.) are 5xx server errors.
+        }
+    }
+}
+```
 
 Evaluation work is metered but **unlimited by default in 0.3.x**. This keeps templates that
 worked in 0.3.2 from failing solely because of the new meter. If you opt in to a ceiling,
@@ -86,3 +139,8 @@ Markdown mail post-processing charges for its final output and bounds CSS inlini
 The adapter rejects JSON fields nested more than 128 containers deep before building view layers.
 Typed view preparation also bounds Serde nesting. Pass the model or override by reference if the
 caller needs to dispose of deeply nested source data iteratively.
+
+## Reporting vulnerabilities
+
+See the [Security policy](../SECURITY.md) for private disclosure instructions, response timelines,
+supported versions and published advisories.

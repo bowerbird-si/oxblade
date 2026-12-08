@@ -331,6 +331,91 @@ Warm-up does not inherit request-shared data or the session, and is a no-op once
 
 For selected updates, `"\0oxblade:context-attachments"` (with a leading NUL) is a reserved `RequestContext::context` key in 0.3.x. A selected update rejects an application value at that key instead of overwriting it. Ordinary renders, recipe replay, mail, and pagination do not use the reserved key. Use `RenderRecipe::with_region_request_context` when preparing a selected update from a recipe and `RenderRecipe::with_request_context` for ordinary replay. In 0.4, once `RequestContext` is `#[non_exhaustive]`, this becomes a private typed field.
 
+## Template closure directives
+
+Register a block directive whose body compiles into a callable value bound in the enclosing view with `EnvironmentBuilder::closure_directive`. Companion packages such as `oxblade-capture` use this hook to provide inline template partials (`@capture(name, arg = default) ... @endcapture`) without inventing custom syntax outside the compiler and static checker.
+
+Implement a header parser returning `oxblade::closures::ClosureHeader` (the target variable name, byte offsets within the opener text, and ordered `ClosureParameter` entries with optional default-expression byte ranges) and a `ClosureStyle` (controlling any literal `lead`, `trail`, or `at_site` text; `ClosureStyle::default()` emits none):
+
+```rust
+use oxblade::{
+    closures::{ClosureHeader, ClosureHeaderError, ClosureParameter, ClosureStyle},
+    engine::Environment,
+    loader::MemoryLoader,
+    region::Registration,
+};
+use serde_json::json;
+
+fn parse_capture(args: &str) -> Result<ClosureHeader, ClosureHeaderError> {
+    let base = args.as_ptr() as usize;
+    let mut parts = args.split(',').filter(|s| !s.trim().is_empty());
+    let first = parts.next().ok_or_else(|| ClosureHeaderError {
+        message: "expected a capture name".into(),
+        offset: 0,
+    })?;
+    let target = first.trim();
+    let target_offset = target.as_ptr() as usize - base;
+
+    let mut parameters = Vec::new();
+    for part in parts {
+        if let Some((name, default)) = part.split_once('=') {
+            let name = name.trim();
+            let default = default.trim();
+            let start = default.as_ptr() as usize - base;
+            parameters.push(ClosureParameter {
+                name: name.to_owned(),
+                offset: name.as_ptr() as usize - base,
+                default: Some(start..start + default.len()),
+            });
+        } else {
+            let name = part.trim();
+            parameters.push(ClosureParameter {
+                name: name.to_owned(),
+                offset: name.as_ptr() as usize - base,
+                default: None,
+            });
+        }
+    }
+    Ok(ClosureHeader {
+        target: target.to_owned(),
+        target_offset,
+        parameters,
+    })
+}
+
+let env = Environment::builder(MemoryLoader::new().view(
+    "page",
+    "@capture(greet, who, prefix = 'Hello')<b>{{ prefix }}, {{ who }}!</b>@endcapture\n\
+     {{ greet(name) }} / {{ greet(name, 'Hi') }}",
+))
+.closure_directive(
+    "capture",
+    "endcapture",
+    Registration::new("app.capture", "1"),
+    ClosureStyle::default(),
+    parse_capture,
+)?
+.build();
+
+let html = env.render_json("page", &json!({ "name": "Ada" }))?;
+assert_eq!(html, "<b>Hello, Ada!</b> / <b>Hi, Ada!</b>");
+```
+
+Captured closures snapshot view bindings by value, enforce arity (and report mismatches statically in `blade:check`), respect view depth and `RenderBudget` limits, preserve structural markers in marked renders, and reject cross-render smuggling if a closure escapes its originating render.
+
+## Structural markers, slots and attribute-bag methods
+
+Frameworks that morph HTML fragments (such as `oxwire`) need deferred structural comments (for example Livewire's block markers) without letting markers leak into plain renders, JSON serialization, or string operations.
+
+- **Instrumenting templates:** call `EnvironmentBuilder::structural_instrumentation(StructuralInstrumentation::new(reg).markers(open, close))` and opt a request into marker recording with `budget.with_extension(StructuralRender::new().markers(true))`.
+- **Forwarding marked HTML:** pass a `MarkedHtml` carrier into a template via `Value::marked_html(marked)` (or splice it directly into a direct prefix component's `output.write_marked(marked)` or a `MarkedResponse::write_marked(marked)`). In clean renders, `MarkedHtml::html()`, `freeze()`, and `serde::Serialize` expose only clean HTML without markers.
+- **Reading slots in direct prefix callbacks:** inside `component_prefix(...)`, call `context.slots().names()` to iterate normalized slot names and `context.slots().marked(name)` to take a budgeted `Option<MarkedHtml>` carrier (returning an error in plain-text renders, while `Slots::text(name)` always returns clean text).
+- **Persisting marked carriers across requests:** encode a `MarkedHtml` carrier with `to_bytes()` (version-1 format `OXMH\x01` with deduplicated marker table and 32-byte BLAKE3 checksum) and restore it on a later request with `MarkedHtml::from_trusted_bytes(bytes, &budget)`. Treat the bytes as trusted markup and capability metadata — authenticate them inside a signed snapshot before decoding; the 16 MiB cap and `RenderBudget` work/output meters apply on restore.
+- **Custom attribute-bag methods:** register package methods on `ComponentAttributeBag` (for example `attributes.wire(...)`) with `EnvironmentBuilder::attribute_bag_method(AttributeBagMethod::new(...))`.
+- **Passing extra typed/marked values from Laravel:** `oxblade_laravel` provides `render_view_with_request_and_values`, `render_view_marked_with_request_and_values`, `render_region_with_request_and_values`, `render_region_marked_with_request_and_values`, and `render_region_response_with_request_and_values` so callbacks can supply non-JSON `Value` entries such as `Value::marked_html(...)` alongside request facts.
+
+See the [Cookbook](cookbook.md#forward-marked-slots-and-persist-lazy-slots-across-requests) for a tested end-to-end mount and lazy-resume example.
+
 ## Extend Blade from a package
 
 Call `try_register_blade_extensions` from a package's service provider configuration hook if a registration can fail. The callback receives the application's final configuration at boot and can use `?` to report a registration error at boot. Use `register_blade_extensions` for infallible callbacks. The two hooks can be mixed without changing provider order:

@@ -64,12 +64,16 @@ To translate arguments to application extensions, list their exact names without
 directives = ["money"]
 conditions = ["weekend"]
 include_aliases = ["fixtureRow"]
+closures = ["capture"]
 ```
 
 Names are case-sensitive. A condition entry covers `@weekend`, `@unlessweekend`,
-`@elseweekend` and `@endweekend`. This configuration translates calls, not implementations.
-Register the corresponding extensions separately in the Rust application. For a PHP directive
-that consumes custom syntax instead of expressions, port its calls by hand.
+`@elseweekend` and `@endweekend`. A `closures` entry covers `@<name>(...)` through
+`@end<name>`, translating PHP `$name` parameters and default expressions in the opener header
+into oxblade identifiers (named PHP arguments in closure headers produce a `TODO`). This
+configuration translates calls, not implementations. Register the corresponding extensions
+separately in the Rust application. For a PHP directive that consumes custom syntax instead of
+expressions, port its calls by hand.
 
 A generated `php::` call must exist in the engine's built-in function table. Missing functions
 produce a `php-function` TODO and count as pending. The built-in `php::preg_match(pattern, subject)`

@@ -30,7 +30,7 @@ In your Blade template, iterate directly over the paginator and print its links:
 {{ posts.appends({ sort: current_sort }).fragment('results').links() }}
 ```
 
-`posts.links()` returns trusted HTML, so render it with `{{ }}` (not `{!! !!}`).
+`posts.links()` returns trusted HTML, so render it with `{{ }}` (not `{!! !!}`). Inside a marked response (see [Extending oxblade](extending.md#structural-markers-slots-and-attribute-bag-methods)), `posts.links()` returns a `Value::marked_html` carrier so structural markers inside pagination views survive morphing while clean renders remain marker-free.
 
 ### Stock pagination views
 

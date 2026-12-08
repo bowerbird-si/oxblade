@@ -85,7 +85,7 @@ In Laravel, call `BladeEngine::new().extend(|b| b.work_limit(RECOMMENDED_WORK_LI
 
 ### Shared allowances across multiple renders
 
-When one HTTP response performs multiple synchronous renders (for example, discovery renders plus nested callbacks or replays), create one `SharedBudget` with `engine.shared_budget()` or `SharedBudget::new(limits)` (optionally capped with `.with_work_limit(RECOMMENDED_WORK_LIMIT)`) and derive per-render handles with `RenderBudget::from_shared(&shared)`. Output, iterations, expansion and work debit atomically from the shared pool while `depth` still applies independently to each synchronous call chain. See [Extending oxblade](extending.md#share-the-discovery-allowance) for the full middleware pattern.
+When one HTTP response performs multiple synchronous renders (for example, discovery renders plus nested callbacks or replays), create one `SharedBudget` with `engine.shared_budget()` or `SharedBudget::new(limits)` (optionally capped with `.with_work_limit(RECOMMENDED_WORK_LIMIT)`) and derive per-render handles with `RenderBudget::from_shared(&shared)`. Output, iterations, expansion and work debit atomically from the shared pool while `depth` still applies independently to each synchronous call chain. Call `budget.remaining_work()` on a `RenderBudget` to inspect the remaining evaluation work allowance (returns `usize::MAX` when no work limit is set). See [Extending oxblade](extending.md#share-the-discovery-allowance) for the full middleware pattern.
 
 ## Engine comparison benchmarks
 

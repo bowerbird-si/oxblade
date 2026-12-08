@@ -487,3 +487,142 @@ Because policy decisions are evaluated upfront, template rendering stays synchro
 When an island update includes an action, check the saved bound selection before running the action. Call `oxblade_laravel::check_region_selection(&selection)` for a live selection. If you have an authenticated descriptor instead, `remint_region_selection(&descriptor)` does the same compile-only check and gives you a selection to render. Call `oxblade_laravel::warm()` at boot in Laravel’s `booted` callback so the worker can re-mint on its first island request. Log warm-up failures instead of failing boot if the worker can continue without early re-minting. Both use the current trusted catalogue and reject changed source or configuration without invoking the caller or the region.
 
 If the preflight reports a stale selection, the host can return HTTP 419 and ask the client to remount without running the action. This check is not an authorization check or a source lock. Authenticate the mount and authorize the action as usual. A view can still change between preflight and rendering, so `render_region_with_request` remains authoritative and checks again. The preflight does not roll back an action that has already run.
+
+## Register a template closure directive
+
+**Goal:** Define a `@capture(name, params...) ... @endcapture` directive so templates can declare reusable inline partials that capture surrounding view bindings and accept arguments.
+
+Register the opener, closer, `Registration`, `ClosureStyle` and header parser on `EnvironmentBuilder::closure_directive`:
+
+```rust
+use oxblade::{
+    closures::{ClosureHeader, ClosureHeaderError, ClosureParameter, ClosureStyle},
+    engine::Environment,
+    loader::MemoryLoader,
+    region::Registration,
+};
+use serde_json::json;
+
+fn parse_capture(args: &str) -> Result<ClosureHeader, ClosureHeaderError> {
+    let base = args.as_ptr() as usize;
+    let mut parts = args.split(',').filter(|s| !s.trim().is_empty());
+    let first = parts.next().ok_or_else(|| ClosureHeaderError {
+        message: "expected a capture name".into(),
+        offset: 0,
+    })?;
+    let target = first.trim();
+    let target_offset = target.as_ptr() as usize - base;
+
+    let mut parameters = Vec::new();
+    for part in parts {
+        if let Some((name, default)) = part.split_once('=') {
+            let name = name.trim();
+            let default = default.trim();
+            let start = default.as_ptr() as usize - base;
+            parameters.push(ClosureParameter {
+                name: name.to_owned(),
+                offset: name.as_ptr() as usize - base,
+                default: Some(start..start + default.len()),
+            });
+        } else {
+            let name = part.trim();
+            parameters.push(ClosureParameter {
+                name: name.to_owned(),
+                offset: name.as_ptr() as usize - base,
+                default: None,
+            });
+        }
+    }
+    Ok(ClosureHeader {
+        target: target.to_owned(),
+        target_offset,
+        parameters,
+    })
+}
+
+let env = Environment::builder(MemoryLoader::new().view(
+    "catalog",
+    "@capture(badge, label, tone = 'info')<span class=\"badge-{{ tone }}\">{{ label }}</span>@endcapture\n\
+     @foreach(item in items){{ badge(item.name) }}@endforeach",
+))
+.closure_directive(
+    "capture",
+    "endcapture",
+    Registration::new("app.capture", "1"),
+    ClosureStyle::default(),
+    parse_capture,
+)?
+.build();
+
+let html = env.render_json("catalog", &json!({ "items": [{ "name": "New" }] }))?;
+assert_eq!(html, r#"<span class="badge-info">New</span>"#);
+```
+
+Because the header parser also runs during `blade:check`, missing required arguments or extra arguments are flagged statically in CI. To migrate existing PHP `@capture` directives, add `closures = ["capture"]` under `[extensions]` in `oxblade-migrate.toml`.
+
+## Forward marked slots and persist lazy slots across requests
+
+**Goal:** Capture a component's default and named slots with deferred structural markers inside a direct `component_prefix` callback, serialize a lazy slot to bytes for an HMAC-signed snapshot, and restore it on a later request with a fresh `RenderBudget`.
+
+```rust
+use std::sync::{Arc, Mutex};
+use oxblade::{
+    engine::{Environment, Limits, RenderBudget, RequestContext},
+    extend::{
+        MarkedHtml, MarkedResponse, PrefixComponentRender, StructuralInstrumentation,
+        StructuralRender,
+    },
+    loader::MemoryLoader,
+    region::Registration,
+};
+
+let instrumentation = StructuralInstrumentation::new(Registration::new("app.morph", "1"))
+    .markers("<!--[if BLOCK]><![endif]-->", "<!--[if ENDBLOCK]><![endif]-->");
+
+let persisted: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+let persisted_cb = Arc::clone(&persisted);
+
+// Request 1 (mount): capture the slot carrier and encode it for a signed snapshot.
+let mount_env = Environment::builder(MemoryLoader::new().view(
+    "parent",
+    "<x-ui-lazy>@if(true)<b>slot</b>@endif</x-ui-lazy>",
+))
+.structural_instrumentation(instrumentation)?
+.component_prefix("ui", move |_, _, cx, out| {
+    let slot = cx.slots().marked("slot")?.expect("default slot");
+    *persisted_cb.lock().unwrap() = slot.to_bytes();
+    out.raw("<div data-lazy></div>")?;
+    Ok(PrefixComponentRender::Direct)
+})
+.build();
+
+let mount_budget = RenderBudget::new(Limits::default())
+    .with_extension(StructuralRender::new().markers(true));
+let mount_req = RequestContext {
+    budget: Some(mount_budget),
+    ..RequestContext::default()
+};
+let mount_rendered = mount_env.render_marked_layers("parent", [], &mount_req, None)?;
+assert_eq!(mount_rendered.html().as_str(), "<div data-lazy></div>");
+
+// Request 2 (resume): authenticate snapshot bytes first, then decode under a fresh budget.
+let snapshot_bytes = persisted.lock().unwrap().clone();
+let resume_budget = RenderBudget::new(Limits::default())
+    .with_extension(StructuralRender::new().markers(true));
+let restored = MarkedHtml::from_trusted_bytes(&snapshot_bytes, &resume_budget)?
+    .expect("valid snapshot carrier");
+
+// Clean inspection and JSON serialization stay marker-free.
+assert_eq!(restored.html().as_str(), "<b>slot</b>");
+
+// Finalizing through MarkedResponse emits the preserved structural markers.
+let mut response = MarkedResponse::new(&resume_budget);
+response.write_marked(restored)?;
+let wire = String::from_utf8(response.into_response().into_response_bytes())?;
+assert_eq!(
+    wire,
+    "<!--[if BLOCK]><![endif]--><b>slot</b><!--[if ENDBLOCK]><![endif]-->"
+);
+```
+
+Always authenticate `snapshot_bytes` (for example with an HMAC over the whole snapshot) before calling `MarkedHtml::from_trusted_bytes`: the embedded BLAKE3 checksum detects corruption, not forgery. If `from_trusted_bytes` returns `Ok(None)`, treat the snapshot as stale and remount. Passing `Value::marked_html(restored)` into a clean `Environment::render` emits `<b>slot</b>` with zero marker leakage.

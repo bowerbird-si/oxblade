@@ -1,6 +1,6 @@
 # oxblade
 
-Oxblade matches Laravel 13's HTML byte for byte on all 1014 paired conformance cases in CI.
+Oxblade matches Laravel 13's HTML byte for byte on all 1,025 paired conformance cases in CI.
 Laravel 13.39.0 generates the expected bytes for every case.
 
 Separate suites check 181 pagination fixtures, six Markdown emails in HTML and text, and

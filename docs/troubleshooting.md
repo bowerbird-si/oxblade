@@ -4,6 +4,25 @@ Diagnose common oxblade parse, expression, escaping, component, Laravel integrat
 
 Every engine failure returns `oxblade::error::Error`, which carries an `ErrorKind`, a diagnostic `message`, an optional source `span`, an optional `help` hint and a `chain` of call frames showing the view, component or slot stack.
 
+```rust
+use oxblade::{engine::Environment, error::ErrorKind, loader::MemoryLoader};
+use serde_json::json;
+
+let env = Environment::builder(MemoryLoader::new().view("home", "{!! body !!}")).build();
+match env.render_json("home", &json!({ "body": "<b>untrusted</b>" })) {
+    Ok(html) => println!("{html}"),
+    Err(err) => match err.kind {
+        ErrorKind::Limit => {
+            // Distinguish client-triggerable budgets from template authoring limits.
+            let is_budget = err.limit_kind().is_some_and(|k| k.is_budget());
+            eprintln!("limit (budget={is_budget}): {err}");
+        }
+        ErrorKind::Render | ErrorKind::Load => eprintln!("runtime failure: {err}"),
+        _ => eprintln!("template failure: {err}"),
+    },
+}
+```
+
 ## Error kinds at a glance
 
 | `ErrorKind` | When it happens | First thing to check |
@@ -73,7 +92,22 @@ Every engine failure returns `oxblade::error::Error`, which carries an `ErrorKin
 ### `ErrorKind::Limit` during rendering
 
 - **Cause:** A template exceeded one of `Limits` (`depth`, `output`, `iterations`, `expansion`) or an opt-in `work_limit`. Common culprits are recursive `@include` / `<x-...>` tags, rendering huge tables into a single string, or repeating large `@stack` captures.
-- **Fix:** Inspect `error.chain` to find the repeating view or component frame. Fix unintentional recursion first; if a legitimate report exceeds 8 MiB or 100,000 loop iterations, raise the specific limit via `Options { limits: Limits { ... }, .. }` or paginate the view.
+- **Fix:** Inspect `error.limit_kind()` and `error.chain` to find the tripped limit and repeating frame. Fix unintentional recursion first; if a legitimate report exceeds 8 MiB or 100,000 loop iterations, raise the specific limit via `Options { limits: Limits { ... }, .. }` or paginate the view.
+
+### `Slots::marked` returns a plain-text render error
+
+- **Cause:** `Slots::marked(name)` returns `MarkedHtml`, which represents trusted HTML, so calling it inside a plain-text render (`EnvironmentBuilder::plain_text(true)` or a mail text view) fails with `ErrorKind::Render` (`a plain-text slot is not trusted HTML`).
+- **Fix:** Read plain-text slots with `Slots::text(name)` and escape them if forwarding into HTML.
+
+### `MarkedHtml::from_trusted_bytes` returns `Ok(None)` or `Err(ErrorKind::Limit)`
+
+- **Cause:** `Ok(None)` means the byte record was truncated, corrupted (BLAKE3 checksum mismatch), larger than the 16 MiB decode cap, encoded with an unsupported version byte, or violated an internal offset/marker invariant. `Err(ErrorKind::Limit)` means decoding or restoring the carrier exceeded the supplied `RenderBudget`'s work or output ceiling.
+- **Fix:** For `Ok(None)`, treat the persisted snapshot as stale and remount the component rather than falling back to raw unvalidated markup. For `Err(ErrorKind::Limit)`, propagate the budget error or inspect `budget.remaining_work()` and `Limits::output`.
+
+### Template closure call fails with wrong arity or cross-render error
+
+- **Cause:** A template closure defined via `EnvironmentBuilder::closure_directive` was called with fewer arguments than required parameters, more arguments than total parameters, or smuggled into a different render pass than the one that captured it.
+- **Fix:** Check the closure header declaration (required parameters before optional parameters with defaults) and invoke closures only within the render that created them. Run `blade:check` to catch arity mismatches statically.
 
 ## Next steps
 
