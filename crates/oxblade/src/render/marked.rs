@@ -434,12 +434,11 @@ impl MarkedHtml {
     }
 
     pub(crate) fn write_to(
-        mut self,
+        self,
         text: &mut String,
         target: Option<&mut Option<Box<MarkerLedger>>>,
         budget: &RenderBudget,
     ) -> Result<()> {
-        self.strip_parents();
         self.write_to_with_parents(text, None, target, budget)
     }
 
@@ -450,25 +449,31 @@ impl MarkedHtml {
         mut target: Option<&mut Option<Box<MarkerLedger>>>,
         budget: &RenderBudget,
     ) -> Result<()> {
-        if out_parents.is_none() {
-            self.strip_parents();
-        }
+        let strip_parents = out_parents.is_none();
         let marked = target.is_some();
         let has_ledger = self.ledger.is_some();
-        let backfill_work =
-            if marked && has_ledger && target.as_deref().is_some_and(Option::is_none) {
-                out_parents.as_deref().map_or(0, Vec::len)
-            } else {
-                0
-            };
-        let push_parent_work =
-            if marked && !has_ledger && target.as_deref().is_some_and(Option::is_some) {
-                self.parents.len()
-            } else {
-                0
-            };
+        let backfill_work = if marked
+            && !strip_parents
+            && has_ledger
+            && target.as_deref().is_some_and(Option::is_none)
+        {
+            out_parents.as_deref().map_or(0, Vec::len)
+        } else {
+            0
+        };
+        let push_parent_work = if marked
+            && !strip_parents
+            && !has_ledger
+            && target.as_deref().is_some_and(Option::is_some)
+        {
+            self.parents.len()
+        } else {
+            0
+        };
         let base_work = if marked {
             self.copy_site_work()
+        } else if strip_parents {
+            0
         } else {
             self.parents.len()
         };
@@ -477,8 +482,19 @@ impl MarkedHtml {
                 .saturating_add(backfill_work)
                 .saturating_add(push_parent_work),
         )?;
-        budget.charge_output(self.copy_bytes(marked))?;
+        let parent_bytes = out_parents
+            .as_ref()
+            .map_or(0, |_| std::mem::size_of_val(self.parents.as_slice()));
+        budget.charge_output(self.copy_bytes(marked).saturating_add(parent_bytes))?;
 
+        if strip_parents {
+            if marked {
+                self.strip_parents();
+            } else {
+                self.parents.clear();
+            }
+        }
+        let has_ledger = self.ledger.is_some();
         let offset = text.len();
         if let Some(target) = target.as_deref_mut() {
             if has_ledger

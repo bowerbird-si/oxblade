@@ -107,11 +107,11 @@ impl<'a> Projection<'a> {
         rust_code: bool,
         component_tags: bool,
         targets: Option<&MarkerComponents>,
-        compile_config: Option<&crate::loader::CompileConfig>,
+        preserved_slot_ends: Option<&std::collections::HashSet<usize>>,
     ) -> Self {
         let mut projection = Self::prepare(source, rust_code);
         if component_tags {
-            components::lower(&mut projection, targets, compile_config, &mut |_| None);
+            components::lower(&mut projection, targets, preserved_slot_ends, &mut |_| None);
         }
         projection
     }

@@ -427,13 +427,15 @@ impl Output {
     /// Sites survive whenever the component writes into a marked response
     /// (including captures within it). Ordinary value renders get only clean HTML.
     pub fn write_marked(&mut self, mut html: crate::MarkedHtml) -> Result<()> {
-        html.strip_parents();
         // This work occurs even if the callback discards the buffer by
         // returning a view instead of direct output.
         if let Some(work) = &mut self.work {
             work.charge(html.copy_site_work())?;
         }
         self.reserve(html.copy_bytes(self.work.is_some()))?;
+        if self.work.is_some() {
+            html.strip_parents();
+        }
         html.append_to(
             &mut self.text,
             self.work.is_some().then_some(&mut self.markers),

@@ -1592,3 +1592,220 @@ fn lazy_block_body_render_marked_captures_detached_markers_and_parents() {
     assert_eq!(err.kind, ErrorKind::Render, "{err}");
     assert!(err.message.contains("plain-text"), "{err}");
 }
+
+#[test]
+fn prefix_options_partition_caches_resist_tag_contamination_and_meter_parent_replay() {
+    use oxblade::{
+        compile::Program,
+        extend::{MarkedResponse, PrefixComponentOptions},
+        loader::{CompileConfig, Loader, Source},
+        span::FileId,
+        value::ValueMap,
+    };
+    use std::collections::HashMap;
+
+    type ProgramCache = HashMap<(Source, CompileConfig), Arc<Program>>;
+
+    #[derive(Clone)]
+    struct SharedCacheLoader {
+        inner: MemoryLoader,
+        cache: Arc<Mutex<ProgramCache>>,
+    }
+
+    impl Loader for SharedCacheLoader {
+        fn load(&self, name: &str) -> oxblade::error::Result<Source> {
+            self.inner.load(name)
+        }
+        fn compile_with_config(
+            &self,
+            source: &Source,
+            file: FileId,
+            config: &CompileConfig,
+            compile: &mut dyn FnMut() -> oxblade::error::Result<Program>,
+        ) -> oxblade::error::Result<Arc<Program>> {
+            let _ = file;
+            let key = (source.clone(), config.clone());
+            if let Some(hit) = self.cache.lock().unwrap().get(&key) {
+                return Ok(Arc::clone(hit));
+            }
+            let program = Arc::new(compile()?);
+            self.cache.lock().unwrap().insert(key, Arc::clone(&program));
+            Ok(program)
+        }
+    }
+
+    let raw_opts = PrefixComponentOptions::new()
+        .preserve_slots(true)
+        .preserve_closing_newline(true);
+
+    // 1. Attribute/echo tag-like text and malformed tags cannot desync or cause quadratic
+    // projection scanning when preserve_slots(true) is active.
+    let contaminated = concat!(
+        "<x-probe-panel>",
+        "<x-slot name=\"t\" data-x=\"<x-card>\">H</x-slot>",
+        "{{ '<x-card>' }}",
+        "< x-probe-panel>",
+        "<x-slot:k>K</x-slot:k>@if(true)<b>S</b>@endif",
+        "</x-probe-panel>",
+    );
+    let malformed = format!(
+        "{}{}{}{}{}",
+        "</x-slot ".repeat(200),
+        "<x-a (".repeat(200),
+        "<x-a>".repeat(200),
+        "</x-b>".repeat(200),
+        "<x-probe-panel><x-slot:h>H</x-slot:h>@if(true)<b>ok</b>@endif</x-probe-panel>"
+    );
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view("contaminated", contaminated)
+            .view("malformed", malformed)
+            .view(
+                "dyn_page",
+                "<main><x-dynamic-component component=\"card\"><x-slot:heading>H</x-slot:heading>@if(true)<b>X</b>@endif</x-dynamic-component>\n<i>next</i></main>",
+            )
+            .view("components.card", "<div>{{ heading }}|{{ slot }}</div>"),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .component_prefix_with_options("probe", raw_opts, |_, _, cx, out| {
+        out.write_marked(cx.slots().marked("slot")?.unwrap())?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    // Registering a literal "dynamic" prefix with raw options must NOT affect
+    // built-in <x-dynamic-component>.
+    .component_prefix_with_options("dynamic", raw_opts, |_, _, _, _| {
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    let req = marked_request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        render_marked(&env, "contaminated", &req, None).unwrap(),
+        format!("&lt;x-card&gt;< x-probe-panel>{OPEN}<b>S</b>{CLOSE}")
+    );
+    // Malformed tags fail cleanly with Parse (fast, linear time, no panic/hang).
+    assert_eq!(
+        render_marked(&env, "malformed", &req, None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Parse
+    );
+    // Built-in <x-dynamic-component> keeps stock Blade semantics (`</x-slot>` drops opener,
+    // closing tag eats trailing newline).
+    assert_eq!(
+        render_marked(&env, "dyn_page", &req, None).unwrap(),
+        format!("<main><div>H|<b>X</b>{CLOSE}</div><i>next</i></main>")
+    );
+
+    // 2. Shared program cache partitions compiled programs between default and opted-in
+    // prefix options (and exact component aliases shadowing a prefix).
+    let cache = Arc::new(Mutex::new(HashMap::new()));
+    let shared_loader = SharedCacheLoader {
+        inner: MemoryLoader::new()
+            .view(
+                "p",
+                "<main><x-probe-panel><x-slot:h> H </x-slot:h>B </x-probe-panel>\n<i>after</i></main>",
+            )
+            .view("exact_view", "<span>{{ h }}|{{ slot }}</span>"),
+        cache: Arc::clone(&cache),
+    };
+    let stock_env = Environment::builder(shared_loader.clone())
+        .component_prefix("probe", |_, _, cx, out| {
+            out.write_marked(cx.slots().marked("h")?.unwrap())?;
+            out.write_marked(cx.slots().marked("slot")?.unwrap())?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+    let raw_env = Environment::builder(shared_loader.clone())
+        .component_prefix_with_options("probe", raw_opts, |_, _, cx, out| {
+            out.write_marked(cx.slots().marked("h")?.unwrap())?;
+            out.write_marked(cx.slots().marked("slot")?.unwrap())?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+    let aliased_env = Environment::builder(shared_loader)
+        .component_prefix_with_options("probe", raw_opts, |_, _, cx, out| {
+            out.write_marked(cx.slots().marked("slot")?.unwrap())?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .alias_component("exact_view", "probe-panel")
+        .build();
+
+    assert_eq!(
+        stock_env.render("p", Default::default()).unwrap(),
+        "<main>HB<i>after</i></main>"
+    );
+    assert_eq!(
+        raw_env.render("p", Default::default()).unwrap(),
+        "<main> H B \n<i>after</i></main>"
+    );
+    assert_eq!(
+        aliased_env.render("p", Default::default()).unwrap(),
+        "<main><span>H|B</span><i>after</i></main>"
+    );
+    // "p" compiled under 3 distinct CompileConfigs + "exact_view" = 4 distinct cache entries.
+    assert_eq!(cache.lock().unwrap().len(), 4);
+
+    // 3. DirectiveOutput::write_marked charges output bytes for forwarded @parent positions
+    // and MarkedResponse::write_marked charges work before stripping parent edits.
+    let many_parents = "@parent ".repeat(16);
+    let parent_env = Environment::builder(
+        MemoryLoader::new()
+            .view("layout", "<main>@section('b')X{{ '' }}@show</main>")
+            .view(
+                "p",
+                format!("@extends('layout')\n@section('b')\n@probe()\n{many_parents}\n@endprobe\n@endsection"),
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .region_fn(
+        "probe",
+        "endprobe",
+        Registration::new("probe.budget.parents", "1"),
+        |region| {
+            let body = region.render_body_marked(ValueMap::new(), |_| Ok(()))?;
+            region.out().write_marked(body)
+        },
+    )
+    .unwrap()
+    .build();
+
+    // 16 parent positions require at least 16 * size_of::<usize>() bytes on write_marked;
+    // a budget that fits the 16-byte clean string (" " * 16) but not the parent offsets must fail.
+    let tight_out = marked_request(RenderBudget::new(Limits {
+        output: 80,
+        ..Limits::default()
+    }));
+    let err = render_marked(&parent_env, "p", &tight_out, None).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "{err}");
+
+    // MarkedResponse::write_marked charges work for parent-only ledgers before stripping them.
+    let strip_env = Environment::builder(
+        MemoryLoader::new()
+            .view("layout", "<main>@section('b')X{{ '' }}@show</main>")
+            .view(
+                "p",
+                format!("@extends('layout')\n@section('b')\n@sink()\n{many_parents}\n@endsink\n@endsection"),
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .region_fn(
+        "sink",
+        "endsink",
+        Registration::new("probe.budget.strip", "1"),
+        |region| {
+            let body = region.render_body_marked(ValueMap::new(), |_| Ok(()))?;
+            let tight = RenderBudget::new(Limits::default()).with_work_limit(4);
+            let mut resp = MarkedResponse::new(&tight);
+            let err = resp.write_marked(body).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Limit, "{err}");
+            Ok(())
+        },
+    )
+    .unwrap()
+    .build();
+    let _ = render_marked(&strip_env, "p", &req, None).unwrap();
+}

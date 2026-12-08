@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{DirectiveTable, Token, TokenKind, echo_delimiters, skip_horizontal, take_while, word};
 use crate::{
@@ -103,6 +103,55 @@ pub(crate) fn structural_eligibility(
     result
 }
 
+fn preserved_slot_end_offsets(
+    source: &str,
+    tokens: &[Token],
+    origin: usize,
+    config: &crate::loader::CompileConfig,
+) -> HashSet<usize> {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    enum CloseKey {
+        Tag(String),
+        NamespaceTag(String),
+    }
+
+    let mut preserved = HashSet::new();
+    let mut stack: Vec<(CloseKey, bool)> = Vec::new();
+    let mut counts: HashMap<CloseKey, usize> = HashMap::new();
+    for token in tokens {
+        let TokenKind::Tag(tag) = &token.kind else {
+            continue;
+        };
+        if tag.is_slot() {
+            if tag.closing && stack.last().is_some_and(|(_, keep)| *keep) {
+                preserved.insert((token.span.start as usize).saturating_sub(origin));
+            }
+            continue;
+        }
+        let key = tag.source_namespace_name(source, token.span).map_or_else(
+            || CloseKey::Tag(tag.name.clone()),
+            |name| CloseKey::NamespaceTag(name.into_owned()),
+        );
+        if !tag.closing && !tag.self_closing {
+            *counts.entry(key.clone()).or_insert(0) += 1;
+            stack.push((key, config.preserves_slots(&tag.name)));
+        } else if tag.closing && counts.get(&key).copied().unwrap_or(0) > 0 {
+            while let Some((popped, _)) = stack.pop() {
+                if let Some(count) = counts.get_mut(&popped) {
+                    *count -= 1;
+                    if *count == 0 {
+                        counts.remove(&popped);
+                    }
+                }
+                if popped == key {
+                    break;
+                }
+            }
+        }
+    }
+    preserved
+}
+
 fn project_segment(
     source: &str,
     tokens: &[Token],
@@ -114,6 +163,10 @@ fn project_segment(
 ) {
     let origin = tokens[0].span.start as usize;
     let segment_end = tokens[tokens.len() - 1].span.end as usize;
+    let preserved_slot_ends = table
+        .compile_config
+        .has_preserve_slots()
+        .then(|| preserved_slot_end_offsets(source, tokens, origin, &table.compile_config));
     let projection = Projection::new_with_config(
         &source.as_bytes()[origin..segment_end],
         true,
@@ -122,7 +175,7 @@ fn project_segment(
             .compile_config
             .structural_components()
             .map(|(components, _)| components),
-        Some(&table.compile_config),
+        preserved_slot_ends.as_ref(),
     );
     let text = projection.text.as_ref();
     let offsets: Vec<_> = tokens

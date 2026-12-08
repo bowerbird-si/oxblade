@@ -331,6 +331,7 @@ impl CompileConfig {
         name: &str,
     ) -> Option<crate::extend::PrefixComponentOptions> {
         if self.0.prefix_options.is_empty()
+            || name == "dynamic-component"
             || self.0.prefix_exact.contains(name)
             || !name.bytes().all(crate::lexer::component_name_byte)
         {

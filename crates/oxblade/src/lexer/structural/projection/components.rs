@@ -14,11 +14,10 @@ use pcre2::bytes::{Captures, Regex};
 use super::{GeneratedTag, Projection, Splices};
 use crate::{
     lexer::{
-        Mode, comment_end, component_name_byte, namespace_name_byte,
+        comment_end,
         structural::precompiler::{heredoc_end, next_php_open, quoted_end},
-        tag_end, tag_shape, take_while,
     },
-    loader::{CompileConfig, Loader, MarkerComponent, MarkerComponents},
+    loader::{Loader, MarkerComponent, MarkerComponents},
 };
 
 const BAG: &str = r"\{\{\s*\$attributes(?:[^}]+?)?\s*\}\}";
@@ -104,7 +103,7 @@ pub(crate) fn marker_anonymous_view(
 pub(super) fn lower(
     projection: &mut Projection<'_>,
     targets: Option<&MarkerComponents>,
-    compile_config: Option<&CompileConfig>,
+    preserved_slot_ends: Option<&HashSet<usize>>,
     resolve: &mut dyn FnMut(&str) -> Option<String>,
 ) {
     if !projection
@@ -115,9 +114,14 @@ pub(super) fn lower(
         return;
     }
     pass(projection, &SLOT, 1, GeneratedTag::SlotOpen, slot);
-    let preserved_slot_ends = compile_config
-        .filter(|config| config.has_preserve_slots())
-        .map(|config| preserved_slot_end_offsets(&projection.text, config))
+    let projected_slot_ends: HashSet<usize> = preserved_slot_ends
+        .filter(|offsets| !offsets.is_empty())
+        .map(|offsets| {
+            offsets
+                .iter()
+                .map(|&orig| projection.offset(orig))
+                .collect()
+        })
         .unwrap_or_default();
     pass(
         projection,
@@ -126,7 +130,7 @@ pub(super) fn lower(
         GeneratedTag::SlotEnd,
         |captures, out| {
             let at = captures.get(0).map_or(usize::MAX, |m| m.start());
-            if preserved_slot_ends.contains(&at) {
+            if projected_slot_ends.contains(&at) {
                 out.extend_from_slice(b" @endslot ");
             } else {
                 out.extend_from_slice(b" @endslot");
@@ -157,98 +161,6 @@ pub(super) fn lower(
         GeneratedTag::ComponentEnd,
         |_, out| out.extend_from_slice(END.as_bytes()),
     );
-}
-
-// Finds `</x-slot...>` offsets whose innermost enclosing component tag resolves
-// to a prefix configured with `preserve_slots`. Those closing slot tags emit a
-// trailing space after `@endslot` so an immediately following structural
-// directive retains its opening marker boundary.
-fn preserved_slot_end_offsets(bytes: &[u8], config: &CompileConfig) -> HashSet<usize> {
-    let mut preserved = HashSet::new();
-    let mut stack: Vec<(String, bool)> = Vec::new();
-    let namespaces = config.tag_namespaces();
-    let mut at = 0;
-    while at < bytes.len() {
-        let Some(rel) = bytes[at..].iter().position(|&b| b == b'<') else {
-            break;
-        };
-        at += rel;
-        let closing = bytes.get(at + 1) == Some(&b'/');
-        let mut prefix_at = at + 1 + usize::from(closing);
-        while bytes.get(prefix_at).is_some_and(u8::is_ascii_whitespace) {
-            prefix_at += 1;
-        }
-        let rest = &bytes[prefix_at..];
-        let (name_start, namespace) = if rest.starts_with(b"x-") || rest.starts_with(b"x:") {
-            (prefix_at + 2, None)
-        } else if !namespaces.is_empty() && rest.first().is_some_and(u8::is_ascii_alphabetic) {
-            let ns_end = take_while(bytes, prefix_at, namespace_name_byte);
-            if bytes.get(ns_end) == Some(&b':')
-                && let Ok(ns) = std::str::from_utf8(&bytes[prefix_at..ns_end])
-                && let Some(prefix) = namespaces.get(ns)
-            {
-                (ns_end + 1, Some((ns, prefix.as_str())))
-            } else {
-                at += 1;
-                continue;
-            }
-        } else {
-            at += 1;
-            continue;
-        };
-        let name_end = take_while(bytes, name_start, component_name_byte);
-        if name_end == name_start
-            || !bytes
-                .get(name_end)
-                .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
-        {
-            at += 1;
-            continue;
-        }
-        let Ok(local) = std::str::from_utf8(&bytes[name_start..name_end]) else {
-            at += 1;
-            continue;
-        };
-        let is_slot = namespace.is_none() && (local == "slot" || local.starts_with("slot:"));
-        if is_slot {
-            if closing && let Some(end_rel) = bytes[name_end..].iter().position(|&b| b == b'>') {
-                if stack.last().is_some_and(|(_, keep)| *keep) {
-                    preserved.insert(at);
-                }
-                at = name_end + end_rel + 1;
-                continue;
-            }
-            at += 1;
-            continue;
-        }
-        let Some(end_at) = tag_end(bytes, name_end, Mode::Template) else {
-            at += 1;
-            continue;
-        };
-        let self_closing = !closing && bytes.get(end_at.wrapping_sub(1)) == Some(&b'/');
-        let attrs_end = end_at - usize::from(self_closing);
-        let attrs = &bytes[name_end..attrs_end];
-        let valid_attrs = if closing {
-            attrs.iter().all(u8::is_ascii_whitespace)
-        } else {
-            tag_shape::attributes(attrs, Mode::Template)
-        };
-        if !valid_attrs {
-            at += 1;
-            continue;
-        }
-        let (close_key, canonical_name) = match namespace {
-            Some((ns, prefix)) => (format!("{ns}:{local}"), format!("{prefix}-{local}")),
-            None => (format!("x:{local}"), local.to_owned()),
-        };
-        if !closing && !self_closing {
-            stack.push((close_key, config.preserves_slots(&canonical_name)));
-        } else if closing && let Some(pos) = stack.iter().rposition(|(key, _)| *key == close_key) {
-            stack.truncate(pos);
-        }
-        at = end_at + 1;
-    }
-    preserved
 }
 
 fn pass(
