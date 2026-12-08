@@ -28,7 +28,7 @@ pub(crate) use attributes::{
     bind_attribute_bags_infallible, is_native_attribute_bag_method,
     is_reserved_attribute_bag_method, is_unbound_attribute_bag,
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "check"))]
 pub(crate) use attributes::{NATIVE_ATTRIBUTE_BAG_METHODS, UNIVERSAL_EVALUATOR_METHODS};
 use attributes::{attribute_name, value_from_attribute};
 

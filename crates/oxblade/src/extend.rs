@@ -5,10 +5,12 @@ mod data;
 mod source;
 pub(crate) mod structural;
 pub use bag_methods::{AttributeBagMethod, AttributeBagMethodContext};
+#[cfg(feature = "structural")]
+pub use structural::StructuralInstrumentation;
 pub use structural::{
     AttributeQuote, LoopLeave, LoopPhase, MountSelection, MountSite, ObservedAttribute,
-    StructuralEvent, StructuralFrame, StructuralFrameState, StructuralFrames,
-    StructuralInstrumentation, StructuralLoop, StructuralRender,
+    StructuralEvent, StructuralFrame, StructuralFrameState, StructuralFrames, StructuralLoop,
+    StructuralRender,
 };
 pub(crate) use structural::{FrameFacts, KeyConfig, MarkerConfig, OwnedAttribute};
 mod views;
@@ -83,10 +85,13 @@ impl<'a> PrecompilerContext<'a> {
 pub(crate) struct Extensions {
     pub(crate) regions: IndexMap<String, crate::region::RegionCallback>,
     pub(crate) region_views: IndexSet<Arc<str>>,
+    #[cfg(feature = "check")]
     pub(crate) region_scopes: IndexMap<String, crate::check::Scope>,
     pub(crate) function_directives: IndexMap<String, FunctionDirective>,
     pub(crate) block_directives: IndexMap<String, BlockCallback>,
+    #[cfg(feature = "check")]
     pub(crate) helper_signatures: IndexMap<String, crate::check::Signature>,
+    #[cfg(feature = "check")]
     pub(crate) directive_signatures: IndexMap<String, crate::check::Signature>,
     pub(crate) conditions: IndexMap<String, (Helper, Vec<TypeDesc>)>,
     pub(crate) legacy_conditions: IndexSet<String>,
@@ -139,6 +144,7 @@ pub(crate) enum BlockCallback {
     Lazy(LazyBlockDirective),
 }
 
+#[cfg(feature = "check")]
 fn default_block_signature() -> crate::check::Signature {
     crate::check::Signature {
         parameters: Vec::new(),
@@ -683,14 +689,22 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
 
     /// Formats a date with the engine's PHP-compatible date formatting helper.
     pub fn format_date(&self, date: &Value<'a>, format: &str) -> Result<String> {
-        let date = self.call("date", vec![date.clone()])?;
-        crate::formatting::method(
-            "format",
-            &date,
-            vec![crate::value::Arg::Value(Value::string(format.to_owned()))],
-        )
-        .ok_or_else(|| fault("date formatting is unavailable"))??
-        .display()
+        #[cfg(feature = "format")]
+        {
+            let date = self.call("date", vec![date.clone()])?;
+            crate::formatting::method(
+                "format",
+                &date,
+                vec![crate::value::Arg::Value(Value::string(format.to_owned()))],
+            )
+            .ok_or_else(|| fault("date formatting is unavailable"))??
+            .display()
+        }
+        #[cfg(not(feature = "format"))]
+        {
+            let _ = (date, format);
+            Err(fault("date formatting is unavailable"))
+        }
     }
 }
 
@@ -873,7 +887,14 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             + Sync
             + 'static,
     {
-        self.block_directive_fn_with_signature(name, end, callback, default_block_signature())
+        #[cfg(feature = "check")]
+        {
+            self.block_directive_fn_with_signature(name, end, callback, default_block_signature())
+        }
+        #[cfg(not(feature = "check"))]
+        {
+            self.register_block(name, end, BlockCallback::Eager(Arc::new(callback)))
+        }
     }
 
     /// Registers a block function directive with an explicit argument signature for the checker.
@@ -881,6 +902,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// The function writes its output directly, so the signature's return type is not used.
     /// The signature checks argument positions. Labels are metadata for the callback.
     /// Returns the same registration errors as [`Self::block_directive_fn`].
+    #[cfg(feature = "check")]
     pub fn block_directive_fn_with_signature<F>(
         self,
         name: &str,
@@ -947,13 +969,26 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
             + Sync
             + 'static,
     {
-        self.block_directive_fn_lazy_with_signature(name, end, callback, default_block_signature())
+        #[cfg(feature = "check")]
+        {
+            self.block_directive_fn_lazy_with_signature(
+                name,
+                end,
+                callback,
+                default_block_signature(),
+            )
+        }
+        #[cfg(not(feature = "check"))]
+        {
+            self.register_block(name, end, BlockCallback::Lazy(Arc::new(callback)))
+        }
     }
 
     /// Registers a lazy block function directive with an explicit argument signature.
     ///
     /// The signature is for static checking and its return type is not used.
     /// Returns the same registration errors as [`Self::block_directive_fn_lazy`].
+    #[cfg(feature = "check")]
     pub fn block_directive_fn_lazy_with_signature<F>(
         self,
         name: &str,
@@ -985,7 +1020,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         name: &str,
         end: &str,
         callback: BlockCallback,
-        signature: crate::check::Signature,
+        #[cfg(feature = "check")] signature: crate::check::Signature,
     ) -> Result<Self> {
         use crate::ast::DirectiveName::EndCustomBlock;
 
@@ -1016,6 +1051,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         extensions
             .block_directives
             .insert(name.to_owned(), callback);
+        #[cfg(feature = "check")]
         extensions
             .directive_signatures
             .insert(name.to_owned(), signature);
@@ -1050,6 +1086,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         self.0.directives.compile_config.remove_template(name);
         extensions.function_directives.shift_remove(name);
         extensions.block_directives.shift_remove(name);
+        #[cfg(feature = "check")]
         extensions.directive_signatures.shift_remove(name);
         self.0.aliases.shift_remove(name);
         Ok(())

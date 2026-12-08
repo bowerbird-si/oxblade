@@ -89,6 +89,7 @@ impl CallLimits<'_> {
         Ok(())
     }
 
+    #[cfg(feature = "format")]
     pub(crate) fn charge_entries(&mut self, entries: usize) -> Result<()> {
         let remaining = self
             .expansion
@@ -267,9 +268,17 @@ pub(crate) fn function_with_limits<'a>(
     args: Vec<Arg<'a, '_>>,
     limits: CallLimits<'_>,
 ) -> Option<Result<Value<'a>>> {
-    dispatch_function(path, args, limits, None)
+    #[cfg(feature = "format")]
+    {
+        dispatch_function(path, args, limits, None)
+    }
+    #[cfg(not(feature = "format"))]
+    {
+        dispatch_function(path, args, limits)
+    }
 }
 
+#[cfg(feature = "format")]
 pub(crate) fn function_with_clock_and_limits<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
@@ -283,13 +292,14 @@ fn dispatch_function<'a>(
     path: &str,
     args: Vec<Arg<'a, '_>>,
     limits: CallLimits<'_>,
-    clock: Option<&dyn Fn() -> jiff::ZonedDateTime>,
+    #[cfg(feature = "format")] clock: Option<&dyn Fn() -> jiff::ZonedDateTime>,
 ) -> Option<Result<Value<'a>>> {
     let path = if path == "sprintf" {
         "php::sprintf"
     } else {
         path
     };
+    #[cfg(feature = "format")]
     if path == "php::array_filter" && args.len() == 2 {
         return Some(filter_php(args, limits));
     }
@@ -299,7 +309,14 @@ fn dispatch_function<'a>(
     if path == "collect" || path.starts_with("arr::") || path.starts_with("collection::") {
         return crate::collections::function_with_limits(path, args, limits);
     }
-    crate::formatting::call(path, args, clock, limits)
+    #[cfg(feature = "format")]
+    {
+        crate::formatting::call(path, args, clock, limits)
+    }
+    #[cfg(not(feature = "format"))]
+    {
+        None
+    }
 }
 
 fn builtin_function<'a>(
@@ -424,7 +441,14 @@ fn native_method<'a>(
     {
         return crate::collections::method_with_limits(name, receiver, args, limits);
     }
-    crate::formatting::method_with_limits(name, receiver, args, limits)
+    #[cfg(feature = "format")]
+    {
+        crate::formatting::method_with_limits(name, receiver, args, limits)
+    }
+    #[cfg(not(feature = "format"))]
+    {
+        None
+    }
 }
 
 fn string_method<'a>(
@@ -628,11 +652,19 @@ fn container_method<'a>(
 
 fn safe_nl2br<'a>(value: &Value<'_>) -> Result<Value<'a>> {
     let escaped = e(string(value)?);
-    crate::formatting::function("php::nl2br", vec![Arg::Value(Value::string(escaped))])
-        .ok_or_else(|| fault("nl2br is unavailable"))?
-        .and_then(|output| output.display().map(Value::html))
+    #[cfg(feature = "format")]
+    {
+        crate::formatting::function("php::nl2br", vec![Arg::Value(Value::string(escaped))])
+            .ok_or_else(|| fault("nl2br is unavailable"))?
+            .and_then(|output| output.display().map(Value::html))
+    }
+    #[cfg(not(feature = "format"))]
+    {
+        Ok(Value::html(crate::php_compat::php::nl2br(&escaped)))
+    }
 }
 
+#[cfg(feature = "format")]
 fn filter_php<'a>(mut args: Vec<Arg<'a, '_>>, limits: CallLimits<'_>) -> Result<Value<'a>> {
     let [Arg::Value(input), Arg::Closure(callback)] = args.as_mut_slice() else {
         return Err(fault("php::array_filter expects a collection and closure"));

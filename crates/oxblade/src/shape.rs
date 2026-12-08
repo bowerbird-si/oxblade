@@ -3,6 +3,7 @@
 mod builtins;
 mod registration;
 
+#[cfg(feature = "derive")]
 pub use oxblade_macros::{Shape, Shared, View};
 pub use registration::{
     Shared, SharedRegistration, View, ViewModel, ViewRegistration, shared_models, view, view_models,

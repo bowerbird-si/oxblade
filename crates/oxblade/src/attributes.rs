@@ -987,7 +987,7 @@ fn insert_merged(
 /// `"1e3"` are positional CSS keys but remain strings when used as PHP array keys.
 /// No integer range or digit-count restriction applies.
 pub fn is_numeric_css_key(key: &str) -> bool {
-    laravel_rust_format_core::PhpNumber::from_numeric_str(key).is_some()
+    crate::php_compat::PhpNumber::from_numeric_str(key).is_some()
 }
 
 pub(crate) fn integer_key(key: &str) -> Option<i64> {

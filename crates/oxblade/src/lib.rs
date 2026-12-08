@@ -2,7 +2,10 @@
 //!
 //! Blade's markup and directives, Laravel's helpers, Rust's expressions. See `design/SPEC.md`.
 //!
-//! The template engine is available with the default Cargo features.
+//! All five opt-out Cargo features (`markdown`, `format`, `check`, `derive`, `structural`) are
+//! enabled by default. Standalone applications that only need the core template engine can set
+//! `default-features = false` and opt back into individual features such as `derive` (for
+//! `#[derive(TemplateData)]`, `#[derive(Shape)]`, `#[oxblade::methods]`, etc.).
 
 #[doc(hidden)]
 pub mod ast;
@@ -28,8 +31,10 @@ pub mod value;
 extern crate self as oxblade;
 pub use extend::MarkedHtml;
 pub use native::TemplateData;
+#[cfg(feature = "derive")]
 pub use oxblade_macros::{component, expose, methods};
 pub use shape::{Html, Shape, Shared, Text, View, view};
+#[cfg(feature = "check")]
 pub mod check;
 /// Template closures: block bodies that a package binds in the view as callable values.
 pub mod closures;
@@ -41,8 +46,10 @@ pub mod engine;
 pub mod eval;
 pub use eval::Helper;
 pub mod extend;
+#[cfg(feature = "format")]
 pub mod formatting;
 pub mod library;
+pub(crate) mod php_compat;
 #[doc(hidden)]
 pub mod render;
 pub(crate) mod restricted;

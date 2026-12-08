@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
 };
 
-use laravel_rust_format_core::str;
+use crate::php_compat::str;
 
 use super::check_bytes;
 use crate::{

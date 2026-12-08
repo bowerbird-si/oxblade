@@ -7,6 +7,7 @@ pub(crate) mod range;
 pub(crate) use loop_state::LoopState;
 mod statements;
 
+#[cfg(feature = "check")]
 pub(crate) use statements::is_mutator;
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -60,6 +61,7 @@ struct Undo<'a> {
 pub type Helper = Arc<dyn for<'a> Fn(&[Value<'a>]) -> Result<Value<'a>> + Send + Sync>;
 
 /// A shared clock used by date and number formatting helpers.
+#[cfg(feature = "format")]
 pub type Clock = Arc<dyn Fn() -> jiff::ZonedDateTime + Send + Sync>;
 
 #[derive(Default)]
@@ -73,9 +75,11 @@ pub(crate) struct Services<'a> {
     pub(crate) session: ValueMap<'a>,
     pub(crate) old_input: ValueMap<'a>,
     pub(crate) context: ValueMap<'a>,
+    #[cfg(feature = "format")]
     pub(crate) clock: Option<Clock>,
     pub(crate) translator: Option<Arc<dyn crate::translate::Translator + Send + Sync>>,
     pub(crate) locale: Option<Arc<str>>,
+    #[cfg(feature = "format")]
     pub(crate) handles: crate::formatting::php_migration::HandleArena<'a>,
 }
 
@@ -136,6 +140,7 @@ pub(crate) struct Eval<'a, 'h> {
     /// True only for the top-level evaluator created for a render; cleared in clones/closures so
     /// dropping the root evaluator deterministically clears `services.handles` even when a
     /// `PhpCollection` stores a closure that captures a cloned `Eval`.
+    #[cfg_attr(not(feature = "format"), allow(dead_code))]
     is_root: bool,
 }
 
@@ -172,6 +177,7 @@ impl<'a, 'h> Clone for Eval<'a, 'h> {
 
 impl Drop for Eval<'_, '_> {
     fn drop(&mut self) {
+        #[cfg(feature = "format")]
         if self.is_root {
             self.services.handles.clear_all();
         }
@@ -706,33 +712,36 @@ impl<'a, 'h> Eval<'a, 'h> {
         {
             return Err(fault(format!("`{name}` does not accept closure arguments")));
         }
-        let signature = &method.signature;
-        let min = signature
-            .parameters
-            .iter()
-            .rposition(|ty| !matches!(ty, crate::shape::TypeDesc::Option(_)))
-            .map_or(0, |index| index + 1);
-        let max = signature
-            .variadic
-            .is_none()
-            .then_some(signature.parameters.len());
-        if operands.len() < min || max.is_some_and(|max| operands.len() > max) {
-            return Err(fault(match max {
-                Some(max) if min == max => format!(
-                    "`{name}` expects {min} argument{}, got {}",
-                    if min == 1 { "" } else { "s" },
-                    operands.len()
-                ),
-                Some(max) => format!(
-                    "`{name}` expects {min} to {max} arguments, got {}",
-                    operands.len()
-                ),
-                None => format!(
-                    "`{name}` expects at least {min} argument{}, got {}",
-                    if min == 1 { "" } else { "s" },
-                    operands.len()
-                ),
-            }));
+        #[cfg(feature = "check")]
+        {
+            let signature = &method.signature;
+            let min = signature
+                .parameters
+                .iter()
+                .rposition(|ty| !matches!(ty, crate::shape::TypeDesc::Option(_)))
+                .map_or(0, |index| index + 1);
+            let max = signature
+                .variadic
+                .is_none()
+                .then_some(signature.parameters.len());
+            if operands.len() < min || max.is_some_and(|max| operands.len() > max) {
+                return Err(fault(match max {
+                    Some(max) if min == max => format!(
+                        "`{name}` expects {min} argument{}, got {}",
+                        if min == 1 { "" } else { "s" },
+                        operands.len()
+                    ),
+                    Some(max) => format!(
+                        "`{name}` expects {min} to {max} arguments, got {}",
+                        operands.len()
+                    ),
+                    None => format!(
+                        "`{name}` expects at least {min} argument{}, got {}",
+                        if min == 1 { "" } else { "s" },
+                        operands.len()
+                    ),
+                }));
+            }
         }
         let ctx = crate::extend::AttributeBagMethodContext::new(&self.budget);
         let mut value = (method.invoke)(bag, operands, &ctx)?;
@@ -1078,6 +1087,7 @@ impl<'a, 'h> Eval<'a, 'h> {
         if nullable && receiver.is_null() {
             return Ok(Value::Null);
         }
+        #[cfg(feature = "format")]
         if matches!(receiver, Value::Object(_))
             && let Some(result) = crate::formatting::property(name, receiver)
         {
@@ -1282,6 +1292,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                 }
                 self.check_string_method(name, &value, &operands)?;
                 let operands = Operands(operands, self.host.clone());
+                #[cfg(feature = "format")]
                 if value.php_collection().is_some() {
                     let mut closures = operands.closures();
                     if let Some(result) =
@@ -1530,12 +1541,14 @@ impl<'a, 'h> Eval<'a, 'h> {
             return Ok(Value::html(encoded));
         }
         let operands = Operands(values, self.host.clone());
+        #[cfg(feature = "format")]
         let first_is_php_collection = operands
             .0
             .first()
             .is_some_and(|v| v.php_collection().is_some());
         let mut closures = operands.closures();
         let args = operands.borrow(&mut closures, self.call_limits())?;
+        #[cfg(feature = "format")]
         if let Some(php_name) = name.strip_prefix("php::")
             && let Some(result) = crate::formatting::php_migration::collect_with_arena(
                 php_name,
@@ -1546,13 +1559,17 @@ impl<'a, 'h> Eval<'a, 'h> {
         {
             return result;
         }
+        #[cfg(feature = "format")]
         let result = if let Some(clock) = &self.services.clock {
             library::function_with_clock_and_limits(name, args, clock.as_ref(), self.call_limits())
         } else {
             library::function_with_limits(name, args, self.call_limits())
         };
+        #[cfg(not(feature = "format"))]
+        let result = library::function_with_limits(name, args, self.call_limits());
         if let Some(result) = result {
             let value = result?;
+            #[cfg(feature = "format")]
             if first_is_php_collection
                 && matches!(
                     name,
@@ -1860,10 +1877,12 @@ pub(crate) fn lookup_index<'a>(
             .map(Value::Json),
         Value::Json(serde_json::Value::Object(_)) => receiver.field(&key(index)?),
         Value::Object(object) if !receiver.is_marked_html() => {
+            #[cfg(feature = "format")]
             if let Some(handle) = receiver.php_collection() {
-                let k = crate::formatting::php_migration::array_key_pub(index)?;
-                handle.get_key(&k, limits)?
-            } else if let Some(len) = object.native_seq_len() {
+                let k = crate::php_compat::array_key(index)?;
+                return handle.get_key(&k, limits);
+            }
+            if let Some(len) = object.native_seq_len() {
                 usize::try_from(integer(index)?)
                     .ok()
                     .filter(|&i| i < len)

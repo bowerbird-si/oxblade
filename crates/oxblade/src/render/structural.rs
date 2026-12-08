@@ -317,6 +317,7 @@ fn key_echo(
 ) -> Result<()> {
     use serde_json::Value as Json;
 
+    #[cfg(feature = "format")]
     if value.php_collection().is_some() && kind != crate::ast::EchoKind::Raw {
         let encoded = Value::string(value.display_with_limits(limits)?);
         return echo_value(
@@ -330,17 +331,19 @@ fn key_echo(
             },
         );
     }
+    #[cfg(not(feature = "format"))]
+    let _ = limits;
     match value {
         Value::Bool(value) | Value::Json(Json::Bool(value)) => {
             append(if *value { "1" } else { "" })
         }
         Value::Int(value) => append_number(value, append),
-        Value::Float(value) => append(&laravel_rust_format_core::php::echo(*value)),
+        Value::Float(value) => append(&crate::php_compat::php::echo(*value)),
         Value::Json(Json::Number(number)) => {
             if let Some(value) = number.as_i64() {
                 append_number(value, append)
             } else {
-                append(&laravel_rust_format_core::php::echo(
+                append(&crate::php_compat::php::echo(
                     number.as_f64().unwrap_or(f64::INFINITY),
                 ))
             }

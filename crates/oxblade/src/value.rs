@@ -76,6 +76,7 @@ pub trait Object<'a>: Debug {
     }
 
     /// The render-local PHP collection handle this object is, when created by `php::collect`.
+    #[cfg(feature = "format")]
     #[doc(hidden)]
     fn php_collection(&self) -> Option<&crate::formatting::php_migration::PhpCollection<'a>> {
         None
@@ -428,6 +429,7 @@ impl Value<'_> {
                 Ok(())
             }
             Self::Json(serde_json::Value::Array(items)) => budget.charge_work(items.len()),
+            #[cfg(feature = "format")]
             Self::Object(object) if object.php_collection().is_some() => {
                 if let Some(handle) = object.php_collection() {
                     handle.charge_entries_work(budget)?;
@@ -725,6 +727,7 @@ impl<'a> Value<'a> {
             .is_some_and(|any| any.is::<crate::render::marked::MarkedHtmlObject>()))
     }
 
+    #[cfg(feature = "format")]
     pub(crate) fn php_collection(
         &self,
     ) -> Option<&crate::formatting::php_migration::PhpCollection<'a>> {
@@ -750,6 +753,7 @@ impl<'a> Value<'a> {
         &self,
         limits: crate::library::CallLimits<'_>,
     ) -> crate::error::Result<String> {
+        #[cfg(feature = "format")]
         if self.php_collection().is_some() {
             return crate::formatting::php_migration::PhpCollection::display_with_limits(
                 self,
@@ -757,6 +761,8 @@ impl<'a> Value<'a> {
                 limits,
             );
         }
+        #[cfg(not(feature = "format"))]
+        let _ = limits;
         self.display()
     }
 
@@ -1452,8 +1458,15 @@ where
     'v: 'a,
 {
     fn identity(&self) -> Option<usize> {
-        self.php_collection()
-            .map(crate::formatting::php_migration::PhpCollection::identity)
+        #[cfg(feature = "format")]
+        {
+            self.php_collection()
+                .map(crate::formatting::php_migration::PhpCollection::identity)
+        }
+        #[cfg(not(feature = "format"))]
+        {
+            None
+        }
     }
 
     fn into_step(
@@ -1519,11 +1532,9 @@ where
                 let entries = fields
                     .into_iter()
                     .map(|(k, v)| {
-                        let key = match laravel_rust_format_core::php::PhpKeyRef::from_string(&k) {
-                            laravel_rust_format_core::php::PhpKeyRef::Int(n) => {
-                                OwnedArrayKey::Integer(n)
-                            }
-                            laravel_rust_format_core::php::PhpKeyRef::String(s) => {
+                        let key = match crate::php_compat::php::PhpKeyRef::from_string(&k) {
+                            crate::php_compat::php::PhpKeyRef::Int(n) => OwnedArrayKey::Integer(n),
+                            crate::php_compat::php::PhpKeyRef::String(s) => {
                                 OwnedArrayKey::String(s.as_bytes().to_vec())
                             }
                         };
@@ -1572,6 +1583,7 @@ where
                 if let Some(error) = object.json_error() {
                     return Err(map_json_error(&error));
                 }
+                #[cfg(feature = "format")]
                 if let Some(handle) = object.php_collection() {
                     if at_max_depth {
                         return Err(EncodeError::Depth);
@@ -1900,6 +1912,7 @@ impl crate::encode::JsonValue for Value<'_> {
     }
 
     fn json_identity(&self) -> usize {
+        #[cfg(feature = "format")]
         if let Some(handle) = self.php_collection() {
             return handle.identity();
         }
@@ -1936,22 +1949,29 @@ impl crate::encode::JsonValue for Value<'_> {
                 (force_object, boxed)
             }));
         }
-        let handle = self.php_collection()?;
-        Some(
-            handle
-                .snapshot_for_json(max_entries, max_output)
-                .map(|items| {
-                    let boxed = items
-                        .into_iter()
-                        .map(|(k, v)| {
-                            (
-                                k,
-                                Box::new(v) as Box<dyn crate::encode::OwnedJsonNode<'a> + 'a>,
-                            )
-                        })
-                        .collect();
-                    (false, boxed)
-                }),
-        )
+        #[cfg(feature = "format")]
+        {
+            let handle = self.php_collection()?;
+            Some(
+                handle
+                    .snapshot_for_json(max_entries, max_output)
+                    .map(|items| {
+                        let boxed = items
+                            .into_iter()
+                            .map(|(k, v)| {
+                                (
+                                    k,
+                                    Box::new(v) as Box<dyn crate::encode::OwnedJsonNode<'a> + 'a>,
+                                )
+                            })
+                            .collect();
+                        (false, boxed)
+                    }),
+            )
+        }
+        #[cfg(not(feature = "format"))]
+        {
+            None
+        }
     }
 }

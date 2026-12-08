@@ -303,8 +303,45 @@ In 0.3.x, `oxblade` compiles its full default feature set in one crate: Markdown
 rendering (`comrak`), static PCRE2 (`pcre2-sys`) and `regex`, timezone data
 (`jiff`), CLDR locale and formatting helpers (`laravel-rust-format-core`), and
 the static checker (`oxblade::check`). That accounts for the 92.51 s clean build
-and 12.3 MiB stripped binary and directly motivates the crate and feature split
-planned for 0.4.0.
+and 12.3 MiB stripped binary and directly motivates the feature split in 0.5.0.
+
+## Feature split and zero-copy struct access (0.5.0)
+
+### Zero-copy `TemplateData` / `Environment::render_data`
+
+Measured on 2026-12-08 on the same AMD Ryzen 5 3600 host (`rustc 1.100.0`) with
+`benches/comparison` (`engines`, `struct_to_html_1000`, 1,000-row Rust `Page` struct
+with HTML escaping):
+
+| Engine / path | Median (µs) | vs `oxblade` JSON |
+| --- | ---: | ---: |
+| `oxblade_native` (`#[derive(TemplateData)]` + `render_data`) | 227.785 | 2.38× faster |
+| `minijinja` 3.1 (`Value::from(Serde(&page))`) | 423.457 | 1.28× faster |
+| `oxblade` (`serde_json::to_value`) | 541.581 | 1.00× |
+| `rustblade_runtime` 0.5 (`RustBlade::render`) | 600.368 | 0.90× |
+
+### Opt-out Cargo features (`measure_build.sh`)
+
+Measured on 2026-12-08 on the same host (`JOBS=2 benches/comparison/measure_build.sh`,
+`cargo build --release -j 2 --offline`, `CARGO_INCREMENTAL=0`, `PCRE2_SYS_STATIC=1`):
+
+| Engine | Clean build (`-j 2`) | Template edit rebuild | Unstripped binary | Stripped binary |
+| --- | ---: | ---: | ---: | ---: |
+| `oxblade` (default features) | 86.76 s | 0.00 s | 16,651.3 KiB | 12,899.6 KiB |
+| `oxblade_minimal` (`default-features = false`) | 32.13 s | 0.00 s | 4,627.9 KiB | 3,630.8 KiB |
+| `oxblade_minimal_derive` (`default-features = false, features = ["derive"]`) | 35.54 s | 0.00 s | 4,642.7 KiB | 3,630.7 KiB |
+| `minijinja` 3.1 | 14.49 s | 0.00 s | 2,347.8 KiB | 1,705.3 KiB |
+| `rustblade_runtime` 0.5 | 9.86 s | 0.00 s | 1,381.3 KiB | 1,076.2 KiB |
+| `rustblade_compiled` 0.5 | 10.39 s | 0.19 s | 515.3 KiB | 378.9 KiB |
+| `askama` 0.16 | 7.64 s | 0.20 s | 443.6 KiB | 335.8 KiB |
+| `sailfish` 0.11 | 5.95 s | 0.18 s | 450.1 KiB | 342.4 KiB |
+
+Disabling the five opt-out features (`markdown`, `format`, `check`, `derive`, `structural`)
+cuts the standalone clean release build by 63% (86.76 s → 32.13 s) and the stripped binary
+by 72% (12.6 MiB → 3.55 MiB) while keeping full runtime template rendering, layouts,
+components, slots, collections, translations, and zero-copy `TemplateData` support. Adding
+only `features = ["derive"]` enables `#[derive(TemplateData)]` and `Environment::render_data`
+with no stripped binary-size overhead (3,630.7 KiB).
 
 ### Reproduce multi-engine comparison
 

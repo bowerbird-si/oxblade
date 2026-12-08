@@ -270,6 +270,7 @@ pub(super) fn get_key<'a>(
     limits: CallLimits<'_>,
 ) -> Result<Option<Value<'a>>> {
     limits.charge_work(1 + key.len())?;
+    #[cfg(feature = "format")]
     if let Some(handle) = value.php_collection() {
         return handle.get_key(key, limits);
     }
@@ -388,6 +389,7 @@ pub(crate) fn data_get<'a>(
     CompiledPath::compile(path).get(value, depth, limits)
 }
 
+#[cfg(feature = "format")]
 pub(crate) fn data_get_segments<'a>(
     value: &Value<'a>,
     path: &[&str],
@@ -413,13 +415,24 @@ fn data_get_path<'a>(
     ) -> Result<Option<Value<'a>>> {
         let mut current = Cow::Borrowed(value);
         for (i, segment) in path.iter().enumerate() {
+            let is_php_collection = |v: &Value<'a>| -> bool {
+                #[cfg(feature = "format")]
+                {
+                    v.php_collection().is_some()
+                }
+                #[cfg(not(feature = "format"))]
+                {
+                    let _ = v;
+                    false
+                }
+            };
             let next = match *segment {
-                "*" if is_collection(&current) || current.php_collection().is_some() => {
+                "*" if is_collection(&current) || is_php_collection(&current) => {
                     let depth = depth.checked_sub(1).ok_or_else(data_depth_error)?;
                     let rest = &path[i + 1..];
                     let flatten = rest.contains(&"*");
                     let mut found = Vec::new();
-                    let children = if current.php_collection().is_some() {
+                    let children = if is_php_collection(&current) {
                         if let Some(budget) = limits.work {
                             current.charge_entries_work(budget)?;
                         }
@@ -445,7 +458,7 @@ fn data_get_path<'a>(
                                 return Err(crate::value::expansion_error());
                             }
                             found.extend(items);
-                        } else if hit.php_collection().is_some() {
+                        } else if is_php_collection(&hit) {
                             if let Some(budget) = limits.work {
                                 hit.charge_entries_work(budget)?;
                             }
@@ -462,12 +475,13 @@ fn data_get_path<'a>(
                 "{first}" | "{last}"
                     if strict_endpoints
                         && !is_collection(&current)
-                        && current.php_collection().is_none() =>
+                        && !is_php_collection(&current) =>
                 {
                     // Laravel's Arr::from rejects a scalar when resolving
                     // these selectors, even when a default was supplied.
                     return Err(error("data_get endpoint selectors require an array"));
                 }
+                #[cfg(feature = "format")]
                 "{first}" | "{last}" if current.php_collection().is_some() => {
                     let Some(handle) = current.php_collection() else {
                         unreachable!()

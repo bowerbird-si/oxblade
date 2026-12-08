@@ -587,8 +587,10 @@ impl<'e, 'a: 'e, L: Loader> crate::closures::ClosureHost<'a> for ClosureBodyHost
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "structural")]
+    use crate::engine::{Limits, RenderBudget};
     use crate::{
-        engine::{Environment, Limits, RenderBudget, RequestContext},
+        engine::{Environment, RequestContext},
         loader::MemoryLoader,
         region::Registration,
     };
@@ -635,6 +637,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "structural")]
     #[test]
     fn selected_response_uses_the_owning_programs_mount_sequence() -> Result<()> {
         use crate::extend::{
@@ -703,6 +706,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "structural")]
     #[test]
     fn reminted_regions_match_root_loop_boundaries_and_key_frames() -> Result<()> {
         use crate::{

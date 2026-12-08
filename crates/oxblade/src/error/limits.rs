@@ -48,6 +48,7 @@ macro_rules! limit_diagnostics {
                 }
             }
 
+            #[cfg(feature = "format")]
             pub(crate) fn from_pcre_message(message: &str) -> Option<Self> {
                 match message {
                     $($pcre_message => Some(Self::$pcre),)*

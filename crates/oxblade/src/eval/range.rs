@@ -1,4 +1,4 @@
-use laravel_rust_format_core::PhpNumber;
+use crate::php_compat::PhpNumber;
 
 use crate::{
     error::Result,
@@ -80,6 +80,7 @@ fn cut(number: PhpNumber, strict: bool) -> i128 {
 }
 
 /// Descending integer range with an exclusive comparison against its lower bound.
+#[cfg(feature = "format")]
 pub(crate) fn descending<'a>(start: PhpNumber, lower: PhpNumber) -> Value<'a> {
     Value::object(Range::half_open(cut(lower, true), cut(start, true)).reverse())
 }

@@ -5,14 +5,19 @@ use std::{
 
 use crate::{
     attributes::AttributeValue,
+    loader::{MarkerComponent, MarkerComponents},
+    span::Span,
+};
+#[cfg(feature = "structural")]
+use crate::{
     engine::EnvironmentBuilder,
     error::{Error, ErrorKind, Result},
-    loader::{Loader, MarkerComponent, MarkerComponents},
+    loader::Loader,
     region::Registration,
-    span::Span,
 };
 
 /// Compile-time registration for opt-in structural instrumentation.
+#[cfg(feature = "structural")]
 #[derive(Clone, Debug)]
 pub struct StructuralInstrumentation {
     identity: Registration,
@@ -20,6 +25,7 @@ pub struct StructuralInstrumentation {
     selection: Option<MountSelection>,
 }
 
+#[cfg(feature = "structural")]
 impl StructuralInstrumentation {
     /// Starts a registration with a stable compiler extension identity.
     pub fn new(identity: Registration) -> Self {
@@ -187,6 +193,7 @@ fn hash_components(
     }
 }
 
+#[cfg(feature = "structural")]
 impl<L: Loader> EnvironmentBuilder<L> {
     /// Installs the structural compiler extension.
     ///
@@ -267,6 +274,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
     }
 }
 
+#[cfg(feature = "structural")]
 fn directive_selector(name: &str) -> bool {
     let word = |part: &str| !part.is_empty() && part.bytes().all(crate::lexer::word);
     name.split_once("::")

@@ -6,7 +6,9 @@ mod regions;
 mod slots;
 pub(crate) mod structural;
 
-pub(crate) use regions::{RegionProgram, Regions, reject_view_state};
+#[cfg(feature = "check")]
+pub(crate) use regions::reject_view_state;
+pub(crate) use regions::{RegionProgram, Regions};
 
 pub(crate) mod read_only;
 

@@ -213,6 +213,7 @@ pub(crate) fn opens(name: &D, args: bool) -> bool {
     ) || (*name == Empty && args)
 }
 
+#[cfg(feature = "structural")]
 pub(crate) fn closer(name: &D) -> bool {
     use D::*;
     matches!(
@@ -252,6 +253,7 @@ pub(crate) enum CloseTail {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "structural"), allow(dead_code))]
 pub(crate) enum MarkerKind {
     Open,
     Close,
@@ -613,7 +615,7 @@ impl<'a> Planner<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "structural"))]
 mod tests {
     use std::sync::Arc;
 
@@ -682,6 +684,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "structural", feature = "derive"))]
 #[path = "structural/native_batch.rs"]
 mod batch;

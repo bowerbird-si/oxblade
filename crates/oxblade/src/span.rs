@@ -159,6 +159,7 @@ impl SourceMap {
 
     /// Returns exact authored text only. Approximate spans can locate a diagnostic but
     /// cannot safely be used as edits.
+    #[cfg(feature = "check")]
     pub(crate) fn authored_text(&self, span: Span) -> Option<&str> {
         let file = self.files.get(span.file.0 as usize)?;
         if span.end > file.authored_end? {
@@ -185,6 +186,7 @@ impl SourceMap {
         span.slice(&file.text)
     }
 
+    #[cfg(feature = "check")]
     pub(crate) fn rewritten_field_name(&self, field: Span, receiver: Span) -> Option<Span> {
         self.files
             .get(field.file.0 as usize)?

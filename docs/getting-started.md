@@ -51,11 +51,22 @@ fn main() -> oxblade::error::Result<()> {
 The [quick start](../crates/oxblade/examples/quickstart.rs) shows a layout, a loop and a component in
 one runnable program.
 
-Markdown helpers are enabled by default. If a standalone app does not use them, set
-`oxblade = { version = "0.4", default-features = false }` to omit the Markdown parser.
-Without the `markdown` feature, `str::markdown`, `str::inline_markdown` and their string methods
-are unavailable to both the renderer and the checker. A dependency that enables oxblade's default
-features can still bring them in.
+Five Cargo features are enabled by default:
+
+- `derive` — proc-macro re-exports (`#[derive(TemplateData)]`, `#[derive(Shape)]`, `#[derive(View)]`, `#[derive(Shared)]`, `#[oxblade::component]`, `#[oxblade::expose]`, `#[oxblade::methods]`).
+- `format` — string, number, date/Carbon, and PHP migration helpers (`oxblade::formatting`, `Clock`, `EnvironmentBuilder::clock`).
+- `markdown` — Markdown rendering (`str::markdown`, `str::inline_markdown`; implies `format`).
+- `check` — static template checker (`oxblade::check`, `Environment::configure_checker`, `Environment::register_method_types`).
+- `structural` — Livewire-style structural marker and smart-key instrumentation (`EnvironmentBuilder::structural_instrumentation`, `StructuralInstrumentation`).
+
+If a standalone app only needs the core template renderer (layouts, components, slots, loops, escaping, translations, collections, and `@json`/`@js`), disable defaults to cut clean compile time and release binary size:
+
+```toml
+[dependencies]
+oxblade = { version = "0.5", default-features = false, features = ["derive"] }
+```
+
+Without `markdown`, `str::markdown`, `str::inline_markdown`, and their string methods are unavailable to both the renderer and the checker. A dependency that enables oxblade's default features can still bring them in.
 
 ## Use it in a Laravel for Rust app
 

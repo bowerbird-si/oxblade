@@ -368,24 +368,33 @@ fn update_through_handle<'a>(
     limits: &mut super::library::CallLimits<'_>,
     change: impl FnOnce(Option<&Value<'a>>) -> Result<Value<'a>>,
 ) -> Result<bool> {
-    let mut current = std::borrow::Cow::Borrowed(root);
-    for (pos, index) in keys.iter().enumerate() {
-        if let Some(handle) = current.php_collection() {
-            let php_keys = collect_php_keys(&keys[pos..], *limits)?;
-            handle.update_path(&php_keys, limits, change)?;
-            return Ok(true);
-        }
-        let next = match lookup_index(&current, index, *limits) {
-            Ok(Some(next)) => next,
-            Ok(None) => return Ok(false),
-            Err(error) if error.kind != crate::error::ErrorKind::Limit => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        current = std::borrow::Cow::Owned(next);
+    #[cfg(not(feature = "format"))]
+    {
+        let _ = (root, keys, limits, change);
+        Ok(false)
     }
-    Ok(false)
+    #[cfg(feature = "format")]
+    {
+        let mut current = std::borrow::Cow::Borrowed(root);
+        for (pos, index) in keys.iter().enumerate() {
+            if let Some(handle) = current.php_collection() {
+                let php_keys = collect_php_keys(&keys[pos..], *limits)?;
+                handle.update_path(&php_keys, limits, change)?;
+                return Ok(true);
+            }
+            let next = match lookup_index(&current, index, *limits) {
+                Ok(Some(next)) => next,
+                Ok(None) => return Ok(false),
+                Err(error) if error.kind != crate::error::ErrorKind::Limit => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            current = std::borrow::Cow::Owned(next);
+        }
+        Ok(false)
+    }
 }
 
+#[cfg(feature = "format")]
 fn collect_php_keys(
     keys: &[Value<'_>],
     limits: super::library::CallLimits<'_>,
@@ -394,7 +403,7 @@ fn collect_php_keys(
     for key in keys {
         limits.charge_text(key)?;
         limits.charge_copy(key)?;
-        out.push(crate::formatting::php_migration::array_key_pub(key)?);
+        out.push(crate::php_compat::array_key(key)?);
     }
     Ok(out)
 }
@@ -430,11 +439,19 @@ fn replace<'a>(
         return change(value);
     };
     let value = value.ok_or_else(|| fault("assignment target does not exist"))?;
+    #[cfg(feature = "format")]
     let mut limits = super::library::CallLimits {
         expansion: limit,
         work: Some(budget),
         ..Default::default()
     };
+    #[cfg(not(feature = "format"))]
+    let limits = super::library::CallLimits {
+        expansion: limit,
+        work: Some(budget),
+        ..Default::default()
+    };
+    #[cfg(feature = "format")]
     if let Some(handle) = value.php_collection() {
         let php_keys = collect_php_keys(keys, limits)?;
         handle.update_path(&php_keys, &mut limits, change)?;

@@ -23,8 +23,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use crate::php_compat::{PhpNumber, php};
 use indexmap::IndexMap;
-use laravel_rust_format_core::{PhpNumber, php};
 use serde_json::Value;
 
 use crate::{

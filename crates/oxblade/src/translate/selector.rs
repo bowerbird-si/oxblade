@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use laravel_rust_format_core::{PhpNumber, php};
+use crate::php_compat::{PhpNumber, php};
 
 use super::Number;
 

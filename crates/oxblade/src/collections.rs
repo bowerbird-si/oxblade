@@ -39,7 +39,9 @@ mod support;
 mod transform;
 
 use support::Args;
-pub(crate) use support::{data_get, data_get_segments, equal_collection, is_collection, size};
+#[cfg(feature = "format")]
+pub(crate) use support::{data_get, data_get_segments};
+pub(crate) use support::{equal_collection, is_collection, size};
 
 /// Dispatches a collection method for a list, map, or borrowed JSON collection.
 ///
@@ -292,6 +294,7 @@ pub fn function<'a>(name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'
     function_with_limits(name, args, CallLimits::default())
 }
 
+#[cfg(feature = "check")]
 pub(crate) fn array_arity(name: &str) -> Option<(usize, usize)> {
     arrays::array_arity(name)
 }

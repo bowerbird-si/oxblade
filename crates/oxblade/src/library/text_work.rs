@@ -135,6 +135,7 @@ impl<'s, 'b> Search<'s, 'b> {
         }
     }
 
+    #[cfg(feature = "format")]
     pub(crate) fn find_bytes(&self, bytes: &[u8]) -> Result<Option<usize>> {
         self.walk(bytes.iter().copied(), bytes.len())
     }
@@ -189,6 +190,7 @@ pub(crate) fn find(text: &str, needle: &str, limits: CallLimits<'_>) -> Result<O
     Search::new(needle, false, limits)?.find(text)
 }
 
+#[cfg(feature = "format")]
 pub(crate) fn rfind(text: &str, needle: &str, limits: CallLimits<'_>) -> Result<Option<usize>> {
     if needle.len() > text.len() {
         return Ok(None);

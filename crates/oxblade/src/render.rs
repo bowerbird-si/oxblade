@@ -1670,6 +1670,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             out.text.push_str(content);
             return Ok(());
         }
+        #[cfg(feature = "format")]
         if value.php_collection().is_some() && kind != EchoKind::Raw {
             let limits = crate::library::CallLimits {
                 output: self.budget.remaining_output(),
@@ -1788,6 +1789,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 .update(|state| state.mark_explicit_once(key, &self.budget));
         }
         let value = eval.eval(expr)?;
+        #[cfg(feature = "format")]
         if value.php_collection().is_some() {
             let key = value.display_with_limits(eval.call_limits())?;
             return self

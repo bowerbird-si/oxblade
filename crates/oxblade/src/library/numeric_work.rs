@@ -1,6 +1,6 @@
 use crate::{error::Result, library::CallLimits};
 
-use laravel_rust_format_core::PhpNumber;
+use crate::php_compat::PhpNumber;
 
 // Meter the lexical boundary before handing conversion and PHP overflow rules
 // to the formatter. Prefix casts do not inspect the unparsed suffix.

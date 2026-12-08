@@ -93,7 +93,7 @@ measure_engine() {
         fi
     fi
 
-    printf "| %-18s | %8s s | %8s s | %9s KiB | %9s KiB |\n" \
+    printf "| %-22s | %8s s | %8s s | %9s KiB | %9s KiB |\n" \
         "$engine" "$clean_s" "$edit_s" "$(fmt_kib "$raw_bytes")" "$(fmt_kib "$strip_bytes")"
 
     rm -rf "$target"
@@ -127,6 +127,69 @@ fn main() {
     let mut map = ValueMap::new();
     map.insert("rows".into(), Value::Json(&json["rows"]));
     let out = env.render("main", map).unwrap();
+    println!("{}", &out[out.len().saturating_sub(64)..]);
+}
+EOF
+
+# 1b. oxblade_minimal (default-features = false)
+mkdir -p "$WORK/oxblade_minimal/src"
+cat > "$WORK/oxblade_minimal/Cargo.toml" <<EOF
+[package]
+name = "bench-oxblade-minimal"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+oxblade = { path = "$OXBLADE_CRATE", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+EOF
+cat > "$WORK/oxblade_minimal/src/main.rs" <<'EOF'
+use oxblade::{engine::Environment, loader::MemoryLoader, value::{Value, ValueMap}};
+use serde::Serialize;
+
+#[derive(Serialize)]
+struct Row { name: String, rank: usize }
+
+fn main() {
+    let rows: Vec<Row> = (0..1000).rev().map(|rank| Row { name: format!("City <{rank}> & region"), rank }).collect();
+    let json = serde_json::json!({ "rows": rows });
+    let loader = MemoryLoader::new().view("main", "@foreach(row in rows)<li>{{ row.name }}:{{ row.rank }}</li>@endforeach");
+    let env = Environment::builder(loader).build();
+    let mut map = ValueMap::new();
+    map.insert("rows".into(), Value::Json(&json["rows"]));
+    let out = env.render("main", map).unwrap();
+    println!("{}", &out[out.len().saturating_sub(64)..]);
+}
+EOF
+
+# 1c. oxblade_minimal_derive (default-features = false, features = ["derive"] with render_data)
+mkdir -p "$WORK/oxblade_minimal_derive/src"
+cat > "$WORK/oxblade_minimal_derive/Cargo.toml" <<EOF
+[package]
+name = "bench-oxblade-minimal-derive"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+oxblade = { path = "$OXBLADE_CRATE", default-features = false, features = ["derive"] }
+EOF
+cat > "$WORK/oxblade_minimal_derive/src/main.rs" <<'EOF'
+use oxblade::{TemplateData, engine::Environment, loader::MemoryLoader};
+
+#[derive(TemplateData)]
+struct Page { rows: Vec<Row> }
+
+#[derive(TemplateData)]
+struct Row { name: String, rank: usize }
+
+fn main() {
+    let page = Page {
+        rows: (0..1000).rev().map(|rank| Row { name: format!("City <{rank}> & region"), rank }).collect(),
+    };
+    let loader = MemoryLoader::new().view("main", "@foreach(row in rows)<li>{{ row.name }}:{{ row.rank }}</li>@endforeach");
+    let env = Environment::builder(loader).build();
+    let out = env.render_data("main", &page).unwrap();
     println!("{}", &out[out.len().saturating_sub(64)..]);
 }
 EOF
@@ -277,11 +340,13 @@ fn main() {
 }
 EOF
 
-echo "| Engine             | Clean build | Template edit | Unstripped    | Stripped      |"
-echo "| ---                |        ---: |          ---: |          ---: |          ---: |"
-measure_engine oxblade            runtime  ""
-measure_engine minijinja          runtime  ""
-measure_engine rustblade_runtime  runtime  ""
-measure_engine rustblade_compiled compiled "resources/views/loop.blade.rs"
-measure_engine askama             compiled "templates/loop.html"
-measure_engine sailfish           compiled "templates/loop.stpl"
+echo "| Engine                 | Clean build | Template edit | Unstripped    | Stripped      |"
+echo "| ---                    |        ---: |          ---: |          ---: |          ---: |"
+measure_engine oxblade                runtime  ""
+measure_engine oxblade_minimal        runtime  ""
+measure_engine oxblade_minimal_derive runtime  ""
+measure_engine minijinja              runtime  ""
+measure_engine rustblade_runtime      runtime  ""
+measure_engine rustblade_compiled     compiled "resources/views/loop.blade.rs"
+measure_engine askama                 compiled "templates/loop.html"
+measure_engine sailfish               compiled "templates/loop.stpl"

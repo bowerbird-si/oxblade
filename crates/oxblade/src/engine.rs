@@ -1185,6 +1185,7 @@ pub struct Environment<L> {
     pub(crate) anonymous_component_namespaces: indexmap::IndexMap<String, String>,
     pub(crate) component_services: ComponentServices,
     pub(crate) methods: Arc<Vec<MethodRegistration>>,
+    #[cfg(feature = "format")]
     pub(crate) clock: Option<crate::eval::Clock>,
     translator: Option<Arc<dyn Translator + Send + Sync>>,
 }
@@ -1210,6 +1211,7 @@ impl<L: Loader> Environment<L> {
             anonymous_component_namespaces: Default::default(),
             component_services: Default::default(),
             methods: Arc::default(),
+            #[cfg(feature = "format")]
             clock: None,
             translator: None,
         })
@@ -1336,6 +1338,8 @@ impl<L: Loader> Environment<L> {
     /// or map at the root is an error, since a view's data is a set of named values.
     ///
     /// ```
+    /// # #[cfg(feature = "derive")]
+    /// # {
     /// use oxblade::{TemplateData, engine::Environment, loader::MemoryLoader};
     ///
     /// #[derive(TemplateData)]
@@ -1346,6 +1350,7 @@ impl<L: Loader> Environment<L> {
     /// let env = Environment::builder(MemoryLoader::new().view("hello", "Hello, {{ name }}!")).build();
     /// let html = env.render_data("hello", &Greeting { name: "<Ada>" }).unwrap();
     /// assert_eq!(html, "Hello, &lt;Ada&gt;!");
+    /// # }
     /// ```
     pub fn render_data<T: crate::TemplateData + ?Sized>(
         &self,
@@ -1574,9 +1579,11 @@ impl<L: Loader> Environment<L> {
             session: request.session.clone(),
             old_input: request.old_input.clone(),
             context: request.context.clone(),
+            #[cfg(feature = "format")]
             clock: self.clock.clone(),
             translator: self.translator.clone(),
             locale: request.locale.as_deref().map(Arc::from),
+            #[cfg(feature = "format")]
             handles: Default::default(),
         };
         Eval::configured(
@@ -1688,6 +1695,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Registers a custom function.
     pub fn helper(mut self, name: impl Into<String>, helper: Helper) -> Self {
         let name = name.into();
+        #[cfg(feature = "check")]
         if self.0.extensions.helper_signatures.contains_key(&name) {
             Arc::make_mut(&mut self.0.extensions)
                 .helper_signatures
@@ -1904,6 +1912,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
     }
 
     /// Uses an application-supplied clock for date helpers.
+    #[cfg(feature = "format")]
     pub fn clock(mut self, clock: crate::eval::Clock) -> Self {
         self.0.clock = Some(clock);
         self
@@ -1937,6 +1946,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
         env.component_services
             .clone_from(&source.component_services);
         env.methods.clone_from(&source.methods);
+        #[cfg(feature = "format")]
         if source.clock.is_some() {
             env.clock.clone_from(&source.clock);
         }

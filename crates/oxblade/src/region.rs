@@ -816,6 +816,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Declares the fields a region's package scope and prologue supply to static checking.
     ///
     /// This is the complete body scope, with no caller bindings inherited by the checker.
+    #[cfg(feature = "check")]
     pub fn region_scope(mut self, kind: impl Into<String>, scope: crate::check::Scope) -> Self {
         Arc::make_mut(&mut self.0.extensions)
             .region_scopes
@@ -832,6 +833,7 @@ impl<L: Loader> Environment<L> {
     }
 
     /// Returns the declared scope and overlay types for one registered region kind.
+    #[cfg(feature = "check")]
     pub fn region_scope(&self, kind: &str) -> Option<&crate::check::Scope> {
         self.extensions.region_scopes.get(kind)
     }

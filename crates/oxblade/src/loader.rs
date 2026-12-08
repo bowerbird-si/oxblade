@@ -242,6 +242,7 @@ impl CompileConfig {
         }
     }
 
+    #[cfg(feature = "structural")]
     pub(crate) fn structural_components(
         &self,
     ) -> Option<(&MarkerComponents, &BTreeMap<String, String>)> {
@@ -265,6 +266,7 @@ impl CompileConfig {
         config
     }
 
+    #[cfg(feature = "structural")]
     pub(crate) fn set_markers(&mut self, markers: crate::extend::MarkerConfig) {
         Arc::make_mut(&mut self.0).markers = Some(markers);
     }
@@ -348,6 +350,7 @@ impl CompileConfig {
             .map(|(options, _)| options)
     }
 
+    #[cfg(feature = "structural")]
     pub(crate) fn has_preserve_slots(&self) -> bool {
         self.0
             .prefix_options

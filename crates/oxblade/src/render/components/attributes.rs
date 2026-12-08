@@ -935,11 +935,14 @@ impl AttributeConverter<'_> {
                 {
                     AttributeValue::Array(self.array(value, depth, false, None)?)
                 } else {
+                    #[cfg(feature = "format")]
                     let text = if value.php_collection().is_some() {
                         value.display_with_limits(self.limits.call_limits())?
                     } else {
                         object.display()?
                     };
+                    #[cfg(not(feature = "format"))]
+                    let text = object.display()?;
                     self.charge_bytes(text.len())?;
                     if object.is_trusted_html() {
                         AttributeValue::Html(text)

@@ -438,6 +438,7 @@ fn without_comments(text: &str) -> Option<(String, Vec<(u32, u32)>)> {
 
 // Parse logical text assembled from prepared tokens while keeping diagnostic
 // spans in prepared coordinates, even across a deleted comment or expansion.
+#[cfg(feature = "structural")]
 pub(crate) fn parse_mapped_expression(
     source: &str,
     span: Span,

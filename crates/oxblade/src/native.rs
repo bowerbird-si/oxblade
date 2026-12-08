@@ -22,6 +22,7 @@ use crate::{
     value::{Arg, NativeJsonEntries, Object, Value, ValueMap, expansion_error, map_json_error},
 };
 
+#[cfg(feature = "derive")]
 pub use oxblade_macros::TemplateData;
 
 /// A Rust value that oxblade can read directly without `serde_json` materialization.

@@ -16,10 +16,110 @@ use std::{
 };
 
 mod ends;
+#[cfg(feature = "structural")]
 mod structural;
+#[cfg(not(feature = "structural"))]
+mod structural {
+    use std::collections::HashMap;
+
+    use super::{DirectiveTable, Token};
+    use crate::{
+        compile::structural::{CloseTail, KeyRecipe, LiteralMarker},
+        loader::{CompileConfig, Loader, MarkerComponents},
+        span::Span,
+    };
+
+    pub(crate) struct LoopMove {
+        pub(crate) original: usize,
+        pub(crate) text: usize,
+        pub(crate) destination: Span,
+    }
+
+    pub(crate) struct StructuralEligibility {
+        pub(crate) loop_hooks: Vec<bool>,
+        pub(crate) loop_moves: Vec<LoopMove>,
+        pub(crate) recipes: HashMap<u32, Vec<KeyRecipe>>,
+        pub(crate) directives: Vec<bool>,
+        pub(crate) prefixes: Vec<bool>,
+        pub(crate) suffixes: Vec<bool>,
+        pub(crate) close_tails: Vec<(Span, CloseTail)>,
+        pub(crate) literal_markers: Vec<(u32, LiteralMarker)>,
+        pub(crate) removals: Vec<Span>,
+    }
+
+    pub(crate) fn may_project_component_tags(_source: &str) -> bool {
+        false
+    }
+
+    pub(crate) fn resolved_marker_views(
+        _source: &str,
+        _config: &CompileConfig,
+        _loader: &impl Loader,
+    ) -> MarkerComponents {
+        MarkerComponents::default()
+    }
+
+    pub(crate) fn structural_eligibility(
+        _source: &str,
+        tokens: &[Token],
+        _table: &DirectiveTable,
+        _echo: Option<&crate::parser::EchoMemo>,
+    ) -> StructuralEligibility {
+        StructuralEligibility {
+            loop_hooks: vec![false; tokens.len()],
+            loop_moves: Vec::new(),
+            recipes: HashMap::new(),
+            directives: vec![false; tokens.len()],
+            prefixes: vec![false; tokens.len()],
+            suffixes: vec![false; tokens.len()],
+            close_tails: Vec::new(),
+            literal_markers: Vec::new(),
+            removals: Vec::new(),
+        }
+    }
+
+    pub(crate) fn class_identity(tag: &str) -> String {
+        let studly = |segment: &str| {
+            let camel = component_parameter(segment);
+            let mut chars = camel.chars();
+            chars
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .chain(chars)
+                .collect::<String>()
+        };
+        format!(
+            "App\\View\\Components\\{}",
+            tag.split(['.', ':'])
+                .filter(|piece| !piece.is_empty())
+                .map(studly)
+                .collect::<Vec<_>>()
+                .join("\\"),
+        )
+    }
+
+    pub(crate) fn component_parameter(s: &str) -> String {
+        let mut first_word = true;
+        let mut out = String::new();
+        for word in s.split(['-', '_', ' ']).filter(|word| !word.is_empty()) {
+            let mut letters = word.chars();
+            if let Some(initial) = letters.next() {
+                if first_word {
+                    out.extend(initial.to_lowercase());
+                    first_word = false;
+                } else {
+                    out.extend(initial.to_uppercase());
+                }
+                out.push_str(letters.as_str());
+            }
+        }
+        out
+    }
+}
 mod tag_shape;
 use ends::{Ends, Scan};
-#[cfg(test)]
+#[cfg(all(test, feature = "structural"))]
 pub(crate) use structural::component_fixtures::ComponentFixtures;
 pub(crate) use structural::{
     StructuralEligibility, class_identity, component_parameter, may_project_component_tags,

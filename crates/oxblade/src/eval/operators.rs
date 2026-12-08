@@ -110,6 +110,7 @@ fn equal_at(
     if left.type_name() != right.type_name() && !(left_is_map && right_is_map) {
         return Err(incompatible(left, right));
     }
+    #[cfg(feature = "format")]
     if let (Some(a), Some(b)) = (left.php_collection(), right.php_collection()) {
         return Ok(a.identity() == b.identity());
     }

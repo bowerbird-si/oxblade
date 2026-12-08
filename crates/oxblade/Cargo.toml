@@ -14,26 +14,30 @@ keywords = ["blade", "laravel", "templates", "template-engine", "html"]
 categories = ["template-engine"]
 
 [features]
-default = ["markdown"]
-markdown = ["laravel-rust-format-core/markdown"]
-conformance-markers = []
-jiff = ["jiff/serde"]
+default = ["markdown", "format", "check", "derive", "structural"]
+derive = ["dep:oxblade-macros"]
+format = ["dep:laravel-rust-format-core", "dep:jiff"]
+markdown = ["format", "laravel-rust-format-core/markdown"]
+check = []
+structural = ["dep:regex", "dep:pcre2"]
+conformance-markers = ["structural"]
+jiff = ["dep:jiff", "jiff/serde"]
 ulid = ["dep:ulid"]
 rust_decimal = ["dep:rust_decimal"]
 uuid = ["dep:uuid"]
-carbon-locale-all = ["laravel-rust-format-core/carbon-locale-all"]
+carbon-locale-all = ["format", "laravel-rust-format-core/carbon-locale-all"]
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
 blake3 = "1"
-oxblade-macros.workspace = true
-laravel-rust-format-core = { version = "0.1.6", default-features = false, features = ["random"] }
+oxblade-macros = { workspace = true, optional = true }
+laravel-rust-format-core = { version = "0.1.6", default-features = false, features = ["random"], optional = true }
 inventory = "0.3"
-regex = "1"
-pcre2 = "0.2"
-jiff = "1"
+regex = { version = "1", optional = true }
+pcre2 = { version = "0.2", optional = true }
+jiff = { version = "1", optional = true }
 ulid = { version = "1", features = ["serde"], optional = true }
 rust_decimal = { version = "1", optional = true }
 uuid = { version = "1", features = ["serde"], optional = true }

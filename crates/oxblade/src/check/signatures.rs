@@ -715,7 +715,7 @@ fn date_method(name: &str) -> Option<Builtin> {
         "timestamp_ms" => a(0, vec![], Int),
         "timestamp_float" => a(0, vec![], Float),
         _ => {
-            let (operation, explicit, overflow) = crate::formatting::date_unit_signature(name)?;
+            let (operation, explicit, overflow) = crate::php_compat::date_unit_signature(name)?;
             let (required, mut parameters, returns) = match operation {
                 "add_" | "sub_" => {
                     let mut parameters = vec![number()];
