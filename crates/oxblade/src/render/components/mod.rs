@@ -43,7 +43,6 @@ pub(super) struct Markup<'a> {
     bag: AttributeBag,
     supplied: ValueMap<'a>,
     literals: HashSet<String>,
-    forwarded_keys: Option<BTreeSet<String>>,
 }
 
 pub(super) struct Incoming<'a> {
@@ -106,48 +105,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             {
                 return result.map(|buffer| (buffer, Flow::Normal));
             }
-            let (mut markup, forwarded) =
-                renderer.component_attributes(&component.attributes, eval)?;
-            let is_dynamic = component.name == "dynamic-component";
-            let name = if is_dynamic {
-                let name = markup
-                    .supplied
-                    .shift_remove("component")
-                    .ok_or_else(|| fault("dynamic component requires a component name"))?;
-                markup.bag.offset_unset("component");
-                markup.literals.remove("component");
-                Some(name)
-            } else {
-                None
-            };
-            let name = name
-                .as_ref()
-                .map(string)
-                .transpose()?
-                .unwrap_or(&component.name);
-            let target = renderer.component_target(name)?;
-            let record_forwarded =
-                from_tag && matches!(target, Target::Class(..) | Target::Prefix(..));
-            if forwarded.all().is_empty() {
-                markup.forwarded_keys = record_forwarded.then(BTreeSet::new);
-            } else if record_forwarded {
-                let (merged, mut keys) =
-                    markup.bag.forward_recording(&forwarded, &renderer.budget)?;
-                markup.bag = merged;
-                if is_dynamic {
-                    markup.bag.offset_unset("component");
-                    keys.remove("component");
-                }
-                markup.forwarded_keys = Some(keys);
-            } else {
-                markup.bag = markup
-                    .bag
-                    .forward(&forwarded)
-                    .map_err(|error| fault(error.to_string()))?;
-                if is_dynamic {
-                    markup.bag.offset_unset("component");
-                }
-            }
+            let (target, markup, forwarded_keys, is_dynamic) =
+                renderer.prepare_component(component, eval, from_tag)?;
             let mut default_source_name = None;
             let opener_tag = (from_tag && matches!(target, Target::Class(..) | Target::Prefix(..)))
                 .then(|| {
@@ -175,11 +134,62 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 eval,
                 state,
                 (span, ordinal),
-                opener_tag,
+                (opener_tag, forwarded_keys.as_ref()),
             )
         })?;
         self.append(out, buffer)?;
         Ok(flow)
+    }
+
+    // Keep temporary AttributeBags out of recursive component_inner stack frames.
+    #[inline(never)]
+    fn prepare_component(
+        &mut self,
+        component: &Component,
+        eval: &mut Eval<'a, '_>,
+        from_tag: bool,
+    ) -> Result<(Target, Markup<'a>, Option<BTreeSet<String>>, bool)> {
+        let (mut markup, forwarded) = self.component_attributes(&component.attributes, eval)?;
+        let is_dynamic = component.name == "dynamic-component";
+        let name = if is_dynamic {
+            let name = markup
+                .supplied
+                .shift_remove("component")
+                .ok_or_else(|| fault("dynamic component requires a component name"))?;
+            markup.bag.offset_unset("component");
+            markup.literals.remove("component");
+            Some(name)
+        } else {
+            None
+        };
+        let name = name
+            .as_ref()
+            .map(string)
+            .transpose()?
+            .unwrap_or(&component.name);
+        let target = self.component_target(name)?;
+        let record_forwarded = from_tag && matches!(target, Target::Class(..) | Target::Prefix(..));
+        let forwarded_keys = if forwarded.all().is_empty() {
+            record_forwarded.then(BTreeSet::new)
+        } else if record_forwarded {
+            let (merged, mut keys) = markup.bag.forward_recording(&forwarded, &self.budget)?;
+            markup.bag = merged;
+            if is_dynamic {
+                markup.bag.offset_unset("component");
+                keys.remove("component");
+            }
+            Some(keys)
+        } else {
+            markup.bag = markup
+                .bag
+                .forward(&forwarded)
+                .map_err(|error| fault(error.to_string()))?;
+            if is_dynamic {
+                markup.bag.offset_unset("component");
+            }
+            None
+        };
+        Ok((target, markup, forwarded_keys, is_dynamic))
     }
 
     fn projected_component(
@@ -379,7 +389,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         (span, ordinal): (Span, Option<u32>),
-        opener_tag: Option<ComponentOpener<'o>>,
+        (opener_tag, forwarded_keys): (Option<ComponentOpener<'o>>, Option<&'o BTreeSet<String>>),
     ) -> Result<(Buffer, Flow)> {
         if self.component_data.len() >= self.budget.limits().depth.min(128) {
             return Err(LimitDiagnostic::ComponentDepth.error(span));
@@ -542,7 +552,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         ComponentOrigin {
                             opener,
                             opener_tag,
-                            forwarded_keys: markup.forwarded_keys.as_ref(),
+                            forwarded_keys,
                             plain_text,
                             mount: None,
                             structural: structural.as_deref(),
@@ -574,7 +584,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 ComponentOrigin {
                                     opener,
                                     opener_tag,
-                                    forwarded_keys: markup.forwarded_keys.as_ref(),
+                                    forwarded_keys,
                                     plain_text,
                                     mount: None,
                                     structural: structural.as_deref(),
@@ -609,7 +619,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 ComponentOrigin {
                                     opener,
                                     opener_tag,
-                                    forwarded_keys: markup.forwarded_keys.as_ref(),
+                                    forwarded_keys,
                                     plain_text,
                                     mount: state.mount_site(ordinal),
                                     structural: structural.as_deref(),
@@ -709,7 +719,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 eval,
                 state,
                 (span, None),
-                None,
+                (None, None),
             )
         })
     }
@@ -721,13 +731,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &mut ViewState<'a, 'p>,
         _out: &mut Buffer,
     ) -> Result<Flow> {
-        let (mut markup, forwarded) = self.component_attributes(&slot.attributes, eval)?;
-        if !forwarded.all().is_empty() {
-            markup.bag = markup
-                .bag
-                .forward(&forwarded)
-                .map_err(|error| fault(error.to_string()))?;
-        }
+        let mut markup = self.slot_attributes(&slot.attributes, eval)?;
         let name = match &slot.name {
             Some(name) => name.clone(),
             None => string(
@@ -976,10 +980,26 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 bag,
                 supplied,
                 literals,
-                forwarded_keys: None,
             },
             forwarded,
         ))
+    }
+
+    // Keep temporary AttributeBags out of recursive slot stack frames.
+    #[inline(never)]
+    fn slot_attributes(
+        &self,
+        attributes: &[ComponentAttr],
+        eval: &mut Eval<'a, '_>,
+    ) -> Result<Markup<'a>> {
+        let (mut markup, forwarded) = self.component_attributes(attributes, eval)?;
+        if !forwarded.all().is_empty() {
+            markup.bag = markup
+                .bag
+                .forward(&forwarded)
+                .map_err(|error| fault(error.to_string()))?;
+        }
+        Ok(markup)
     }
 
     fn attribute_parts(
