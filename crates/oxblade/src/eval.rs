@@ -62,7 +62,7 @@ pub type Helper = Arc<dyn for<'a> Fn(&[Value<'a>]) -> Result<Value<'a>> + Send +
 /// A shared clock used by date and number formatting helpers.
 pub type Clock = Arc<dyn Fn() -> jiff::ZonedDateTime + Send + Sync>;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct Services<'a> {
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
     pub(crate) methods: Arc<Vec<crate::render::components::MethodRegistration>>,
@@ -76,7 +76,7 @@ pub(crate) struct Services<'a> {
     pub(crate) clock: Option<Clock>,
     pub(crate) translator: Option<Arc<dyn crate::translate::Translator + Send + Sync>>,
     pub(crate) locale: Option<Arc<str>>,
-    pub(crate) handles: Rc<crate::formatting::php_migration::HandleArena<'a>>,
+    pub(crate) handles: crate::formatting::php_migration::HandleArena<'a>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,7 +109,6 @@ impl<'a> Evaluator<'a> {
 }
 
 /// Internal evaluator parameterized by the render lifetime `'h` for template closures.
-#[derive(Clone)]
 pub(crate) struct Eval<'a, 'h> {
     layers: Vec<Rc<ValueMap<'a>>>,
     top_level: Rc<ValueMap<'a>>,
@@ -134,6 +133,49 @@ pub(crate) struct Eval<'a, 'h> {
     data_depth: usize,
     flow: CodeFlow,
     host: Option<crate::closures::SharedHost<'a, 'h>>,
+    /// True only for the top-level evaluator created for a render; cleared in clones/closures so
+    /// dropping the root evaluator deterministically clears `services.handles` even when a
+    /// `PhpCollection` stores a closure that captures a cloned `Eval`.
+    is_root: bool,
+}
+
+impl<'a, 'h> Clone for Eval<'a, 'h> {
+    fn clone(&self) -> Self {
+        Self {
+            layers: self.layers.clone(),
+            top_level: Rc::clone(&self.top_level),
+            top_level_visible: self.top_level_visible,
+            shared_layers: self.shared_layers,
+            facts_visible: self.facts_visible,
+            scopes: self.scopes.clone(),
+            spare_scopes: self.spare_scopes.clone(),
+            scope_start: self.scope_start,
+            layer_count: self.layer_count,
+            view_start: self.view_start,
+            undo: self.undo.clone(),
+            undo_start: self.undo_start,
+            services: Rc::clone(&self.services),
+            method_cache: Rc::clone(&self.method_cache),
+            aliases: self.aliases.clone(),
+            budget: self.budget.clone(),
+            shared_budget: self.shared_budget,
+            depth: Rc::clone(&self.depth),
+            expansion: self.expansion,
+            value_bytes: self.value_bytes,
+            data_depth: self.data_depth,
+            flow: self.flow,
+            host: self.host.clone(),
+            is_root: false,
+        }
+    }
+}
+
+impl Drop for Eval<'_, '_> {
+    fn drop(&mut self) {
+        if self.is_root {
+            self.services.handles.clear_all();
+        }
+    }
 }
 
 impl<'a, 'h> Eval<'a, 'h> {
@@ -175,7 +217,7 @@ impl<'a, 'h> Eval<'a, 'h> {
             view_start: 0,
             undo: Vec::new(),
             undo_start: 0,
-            services: Rc::new(Services::default()),
+            services: Rc::new(services),
             method_cache: Rc::default(),
             budget,
             shared_budget,
@@ -186,6 +228,7 @@ impl<'a, 'h> Eval<'a, 'h> {
             aliases: Default::default(),
             flow: CodeFlow::Normal,
             host: None,
+            is_root: true,
         };
         let bag_limits = crate::render::components::BagLimits::new(&eval);
         for layer in &mut eval.layers {
@@ -193,20 +236,25 @@ impl<'a, 'h> Eval<'a, 'h> {
                 crate::render::components::bind_attribute_bags_infallible(value, &bag_limits);
             }
         }
-        if let Some(user) = &mut services.user {
-            crate::render::components::bind_attribute_bags_infallible(user, &bag_limits);
-        }
-        for map in [
-            &mut services.session,
-            &mut services.old_input,
-            &mut services.context,
-        ] {
-            for value in map.values_mut() {
-                crate::render::components::bind_attribute_bags_infallible(value, &bag_limits);
+        if let Some(services) = Rc::get_mut(&mut eval.services) {
+            if let Some(user) = &mut services.user {
+                crate::render::components::bind_attribute_bags_infallible(user, &bag_limits);
+            }
+            for map in [
+                &mut services.session,
+                &mut services.old_input,
+                &mut services.context,
+            ] {
+                for value in map.values_mut() {
+                    crate::render::components::bind_attribute_bags_infallible(value, &bag_limits);
+                }
             }
         }
-        eval.services = Rc::new(services);
         eval
+    }
+
+    pub(crate) fn set_host(&mut self, host: Option<crate::closures::SharedHost<'a, 'h>>) {
+        self.host = host;
     }
 
     /// Copies this evaluator with another closure host, or with none.
@@ -241,6 +289,7 @@ impl<'a, 'h> Eval<'a, 'h> {
             data_depth: self.data_depth,
             flow: self.flow,
             host,
+            is_root: false,
         }
     }
 
@@ -1203,19 +1252,19 @@ impl<'a, 'h> Eval<'a, 'h> {
                 }
                 self.check_string_method(name, &value, &operands)?;
                 let operands = Operands(operands, self.host.clone());
-                let mut closures = operands.closures();
-                let borrowed_args = operands.borrow(&mut closures, self.call_limits())?;
-                if value.php_collection().is_some()
-                    && let Some(result) =
+                if value.php_collection().is_some() {
+                    let mut closures = operands.closures();
+                    if let Some(result) =
                         crate::formatting::php_migration::PhpCollection::dispatch_method(
                             &value,
                             name,
-                            borrowed_args,
+                            operands.borrow(&mut closures, self.call_limits())?,
                             self.call_limits(),
                             Some(&self.services.handles),
                         )
-                {
-                    return result;
+                    {
+                        return result;
+                    }
                 }
                 let mut closures = operands.closures();
                 library::method_with_limits(
@@ -1477,7 +1526,10 @@ impl<'a, 'h> Eval<'a, 'h> {
             if first_is_php_collection
                 && matches!(
                     name,
-                    "php::array_filter" | "php::array_keys" | "php::array_slice"
+                    "php::array_filter"
+                        | "php::array_keys"
+                        | "php::array_slice"
+                        | "php::collection_pluck"
                 )
             {
                 let handle = crate::formatting::php_migration::PhpCollection::from_value(
@@ -1633,7 +1685,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                         .get(position)
                         .ok_or_else(|| fault("missing positional format argument"))?;
                     self.call_limits().charge_text(value)?;
-                    let text = value.display()?;
+                    let text = value.display_with_limits(self.call_limits())?;
                     self.budget.charge_work(text.len())?;
                     output.push_str(&text);
                     position += 1;
@@ -1643,7 +1695,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                         .lookup_ref(name)
                         .ok_or_else(|| fault(format!("undefined format variable `{name}`")))?;
                     self.call_limits().charge_text(&value)?;
-                    let text = value.display()?;
+                    let text = value.display_with_limits(self.call_limits())?;
                     self.budget.charge_work(text.len())?;
                     output.push_str(&text);
                 }

@@ -312,7 +312,7 @@ fn builtin_function<'a>(
                 "filled" => blank(value, limits).map(|blank| Value::Bool(!blank)),
                 "isset" => Ok(Value::Bool(!value.is_null())),
                 "Some" => limits.charge_copy(value).map(|()| value.clone()),
-                _ => value.display().map(|text| {
+                _ => value.display_with_limits(limits).map(|text| {
                     Value::html(if value.is_trusted_html() {
                         text
                     } else {
@@ -383,7 +383,7 @@ fn native_method<'a>(
     match name {
         "is_some" | "is_none" | "to_string" if args.is_empty() => {
             return Some(match name {
-                "to_string" => receiver.display().map(Value::string),
+                "to_string" => receiver.display_with_limits(limits).map(Value::string),
                 _ => Ok(Value::Bool(receiver.is_null() == (name == "is_none"))),
             });
         }

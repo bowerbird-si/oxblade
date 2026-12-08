@@ -317,7 +317,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         if self.env.directives.has_closures() {
             self.ensure_closure_host()?;
             if let Some(host) = &self.closure_host {
-                eval = eval.with_host(Some(Rc::clone(host)));
+                eval.set_host(Some(Rc::clone(host)));
             }
         }
         Ok(eval)
@@ -1679,6 +1679,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                 .update(|state| state.mark_explicit_once(key, &self.budget));
         }
         let value = eval.eval(expr)?;
+        if value.php_collection().is_some() {
+            let key = value.display_with_limits(eval.call_limits())?;
+            return self
+                .stacks
+                .update(|state| state.mark_explicit_once(&key, &self.budget));
+        }
         // Use the unescaped display value without copying borrowed strings before the charge.
         let mut first = false;
         value.write_text(None, |key| {

@@ -1,5 +1,5 @@
 use super::arguments::{Args, formatted};
-use super::{dispatch, numbers, php_migration, render_error, sprintf};
+use super::{dispatch, numbers, php_migration, render_error, sprintf, upstream};
 use crate::error::{ErrorKind, Result};
 use crate::library::{CallLimits, data_depth_error};
 use crate::value::{Arg, Value, ValueMap};
@@ -59,13 +59,28 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         "loose_eq" => 2..=2, {
             let left = args.value(0)?;
             let right = args.value(1)?;
-            let depth = args.limits.data_depth() + 1;
-            if php_migration::contains_php_collection(left, depth)
-                || php_migration::contains_php_collection(right, depth)
-            {
+            if left.php_collection().is_some() || right.php_collection().is_some() {
                 php_migration::loose_eq_with_collections(left, right, args.limits).map(Value::Bool)
             } else {
-                loose_eq(&view(0)?, &view(1)?, args.limits).map(Value::Bool)
+                match (view(0), view(1)) {
+                    (Ok(l), Ok(r)) => loose_eq(&l, &r, args.limits).map(Value::Bool),
+                    (Err(error), _) | (_, Err(error))
+                        if error.kind != ErrorKind::Limit
+                            && (php_migration::contains_php_collection(
+                                left,
+                                args.limits.data_depth() + 1,
+                                args.limits,
+                            )? || php_migration::contains_php_collection(
+                                right,
+                                args.limits.data_depth() + 1,
+                                args.limits,
+                            )?) =>
+                    {
+                        php_migration::loose_eq_with_collections(left, right, args.limits)
+                            .map(Value::Bool)
+                    }
+                    (Err(error), _) | (_, Err(error)) => Err(error),
+                }
             }
         };
         "sprintf" | "sprintf_bytes" => 1..=UNBOUNDED, {
@@ -129,10 +144,26 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
         };
         "collection_chunk" => 2..=3, collection_chunk(args);
         "array_values" => 1..=1, {
-            let entries = array_entries(args)?;
-            let mut limits = args.limits;
-            limits.charge_entries(entries.len())?;
-            Ok(Value::List(entries.into_iter().map(|(_, value)| value).collect()))
+            match view(0) {
+                Ok(value) => {
+                    let array = upstream(php::array_values(&value))?;
+                    Ok(from_php(&array))
+                }
+                Err(error)
+                    if error.kind != ErrorKind::Limit
+                        && php_migration::contains_php_collection(
+                            args.value(0)?,
+                            args.limits.data_depth() + 1,
+                            args.limits,
+                        )? =>
+                {
+                    let entries = array_entries(args)?;
+                    let mut limits = args.limits;
+                    limits.charge_entries(entries.len())?;
+                    Ok(Value::List(entries.into_iter().map(|(_, value)| value).collect()))
+                }
+                Err(error) => Err(error),
+            }
         };
         "json_encode" => 1..=2, {
             let flags = json_flags(args)?;
@@ -150,7 +181,8 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
                         ) || php_migration::contains_php_collection(
                             args.value(0)?,
                             args.limits.data_depth() + 1,
-                        )) =>
+                            args.limits,
+                        )?) =>
                 {
                     php_migration::encode_decoded(args.value(0)?, args)
                 }
@@ -240,7 +272,7 @@ fn loose_eq(left: &PhpView<'_>, right: &PhpView<'_>, limits: CallLimits<'_>) -> 
 
 // PHP truthiness of a collection or object needs only its outer shape, not
 // conversion of its nested values. Slot objects are true even when empty.
-fn php_truth(value: &Value<'_>) -> bool {
+pub(super) fn php_truth(value: &Value<'_>) -> bool {
     match value {
         Value::Object(object) => object
             .as_any()
@@ -353,11 +385,33 @@ fn offset<'a>(
             receiver = value;
             continue;
         }
+        if let Some(handle) = object.php_collection() {
+            limits.charge_text(index)?;
+            if let Some(text) = index.as_str() {
+                limits.check_bytes(Some(text.len()))?;
+            }
+            let key = php_migration::array_key_pub(index)?;
+            return match mode {
+                Offset::Isset => Ok(Value::Bool(handle.offset_exists(&key)?)),
+                Offset::Empty => Ok(Value::Bool(handle.offset_is_empty(&key)?)),
+                Offset::Destructure => {
+                    if !handle.contains_key(&key)? {
+                        return Err(render_error("missing PHP destructuring key"));
+                    }
+                    let value = handle.get_key(&key, limits)?.unwrap_or(Value::Null);
+                    mode.result(Some(&value), limits)
+                }
+                Offset::Read | Offset::Coalesce => {
+                    let value = handle.get_key(&key, limits)?;
+                    mode.result(value.as_ref(), limits)
+                }
+            };
+        }
         let mut key_limits = limits;
         bound_owned(index, &mut key_limits, &mut 0, limits.data_depth())?;
         let argument = || vec![Arg::Value(index.clone())];
         if matches!(mode, Offset::Coalesce | Offset::Isset | Offset::Empty)
-            && let Some(exists) = object.method("offset_exists", argument())
+            && let Some(exists) = object.method_with_limits("offset_exists", argument(), limits)
         {
             let exists = php_truth(&exists?);
             if mode == Offset::Isset {
@@ -367,7 +421,7 @@ fn offset<'a>(
                 return mode.result(None, limits);
             }
         }
-        if let Some(value) = object.method("offset_get", argument()) {
+        if let Some(value) = object.method_with_limits("offset_get", argument(), limits) {
             return mode.result(Some(&value?), limits);
         }
         if mode == Offset::Destructure {
@@ -667,6 +721,8 @@ fn collection_join<'a>(args: Args<'_, 'a, '_>, implode: bool) -> Result<Value<'a
     } else {
         None
     };
+    // Matches Laravel 13 `Collection::implode`: arrays and non-`Illuminate\Support\Stringable`
+    // objects (including nested `Collection`s) project the field/key argument rather than joining.
     let project_items = parts.first().is_some_and(|(_, item)| match item {
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_)) => true,
         Value::Object(object) => object.underlying().is_none() && object.display_text().is_none(),
@@ -703,7 +759,7 @@ fn append_join_value(
     match value {
         Value::Str(text) | Value::Html(text) => append_text(output, text, limits),
         Value::Json(Json::String(text)) => append_text(output, text, limits),
-        Value::Object(object) => append_text(output, &object.display()?, limits),
+        Value::Object(_) => append_text(output, &value.display_with_limits(limits)?, limits),
         value => append_text(
             output,
             &php::strval(&PhpView::bounded(value, &mut limits)?),

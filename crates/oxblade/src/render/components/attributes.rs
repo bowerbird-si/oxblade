@@ -918,7 +918,18 @@ impl AttributeConverter<'_> {
                 {
                     AttributeValue::Array(self.array(value, depth, false, None)?)
                 } else {
-                    let text = object.display()?;
+                    let text = if value.php_collection().is_some() {
+                        let call_limits = crate::library::CallLimits {
+                            output: self.limits.budget.remaining_output(),
+                            expansion: self.limits.expansion,
+                            depth: self.limits.depth,
+                            work: self.limits.meter_work.then_some(&self.limits.budget),
+                            shared_budget: self.limits.shared_budget,
+                        };
+                        value.display_with_limits(call_limits)?
+                    } else {
+                        object.display()?
+                    };
                     self.charge_bytes(text.len())?;
                     if object.is_trusted_html() {
                         AttributeValue::Html(text)

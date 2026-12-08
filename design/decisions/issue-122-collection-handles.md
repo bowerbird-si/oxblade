@@ -32,7 +32,8 @@ v0.3.3 render failure.
   `PhpCollection<'a>` behind the existing `Value::Object(Rc<dyn Object<'a> + 'a>)` variant:
 
   ```rust
-  pub(crate) struct PhpCollection<'a> {
+  #[doc(hidden)]
+  pub struct PhpCollection<'a> {
       items: RefCell<ValueMap<'a>>,
   }
   ```
@@ -59,34 +60,40 @@ v0.3.3 render failure.
 
 ## Cost when no objects are created
 
-- **Zero heap allocation:** `Eval` stores `collection_handles: Option<Vec<Weak<PhpCollection<'a>>>>`
-  initialized to `None`. Templates that never construct a `PhpCollection` allocate nothing and run
-  zero cleanup on drop.
+- **Zero heap allocation:** `Services<'a>` stores `handles: HandleArena<'a>` directly (no extra
+  `Rc` wrapper) whose backing `RefCell<Vec<Weak<PhpCollection<'a>>>>` starts empty (`capacity == 0`).
+  Templates that never construct a `PhpCollection` allocate nothing and perform a single `is_empty()`
+  check on drop.
 - **Zero hot-path branches for plain values:** Downcasting uses a `#[doc(hidden)]` default-`None`
   method on `Object<'a>` (`fn php_collection(&self) -> Option<&PhpCollection<'a>>`), mirroring
   `Object::template_closure`. `Value::List`, `Value::Map`, `Value::Json`, and scalar fast paths
-  never enter `Value::Object` dispatch.
+  never enter `Value::Object` dispatch or extra argument borrowing.
 - **O(1) handle copy:** Copying an array holding a `PhpCollection` clones the `Rc` pointer rather
   than duplicating the underlying items.
 
 ## Cycle safety and resource limits
 
 Because `PhpCollection` provides interior mutability (`RefCell<ValueMap<'a>>`), a template can
-create a self-referential cycle such as `$c['self'] = $c`.
+create self-referential cycles (`$c['self'] = $c`), `PhpCollection <-> Closure` cycles, deep
+acyclic handle chains, or DAGs that fan out on materialization.
 
-1. **Deterministic leak-free drop:** Every `PhpCollection` minted during a render registers a
-   `Weak<PhpCollection<'a>>` in the render's lazy `collection_handles` list. When `Eval` drops at
-   the end of a render, each still-live handle is cleared via `try_borrow_mut().map(|mut m| m.clear())`,
-   breaking all reference cycles deterministically.
+1. **Deterministic leak-free iterative drop:** Every `PhpCollection` minted during a render
+   registers a `Weak<PhpCollection<'a>>` in `Services::handles`. Only the top-level root `Eval`
+   (`is_root == true`; clones and closure captures set `is_root = false`) invokes
+   `HandleArena::clear_all()` in `Drop`, breaking both direct self-cycles and
+   `PhpCollection <-> Closure -> Eval -> Services` cycles unconditionally on render exit. Both
+   `HandleArena::clear_all()` and `PhpCollection::drop()` drain nested `Value::List`, `Value::Map`,
+   and `PhpCollection` chains via an explicit stack so deep chains never overflow the call stack.
 2. **Re-entrancy safety:** Collection methods that accept user closures (`map`, `filter`, `reject`,
-   `each`, `transform`, `sort_by`, etc.) snapshot `(key, value)` pairs and release the `RefCell`
-   borrow before invoking closures, so a closure mutating the same handle cannot trigger a
-   `BorrowMutError` panic.
-3. **Bounded traversal:** All recursive operations (`display`, `encode_json`, `php::loose_eq`,
-   `to_array`, `bound_owned`, `fill_value_cost`, `owned_depth_within`, `charge_copy`) track active
-   handle pointers (`*const PhpCollection<'a>`) and enforce `data_depth`, `expansion`, `output`,
-   and `work` limits. Self-referential cycles fail cleanly with a render/limit error instead of
-   recursing infinitely or panicking.
+   `transform`, `sort_by`, etc.) snapshot `(key, value)` pairs and release the `RefCell` borrow
+   before invoking closures, so a closure mutating the same handle cannot trigger a `BorrowMutError`
+   panic.
+3. **Bounded traversal:** `display_with_limits`, `encode_json`, `php::loose_eq`, `to_array`,
+   `all_value`, `snapshot_as_map`, `charge_entries_work`, `php::offset_*`, `data_get`, and
+   `Eval::update` track handle identities (never freed `Box` addresses) and enforce active
+   `data_depth`, `expansion`, `output`, and `work` limits. Self-referential cycles and DAG
+   amplifications fail cleanly with a render/limit error instead of recursing infinitely, OOMing,
+   or panicking.
 
 ## Exact runtime semantics (verified against Laravel 13 / PHP 8.5)
 

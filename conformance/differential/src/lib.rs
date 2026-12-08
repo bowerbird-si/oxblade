@@ -26,6 +26,8 @@ fn has_release_baseline(case: &Case) -> bool {
     !case.setup.contains_key("shared_section_views")
         && !case.id.starts_with("issue-31/converted-")
         && !case.id.starts_with("issue-93/")
+        && !case.id.starts_with("issue-122/")
+        && case.id != "wp39/branch-collection-echo"
         && case.id != "wp49/strict-arithmetic"
         && case.id != "extensions/echo-source"
         && case.id != "compiler/comment-stripping-before-tags-and-directives"

@@ -118,7 +118,7 @@ pub enum OwnedJsonStep<'a> {
     Integer(i64),
     Unsigned(u64),
     Float(f64),
-    String(Vec<u8>),
+    String(std::borrow::Cow<'a, [u8]>),
     Container {
         force_object: bool,
         entries: Vec<(OwnedArrayKey, Box<dyn OwnedJsonNode<'a> + 'a>)>,
@@ -128,8 +128,15 @@ pub enum OwnedJsonStep<'a> {
 /// Crate-internal owned JSON node for interior-mutable containers (such as PHP collections).
 #[doc(hidden)]
 pub trait OwnedJsonNode<'a> {
-    fn identity(&self) -> usize;
-    fn into_step(self: Box<Self>, max_entries: usize) -> Result<OwnedJsonStep<'a>, EncodeError>;
+    /// Returns a stable handle identity only for interior-mutable handles that stay alive across
+    /// the encode; owned acyclic values return `None` so freed-`Box` addresses are never tracked.
+    fn identity(&self) -> Option<usize>;
+    fn into_step(
+        self: Box<Self>,
+        max_entries: usize,
+        max_output: usize,
+        at_max_depth: bool,
+    ) -> Result<OwnedJsonStep<'a>, EncodeError>;
 }
 
 /// An iterator in the order keys were inserted.
@@ -176,6 +183,7 @@ pub trait JsonValue {
     fn json_owned_container<'a>(
         &'a self,
         _max_entries: usize,
+        _max_output: usize,
     ) -> Option<Result<OwnedJsonContainer<'a>, EncodeError>> {
         None
     }
@@ -527,7 +535,13 @@ impl<'b> Encoder<'b> {
         value: Box<dyn OwnedJsonNode<'a> + 'a>,
         depth: usize,
     ) -> Result<Option<Container<'a>>, EncodeError> {
-        match value.into_step(self.remaining_entries)? {
+        let at_max_depth =
+            depth >= self.max_depth && !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR);
+        match value.into_step(
+            self.remaining_entries,
+            self.output.remaining(),
+            at_max_depth,
+        )? {
             OwnedJsonStep::Null => {
                 self.output.push_str("null")?;
                 Ok(None)
@@ -572,7 +586,12 @@ impl<'b> Encoder<'b> {
         value: &'a dyn JsonValue,
         kind: JsonKind<'a>,
     ) -> Result<(), EncodeError> {
-        let container = if let Some(owned) = value.json_owned_container(self.remaining_entries) {
+        let container = if let Some(owned) =
+            value.json_owned_container(self.remaining_entries, self.output.remaining())
+        {
+            if self.max_depth == 0 && !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
+                return Err(EncodeError::Depth);
+            }
             let (force_object, items) = owned?;
             Some(self.owned_container(force_object, items, 0)?)
         } else {
@@ -583,12 +602,12 @@ impl<'b> Encoder<'b> {
         };
         let root = value.json_identity();
         let mut ancestors = HashSet::from([root]);
-        let mut containers = vec![(root, container)];
+        let mut containers: Vec<(Option<usize>, Container<'a>)> = vec![(Some(root), container)];
         while let Some(depth) = containers.len().checked_sub(1) {
             enum Next<'a> {
                 Borrowed(&'a dyn JsonValue),
                 Owned(Box<dyn OwnedJsonNode<'a> + 'a>),
-                Done(usize, bool, bool),
+                Done(Option<usize>, bool, bool),
             }
             let next = {
                 let (origin, frame) = &mut containers[depth];
@@ -650,27 +669,38 @@ impl<'b> Encoder<'b> {
                             return Err(EncodeError::Recursion);
                         }
                         self.output.push_str("null")?;
-                    } else if let Some(owned) = child.json_owned_container(self.remaining_entries) {
+                    } else if depth + 1 >= self.max_depth
+                        && !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR)
+                        && child.json_owned_container(0, 0).is_some()
+                    {
+                        return Err(EncodeError::Depth);
+                    } else if let Some(owned) =
+                        child.json_owned_container(self.remaining_entries, self.output.remaining())
+                    {
                         let (force_object, items) = owned?;
                         let container = self.owned_container(force_object, items, depth + 1)?;
                         ancestors.insert(origin);
-                        containers.push((origin, container));
+                        containers.push((Some(origin), container));
                     } else if let Some(container) =
                         self.write_value(child.json_kind(), depth + 1)?
                     {
                         ancestors.insert(origin);
-                        containers.push((origin, container));
+                        containers.push((Some(origin), container));
                     }
                 }
                 Next::Owned(child) => {
                     let origin = child.identity();
-                    if ancestors.contains(&origin) {
+                    if let Some(id) = origin
+                        && ancestors.contains(&id)
+                    {
                         if !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR) {
                             return Err(EncodeError::Recursion);
                         }
                         self.output.push_str("null")?;
                     } else if let Some(container) = self.write_owned_value(child, depth + 1)? {
-                        ancestors.insert(origin);
+                        if let Some(id) = origin {
+                            ancestors.insert(id);
+                        }
                         containers.push((origin, container));
                     }
                 }
@@ -679,7 +709,9 @@ impl<'b> Encoder<'b> {
                         self.indent(depth)?;
                     }
                     self.output.push(if list { ']' } else { '}' })?;
-                    ancestors.remove(&origin);
+                    if let Some(id) = origin {
+                        ancestors.remove(&id);
+                    }
                     containers.pop();
                 }
             }

@@ -11,14 +11,18 @@ use serde_json::Value as Json;
 
 use super::{array_key, array_value, render_error};
 use crate::{
-    encode::{EncodingLimits, JsonFlags, JsonKind, OwnedArrayKey, encode_json},
-    error::Result,
+    encode::{
+        EncodeError, EncodingLimits, JsonFlags, JsonKind, JsonValue, OwnedArrayKey,
+        OwnedJsonContainer, OwnedJsonNode, encode_json,
+    },
+    error::{LimitDiagnostic, Result},
     library::{CallLimits, data_depth_error},
     value::{Arg, Object, Value, ValueMap, expansion_error},
 };
 
-/// Render-scoped registry that deterministically clears live [`PhpCollection`] handles on drop,
-/// breaking any cyclic self-references (`$c['self'] = $c`) without leaking memory.
+/// Render-scoped registry that deterministically clears live [`PhpCollection`] handles on render
+/// exit, breaking cyclic self-references (`$c['self'] = $c`) and `PhpCollection <-> Closure`
+/// cycles without leaking memory or overflowing the stack.
 ///
 /// The backing `Vec` starts empty (`capacity == 0`), so renders that never construct a
 /// `PhpCollection` perform zero heap allocations and zero cleanup work.
@@ -33,15 +37,50 @@ impl<'a> HandleArena<'a> {
             list.push(Rc::downgrade(handle));
         }
     }
+
+    /// Deterministically drains all registered live handles iteratively.
+    pub(crate) fn clear_all(&self) {
+        let handles = match self.handles.try_borrow_mut() {
+            Ok(mut list) => std::mem::take(&mut *list),
+            Err(_) => return,
+        };
+        if handles.is_empty() {
+            return;
+        }
+        let mut pending: Vec<Value<'a>> = Vec::new();
+        for weak in handles {
+            if let Some(handle) = weak.upgrade()
+                && let Ok(mut items) = handle.items.try_borrow_mut()
+            {
+                pending.extend(items.drain(..).map(|(_, v)| v));
+            }
+        }
+        drain_values_iteratively(pending);
+    }
 }
 
 impl Drop for HandleArena<'_> {
     fn drop(&mut self) {
-        let handles = self.handles.get_mut();
-        for weak in handles.drain(..) {
-            if let Some(handle) = weak.upgrade() {
-                handle.clear_for_drop();
+        self.clear_all();
+    }
+}
+
+/// Drains arbitrarily deep `Value::List`, `Value::Map`, and `PhpCollection` chains iteratively so
+/// dropping deep graphs never recurses on the call stack.
+fn drain_values_iteratively<'a>(mut stack: Vec<Value<'a>>) {
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::List(mut items) => stack.append(&mut items),
+            Value::Map(mut fields) => stack.extend(fields.drain(..).map(|(_, v)| v)),
+            Value::Object(object) => {
+                if let Some(handle) = object.php_collection()
+                    && Rc::strong_count(&object) == 1
+                    && let Ok(mut items) = handle.items.try_borrow_mut()
+                {
+                    stack.extend(items.drain(..).map(|(_, v)| v));
+                }
             }
+            _ => {}
         }
     }
 }
@@ -51,6 +90,20 @@ impl Drop for HandleArena<'_> {
 #[derive(Debug)]
 pub struct PhpCollection<'a> {
     items: RefCell<ValueMap<'a>>,
+}
+
+impl Drop for PhpCollection<'_> {
+    fn drop(&mut self) {
+        let mut map = match self.items.try_borrow_mut() {
+            Ok(mut items) => std::mem::take(&mut *items),
+            Err(_) => return,
+        };
+        if map.is_empty() {
+            return;
+        }
+        let pending = map.drain(..).map(|(_, v)| v).collect();
+        drain_values_iteratively(pending);
+    }
 }
 
 impl<'a> PhpCollection<'a> {
@@ -77,18 +130,58 @@ impl<'a> PhpCollection<'a> {
         Ok(Self::new(items, arena))
     }
 
-    pub(crate) fn clear_for_drop(&self) {
-        if let Ok(mut items) = self.items.try_borrow_mut() {
-            items.clear();
-        }
-    }
-
     pub(crate) fn identity(&self) -> usize {
         std::ptr::from_ref(self) as usize
     }
 
     pub(crate) fn len(&self) -> usize {
         self.items.try_borrow().map_or(0, |items| items.len())
+    }
+
+    /// Charges work proportional to cloning all entries (keys and values) out of this collection.
+    pub(crate) fn charge_entries_work(&self, budget: &crate::engine::RenderBudget) -> Result<()> {
+        if !budget.has_work_limit() {
+            return Ok(());
+        }
+        let items = self
+            .items
+            .try_borrow()
+            .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+        budget.charge_work(items.len())?;
+        for (key, value) in items.iter() {
+            budget.charge_work(key.len())?;
+            value.charge_copy(budget)?;
+        }
+        Ok(())
+    }
+
+    /// Checks whether a canonical PHP key is present (even if its stored value is `null`).
+    pub(crate) fn contains_key(&self, key: &str) -> Result<bool> {
+        let items = self
+            .items
+            .try_borrow()
+            .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+        Ok(items.contains_key(key))
+    }
+
+    /// Evaluates PHP `isset($c[$key])` / `ArrayAccess::offsetExists` without cloning the value.
+    pub(crate) fn offset_exists(&self, key: &str) -> Result<bool> {
+        let items = self
+            .items
+            .try_borrow()
+            .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+        Ok(items.get(key).is_some_and(|value| !value.is_null()))
+    }
+
+    /// Evaluates PHP `empty($c[$key])` without cloning the stored value.
+    pub(crate) fn offset_is_empty(&self, key: &str) -> Result<bool> {
+        let items = self
+            .items
+            .try_borrow()
+            .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+        Ok(items
+            .get(key)
+            .is_none_or(|value| !super::super::php_values::php_truth(value)))
     }
 
     /// Reads an item by canonical PHP key.
@@ -104,6 +197,82 @@ impl<'a> PhpCollection<'a> {
         Ok(Some(value.clone()))
     }
 
+    /// Reads the first or last item in O(1) without cloning the rest of the collection.
+    pub(crate) fn endpoint(&self, last: bool, limits: CallLimits<'_>) -> Result<Option<Value<'a>>> {
+        let items = self
+            .items
+            .try_borrow()
+            .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+        let entry = if last { items.last() } else { items.first() };
+        let Some((_, value)) = entry else {
+            return Ok(None);
+        };
+        limits.charge_copy(value)?;
+        Ok(Some(value.clone()))
+    }
+
+    /// Reads and mutates a leaf key along a nested `PhpCollection` key path, supporting compound
+    /// assignments (`+=`, etc.) through arbitrary `PhpCollection` nesting.
+    pub(crate) fn update_path(
+        &self,
+        keys: &[String],
+        limits: &mut CallLimits<'_>,
+        change: impl FnOnce(Option<&Value<'a>>) -> Result<Value<'a>>,
+    ) -> Result<()> {
+        let Some((last, prefix)) = keys.split_last() else {
+            return Err(render_error("PHP Collection write requires a key"));
+        };
+        if prefix.is_empty() {
+            let old = self.get_key(last, *limits)?;
+            let next = change(old.as_ref())?;
+            return self.set_path(keys, false, next, limits);
+        }
+        let mut current: Option<Value<'a>> = None;
+        for key in prefix {
+            let child = match &current {
+                None => {
+                    let items = self
+                        .items
+                        .try_borrow()
+                        .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+                    items.get(key).cloned()
+                }
+                Some(holder) => {
+                    let Some(handle) = holder.php_collection() else {
+                        return Err(render_error(
+                            "indirect modification of overloaded Collection element has no effect",
+                        ));
+                    };
+                    let items = handle
+                        .items
+                        .try_borrow()
+                        .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+                    items.get(key).cloned()
+                }
+            };
+            let Some(child) = child else {
+                return Err(render_error(
+                    "indirect modification of overloaded Collection element has no effect",
+                ));
+            };
+            if child.php_collection().is_none() {
+                return Err(render_error(
+                    "indirect modification of overloaded Collection element has no effect",
+                ));
+            }
+            current = Some(child);
+        }
+        let Some(leaf_val) = current else {
+            unreachable!()
+        };
+        let Some(leaf) = leaf_val.php_collection() else {
+            unreachable!()
+        };
+        let old = leaf.get_key(last, *limits)?;
+        let next = change(old.as_ref())?;
+        leaf.set_path(std::slice::from_ref(last), false, next, limits)
+    }
+
     /// Snapshots `(key, value)` pairs for plain-array conversion (`all()`), keeping inner handles.
     pub(crate) fn all_value(&self, limits: CallLimits<'_>) -> Result<Value<'a>> {
         let items = self
@@ -114,7 +283,8 @@ impl<'a> PhpCollection<'a> {
             return Err(expansion_error());
         }
         limits.charge_work(items.len())?;
-        for value in items.values() {
+        for (key, value) in items.iter() {
+            limits.charge_work(key.len())?;
             limits.charge_copy(value)?;
         }
         Ok(array_value(items.clone()))
@@ -123,8 +293,11 @@ impl<'a> PhpCollection<'a> {
     /// Recursively converts this collection and any nested `PhpCollection` handles into plain arrays.
     pub(crate) fn to_array_value(&self, limits: CallLimits<'_>) -> Result<Value<'a>> {
         let mut active = HashSet::new();
-        let mut limits = limits;
-        to_array_handle(self, limits.data_depth(), &mut limits, &mut active)
+        let mut budget = ToArrayBudget {
+            entries: limits.expansion,
+            bytes: limits.output,
+        };
+        to_array_handle(self, limits.data_depth(), limits, &mut budget, &mut active)
     }
 
     /// Mutates a key path in place on this `PhpCollection` handle.
@@ -158,12 +331,14 @@ impl<'a> PhpCollection<'a> {
                     .try_borrow_mut()
                     .map_err(|_| render_error("re-entrant PHP Collection mutation"))?;
                 let exists = items.contains_key(key);
-                limits.charge_entries(items.len().saturating_add(usize::from(!exists)))?;
+                if !exists && items.len() >= limits.expansion {
+                    return Err(expansion_error());
+                }
+                limits.charge_work(1 + key.len())?;
                 items.insert(key.clone(), value);
                 Ok(())
             }
             Some((key, rest)) => {
-                // Release borrow before recursing in case the child aliases `self`.
                 let child = {
                     let items = self
                         .items
@@ -186,19 +361,28 @@ impl<'a> PhpCollection<'a> {
     pub(crate) fn snapshot_for_json(
         &self,
         max_entries: usize,
-    ) -> std::result::Result<Vec<(OwnedArrayKey, Value<'a>)>, crate::encode::EncodeError> {
+        max_output: usize,
+    ) -> std::result::Result<Vec<(OwnedArrayKey, Value<'a>)>, EncodeError> {
         let items = self
             .items
             .try_borrow()
-            .map_err(|_| crate::encode::EncodeError::Recursion)?;
+            .map_err(|_| EncodeError::Recursion)?;
         if items.len() > max_entries {
-            return Err(crate::encode::EncodeError::ExpansionLimit);
+            return Err(EncodeError::ExpansionLimit);
+        }
+        if items.len() > max_output {
+            return Err(EncodeError::OutputLimit);
         }
         let mut out = Vec::with_capacity(items.len());
         for (key, value) in items.iter() {
             let key = match PhpKeyRef::from_string(key) {
                 PhpKeyRef::Int(n) => OwnedArrayKey::Integer(n),
-                PhpKeyRef::String(s) => OwnedArrayKey::String(s.as_bytes().to_vec()),
+                PhpKeyRef::String(s) => {
+                    if s.len() > max_output {
+                        return Err(EncodeError::OutputLimit);
+                    }
+                    OwnedArrayKey::String(s.as_bytes().to_vec())
+                }
             };
             out.push((key, value.clone()));
         }
@@ -248,7 +432,8 @@ impl<'a> PhpCollection<'a> {
             return Err(expansion_error());
         }
         limits.charge_work(items.len())?;
-        for item in items.values() {
+        for (key, item) in items.iter() {
+            limits.charge_work(key.len())?;
             limits.charge_copy(item)?;
         }
         Ok(Value::Map(items.clone()))
@@ -292,7 +477,7 @@ impl<'a> PhpCollection<'a> {
                 }
                 return Some(handle.to_array_value(limits));
             }
-            "to_json" | "to_pretty_json" => {
+            "to_string" | "to_json" | "to_pretty_json" => {
                 if !args.is_empty() {
                     return Some(Err(render_error(format!("{name} takes no arguments"))));
                 }
@@ -412,10 +597,6 @@ impl<'a> PhpCollection<'a> {
             return Some(Ok(receiver.clone()));
         }
 
-        if matches!(name, "each" | "tap") {
-            return Some(Ok(receiver.clone()));
-        }
-
         if returns_nested_collections(name) {
             return Some(wrap_nested_collections(&value, limits, arena));
         }
@@ -425,6 +606,38 @@ impl<'a> PhpCollection<'a> {
         }
 
         Some(Ok(value))
+    }
+}
+
+/// Wrapper preserving [`PhpCollection::identity`] as the root ancestor when encoding directly via
+/// [`Object::display`].
+struct SelfHandle<'r, 'a>(&'r PhpCollection<'a>);
+
+impl JsonValue for SelfHandle<'_, '_> {
+    fn json_kind(&self) -> JsonKind<'_> {
+        JsonKind::Null
+    }
+
+    fn json_identity(&self) -> usize {
+        self.0.identity()
+    }
+
+    fn json_owned_container<'b>(
+        &'b self,
+        max_entries: usize,
+        max_output: usize,
+    ) -> Option<std::result::Result<OwnedJsonContainer<'b>, EncodeError>> {
+        Some(
+            self.0
+                .snapshot_for_json(max_entries, max_output)
+                .map(|items| {
+                    let boxed = items
+                        .into_iter()
+                        .map(|(k, v)| (k, Box::new(v) as Box<dyn OwnedJsonNode<'b> + 'b>))
+                        .collect();
+                    (false, boxed)
+                }),
+        )
     }
 }
 
@@ -452,6 +665,14 @@ impl<'a> Object<'a> for PhpCollection<'a> {
                 let [Arg::Value(index)] = args.as_slice() else {
                     return Some(Err(render_error("offset_exists requires one key")));
                 };
+                if let Err(error) = limits.charge_text(index) {
+                    return Some(Err(error));
+                }
+                if let Some(text) = index.as_str()
+                    && let Err(error) = limits.check_bytes(Some(text.len()))
+                {
+                    return Some(Err(error));
+                }
                 let key = match array_key(index) {
                     Ok(key) => key,
                     Err(error) => return Some(Err(error)),
@@ -468,6 +689,14 @@ impl<'a> Object<'a> for PhpCollection<'a> {
                 let [Arg::Value(index)] = args.as_slice() else {
                     return Some(Err(render_error("offset_get requires one key")));
                 };
+                if let Err(error) = limits.charge_text(index) {
+                    return Some(Err(error));
+                }
+                if let Some(text) = index.as_str()
+                    && let Err(error) = limits.check_bytes(Some(text.len()))
+                {
+                    return Some(Err(error));
+                }
                 let key = match array_key(index) {
                     Ok(key) => key,
                     Err(error) => return Some(Err(error)),
@@ -482,19 +711,14 @@ impl<'a> Object<'a> for PhpCollection<'a> {
     }
 
     fn display(&self) -> Result<String> {
-        let items = self
-            .items
-            .try_borrow()
-            .map_err(|_| render_error("Recursion detected"))?;
-        let snapshot = array_value(items.clone());
-        drop(items);
+        let defaults = crate::engine::Limits::default();
         encode_json(
-            &snapshot,
+            &SelfHandle(self),
             Some(JsonFlags::default()),
-            Some(65),
+            Some(defaults.depth as i32 + 1),
             EncodingLimits {
-                output: crate::engine::Limits::default().output,
-                expansion: crate::engine::Limits::default().expansion,
+                output: defaults.output,
+                expansion: defaults.expansion,
                 work: None,
             },
         )
@@ -517,12 +741,12 @@ impl<'a> Object<'a> for PhpCollection<'a> {
         }
         Ok(items
             .iter()
-            .map(|(k, v)| {
-                let key = match PhpKeyRef::from_string(k) {
+            .map(|(key, value)| {
+                let key = match PhpKeyRef::from_string(key) {
                     PhpKeyRef::Int(n) => Value::Int(n),
                     PhpKeyRef::String(s) => Value::string(s.to_owned()),
                 };
-                (key, v.clone())
+                (key, value.clone())
             })
             .collect())
     }
@@ -557,7 +781,8 @@ fn value_to_items<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value
             return Err(expansion_error());
         }
         limits.charge_work(items.len())?;
-        for item in items.values() {
+        for (key, item) in items.iter() {
+            limits.charge_work(key.len())?;
             limits.charge_copy(item)?;
         }
         return Ok(items.clone());
@@ -583,6 +808,7 @@ fn value_to_items<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value
             limits.charge_work(fields.len())?;
             let mut out = ValueMap::with_capacity(fields.len());
             for (k, v) in fields {
+                limits.charge_work(k.len())?;
                 limits.charge_copy(v)?;
                 out.insert(k.clone(), v.clone());
             }
@@ -606,6 +832,7 @@ fn value_to_items<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value
             limits.charge_work(fields.len())?;
             let mut out = ValueMap::with_capacity(fields.len());
             for (k, v) in fields {
+                limits.charge_work(k.len())?;
                 out.insert(k.clone(), Value::Json(v).scalar());
             }
             Ok(out)
@@ -619,10 +846,34 @@ fn value_to_items<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value
     }
 }
 
+struct ToArrayBudget {
+    entries: usize,
+    bytes: usize,
+}
+
+impl ToArrayBudget {
+    fn charge_entries(&mut self, count: usize) -> Result<()> {
+        self.entries = self
+            .entries
+            .checked_sub(count)
+            .ok_or_else(expansion_error)?;
+        Ok(())
+    }
+
+    fn charge_bytes(&mut self, count: usize) -> Result<()> {
+        self.bytes = self
+            .bytes
+            .checked_sub(count)
+            .ok_or_else(|| LimitDiagnostic::Output.error(None))?;
+        Ok(())
+    }
+}
+
 fn to_array_handle<'a>(
     handle: &PhpCollection<'a>,
     remaining: usize,
-    limits: &mut CallLimits<'_>,
+    limits: CallLimits<'_>,
+    budget: &mut ToArrayBudget,
     active: &mut HashSet<usize>,
 ) -> Result<Value<'a>> {
     let remaining = remaining.checked_sub(1).ok_or_else(data_depth_error)?;
@@ -635,12 +886,23 @@ fn to_array_handle<'a>(
             .items
             .try_borrow()
             .map_err(|_| render_error("re-entrant PHP Collection access"))?;
-        limits.charge_entries(items.len())?;
+        budget.charge_entries(items.len())?;
+        limits.charge_work(items.len())?;
+        for key in items.keys() {
+            budget.charge_bytes(key.len())?;
+            limits.charge_work(key.len())?;
+        }
         items.clone()
     };
     let mut out = ValueMap::with_capacity(snapshot.len());
     for (k, v) in snapshot {
-        let converted = to_array_value_inner(v, remaining, limits, active)?;
+        let converted = match to_array_value_inner(v, remaining, limits, budget, active) {
+            Ok(converted) => converted,
+            Err(error) => {
+                active.remove(&id);
+                return Err(error);
+            }
+        };
         out.insert(k, converted);
     }
     active.remove(&id);
@@ -650,28 +912,48 @@ fn to_array_handle<'a>(
 fn to_array_value_inner<'a>(
     value: Value<'a>,
     remaining: usize,
-    limits: &mut CallLimits<'_>,
+    limits: CallLimits<'_>,
+    budget: &mut ToArrayBudget,
     active: &mut HashSet<usize>,
 ) -> Result<Value<'a>> {
     if let Some(handle) = value.php_collection() {
-        return to_array_handle(handle, remaining, limits, active);
+        return to_array_handle(handle, remaining, limits, budget, active);
     }
     match value {
+        Value::Str(ref text) | Value::Html(ref text) => {
+            budget.charge_bytes(text.len())?;
+            limits.charge_work(text.len())?;
+            Ok(value)
+        }
+        Value::Json(Json::String(text)) => {
+            budget.charge_bytes(text.len())?;
+            limits.charge_work(text.len())?;
+            Ok(value)
+        }
         Value::List(items) => {
             let remaining = remaining.checked_sub(1).ok_or_else(data_depth_error)?;
-            limits.charge_entries(items.len())?;
+            budget.charge_entries(items.len())?;
+            limits.charge_work(items.len())?;
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(to_array_value_inner(item, remaining, limits, active)?);
+                out.push(to_array_value_inner(
+                    item, remaining, limits, budget, active,
+                )?);
             }
             Ok(Value::List(out))
         }
         Value::Map(fields) => {
             let remaining = remaining.checked_sub(1).ok_or_else(data_depth_error)?;
-            limits.charge_entries(fields.len())?;
+            budget.charge_entries(fields.len())?;
+            limits.charge_work(fields.len())?;
             let mut out = ValueMap::with_capacity(fields.len());
             for (k, v) in fields {
-                out.insert(k, to_array_value_inner(v, remaining, limits, active)?);
+                budget.charge_bytes(k.len())?;
+                limits.charge_work(k.len())?;
+                out.insert(
+                    k,
+                    to_array_value_inner(v, remaining, limits, budget, active)?,
+                );
             }
             Ok(Value::Map(out))
         }
@@ -705,6 +987,7 @@ fn returns_nested_collections(name: &str) -> bool {
         name,
         "partition"
             | "chunk"
+            | "chunk_by"
             | "chunk_while"
             | "sliding"
             | "split"
@@ -761,6 +1044,7 @@ fn returns_collection(name: &str) -> bool {
             | "except"
             | "select"
             | "collapse"
+            | "collapse_with_keys"
             | "flatten"
             | "slice"
             | "take"
@@ -781,6 +1065,8 @@ fn returns_collection(name: &str) -> bool {
             | "sort_keys"
             | "sort_keys_desc"
             | "sort_keys_using"
+            | "sort_recursive"
+            | "sort_recursive_desc"
             | "unique"
             | "unique_strict"
             | "duplicates"
@@ -794,6 +1080,9 @@ fn returns_collection(name: &str) -> bool {
             | "combine"
             | "zip"
             | "cross_join"
+            | "multiply"
+            | "prepend_keys_with"
+            | "divide"
             | "dot"
             | "undot"
             | "splice"
@@ -806,7 +1095,8 @@ fn returns_collection(name: &str) -> bool {
 fn preserves_php_keys_on_packed(name: &str) -> bool {
     matches!(
         name,
-        "sort"
+        "chunk"
+            | "sort"
             | "sort_desc"
             | "sort_by"
             | "sort_by_desc"
@@ -845,23 +1135,59 @@ fn accepts_collection_args(name: &str) -> bool {
             | "combine"
             | "zip"
             | "cross_join"
+            | "diff"
+            | "diff_using"
+            | "diff_assoc"
+            | "diff_assoc_using"
+            | "diff_keys"
+            | "diff_keys_using"
+            | "intersect"
+            | "intersect_using"
+            | "intersect_assoc"
+            | "intersect_assoc_using"
+            | "intersect_by_keys"
+            | "where_in"
+            | "where_in_strict"
+            | "where_not_in"
+            | "where_not_in_strict"
+            | "only"
+            | "except"
+            | "forget"
     )
 }
 
-/// Checks whether a value is or contains a [`PhpCollection`] handle within `depth`.
-pub(crate) fn contains_php_collection(value: &Value<'_>, depth: usize) -> bool {
+/// Checks whether a value is or contains a [`PhpCollection`] handle within `depth`, metering work.
+pub(crate) fn contains_php_collection(
+    value: &Value<'_>,
+    depth: usize,
+    limits: CallLimits<'_>,
+) -> Result<bool> {
     if depth == 0 {
-        return false;
+        return Ok(false);
     }
     if value.php_collection().is_some() {
-        return true;
+        return Ok(true);
     }
     match value {
-        Value::Map(fields) => fields
-            .values()
-            .any(|v| contains_php_collection(v, depth - 1)),
-        Value::List(items) => items.iter().any(|v| contains_php_collection(v, depth - 1)),
-        _ => false,
+        Value::Map(fields) => {
+            limits.charge_work(fields.len())?;
+            for item in fields.values() {
+                if contains_php_collection(item, depth - 1, limits)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Value::List(items) => {
+            limits.charge_work(items.len())?;
+            for item in items {
+                if contains_php_collection(item, depth - 1, limits)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -873,6 +1199,16 @@ pub(crate) fn loose_eq_with_collections(
 ) -> Result<bool> {
     let mut visited = HashSet::new();
     loose_eq_inner(left, right, limits.data_depth(), limits, &mut visited)
+}
+
+fn plain_container_len(value: &Value<'_>) -> Option<usize> {
+    match value {
+        Value::List(items) => Some(items.len()),
+        Value::Map(fields) => Some(fields.len()),
+        Value::Json(Json::Array(items)) => Some(items.len()),
+        Value::Json(Json::Object(fields)) => Some(fields.len()),
+        _ => None,
+    }
 }
 
 fn loose_eq_inner(
@@ -895,35 +1231,43 @@ fn loose_eq_inner(
                     "Nesting level too deep - recursive dependency",
                 ));
             }
-            let (a_items, b_items) = {
-                let a_ref = a
-                    .items
-                    .try_borrow()
-                    .map_err(|_| render_error("re-entrant PHP Collection access"))?;
-                let b_ref = b
-                    .items
-                    .try_borrow()
-                    .map_err(|_| render_error("re-entrant PHP Collection access"))?;
-                if a_ref.len() != b_ref.len() {
-                    visited.remove(&pair);
-                    return Ok(false);
+            let a_ref = a
+                .items
+                .try_borrow()
+                .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+            let b_ref = b
+                .items
+                .try_borrow()
+                .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+            let result = if a_ref.len() != b_ref.len() {
+                Ok(false)
+            } else {
+                let mut equal = Ok(true);
+                for (k, av) in a_ref.iter() {
+                    if let Err(error) = limits.charge_work(1 + k.len()) {
+                        equal = Err(error);
+                        break;
+                    }
+                    let Some(bv) = b_ref.get(k) else {
+                        equal = Ok(false);
+                        break;
+                    };
+                    match loose_eq_inner(av, bv, remaining, limits, visited) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            equal = Ok(false);
+                            break;
+                        }
+                        Err(error) => {
+                            equal = Err(error);
+                            break;
+                        }
+                    }
                 }
-                (a_ref.clone(), b_ref.clone())
+                equal
             };
-            let mut equal = true;
-            for (k, av) in &a_items {
-                limits.charge_work(1 + k.len())?;
-                let Some(bv) = b_items.get(k) else {
-                    equal = false;
-                    break;
-                };
-                if !loose_eq_inner(av, bv, remaining, limits, visited)? {
-                    equal = false;
-                    break;
-                }
-            }
             visited.remove(&pair);
-            Ok(equal)
+            result
         }
         (Some(_), None) => Ok(match right.scalar() {
             Value::Bool(b) => b,
@@ -933,15 +1277,8 @@ fn loose_eq_inner(
             Value::Bool(b) => b,
             _ => false,
         }),
-        (None, None) => {
-            // If either side is a plain container that may hold collections, compare element-wise.
-            if matches!(
-                left,
-                Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
-            ) && matches!(
-                right,
-                Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
-            ) {
+        (None, None) => match (plain_container_len(left), plain_container_len(right)) {
+            (Some(_), Some(_)) => {
                 let remaining = remaining.checked_sub(1).ok_or_else(data_depth_error)?;
                 let left_items = value_to_items(left, limits)?;
                 let right_items = value_to_items(right, limits)?;
@@ -958,9 +1295,18 @@ fn loose_eq_inner(
                     }
                 }
                 Ok(true)
-            } else {
-                super::super::php_values::loose_eq_plain(left, right, limits)
             }
-        }
+            (Some(len), None) => Ok(match right.scalar() {
+                Value::Bool(b) => (len != 0) == b,
+                Value::Null => len == 0,
+                _ => false,
+            }),
+            (None, Some(len)) => Ok(match left.scalar() {
+                Value::Bool(b) => (len != 0) == b,
+                Value::Null => len == 0,
+                _ => false,
+            }),
+            (None, None) => super::super::php_values::loose_eq_plain(left, right, limits),
+        },
     }
 }

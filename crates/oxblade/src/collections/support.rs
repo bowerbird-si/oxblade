@@ -374,6 +374,9 @@ fn data_get_path<'a>(
                     let flatten = rest.contains(&"*");
                     let mut found = Vec::new();
                     let children = if current.php_collection().is_some() {
+                        if let Some(budget) = limits.work {
+                            current.charge_entries_work(budget)?;
+                        }
                         current
                             .entries(limits.expansion)?
                             .into_iter()
@@ -386,12 +389,25 @@ fn data_get_path<'a>(
                         let hit = descend(&child, rest, depth, limits, strict_endpoints)?
                             .unwrap_or(Value::Null);
                         if !flatten {
+                            if found.len() >= limits.expansion {
+                                return Err(crate::value::expansion_error());
+                            }
                             found.push(hit);
                         } else if is_collection(&hit) {
-                            found.extend(values(&hit, limits)?);
+                            let items = values(&hit, limits)?;
+                            if found.len().saturating_add(items.len()) > limits.expansion {
+                                return Err(crate::value::expansion_error());
+                            }
+                            found.extend(items);
                         } else if hit.php_collection().is_some() {
-                            found
-                                .extend(hit.entries(limits.expansion)?.into_iter().map(|(_, v)| v));
+                            if let Some(budget) = limits.work {
+                                hit.charge_entries_work(budget)?;
+                            }
+                            let entries = hit.entries(limits.expansion)?;
+                            if found.len().saturating_add(entries.len()) > limits.expansion {
+                                return Err(crate::value::expansion_error());
+                            }
+                            found.extend(entries.into_iter().map(|(_, v)| v));
                         }
                     }
                     return Ok(Some(Value::List(found)));
@@ -407,12 +423,10 @@ fn data_get_path<'a>(
                     return Err(error("data_get endpoint selectors require an array"));
                 }
                 "{first}" | "{last}" if current.php_collection().is_some() => {
-                    let entries = current.entries(limits.expansion)?;
-                    if *segment == "{last}" {
-                        entries.into_iter().next_back().map(|(_, v)| v)
-                    } else {
-                        entries.into_iter().next().map(|(_, v)| v)
-                    }
+                    let Some(handle) = current.php_collection() else {
+                        unreachable!()
+                    };
+                    handle.endpoint(*segment == "{last}", limits)?
                 }
                 "{first}" | "{last}" => endpoint(&current, *segment == "{last}", limits)?,
                 "\\*" | "\\{first}" | "\\{last}" => get_key(&current, &segment[1..], limits)?,

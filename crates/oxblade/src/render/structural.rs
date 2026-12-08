@@ -233,6 +233,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         &value,
                         self.env.plain_text,
                         self.env.options.double_encode,
+                        eval.call_limits(),
                         &mut append,
                     )
                     .map_err(|error| at(error, expr.span))?;
@@ -311,10 +312,24 @@ fn key_echo(
     value: &Value<'_>,
     plain_text: bool,
     double_encode: bool,
+    limits: crate::library::CallLimits<'_>,
     append: &mut impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     use serde_json::Value as Json;
 
+    if value.php_collection().is_some() && kind != crate::ast::EchoKind::Raw {
+        let encoded = Value::string(value.display_with_limits(limits)?);
+        return echo_value(
+            kind,
+            &encoded,
+            plain_text,
+            double_encode,
+            |part| match part {
+                EchoPart::Text(text) => append(text),
+                EchoPart::Number(number) => append_number(number, append),
+            },
+        );
+    }
     match value {
         Value::Bool(value) | Value::Json(Json::Bool(value)) => {
             append(if *value { "1" } else { "" })

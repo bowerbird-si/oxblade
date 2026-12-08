@@ -1549,7 +1549,7 @@ impl<L: Loader> Environment<L> {
             clock: self.clock.clone(),
             translator: self.translator.clone(),
             locale: request.locale.as_deref().map(Arc::from),
-            handles: Rc::default(),
+            handles: Default::default(),
         };
         Eval::configured(
             layers.into_iter().collect(),

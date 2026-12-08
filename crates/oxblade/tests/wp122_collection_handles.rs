@@ -4,9 +4,10 @@ use oxblade::{
     engine::{Environment, Limits, Options},
     error::{Error, ErrorKind},
     extend::{ComponentOpener, MarkedHtml},
-    loader::{Loader, Source, missing_view},
+    loader::{Loader, MemoryLoader, Source, missing_view},
     value::ValueMap,
 };
+use serde_json::json;
 
 struct Views(Vec<(&'static str, &'static str)>);
 
@@ -280,4 +281,125 @@ fn cyclic_collection_references_fail_cleanly_without_panicking_or_overflowing() 
         let err = render(tpl).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Render, "{tpl}: {}", err.message);
     }
+}
+
+#[test]
+fn nested_non_cyclic_arrays_inside_collection_encode_without_false_recursion() {
+    assert_eq!(
+        render("{{ php::json_encode(php::collect([[1], [2, [3]]])) }}|{{ php::strval(php::collect({a: {b: {c: 1}}})) }}|{{ php::collect([[1]]) }}")
+            .unwrap(),
+        r#"[[1],[2,[3]]]|{&quot;a&quot;:{&quot;b&quot;:{&quot;c&quot;:1}}}|[[1]]"#
+    );
+}
+
+#[test]
+fn closure_cycles_and_deep_chains_drop_cleanly_without_stack_overflow() {
+    // Collection <-> Closure cycle breaks deterministically when root Eval drops.
+    assert_eq!(
+        render(
+            "@code let mut c = php::collect(); let f = |x| x + 1; c['f'] = f; @endcode{{ c.len() }}"
+        )
+        .unwrap(),
+        "1"
+    );
+
+    // 20,000-deep acyclic chain must drop iteratively without overflowing the call stack.
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@code let mut c = php::collect(); @endcode@for(i in 0..20000)@code c = php::collect([c]); @endcode@endfor{{ c.len() }}",
+    ))
+    .options(Options::default().with_limits(Limits::default().unlimited_work()))
+    .build();
+    assert_eq!(env.render_json("page", &json!({})).unwrap(), "1");
+}
+
+#[test]
+fn display_paths_and_to_array_enforce_active_render_limits() {
+    let tight = Limits::default().with_output(64).with_work(500);
+    for tpl in [
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ c.to_string() }}",
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ e(c) }}",
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ format('{}', c) }}",
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ c }}",
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode@once(c) x @endonce",
+    ] {
+        let env = Environment::builder(MemoryLoader::new().view("page", tpl))
+            .options(Options::default().with_limits(tight))
+            .build();
+        let err = env.render_json("page", &json!({})).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Limit, "{tpl}: {}", err.message);
+    }
+
+    // DAG amplification in to_array() must hit output/expansion/work limits instead of OOMing.
+    let dag_tpl = "@code \
+let big = str::repeat('a', 20000); \
+let mut c = php::collect([big, big]); \
+@endcode@for(i in 0..14)@code c = php::collect([c, c]); @endcode@endfor@code let _ = c.to_array(); @endcode";
+    let env = Environment::builder(MemoryLoader::new().view("page", dag_tpl))
+        .options(Options::default().with_limits(Limits::default().with_output(256 * 1024)))
+        .build();
+    let err = env.render_json("page", &json!({})).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "{}", err.message);
+}
+
+#[test]
+fn loose_eq_array_containing_collection_against_scalars_matches_php() {
+    assert_eq!(
+        render(
+            "@code let a = [php::collect()]; @endcode\
+{{ php::loose_eq(a, true) }}|\
+{{ php::loose_eq(a, false) }}|\
+{{ php::loose_eq(a, None) }}|\
+{{ php::loose_eq(a, 0) }}|\
+{{ php::loose_eq(a, 'foo') }}|\
+{{ php::loose_eq(true, a) }}|\
+{{ php::loose_eq(false, a) }}"
+        )
+        .unwrap(),
+        "true|false|false|false|false|true|false"
+    );
+}
+
+#[test]
+fn nested_compound_assignment_and_pluck_handle_and_error_parity() {
+    // Nested compound assignment on both mutable and immutable-root Collection paths.
+    assert_eq!(
+        render(
+            "@code \
+let inner = php::collect({x: 10}); \
+let mut outer = php::collect({sub: inner}); \
+outer['sub']['x'] += 5; \
+let bag = [outer]; \
+bag[0]['sub']['x'] += 7; \
+@endcode{{ inner['x'] }}|{{ outer['sub']['x'] }}"
+        )
+        .unwrap(),
+        "22|22"
+    );
+
+    // php::collection_pluck returns a PhpCollection handle when input is a PhpCollection.
+    assert_eq!(
+        render(
+            "@code let p = php::collection_pluck(php::collect(), 'a', 'b'); @endcode\
+{{ php::boolval(p) }}|{{ php::is_array(p) }}|{{ php::strval(p) }}"
+        )
+        .unwrap(),
+        "true|false|[]"
+    );
+
+    // Immutable non-collection binding preserves the immutable-binding error instead of indexing error.
+    let err = render("@code let bag = 'hi'; bag[0] = 'x'; @endcode").unwrap_err();
+    assert!(
+        err.message.contains("not a mutable local binding"),
+        "{}",
+        err.message
+    );
+
+    // Destructuring a missing key on a PhpCollection fails like PHP Undefined array key.
+    let err = render("{{ php::destructure_get(php::collect([1]), 1) }}").unwrap_err();
+    assert!(
+        err.message.contains("missing PHP destructuring key"),
+        "{}",
+        err.message
+    );
 }

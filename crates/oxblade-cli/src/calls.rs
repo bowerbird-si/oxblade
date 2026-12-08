@@ -135,7 +135,6 @@ impl Translator<'_> {
                                 format!("php::collection_wrap({})", v.code),
                                 Ty::Collection,
                             )),
-                            ("wrap", []) => Ok(Value::new("php::collect()", Ty::Collection)),
                             _ => Err(Issue(
                                 "static-call",
                                 "move this Collection factory call to the view model or map it in [helpers]",
