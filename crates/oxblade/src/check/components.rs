@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 use crate::{
     engine::Environment as RenderEnvironment,
     loader::Loader,
-    render::components::ComponentRegistration,
+    render::components::{ComponentRegistration, MethodCache, MethodRegistration},
     shape::{Direction, TypeDesc, TypeRegistry},
+    value::Value,
 };
 
-use super::{Scope, types::shape_fields};
+use super::{Scope, Signature, types::shape_fields};
 
 /// Static metadata for an effective class component registration.
 #[derive(Clone, Debug)]
@@ -54,6 +55,33 @@ pub struct ComponentMetadata {
 }
 
 inventory::collect!(ComponentMetadata);
+
+/// Inventory entry for `#[oxblade::methods]`. This is macro support, not a render hook.
+#[doc(hidden)]
+pub struct MethodMetadata {
+    /// Qualified receiver type name matching [`MethodRegistration::type_name`].
+    pub type_name: fn() -> &'static str,
+    /// Dispatcher function pointer matching [`MethodRegistration::invoke`].
+    pub invoke: for<'a> fn(
+        &MethodCache<'a>,
+        &Value<'a>,
+        &str,
+        &[Value<'a>],
+    ) -> crate::error::Result<Value<'a>>,
+    /// Builds static checker signatures and registers referenced shapes in `TypeRegistry`.
+    pub signatures: fn(&mut TypeRegistry) -> Vec<(&'static str, Signature)>,
+}
+
+inventory::collect!(MethodMetadata);
+
+pub(super) fn method_metadata(
+    registration: &MethodRegistration,
+) -> Option<&'static MethodMetadata> {
+    let target_name = (registration.type_name)();
+    inventory::iter::<MethodMetadata>.into_iter().find(|meta| {
+        (meta.type_name)() == target_name && std::ptr::fn_addr_eq(meta.invoke, registration.invoke)
+    })
+}
 
 impl<L: Loader> RenderEnvironment<L> {
     /// Describes the registered classes for the checker without invoking component hooks.
@@ -128,5 +156,17 @@ impl<L: Loader> RenderEnvironment<L> {
                 )
             })
             .collect()
+    }
+
+    /// Registers shapes referenced by registered `#[oxblade::methods]` parameter and return types.
+    ///
+    /// Call before constructing a [`super::Checker`] when templates chain fields or methods
+    /// on types returned by registered receiver methods.
+    pub fn register_method_types(&self, types: &mut TypeRegistry) {
+        for registration in self.methods.iter() {
+            if let Some(meta) = method_metadata(registration) {
+                let _ = (meta.signatures)(types);
+            }
+        }
     }
 }

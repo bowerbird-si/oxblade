@@ -930,6 +930,20 @@ impl<'a> MethodCache<'a> {
     }
 }
 
+/// Method dispatcher implemented by `#[oxblade::methods]` for both deserialized
+/// and native or borrowed receivers.
+///
+/// Unlike [`MethodReceiver`], this trait requires neither `Deserialize` nor `'static`,
+/// allowing borrowed structs and non-deserializable types to dispatch template method
+/// calls directly against `&self`.
+pub trait MethodInvoke {
+    /// Exposed method names supported by this receiver type.
+    const METHODS: &'static [&'static str];
+
+    /// Invokes an exposed method by name with evaluated template arguments.
+    fn invoke<'a>(&self, name: &str, args: &[Value<'a>]) -> Result<Value<'a>>;
+}
+
 /// Receiver adapter implemented by `#[methods]`.
 #[doc(hidden)]
 pub trait MethodReceiver: DeserializeOwned + 'static {
@@ -937,7 +951,7 @@ pub trait MethodReceiver: DeserializeOwned + 'static {
     fn invoke<'a>(&self, name: &str, args: &[Value<'a>]) -> Result<Value<'a>>;
 }
 
-/// Dispatches through a deserialized and cached receiver.
+/// Dispatches through a native downcast when available, otherwise deserializes and caches.
 #[doc(hidden)]
 pub fn call_method<'a, T: MethodReceiver>(
     cache: &MethodCache<'a>,
@@ -945,7 +959,87 @@ pub fn call_method<'a, T: MethodReceiver>(
     name: &str,
     args: &[Value<'a>],
 ) -> Result<Value<'a>> {
+    if let Value::Object(object) = value
+        && let Some(receiver) = object.as_any().and_then(|any| any.downcast_ref::<T>())
+    {
+        return receiver.invoke(name, args);
+    }
     cache.receiver::<T>(value)?.invoke(name, args)
+}
+
+/// Dispatches a native `'static` receiver via `Object::as_any`, without JSON deserialization.
+#[doc(hidden)]
+pub fn call_native_method<'a, T: MethodInvoke + 'static>(
+    _cache: &MethodCache<'a>,
+    value: &Value<'a>,
+    name: &str,
+    args: &[Value<'a>],
+) -> Result<Value<'a>> {
+    if let Value::Object(object) = value
+        && let Some(receiver) = object.as_any().and_then(|any| any.downcast_ref::<T>())
+    {
+        return receiver.invoke(name, args);
+    }
+    Err(fault(format!(
+        "receiver `{}` uses native method dispatch and must be passed as a native or borrowed receiver",
+        std::any::type_name::<T>()
+    )))
+}
+
+/// Fallback dispatcher for borrowed native receivers when invoked on raw JSON data.
+#[doc(hidden)]
+pub fn call_borrowed_native_method<'a>(
+    _cache: &MethodCache<'a>,
+    value: &Value<'a>,
+    name: &str,
+    _args: &[Value<'a>],
+) -> Result<Value<'a>> {
+    Err(fault(format!(
+        "method `{name}` on {} requires a native or borrowed receiver",
+        value.type_name()
+    )))
+}
+
+/// Leaves values untouched for native-only method registrations during shape annotation.
+#[doc(hidden)]
+pub fn wrap_native_receiver<'a>(value: Value<'a>) -> Result<Value<'a>> {
+    Ok(value)
+}
+
+/// Wraps a borrowed Rust receiver for direct, zero-deserialization method dispatch while
+/// lazily projecting fields, display text, iteration, and JSON through `Serialize` on demand.
+pub fn borrowed_receiver<'a, T: MethodInvoke + Serialize + std::fmt::Debug + ?Sized>(
+    receiver: &'a T,
+) -> Value<'a> {
+    Value::object(BorrowedReceiver {
+        receiver,
+        projected: OnceCell::new(),
+    })
+}
+
+/// Wraps an owned Rust receiver for direct, zero-deserialization method dispatch while
+/// lazily projecting fields, display text, iteration, and JSON through `Serialize` on demand.
+pub fn owned_receiver<'a, T: MethodInvoke + Serialize + std::fmt::Debug + 'a>(
+    receiver: T,
+) -> Value<'a> {
+    Value::object(OwnedReceiver {
+        receiver,
+        projected: OnceCell::new(),
+    })
+}
+
+/// Wraps a borrowed Rust receiver for direct method dispatch without requiring `Serialize`
+/// or `Deserialize`.
+pub fn borrowed_methods<'a, T: MethodInvoke + std::fmt::Debug + ?Sized>(
+    receiver: &'a T,
+) -> Value<'a> {
+    Value::object(BorrowedMethods { receiver })
+}
+
+/// Wraps an owned Rust receiver for direct method dispatch without requiring `Serialize`
+/// or `Deserialize`.
+pub fn owned_methods<'a, T: MethodInvoke + std::fmt::Debug + 'a>(receiver: T) -> Value<'a> {
+    Value::object(OwnedMethods { receiver })
 }
 
 /// Associates an engine value with a known receiver type.
@@ -955,6 +1049,226 @@ pub fn wrap_method_receiver<'a, T: MethodReceiver>(value: Value<'a>) -> Result<V
         value,
         receiver: OnceCell::new(),
     }))
+}
+
+fn value_args<'a>(args: Vec<Arg<'a, '_>>) -> Result<Vec<Value<'a>>> {
+    args.into_iter()
+        .map(|arg| match arg {
+            Arg::Value(value) => Ok(value),
+            Arg::Closure(_) => Err(fault("registered methods require value arguments")),
+        })
+        .collect()
+}
+
+fn finalize_method_result<'a>(
+    mut value: Value<'a>,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<Value<'a>> {
+    if let Some(budget) = limits.work {
+        let bag_limits = super::BagLimits::from_budget(budget, limits.shared_budget);
+        if let Err(error) = super::bind_attribute_bags_checked(&mut value, &bag_limits) {
+            value.discard_deep_owned();
+            return Err(error);
+        }
+    }
+    Ok(value)
+}
+
+fn invoke_receiver_with_limits<'a, T: MethodInvoke + ?Sized>(
+    receiver: &T,
+    name: &str,
+    args: Vec<Arg<'a, '_>>,
+    limits: crate::library::CallLimits<'_>,
+) -> Option<Result<Value<'a>>> {
+    if !T::METHODS.contains(&name) {
+        return None;
+    }
+    Some((|| {
+        limits.charge_work(1usize.saturating_add(name.len()))?;
+        let args = value_args(args)?;
+        let value = receiver.invoke(name, &args)?;
+        finalize_method_result(value, limits)
+    })())
+}
+
+struct BorrowedReceiver<'a, T: ?Sized> {
+    receiver: &'a T,
+    projected: OnceCell<Result<Value<'a>>>,
+}
+
+impl<T: std::fmt::Debug + ?Sized> std::fmt::Debug for BorrowedReceiver<'_, T> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.receiver.fmt(out)
+    }
+}
+
+impl<'a, T: Serialize + ?Sized> BorrowedReceiver<'a, T> {
+    fn projected(&self) -> Result<&Value<'a>> {
+        self.projected
+            .get_or_init(|| decode::serialize_value(self.receiver))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+impl<'a, T: MethodInvoke + Serialize + std::fmt::Debug + ?Sized> Object<'a>
+    for BorrowedReceiver<'a, T>
+{
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+    fn field(&self, name: &str) -> Option<Value<'a>> {
+        self.projected().ok()?.field(name)
+    }
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        invoke_receiver_with_limits(
+            self.receiver,
+            name,
+            args,
+            crate::library::CallLimits::default(),
+        )
+    }
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
+        invoke_receiver_with_limits(self.receiver, name, args, limits)
+    }
+    fn display(&self) -> Result<String> {
+        self.projected()?.display()
+    }
+    fn entries(&self, limit: usize) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+        self.projected()?.entries(limit)
+    }
+    fn json_kind(&self) -> crate::encode::JsonKind<'_> {
+        match self.projected() {
+            Ok(value) => crate::encode::JsonValue::json_kind(value),
+            Err(_) => crate::encode::JsonKind::Null,
+        }
+    }
+}
+
+struct OwnedReceiver<'a, T> {
+    receiver: T,
+    projected: OnceCell<Result<Value<'a>>>,
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for OwnedReceiver<'_, T> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.receiver.fmt(out)
+    }
+}
+
+impl<'a, T: Serialize> OwnedReceiver<'a, T> {
+    fn projected(&self) -> Result<&Value<'a>> {
+        self.projected
+            .get_or_init(|| decode::serialize_value(&self.receiver))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+impl<'a, T: MethodInvoke + Serialize + std::fmt::Debug + 'a> Object<'a> for OwnedReceiver<'a, T> {
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+    fn field(&self, name: &str) -> Option<Value<'a>> {
+        self.projected().ok()?.field(name)
+    }
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        invoke_receiver_with_limits(
+            &self.receiver,
+            name,
+            args,
+            crate::library::CallLimits::default(),
+        )
+    }
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
+        invoke_receiver_with_limits(&self.receiver, name, args, limits)
+    }
+    fn display(&self) -> Result<String> {
+        self.projected()?.display()
+    }
+    fn entries(&self, limit: usize) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+        self.projected()?.entries(limit)
+    }
+    fn json_kind(&self) -> crate::encode::JsonKind<'_> {
+        match self.projected() {
+            Ok(value) => crate::encode::JsonValue::json_kind(value),
+            Err(_) => crate::encode::JsonKind::Null,
+        }
+    }
+}
+
+struct BorrowedMethods<'a, T: ?Sized> {
+    receiver: &'a T,
+}
+
+impl<T: std::fmt::Debug + ?Sized> std::fmt::Debug for BorrowedMethods<'_, T> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.receiver.fmt(out)
+    }
+}
+
+impl<'a, T: MethodInvoke + std::fmt::Debug + ?Sized> Object<'a> for BorrowedMethods<'a, T> {
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        invoke_receiver_with_limits(
+            self.receiver,
+            name,
+            args,
+            crate::library::CallLimits::default(),
+        )
+    }
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
+        invoke_receiver_with_limits(self.receiver, name, args, limits)
+    }
+}
+
+struct OwnedMethods<T> {
+    receiver: T,
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for OwnedMethods<T> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.receiver.fmt(out)
+    }
+}
+
+impl<'a, T: MethodInvoke + std::fmt::Debug + 'a> Object<'a> for OwnedMethods<T> {
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+    fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        invoke_receiver_with_limits(
+            &self.receiver,
+            name,
+            args,
+            crate::library::CallLimits::default(),
+        )
+    }
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
+        invoke_receiver_with_limits(&self.receiver, name, args, limits)
+    }
 }
 
 struct Typed<'a, T> {
@@ -976,22 +1290,29 @@ impl<'a, T: MethodReceiver> Object<'a> for Typed<'a, T> {
         self.value.field(name)
     }
     fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+        self.method_with_limits(name, args, crate::library::CallLimits::default())
+    }
+    fn method_with_limits(
+        &self,
+        name: &str,
+        args: Vec<Arg<'a, '_>>,
+        limits: crate::library::CallLimits<'_>,
+    ) -> Option<Result<Value<'a>>> {
         if !T::METHODS.contains(&name) {
             return None;
         }
-        let args = args
-            .into_iter()
-            .map(|arg| match arg {
-                Arg::Value(value) => Ok(value),
-                Arg::Closure(_) => Err(fault("registered methods require value arguments")),
-            })
-            .collect::<Result<Vec<_>>>();
-        Some(args.and_then(|args| {
+        Some((|| {
+            limits.charge_work(1usize.saturating_add(name.len()))?;
+            let args = value_args(args)?;
             let receiver = self
                 .receiver
                 .get_or_init(|| decode::from_value(&self.value));
-            receiver.as_ref().map_err(Clone::clone)?.invoke(name, &args)
-        }))
+            let value = receiver
+                .as_ref()
+                .map_err(Clone::clone)?
+                .invoke(name, &args)?;
+            finalize_method_result(value, limits)
+        })())
     }
     fn display(&self) -> Result<String> {
         self.value.display()

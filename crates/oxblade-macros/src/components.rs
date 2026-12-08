@@ -13,6 +13,27 @@ use syn::{
 };
 
 #[derive(Default)]
+pub(crate) struct MethodsOptions {
+    native: bool,
+}
+
+impl Parse for MethodsOptions {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.is_empty() {
+            return Ok(Self::default());
+        }
+        let flag: Ident = input.parse()?;
+        if flag != "native" {
+            return Err(syn::Error::new(flag.span(), "expected `native`"));
+        }
+        if !input.is_empty() {
+            return Err(input.error("unexpected token after `native`"));
+        }
+        Ok(Self { native: true })
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Options {
     name: Option<LitStr>,
     except: Vec<String>,
@@ -358,12 +379,32 @@ fn implementation(
     })
 }
 
-pub(crate) fn methods(mut item: ItemImpl, engine: &TokenStream) -> syn::Result<TokenStream> {
-    concrete_impl(&item)?;
+pub(crate) fn methods(
+    options: MethodsOptions,
+    mut item: ItemImpl,
+    engine: &TokenStream,
+) -> syn::Result<TokenStream> {
+    if item.trait_.is_some()
+        || item.generics.type_params().next().is_some()
+        || item.generics.const_params().next().is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            &item,
+            "expected a concrete or lifetime-only inherent impl",
+        ));
+    }
+    let _ = type_name(&item.self_ty)?;
+    let has_lifetimes = item.generics.lifetimes().next().is_some();
+    let native = options.native || has_lifetimes;
     let ty = item.self_ty.clone();
+    let static_ty = erase_lifetimes_to_static(&ty, None).ok_or_else(|| {
+        syn::Error::new_spanned(&ty, "unsupported receiver type for #[oxblade::methods]")
+    })?;
     let runtime = quote!(#engine::render::components);
+    let (impl_generics, _, where_clause) = item.generics.split_for_impl();
     let mut names = Vec::new();
     let mut arms = Vec::new();
+    let mut sig_entries = Vec::new();
     for member in &mut item.items {
         let ImplItem::Fn(method) = member else {
             continue;
@@ -372,17 +413,48 @@ pub(crate) fn methods(mut item: ItemImpl, engine: &TokenStream) -> syn::Result<T
         if marked
             || (matches!(method.vis, Visibility::Public(_)) && method.sig.receiver().is_some())
         {
-            names.push(method.sig.ident.unraw().to_string());
+            let name = method.sig.ident.unraw().to_string();
             arms.push(method_arm(method, &runtime, engine)?);
+            sig_entries.push(method_signature_entry(&name, method, &static_ty, engine));
+            names.push(name);
         }
     }
+    let invoke_fn = if !native {
+        quote!(#runtime::call_method::<#static_ty>)
+    } else if !has_lifetimes {
+        quote!(#runtime::call_native_method::<#static_ty>)
+    } else {
+        quote!(#runtime::call_borrowed_native_method)
+    };
+    let wrap_fn = if !native {
+        quote!(#runtime::wrap_method_receiver::<#static_ty>)
+    } else {
+        quote!(#runtime::wrap_native_receiver)
+    };
+    let receiver_impl = if !native {
+        quote! {
+            impl #runtime::MethodReceiver for #ty {
+                const METHODS: &'static [&'static str] = &[#(#names),*];
+
+                fn invoke<'a>(&self, name: &str, args: &[#engine::value::Value<'a>])
+                    -> #engine::error::Result<#engine::value::Value<'a>> {
+                    <Self as #runtime::MethodInvoke>::invoke(self, name, args)
+                }
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
     Ok(quote! {
         #item
-        impl #runtime::MethodReceiver for #ty {
+        impl #impl_generics #runtime::MethodInvoke for #ty #where_clause {
             const METHODS: &'static [&'static str] = &[#(#names),*];
 
-            fn invoke<'a>(&self, name: &str, args: &[#engine::value::Value<'a>])
-                -> #engine::error::Result<#engine::value::Value<'a>> {
+            fn invoke<'__oxblade_render>(
+                &self,
+                name: &str,
+                args: &[#engine::value::Value<'__oxblade_render>],
+            ) -> #engine::error::Result<#engine::value::Value<'__oxblade_render>> {
                 match (name, args) {
                     #(#arms)*
                     _ => Err(#engine::error::Error::new(
@@ -393,17 +465,192 @@ pub(crate) fn methods(mut item: ItemImpl, engine: &TokenStream) -> syn::Result<T
                 }
             }
         }
-        impl #ty {
+        #receiver_impl
+        impl #impl_generics #ty #where_clause {
             /// Method adapter registration for this receiver type.
             pub const OXBLADE_METHODS: #runtime::MethodRegistration = #runtime::MethodRegistration {
-                type_name: ::core::any::type_name::<Self>,
+                type_name: ::core::any::type_name::<#static_ty>,
                 names: &[#(#names),*],
-                invoke: #runtime::call_method::<Self>,
-                wrap: #runtime::wrap_method_receiver::<Self>,
+                invoke: #invoke_fn,
+                wrap: #wrap_fn,
             };
         }
-        #engine::shape::__private::submit! { <#ty>::OXBLADE_METHODS }
+        #engine::shape::__private::submit! { <#static_ty>::OXBLADE_METHODS }
+        #engine::shape::__private::submit! {
+            #engine::check::__private::MethodMetadata {
+                type_name: ::core::any::type_name::<#static_ty>,
+                invoke: #invoke_fn,
+                signatures: |__oxblade_registry| vec![#(#sig_entries),*],
+            }
+        }
     })
+}
+
+fn method_signature_entry(
+    name: &str,
+    method: &ImplItemFn,
+    static_ty: &Type,
+    engine: &TokenStream,
+) -> TokenStream {
+    let params: Vec<_> = method
+        .sig
+        .inputs
+        .iter()
+        .skip(1)
+        .filter_map(|input| match input {
+            FnArg::Typed(argument) => Some(probe_type_desc(
+                &argument.ty,
+                static_ty,
+                engine,
+                quote!(#engine::shape::Direction::Deserialize),
+            )),
+            FnArg::Receiver(_) => None,
+        })
+        .collect();
+    let returns = match &method.sig.output {
+        ReturnType::Default => quote!(#engine::shape::TypeDesc::Null),
+        ReturnType::Type(_, ty) => {
+            if let Some(ok_ty) = unwrap_result_ok_type(ty) {
+                probe_type_desc(
+                    ok_ty,
+                    static_ty,
+                    engine,
+                    quote!(#engine::shape::Direction::Serialize),
+                )
+            } else if type_name(ty).is_ok_and(|ident| ident == "Result") {
+                quote!(#engine::shape::TypeDesc::Any)
+            } else {
+                probe_type_desc(
+                    ty,
+                    static_ty,
+                    engine,
+                    quote!(#engine::shape::Direction::Serialize),
+                )
+            }
+        }
+    };
+    quote! {
+        (
+            #name,
+            #engine::check::Signature::new(vec![#(#params),*], #returns),
+        )
+    }
+}
+
+fn unwrap_result_ok_type(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    if segment.ident != "Result" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    args.args.iter().find_map(|arg| match arg {
+        syn::GenericArgument::Type(ok_ty) => Some(ok_ty),
+        _ => None,
+    })
+}
+
+fn probe_type_desc(
+    ty: &Type,
+    static_ty: &Type,
+    engine: &TokenStream,
+    direction: TokenStream,
+) -> TokenStream {
+    let Some(probed) = erase_lifetimes_to_static(ty, Some(static_ty)) else {
+        return quote!(#engine::shape::TypeDesc::Any);
+    };
+    quote! {{
+        #[allow(unused_imports)]
+        use #engine::shape::__private::{ProbeShape as _, ProbeShapeFallback as _, ShapeProbe};
+        (&&ShapeProbe::<#probed>(::core::marker::PhantomData))
+            .probe_shape(__oxblade_registry, #direction)
+    }}
+}
+
+fn erase_lifetimes_to_static(ty: &Type, self_ty: Option<&Type>) -> Option<Type> {
+    match ty {
+        Type::Path(path) => {
+            if path.qself.is_none()
+                && path.path.leading_colon.is_none()
+                && path.path.segments.len() == 1
+                && path.path.segments[0].ident == "Self"
+                && path.path.segments[0].arguments.is_empty()
+            {
+                return self_ty.cloned();
+            }
+            let mut cloned = path.clone();
+            if let Some(qself) = &mut cloned.qself {
+                *qself.ty = erase_lifetimes_to_static(&qself.ty, self_ty)?;
+            }
+            for segment in &mut cloned.path.segments {
+                match &mut segment.arguments {
+                    syn::PathArguments::None => {}
+                    syn::PathArguments::AngleBracketed(args) => {
+                        for arg in &mut args.args {
+                            match arg {
+                                syn::GenericArgument::Lifetime(lt) => {
+                                    *lt = syn::parse_quote!('static);
+                                }
+                                syn::GenericArgument::Type(inner) => {
+                                    *inner = erase_lifetimes_to_static(inner, self_ty)?;
+                                }
+                                syn::GenericArgument::AssocType(assoc) => {
+                                    assoc.ty = erase_lifetimes_to_static(&assoc.ty, self_ty)?;
+                                }
+                                syn::GenericArgument::Const(_) => {}
+                                _ => return None,
+                            }
+                        }
+                    }
+                    syn::PathArguments::Parenthesized(_) => return None,
+                }
+            }
+            Some(Type::Path(cloned))
+        }
+        Type::Reference(reference) => {
+            let mut cloned = reference.clone();
+            cloned.lifetime = Some(syn::parse_quote!('static));
+            *cloned.elem = erase_lifetimes_to_static(&cloned.elem, self_ty)?;
+            Some(Type::Reference(cloned))
+        }
+        Type::Slice(slice) => {
+            let mut cloned = slice.clone();
+            *cloned.elem = erase_lifetimes_to_static(&cloned.elem, self_ty)?;
+            Some(Type::Slice(cloned))
+        }
+        Type::Array(array) => {
+            let mut cloned = array.clone();
+            *cloned.elem = erase_lifetimes_to_static(&cloned.elem, self_ty)?;
+            Some(Type::Array(cloned))
+        }
+        Type::Tuple(tuple) => {
+            let mut cloned = tuple.clone();
+            for elem in &mut cloned.elems {
+                *elem = erase_lifetimes_to_static(elem, self_ty)?;
+            }
+            Some(Type::Tuple(cloned))
+        }
+        Type::Paren(paren) => {
+            let mut cloned = paren.clone();
+            *cloned.elem = erase_lifetimes_to_static(&cloned.elem, self_ty)?;
+            Some(Type::Paren(cloned))
+        }
+        Type::Group(group) => {
+            let mut cloned = group.clone();
+            *cloned.elem = erase_lifetimes_to_static(&cloned.elem, self_ty)?;
+            Some(Type::Group(cloned))
+        }
+        Type::Ptr(ptr) => {
+            let mut cloned = ptr.clone();
+            *cloned.elem = erase_lifetimes_to_static(&cloned.elem, self_ty)?;
+            Some(Type::Ptr(cloned))
+        }
+        _ => None,
+    }
 }
 
 fn take_marker(attrs: &mut Vec<Attribute>, name: &str) -> bool {

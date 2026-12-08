@@ -166,5 +166,30 @@ impl<L: Loader> Environment<L> {
                         )
                     }),
             );
+        if !self.methods.is_empty() {
+            let mut types = crate::shape::TypeRegistry::default();
+            for registration in self.methods.iter() {
+                let receiver = (registration.type_name)().to_owned();
+                if let Some(meta) = super::components::method_metadata(registration) {
+                    for (name, signature) in (meta.signatures)(&mut types) {
+                        checker
+                            .methods
+                            .entry((receiver.clone(), name.to_owned()))
+                            .or_insert(signature);
+                    }
+                } else {
+                    for &name in registration.names {
+                        checker
+                            .methods
+                            .entry((receiver.clone(), name.to_owned()))
+                            .or_insert_with(|| Signature {
+                                parameters: Vec::new(),
+                                variadic: Some(TypeDesc::Any),
+                                returns: TypeDesc::Any,
+                            });
+                    }
+                }
+            }
+        }
     }
 }

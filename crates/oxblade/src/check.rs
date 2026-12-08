@@ -13,7 +13,7 @@ pub use components::ClassComponentCheck;
 /// Support for component metadata emitted by the proc macro.
 #[doc(hidden)]
 pub mod __private {
-    pub use super::components::ComponentMetadata;
+    pub use super::components::{ComponentMetadata, MethodMetadata};
 }
 
 pub use diagnostics::{Diagnostic, DiagnosticKind, Fix, Report};

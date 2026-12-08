@@ -166,6 +166,7 @@ impl<'a> BladeCheck<'a> {
             })
             .collect();
         parsed.classes = env.class_component_checks(&mut registry);
+        env.register_method_types(&mut registry);
         let scopes = Checker::new(&registry, &sources, &());
         parsed.callback_scopes = callback_shapes
             .into_iter()

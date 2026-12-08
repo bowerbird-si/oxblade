@@ -408,4 +408,32 @@ pub mod __private {
     pub const fn source(file: &'static str, line: u32, column: u32) -> SourceLocation {
         SourceLocation { file, line, column }
     }
+
+    /// Autoref helper for optional `Shape` probing in macros without adding trait bounds.
+    pub struct ShapeProbe<T: ?Sized>(pub std::marker::PhantomData<fn() -> *const T>);
+
+    /// Specialized shape probe matched on `&ShapeProbe<T>` (`&&ShapeProbe<T>` receiver)
+    /// when `T: Shape + ?Sized`.
+    pub trait ProbeShape {
+        /// Describes `T`.
+        fn probe_shape(&self, registry: &mut TypeRegistry, direction: Direction) -> TypeDesc;
+    }
+
+    impl<T: super::Shape + ?Sized> ProbeShape for &ShapeProbe<T> {
+        fn probe_shape(&self, registry: &mut TypeRegistry, direction: Direction) -> TypeDesc {
+            T::describe(registry, direction)
+        }
+    }
+
+    /// Fallback shape probe matched via deref + autoref on `ShapeProbe<T>` when `T` is not `Shape`.
+    pub trait ProbeShapeFallback {
+        /// Returns `TypeDesc::Any`.
+        fn probe_shape(&self, registry: &mut TypeRegistry, direction: Direction) -> TypeDesc;
+    }
+
+    impl<T: ?Sized> ProbeShapeFallback for ShapeProbe<T> {
+        fn probe_shape(&self, _registry: &mut TypeRegistry, _direction: Direction) -> TypeDesc {
+            TypeDesc::Any
+        }
+    }
 }

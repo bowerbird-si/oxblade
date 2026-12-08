@@ -336,6 +336,17 @@ impl BladeEngine {
         Ok(self.extend(move |builder| builder.with_tag_namespace(registration.clone())))
     }
 
+    /// Registers method adapters for template receivers (produced by `#[oxblade::methods]`).
+    ///
+    /// Registered methods are available to both template rendering and `blade:check`.
+    pub fn methods(
+        self,
+        methods: impl IntoIterator<Item = oxblade::render::components::MethodRegistration>,
+    ) -> Self {
+        let registrations: Vec<_> = methods.into_iter().collect();
+        self.extend(move |builder| builder.methods(registrations.iter().copied()))
+    }
+
     pub(crate) fn boot_packages(&self, config: &Config) -> laravel::Result<()> {
         if let Some(extensions) =
             crate::packages::build(config).map_err(|error| crate::fail(message(&error)))?

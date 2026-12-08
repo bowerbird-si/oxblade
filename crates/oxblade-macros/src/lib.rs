@@ -52,13 +52,20 @@ pub fn component(args: TokenStream, input: TokenStream) -> TokenStream {
 
 /// Registers the public and explicitly exposed methods of a receiver type.
 ///
+/// Use `#[oxblade::methods(native)]` (or an impl with lifetime parameters such as
+/// `impl<'a> Post<'a>`) for native or borrowed receivers that do not implement `Deserialize`.
+///
 /// Owned return values must be safe to drop even when bounded serialization
 /// rejects them. Custom method and serialization code must use bounded stack space.
 #[proc_macro_attribute]
 pub fn methods(args: TokenStream, input: TokenStream) -> TokenStream {
-    parse_macro_input!(args as syn::parse::Nothing);
+    let options = parse_macro_input!(args as components::MethodsOptions);
     let item = parse_macro_input!(input as syn::ItemImpl);
-    attribute_result(components::methods(item, &engine_path(Span::call_site())))
+    attribute_result(components::methods(
+        options,
+        item,
+        &engine_path(Span::call_site()),
+    ))
 }
 
 /// Marks a method for exposure within a component or receiver implementation.

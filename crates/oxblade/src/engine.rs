@@ -1184,7 +1184,7 @@ pub struct Environment<L> {
     pub(crate) component_aliases: indexmap::IndexMap<String, String>,
     pub(crate) anonymous_component_namespaces: indexmap::IndexMap<String, String>,
     pub(crate) component_services: ComponentServices,
-    methods: Arc<Vec<MethodRegistration>>,
+    pub(crate) methods: Arc<Vec<MethodRegistration>>,
     pub(crate) clock: Option<crate::eval::Clock>,
     translator: Option<Arc<dyn Translator + Send + Sync>>,
 }
