@@ -274,7 +274,7 @@ fn dispatch_bag_method<'a>(
         Ok(match (name, args.as_mut_slice()) {
             ("class" | "style", [Arg::Value(items)]) => {
                 limits.charge_work(bag.all().len())?;
-                let css = css_value(items, name == "class", limits.output_limit(), |value| {
+                let css = css_value(items, name == "class", limits.call_limits(), |value| {
                     limits.entries(value)
                 })?;
                 let defaults = [(name.to_owned(), AttributeValue::Text(css))].into();
@@ -727,6 +727,16 @@ impl BagLimits {
         }
     }
 
+    pub(crate) fn call_limits(&self) -> crate::library::CallLimits<'_> {
+        crate::library::CallLimits {
+            output: self.budget.remaining_output(),
+            expansion: self.expansion,
+            depth: self.depth,
+            work: self.meter_work.then_some(&self.budget),
+            shared_budget: self.shared_budget,
+        }
+    }
+
     pub(crate) fn with_work_metering(mut self) -> Self {
         self.meter_work = true;
         self
@@ -919,14 +929,7 @@ impl AttributeConverter<'_> {
                     AttributeValue::Array(self.array(value, depth, false, None)?)
                 } else {
                     let text = if value.php_collection().is_some() {
-                        let call_limits = crate::library::CallLimits {
-                            output: self.limits.budget.remaining_output(),
-                            expansion: self.limits.expansion,
-                            depth: self.limits.depth,
-                            work: self.limits.meter_work.then_some(&self.limits.budget),
-                            shared_budget: self.limits.shared_budget,
-                        };
-                        value.display_with_limits(call_limits)?
+                        value.display_with_limits(self.limits.call_limits())?
                     } else {
                         object.display()?
                     };

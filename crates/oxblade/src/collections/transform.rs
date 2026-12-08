@@ -318,7 +318,7 @@ pub(super) fn run<'a>(
                     Value::Str(text) | Value::Html(text) => text.as_ref(),
                     Value::Json(serde_json::Value::String(text)) => text.as_str(),
                     _ => {
-                        fallback = value.display()?;
+                        fallback = value.display_with_limits(limits)?;
                         &fallback
                     }
                 };
@@ -345,7 +345,7 @@ pub(super) fn css<'a>(
         limits.charge_text(&k)?;
         limits.charge_text(&v)?;
         let part = match k {
-            Value::Int(_) => v.display()?,
+            Value::Int(_) => v.display_with_limits(limits)?,
             _ if boolean(&v)? => key(&k)?,
             _ => continue,
         };
@@ -407,7 +407,7 @@ fn query<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value<'a>> {
                     display = match normalized(value) {
                         Value::Bool(true) => "1".into(),
                         Value::Bool(false) => "0".into(),
-                        _ => value.display()?,
+                        _ => value.display_with_limits(limits)?,
                     };
                     &display
                 }

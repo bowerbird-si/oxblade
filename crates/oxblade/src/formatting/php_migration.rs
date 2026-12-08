@@ -96,6 +96,9 @@ fn collection_chunk_handles<'a>(
         )));
     }
     let receiver = args.value(0)?;
+    if let Some(budget) = args.limits.work {
+        receiver.charge_entries_work(budget)?;
+    }
     let entries = receiver.entries(args.limits.expansion)?;
     let size = usize::try_from(size).unwrap_or(usize::MAX);
     let count = entries.len().div_ceil(size);
@@ -280,9 +283,10 @@ fn array_key_exists<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
 fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
     let input = args.value(0)?;
     if input.php_collection().is_some() {
-        let entries = input.entries(args.limits.expansion)?;
-        args.limits.charge_work(entries.len())?;
-        return Ok(entries);
+        if let Some(budget) = args.limits.work {
+            input.charge_entries_work(budget)?;
+        }
+        return input.entries(args.limits.expansion);
     }
     if !is_array(input) {
         return Err(args.invalid(0, "an array"));

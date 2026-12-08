@@ -935,8 +935,22 @@ pub(super) fn css_attribute(
     wrapper: bool,
 ) -> Result<String> {
     let value = eval.eval(expr)?;
-    let pieces = css_value(&value, class, eval.call_limits().output, |value| {
-        eval.entries(value)
+    let entries = if value.is_null()
+        || value.as_str().is_some()
+        || value.html_str().is_some()
+        || matches!(
+            value,
+            Value::Bool(_)
+                | Value::Int(_)
+                | Value::Float(_)
+                | Value::Json(serde_json::Value::Bool(_) | serde_json::Value::Number(_))
+        ) {
+        None
+    } else {
+        Some(eval.entries(&value)?)
+    };
+    let pieces = css_value(&value, class, eval.call_limits(), |_| {
+        Ok(entries.unwrap_or_default())
     })?;
     if wrapper {
         Ok(format!(
@@ -952,11 +966,12 @@ pub(super) fn css_attribute(
 pub(super) fn css_value<'a>(
     value: &Value<'a>,
     class: bool,
-    max_bytes: usize,
+    limits: crate::library::CallLimits<'_>,
     entries: impl FnOnce(&Value<'a>) -> Result<Vec<(Value<'a>, Value<'a>)>>,
 ) -> Result<String> {
     use serde_json::Value as Json;
 
+    let max_bytes = limits.output;
     if value.is_null() {
         return Ok(String::new());
     }
@@ -986,7 +1001,7 @@ pub(super) fn css_value<'a>(
         } else if value.is_null() {
             continue;
         } else {
-            positional_css_text(value, class)?
+            positional_css_text(value, class, limits)?
         };
         let text = if class {
             text.as_ref()
@@ -1013,7 +1028,11 @@ pub(super) fn css_value<'a>(
     Ok(css)
 }
 
-fn positional_css_text<'b>(value: &'b Value<'_>, class: bool) -> Result<Cow<'b, str>> {
+fn positional_css_text<'b>(
+    value: &'b Value<'_>,
+    class: bool,
+    limits: crate::library::CallLimits<'_>,
+) -> Result<Cow<'b, str>> {
     use serde_json::Value as Json;
     Ok(match value {
         Value::Str(text) | Value::Html(text) => Cow::Borrowed(text),
@@ -1030,9 +1049,9 @@ fn positional_css_text<'b>(value: &'b Value<'_>, class: bool) -> Result<Cow<'b, 
             Cow::Borrowed("Array")
         }
         Value::Object(object) if let Some(value) = object.underlying() => {
-            return positional_css_text(value, class);
+            return positional_css_text(value, class, limits);
         }
         Value::Object(object) if let Some(text) = object.display_text() => Cow::Borrowed(text),
-        _ => Cow::Owned(value.display()?),
+        _ => Cow::Owned(value.display_with_limits(limits)?),
     })
 }

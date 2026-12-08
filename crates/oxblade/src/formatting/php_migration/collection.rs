@@ -184,6 +184,25 @@ impl<'a> PhpCollection<'a> {
             .is_none_or(|value| !super::super::php_values::php_truth(value)))
     }
 
+    /// Reads the canonical PHP keys without cloning stored values.
+    pub(crate) fn keys(&self, mut limits: CallLimits<'_>) -> Result<Vec<Value<'a>>> {
+        let items = self
+            .items
+            .try_borrow()
+            .map_err(|_| render_error("re-entrant PHP Collection access"))?;
+        limits.charge_entries(items.len())?;
+        let mut out = Vec::with_capacity(items.len());
+        for key in items.keys() {
+            limits.charge_work(key.len())?;
+            let normalized = match PhpKeyRef::from_string(key) {
+                PhpKeyRef::Int(n) => Value::Int(n),
+                PhpKeyRef::String(s) => Value::string(s.to_owned()),
+            };
+            out.push(normalized);
+        }
+        Ok(out)
+    }
+
     /// Reads an item by canonical PHP key.
     pub(crate) fn get_key(&self, key: &str, limits: CallLimits<'_>) -> Result<Option<Value<'a>>> {
         let items = self

@@ -322,6 +322,12 @@ fn display_paths_and_to_array_enforce_active_render_limits() {
         "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ format('{}', c) }}",
         "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ c }}",
         "@code let c = php::collect([str::repeat('a', 100)]); @endcode@once(c) x @endonce",
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ [c].join(',') }}",
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ [c].to_css_classes() }}",
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode{{ {a: c}.query() }}",
+        "@code let c = php::collect([str::repeat('a', 100)]); @endcode<div @class([c])></div>",
+        "@code let c = php::collect([str::repeat('a', 200)]); @endcode@for(i in 0..10)@code let _ = php::array_slice(c, 0, 0); @endcode@endfor",
+        "@code let c = php::collect([str::repeat('a', 200)]); @endcode@for(i in 0..10)@code let _ = php::array_filter(c); @endcode@endfor",
     ] {
         let env = Environment::builder(MemoryLoader::new().view("page", tpl))
             .options(Options::default().with_limits(tight))

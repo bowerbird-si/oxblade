@@ -777,16 +777,8 @@ fn append_text(output: &mut String, fragment: &str, limits: CallLimits<'_>) -> R
 
 fn array_keys<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     let value = args.value(0)?;
-    if value.php_collection().is_some() {
-        let entries = value.entries(args.limits.expansion)?;
-        let mut limits = args.limits;
-        limits.charge_entries(entries.len())?;
-        return Ok(Value::List(
-            entries
-                .into_iter()
-                .map(|(key, _)| normalize_key(key))
-                .collect(),
-        ));
+    if let Some(handle) = value.php_collection() {
+        return Ok(Value::List(handle.keys(args.limits)?));
     }
     let len = match value {
         Value::List(items) => items.len(),
@@ -831,9 +823,10 @@ fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>
 fn collection_or_array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>)>> {
     let value = args.value(0)?;
     if value.php_collection().is_some() {
-        let entries = value.entries(args.limits.expansion)?;
-        args.limits.charge_work(entries.len())?;
-        return Ok(entries);
+        if let Some(budget) = args.limits.work {
+            value.charge_entries_work(budget)?;
+        }
+        return value.entries(args.limits.expansion);
     }
     array_entries(args)
 }
