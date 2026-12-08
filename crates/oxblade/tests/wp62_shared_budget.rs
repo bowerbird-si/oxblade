@@ -90,7 +90,7 @@ async fn run_roots(shared: SharedBudget, template: &'static str, expected: &'sta
     loop {
         yield_once().await;
         // Only the shared handle, not the environment or local budget, lives
-        // through suspension. Each render below has exactly one metered unit.
+        // through suspension.
         let result = {
             let env = Environment::builder(MemoryLoader::new().view("page", template)).build();
             render(&env, "page", &request(&shared))
@@ -112,19 +112,25 @@ async fn run_roots(shared: SharedBudget, template: &'static str, expected: &'sta
 #[test]
 fn synchronous_renders_across_awaits_and_threads_exhaust_each_meter() {
     assert_send_sync::<SharedBudget>();
-    for (limits, template, expected) in [
-        (Limits::default().with_output(64), "x", "x"),
+    for (limits, template, expected, min_successes) in [
+        (Limits::default().with_output(64), "x", "x", 64),
         (
             Limits::default().with_iterations(64),
             "@let(mut n = 0)@while(n < 1)@code(n += 1;)@endwhile",
             "",
+            64,
         ),
         (
             Limits::default().with_expansion(64),
             "@for(i in items)@endfor",
             "",
+            64,
         ),
-        (Limits::default().with_work(128), "{{ 1 }}", "1"),
+        // `{{ 1 }}` performs two separate 1-unit work debits (evaluate + echo).
+        // Because failed renders do not refund debited work, two threads racing on
+        // the final 2 units can each take 1 and both fail on their second debit,
+        // exhausting the 128-unit pool after 63 completed renders instead of 64.
+        (Limits::default().with_work(128), "{{ 1 }}", "1", 63),
     ] {
         let shared = SharedBudget::new(limits);
         let first = shared.clone();
@@ -134,7 +140,13 @@ fn synchronous_renders_across_awaits_and_threads_exhaust_each_meter() {
             let second = scope.spawn(|| drive(run_roots(second, template, expected)));
             first.join().unwrap() + second.join().unwrap()
         });
-        assert_eq!(successes, 64, "{template}");
+        assert!(
+            (min_successes..=64).contains(&successes),
+            "{template}: expected {min_successes}..=64 successes, got {successes}"
+        );
+        if min_successes < 64 {
+            assert_eq!(RenderBudget::from_shared(&shared).remaining_work(), 0);
+        }
         assert_eq!(drive(run_roots(shared, template, expected)), 0);
     }
 }
