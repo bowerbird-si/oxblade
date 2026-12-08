@@ -84,11 +84,11 @@ let err = env.render_json("page", &json!({ "items": [1, 2, 3, 4] })).unwrap_err(
 if err.kind == ErrorKind::Limit {
     match err.limit_kind() {
         Some(kind) if kind.is_budget() => {
-            // Map Output, Iterations, Expansion, or Work to a client/4xx error.
+            // Map Output, Dump, Iterations, Expansion, Work, or Depth to a client/4xx error.
             assert_eq!(kind, LimitKind::Expansion);
         }
         _ => {
-            // Authoring limits (Depth, NestingDepth, DirectiveExpansion, etc.) are 5xx server errors.
+            // Authoring limits (SourceSize, DirectiveExpansion, NestingDepth) are 5xx server errors.
         }
     }
 }

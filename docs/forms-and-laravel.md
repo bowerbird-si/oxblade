@@ -198,14 +198,14 @@ Place flat dictionaries in `lang/<locale>.json` and grouped dictionaries in `lan
 
 Dictionaries are cached by directory and locale configuration, and stock pagination labels are supplied automatically if your app does not define them.
 
-When a translation key points to a nested PHP/JSON group array rather than a single string, `Translator::get_value` returns `oxblade::translate::TranslationValue` (either a leaf string or a nested map with placeholder replacements applied across leaves under the active `RenderBudget`).
+When a translation key points to a nested PHP/JSON group array rather than a single string, `Translator::get_value_for_template` returns `oxblade::translate::TranslationValue` (`Text`, `Trusted`, `Null`, `Bool`, `Int`, `Float`, `Map`, or `List`) with placeholder replacements applied across leaves within the configured byte budget.
 
 ### Inspecting request locale and route alias in Rust
 
 Extension hooks and middleware in Laravel for Rust can query the same locale and route metadata that Blade templates see:
 
 - `oxblade_laravel::effective_locale(&request)` resolves the active locale string for `request` (falling back to the application locale when no request override is set).
-- `oxblade_laravel::current_route_alias()` returns `Option<String>` with the current request's named route alias, matching `request().route_is(...)` inside templates.
+- `oxblade_laravel::current_route_alias()` returns `Option<String>` with the current request's named route alias, matching `route_is(...)` inside templates.
 
 ## Next steps
 

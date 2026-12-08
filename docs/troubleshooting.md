@@ -104,10 +104,10 @@ match env.render_json("home", &json!({ "body": "<b>untrusted</b>" })) {
 - **Cause:** `Ok(None)` means the byte record was truncated, corrupted (BLAKE3 checksum mismatch), larger than the 16 MiB decode cap, encoded with an unsupported version byte, or violated an internal offset/marker invariant. `Err(ErrorKind::Limit)` means decoding or restoring the carrier exceeded the supplied `RenderBudget`'s work or output ceiling.
 - **Fix:** For `Ok(None)`, treat the persisted snapshot as stale and remount the component rather than falling back to raw unvalidated markup. For `Err(ErrorKind::Limit)`, propagate the budget error or inspect `budget.remaining_work()` and `Limits::output`.
 
-### Template closure call fails with wrong arity or cross-render error
+### Template closure call fails with missing arguments or cross-render error
 
-- **Cause:** A template closure defined via `EnvironmentBuilder::closure_directive` was called with fewer arguments than required parameters, more arguments than total parameters, or smuggled into a different render pass than the one that captured it.
-- **Fix:** Check the closure header declaration (required parameters before optional parameters with defaults) and invoke closures only within the render that created them. Run `blade:check` to catch arity mismatches statically.
+- **Cause:** A template closure defined via `EnvironmentBuilder::closure_directive` was called with fewer arguments than its required parameter count (every position up to the last parameter without a default is required; extra arguments are ignored as in PHP), or was smuggled into a different render pass than the one that captured it.
+- **Fix:** Supply every required argument in the closure call and invoke closures only within the render that created them. Run `blade:check` to catch missing required arguments statically.
 
 ## Next steps
 

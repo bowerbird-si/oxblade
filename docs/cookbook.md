@@ -476,12 +476,6 @@ Templates read the snapshot from a data field named `abilities`, here a field of
 
 Because policy decisions are evaluated upfront, template rendering stays synchronous and deterministic, and checking an ability for a route key that was never evaluated returns a render error instead of silently returning `false`.
 
-## Next steps
-
-- Review all template directives and expressions in [Templates and expressions](templates-and-expressions.md).
-- Explore replay recipes, shared budgets and custom regions in [Extending oxblade](extending.md).
-- Diagnose render or checker errors in [Troubleshooting](troubleshooting.md).
-
 ## Preflight before running actions
 
 When an island update includes an action, check the saved bound selection before running the action. Call `oxblade_laravel::check_region_selection(&selection)` for a live selection. If you have an authenticated descriptor instead, `remint_region_selection(&descriptor)` does the same compile-only check and gives you a selection to render. Call `oxblade_laravel::warm()` at boot in Laravel’s `booted` callback so the worker can re-mint on its first island request. Log warm-up failures instead of failing boot if the worker can continue without early re-minting. Both use the current trusted catalogue and reject changed source or configuration without invoking the caller or the region.
@@ -558,7 +552,7 @@ let html = env.render_json("catalog", &json!({ "items": [{ "name": "New" }] }))?
 assert_eq!(html, r#"<span class="badge-info">New</span>"#);
 ```
 
-Because the header parser also runs during `blade:check`, missing required arguments or extra arguments are flagged statically in CI. To migrate existing PHP `@capture` directives, add `closures = ["capture"]` under `[extensions]` in `oxblade-migrate.toml`.
+Because the header parser also runs during `blade:check`, calls missing required arguments are flagged statically in CI (extra arguments are ignored to match PHP closures). To migrate existing PHP `@capture` directives, add `closures = ["capture"]` under `[extensions]` in `oxblade-migrate.toml`.
 
 ## Forward marked slots and persist lazy slots across requests
 
@@ -626,3 +620,9 @@ assert_eq!(
 ```
 
 Always authenticate `snapshot_bytes` (for example with an HMAC over the whole snapshot) before calling `MarkedHtml::from_trusted_bytes`: the embedded BLAKE3 checksum detects corruption, not forgery. If `from_trusted_bytes` returns `Ok(None)`, treat the snapshot as stale and remount. Passing `Value::marked_html(restored)` into a clean `Environment::render` emits `<b>slot</b>` with zero marker leakage.
+
+## Next steps
+
+- Review all template directives and expressions in [Templates and expressions](templates-and-expressions.md).
+- Explore replay recipes, shared budgets and custom regions in [Extending oxblade](extending.md).
+- Diagnose render or checker errors in [Troubleshooting](troubleshooting.md).

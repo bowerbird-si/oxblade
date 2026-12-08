@@ -333,7 +333,7 @@ For selected updates, `"\0oxblade:context-attachments"` (with a leading NUL) is 
 
 ## Template closure directives
 
-Register a block directive whose body compiles into a callable value bound in the enclosing view with `EnvironmentBuilder::closure_directive`. Companion packages such as `oxblade-capture` use this hook to provide inline template partials (`@capture(name, arg = default) ... @endcapture`) without inventing custom syntax outside the compiler and static checker.
+Register a block directive whose body compiles into a callable value bound in the enclosing view with `EnvironmentBuilder::closure_directive`. Companion packages use this hook to provide inline template partials (`@capture(name, arg = default) ... @endcapture`) without inventing custom syntax outside the compiler and static checker.
 
 Implement a header parser returning `oxblade::closures::ClosureHeader` (the target variable name, byte offsets within the opener text, and ordered `ClosureParameter` entries with optional default-expression byte ranges) and a `ClosureStyle` (controlling any literal `lead`, `trail`, or `at_site` text; `ClosureStyle::default()` emits none):
 
@@ -401,17 +401,17 @@ let html = env.render_json("page", &json!({ "name": "Ada" }))?;
 assert_eq!(html, "<b>Hello, Ada!</b> / <b>Hi, Ada!</b>");
 ```
 
-Captured closures snapshot view bindings by value, enforce arity (and report mismatches statically in `blade:check`), respect view depth and `RenderBudget` limits, preserve structural markers in marked renders, and reject cross-render smuggling if a closure escapes its originating render.
+Captured closures snapshot view bindings by value, enforce minimum required arity (matching PHP closures by ignoring extra arguments, and reporting missing required arguments statically in `blade:check`), respect view depth and `RenderBudget` limits, preserve structural markers in marked renders, and reject cross-render smuggling if a closure escapes its originating render.
 
 ## Structural markers, slots and attribute-bag methods
 
-Frameworks that morph HTML fragments (such as `oxwire`) need deferred structural comments (for example Livewire's block markers) without letting markers leak into plain renders, JSON serialization, or string operations.
+Frameworks that morph HTML fragments need deferred structural comments (for example Livewire's block markers) without letting markers leak into plain renders, JSON serialization, or string operations.
 
 - **Instrumenting templates:** call `EnvironmentBuilder::structural_instrumentation(StructuralInstrumentation::new(reg).markers(open, close))` and opt a request into marker recording with `budget.with_extension(StructuralRender::new().markers(true))`.
-- **Forwarding marked HTML:** pass a `MarkedHtml` carrier into a template via `Value::marked_html(marked)` (or splice it directly into a direct prefix component's `output.write_marked(marked)` or a `MarkedResponse::write_marked(marked)`). In clean renders, `MarkedHtml::html()`, `freeze()`, and `serde::Serialize` expose only clean HTML without markers.
+- **Forwarding marked HTML:** pass a `MarkedHtml` carrier into a template via `Value::marked_html(marked)` (or splice it directly into a direct prefix component's `output.write_marked(marked)` or a `MarkedResponse::write_marked(marked)`). `MarkedHtml::html()`, `freeze()`, and `serde::Serialize` always expose only clean HTML without markers, even during a marked render.
 - **Reading slots in direct prefix callbacks:** inside `component_prefix(...)`, call `context.slots().names()` to iterate normalized slot names and `context.slots().marked(name)` to take a budgeted `Option<MarkedHtml>` carrier (returning an error in plain-text renders, while `Slots::text(name)` always returns clean text).
 - **Persisting marked carriers across requests:** encode a `MarkedHtml` carrier with `to_bytes()` (version-1 format `OXMH\x01` with deduplicated marker table and 32-byte BLAKE3 checksum) and restore it on a later request with `MarkedHtml::from_trusted_bytes(bytes, &budget)`. Treat the bytes as trusted markup and capability metadata — authenticate them inside a signed snapshot before decoding; the 16 MiB cap and `RenderBudget` work/output meters apply on restore.
-- **Custom attribute-bag methods:** register package methods on `ComponentAttributeBag` (for example `attributes.wire(...)`) with `EnvironmentBuilder::attribute_bag_method(AttributeBagMethod::new(...))`.
+- **Custom attribute-bag methods:** register package methods on `oxblade::attributes::AttributeBag` (for example `attributes.wire(...)`) with `EnvironmentBuilder::attribute_bag_method(AttributeBagMethod::new(...))`.
 - **Passing extra typed/marked values from Laravel:** `oxblade_laravel` provides `render_view_with_request_and_values`, `render_view_marked_with_request_and_values`, `render_region_with_request_and_values`, `render_region_marked_with_request_and_values`, and `render_region_response_with_request_and_values` so callbacks can supply non-JSON `Value` entries such as `Value::marked_html(...)` alongside request facts.
 
 See the [Cookbook](cookbook.md#forward-marked-slots-and-persist-lazy-slots-across-requests) for a tested end-to-end mount and lazy-resume example.
