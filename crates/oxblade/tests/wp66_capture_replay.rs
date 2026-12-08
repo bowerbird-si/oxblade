@@ -1060,19 +1060,30 @@ fn direct_prefix_slots_marked_forwards_markers_and_enforces_budgets() {
     assert_eq!(err.kind, ErrorKind::Limit, "{err}");
 
     // Isolated output-budget test: dropping the slot before write_marked proves
-    // Slots::marked itself enforces Limits::output.
+    // Slots::marked itself enforces Limits::output on a fresh budget.
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let entered_cb = Arc::clone(&entered);
     let drop_env = Environment::builder(MemoryLoader::new().view(
         "big",
         "<x-ox-panel>@if(true)<b>12345678901234567890</b>@endif</x-ox-panel>",
     ))
     .structural_instrumentation(registration())
     .unwrap()
-    .component_prefix("ox", |_, _, context, _| {
+    .component_prefix("ox", move |_, _, context, _| {
+        entered_cb.store(true, std::sync::atomic::Ordering::SeqCst);
         let _slot = context.slots().marked("slot")?.unwrap();
         Ok(PrefixComponentRender::Direct)
     })
     .build();
-    let err = render_marked(&drop_env, "big", &tight_output, None).unwrap_err();
+    let fresh_tight_output = marked_request(RenderBudget::new(Limits {
+        output: 90,
+        ..Limits::default()
+    }));
+    let err = render_marked(&drop_env, "big", &fresh_tight_output, None).unwrap_err();
+    assert!(
+        entered.load(std::sync::atomic::Ordering::SeqCst),
+        "component callback must run so Slots::marked itself hits the output limit"
+    );
     assert_eq!(err.kind, ErrorKind::Limit, "{err}");
 
     // Named `<x-slot name="...">` syntax works identically to `<x-slot:...>`, and

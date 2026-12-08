@@ -33,11 +33,11 @@ why = "Pre-packaged SVG icon set crates for oxblade-icons"
 
 [[readme.related]]
 package = "oxblade-adminlte"
-why = "AdminLTE v4 dashboard layouts, menus and auth views on oxblade"
+why = "Dashboard layouts, menus and auth views (AdminLTE v4) on oxblade"
 
 [[readme.related]]
 package = "laravel-rust-format"
-why = "Laravel Str, Number and Carbon formatting helpers for Rust views"
+why = "Formatting helpers for Laravel Str, Number and Carbon in Rust views"
 
 [[readme.related]]
 package = "laravel-rust-pdf"

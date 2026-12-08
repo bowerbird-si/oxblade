@@ -147,8 +147,8 @@ use 0.2.0.
 - [`goblade`](https://github.com/bowerbird-si/goblade) ([docs](https://oss.bowerbird.si/goblade/)): the Go version of this package.
 - [`oxblade-icons`](https://github.com/bowerbird-si/oxblade-icons) ([docs](https://oss.bowerbird.si/oxblade-icons/)): inline SVG icon components and directives for oxblade templates.
 - [`oxblade-icon-sets`](https://github.com/bowerbird-si/oxblade-icon-sets) ([docs](https://oss.bowerbird.si/oxblade-icon-sets/)): pre-packaged SVG icon set crates for oxblade-icons.
-- [`oxblade-adminlte`](https://github.com/bowerbird-si/oxblade-adminlte) ([docs](https://oss.bowerbird.si/oxblade-adminlte/)): adminLTE v4 dashboard layouts, menus and auth views on oxblade.
-- [`laravel-rust-format`](https://github.com/bowerbird-si/laravel-rust-format) ([docs](https://oss.bowerbird.si/format/)): laravel Str, Number and Carbon formatting helpers for Rust views.
+- [`oxblade-adminlte`](https://github.com/bowerbird-si/oxblade-adminlte) ([docs](https://oss.bowerbird.si/oxblade-adminlte/)): dashboard layouts, menus and auth views (AdminLTE v4) on oxblade.
+- [`laravel-rust-format`](https://github.com/bowerbird-si/laravel-rust-format) ([docs](https://oss.bowerbird.si/format/)): formatting helpers for Laravel Str, Number and Carbon in Rust views.
 - [`laravel-rust-pdf`](https://github.com/bowerbird-si/laravel-rust-pdf): render oxblade views directly into PDF 1.7 documents.
 <!-- /kit:related -->
 

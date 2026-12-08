@@ -1862,14 +1862,21 @@ fn script_attribute(name: &str) -> bool {
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
-fn next_non_comment_char(mut rest: &str, no_blade_comment_closer: &mut bool) -> Option<char> {
+fn next_non_comment_char(
+    source: &str,
+    mut offset: usize,
+    no_blade_comment_closer_from: &mut usize,
+) -> Option<char> {
     loop {
-        if !*no_blade_comment_closer && let Some(after_open) = rest.strip_prefix("{{--") {
+        let rest = &source[offset..];
+        if offset < *no_blade_comment_closer_from
+            && let Some(after_open) = rest.strip_prefix("{{--")
+        {
             if let Some(end) = after_open.find("--}}") {
-                rest = &after_open[end + 4..];
+                offset += 4 + end + 4;
                 continue;
             }
-            *no_blade_comment_closer = true;
+            *no_blade_comment_closer_from = (*no_blade_comment_closer_from).min(offset);
         }
         return rest.chars().next();
     }
@@ -1888,7 +1895,7 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
     let mut attr_name_closed = false;
     let mut attribute: Option<(usize, bool, Value)> = None;
     let mut chars = source.char_indices().peekable();
-    let mut no_closer = [false; 4];
+    let mut no_closer = [usize::MAX; 4];
     while let Some((index, c)) = chars.next() {
         let rest = &source[index..];
         let markers = [
@@ -1901,7 +1908,7 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
             // HTML markup openers in attribute values are ordinary value
             // text. Blade echoes and comments still have their own delimiters.
             (*open != "<!--" || attribute.is_none()) && rest.starts_with(open)
-        }) && !no_closer[marker]
+        }) && index < no_closer[marker]
         {
             if let Some(length) = rest[open.len()..].find(close) {
                 // An echo can itself be the first part of an unquoted value.
@@ -1913,9 +1920,13 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
                 } else if marker != 0 && tag && attribute.is_none() {
                     // Blade comments (`marker == 0`) are stripped before HTML
                     // reaches the browser and must not split attribute names;
-                    // dynamic echoes or HTML comments reset the static name.
-                    attr_name.clear();
-                    attr_name_closed = false;
+                    // non-comment markers stay part of the current attribute token
+                    // as a non-whitespace, non-alphabetic placeholder.
+                    if attr_name_closed {
+                        attr_name.clear();
+                        attr_name_closed = false;
+                    }
+                    attr_name.push('{');
                 }
                 let end = index + open.len() + length + close.len();
                 while chars.peek().is_some_and(|(next, _)| *next < end) {
@@ -1925,7 +1936,7 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
             }
             // An unterminated marker must not rescan the remaining suffix for
             // every later opener of that kind.
-            no_closer[marker] = true;
+            no_closer[marker] = no_closer[marker].min(index);
         }
 
         if let Some((start, script, value)) = attribute.as_mut() {
@@ -1953,7 +1964,7 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
         }
 
         if c == '<'
-            && next_non_comment_char(&source[index + 1..], &mut no_closer[0])
+            && next_non_comment_char(source, index + 1, &mut no_closer[0])
                 .is_some_and(|next| next.is_ascii_alphabetic())
         {
             tag = true;
@@ -2146,6 +2157,11 @@ mod attribute_tests {
             r#"<button @{{-- c --}}click="{{ v }}">go</button>"#,
             r#"<{{-- c --}}a onclick="{{ v }}">go</a>"#,
             r#"<a {{-- > --}} onclick="{{ v }}">go</a>"#,
+            r#"<{{-- <a title=" --}}{{-- <button onclick="{{ v }}">go</button>"#,
+            r#"<div x-on:{{ event }}="{{ v }}"></div>"#,
+            r#"<div x-bind:{{ attr }}="{{ v }}"></div>"#,
+            r#"<button @click.{{ mod }}="{{ v }}">go</button>"#,
+            r#"<div :{{ attr }}="{{ v }}"></div>"#,
         ] {
             let offset = source.find("{{ v }}").unwrap_or(source.len());
             assert!(
@@ -2155,9 +2171,20 @@ mod attribute_tests {
                 "expected script attribute detection in `{source}`"
             );
         }
-        // A regular non-script attribute with a comment stays non-script.
-        let safe = r#"<a ti{{-- c --}}tle="{{ v }}">go</a>"#;
-        assert!(script_attribute_ranges(safe).is_empty());
+        // Non-script attributes with embedded comments or dynamic segments stay non-script.
+        for safe in [
+            r#"<a ti{{-- c --}}tle="{{ v }}">go</a>"#,
+            r#"<a data-{{ ns }}:id="{{ v }}">go</a>"#,
+            r#"<a data-{{ k }}@x="{{ v }}">go</a>"#,
+            r#"<a data-{{ k }}x-foo="{{ v }}">go</a>"#,
+            r#"<a data-{{ k }}onclick="{{ v }}">go</a>"#,
+            r#"<a onclick {{ x }}="{{ v }}">go</a>"#,
+        ] {
+            assert!(
+                script_attribute_ranges(safe).is_empty(),
+                "expected non-script attribute in `{safe}`"
+            );
+        }
     }
 
     #[test]
