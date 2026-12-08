@@ -106,8 +106,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             {
                 return result.map(|buffer| (buffer, Flow::Normal));
             }
-            let mut markup =
-                renderer.component_attributes(&component.attributes, eval, from_tag)?;
+            let (mut markup, forwarded) =
+                renderer.component_attributes(&component.attributes, eval)?;
             let is_dynamic = component.name == "dynamic-component";
             let name = if is_dynamic {
                 let name = markup
@@ -116,9 +116,6 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     .ok_or_else(|| fault("dynamic component requires a component name"))?;
                 markup.bag.offset_unset("component");
                 markup.literals.remove("component");
-                if let Some(keys) = &mut markup.forwarded_keys {
-                    keys.remove("component");
-                }
                 Some(name)
             } else {
                 None
@@ -129,6 +126,28 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .transpose()?
                 .unwrap_or(&component.name);
             let target = renderer.component_target(name)?;
+            let record_forwarded =
+                from_tag && matches!(target, Target::Class(..) | Target::Prefix(..));
+            if forwarded.all().is_empty() {
+                markup.forwarded_keys = record_forwarded.then(BTreeSet::new);
+            } else if record_forwarded {
+                let (merged, mut keys) =
+                    markup.bag.forward_recording(&forwarded, &renderer.budget)?;
+                markup.bag = merged;
+                if is_dynamic {
+                    markup.bag.offset_unset("component");
+                    keys.remove("component");
+                }
+                markup.forwarded_keys = Some(keys);
+            } else {
+                markup.bag = markup
+                    .bag
+                    .forward(&forwarded)
+                    .map_err(|error| fault(error.to_string()))?;
+                if is_dynamic {
+                    markup.bag.offset_unset("component");
+                }
+            }
             let mut default_source_name = None;
             let opener_tag = (from_tag && matches!(target, Target::Class(..) | Target::Prefix(..)))
                 .then(|| {
@@ -702,7 +721,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &mut ViewState<'a, 'p>,
         _out: &mut Buffer,
     ) -> Result<Flow> {
-        let mut markup = self.component_attributes(&slot.attributes, eval, false)?;
+        let (mut markup, forwarded) = self.component_attributes(&slot.attributes, eval)?;
+        if !forwarded.all().is_empty() {
+            markup.bag = markup
+                .bag
+                .forward(&forwarded)
+                .map_err(|error| fault(error.to_string()))?;
+        }
         let name = match &slot.name {
             Some(name) => name.clone(),
             None => string(
@@ -866,8 +891,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &self,
         attributes: &[ComponentAttr],
         eval: &mut Eval<'a, '_>,
-        record_forwarded: bool,
-    ) -> Result<Markup<'a>> {
+    ) -> Result<(Markup<'a>, AttributeBag)> {
         let mut bag = AttributeBag::default();
         let mut supplied = ValueMap::new();
         let mut literals = HashSet::new();
@@ -947,23 +971,15 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             })();
             result.map_err(|error| crate::eval::at(error, attribute.span))?;
         }
-        let (bag, forwarded_keys) = if forwarded.all().is_empty() {
-            (bag, record_forwarded.then(BTreeSet::new))
-        } else if record_forwarded {
-            let (merged, keys) = bag.forward_recording(&forwarded, &self.budget)?;
-            (merged, Some(keys))
-        } else {
-            let merged = bag
-                .forward(&forwarded)
-                .map_err(|error| fault(error.to_string()))?;
-            (merged, None)
-        };
-        Ok(Markup {
-            bag,
-            supplied,
-            literals,
-            forwarded_keys,
-        })
+        Ok((
+            Markup {
+                bag,
+                supplied,
+                literals,
+                forwarded_keys: None,
+            },
+            forwarded,
+        ))
     }
 
     fn attribute_parts(
