@@ -62,7 +62,7 @@ impl ser::Error for SerErr {
 }
 
 /// Serializes `value` into a `serde_json::Value` while enforcing depth, entry expansion, and
-/// byte caps so oversized inputs fail with [`ErrorKind::Limit`] before allocating unbounded memory.
+/// byte caps so oversized inputs fail with a limit error before allocating unbounded memory.
 pub(super) fn serialize_bounded<T: Serialize + ?Sized>(
     value: &T,
     max_bytes: usize,
