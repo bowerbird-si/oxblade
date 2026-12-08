@@ -54,6 +54,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   RustBlade, Askama, and Sailfish, and expand the user guide and test-backed cookbook for all
   `0.3.6` and `0.3.7` APIs.
 
+### Changed
+
+- Update lockfiles to `laravel-rust-format-core` `0.1.7` and refresh package kit to `v0.3.9`.
+
 ### Fixed
 
 - Harden the template safety checker's `script_attribute_ranges` scan against Blade comments
@@ -62,7 +66,6 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - Match Laravel's `ComponentAttributeBag` for variadic `has`, `has_any`, and `missing` key
   arguments, mixed numeric/keyed maps in `only_props` and `except_props`, and `None` prefixes on
   `where_starts_with`, `where_doesnt_start_with`, and `that_start_with`.
-- Update `laravel-rust-format-core` to `0.1.7` and refresh package kit to `v0.3.9`.
 
 ## [0.3.6] - 2026-12-07
 
