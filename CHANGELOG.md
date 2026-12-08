@@ -6,6 +6,61 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+### Migration from 0.4
+
+Crates depending on `oxblade = "0.5"` with default features enabled keep the full API surface and
+need no changes. Crates that disabled default features in `0.4.x` (`default-features = false`,
+which previously only disabled `markdown`) now also disable `derive`, `format`, `check`, and
+`structural`. Opt back into the subset you use:
+
+Before:
+
+```toml
+[dependencies]
+oxblade = { version = "0.4", default-features = false }
+```
+
+After (for example, keeping derive macros without formatting, Markdown, checker, or PCRE2):
+
+```toml
+[dependencies]
+oxblade = { version = "0.5", default-features = false, features = ["derive"] }
+```
+
+To keep the exact `0.4.x` `default-features = false` feature set without Markdown:
+
+```toml
+[dependencies]
+oxblade = { version = "0.5", default-features = false, features = ["derive", "format", "check", "structural"] }
+```
+
+### Changed
+
+- **Breaking:** split `derive`, `format`, `check`, and `structural` into opt-out Cargo features
+  alongside `markdown` (all five remain enabled in `default` features, so crates using
+  `oxblade = "0.5"` keep the full API surface). Consumers that previously set
+  `default-features = false` (which only disabled `markdown` in `0.4.x`) now opt in explicitly to
+  the subset of `derive`, `format`, `check`, and `structural` they use. Disabling all five leaves
+  `oxblade` with only six core dependencies (`serde`, `serde_json`, `indexmap`, `blake3`,
+  `inventory`, `xxhash-rust`), reducing standalone clean release build time by 63% and stripped
+  binary size by 72% (#164).
+
+### Added
+
+- Add ahead-of-time compile-to-Rust mode (`oxblade::aot`) with `oxblade::aot::Builder`,
+  `oxblade::aot::compile_views`, `oxblade::aot::CompiledTemplate`, `oxblade::aot::AotBudget`,
+  `oxblade::include_compiled_templates!`, and generated `bind_template!`, `render_template!`, and
+  `render_template_into!` macros (#165).
+- Compile static `.blade.html` views — including `@extends`/`@section`/`@yield`/`@parent`,
+  `@include*`, `@each`, `@push`/`@prepend`/`@stack`/`@once`, `@foreach`/`@forelse` with `loop.*`,
+  `@switch`, `@class`/`@style`, `@json`/`@js`, and anonymous `<x-...>` components with `@props`,
+  `<x-slot>`, and `attributes` — directly into typed Rust code with active `AotBudget` output,
+  iteration, and expansion limits, compile-time `oxblade::aot::rt::AotRaw` trust enforcement for
+  `{!! ... !!}`, checked non-panicking indexing and arithmetic, and dual-mode byte-for-byte HTML
+  parity with runtime `oxblade::engine::Environment` (#165).
+
 ## [0.4.3] - 2026-12-08
 
 ### Added

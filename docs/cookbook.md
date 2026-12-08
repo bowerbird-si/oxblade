@@ -188,7 +188,7 @@ Enable the `mail` feature on `oxblade-laravel` and wrap a Blade mail view with `
 
 ```toml
 [dependencies]
-oxblade-laravel = { version = "0.4", features = ["mail"] }
+oxblade-laravel = { version = "0.5", features = ["mail"] }
 ```
 
 ```blade
