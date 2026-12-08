@@ -6,6 +6,34 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-08
+
+### Added
+
+- Add zero-copy native Rust template data access via `oxblade::TemplateData`,
+  `#[derive(TemplateData)]`, `Environment::render_data`, `Value::borrowed`,
+  `Value::borrowed_map`, and `oxblade::native::to_value_map`, allowing templates to read typed Rust
+  structs, maps, slices, `Cow<'_, T>`, `Html`, `Text`, and `#[serde(...)]` field/container
+  attributes directly without converting the data graph through `serde_json::Value`, with direct
+  `#[oxblade::methods]` dispatch and parity across collections, `@json`/`@js`, Serde
+  deserialization of component props and method arguments, `AttributeBag`, and active render
+  resource limits (#162).
+- Add static checker visibility for `#[oxblade::methods]` (`Environment::register_method_types`,
+  `Environment::configure_checker` method registration with exact-arity checking, and
+  `BladeEngine::methods` in `oxblade-laravel`) so `blade:check` validates method existence,
+  arity, argument types, and chained return types against `#[derive(Shape)]` types (#160).
+- Add native/borrowed receiver support for `#[oxblade::methods]` (`#[oxblade::methods(native)]`,
+  lifetime-parameterized receiver impl blocks, `oxblade::extend::MethodInvoke`,
+  `borrowed_receiver`, `owned_receiver`, `borrowed_methods`, and `owned_methods`), plus
+  `oxblade::encode::EncodeError::Serialize` for propagating deferred serialization and limit
+  errors from lazily projected receivers (#160).
+
+### Fixed
+
+- Bound recursive snapshot traversal in `Value` JSON encoding with shared entry, output, and
+  ancestor cycle tracking so cyclic collections and deeply shared DAGs fail fast under active
+  render limits (#162).
+
 ## [0.4.2] - 2026-12-08
 
 ### Added

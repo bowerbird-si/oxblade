@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 laravel-rust = { version = "0.2", default-features = false }
 oxblade.workspace = true
-oxblade-laravel = { path = "../../crates/oxblade-laravel", version = "0.4.2" }
+oxblade-laravel = { path = "../../crates/oxblade-laravel", version = "0.4.3" }
 serde.workspace = true
 
 [dev-dependencies]
