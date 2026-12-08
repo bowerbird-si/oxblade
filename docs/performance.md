@@ -118,7 +118,7 @@ Compile time and release binary size for a minimal single-engine binary renderin
 **Reading the trade-offs:**
 
 - **Runtime speed:** among the runtime interpreters, `oxblade` leads on the 1,000-row loop, matches MiniJinja within 1.03× on 1,000 components/macros (and runs 1.63× faster than RustBlade runtime), and includes per-render output/iteration/expansion budgets and Laravel Blade semantics on every render. Compile-to-Rust engines bypass dynamic maps and budgets to render 3.7×–12× faster on large loops, at the cost of recompiling Rust on template edits.
-- **Compile time and binary size:** in 0.3.x, `oxblade` ships Markdown (`comrak`), static PCRE2, timezone (`jiff`) and CLDR locale tables (`laravel-rust-format-core`), plus the static checker and formatter in one default crate, resulting in a 12.6 MiB stripped binary and 92.5 s clean build at `-j 2`. Feature gating and crate splitting are planned for 0.4.0, and compile-to-Rust mode for 0.5.0.
+- **Compile time and binary size:** in 0.3.x, `oxblade` ships Markdown (`comrak`), static PCRE2 (`pcre2-sys`) and `regex`, timezone (`jiff`) and CLDR locale tables (`laravel-rust-format-core`), and the static checker (`oxblade::check`) in one default crate, resulting in a 12.3 MiB stripped binary and 92.5 s clean build at `-j 2`. Feature gating and crate splitting are planned for 0.4.0, and compile-to-Rust mode for 0.5.0.
 
 See `design/PERFORMANCE.md` for full methodology, historical WP17a/WP20/WP20b profiles, and reproduction commands.
 

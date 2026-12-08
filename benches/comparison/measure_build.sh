@@ -9,7 +9,11 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/oxblade-build-bench.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 now_ns() {
-    date +%s%N
+    python3 -c 'import time; print(time.monotonic_ns())'
+}
+
+file_size() {
+    python3 -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$1"
 }
 
 fmt_secs() {
@@ -49,15 +53,15 @@ measure_engine() {
         exit 1
     fi
 
-    raw_bytes="$(stat -c%s "$bin")"
+    raw_bytes="$(file_size "$bin")"
     strip -o "$bin.stripped" "$bin"
-    strip_bytes="$(stat -c%s "$bin.stripped")"
+    strip_bytes="$(file_size "$bin.stripped")"
 
     if [[ "$kind" == "runtime" ]]; then
         edit_s="0.00"
     else
-        # Edit one literal character in the template and measure incremental release rebuild
-        sed -i 's/<li>/<li class="r">/' "$dir/$tpl_rel"
+        # Edit one literal tag in the template and measure incremental release rebuild
+        python3 -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); p.write_text(p.read_text().replace("<li>", "<li class=\"r\">", 1))' "$dir/$tpl_rel"
         t0="$(now_ns)"
         if ! CARGO_TARGET_DIR="$target" CARGO_INCREMENTAL=0 PCRE2_SYS_STATIC=1 \
             nice -n 10 cargo build --manifest-path "$dir/Cargo.toml" --release -j "$JOBS" --offline \
@@ -80,6 +84,11 @@ measure_engine() {
                 exit 1
             fi
             t1="$(now_ns)"
+            out_after="$("$bin")"
+            if [[ "$out_after" != *'<li class="r">'* ]]; then
+                echo "ERROR: template edit did not take effect for $engine after fallback rebuild: $out_after" >&2
+                exit 1
+            fi
             edit_s="$(fmt_secs "$t0" "$t1")*"
         fi
     fi

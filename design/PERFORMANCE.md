@@ -300,11 +300,11 @@ runtime engines that reload templates without recompiling Rust).
 | `sailfish` 0.11 | 5.93 s | 0.17 s | 450.1 KiB | 342.4 KiB |
 
 In 0.3.x, `oxblade` compiles its full default feature set in one crate: Markdown
-rendering (`comrak`), static PCRE2 (`pcre2-sys`), timezone data (`jiff`), CLDR
-locale tables (`laravel-rust-format-core`), the static checker, HTML context
-validator, and formatter. That accounts for the 92.51 s clean build and 12.6 MiB
-stripped binary and directly motivates the crate and feature split planned for
-0.4.0.
+rendering (`comrak`), static PCRE2 (`pcre2-sys`) and `regex`, timezone data
+(`jiff`), CLDR locale and formatting helpers (`laravel-rust-format-core`), and
+the static checker (`oxblade::check`). That accounts for the 92.51 s clean build
+and 12.3 MiB stripped binary and directly motivates the crate and feature split
+planned for 0.4.0.
 
 ### Reproduce multi-engine comparison
 
