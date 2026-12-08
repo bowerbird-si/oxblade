@@ -6,7 +6,12 @@ mod registration;
 
 pub use registration::*;
 
-use std::{borrow::Cow, collections::HashSet, rc::Rc, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use crate::{
     ast::{
@@ -38,6 +43,7 @@ pub(super) struct Markup<'a> {
     bag: AttributeBag,
     supplied: ValueMap<'a>,
     literals: HashSet<String>,
+    forwarded_keys: Option<BTreeSet<String>>,
 }
 
 pub(super) struct Incoming<'a> {
@@ -100,7 +106,8 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             {
                 return result.map(|buffer| (buffer, Flow::Normal));
             }
-            let mut markup = renderer.component_attributes(&component.attributes, eval)?;
+            let mut markup =
+                renderer.component_attributes(&component.attributes, eval, from_tag)?;
             let is_dynamic = component.name == "dynamic-component";
             let name = if is_dynamic {
                 let name = markup
@@ -109,6 +116,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     .ok_or_else(|| fault("dynamic component requires a component name"))?;
                 markup.bag.offset_unset("component");
                 markup.literals.remove("component");
+                if let Some(keys) = &mut markup.forwarded_keys {
+                    keys.remove("component");
+                }
                 Some(name)
             } else {
                 None
@@ -513,6 +523,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         ComponentOrigin {
                             opener,
                             opener_tag,
+                            forwarded_keys: markup.forwarded_keys.as_ref(),
                             plain_text,
                             mount: None,
                             structural: structural.as_deref(),
@@ -544,6 +555,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 ComponentOrigin {
                                     opener,
                                     opener_tag,
+                                    forwarded_keys: markup.forwarded_keys.as_ref(),
                                     plain_text,
                                     mount: None,
                                     structural: structural.as_deref(),
@@ -578,6 +590,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                                 ComponentOrigin {
                                     opener,
                                     opener_tag,
+                                    forwarded_keys: markup.forwarded_keys.as_ref(),
                                     plain_text,
                                     mount: state.mount_site(ordinal),
                                     structural: structural.as_deref(),
@@ -689,7 +702,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         state: &mut ViewState<'a, 'p>,
         _out: &mut Buffer,
     ) -> Result<Flow> {
-        let mut markup = self.component_attributes(&slot.attributes, eval)?;
+        let mut markup = self.component_attributes(&slot.attributes, eval, false)?;
         let name = match &slot.name {
             Some(name) => name.clone(),
             None => string(
@@ -853,6 +866,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         &self,
         attributes: &[ComponentAttr],
         eval: &mut Eval<'a, '_>,
+        record_forwarded: bool,
     ) -> Result<Markup<'a>> {
         let mut bag = AttributeBag::default();
         let mut supplied = ValueMap::new();
@@ -939,10 +953,18 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             bag.forward(&forwarded)
                 .map_err(|error| fault(error.to_string()))?
         };
+        let forwarded_keys = record_forwarded.then(|| {
+            if forwarded.all().is_empty() {
+                BTreeSet::new()
+            } else {
+                forwarded.all().keys().cloned().collect()
+            }
+        });
         Ok(Markup {
             bag,
             supplied,
             literals,
+            forwarded_keys,
         })
     }
 

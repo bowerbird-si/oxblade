@@ -895,3 +895,194 @@ fn precompiler_with_context_sees_finalized_tag_namespaces_and_caches_when_regist
     assert_eq!(unkeyed_env.render("p", ValueMap::new()).unwrap(), "card");
     assert_eq!(unkeyed_calls.load(Ordering::Relaxed), 2);
 }
+
+#[derive(Deserialize, Shape)]
+struct TrackedCard {
+    title: String,
+}
+
+#[derive(Serialize)]
+struct TrackedCardView {
+    view_fk: String,
+}
+
+#[oxblade::component("tracked-card")]
+impl TrackedCard {
+    fn view(&self, cx: &ComponentContext<'_, '_>) -> TrackedCardView {
+        let view_fk = cx
+            .forwarded_keys()
+            .as_recorded()
+            .map(|s| s.iter().cloned().collect::<Vec<_>>().join(","))
+            .unwrap_or_else(|| "UNAVAILABLE".to_owned());
+        TrackedCardView { view_fk }
+    }
+
+    fn render(
+        &self,
+        cx: &ComponentContext<'_, '_>,
+        out: &mut Output,
+    ) -> oxblade::error::Result<()> {
+        let view_fk = cx
+            .data()
+            .get("view_fk")
+            .and_then(|v| v.display().ok())
+            .unwrap_or_else(|| "MISSING".into());
+        let render_fk = cx
+            .forwarded_keys()
+            .as_recorded()
+            .map(|s| s.iter().cloned().collect::<Vec<_>>().join(","))
+            .unwrap_or_else(|| "UNAVAILABLE".to_owned());
+        out.escaped(&format!("[class:{}:{view_fk}|{render_fk}]", self.title))
+    }
+}
+
+#[test]
+fn component_context_forwarded_keys_captures_spreads_and_distinguishes_unavailable() {
+    use oxblade::{
+        extend::{ForwardedKeys, PrefixComponentRender},
+        loader::MemoryLoader,
+    };
+    use std::{collections::BTreeSet, sync::Mutex};
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    type SeenEntry = (String, Option<BTreeSet<String>>);
+    let seen: Arc<Mutex<Vec<SeenEntry>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_cb = Arc::clone(&seen);
+
+    let loader = MemoryLoader::new()
+        .view(
+            "components.extra",
+            concat!(
+                "@props(outer_attrs, empty_attrs, dyn_target)",
+                "<widgets:no-spread id=\"local\" />",
+                "<widgets:single-spread id=\"local\" {{ outer_attrs }} />",
+                "<widgets:bound-attrs id=\"local\" :attributes=\"outer_attrs\" />",
+                "<widgets:multi-spread id=\"local\" {{ outer_attrs }} {{ attributes }} />",
+                "<widgets:empty-spread id=\"local\" {{ empty_attrs }} />",
+                "<widgets:collide id=\"local\" title=\"local\" class=\"local\" {{ outer_attrs }} />",
+                "<x-dynamic-component :component=\"dyn_target\" id=\"local\" {{ outer_attrs }} />",
+                "@mount_spread()",
+                "@mount_plain()",
+                "<x-tracked-card title=\"local\" {{ outer_attrs }} />",
+            ),
+        )
+        .view(
+            "components.empty-carrier",
+            concat!(
+                "@props(outer_attrs, dyn_target)",
+                "<x-extra :outer-attrs=\"outer_attrs\" :empty-attrs=\"attributes\" :dyn-target=\"dyn_target\" ",
+                "data-extra=\"2\" :data-false=\"false\" />",
+            ),
+        )
+        .view(
+            "components.wrap",
+            concat!(
+                "@props(dyn_target)",
+                "<x-empty-carrier :outer-attrs=\"attributes\" :dyn-target=\"dyn_target\" />",
+            ),
+        )
+        .view(
+            "page",
+            concat!(
+                "<x-wrap :dyn-target=\"dyn_target\" ",
+                "title=\"spread-title\" class=\"spread-cls\" data-x=\"1\" component=\"ignored\">",
+                "</x-wrap>",
+            ),
+        );
+
+    let env = Environment::builder(loader)
+        .tag_namespace("widgets", "oxwire")
+        .unwrap()
+        .directive(
+            "mount_spread",
+            "<widgets:from-directive id=\"local\" {{ outer_attrs }} />",
+        )
+        .unwrap()
+        .directive(
+            "mount_plain",
+            "<widgets:from-directive-plain id=\"local\" />",
+        )
+        .unwrap()
+        .component(TrackedCard::OXBLADE_COMPONENT)
+        .component_prefix("oxwire", move |_name, suffix, cx, out| {
+            let fk = cx.forwarded_keys();
+            match fk {
+                ForwardedKeys::Recorded(keys) => {
+                    assert!(!fk.is_unavailable());
+                    assert_eq!(fk.as_recorded(), Some(keys));
+                    assert_eq!(fk.contains("data-x"), Some(keys.contains("data-x")));
+                }
+                ForwardedKeys::Unavailable => {
+                    assert!(fk.is_unavailable());
+                    assert_eq!(fk.as_recorded(), None);
+                    assert_eq!(fk.contains("data-x"), None);
+                }
+                _ => unreachable!("unexpected ForwardedKeys variant"),
+            }
+            seen_cb
+                .lock()
+                .unwrap()
+                .push((suffix.to_owned(), fk.as_recorded().cloned()));
+            out.escaped(&format!("<{suffix}>"))?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+
+    let mut data = ValueMap::new();
+    data.insert("dyn_target".into(), Value::string("oxwire-dyn"));
+
+    let html = env.render("page", data).unwrap();
+    assert!(
+        html.contains("[class:local:class,component,data-x,title|class,component,data-x,title]"),
+        "unexpected class component output: {html}"
+    );
+
+    // Direct Rust invocation without a template tag reports Unavailable.
+    let mut direct_props = ValueMap::new();
+    direct_props.insert("id".into(), Value::string("from-rust"));
+    let direct_html = env.render_component("oxwire-direct", direct_props).unwrap();
+    assert_eq!(direct_html, "&lt;direct&gt;");
+
+    let recorded = seen.lock().unwrap();
+    let expected: Vec<(String, Option<BTreeSet<String>>)> = vec![
+        ("no-spread".into(), Some(set(&[]))),
+        (
+            "single-spread".into(),
+            Some(set(&["class", "component", "data-x", "title"])),
+        ),
+        (
+            "bound-attrs".into(),
+            Some(set(&["class", "component", "data-x", "title"])),
+        ),
+        (
+            "multi-spread".into(),
+            Some(set(&[
+                "class",
+                "component",
+                "data-extra",
+                "data-false",
+                "data-x",
+                "title",
+            ])),
+        ),
+        ("empty-spread".into(), Some(set(&[]))),
+        (
+            "collide".into(),
+            Some(set(&["class", "component", "data-x", "title"])),
+        ),
+        // Dynamic component strips the routing `component` key from both bag and forwarded_keys.
+        ("dyn".into(), Some(set(&["class", "data-x", "title"]))),
+        // Tags emitted by template directives still record exact forwarded provenance.
+        (
+            "from-directive".into(),
+            Some(set(&["class", "component", "data-x", "title"])),
+        ),
+        ("from-directive-plain".into(), Some(set(&[]))),
+        // Direct Rust invocation without a template tag reports Unavailable.
+        ("direct".into(), None),
+    ];
+    assert_eq!(*recorded, expected);
+}

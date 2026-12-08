@@ -42,7 +42,7 @@ use crate::{
 
 use crate::render::components::RegisteredPrefixComponent;
 pub use crate::render::components::{
-    ComponentContext, ComponentOpener, MethodInvoke, Output, PrefixComponentOptions,
+    ComponentContext, ComponentOpener, ForwardedKeys, MethodInvoke, Output, PrefixComponentOptions,
     PrefixComponentRender, Slots, borrowed_methods, borrowed_receiver, owned_methods,
     owned_receiver,
 };

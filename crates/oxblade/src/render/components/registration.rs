@@ -1,7 +1,7 @@
 use std::{
     any::{Any, TypeId},
     cell::{OnceCell, RefCell},
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     rc::Rc,
     sync::Arc,
 };
@@ -270,6 +270,43 @@ impl<'a> ComponentOpener<'a> {
     }
 }
 
+/// Provenance of attribute keys forwarded from spread (`{{ $attributes }}`) or `:attributes`
+/// [`AttributeBag`] values onto a component's opening tag before merging with local tag attributes.
+///
+/// Explicitly distinguishes a tag invocation where provenance was captured (even if no keys were
+/// forwarded) from an invocation where provenance could not be captured (such as a direct Rust
+/// invocation without a template tag, or a legacy `@component` block).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ForwardedKeys<'a> {
+    /// Forwarded-key provenance could not be captured for this invocation.
+    Unavailable,
+    /// Raw attribute keys contributed by spread or `:attributes` bags on the opening tag before
+    /// merging with local attributes (may be empty).
+    Recorded(&'a BTreeSet<String>),
+}
+
+impl<'a> ForwardedKeys<'a> {
+    /// Returns the recorded forwarded-key set, or `None` when provenance is unavailable.
+    pub const fn as_recorded(self) -> Option<&'a BTreeSet<String>> {
+        match self {
+            Self::Recorded(keys) => Some(keys),
+            Self::Unavailable => None,
+        }
+    }
+
+    /// Returns `true` when forwarded-key provenance is [`Self::Unavailable`].
+    pub const fn is_unavailable(self) -> bool {
+        matches!(self, Self::Unavailable)
+    }
+
+    /// Checks whether `key` was forwarded from a spread or `:attributes` bag, returning `None`
+    /// when provenance is unavailable.
+    pub fn contains(self, key: &str) -> Option<bool> {
+        self.as_recorded().map(|keys| keys.contains(key))
+    }
+}
+
 /// Data available after the caller's slots have rendered.
 pub struct ComponentContext<'cx, 'a> {
     attributes: &'cx AttributeBag,
@@ -280,6 +317,7 @@ pub struct ComponentContext<'cx, 'a> {
     request: &'cx crate::engine::RequestContext<'a>,
     opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
     opener_tag: Option<ComponentOpener<'cx>>,
+    forwarded_keys: Option<&'cx BTreeSet<String>>,
     plain_text: bool,
     mount: Option<crate::extend::MountSite<'cx>>,
     structural: Option<&'cx crate::extend::FrameFacts>,
@@ -289,6 +327,7 @@ pub struct ComponentContext<'cx, 'a> {
 pub(crate) struct ComponentOrigin<'cx> {
     pub(crate) opener: Option<(&'cx DirectiveSource<'cx>, u32)>,
     pub(crate) opener_tag: Option<ComponentOpener<'cx>>,
+    pub(crate) forwarded_keys: Option<&'cx BTreeSet<String>>,
     pub(crate) plain_text: bool,
     pub(crate) mount: Option<crate::extend::MountSite<'cx>>,
     pub(crate) structural: Option<&'cx crate::extend::FrameFacts>,
@@ -313,6 +352,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
             request,
             opener: origin.opener,
             opener_tag: origin.opener_tag,
+            forwarded_keys: origin.forwarded_keys,
             plain_text: origin.plain_text,
             mount: origin.mount,
             structural: origin.structural,
@@ -371,6 +411,20 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     /// component directly without a tag.
     pub fn opener(&self) -> Option<ComponentOpener<'cx>> {
         self.opener_tag
+    }
+
+    /// Returns the provenance of attribute keys forwarded onto this opening tag from spread
+    /// (`{{ $attributes }}`) or `:attributes` bags before merging with local tag attributes.
+    ///
+    /// Returns [`ForwardedKeys::Recorded`] (which may be empty) for every template-tag opener,
+    /// including aliases, `<x-dynamic-component>`, and tags emitted by template directives.
+    /// Returns [`ForwardedKeys::Unavailable`] when the component was invoked directly from Rust
+    /// without a template tag or via a legacy `@component` block.
+    pub fn forwarded_keys(&self) -> ForwardedKeys<'cx> {
+        match self.forwarded_keys {
+            Some(keys) => ForwardedKeys::Recorded(keys),
+            None => ForwardedKeys::Unavailable,
+        }
     }
 
     /// Returns whether the current render disables HTML escaping for ordinary echoes.
