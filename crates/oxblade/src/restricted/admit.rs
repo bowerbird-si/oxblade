@@ -25,24 +25,82 @@ pub(crate) const RESTRICTED_COMPILE_CONFIG_V1: u64 = 0x5245_5354_5249_4354;
 
 /// An immutable, admitted restricted program.
 ///
-/// Only [`admit_program`] in this module can construct a `CheckedProgram`. The restricted
-/// executor accepts only a `&CheckedProgram`, preventing any bare or ordinary `Program`
-/// from entering restricted evaluation.
+/// All fields are strictly private to this module so only [`admit_program`] can mint a
+/// `CheckedProgram`. The restricted executor accepts only `&CheckedProgram`, enforcing
+/// the admission seal at compile time across the entire crate.
 #[derive(Debug)]
 pub(crate) struct CheckedProgram {
-    pub(crate) env_id: u64,
-    pub(crate) policy_revision: u32,
-    pub(crate) compile_config: u64,
-    pub(crate) name: &'static str,
-    pub(crate) file_id: FileId,
-    pub(crate) source_hash: [u8; 32],
-    pub(crate) source: Arc<str>,
-    pub(crate) lines: Arc<LineIndex>,
-    pub(crate) program: Arc<Program>,
-    pub(crate) retained_bytes: usize,
+    env_id: u64,
+    policy_revision: u32,
+    compile_config: u64,
+    name: &'static str,
+    file_id: FileId,
+    source_hash: [u8; 32],
+    source: Arc<str>,
+    lines: Arc<LineIndex>,
+    program: Arc<Program>,
+    retained_bytes: usize,
 }
 
 impl CheckedProgram {
+    #[inline]
+    pub(crate) fn source(&self) -> &str {
+        self.source.as_ref()
+    }
+
+    #[inline]
+    pub(crate) fn lines(&self) -> &Arc<LineIndex> {
+        &self.lines
+    }
+
+    #[inline]
+    pub(crate) fn program(&self) -> &Program {
+        self.program.as_ref()
+    }
+
+    #[inline]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.retained_bytes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn env_id(&self) -> u64 {
+        self.env_id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn source_hash(&self) -> [u8; 32] {
+        self.source_hash
+    }
+
+    /// Test-only helper to clone an already-admitted handle with one altered cache identity
+    /// field in order to verify strict cache-key mismatch rejection.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn clone_with_identity_for_test(
+        &self,
+        env_id: u64,
+        policy_revision: u32,
+        compile_config: u64,
+        name: &'static str,
+        file_id: FileId,
+        source_hash: [u8; 32],
+        source: &str,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            env_id,
+            policy_revision,
+            compile_config,
+            name,
+            file_id,
+            source_hash,
+            source: Arc::from(source),
+            lines: Arc::clone(&self.lines),
+            program: Arc::clone(&self.program),
+            retained_bytes: self.retained_bytes,
+        })
+    }
+
     /// Checks full cache identity, including exact prepared source byte equality.
     /// The caller must charge worst-case byte comparison work to phase P before calling.
     #[inline]
@@ -202,9 +260,10 @@ impl Admitter<'_> {
             NodeKind::While { .. } => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.node-while", node.span))),
-            NodeKind::Switch { .. } => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.node-switch", node.span))),
+            NodeKind::Switch { .. } => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.node-switch",
+                node.span,
+            ))),
             NodeKind::Code(_) => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.node-code", node.span))),
@@ -226,24 +285,28 @@ impl Admitter<'_> {
                     .meter
                     .record_failure(RestrictedFailure::check(code, node.span)))
             }
-            NodeKind::Region(_) => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.node-region", node.span))),
-            NodeKind::Section { .. } => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.node-section", node.span))),
-            NodeKind::PushIf(_) => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.node-push-if", node.span))),
+            NodeKind::Region(_) => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.node-region",
+                node.span,
+            ))),
+            NodeKind::Section { .. } => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.node-section",
+                node.span,
+            ))),
+            NodeKind::PushIf(_) => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.node-push-if",
+                node.span,
+            ))),
             NodeKind::Props(_) => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.node-props", node.span))),
             NodeKind::Aware(_) => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.node-aware", node.span))),
-            NodeKind::Inject(_) => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.node-inject", node.span))),
+            NodeKind::Inject(_) => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.node-inject",
+                node.span,
+            ))),
             NodeKind::Use(_) => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.node-use", node.span))),
@@ -457,12 +520,14 @@ impl Admitter<'_> {
             ConditionKind::Can => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.condition-can", span))),
-            ConditionKind::Cannot => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.condition-cannot", span))),
-            ConditionKind::CanAny => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.condition-canany", span))),
+            ConditionKind::Cannot => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.condition-cannot",
+                span,
+            ))),
+            ConditionKind::CanAny => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.condition-canany",
+                span,
+            ))),
             ConditionKind::Env => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.condition-env", span))),
@@ -509,10 +574,9 @@ impl Admitter<'_> {
     ) -> Result<(), RestrictedFailure> {
         match kind {
             LoopKind::For => {
-                return Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.loop-for",
-                    node_span,
-                )));
+                return Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.loop-for", node_span)));
             }
             LoopKind::Foreach => {
                 if empty.is_some() {
@@ -608,9 +672,7 @@ impl Admitter<'_> {
                         expr.span,
                     )));
                 }
-                self.account_bytes(
-                    size_of::<String>().saturating_add(segments[0].len()),
-                );
+                self.account_bytes(size_of::<String>().saturating_add(segments[0].len()));
                 Ok(())
             }
             ExprKind::Field {
@@ -641,55 +703,41 @@ impl Admitter<'_> {
                 ))),
             },
             ExprKind::Binary { op, left, right } => match op {
-                BinaryOp::Coalesce
-                | BinaryOp::And
-                | BinaryOp::Or
-                | BinaryOp::Eq
-                | BinaryOp::Ne => {
+                BinaryOp::Coalesce | BinaryOp::And | BinaryOp::Or | BinaryOp::Eq | BinaryOp::Ne => {
                     self.account_bytes(size_of::<Expr>().saturating_mul(2));
                     self.admit_expr(left)?;
                     self.admit_expr(right)
                 }
-                BinaryOp::Lt => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-lt",
-                    expr.span,
-                ))),
-                BinaryOp::Le => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-le",
-                    expr.span,
-                ))),
-                BinaryOp::Gt => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-gt",
-                    expr.span,
-                ))),
-                BinaryOp::Ge => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-ge",
-                    expr.span,
-                ))),
-                BinaryOp::Xor => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-xor",
-                    expr.span,
-                ))),
-                BinaryOp::Add => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-add",
-                    expr.span,
-                ))),
-                BinaryOp::Sub => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-sub",
-                    expr.span,
-                ))),
-                BinaryOp::Mul => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-mul",
-                    expr.span,
-                ))),
-                BinaryOp::Div => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-div",
-                    expr.span,
-                ))),
-                BinaryOp::Rem => Err(self.meter.record_failure(RestrictedFailure::check(
-                    "restricted.binary-rem",
-                    expr.span,
-                ))),
+                BinaryOp::Lt => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-lt", expr.span))),
+                BinaryOp::Le => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-le", expr.span))),
+                BinaryOp::Gt => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-gt", expr.span))),
+                BinaryOp::Ge => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-ge", expr.span))),
+                BinaryOp::Xor => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-xor", expr.span))),
+                BinaryOp::Add => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-add", expr.span))),
+                BinaryOp::Sub => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-sub", expr.span))),
+                BinaryOp::Mul => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-mul", expr.span))),
+                BinaryOp::Div => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-div", expr.span))),
+                BinaryOp::Rem => Err(self
+                    .meter
+                    .record_failure(RestrictedFailure::check("restricted.binary-rem", expr.span))),
             },
             ExprKind::List(_) => Err(self
                 .meter
@@ -709,9 +757,10 @@ impl Admitter<'_> {
             ExprKind::Call { .. } => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.expr-call", expr.span))),
-            ExprKind::Method { .. } => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.expr-method", expr.span))),
+            ExprKind::Method { .. } => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.expr-method",
+                expr.span,
+            ))),
             ExprKind::Try(_) => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.expr-try", expr.span))),
@@ -730,9 +779,10 @@ impl Admitter<'_> {
             ExprKind::Match { .. } => Err(self
                 .meter
                 .record_failure(RestrictedFailure::check("restricted.expr-match", expr.span))),
-            ExprKind::Closure { .. } => Err(self
-                .meter
-                .record_failure(RestrictedFailure::check("restricted.expr-closure", expr.span))),
+            ExprKind::Closure { .. } => Err(self.meter.record_failure(RestrictedFailure::check(
+                "restricted.expr-closure",
+                expr.span,
+            ))),
         }
     }
 }

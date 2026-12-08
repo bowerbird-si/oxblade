@@ -53,7 +53,7 @@ pub(crate) fn eval_restricted(
         output_cap: 0,
         meter,
     };
-    evaluator.exec_nodes(&checked.program.template.nodes)?;
+    evaluator.exec_nodes(&checked.program().template.nodes)?;
     Ok(evaluator.output)
 }
 
@@ -65,35 +65,24 @@ struct Evaluator<'a, 'm> {
     meter: &'m mut EvalMeter,
 }
 
-/// Tiny stack-allocated buffer for formatting scalar numbers without heap allocation.
-struct StackBuf {
-    buf: [u8; 64],
-    len: usize,
+/// Streaming `fmt::Write` adapter into `Evaluator::write_str` so finite floats of any
+/// decimal length (e.g. `1e100`, `f64::MAX`, `-5e-324`) render without fixed-buffer
+/// truncation and stop immediately if the output or work budget is exhausted.
+struct MeteredFmtWriter<'a, 'b, 'm> {
+    eval: &'b mut Evaluator<'a, 'm>,
+    offset: u32,
+    error: Option<RestrictedFailure>,
 }
 
-impl StackBuf {
-    fn new() -> Self {
-        Self {
-            buf: [0u8; 64],
-            len: 0,
-        }
-    }
-
-    fn as_str(&self) -> &str {
-        // Only valid UTF-8 is ever written through fmt::Write.
-        std::str::from_utf8(&self.buf[..self.len]).unwrap_or_default()
-    }
-}
-
-impl std::fmt::Write for StackBuf {
+impl std::fmt::Write for MeteredFmtWriter<'_, '_, '_> {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let bytes = s.as_bytes();
-        let end = self.len.saturating_add(bytes.len());
-        if end > self.buf.len() {
+        if self.error.is_some() {
             return Err(std::fmt::Error);
         }
-        self.buf[self.len..end].copy_from_slice(bytes);
-        self.len = end;
+        if let Err(failure) = self.eval.write_str(s, self.offset) {
+            self.error = Some(failure);
+            return Err(std::fmt::Error);
+        }
         Ok(())
     }
 }
@@ -154,14 +143,38 @@ impl<'a> Evaluator<'a, '_> {
                         self.write_str(if b { "true" } else { "false" }, expr.span.start)
                     }
                     RVal::Int(i) => {
-                        let mut buf = StackBuf::new();
-                        let _ = write!(&mut buf, "{i}");
-                        self.write_str(buf.as_str(), expr.span.start)
+                        let mut writer = MeteredFmtWriter {
+                            eval: self,
+                            offset: expr.span.start,
+                            error: None,
+                        };
+                        if write!(&mut writer, "{i}").is_err() {
+                            return Err(writer.error.unwrap_or_else(|| {
+                                RestrictedFailure::render(
+                                    "restricted.format-error",
+                                    Some(expr.span.start),
+                                    Some(expr.span),
+                                )
+                            }));
+                        }
+                        Ok(())
                     }
                     RVal::Float(f) => {
-                        let mut buf = StackBuf::new();
-                        let _ = write!(&mut buf, "{f}");
-                        self.write_str(buf.as_str(), expr.span.start)
+                        let mut writer = MeteredFmtWriter {
+                            eval: self,
+                            offset: expr.span.start,
+                            error: None,
+                        };
+                        if write!(&mut writer, "{f}").is_err() {
+                            return Err(writer.error.unwrap_or_else(|| {
+                                RestrictedFailure::render(
+                                    "restricted.format-error",
+                                    Some(expr.span.start),
+                                    Some(expr.span),
+                                )
+                            }));
+                        }
+                        Ok(())
                     }
                     RVal::Str(text) => {
                         self.meter
@@ -176,9 +189,9 @@ impl<'a> Evaluator<'a, '_> {
                 }
             }
             NodeKind::Inline { kind, args, .. } => {
-                let arg = args
-                    .first()
-                    .ok_or_else(|| RestrictedFailure::check("restricted.inline-arity", node.span))?;
+                let arg = args.first().ok_or_else(|| {
+                    RestrictedFailure::check("restricted.inline-arity", node.span)
+                })?;
                 let val = self.eval_expr(arg, false)?;
                 let flag = match val {
                     RVal::Bool(b) => b,
@@ -440,6 +453,13 @@ impl<'a> Evaluator<'a, '_> {
                     }
                     return Err(RestrictedFailure::render(
                         "restricted.null-index-receiver",
+                        Some(expr.span.start),
+                        Some(expr.span),
+                    ));
+                }
+                if !matches!(base, RVal::Array(_) | RVal::Object(_)) {
+                    return Err(RestrictedFailure::render(
+                        "restricted.invalid-index-receiver",
                         Some(expr.span.start),
                         Some(expr.span),
                     ));

@@ -19,8 +19,10 @@ use super::{
     },
     budget::{CompileMeter, PhaseMeter, RestrictedLimits},
     compile::INLINE_FILE_ID,
-    diag::{FailureKind, INLINE_SOURCE_NAME, LineIndex},
-    preflight::{JsonNumber, decode_serializable_number as decode_number_with_serialize, numbers_equal},
+    diag::{FailureKind, INLINE_SOURCE_NAME, LineIndex, resolve_cold},
+    preflight::{
+        JsonNumber, decode_serializable_number as decode_number_with_serialize, numbers_equal,
+    },
 };
 
 fn obj(value: Value) -> Map<String, Value> {
@@ -129,13 +131,9 @@ fn arbitrary_precision_number_boundaries_and_validation() {
     // Very long representation (1 MiB) fails immediately without scanning its bytes.
     let huge = "9".repeat(1024 * 1024);
     let work_before = prep.work_used();
-    let err = decode_number_with_serialize(
-        &ArbitraryPrecisionNumber(&huge),
-        max_bytes,
-        &mut prep,
-        None,
-    )
-    .unwrap_err();
+    let err =
+        decode_number_with_serialize(&ArbitraryPrecisionNumber(&huge), max_bytes, &mut prep, None)
+            .unwrap_err();
     assert_eq!(err.kind, FailureKind::Exceeded);
     assert_eq!(prep.work_used(), work_before + 1);
 
@@ -184,13 +182,16 @@ fn arbitrary_precision_number_boundaries_and_validation() {
             None,
         )
         .unwrap_err();
-        assert_eq!(err.kind, FailureKind::Error(ErrorKind::Render), "bad number `{bad}`");
+        assert_eq!(
+            err.kind,
+            FailureKind::Error(ErrorKind::Render),
+            "bad number `{bad}`"
+        );
     }
 
     // Unexpected serializer shape rejected.
-    let err =
-        decode_number_with_serialize(&UnexpectedNumberShape, max_bytes, &mut prep, None)
-            .unwrap_err();
+    let err = decode_number_with_serialize(&UnexpectedNumberShape, max_bytes, &mut prep, None)
+        .unwrap_err();
     assert_eq!(err.kind, FailureKind::Error(ErrorKind::Render));
 }
 
@@ -212,10 +213,7 @@ fn exact_numeric_equality_edge_cases() {
         JsonNumber::Int(i64::MIN),
         JsonNumber::Float(-9_223_372_036_854_775_808.0_f64),
     ));
-    assert!(!numbers_equal(
-        JsonNumber::Int(1),
-        JsonNumber::Float(1.5),
-    ));
+    assert!(!numbers_equal(JsonNumber::Int(1), JsonNumber::Float(1.5),));
 }
 
 #[test]
@@ -335,24 +333,21 @@ fn cache_key_mismatch_fixtures_force_recompile() {
 
     // Helper to clone a CheckedProgram with one mismatched identity field.
     let clone_with = |env_id, policy_revision, compile_config, name, file_id, src: &str| {
-        Arc::new(CheckedProgram {
+        baseline.clone_with_identity_for_test(
             env_id,
             policy_revision,
             compile_config,
             name,
             file_id,
-            source_hash: source_digest(src.as_bytes()),
-            source: Arc::from(src),
-            lines: Arc::clone(&baseline.lines),
-            program: Arc::clone(&baseline.program),
-            retained_bytes: baseline.retained_bytes,
-        })
+            source_digest(src.as_bytes()),
+            src,
+        )
     };
 
     let mismatched_cases = [
         // Wrong env_id (e.g. from another environment)
         clone_with(
-            baseline.env_id + 1,
+            baseline.env_id() + 1,
             POLICY_V1_REVISION,
             RESTRICTED_COMPILE_CONFIG_V1,
             INLINE_SOURCE_NAME,
@@ -361,7 +356,7 @@ fn cache_key_mismatch_fixtures_force_recompile() {
         ),
         // Wrong policy revision
         clone_with(
-            baseline.env_id,
+            baseline.env_id(),
             POLICY_V1_REVISION + 1,
             RESTRICTED_COMPILE_CONFIG_V1,
             INLINE_SOURCE_NAME,
@@ -370,7 +365,7 @@ fn cache_key_mismatch_fixtures_force_recompile() {
         ),
         // Wrong compile configuration
         clone_with(
-            baseline.env_id,
+            baseline.env_id(),
             POLICY_V1_REVISION,
             RESTRICTED_COMPILE_CONFIG_V1 ^ 1,
             INLINE_SOURCE_NAME,
@@ -379,7 +374,7 @@ fn cache_key_mismatch_fixtures_force_recompile() {
         ),
         // Wrong source name
         clone_with(
-            baseline.env_id,
+            baseline.env_id(),
             POLICY_V1_REVISION,
             RESTRICTED_COMPILE_CONFIG_V1,
             "other.blade.html",
@@ -388,7 +383,7 @@ fn cache_key_mismatch_fixtures_force_recompile() {
         ),
         // Wrong file ID
         clone_with(
-            baseline.env_id,
+            baseline.env_id(),
             POLICY_V1_REVISION,
             RESTRICTED_COMPILE_CONFIG_V1,
             INLINE_SOURCE_NAME,
@@ -396,18 +391,15 @@ fn cache_key_mismatch_fixtures_force_recompile() {
             source,
         ),
         // Equal length, different bytes (even if hash were forced to match!)
-        Arc::new(CheckedProgram {
-            env_id: baseline.env_id,
-            policy_revision: POLICY_V1_REVISION,
-            compile_config: RESTRICTED_COMPILE_CONFIG_V1,
-            name: INLINE_SOURCE_NAME,
-            file_id: INLINE_FILE_ID,
-            source_hash: baseline.source_hash,
-            source: Arc::from("{{ b }}"),
-            lines: Arc::clone(&baseline.lines),
-            program: Arc::clone(&baseline.program),
-            retained_bytes: baseline.retained_bytes,
-        }),
+        baseline.clone_with_identity_for_test(
+            baseline.env_id(),
+            POLICY_V1_REVISION,
+            RESTRICTED_COMPILE_CONFIG_V1,
+            INLINE_SOURCE_NAME,
+            INLINE_FILE_ID,
+            baseline.source_hash(),
+            "{{ b }}",
+        ),
     ];
 
     for fixture in mismatched_cases {
@@ -985,8 +977,16 @@ fn admission_rejects_side_tables_and_all_denied_variants_directly() {
     ];
 
     for (label, kind) in malformed_nodes {
-        let err = admit_raw(make_program(vec![Node { span: span0(), kind }])).unwrap_err();
-        assert_eq!(err.kind, FailureKind::Error(ErrorKind::Check), "case `{label}`");
+        let err = admit_raw(make_program(vec![Node {
+            span: span0(),
+            kind,
+        }]))
+        .unwrap_err();
+        assert_eq!(
+            err.kind,
+            FailureKind::Error(ErrorKind::Check),
+            "case `{label}`"
+        );
     }
 
     // 4. Exhaustive check of every denied ConditionKind variant.
@@ -1023,7 +1023,11 @@ fn admission_rejects_side_tables_and_all_denied_variants_directly() {
             }]),
         }]))
         .unwrap_err();
-        assert_eq!(err.kind, FailureKind::Error(ErrorKind::Check), "condition {cond:?}");
+        assert_eq!(
+            err.kind,
+            FailureKind::Error(ErrorKind::Check),
+            "condition {cond:?}"
+        );
     }
 
     // 5. Exhaustive check of every denied InlineKind variant.
@@ -1068,7 +1072,11 @@ fn admission_rejects_side_tables_and_all_denied_variants_directly() {
             },
         }]))
         .unwrap_err();
-        assert_eq!(err.kind, FailureKind::Error(ErrorKind::Check), "inline {inline:?}");
+        assert_eq!(
+            err.kind,
+            FailureKind::Error(ErrorKind::Check),
+            "inline {inline:?}"
+        );
     }
 
     // 6. Exhaustive check of every denied BlockKind variant.
@@ -1094,7 +1102,11 @@ fn admission_rejects_side_tables_and_all_denied_variants_directly() {
             },
         }]))
         .unwrap_err();
-        assert_eq!(err.kind, FailureKind::Error(ErrorKind::Check), "block {block:?}");
+        assert_eq!(
+            err.kind,
+            FailureKind::Error(ErrorKind::Check),
+            "block {block:?}"
+        );
     }
 
     // 7. Exhaustive check of every denied PatternKind variant.
@@ -1120,7 +1132,11 @@ fn admission_rejects_side_tables_and_all_denied_variants_directly() {
             },
         }]))
         .unwrap_err();
-        assert_eq!(err.kind, FailureKind::Error(ErrorKind::Check), "pattern {pat:?}");
+        assert_eq!(
+            err.kind,
+            FailureKind::Error(ErrorKind::Check),
+            "pattern {pat:?}"
+        );
     }
 }
 
@@ -1139,4 +1155,204 @@ fn diagnostic_is_located_bounded_and_leaks_nothing_when_phase_exhausted() {
     assert!(err.message.contains("<inline>:"));
     assert!(!err.message.contains(secret));
     assert!(!err.message.contains("field"));
+}
+
+#[test]
+fn large_and_tiny_floats_echo_without_truncation_and_respect_output_cap() {
+    let env = EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build();
+    for val in [1e100_f64, 1e-100_f64, f64::MAX, -5e-324_f64] {
+        let data = obj(json!({ "v": val }));
+        let expected = format!("{val}");
+        assert!(
+            expected.len() > 64,
+            "regression witness must exceed 64 bytes: {expected}"
+        );
+        let actual = env.render_str("{{ v }}", &data).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    // Tight output cap must fail mid-float with restricted.output-limit instead of truncating.
+    let mut limits = RestrictedLimits::v1();
+    limits.eval_output = 32;
+    let tight = env_with(limits);
+    let data = obj(json!({ "v": f64::MAX }));
+    let err = tight.render_str("{{ v }}", &data).unwrap_err();
+    assert!(err.limit_kind().is_some());
+    assert!(
+        err.message.contains("restricted.output-limit"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn adversarial_directive_backtrack_stays_linear_and_bounded() {
+    let env = EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build();
+    // Payload that previously triggered O(N^2) uncharged scanning in Lexer::directive.
+    let mut payload = String::with_capacity(65_536);
+    for _ in 0..11_830 {
+        payload.push_str("a@x(");
+    }
+    payload.push_str(" @x(");
+    for _ in 0..3_640 {
+        payload.push_str("a@x(");
+    }
+    for _ in 0..3_641 {
+        payload.push(')');
+    }
+    assert!(payload.len() <= RestrictedLimits::v1().max_source_bytes);
+
+    let (res, telemetry) = env.check_str_with_telemetry(&payload);
+    assert!(res.is_ok(), "unexpected error: {:?}", res.err());
+    assert!(
+        telemetry.compile_work <= RestrictedLimits::v1().compile_work,
+        "compile_work must stay within budget: {}",
+        telemetry.compile_work
+    );
+
+    // Repeating back-search directives across the buffer must hit the compile-work cap.
+    let mut repeated = String::with_capacity(65_536);
+    for _ in 0..4_000 {
+        repeated.push_str("a@x(1) ");
+    }
+    for _ in 0..30 {
+        repeated.push_str(" @x(2)");
+    }
+    let mut tight_limits = RestrictedLimits::v1();
+    tight_limits.compile_work = 65_536;
+    let tight = env_with(tight_limits);
+    let err = tight.check_str(&repeated).unwrap_err();
+    assert!(err.limit_kind().is_some());
+    assert!(
+        err.message.contains("restricted.compile-work-limit"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn nested_statement_and_binding_depth_respects_ast_depth_cap() {
+    let mut limits = RestrictedLimits::v1();
+    limits.max_depth = 12;
+    let env = env_with(limits);
+
+    // Postfix chain stays flat in recursion depth (call depth ~3) while building AST height 11,
+    // so enclosing statement + block + closure crosses `max_depth = 12` via bottom-up height!
+    let deep_expr = format!("a{}", ".b".repeat(10));
+    let for_tpl = format!("{{{{ |x| {{ for i in {deep_expr} {{}} }} }}}}");
+    let err = env.check_str(&for_tpl).unwrap_err();
+    assert!(
+        err.limit_kind().is_some() && err.message.contains("restricted.ast-depth-limit"),
+        "for iterable must hit ast-depth-limit, got: {err:?}"
+    );
+
+    // Deeply nested `let` initializer inside a closure block.
+    let let_tpl = format!("{{{{ |x| {{ let a = {deep_expr}; }} }}}}");
+    let err = env.check_str(&let_tpl).unwrap_err();
+    assert!(
+        err.limit_kind().is_some() && err.message.contains("restricted.ast-depth-limit"),
+        "let initializer must hit ast-depth-limit, got: {err:?}"
+    );
+
+    // Deeply nested `while` condition with empty body.
+    let while_tpl = format!("{{{{ |x| {{ while {deep_expr} {{}} }} }}}}");
+    let err = env.check_str(&while_tpl).unwrap_err();
+    assert!(
+        err.limit_kind().is_some() && err.message.contains("restricted.ast-depth-limit"),
+        "while condition must hit ast-depth-limit, got: {err:?}"
+    );
+
+    // Deeply nested assignment RHS.
+    let assign_tpl = format!("{{{{ |x| {{ x = {deep_expr}; }} }}}}");
+    let err = env.check_str(&assign_tpl).unwrap_err();
+    assert!(
+        err.limit_kind().is_some() && err.message.contains("restricted.ast-depth-limit"),
+        "assignment rhs must hit ast-depth-limit, got: {err:?}"
+    );
+
+    // Deeply nested assignment target (previously clobbered by shallow RHS height).
+    let assign_target_tpl = format!("{{{{ |x| {{ {deep_expr} = 1; }} }}}}");
+    let err = env.check_str(&assign_target_tpl).unwrap_err();
+    assert!(
+        err.limit_kind().is_some() && err.message.contains("restricted.ast-depth-limit"),
+        "assignment target must hit ast-depth-limit, got: {err:?}"
+    );
+
+    // Binding pattern inside `let` still bounded by max_depth (syntax or ast depth).
+    let deep_pat = format!("{}a{}", "(".repeat(20), ")".repeat(20));
+    let pat_tpl = format!("{{{{ |x| {{ let {deep_pat} = 1; }} }}}}");
+    let err = env.check_str(&pat_tpl).unwrap_err();
+    assert!(
+        err.limit_kind().is_some()
+            && (err.message.contains("restricted.ast-depth-limit")
+                || err.message.contains("restricted.syntax-depth-limit")),
+        "deep binding pattern must hit depth limit, got: {err:?}"
+    );
+}
+
+#[test]
+fn real_compiled_program_with_regions_rejected_by_admit() {
+    let compiled = Program::compile(
+        INLINE_FILE_ID,
+        "@region('hero')hi@endregion",
+        &DirectiveTable::default(),
+    )
+    .expect("region template should compile in full mode");
+    let err = admit_raw(Arc::new(compiled)).unwrap_err();
+    assert_eq!(err.kind, FailureKind::Error(ErrorKind::Check));
+    assert_eq!(err.code, "restricted.side-table");
+}
+
+#[test]
+fn resolve_cold_matches_line_index_on_crlf_midpoint() {
+    let src = "a\r\nb\r\nc";
+    let mut meter = CompileMeter::new(RestrictedLimits::v1());
+    let index = LineIndex::build(src, &mut meter).unwrap();
+    for offset in 0..=src.len() {
+        let mut diag_a = PhaseMeter::new(10_000, 10_000, "diag", "diag");
+        let mut diag_b = PhaseMeter::new(10_000, 10_000, "diag", "diag");
+        assert_eq!(
+            resolve_cold(src, offset as u32, &mut diag_a),
+            index.resolve(src, offset as u32, &mut diag_b),
+            "mismatch at offset {offset}"
+        );
+    }
+}
+
+#[test]
+fn index_receiver_checked_before_index_expression() {
+    let env = EnvironmentBuilder::restricted(RestrictedPolicy::v1()).build();
+    let data = obj(json!({ "scalar": 42 }));
+    let err = env
+        .render_str("{{ scalar[missing_idx] }}", &data)
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Render);
+    assert!(
+        err.message.contains("restricted.invalid-index-receiver"),
+        "receiver type must be checked before evaluating index: {}",
+        err.message
+    );
+}
+
+#[test]
+fn malformed_echo_near_cap_and_invalid_syntax_tokens_remain_bounded() {
+    let mut limits = RestrictedLimits::v1();
+    limits.compile_work = 4096;
+    let env = env_with(limits);
+
+    // Repeated unclosed echo delimiters near the budget cap.
+    let unclosed = "{{ ".repeat(200);
+    let err = env.check_str(&unclosed).unwrap_err();
+    assert!(
+        err.limit_kind().is_some() || err.kind == ErrorKind::Parse,
+        "unexpected error kind: {err:?}"
+    );
+
+    // Stream of invalid inner syntax tokens inside an echo expression.
+    let invalid_inner = format!("{{{{ {} }}}}", "@".repeat(5_000));
+    let err = env.check_str(&invalid_inner).unwrap_err();
+    assert!(
+        err.limit_kind().is_some() && err.message.contains("restricted.compile-work-limit"),
+        "invalid inner tokens must debit compile work: {err:?}"
+    );
 }

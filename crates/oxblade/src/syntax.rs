@@ -124,7 +124,8 @@ pub(crate) fn parse_binding_restricted(
     parse_with_restricted(source, span, meter, |parser| {
         let start = parser.current().span;
         let kind = parser.let_kind()?;
-        let height = parser.last_height;
+        let height = parser.last_height.saturating_add(1);
+        parser.check_node_build(height, start, size_of::<Stmt>())?;
         Ok((
             Stmt {
                 span: start.cover(parser.previous()),
@@ -149,7 +150,8 @@ pub(crate) fn parse_statement_restricted(
                 parser.assignment(expr)?
             }
         };
-        let height = parser.last_height;
+        let height = parser.last_height.saturating_add(1);
+        parser.check_node_build(height, start, size_of::<Stmt>())?;
         parser.eat(";");
         Ok((
             Stmt {
@@ -643,7 +645,10 @@ fn tokenize_restricted<'a>(
             meter.charge_work(1, Some(span.start + start as u32))?;
             continue;
         } else if let Some(end) = comment_end(source.as_bytes(), at, false) {
-            meter.charge_work(1usize.saturating_add(end - at), Some(span.start + start as u32))?;
+            meter.charge_work(
+                1usize.saturating_add(end - at),
+                Some(span.start + start as u32),
+            )?;
             if source[at..].starts_with("/*") && !source[at + 2..end].ends_with("*/") {
                 at = end;
                 Kind::Invalid
@@ -913,7 +918,11 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
         let offset = self.current().span.start;
         if let Some(meter) = self.restricted.as_deref_mut() {
             if let Err(failure) = meter.enter_syntax_depth(offset) {
-                return Err(Error::new(ErrorKind::Syntax, failure.code, self.current().span));
+                return Err(Error::new(
+                    ErrorKind::Syntax,
+                    failure.code,
+                    self.current().span,
+                ));
             }
             let result = parse(self);
             if let Some(meter) = self.restricted.as_deref_mut() {
@@ -1115,7 +1124,7 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
     fn primary_if(&mut self, start: Span) -> Result<Expr> {
         self.bump();
         let (kind, height) = self.if_kind()?;
-        self.check_node_build(height, start, size_of::<Expr>())?;
+        self.last_height = height;
         Ok(self.expression(start, kind))
     }
 
@@ -1123,14 +1132,14 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
     fn primary_match(&mut self, start: Span) -> Result<Expr> {
         self.bump();
         let (kind, height) = self.match_kind()?;
-        self.check_node_build(height, start, size_of::<Expr>())?;
+        self.last_height = height;
         Ok(self.expression(start, kind))
     }
 
     #[inline(never)]
     fn primary_closure(&mut self, start: Span) -> Result<Expr> {
         let (kind, height) = self.closure()?;
-        self.check_node_build(height, start, size_of::<Expr>())?;
+        self.last_height = height;
         Ok(self.expression(start, kind))
     }
 
@@ -1215,7 +1224,11 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
         let start = value.span;
         let cond = self.expr(0)?;
         let cond_h = self.last_height;
-        self.check_node_build(val_h.max(cond_h).saturating_add(1), start, size_of::<Expr>())?;
+        self.check_node_build(
+            val_h.max(cond_h).saturating_add(1),
+            start,
+            size_of::<Expr>(),
+        )?;
         Ok(self.expression(
             start,
             ExprKind::ConditionalEntry {
@@ -1379,7 +1392,11 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
         let index = self.expr(0)?;
         let idx_h = self.last_height;
         self.expect("]")?;
-        self.check_node_build(receiver_h.max(idx_h).saturating_add(1), start, size_of::<Expr>())?;
+        self.check_node_build(
+            receiver_h.max(idx_h).saturating_add(1),
+            start,
+            size_of::<Expr>(),
+        )?;
         Ok(self.expression(
             start,
             ExprKind::Index {
@@ -1807,28 +1824,34 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
             "for" => {
                 self.bump();
                 let pattern = self.binding_pattern()?;
+                let pat_h = self.last_height;
                 self.expect("in")?;
                 let iterable = self.expr(0)?;
+                let iter_h = self.last_height;
+                let body = self.block()?;
+                self.last_height = pat_h.max(iter_h).max(self.last_height);
                 StmtKind::For {
                     pattern,
                     iterable,
-                    body: self.block()?,
+                    body,
                 }
             }
             "while" => {
                 self.bump();
                 let test = self.expr(0)?;
-                StmtKind::While {
-                    test,
-                    body: self.block()?,
-                }
+                let test_h = self.last_height;
+                let body = self.block()?;
+                self.last_height = test_h.max(self.last_height);
+                StmtKind::While { test, body }
             }
             "break" => {
                 self.bump();
+                self.last_height = 0;
                 StmtKind::Break
             }
             "continue" => {
                 self.bump();
+                self.last_height = 0;
                 StmtKind::Continue
             }
             _ => return Ok(None),
@@ -1839,9 +1862,11 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
     fn let_kind(&mut self) -> Result<StmtKind> {
         let mutable = self.eat("mut");
         let pattern = self.binding_pattern()?;
+        let pat_h = self.last_height;
         let ty = self.eat(":").then(|| self.type_spelling()).transpose()?;
         self.expect("=")?;
         let value = self.expr(0)?;
+        self.last_height = pat_h.max(self.last_height);
         Ok(StmtKind::Let {
             pattern,
             mutable,
@@ -1851,6 +1876,7 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
     }
 
     fn assignment(&mut self, target: Expr) -> Result<StmtKind> {
+        let target_h = self.last_height;
         let op = match self.current().text {
             "=" => AssignOp::Set,
             "+=" => AssignOp::Add,
@@ -1859,7 +1885,10 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
             "/=" => AssignOp::Div,
             "%=" => AssignOp::Rem,
             "^=" => AssignOp::Xor,
-            _ => return Ok(StmtKind::Expr(target)),
+            _ => {
+                self.last_height = target_h;
+                return Ok(StmtKind::Expr(target));
+            }
         };
         if !assignable(&target) {
             return Err(Error::new(
@@ -1869,11 +1898,9 @@ impl<'a, 'e, 'r> Parser<'a, 'e, 'r> {
             ));
         }
         self.bump();
-        Ok(StmtKind::Assign {
-            target,
-            op,
-            value: self.expr(0)?,
-        })
+        let value = self.expr(0)?;
+        self.last_height = target_h.max(self.last_height);
+        Ok(StmtKind::Assign { target, op, value })
     }
 }
 

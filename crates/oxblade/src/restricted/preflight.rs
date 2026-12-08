@@ -35,7 +35,10 @@ pub(crate) fn numbers_equal(left: JsonNumber, right: JsonNumber) -> bool {
             // so strict `<` excludes +2^63 and guarantees `f as i64` is exact.
             const MIN_F64: f64 = -9_223_372_036_854_775_808.0;
             const MAX_EXCL_F64: f64 = 9_223_372_036_854_775_808.0;
-            f.is_finite() && f.fract() == 0.0 && (MIN_F64..MAX_EXCL_F64).contains(&f) && (f as i64) == i
+            f.is_finite()
+                && f.fract() == 0.0
+                && (MIN_F64..MAX_EXCL_F64).contains(&f)
+                && (f as i64) == i
         }
     }
 }
@@ -571,13 +574,25 @@ pub(crate) fn preflight_json(
     meter: &mut PhaseMeter,
 ) -> Result<(), RestrictedFailure> {
     if limits.json_depth == 0 {
-        return Err(RestrictedFailure::limit("restricted.json-depth-limit", None, None));
+        return Err(RestrictedFailure::limit(
+            "restricted.json-depth-limit",
+            None,
+            None,
+        ));
     }
     if limits.json_values == 0 {
-        return Err(RestrictedFailure::limit("restricted.json-value-limit", None, None));
+        return Err(RestrictedFailure::limit(
+            "restricted.json-value-limit",
+            None,
+            None,
+        ));
     }
     if root.len() > limits.json_width {
-        return Err(RestrictedFailure::limit("restricted.json-width-limit", None, None));
+        return Err(RestrictedFailure::limit(
+            "restricted.json-width-limit",
+            None,
+            None,
+        ));
     }
     meter.charge_work(1, None)?;
 

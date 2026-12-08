@@ -174,7 +174,7 @@ impl RestrictedEnvironment {
         let Some(candidate) = candidate else {
             return Ok(None);
         };
-        if candidate.source.len() == template.len() {
+        if candidate.source().len() == template.len() {
             // Charge worst-case byte comparison BEFORE checking digest or bytes.
             prep.charge_work(template.len(), None)?;
             if candidate.matches(
@@ -194,7 +194,7 @@ impl RestrictedEnvironment {
     }
 
     fn publish_slot(&self, checked: &Arc<CheckedProgram>) -> bool {
-        if checked.retained_bytes > self.policy.limits.cache_max_bytes {
+        if checked.retained_bytes() > self.policy.limits.cache_max_bytes {
             return false;
         }
         let evicted = {
@@ -230,64 +230,64 @@ impl RestrictedEnvironment {
         let mut t = budget::CallTelemetry::default();
 
         let result: RestrictedOutcome<'_, ()> = (|| {
-                if template.len() > limits.max_source_bytes {
-                    return Err((
-                        RestrictedFailure::limit("restricted.source-size-limit", None, None),
-                        None,
-                        None,
-                    ));
-                }
-                prep.charge_work(1usize.saturating_add(template.len()), None)
-                    .map_err(|f| (f, Some(template), None))?;
-                let hash = source_digest(template.as_bytes());
+            if template.len() > limits.max_source_bytes {
+                return Err((
+                    RestrictedFailure::limit("restricted.source-size-limit", None, None),
+                    None,
+                    None,
+                ));
+            }
+            prep.charge_work(1usize.saturating_add(template.len()), None)
+                .map_err(|f| (f, Some(template), None))?;
+            let hash = source_digest(template.as_bytes());
 
-                if self
-                    .probe_slot(template, &hash, &mut prep)
-                    .map_err(|f| (f, Some(template), None))?
-                    .is_some()
-                {
-                    #[cfg(test)]
-                    {
-                        t.cache_hit = true;
-                    }
-                    return Ok(());
-                }
-
-                let _permit = self
-                    .try_acquire_permit()
-                    .map_err(|f| (f, Some(template), None))?;
-                if self
-                    .probe_slot(template, &hash, &mut prep)
-                    .map_err(|f| (f, Some(template), None))?
-                    .is_some()
-                {
-                    #[cfg(test)]
-                    {
-                        t.recheck_hit = true;
-                    }
-                    return Ok(());
-                }
-
+            if self
+                .probe_slot(template, &hash, &mut prep)
+                .map_err(|f| (f, Some(template), None))?
+                .is_some()
+            {
                 #[cfg(test)]
                 {
-                    t.compiled = true;
+                    t.cache_hit = true;
                 }
-                let (program, lines) = compile_restricted(template, &mut compile)
-                    .map_err(|f| (f, Some(template), None))?;
-                let _checked = admit_program(
-                    self.env_id,
-                    self.policy.revision,
-                    self.compile_config,
-                    hash,
-                    template,
-                    Arc::clone(&lines),
-                    program,
-                    &mut compile,
-                )
-                .map_err(|f| (f, Some(template), Some(lines)))?;
-                // Cold `check_str` intentionally does NOT populate the cache slot.
-                Ok(())
-            })();
+                return Ok(());
+            }
+
+            let _permit = self
+                .try_acquire_permit()
+                .map_err(|f| (f, Some(template), None))?;
+            if self
+                .probe_slot(template, &hash, &mut prep)
+                .map_err(|f| (f, Some(template), None))?
+                .is_some()
+            {
+                #[cfg(test)]
+                {
+                    t.recheck_hit = true;
+                }
+                return Ok(());
+            }
+
+            #[cfg(test)]
+            {
+                t.compiled = true;
+            }
+            let (program, lines) = compile_restricted(template, &mut compile)
+                .map_err(|f| (f, Some(template), None))?;
+            let _checked = admit_program(
+                self.env_id,
+                self.policy.revision,
+                self.compile_config,
+                hash,
+                template,
+                Arc::clone(&lines),
+                program,
+                &mut compile,
+            )
+            .map_err(|f| (f, Some(template), Some(lines)))?;
+            // Cold `check_str` intentionally does NOT populate the cache slot.
+            Ok(())
+        })();
 
         let out = match result {
             Ok(()) => Ok(()),
@@ -420,13 +420,8 @@ impl RestrictedEnvironment {
                 }
             };
 
-            eval_restricted(&checked, data, &mut eval).map_err(|f| {
-                (
-                    f,
-                    Some(template),
-                    Some(Arc::clone(&checked.lines)),
-                )
-            })
+            eval_restricted(&checked, data, &mut eval)
+                .map_err(|f| (f, Some(template), Some(Arc::clone(checked.lines()))))
         })();
 
         let out = match result {
@@ -498,7 +493,7 @@ impl RestrictedEnvironment {
     #[cfg(test)]
     pub(crate) fn slot_source(&self) -> Option<String> {
         let guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|entry| entry.source.to_string())
+        guard.as_ref().map(|entry| entry.source().to_owned())
     }
 
     #[cfg(test)]

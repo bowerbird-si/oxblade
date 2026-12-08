@@ -39,8 +39,11 @@ fn acceptance_table_allowed_outputs() {
     // Row 3: Comment hidden, @verbatim stays literal, data containing {{ name }} prints as text.
     let expr_data = obj(json!({"v": "{{ name }}"}));
     assert_eq!(
-        e.render_str("A{{-- hidden --}}@verbatim{{ name }}@endverbatim", &expr_data)
-            .unwrap(),
+        e.render_str(
+            "A{{-- hidden --}}@verbatim{{ name }}@endverbatim",
+            &expr_data
+        )
+        .unwrap(),
         "A{{ name }}"
     );
     assert_eq!(e.render_str("{{ v }}", &expr_data).unwrap(), "{{ name }}");
@@ -141,13 +144,13 @@ fn acceptance_table_allowed_outputs() {
         ""
     );
     assert_eq!(
-        e.render_str("@bool(ok)", &obj(json!({"ok": true}))).unwrap(),
+        e.render_str("@bool(ok)", &obj(json!({"ok": true})))
+            .unwrap(),
         "true"
     );
 
     // Row 12: No ambient errors / user / loop; supplied keys still work as ordinary data.
-    let ambient_tpl =
-        "{{ errors ?? 'absent' }}/{{ user ?? 'absent' }}@foreach(x in rows)/{{ loop ?? 'absent' }}@endforeach";
+    let ambient_tpl = "{{ errors ?? 'absent' }}/{{ user ?? 'absent' }}@foreach(x in rows)/{{ loop ?? 'absent' }}@endforeach";
     assert_eq!(
         e.render_str(ambient_tpl, &obj(json!({"rows": [1]})))
             .unwrap(),
@@ -164,8 +167,11 @@ fn acceptance_table_allowed_outputs() {
 
     // Row 14: Literal HTML class and style attributes stay text.
     assert_eq!(
-        e.render_str("<p class=\"x\" style=\"display:none\">ok</p>", &obj(json!({})))
-            .unwrap(),
+        e.render_str(
+            "<p class=\"x\" style=\"display:none\">ok</p>",
+            &obj(json!({}))
+        )
+        .unwrap(),
         "<p class=\"x\" style=\"display:none\">ok</p>"
     );
 }
@@ -184,7 +190,12 @@ fn acceptance_table_rejections_and_locations() {
     ] {
         let err = e.check_str(tpl).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Check, "{tpl}");
-        assert!(err.message.contains("<inline>:1:1"), "{}: {}", tpl, err.message);
+        assert!(
+            err.message.contains("<inline>:1:1"),
+            "{}: {}",
+            tpl,
+            err.message
+        );
     }
     assert_eq!(
         e.render_str("@verbatim@class('x')@style('a:b')@endverbatim", &empty)
@@ -204,12 +215,22 @@ fn acceptance_table_rejections_and_locations() {
         "{{ rows }}",
         "@foreach(x in rows)[x]@endforeach",
     ] {
-        assert_eq!(e.render_str(tpl, &data).unwrap_err().kind, ErrorKind::Render, "{tpl}");
+        assert_eq!(
+            e.render_str(tpl, &data).unwrap_err().kind,
+            ErrorKind::Render,
+            "{tpl}"
+        );
     }
 
     // Row 16: Raw echo, @let, @code, @php.
-    assert_eq!(e.check_str("{!! None !!}").unwrap_err().kind, ErrorKind::Check);
-    assert_eq!(e.check_str("@let(x = 1)").unwrap_err().kind, ErrorKind::Check);
+    assert_eq!(
+        e.check_str("{!! None !!}").unwrap_err().kind,
+        ErrorKind::Check
+    );
+    assert_eq!(
+        e.check_str("@let(x = 1)").unwrap_err().kind,
+        ErrorKind::Check
+    );
     assert_eq!(
         e.check_str("@code let x = 1; @endcode").unwrap_err().kind,
         ErrorKind::Check
@@ -227,7 +248,11 @@ fn acceptance_table_rejections_and_locations() {
         "{{ 0..=2 }}",
         "@foreach((k, v) in rows)[v]@endforeach",
     ] {
-        assert_eq!(e.check_str(tpl).unwrap_err().kind, ErrorKind::Check, "{tpl}");
+        assert_eq!(
+            e.check_str(tpl).unwrap_err().kind,
+            ErrorKind::Check,
+            "{tpl}"
+        );
     }
 
     // Row 18: Calls and methods, including same-named data binding canaries.
@@ -248,7 +273,11 @@ fn acceptance_table_rejections_and_locations() {
         "{{ js(name) }}",
         "{{ name.to_uppercase() }}",
     ] {
-        assert_eq!(e.check_str(tpl).unwrap_err().kind, ErrorKind::Check, "{tpl}");
+        assert_eq!(
+            e.check_str(tpl).unwrap_err().kind,
+            ErrorKind::Check,
+            "{tpl}"
+        );
         assert_eq!(
             e.render_str(tpl, &canary_data).unwrap_err().kind,
             ErrorKind::Check,
@@ -296,7 +325,11 @@ fn acceptance_table_rejections_and_locations() {
     ] {
         let err = e.check_str(tpl).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Check, "{tpl}");
-        assert!(err.message.contains("<inline>:1:1"), "{tpl}: {}", err.message);
+        assert!(
+            err.message.contains("<inline>:1:1"),
+            "{tpl}: {}",
+            err.message
+        );
     }
 
     // Row 23: Sequence `{{ name }}` -> `{!! name !!}` -> `{{ name }}`.
@@ -310,8 +343,11 @@ fn acceptance_table_rejections_and_locations() {
 
     // Row 25 & 26: Exact numeric equality & signed endpoints.
     assert_eq!(
-        e.render_str("{{ n }} / {{ n == 1.0 }} / {{ n != 1.0 }}", &obj(json!({"n": 1})))
-            .unwrap(),
+        e.render_str(
+            "{{ n }} / {{ n == 1.0 }} / {{ n != 1.0 }}",
+            &obj(json!({"n": 1}))
+        )
+        .unwrap(),
         "1 / true / false"
     );
     assert_eq!(
@@ -350,12 +386,20 @@ fn acceptance_table_rejections_and_locations() {
     for bad in [&bad_u64, &bad_mid] {
         let err_warm = e.render_str("", bad).unwrap_err();
         assert_eq!(err_warm.kind, ErrorKind::Render);
-        assert!(err_warm.message.contains("<inline>:1:1"), "{}", err_warm.message);
+        assert!(
+            err_warm.message.contains("<inline>:1:1"),
+            "{}",
+            err_warm.message
+        );
 
         let cold_env = env();
         let err_cold = cold_env.render_str("", bad).unwrap_err();
         assert_eq!(err_cold.kind, ErrorKind::Render);
-        assert!(err_cold.message.contains("<inline>:1:1"), "{}", err_cold.message);
+        assert!(
+            err_cold.message.contains("<inline>:1:1"),
+            "{}",
+            err_cold.message
+        );
     }
 
     // Row 32: CRLF + Unicode scalar column diagnostics (cold and warm).
@@ -465,12 +509,16 @@ fn body_position_cross_product_allowed_and_denied() {
         ),
     ];
 
-    let allowed_witnesses: [(&str, &str, &str); 13] = [
+    let allowed_witnesses: [(&str, &str, &str); 15] = [
         ("echo_lt", "{{ '<' }}", "&lt;"),
         ("legacy_lt", "{{{ '<' }}}", "&lt;"),
         ("text", "lit", "lit"),
         ("comment", "{{-- note --}}", ""),
-        ("verbatim", "@verbatim@class('x')@endverbatim", "@class('x')"),
+        (
+            "verbatim",
+            "@verbatim@class('x')@endverbatim",
+            "@class('x')",
+        ),
         ("if_nested", "@if(flag)[Y]@endif", "[Y]"),
         ("unless_nested", "@unless(no)[N]@endunless", "[N]"),
         (
@@ -486,6 +534,8 @@ fn body_position_cross_product_allowed_and_denied() {
         ("checked", "@checked(flag)", "checked"),
         ("selected", "@selected(flag)", "selected"),
         ("disabled", "@disabled(flag)", "disabled"),
+        ("readonly", "@readonly(flag)", "readonly"),
+        ("required", "@required(flag)", "required"),
         ("bool", "@bool(flag)", "true"),
     ];
 
@@ -518,7 +568,10 @@ fn body_position_cross_product_allowed_and_denied() {
         ("hasstack", "@hasStack('s')[a]@endif"),
         ("include", "@include('row')"),
         ("extends", "@extends('layout')"),
-        ("component", "<x-card :a=\"v\" {{ bag }}><x-slot:head>h</x-slot:head></x-card>"),
+        (
+            "component",
+            "<x-card :a=\"v\" {{ bag }}><x-slot:head>h</x-slot:head></x-card>",
+        ),
         ("section", "@section('s')[a]@endsection"),
         ("push", "@push('s')[a]@endpush"),
         ("inject", "@inject(svc: Service)"),
@@ -546,7 +599,12 @@ fn body_position_cross_product_allowed_and_denied() {
             let err = e
                 .check_str(&tpl)
                 .expect_err(&format!("{pos_name} x {w_name} must fail"));
-            assert_eq!(err.kind, ErrorKind::Check, "{pos_name} x {w_name}: {}", err.message);
+            assert_eq!(
+                err.kind,
+                ErrorKind::Check,
+                "{pos_name} x {w_name}: {}",
+                err.message
+            );
         }
     }
 
@@ -684,5 +742,11 @@ fn expression_slot_matrix_denied_and_runtime_type_errors() {
             ErrorKind::Render,
             "{tpl}"
         );
+    }
+
+    // Extreme finite floats format in full without truncation.
+    for val in [1e100_f64, 1e-100_f64, f64::MAX, -5e-324_f64] {
+        let fdata = obj(json!({ "f": val }));
+        assert_eq!(e.render_str("{{ f }}", &fdata).unwrap(), format!("{val}"));
     }
 }

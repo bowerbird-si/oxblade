@@ -107,7 +107,10 @@ async fn blade_check_restricted_does_not_inherit_app_registrations_and_caps_read
     let class_file = root.path().join("class.blade.html");
     fs::write(&class_file, "@class('btn')").unwrap();
     let cmd = app
-        .command(&format!("blade:check --restricted {}", class_file.display()))
+        .command(&format!(
+            "blade:check --restricted {}",
+            class_file.display()
+        ))
         .await;
     cmd.assert_failed();
     cmd.assert_output_contains("restricted.inline-class at <inline>:1:1");

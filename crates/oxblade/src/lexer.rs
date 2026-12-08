@@ -727,7 +727,12 @@ impl Lexer<'_, '_> {
     fn error(&mut self, start: usize, end: usize, message: impl Into<String>) {
         let span = self.span(start, end);
         if let Some(meter) = self.restricted.as_deref_mut() {
-            meter.fail_syntax(ErrorKind::Lex, "restricted.lex-error", span.start, Some(span));
+            meter.fail_syntax(
+                ErrorKind::Lex,
+                "restricted.lex-error",
+                span.start,
+                Some(span),
+            );
             return;
         }
         self.errors.push(Error::new(ErrorKind::Lex, message, span));
@@ -736,7 +741,12 @@ impl Lexer<'_, '_> {
     fn error_compact(&mut self, start: usize, end: usize, message: impl Into<String>) {
         let span = self.orig_span(start, end);
         if let Some(meter) = self.restricted.as_deref_mut() {
-            meter.fail_syntax(ErrorKind::Lex, "restricted.lex-error", span.start, Some(span));
+            meter.fail_syntax(
+                ErrorKind::Lex,
+                "restricted.lex-error",
+                span.start,
+                Some(span),
+            );
             return;
         }
         self.errors.push(Error::new(ErrorKind::Lex, message, span));
@@ -757,7 +767,11 @@ impl Lexer<'_, '_> {
                 .masked
                 .len()
                 .saturating_add(self.source.len())
-                .saturating_add(comment_spans.len().saturating_mul(size_of::<RemovedComment>()));
+                .saturating_add(
+                    comment_spans
+                        .len()
+                        .saturating_mul(size_of::<RemovedComment>()),
+                );
             if meter
                 .charge_owned(alloc, self.source.len().max(1), Some(0))
                 .is_err()
@@ -1036,6 +1050,9 @@ impl Lexer<'_, '_> {
                         return;
                     }
                     self.error_compact(start, body, "unclosed echo");
+                    if self.restricted_failed() {
+                        return;
+                    }
                     start = body;
                 }
                 continue;
@@ -1077,6 +1094,9 @@ impl Lexer<'_, '_> {
                 }
                 if !escaped && name.is_some() {
                     self.error_compact(args_at, args_at + 1, "unclosed directive arguments");
+                    if self.restricted_failed() {
+                        return (self.masked.len(), self.masked.len());
+                    }
                 }
                 false
             }
@@ -1089,11 +1109,16 @@ impl Lexer<'_, '_> {
         // at an @ that the discovery pass skipped because it followed a word.
         let match_end = if has_args { end } else { args_at };
         let start = if self.mode == Mode::Template && *offset < candidate {
-            find_ascii(
+            if !self.charge_scan(
+                1usize.saturating_add(match_end - *offset),
+                self.to_orig_start(candidate),
+            ) {
+                return (self.masked.len(), self.masked.len());
+            }
+            find_linear(
                 &self.masked[..match_end],
                 *offset,
                 &self.masked[candidate..match_end],
-                false,
             )
             .unwrap_or(candidate)
         } else {
@@ -1259,6 +1284,17 @@ fn statement_name_end(source: &[u8], start: usize) -> usize {
 
 fn skip_horizontal(source: &[u8], at: usize) -> usize {
     take_while(source, at, |byte| matches!(byte, b' ' | b'\t'))
+}
+
+fn find_linear(source: &[u8], at: usize, needle: &[u8]) -> Option<usize> {
+    let haystack = source.get(at..)?;
+    if needle.is_empty() {
+        return Some(at);
+    }
+    if let (Ok(h), Ok(n)) = (std::str::from_utf8(haystack), std::str::from_utf8(needle)) {
+        return h.find(n).map(|offset| at + offset);
+    }
+    find_ascii(source, at, needle, false)
 }
 
 fn find_ascii(source: &[u8], at: usize, needle: &[u8], insensitive: bool) -> Option<usize> {

@@ -260,7 +260,9 @@ fn accepts_stop_args(name: &D) -> bool {
 impl<'a> Parser<'a, '_> {
     #[inline]
     fn restricted_failed(&self) -> bool {
-        self.restricted.as_deref().is_some_and(|meter| meter.failed())
+        self.restricted
+            .as_deref()
+            .is_some_and(|meter| meter.failed())
     }
 
     fn current(&self) -> Option<&Token> {
@@ -355,9 +357,7 @@ impl<'a> Parser<'a, '_> {
     fn charge_restricted_space(&mut self, offset: u32) -> bool {
         if let Some(meter) = self.restricted.as_deref_mut() {
             meter.check_height(1, offset).is_ok()
-                && meter
-                    .charge_ast_node(offset, size_of::<Node>() + 1)
-                    .is_ok()
+                && meter.charge_ast_node(offset, size_of::<Node>() + 1).is_ok()
         } else {
             true
         }
@@ -551,11 +551,12 @@ impl<'a> Parser<'a, '_> {
     fn node_leaf(&mut self, mut span: Span, token_kind: TokenKind) -> Option<Node> {
         let kind = match token_kind {
             TokenKind::Text => {
-                if self.prev_non_comment.is_some_and(
-                    |(consumes_newline, is_closing_slot)| {
+                if self
+                    .prev_non_comment
+                    .is_some_and(|(consumes_newline, is_closing_slot)| {
                         consumes_newline && !(self.preserve_slots && is_closing_slot)
-                    },
-                ) {
+                    })
+                {
                     span.start += lexer::newline_len(self.text(span).as_bytes()) as u32;
                 }
                 if span.start == span.end {
@@ -1147,6 +1148,11 @@ impl<'a> Parser<'a, '_> {
                         return None;
                     }
                 }
+            } else {
+                let tok_start = token.span.start;
+                if !self.charge_restricted_step(tok_start) {
+                    return None;
+                }
             }
             self.advance();
         }
@@ -1733,9 +1739,12 @@ fn attributes_restricted(
     meter.charge_work(1usize.saturating_add(raw_text.len()), Some(span.start))?;
     let (compact, comments) = CommentMap::strip(raw_text);
     if matches!(compact, Cow::Owned(_)) {
-        let alloc = compact
-            .len()
-            .saturating_add(comments.removed.len().saturating_mul(size_of::<(usize, usize)>()));
+        let alloc = compact.len().saturating_add(
+            comments
+                .removed
+                .len()
+                .saturating_mul(size_of::<(usize, usize)>()),
+        );
         meter.charge_owned(alloc, compact.len().max(1), Some(span.start))?;
     }
     let text = compact.as_ref();
@@ -1873,7 +1882,11 @@ impl Attributes<'_, '_, '_, '_> {
                     self.last_height = self.last_height.max(height);
                     Ok(expr)
                 }
-                Err(_) => Err(Error::new(ErrorKind::Syntax, "restricted syntax error", span)),
+                Err(_) => Err(Error::new(
+                    ErrorKind::Syntax,
+                    "restricted syntax error",
+                    span,
+                )),
             }
         } else {
             syntax::parse_expression(self.source, span)
@@ -1887,7 +1900,11 @@ impl Attributes<'_, '_, '_, '_> {
                     self.last_height = self.last_height.max(height);
                     Ok(expr)
                 }
-                Err(_) => Err(Error::new(ErrorKind::Syntax, "restricted syntax error", span)),
+                Err(_) => Err(Error::new(
+                    ErrorKind::Syntax,
+                    "restricted syntax error",
+                    span,
+                )),
             }
         } else {
             self.echo_sources.expression(self.source, kind, span)
@@ -2113,7 +2130,8 @@ impl Attributes<'_, '_, '_, '_> {
                             Ok(expr) => parts.push(AttributePart::Echo(kind, expr)),
                             Err(error) => {
                                 if let Some(meter) = self.restricted.as_deref_mut() {
-                                    let offset = error.span.map(|s| s.start).unwrap_or(expr_span.start);
+                                    let offset =
+                                        error.span.map(|s| s.start).unwrap_or(expr_span.start);
                                     meter.fail_syntax(
                                         error.kind,
                                         "restricted.syntax-error",

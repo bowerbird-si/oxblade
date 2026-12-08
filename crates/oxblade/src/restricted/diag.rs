@@ -111,9 +111,9 @@ impl LineIndex {
                 i += 1;
             }
         }
-        let alloc = line_count
-            .checked_mul(size_of::<u32>())
-            .ok_or_else(|| RestrictedFailure::limit("restricted.compile-alloc-limit", None, None))?;
+        let alloc = line_count.checked_mul(size_of::<u32>()).ok_or_else(|| {
+            RestrictedFailure::limit("restricted.compile-alloc-limit", None, None)
+        })?;
         meter.charge_owned(alloc, line_count, Some(0))?;
         let mut starts = Vec::with_capacity(line_count);
         starts.push(0);
@@ -155,7 +155,10 @@ impl LineIndex {
             .saturating_sub(1);
         let line_start = self.starts.get(line_idx).copied().unwrap_or(0) as usize;
         let line_slice = &source[line_start..clamped];
-        let _ = diag.charge_work(1 + self.starts.len().ilog2() as usize + line_slice.len(), None);
+        let _ = diag.charge_work(
+            1 + self.starts.len().ilog2() as usize + line_slice.len(),
+            None,
+        );
         let column = line_slice.chars().count() + 1;
         (line_idx + 1, column)
     }
@@ -164,9 +167,10 @@ impl LineIndex {
 /// Resolves a byte offset by scanning the admitted source prefix once under phase D.
 ///
 /// Counts `\r\n` as one newline and computes 1-based `(line, scalar_column)`.
-fn resolve_cold(source: &str, offset: u32, diag: &mut PhaseMeter) -> (usize, usize) {
+pub(crate) fn resolve_cold(source: &str, offset: u32, diag: &mut PhaseMeter) -> (usize, usize) {
     let clamped = clamp_char_boundary(source, offset as usize);
     let prefix = &source[..clamped];
+    let all_bytes = source.as_bytes();
     let bytes = prefix.as_bytes();
     let _ = diag.charge_work(1 + bytes.len(), None);
     let mut line = 1usize;
@@ -174,10 +178,16 @@ fn resolve_cold(source: &str, offset: u32, diag: &mut PhaseMeter) -> (usize, usi
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'\r' {
-            line += 1;
-            if bytes.get(i + 1) == Some(&b'\n') {
+            if all_bytes.get(i + 1) == Some(&b'\n') {
+                // If offset lands strictly between `\r` and `\n`, stay on the current line
+                // just as `LineIndex::resolve` does (the CRLF terminates at `i + 2`).
+                if i + 2 > bytes.len() {
+                    break;
+                }
+                line += 1;
                 i += 2;
             } else {
+                line += 1;
                 i += 1;
             }
             line_start = i;
@@ -219,7 +229,11 @@ pub(crate) fn format_diagnostic(
     let cap = limits.diag_max_bytes;
     let _ = diag.charge_owned(cap, 4, None);
     let mut message = String::with_capacity(cap.min(128));
-    let _ = write!(&mut message, "{} at {INLINE_SOURCE_NAME}:{line}:{column}", failure.code);
+    let _ = write!(
+        &mut message,
+        "{} at {INLINE_SOURCE_NAME}:{line}:{column}",
+        failure.code
+    );
     if message.len() > cap {
         let cut = message.floor_char_boundary(cap);
         message.truncate(cut);
