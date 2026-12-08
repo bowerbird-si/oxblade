@@ -90,7 +90,15 @@ impl Program {
                 .then_some(&memo),
             ..echo
         };
-        let parsed = parser::parse_prepared(file, source, tokens, errors, echo, structural);
+        let parsed = parser::parse_prepared(
+            file,
+            source,
+            tokens,
+            errors,
+            echo,
+            structural,
+            Some(&directives.compile_config),
+        );
         let eligibility = structural
             .then(|| lexer::structural_eligibility(source, tokens, directives, echo.memo));
         let framed = eligibility.as_ref().and_then(|sites| {
@@ -98,7 +106,15 @@ impl Program {
         });
         let mut program = Self::from_parsed(source, directives, tokens, parsed, eligibility)?;
         if let Some(tokens) = framed {
-            let mut parsed = parser::parse_prepared(file, source, &tokens, Vec::new(), echo, true);
+            let mut parsed = parser::parse_prepared(
+                file,
+                source,
+                &tokens,
+                Vec::new(),
+                echo,
+                true,
+                Some(&directives.compile_config),
+            );
             parsed.1 = program.echo_spans.clone();
             let sites = lexer::structural_eligibility(source, &tokens, directives, echo.memo);
             program.framed = Some(

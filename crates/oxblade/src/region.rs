@@ -683,8 +683,11 @@ impl<'r, 'a> Region<'r, 'a> {
     /// Renders the body in a fresh scope with deferred response marker sites.
     ///
     /// Sites are recorded only within a marked response render. Forward the
-    /// result with [DirectiveOutput::write_marked]. Unlike [Self::render_body],
-    /// this returns a portable value with no capture credit and no deferred
+    /// result with [DirectiveOutput::write_marked], which also replays deferred
+    /// `@parent` section-inheritance positions when written into an enclosing
+    /// section. Other sinks (such as [MarkedResponse](crate::extend::MarkedResponse),
+    /// [`Value::marked_html`](crate::value::Value::marked_html), or
+    /// [`MarkedHtml::to_bytes`](crate::MarkedHtml::to_bytes)) ignore deferred
     /// section-parent positions.
     pub fn render_body_marked(
         &mut self,
@@ -695,7 +698,8 @@ impl<'r, 'a> Region<'r, 'a> {
         let mut invoke = |ctx: &mut RegionPrologue<'_, 'a>| {
             prologue.take().map_or(Ok(()), |prologue| prologue(ctx))
         };
-        (self.render)(scope, Some(&mut invoke), true).map(|body| body.output.into_marked())
+        (self.render)(scope, Some(&mut invoke), true)
+            .map(|body| body.output.into_marked_with_parents(body.parents))
     }
 
     /// Writes the callback's output against the enclosing render's budget.

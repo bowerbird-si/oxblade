@@ -35,8 +35,10 @@ use crate::{
     value::Value,
 };
 
-use crate::render::components::PrefixComponent;
-pub use crate::render::components::{ComponentContext, Output, PrefixComponentRender, Slots};
+use crate::render::components::RegisteredPrefixComponent;
+pub use crate::render::components::{
+    ComponentContext, Output, PrefixComponentOptions, PrefixComponentRender, Slots,
+};
 pub use crate::render::marked::{MarkedHtml, MarkedResponse};
 pub use crate::render::stacks::StackContext;
 pub use data::ViewData;
@@ -63,7 +65,7 @@ pub(crate) struct Extensions {
     pub(crate) creators: Vec<ViewEvent>,
     pub(crate) composers: Vec<ViewEvent>,
     pub(crate) display: IndexMap<String, DisplayHandler>,
-    pub(crate) component_prefixes: IndexMap<String, PrefixComponent>,
+    pub(crate) component_prefixes: IndexMap<String, RegisteredPrefixComponent>,
     pub(crate) attribute_bag_methods: Arc<HashMap<String, AttributeBagMethod>>,
 }
 
@@ -135,10 +137,15 @@ pub struct Body<'r> {
     has_deferred_parent: Cell<bool>,
 }
 
-type RenderBody<'r> = dyn FnMut() -> Result<BodyCapture> + 'r;
+type RenderBody<'r> = dyn FnMut(bool) -> Result<BodyCapture> + 'r;
+
+pub(crate) enum BodyCaptureHtml {
+    Clean(Html),
+    Marked(MarkedHtml),
+}
 
 pub(crate) struct BodyCapture {
-    pub(crate) html: Html,
+    pub(crate) html: BodyCaptureHtml,
     pub(crate) interrupted: bool,
     pub(crate) has_deferred_parent: bool,
 }
@@ -168,13 +175,42 @@ impl<'r> Body<'r> {
             .render
             .take()
             .ok_or_else(|| fault("a block directive body can only be rendered once"))?;
-        let capture = render()?;
+        let capture = render(false)?;
         self.interrupted.set(capture.interrupted);
         self.has_deferred_parent.set(capture.has_deferred_parent);
-        Ok(capture.html)
+        match capture.html {
+            BodyCaptureHtml::Clean(html) => Ok(html),
+            BodyCaptureHtml::Marked(marked) => Ok(marked.freeze()),
+        }
     }
 
-    /// Returns whether [`Self::render`] stopped at a `@break` or `@continue` that left the body.
+    /// Renders the body now as a forwardable [`MarkedHtml`] carrier.
+    ///
+    /// Structural marker sites survive only when the active render writes
+    /// markers; clean renders receive clean [`MarkedHtml`] with no marker
+    /// sites. Unlike [`Self::render`], the returned carrier can be carried out
+    /// of the callback (for example into a detached [`MarkedResponse`]) or
+    /// forwarded into [`DirectiveOutput::write_marked`] (which also preserves
+    /// deferred `@parent` positions).
+    ///
+    /// Shares the single-use restriction and error rules of [`Self::render`]:
+    /// calling either method consumes the body handle, and plain-text renders
+    /// return an error before executing the body.
+    pub fn render_marked(&self) -> Result<MarkedHtml> {
+        let render = self
+            .render
+            .take()
+            .ok_or_else(|| fault("a block directive body can only be rendered once"))?;
+        let capture = render(true)?;
+        self.interrupted.set(capture.interrupted);
+        self.has_deferred_parent.set(capture.has_deferred_parent);
+        match capture.html {
+            BodyCaptureHtml::Marked(marked) => Ok(marked),
+            BodyCaptureHtml::Clean(_) => Err(fault("expected marked block directive capture")),
+        }
+    }
+
+    /// Returns whether [`Self::render`] or [`Self::render_marked`] stopped at a `@break` or `@continue` that left the body.
     ///
     /// Returns false before rendering, when the body completes normally, or when
     /// its first render returns an error.
@@ -182,7 +218,7 @@ impl<'r> Body<'r> {
         self.interrupted.get()
     }
 
-    /// Returns whether a successful [`Self::render`] captured unresolved `@parent` markers.
+    /// Returns whether a successful [`Self::render`] or [`Self::render_marked`] captured unresolved `@parent` markers.
     ///
     /// Returns false before rendering or if the first render fails. When true, forward
     /// the original HTML to the active directive output instead of storing it for reuse.
@@ -386,15 +422,17 @@ impl DirectiveOutput<'_> {
     ///
     /// A marked response writer (including captures within a marked response)
     /// preserves the child's original site payloads. An ordinary value render
-    /// writes only the clean HTML.
+    /// writes only the clean HTML. Deferred `@parent` section-inheritance
+    /// positions captured from a region or lazy block body are preserved in
+    /// both marked and clean renders.
     pub fn write_marked(&mut self, html: MarkedHtml) -> Result<()> {
         let budget = self.budget.response_budget();
-        if html.has_ledger()
-            && let Some(target) = self.markers.as_deref_mut()
-        {
-            crate::render::marked::MarkerLedger::backfill_parents(target, self.parents, budget)?;
-        }
-        html.write_to(self.text, self.markers.as_deref_mut(), budget)
+        html.write_to_with_parents(
+            self.text,
+            Some(self.parents),
+            self.markers.as_deref_mut(),
+            budget,
+        )
     }
 
     /// Writes explicitly trusted markup supplied by the registered application function.

@@ -28,6 +28,65 @@ pub(crate) type PrefixComponent = Arc<
         + Sync,
 >;
 
+/// Compilation and slot-capture options for a [`component_prefix`](crate::engine::EnvironmentBuilder::component_prefix) handler.
+///
+/// The default matches stock Blade component tag semantics: slot names are
+/// normalized to snake case, slot bodies are trimmed, closing `</x-slot>` tags
+/// lower like Blade's `@endslot`, and paired closing component tags consume a
+/// following line ending.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct PrefixComponentOptions {
+    preserve_slots: bool,
+    preserve_closing_newline: bool,
+}
+
+impl PrefixComponentOptions {
+    /// Creates default prefix component options matching stock Blade component tags.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Preserves authored slot names and untrimmed slot bodies for this prefix.
+    ///
+    /// When enabled, `<x-slot>` tags inside components matched by this prefix do
+    /// not inject synthetic Blade tag-compiler spaces, `</x-slot>` preserves a
+    /// following structural directive's opening marker boundary, [`Slots::names`]
+    /// yields the authored slot names, and [`Slots::marked`] returns untrimmed
+    /// slot HTML and marker sites. [`Slots::text`] and view bindings keep stock
+    /// snake-case, trimmed Blade slot semantics.
+    pub fn preserve_slots(mut self, preserve: bool) -> Self {
+        self.preserve_slots = preserve;
+        self
+    }
+
+    /// Keeps a line ending immediately after a paired closing tag for this prefix.
+    ///
+    /// Self-closing tags keep stock Blade newline consumption.
+    pub fn preserve_closing_newline(mut self, preserve: bool) -> Self {
+        self.preserve_closing_newline = preserve;
+        self
+    }
+
+    pub(crate) fn preserves_slots(self) -> bool {
+        self.preserve_slots
+    }
+
+    pub(crate) fn preserves_closing_newline(self) -> bool {
+        self.preserve_closing_newline
+    }
+
+    pub(crate) fn is_default(self) -> bool {
+        !self.preserve_slots && !self.preserve_closing_newline
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RegisteredPrefixComponent {
+    pub(crate) render: PrefixComponent,
+    pub(crate) options: PrefixComponentOptions,
+}
+
 /// Constructor and view name for a registered class component.
 #[derive(Clone, Copy)]
 pub struct ComponentRegistration {
@@ -138,6 +197,7 @@ pub struct ComponentContext<'cx, 'a> {
     attributes: &'cx AttributeBag,
     data: &'cx ValueMap<'a>,
     slots: &'cx ValueMap<'a>,
+    raw_slots: Option<&'cx ValueMap<'a>>,
     services: &'cx ComponentServices,
     stacks: StackContext<'cx>,
     request: &'cx crate::engine::RequestContext<'a>,
@@ -159,7 +219,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     pub(super) fn new(
         attributes: &'cx AttributeBag,
         data: &'cx ValueMap<'a>,
-        slots: &'cx ValueMap<'a>,
+        (slots, raw_slots): (&'cx ValueMap<'a>, Option<&'cx ValueMap<'a>>),
         services: &'cx ComponentServices,
         stacks: StackContext<'cx>,
         request: &'cx crate::engine::RequestContext<'a>,
@@ -169,6 +229,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
             attributes,
             data,
             slots,
+            raw_slots,
             services,
             stacks,
             request,
@@ -233,6 +294,7 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
     pub fn slots(&self) -> Slots<'cx, 'a> {
         Slots {
             slots: self.slots,
+            raw_slots: self.raw_slots,
             budget: self.stacks.budget(),
             marked: self.stacks.marked(),
         }
@@ -242,14 +304,22 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
 /// Access to rendered component slots by name.
 pub struct Slots<'cx, 'a> {
     slots: &'cx ValueMap<'a>,
+    raw_slots: Option<&'cx ValueMap<'a>>,
     budget: &'cx crate::engine::RenderBudget,
     marked: bool,
 }
 
 impl<'cx, 'a> Slots<'cx, 'a> {
-    /// Iterates over the normalized names of all captured slots (`"slot"` and named slots).
+    /// Iterates over the names of all captured slots (`"slot"` and named slots).
+    ///
+    /// Stock components normalize names to snake case. Prefix components
+    /// configured with [`PrefixComponentOptions::preserve_slots`] yield the
+    /// authored slot names in capture order.
     pub fn names(&self) -> impl Iterator<Item = &'cx str> + use<'cx, 'a> {
-        self.slots.keys().map(String::as_str)
+        self.raw_slots
+            .unwrap_or(self.slots)
+            .keys()
+            .map(String::as_str)
     }
 
     /// Returns the rendered slot contents, or an empty string if it was omitted.
@@ -266,6 +336,10 @@ impl<'cx, 'a> Slots<'cx, 'a> {
     /// Returns the rendered slot contents as a forwardable [`MarkedHtml`](crate::MarkedHtml)
     /// carrier, or `None` if the slot was omitted.
     ///
+    /// Prefix components configured with [`PrefixComponentOptions::preserve_slots`]
+    /// match authored slot names first (falling back to snake case) and preserve
+    /// untrimmed slot bytes and marker sites.
+    ///
     /// Structural marker sites survive only when the active render writes markers and the
     /// slot is trusted HTML. Clean value renders and unmarked captures receive clean
     /// [`MarkedHtml`](crate::MarkedHtml) with no marker sites. Charges copy work and output
@@ -277,7 +351,11 @@ impl<'cx, 'a> Slots<'cx, 'a> {
     /// non-HTML value, or a limit error when copying the slot exceeds the active render's
     /// work or output budget.
     pub fn marked(&self, name: &str) -> Result<Option<crate::MarkedHtml>> {
-        let Some(value) = self.slots.get(snake_case(name).as_ref()) else {
+        let value = self
+            .raw_slots
+            .and_then(|raw| raw.get(name))
+            .or_else(|| self.slots.get(snake_case(name).as_ref()));
+        let Some(value) = value else {
             return Ok(None);
         };
         let Some((content, trusted_html, ledger)) = super::slot_parts(value) else {
@@ -348,7 +426,8 @@ impl Output {
     ///
     /// Sites survive whenever the component writes into a marked response
     /// (including captures within it). Ordinary value renders get only clean HTML.
-    pub fn write_marked(&mut self, html: crate::MarkedHtml) -> Result<()> {
+    pub fn write_marked(&mut self, mut html: crate::MarkedHtml) -> Result<()> {
+        html.strip_parents();
         // This work occurs even if the callback discards the buffer by
         // returning a view instead of direct output.
         if let Some(work) = &mut self.work {

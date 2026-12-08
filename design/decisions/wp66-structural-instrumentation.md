@@ -1003,6 +1003,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/engine.rs render_state` | Setup or non-template output |
 | `crates/oxblade/src/engine.rs render` | Clean value |
 | `crates/oxblade/src/extend.rs render` | Clean value |
+| `crates/oxblade/src/extend.rs render_marked` | Typed lazy block body capture (deferred sites in marked response renders, clean otherwise) |
 | `crates/oxblade/src/extend.rs write_marked` | Typed splice into a response writer, clean write inside a capture |
 | `crates/oxblade/src/extend/bag_methods.rs render_entry` | Clean value |
 | `crates/oxblade/src/extend/views.rs nest` | Clean value |

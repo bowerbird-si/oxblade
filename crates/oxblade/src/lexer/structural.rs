@@ -114,7 +114,7 @@ fn project_segment(
 ) {
     let origin = tokens[0].span.start as usize;
     let segment_end = tokens[tokens.len() - 1].span.end as usize;
-    let projection = Projection::new(
+    let projection = Projection::new_with_config(
         &source.as_bytes()[origin..segment_end],
         true,
         table.compile_config.component_tags_enabled(),
@@ -122,6 +122,7 @@ fn project_segment(
             .compile_config
             .structural_components()
             .map(|(components, _)| components),
+        Some(&table.compile_config),
     );
     let text = projection.text.as_ref();
     let offsets: Vec<_> = tokens

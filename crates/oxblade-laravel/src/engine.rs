@@ -288,13 +288,39 @@ impl BladeEngine {
         + Sync
         + 'static,
     ) -> Self {
+        self.component_prefix_with_options(
+            prefix,
+            oxblade::extend::PrefixComponentOptions::default(),
+            render,
+        )
+    }
+
+    /// Registers an application handler for a component tag prefix with custom options.
+    ///
+    /// See [`EnvironmentBuilder::component_prefix_with_options`] for option semantics.
+    pub fn component_prefix_with_options(
+        self,
+        prefix: impl Into<String>,
+        options: oxblade::extend::PrefixComponentOptions,
+        render: impl Fn(
+            &str,
+            &str,
+            &ComponentContext<'_, '_>,
+            &mut Output,
+        ) -> oxblade::error::Result<PrefixComponentRender>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
         let prefix = prefix.into();
         let render = Arc::new(render);
         self.extend(move |builder| {
             let render = Arc::clone(&render);
-            builder.component_prefix(&prefix, move |name, suffix, context, out| {
-                render(name, suffix, context, out)
-            })
+            builder.component_prefix_with_options(
+                &prefix,
+                options,
+                move |name, suffix, context, out| render(name, suffix, context, out),
+            )
         })
     }
 

@@ -34,6 +34,7 @@ const MIN_EDIT_BYTES: usize = 1 + 8 + 4;
 pub struct MarkedHtml {
     html: Html,
     ledger: Option<Box<MarkerLedger>>,
+    parents: Vec<usize>,
 }
 
 impl MarkedHtml {
@@ -53,10 +54,15 @@ impl MarkedHtml {
     /// can be spliced independently, at the usual cost of each splice.
     pub fn forward_copy(&self, budget: &RenderBudget) -> Result<Self> {
         budget.charge_work(self.copy_site_work())?;
-        budget.charge_output(self.copy_bytes(true))?;
+        let parent_bytes = self
+            .parents
+            .len()
+            .saturating_mul(std::mem::size_of::<usize>());
+        budget.charge_output(self.copy_bytes(true).saturating_add(parent_bytes))?;
         Ok(Self {
             html: self.html.clone(),
             ledger: self.ledger.clone(),
+            parents: self.parents.clone(),
         })
     }
 
@@ -83,9 +89,18 @@ impl MarkedHtml {
             return Ok(self);
         }
         budget.charge_output(markup.len())?;
-        budget.charge_work(html.len().saturating_add(markup.len()))?;
+        budget.charge_work(
+            html.len()
+                .saturating_add(markup.len())
+                .saturating_add(self.parents.len()),
+        )?;
         if let Some(ledger) = &mut self.ledger {
             ledger.insert(at, markup.len(), html.len(), budget)?;
+        }
+        for pos in &mut self.parents {
+            if *pos >= at {
+                *pos += markup.len();
+            }
         }
         let mut html = self.html.into_owned();
         html.insert_str(at, markup);
@@ -375,11 +390,18 @@ impl MarkedHtml {
         Ok(Some(Self {
             html: Html::new(html.to_owned()),
             ledger,
+            parents: Vec::new(),
         }))
     }
 
-    pub(crate) fn has_ledger(&self) -> bool {
-        self.ledger.is_some()
+    pub(crate) fn strip_parents(&mut self) {
+        self.parents.clear();
+        if let Some(ledger) = &mut self.ledger {
+            ledger.strip_parents();
+            if ledger.is_empty() {
+                self.ledger = None;
+            }
+        }
     }
 
     pub(crate) fn from_slot(
@@ -407,21 +429,81 @@ impl MarkedHtml {
         Ok(Self {
             html: Html::new(content.to_owned()),
             ledger,
+            parents: Vec::new(),
         })
     }
 
     pub(crate) fn write_to(
-        self,
+        mut self,
         text: &mut String,
         target: Option<&mut Option<Box<MarkerLedger>>>,
         budget: &RenderBudget,
     ) -> Result<()> {
-        let marked = target.is_some();
-        if marked {
-            budget.charge_work(self.copy_site_work())?;
+        self.strip_parents();
+        self.write_to_with_parents(text, None, target, budget)
+    }
+
+    pub(crate) fn write_to_with_parents(
+        mut self,
+        text: &mut String,
+        out_parents: Option<&mut Vec<usize>>,
+        mut target: Option<&mut Option<Box<MarkerLedger>>>,
+        budget: &RenderBudget,
+    ) -> Result<()> {
+        if out_parents.is_none() {
+            self.strip_parents();
         }
+        let marked = target.is_some();
+        let has_ledger = self.ledger.is_some();
+        let backfill_work =
+            if marked && has_ledger && target.as_deref().is_some_and(Option::is_none) {
+                out_parents.as_deref().map_or(0, Vec::len)
+            } else {
+                0
+            };
+        let push_parent_work =
+            if marked && !has_ledger && target.as_deref().is_some_and(Option::is_some) {
+                self.parents.len()
+            } else {
+                0
+            };
+        let base_work = if marked {
+            self.copy_site_work()
+        } else {
+            self.parents.len()
+        };
+        budget.charge_work(
+            base_work
+                .saturating_add(backfill_work)
+                .saturating_add(push_parent_work),
+        )?;
         budget.charge_output(self.copy_bytes(marked))?;
+
+        let offset = text.len();
+        if let Some(target) = target.as_deref_mut() {
+            if has_ledger
+                && target.is_none()
+                && let Some(existing) = out_parents.as_deref()
+                && !existing.is_empty()
+            {
+                let ledger = target.get_or_insert_default();
+                for &pos in existing {
+                    ledger.parent_placeholder(pos);
+                }
+            } else if !has_ledger
+                && let Some(ledger) = target.as_mut()
+                && !self.parents.is_empty()
+            {
+                for &pos in &self.parents {
+                    ledger.parent_placeholder(pos + offset);
+                }
+            }
+        }
+        let parents = std::mem::take(&mut self.parents);
         self.append_to(text, target);
+        if let Some(out_parents) = out_parents {
+            out_parents.extend(parents.into_iter().map(|pos| pos + offset));
+        }
         Ok(())
     }
 
@@ -430,6 +512,7 @@ impl MarkedHtml {
         self.ledger
             .as_ref()
             .map_or(0, |ledger| ledger.edits.len().saturating_mul(2))
+            .saturating_add(self.parents.len())
     }
 
     pub(crate) fn copy_bytes(&self, marked: bool) -> usize {
@@ -583,8 +666,17 @@ impl PreparedResponse {
         self.text
     }
 
-    pub(crate) fn into_marked(mut self) -> MarkedHtml {
-        if let Some(ledger) = &mut self.ledger {
+    pub(crate) fn into_marked(self) -> MarkedHtml {
+        self.into_marked_with_parents(Vec::new())
+    }
+
+    pub(crate) fn into_marked_with_parents(mut self, parents: Vec<usize>) -> MarkedHtml {
+        if self.strip {
+            self.ledger = None;
+        }
+        if parents.is_empty()
+            && let Some(ledger) = &mut self.ledger
+        {
             ledger.strip_parents();
             if ledger.is_empty() {
                 self.ledger = None;
@@ -593,6 +685,7 @@ impl PreparedResponse {
         MarkedHtml {
             html: Html::new(self.text),
             ledger: self.ledger,
+            parents,
         }
     }
 
@@ -682,6 +775,7 @@ impl<'a> MarkedResponse<'a> {
         MarkedHtml {
             html: Html::new(self.text),
             ledger: self.ledger,
+            parents: Vec::new(),
         }
     }
 
@@ -1340,6 +1434,7 @@ mod bytes_tests {
         let original = MarkedHtml {
             html: Html::new("a\ncd".to_owned()),
             ledger: Some(Box::new(ledger)),
+            parents: Vec::new(),
         };
 
         let bytes = original.to_bytes();
@@ -1384,6 +1479,7 @@ mod bytes_tests {
         let original = MarkedHtml {
             html: Html::new("é!".to_owned()),
             ledger: Some(Box::new(ledger)),
+            parents: Vec::new(),
         };
         let bytes = original.to_bytes();
 

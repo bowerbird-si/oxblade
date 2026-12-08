@@ -30,7 +30,7 @@ use crate::{
 
 use crate::render::components::{
     ComponentContext, ComponentRegistration, ComponentServices, MethodRegistration, Output,
-    PrefixComponent, PrefixComponentRender, RegisteredComponent,
+    PrefixComponentOptions, PrefixComponentRender, RegisteredComponent, RegisteredPrefixComponent,
 };
 
 pub use crate::render::stacks::RenderState;
@@ -1099,7 +1099,10 @@ impl<L: Loader> Environment<L> {
             && self.prefix_component(name).is_some()
     }
 
-    pub(crate) fn prefix_component(&self, name: &str) -> Option<(&PrefixComponent, usize)> {
+    pub(crate) fn prefix_component(
+        &self,
+        name: &str,
+    ) -> Option<(&RegisteredPrefixComponent, usize)> {
         if self.extensions.component_prefixes.is_empty()
             || !name.bytes().all(crate::lexer::component_name_byte)
         {
@@ -1108,9 +1111,9 @@ impl<L: Loader> Environment<L> {
         self.extensions
             .component_prefixes
             .iter()
-            .filter_map(|(prefix, render)| {
+            .filter_map(|(prefix, entry)| {
                 let suffix = name.strip_prefix(prefix)?.strip_prefix('-')?;
-                (!prefix.is_empty() && !suffix.is_empty()).then_some((render, prefix.len() + 1))
+                (!prefix.is_empty() && !suffix.is_empty()).then_some((entry, prefix.len() + 1))
             })
             .max_by_key(|(_, suffix_start)| *suffix_start)
     }
@@ -1582,8 +1585,30 @@ impl<L: Loader> EnvironmentBuilder<L> {
     /// Aliases and exact class registrations win first, then the longest matching prefix, then
     /// anonymous views. Registering the same prefix again replaces its callback.
     pub fn component_prefix(
+        self,
+        prefix: impl Into<String>,
+        render: impl Fn(
+            &str,
+            &str,
+            &ComponentContext<'_, '_>,
+            &mut Output,
+        ) -> Result<PrefixComponentRender>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.component_prefix_with_options(prefix, PrefixComponentOptions::default(), render)
+    }
+
+    /// Handles tags of the form `<x-prefix-name>` with custom compilation and slot-capture options.
+    ///
+    /// Behaves like [`Self::component_prefix`], applying `options` to components
+    /// resolved under `prefix` (including tags mapped through [`Self::tag_namespace`]).
+    /// Registering the same prefix again replaces both its callback and its options.
+    pub fn component_prefix_with_options(
         mut self,
         prefix: impl Into<String>,
+        options: PrefixComponentOptions,
         render: impl Fn(
             &str,
             &str,
@@ -1596,7 +1621,13 @@ impl<L: Loader> EnvironmentBuilder<L> {
     ) -> Self {
         Arc::make_mut(&mut self.0.extensions)
             .component_prefixes
-            .insert(prefix.into(), Arc::new(render));
+            .insert(
+                prefix.into(),
+                RegisteredPrefixComponent {
+                    render: Arc::new(render),
+                    options,
+                },
+            );
         self
     }
 
@@ -1824,6 +1855,20 @@ impl<L: Loader> EnvironmentBuilder<L> {
                 .collect();
             self.0.directives.compile_config.set_keys(keys);
         }
+        self.0.directives.compile_config.set_prefix_options(
+            self.0
+                .extensions
+                .component_prefixes
+                .iter()
+                .map(|(prefix, entry)| (prefix.clone(), entry.options))
+                .collect(),
+            self.0
+                .components
+                .keys()
+                .chain(self.0.component_aliases.keys())
+                .cloned()
+                .collect(),
+        );
         self.install_condition_check();
         self.install_marker_components();
         self.0

@@ -57,6 +57,8 @@ struct CompileSettings {
     input_revision: Option<[u8; 32]>,
     markers: Option<crate::extend::MarkerConfig>,
     keys: Option<crate::extend::KeyConfig>,
+    prefix_options: BTreeMap<String, crate::extend::PrefixComponentOptions>,
+    prefix_exact: BTreeSet<String>,
 }
 
 // Blade needs a class name and a constructor parameter set before lowering a
@@ -104,6 +106,8 @@ impl CompileConfig {
             input_revision,
             markers,
             keys,
+            prefix_options,
+            prefix_exact,
         } = self.0.as_ref();
         let mut hash = blake3::Hasher::new_derive_key("oxblade region compile configuration v1");
         let pair = |hash: &mut blake3::Hasher, (key, value): (&String, &String)| {
@@ -178,6 +182,23 @@ impl CompileConfig {
         }
         if let Some(keys) = keys {
             keys.hash_selection(&mut hash);
+        }
+        if !prefix_options.is_empty() {
+            hash_field(&mut hash, b"prefix_options");
+            sequence(
+                &mut hash,
+                prefix_options.iter(),
+                |hash, (prefix, options)| {
+                    hash_field(hash, prefix.as_bytes());
+                    hash.update(&[
+                        u8::from(options.preserves_slots()),
+                        u8::from(options.preserves_closing_newline()),
+                    ]);
+                },
+            );
+            sequence(&mut hash, prefix_exact.iter(), |hash, name| {
+                hash_field(hash, name.as_bytes());
+            });
         }
         *hash.finalize().as_bytes()
     }
@@ -288,6 +309,59 @@ impl CompileConfig {
         Arc::make_mut(&mut self.0)
             .tag_namespaces
             .insert(namespace, prefix);
+    }
+
+    pub(crate) fn set_prefix_options(
+        &mut self,
+        options: BTreeMap<String, crate::extend::PrefixComponentOptions>,
+        exact: BTreeSet<String>,
+    ) {
+        let data = Arc::make_mut(&mut self.0);
+        if options.values().any(|entry| !entry.is_default()) {
+            data.prefix_options = options;
+            data.prefix_exact = exact;
+        } else {
+            data.prefix_options.clear();
+            data.prefix_exact.clear();
+        }
+    }
+
+    pub(crate) fn prefix_options_for(
+        &self,
+        name: &str,
+    ) -> Option<crate::extend::PrefixComponentOptions> {
+        if self.0.prefix_options.is_empty()
+            || self.0.prefix_exact.contains(name)
+            || !name.bytes().all(crate::lexer::component_name_byte)
+        {
+            return None;
+        }
+        self.0
+            .prefix_options
+            .iter()
+            .filter_map(|(prefix, options)| {
+                let suffix = name.strip_prefix(prefix)?.strip_prefix('-')?;
+                (!prefix.is_empty() && !suffix.is_empty()).then_some((*options, prefix.len() + 1))
+            })
+            .max_by_key(|(_, suffix_start)| *suffix_start)
+            .map(|(options, _)| options)
+    }
+
+    pub(crate) fn has_preserve_slots(&self) -> bool {
+        self.0
+            .prefix_options
+            .values()
+            .any(|options| options.preserves_slots())
+    }
+
+    pub(crate) fn preserves_slots(&self, name: &str) -> bool {
+        self.prefix_options_for(name)
+            .is_some_and(crate::extend::PrefixComponentOptions::preserves_slots)
+    }
+
+    pub(crate) fn preserves_closing_newline(&self, name: &str) -> bool {
+        self.prefix_options_for(name)
+            .is_some_and(crate::extend::PrefixComponentOptions::preserves_closing_newline)
     }
 
     pub(crate) fn block_directives(&self) -> &BTreeMap<String, String> {

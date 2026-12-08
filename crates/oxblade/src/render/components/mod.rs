@@ -44,12 +44,19 @@ pub(super) struct Incoming<'a> {
     literals: HashSet<String>,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct SlotFrame<'a> {
+    pub(super) normalized: ValueMap<'a>,
+    pub(super) raw: Option<ValueMap<'a>>,
+    pub(super) preserve_slots: bool,
+}
+
 #[derive(Clone)]
 pub(super) enum Target {
     Anonymous(Rc<Source>, Option<String>),
     Legacy(Rc<Source>, Option<String>),
     Class(RegisteredComponent, String),
-    Prefix(PrefixComponent, Arc<str>, usize),
+    Prefix(PrefixComponent, Arc<str>, usize, PrefixComponentOptions),
 }
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
@@ -236,11 +243,12 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if let Some(class) = self.env.components.get(name) {
             return Ok(Target::Class(class.clone(), name.to_owned()));
         }
-        if let Some((render, suffix_start)) = self.env.prefix_component(name) {
+        if let Some((entry, suffix_start)) = self.env.prefix_component(name) {
             return Ok(Target::Prefix(
-                Arc::clone(render),
+                Arc::clone(&entry.render),
                 name.into(),
                 suffix_start,
+                entry.options,
             ));
         }
         if let Some((namespace, local)) = name.split_once("::") {
@@ -314,7 +322,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             None
         };
         let selected = match &target {
-            Target::Prefix(_, name, _) => self
+            Target::Prefix(_, name, _, _) => self
                 .env
                 .directives
                 .compile_config
@@ -368,8 +376,16 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .map(|name| snake_case(name).into_owned())
                 .collect(),
         });
+        let preserve_slots = matches!(
+            target,
+            Target::Prefix(_, _, _, options) if options.preserves_slots()
+        );
         let result = (|| {
-            self.slots.push(ValueMap::new());
+            self.slots.push(SlotFrame {
+                normalized: ValueMap::new(),
+                raw: preserve_slots.then(ValueMap::new),
+                preserve_slots,
+            });
             let mut captured = Buffer::default();
             let component = class
                 .as_ref()
@@ -377,7 +393,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             let flow = eval.with_component_binding(component, |eval| {
                 self.without_smart_keys(|renderer| renderer.nodes(body, eval, state, &mut captured))
             });
-            let mut slots = self.slots.pop().unwrap_or_default();
+            let slot_frame = self.slots.pop().unwrap_or_default();
+            let mut slots = slot_frame.normalized;
+            let mut raw_slots = slot_frame.raw;
             let flow = flow?;
             if flow == Flow::CompleteRegion {
                 return Ok((Buffer::default(), flow));
@@ -390,8 +408,13 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 eval,
                 &self.budget,
                 !plain_text,
+                preserve_slots,
             )?;
             data.insert(crate::implicit::SLOT.into(), default.clone());
+            if let Some(raw) = &mut raw_slots {
+                raw.entry(crate::implicit::SLOT.into())
+                    .or_insert_with(|| default.clone());
+            }
             if class.is_some() || matches!(target, Target::Prefix(..)) {
                 slots.entry(crate::implicit::SLOT.into()).or_insert(default);
                 data.extend(slots.clone());
@@ -423,7 +446,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     let context = ComponentContext::new(
                         &markup.bag,
                         &data,
-                        &slots,
+                        (&slots, None),
                         &self.env.component_services,
                         self.stack_context(1),
                         request,
@@ -453,7 +476,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                             let context = ComponentContext::new(
                                 &markup.bag,
                                 data,
-                                &slots,
+                                (&slots, None),
                                 services,
                                 stacks,
                                 request,
@@ -468,7 +491,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                         },
                     )?
                 }
-                (Target::Prefix(render, name, suffix_start), None) => {
+                (Target::Prefix(render, name, suffix_start, _), None) => {
                     let services = &self.env.component_services;
                     let structural = self.structural_snapshot()?;
                     self.render_registered_component(
@@ -480,7 +503,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                             let context = ComponentContext::new(
                                 &markup.bag,
                                 data,
-                                &slots,
+                                (&slots, raw_slots.as_ref()),
                                 services,
                                 stacks,
                                 request,
@@ -651,21 +674,29 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         if flow == Flow::CompleteRegion {
             return Ok(flow);
         }
+        let preserve_slots = self.slots.last().is_some_and(|frame| frame.preserve_slots);
         let value = slot_value(
             captured,
             attributes,
             eval,
             &self.budget,
             !self.env.plain_text,
+            preserve_slots,
         )?;
         self.store_slot(name, value)?;
         Ok(flow)
     }
 
     fn store_slot(&mut self, name: &str, value: Value<'a>) -> Result<()> {
-        self.slots
+        let frame = self
+            .slots
             .last_mut()
-            .ok_or_else(|| fault("slot outside a component invocation"))?
+            .ok_or_else(|| fault("slot outside a component invocation"))?;
+        if let Some(raw) = &mut frame.raw {
+            raw.insert(name.to_owned(), value.clone());
+        }
+        frame
+            .normalized
             .insert(snake_case(name).into_owned(), value);
         Ok(())
     }
@@ -892,17 +923,28 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
 
 struct SlotValue {
     content: String,
+    trimmed: std::ops::Range<usize>,
     trusted_html: bool,
     attributes: AttributeBag,
     attribute_limits: BagLimits,
     markers: Option<Box<crate::render::marked::MarkerLedger>>,
 }
 
+impl SlotValue {
+    fn trimmed_str(&self) -> &str {
+        &self.content[self.trimmed.clone()]
+    }
+
+    fn has_untrimmed(&self) -> bool {
+        self.trimmed.start != 0 || self.trimmed.end != self.content.len()
+    }
+}
+
 impl std::fmt::Debug for SlotValue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SlotValue")
-            .field("content", &self.content)
+            .field("content", &self.trimmed_str())
             .field("trusted_html", &self.trusted_html)
             .field("attributes", &self.attributes)
             .field("attribute_limits", &self.attribute_limits)
@@ -912,16 +954,33 @@ impl std::fmt::Debug for SlotValue {
 
 pub(super) fn extract_marked_slot<'b>(
     value: &'b Value<'_>,
-) -> Option<(&'b str, &'b crate::render::marked::MarkerLedger)> {
+    budget: &crate::engine::RenderBudget,
+) -> Result<Option<(&'b str, Cow<'b, crate::render::marked::MarkerLedger>)>> {
     let Value::Object(object) = value else {
-        return None;
+        return Ok(None);
     };
-    let slot = object.as_any()?.downcast_ref::<SlotValue>()?;
+    let Some(slot) = object
+        .as_any()
+        .and_then(|any| any.downcast_ref::<SlotValue>())
+    else {
+        return Ok(None);
+    };
     if !slot.trusted_html {
-        return None;
+        return Ok(None);
     }
-    let ledger = slot.markers.as_deref()?;
-    Some((&slot.content, ledger))
+    let Some(ledger) = slot.markers.as_deref() else {
+        return Ok(None);
+    };
+    if !slot.has_untrimmed() {
+        return Ok(Some((&slot.content, Cow::Borrowed(ledger))));
+    }
+    ledger.charge_copy_work(budget)?;
+    let mut trimmed = ledger.clone();
+    trimmed.trim_both(&slot.content, slot.trimmed.start, slot.trimmed.end, budget)?;
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((slot.trimmed_str(), Cow::Owned(trimmed))))
 }
 
 pub(super) fn slot_parts<'b>(
@@ -955,10 +1014,10 @@ impl<'a> Object<'a> for SlotValue {
         Some(self)
     }
     fn display(&self) -> Result<String> {
-        Ok(self.content.clone())
+        Ok(self.trimmed_str().to_owned())
     }
     fn display_text(&self) -> Option<&str> {
-        Some(&self.content)
+        Some(self.trimmed_str())
     }
     fn is_trusted_html(&self) -> bool {
         self.trusted_html
@@ -979,41 +1038,42 @@ impl<'a> Object<'a> for SlotValue {
         mut args: Vec<Arg<'a, '_>>,
         limits: crate::library::CallLimits<'_>,
     ) -> Option<Result<Value<'a>>> {
+        let content = self.trimmed_str();
         if let ("has_actual_content", [Arg::Closure(callback)]) = (name, args.as_mut_slice()) {
-            if let Err(error) = limits.charge_work(self.content.len()) {
+            if let Err(error) = limits.charge_work(content.len()) {
                 return Some(Err(error));
             }
             return Some(
                 callback
-                    .call(&[Value::string(self.content.clone())])
+                    .call(&[Value::string(content.to_owned())])
                     .map(|result| Value::Bool(result.as_str() != Some(""))),
             );
         }
         if args.is_empty() {
             match name {
-                "is_empty" => return Some(Ok(Value::Bool(self.content.is_empty()))),
-                "is_not_empty" => return Some(Ok(Value::Bool(!self.content.is_empty()))),
+                "is_empty" => return Some(Ok(Value::Bool(content.is_empty()))),
+                "is_not_empty" => return Some(Ok(Value::Bool(!content.is_empty()))),
                 "to_html" if self.trusted_html => {
                     return Some(
                         limits
-                            .charge_work(self.content.len())
-                            .map(|()| Value::html(self.content.clone())),
+                            .charge_work(content.len())
+                            .map(|()| Value::html(content.to_owned())),
                     );
                 }
                 "to_html" => return Some(Err(fault("a plain-text slot is not trusted HTML"))),
-                "len" => return Some(Ok(Value::Int(self.content.len() as i64))),
+                "len" => return Some(Ok(Value::Int(content.len() as i64))),
                 "has_actual_content" => {
-                    return Some(has_actual_content(&self.content, limits).map(Value::Bool));
+                    return Some(has_actual_content(content, limits).map(Value::Bool));
                 }
                 _ => {}
             }
         }
-        if let Err(error) = limits.charge_work(self.content.len()) {
+        if let Err(error) = limits.charge_work(content.len()) {
             return Some(Err(error));
         }
         crate::library::method_with_limits(
             name,
-            &Value::string(self.content.clone()),
+            &Value::string(content.to_owned()),
             args,
             limits.work_only(),
         )
@@ -1067,22 +1127,39 @@ fn slot_value<'a>(
     eval: &Eval<'_, '_>,
     budget: &crate::engine::RenderBudget,
     trusted_html: bool,
+    preserve_untrimmed: bool,
 ) -> Result<Value<'a>> {
     let end = buffer.text.trim_end_matches(php_space).len();
-    let start = buffer.text.len() - buffer.text.trim_start_matches(php_space).len();
-    if let Some(ledger) = &mut buffer.markers {
-        ledger.strip_parents();
-        ledger.trim_both(&buffer.text, start, end, budget)?;
-        if ledger.is_empty() {
-            buffer.markers = None;
+    let start = if end == 0 {
+        0
+    } else {
+        buffer.text.len() - buffer.text.trim_start_matches(php_space).len()
+    };
+    let trimmed = if preserve_untrimmed {
+        if let Some(ledger) = &mut buffer.markers {
+            ledger.strip_parents();
+            if ledger.is_empty() {
+                buffer.markers = None;
+            }
         }
-    }
-    buffer.text.truncate(end);
-    if start < end && start != 0 {
-        buffer.text.drain(..start);
-    }
+        start..end
+    } else {
+        if let Some(ledger) = &mut buffer.markers {
+            ledger.strip_parents();
+            ledger.trim_both(&buffer.text, start, end, budget)?;
+            if ledger.is_empty() {
+                buffer.markers = None;
+            }
+        }
+        buffer.text.truncate(end);
+        if start < end && start != 0 {
+            buffer.text.drain(..start);
+        }
+        0..buffer.text.len()
+    };
     Ok(Value::object(SlotValue {
         content: buffer.text,
+        trimmed,
         trusted_html,
         attributes,
         attribute_limits: BagLimits::new(eval),

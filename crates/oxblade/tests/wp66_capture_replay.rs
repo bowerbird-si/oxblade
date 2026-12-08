@@ -1292,3 +1292,303 @@ fn marked_html_trusted_bytes_round_trips_lazy_slot_across_requests_and_enforces_
         .expect("output limit must reject restore");
     assert_eq!(err.kind, ErrorKind::Limit, "{err}");
 }
+
+#[test]
+fn prefix_component_options_preserve_raw_slots_adjacent_markers_and_closing_newlines() {
+    use oxblade::extend::PrefixComponentOptions;
+
+    let raw_opts = PrefixComponentOptions::new()
+        .preserve_slots(true)
+        .preserve_closing_newline(true);
+
+    let loader = MemoryLoader::new()
+        .view(
+            "adjacent",
+            "<x-probe-panel><x-slot:heading>H</x-slot:heading>@if(true)<b>S</b>@endif</x-probe-panel>",
+        )
+        .view(
+            "namespaced_adjacent",
+            "<wire:panel><x-slot:heading>H</x-slot:heading>@if(true)<b>S</b>@endif</wire:panel>\n<b>after</b>",
+        )
+        .view(
+            "raw_slot_bytes",
+            "<main><x-probe-panel><x-slot name=\"pageTitle\"> H </x-slot><b>S</b> </x-probe-panel></main>",
+        )
+        .view(
+            "newline_close",
+            "<main><x-probe-panel>child</x-probe-panel>\n<b>next</b></main>",
+        )
+        .view(
+            "nested_stock_card",
+            "<x-probe-panel><x-card><x-slot:extra>@if(true)A @endif</x-slot:extra>@if(true)X @endif</x-card><x-slot:heading>H</x-slot:heading>@if(true)<b>S</b>@endif</x-probe-panel>",
+        )
+        .view("components.card", "<div>{{ extra }}|{{ slot }}</div>")
+        .view(
+            "view_fallback",
+            "<x-viewprobe-panel><x-slot name=\"pageTitle\"> @if(true)<b>H</b>@endif </x-slot> @if(true)<b>B</b>@endif </x-viewprobe-panel>",
+        )
+        .view("rendered_panel", "<section>{{ page_title }}|{{ slot }}</section>")
+        .view(
+            "whitespace_only_slot",
+            "<main><x-probe-panel><x-slot name=\"blank\">   </x-slot>   </x-probe-panel></main>",
+        );
+
+    let env = Environment::builder(loader)
+        .structural_instrumentation(registration())
+        .unwrap()
+        .tag_namespace("wire", "probe")
+        .unwrap()
+        .component_prefix_with_options("probe", raw_opts, |_, _, cx, out| {
+            let slots = cx.slots();
+            let names: Vec<_> = slots.names().collect();
+            if names.contains(&"pageTitle") {
+                assert_eq!(names, ["pageTitle", "slot"]);
+                // text() stays backward-compatible (snake_case + trimmed).
+                assert_eq!(slots.text("pageTitle"), "H");
+                assert_eq!(slots.text("page_title"), "H");
+                assert_eq!(slots.text("slot"), "<b>S</b>");
+                // marked() preserves raw name + untrimmed bytes (with snake_case fallback).
+                let by_raw = slots.marked("pageTitle")?.unwrap();
+                let by_snake = slots.marked("page_title")?.unwrap();
+                assert_eq!(by_raw.html().as_str(), " H ");
+                assert_eq!(by_snake.html().as_str(), " H ");
+                out.write_marked(by_raw)?;
+                out.write_marked(slots.marked("slot")?.unwrap())?;
+            } else if names.contains(&"blank") {
+                assert_eq!(names, ["blank", "slot"]);
+                assert_eq!(slots.text("blank"), "");
+                assert_eq!(slots.text("slot"), "");
+                assert_eq!(slots.marked("blank")?.unwrap().html().as_str(), "   ");
+                assert_eq!(slots.marked("slot")?.unwrap().html().as_str(), "   ");
+                out.write_marked(slots.marked("blank")?.unwrap())?;
+                out.raw("|")?;
+                out.write_marked(slots.marked("slot")?.unwrap())?;
+            } else {
+                out.write_marked(slots.marked("slot")?.unwrap())?;
+            }
+            Ok(PrefixComponentRender::Direct)
+        })
+        .component_prefix_with_options("viewprobe", raw_opts, |_, _, _, _| {
+            Ok(PrefixComponentRender::View("rendered_panel".into()))
+        })
+        .build();
+
+    let req = marked_request(RenderBudget::new(Limits::default()));
+
+    // Item 1: closing named slot adjacent to @if retains opening marker inside preserve_slots prefix.
+    assert_eq!(
+        render_marked(&env, "adjacent", &req, None).unwrap(),
+        format!("{OPEN}<b>S</b>{CLOSE}")
+    );
+    // Works identically through a tag_namespace AND preserves closing newline (Item 3).
+    assert_eq!(
+        render_marked(&env, "namespaced_adjacent", &req, None).unwrap(),
+        format!("{OPEN}<b>S</b>{CLOSE}\n<b>after</b>")
+    );
+    // Item 2: raw authored slot name and untrimmed slot bodies.
+    assert_eq!(
+        render_marked(&env, "raw_slot_bytes", &req, None).unwrap(),
+        "<main> H <b>S</b> </main>"
+    );
+    // All-whitespace raw slots preserve exact bytes without panicking on trim ranges.
+    assert_eq!(
+        render_marked(&env, "whitespace_only_slot", &req, None).unwrap(),
+        "<main>   |   </main>"
+    );
+    // Item 3: paired closing prefix tag preserves trailing newline.
+    assert_eq!(
+        render_marked(&env, "newline_close", &req, None).unwrap(),
+        "<main>child\n<b>next</b></main>"
+    );
+    // Nested stock <x-card> inside preserve_slots prefix keeps stock Blade semantics
+    // (`</x-slot:extra>@if` omits opener in stock Blade), while outer preserve_slots keeps opener.
+    assert_eq!(
+        render_marked(&env, "nested_stock_card", &req, None).unwrap(),
+        format!("<div>{OPEN}A {CLOSE}|X {CLOSE}</div>{OPEN}<b>S</b>{CLOSE}")
+    );
+    // PrefixComponentRender::View trims untrimmed SlotValue cleanly under budget.
+    assert_eq!(
+        render_marked(&env, "view_fallback", &req, None).unwrap(),
+        format!("<section>{OPEN}<b>H</b>{CLOSE}|{OPEN}<b>B</b>{CLOSE}</section>")
+    );
+}
+
+#[test]
+fn region_render_body_marked_and_write_marked_preserve_section_parent() {
+    use oxblade::{MarkedHtml, value::ValueMap};
+
+    let loader = MemoryLoader::new()
+        .view("layout", "<main>@section('body')BASE{{ '' }}@show</main>")
+        .view(
+            "page",
+            "@extends('layout')\n@section('body')\n@probe()\n@parent{{ '' }}@if(true)<b>S</b>@endif\n@endprobe\n@endsection",
+        )
+        .view(
+            "wrapped",
+            "@extends('layout')\n@section('body')\n@wrap()\n@parent{{ '' }}@if(true)<b>S</b>@endif\n@endwrap\n@endsection",
+        );
+
+    let env = Environment::builder(loader)
+        .structural_instrumentation(registration())
+        .unwrap()
+        .region_fn(
+            "probe",
+            "endprobe",
+            Registration::new("probe.region.parent", "1"),
+            |region| {
+                let body = region.render_body_marked(ValueMap::new(), |_| Ok(()))?;
+                region.out().write_marked(body)
+            },
+        )
+        .unwrap()
+        .region_fn(
+            "wrap",
+            "endwrap",
+            Registration::new("probe.region.wrap", "1"),
+            |region| {
+                let budget = region
+                    .request()
+                    .budget
+                    .clone()
+                    .unwrap_or_else(|| RenderBudget::new(Limits::default()));
+                let body = region.render_body_marked(ValueMap::new(), |_| Ok(()))?;
+                // Inserting wrapper HTML before @parent shifts both markers and parent offsets.
+                let body =
+                    body.with_html_inserted(0, &oxblade::Html::new("<i>pre</i>"), &budget)?;
+                // forward_copy also preserves parent positions.
+                let copy = body.forward_copy(&budget)?;
+                // to_bytes drops @parent (still valid v1 record with markers).
+                let wire = copy.to_bytes();
+                assert!(MarkedHtml::from_trusted_bytes(&wire, &budget)?.is_some());
+                region.out().write_marked(body)
+            },
+        )
+        .unwrap()
+        .build();
+
+    // Marked response preserves BOTH BASE (section @parent) and morph markers.
+    let req = marked_request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        render_marked(&env, "page", &req, None).unwrap(),
+        format!("<main>BASE{OPEN}<b>S</b>{CLOSE}</main>")
+    );
+    // Markers-off render via render_body_marked + write_marked also preserves BASE.
+    assert_eq!(
+        render_marked(&env, "page", &RequestContext::default(), None).unwrap(),
+        "<main>BASE<b>S</b></main>"
+    );
+    // Clean render_layers also preserves BASE.
+    assert_eq!(
+        env.render_layers("page", [], &RequestContext::default(), None)
+            .unwrap(),
+        "<main>BASE<b>S</b></main>"
+    );
+    // with_html_inserted shifts @parent correctly before BASE.
+    assert_eq!(
+        render_marked(&env, "wrapped", &req, None).unwrap(),
+        format!("<main><i>pre</i>BASE{OPEN}<b>S</b>{CLOSE}</main>")
+    );
+}
+
+#[test]
+fn lazy_block_body_render_marked_captures_detached_markers_and_parents() {
+    use oxblade::extend::MarkedResponse;
+
+    let detached: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&detached);
+    let env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                "<main>@script()@if(true)<script>window.x = 1</script>@endif @endscript<b>body</b></main>",
+            )
+            .view("layout", "<main>@section('body')BASE{{ '' }}@show</main>")
+            .view(
+                "section_page",
+                "@extends('layout')\n@section('body')\n@forward()\n@parent{{ '' }}@if(true)<b>S</b>@endif\n@endforward\n@endsection",
+            )
+            .view(
+                "loop_page",
+                "@foreach(i in [1, 2])@chk()@if(i == 1)@break @endif @endchk @endforeach",
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .block_directive_fn_lazy("script", "endscript", move |_, body, _, cx| {
+        let marked = body.render_marked()?;
+        // Second call (render or render_marked) fails cleanly.
+        assert!(body.render().is_err());
+        assert!(body.render_marked().is_err());
+        assert!(!body.interrupted());
+        assert!(!body.has_deferred_parent());
+        assert_eq!(marked.html().as_str(), "<script>window.x = 1</script> ");
+        let budget = cx
+            .request()
+            .budget
+            .clone()
+            .unwrap_or_else(|| RenderBudget::new(Limits::default()));
+        let mut resp = MarkedResponse::new(&budget);
+        resp.write_marked(marked)?;
+        let wire = String::from_utf8(resp.into_response().into_response_bytes()).unwrap();
+        record.lock().unwrap().push(wire);
+        Ok(())
+    })
+    .unwrap()
+    .block_directive_fn_lazy("forward", "endforward", |_, body, out, _| {
+        let marked = body.render_marked()?;
+        assert!(body.has_deferred_parent());
+        out.write_marked(marked)
+    })
+    .unwrap()
+    .block_directive_fn_lazy("chk", "endchk", |_, body, out, _| {
+        let marked = body.render_marked()?;
+        assert!(body.interrupted());
+        out.write_marked(marked)
+    })
+    .unwrap()
+    .build();
+
+    // 1. Marked render captures both markers inside detached effects.
+    let req = marked_request(RenderBudget::new(Limits::default()));
+    assert_eq!(
+        render_marked(&env, "page", &req, None).unwrap(),
+        "<main><b>body</b></main>"
+    );
+    assert_eq!(
+        *detached.lock().unwrap(),
+        vec![format!("{OPEN}<script>window.x = 1</script>{CLOSE} ")]
+    );
+
+    // 2. Clean render produces marker-free detached MarkedHtml.
+    detached.lock().unwrap().clear();
+    assert_eq!(
+        env.render_layers("page", [], &req, None).unwrap(),
+        "<main><b>body</b></main>"
+    );
+    assert_eq!(
+        *detached.lock().unwrap(),
+        vec!["<script>window.x = 1</script> ".to_owned()]
+    );
+
+    // 3. Forwarding Body::render_marked into out.write_marked preserves @parent + markers.
+    assert_eq!(
+        render_marked(&env, "section_page", &req, None).unwrap(),
+        format!("<main>BASE{OPEN}<b>S</b>{CLOSE}</main>")
+    );
+
+    // 4. Loop interruption flag is reported accurately.
+    let _ = render_marked(&env, "loop_page", &req, None).unwrap();
+
+    // 5. Plain-text render rejects Body::render_marked before executing the body.
+    let plain_env = Environment::builder(MemoryLoader::new().view("p", "@script()hi @endscript"))
+        .plain_text(true)
+        .block_directive_fn_lazy("script", "endscript", |_, body, _, _| {
+            let _ = body.render_marked()?;
+            Ok(())
+        })
+        .unwrap()
+        .build();
+    let err = plain_env.render("p", Default::default()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Render, "{err}");
+    assert!(err.message.contains("plain-text"), "{err}");
+}

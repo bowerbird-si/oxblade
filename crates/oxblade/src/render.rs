@@ -223,7 +223,7 @@ pub(crate) struct Renderer<'e, 'a, L> {
     stacks: StackStore,
     stack_sources: HashMap<FileId, [u8; 32]>,
     fragments: IndexMap<String, Buffer>,
-    slots: Vec<ValueMap<'a>>,
+    slots: Vec<components::SlotFrame<'a>>,
     component_data: Vec<components::Incoming<'a>>,
     translation_replacements: Option<Value<'a>>,
     region_state: Option<crate::region::RegionState>,
@@ -1536,15 +1536,28 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
 
     fn echo(&mut self, out: &mut Buffer, kind: EchoKind, value: &Value<'a>) -> Result<()> {
         if self.marker_config.is_some()
-            && let Some((content, ledger)) = components::extract_marked_slot(value)
-                .or_else(|| marked::extract_marked_html(value))
+            && let Some((content, ledger)) =
+                match components::extract_marked_slot(value, &self.budget)? {
+                    Some(extracted) => Some(extracted),
+                    None => marked::extract_marked_html(value)
+                        .map(|(content, ledger)| (content, std::borrow::Cow::Borrowed(ledger))),
+                }
         {
-            ledger.charge_copy_work(&self.budget)?;
+            if matches!(ledger, std::borrow::Cow::Borrowed(_)) {
+                ledger.charge_copy_work(&self.budget)?;
+            }
             let clean = content.len();
             self.charge(clean.max(ledger.output_len(clean)))?;
             MarkerLedger::backfill_parents(&mut out.markers, &out.parents, &self.budget)?;
             let offset = out.text.len();
-            MarkerLedger::append_clone(&mut out.markers, ledger, offset);
+            match ledger {
+                std::borrow::Cow::Borrowed(ledger) => {
+                    MarkerLedger::append_clone(&mut out.markers, ledger, offset)
+                }
+                std::borrow::Cow::Owned(ledger) => {
+                    MarkerLedger::append(&mut out.markers, Box::new(ledger), offset)
+                }
+            }
             out.text.push_str(content);
             return Ok(());
         }

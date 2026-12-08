@@ -756,13 +756,16 @@ impl Lexer<'_> {
             let local = &self.compact_source[name_start..name_end];
             let name =
                 prefix.map_or_else(|| local.to_owned(), |prefix| format!("{prefix}-{local}"));
+            let preserve_closing_newline =
+                closing && self.table.compile_config.preserves_closing_newline(&name);
             let tag = Tag {
                 name,
                 attributes: self.orig_span(name_end, attrs_end),
                 closing,
                 self_closing,
             };
-            let whole_tag = closing || (self_closing && !tag.is_slot());
+            let whole_tag =
+                (closing && !preserve_closing_newline) || (self_closing && !tag.is_slot());
             start = end_at + 1;
             self.add_compact(at, start, TokenKind::Tag(tag), whole_tag);
         }

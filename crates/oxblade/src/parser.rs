@@ -52,7 +52,16 @@ pub(crate) fn parse_with_echo_sources(
     echo: EchoOptions<'_>,
 ) -> (Parsed, Option<Arc<EchoSpans>>) {
     let lexed = lexer::lex(file, source, directives, Mode::Template);
-    parse_tokens_with_echo_sources(file, source, &lexed.tokens, lexed.errors, echo)
+    let (parsed, spans, _) = parse_prepared(
+        file,
+        source,
+        &lexed.tokens,
+        lexed.errors,
+        echo,
+        false,
+        Some(&directives.compile_config),
+    );
+    (parsed, spans)
 }
 
 pub(crate) fn parse_tokens_with_echo_sources(
@@ -62,7 +71,7 @@ pub(crate) fn parse_tokens_with_echo_sources(
     errors: Vec<Error>,
     echo: EchoOptions<'_>,
 ) -> (Parsed, Option<Arc<EchoSpans>>) {
-    let (parsed, spans, _) = parse_prepared(file, source, tokens, errors, echo, false);
+    let (parsed, spans, _) = parse_prepared(file, source, tokens, errors, echo, false, None);
     (parsed, spans)
 }
 
@@ -83,6 +92,7 @@ pub(crate) fn parse_prepared(
     errors: Vec<Error>,
     echo: EchoOptions<'_>,
     structural: bool,
+    compile_config: Option<&crate::loader::CompileConfig>,
 ) -> (Parsed, Option<Arc<EchoSpans>>, StructuralSites) {
     let eof = u32::try_from(source.len()).unwrap_or(u32::MAX);
     let span = Span::new(file, 0, eof);
@@ -105,6 +115,8 @@ pub(crate) fn parse_prepared(
         },
         eof: Span::new(file, eof, eof),
         structural,
+        compile_config,
+        preserve_slots: false,
         boundaries: None,
         sites: StructuralSites::new(),
     };
@@ -178,6 +190,8 @@ struct Parser<'a> {
     echo_sources: EchoTransforms<'a>,
     eof: Span,
     structural: bool,
+    compile_config: Option<&'a crate::loader::CompileConfig>,
+    preserve_slots: bool,
     boundaries: Option<Boundaries>,
     sites: StructuralSites,
 }
@@ -238,8 +252,8 @@ impl Parser<'_> {
                 continue;
             }
 
-            let pad_slot =
-                matches!(&token.kind, TokenKind::Tag(tag) if !tag.closing && tag.is_slot());
+            let pad_slot = !self.preserve_slots
+                && matches!(&token.kind, TokenKind::Tag(tag) if !tag.closing && tag.is_slot());
             if pad_slot {
                 nodes.push(space(token.span.file, token.span.start));
             }
@@ -258,13 +272,14 @@ impl Parser<'_> {
                     let prior = self.sites.insert(node.span, boundaries);
                     debug_assert!(prior.is_none(), "duplicate prepared structural site");
                 }
-                let trailing = matches!(
-                    &node.kind,
-                    NodeKind::Slot(Slot {
-                        self_closing: true,
-                        ..
-                    })
-                )
+                let trailing = (!self.preserve_slots
+                    && matches!(
+                        &node.kind,
+                        NodeKind::Slot(Slot {
+                            self_closing: true,
+                            ..
+                        })
+                    ))
                 .then(|| space(node.span.file, node.span.end));
                 nodes.push(node);
                 nodes.extend(trailing);
@@ -327,7 +342,14 @@ impl Parser<'_> {
                     .iter()
                     .rev()
                     .find(|token| !matches!(token.kind, TokenKind::Comment));
-                if previous.is_some_and(|token| token.consumes_newline) {
+                if previous.is_some_and(|token| {
+                    token.consumes_newline
+                        && !(self.preserve_slots
+                            && matches!(
+                                &token.kind,
+                                TokenKind::Tag(tag) if tag.closing && tag.is_slot()
+                            ))
+                }) {
                     span.start += lexer::newline_len(self.text(span).as_bytes()) as u32;
                 }
                 if span.start == span.end {
@@ -851,8 +873,16 @@ impl Parser<'_> {
                 |name| Stop::NamespaceTag(name.into_owned()),
             );
             let stops = vec![stop];
-            let prefix = slot.then(|| space(span.file, span.end));
+            let pad_slot = slot && !self.preserve_slots;
+            let previous_preserve_slots = self.preserve_slots;
+            if !slot {
+                self.preserve_slots = self
+                    .compile_config
+                    .is_some_and(|config| config.preserves_slots(&tag.name));
+            }
+            let prefix = pad_slot.then(|| space(span.file, span.end));
             body = self.nodes_with_prefix(stops.clone(), prefix);
+            self.preserve_slots = previous_preserve_slots;
             if let Some(close) = self.end(&stops, span) {
                 if !lexer::strip_closed_comments(self.text(match close.kind {
                     TokenKind::Tag(ref tag) => tag.attributes,
@@ -863,7 +893,7 @@ impl Parser<'_> {
                 {
                     self.error(close.span, "closing component tags cannot have attributes");
                 }
-                if slot {
+                if pad_slot {
                     body.push(space(span.file, close.span.start));
                 }
             }

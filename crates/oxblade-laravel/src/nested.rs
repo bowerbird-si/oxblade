@@ -120,8 +120,11 @@ pub fn render_view_with_request(
 ///
 /// Like [render_view_with_request], this uses the application's registered engine
 /// and the supplied request budget. Sites require both registration and a marker
-/// request flag. Forward the exact carrier for replay. Plain-text views, mail
-/// transformations and view operations cannot produce marked HTML.
+/// request flag. Forward the exact carrier for replay. Single-fragment views
+/// created with [`View::fragment`] are supported and keep deferred marker sites
+/// inside the selected `@fragment`. Plain-text views, mail transformations, and
+/// internal multi-view operations (`render_sections`, `render_each`, `fragments`)
+/// cannot produce marked HTML.
 pub fn render_view_marked_with_request(
     view: &View,
     request: &RequestContext<'_>,

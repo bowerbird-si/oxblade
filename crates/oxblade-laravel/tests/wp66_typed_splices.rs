@@ -1073,3 +1073,120 @@ async fn pagination_links_replay_markers_in_marked_renders_and_stay_clean_in_val
         format!("<main>{marked_part}|{marked_part}|17|&lt;div&gt;page 1&lt;/div&gt;!</main>")
     );
 }
+
+#[tokio::test]
+async fn marked_single_fragment_views_and_prefix_options_preserve_sites() {
+    use oxblade::extend::PrefixComponentOptions;
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(
+        views.join("page.blade.html"),
+        concat!(
+            "<header>@if(true)OUTER @endif</header>",
+            "@fragment('panel')",
+            "<section {{ attributes ?? '' }}>@if(true)<b>{{ title }}</b>@endif",
+            "<x-panel-box><x-slot name=\"pageTitle\"> H </x-slot>@if(true)<i>S</i>@endif </x-panel-box>\n",
+            "<u>next</u></section>",
+            "@endfragment",
+        ),
+    )
+    .unwrap();
+
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers(|providers| {
+            providers.add(BladeServiceProvider::new(|_| {
+                BladeEngine::new()
+                    .extend(|builder| {
+                        builder
+                            .structural_instrumentation(
+                                StructuralInstrumentation::new(Registration::new(
+                                    "test.fragment.marked",
+                                    "1",
+                                ))
+                                .markers(OPEN, CLOSE),
+                            )
+                            .unwrap()
+                    })
+                    .component_prefix_with_options(
+                        "panel",
+                        PrefixComponentOptions::new()
+                            .preserve_slots(true)
+                            .preserve_closing_newline(true),
+                        |_, _, ctx, out| {
+                            let slots = ctx.slots();
+                            assert_eq!(slots.names().collect::<Vec<_>>(), ["pageTitle", "slot"]);
+                            out.write_marked(slots.marked("pageTitle")?.unwrap())?;
+                            out.write_marked(slots.marked("slot")?.unwrap())?;
+                            Ok(PrefixComponentRender::Direct)
+                        },
+                    )
+            }));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/fragment", || async {
+                    let budget =
+                        RenderBudget::new(Limits::default()).with_extension(flags());
+                    let request = RequestContext {
+                        budget: Some(budget.clone()),
+                        ..RequestContext::default()
+                    };
+                    let mut attrs = Attributes::new();
+                    attrs.insert("data-panel".into(), AttributeValue::Text("1".into()));
+                    let mut values = ValueMap::new();
+                    values.insert(
+                        "attributes".into(),
+                        Value::object(AttributeBag::new(attrs)),
+                    );
+
+                    // Both render_view_marked_with_request_and_values and
+                    // render_view_marked_with_request support View::fragment(...).
+                    let marked = render_view_marked_with_request_and_values(
+                        &view("page", json!({ "title": "Hi" })).fragment("panel"),
+                        &request,
+                        values,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        marked.html().as_str(),
+                        "<section data-panel=\"1\"><b>Hi</b> H <i>S</i> \n<u>next</u></section>"
+                    );
+                    let mut resp = MarkedResponse::new(&budget);
+                    resp.write_marked(marked).unwrap();
+                    let wire =
+                        String::from_utf8(resp.into_response().into_response_bytes()).unwrap();
+                    assert_eq!(
+                        wire,
+                        format!(
+                            "<section data-panel=\"1\">{OPEN}<b>Hi</b>{CLOSE} H {OPEN}<i>S</i>{CLOSE} \n<u>next</u></section>"
+                        )
+                    );
+
+                    // Markers-off fragment render stays clean.
+                    let clean_req = RequestContext::default();
+                    let clean = render_view_marked_with_request(
+                        &view("page", json!({ "title": "Hi" })).fragment("panel"),
+                        &clean_req,
+                    )
+                    .unwrap();
+                    let clean_budget = RenderBudget::new(Limits::default());
+                    let mut clean_resp = MarkedResponse::new(&clean_budget);
+                    clean_resp.write_marked(clean).unwrap();
+                    assert_eq!(
+                        String::from_utf8(clean_resp.into_response().into_response_bytes())
+                            .unwrap(),
+                        "<section ><b>Hi</b> H <i>S</i> \n<u>next</u></section>"
+                    );
+
+                    Html::raw(wire)
+                });
+            });
+        })
+        .create();
+
+    app.get("/fragment").await.assert_ok();
+}

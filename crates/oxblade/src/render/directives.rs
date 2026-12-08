@@ -10,7 +10,8 @@ use crate::{
     error::Result,
     eval::Eval,
     extend::{
-        BlockCallback, Body, BodyCapture, DirectiveContext, DirectiveOutput, DirectiveSource,
+        BlockCallback, Body, BodyCapture, BodyCaptureHtml, DirectiveContext, DirectiveOutput,
+        DirectiveSource,
     },
     library::{self, boolean, fault, integer, key, string},
     value::{Value, ValueMap},
@@ -412,7 +413,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     structural: structural.as_deref(),
                 };
                 let mut flow = Flow::Normal;
-                let mut render = || {
+                let mut render = |marked: bool| {
                     if self.region_completed() {
                         return Err(crate::eval::at(
                             fault("cannot render a block body after requesting region completion"),
@@ -427,21 +428,32 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                     let mut eval = eval.try_borrow_mut().map_err(|_| {
                         fault("cannot render a directive body during a directive helper call")
                     })?;
-                    let (captured, body_flow) =
+                    let (mut captured, body_flow) =
                         self.recoverable_capture_marked(nodes, &mut eval, state)?;
                     flow = body_flow;
-                    let captured = distinct_capture(captured);
-                    let text = Arc::new(captured.text);
+                    let interrupted = matches!(body_flow, Flow::Break(_) | Flow::Continue(_));
                     let has_deferred_parent = !captured.parents.is_empty();
-                    budget.credit.set(Some(CaptureCredit {
-                        text: CapturedText::Lazy(Arc::clone(&text)),
-                        parents: captured.parents,
-                        markers: captured.markers,
-                        forwarded: false,
-                    }));
+                    let html = if marked {
+                        let parents = std::mem::take(&mut captured.parents);
+                        BodyCaptureHtml::Marked(
+                            captured
+                                .prepare(self.request)
+                                .into_marked_with_parents(parents),
+                        )
+                    } else {
+                        let captured = distinct_capture(captured);
+                        let text = Arc::new(captured.text);
+                        budget.credit.set(Some(CaptureCredit {
+                            text: CapturedText::Lazy(Arc::clone(&text)),
+                            parents: captured.parents,
+                            markers: captured.markers,
+                            forwarded: false,
+                        }));
+                        BodyCaptureHtml::Clean(crate::Html::captured(text))
+                    };
                     Ok(BodyCapture {
-                        html: crate::Html::captured(text),
-                        interrupted: matches!(body_flow, Flow::Break(_) | Flow::Continue(_)),
+                        html,
+                        interrupted,
                         has_deferred_parent,
                     })
                 };

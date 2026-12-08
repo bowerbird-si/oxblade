@@ -92,15 +92,26 @@ pub(super) struct Projection<'a> {
 }
 
 impl<'a> Projection<'a> {
+    #[cfg(test)]
     pub(super) fn new(
         source: &'a [u8],
         rust_code: bool,
         component_tags: bool,
         targets: Option<&MarkerComponents>,
     ) -> Self {
+        Self::new_with_config(source, rust_code, component_tags, targets, None)
+    }
+
+    pub(super) fn new_with_config(
+        source: &'a [u8],
+        rust_code: bool,
+        component_tags: bool,
+        targets: Option<&MarkerComponents>,
+        compile_config: Option<&crate::loader::CompileConfig>,
+    ) -> Self {
         let mut projection = Self::prepare(source, rust_code);
         if component_tags {
-            components::lower(&mut projection, targets, &mut |_| None);
+            components::lower(&mut projection, targets, compile_config, &mut |_| None);
         }
         projection
     }
@@ -130,7 +141,7 @@ impl<'a> Projection<'a> {
         // are recognized. Reuse those passes rather than collecting AST tags.
         let mut views = std::collections::BTreeMap::new();
         let mut projection = Self::prepare(source.as_bytes(), rust_code);
-        components::lower(&mut projection, Some(targets), &mut |name| {
+        components::lower(&mut projection, Some(targets), None, &mut |name| {
             if let Some(view) = views.get(name) {
                 return Option::<String>::clone(view);
             }
