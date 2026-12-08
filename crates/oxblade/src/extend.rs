@@ -37,7 +37,9 @@ use crate::{
 
 use crate::render::components::RegisteredPrefixComponent;
 pub use crate::render::components::{
-    ComponentContext, ComponentOpener, Output, PrefixComponentOptions, PrefixComponentRender, Slots,
+    ComponentContext, ComponentOpener, MethodInvoke, Output, PrefixComponentOptions,
+    PrefixComponentRender, Slots, borrowed_methods, borrowed_receiver, owned_methods,
+    owned_receiver,
 };
 pub use crate::render::marked::{MarkedHtml, MarkedResponse};
 pub use crate::render::stacks::StackContext;

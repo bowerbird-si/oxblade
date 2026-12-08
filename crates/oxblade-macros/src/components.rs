@@ -394,7 +394,8 @@ pub(crate) fn methods(
         ));
     }
     let _ = type_name(&item.self_ty)?;
-    let has_lifetimes = item.generics.lifetimes().next().is_some();
+    let has_lifetimes =
+        item.generics.lifetimes().next().is_some() || type_has_non_static_lifetime(&item.self_ty);
     let native = options.native || has_lifetimes;
     let ty = item.self_ty.clone();
     let static_ty = erase_lifetimes_to_static(&ty, None).ok_or_else(|| {
@@ -419,12 +420,12 @@ pub(crate) fn methods(
             names.push(name);
         }
     }
-    let invoke_fn = if !native {
-        quote!(#runtime::call_method::<#static_ty>)
+    let invoke_delegate = if !native {
+        quote!(#runtime::call_method::<#static_ty>(cache, value, name, args))
     } else if !has_lifetimes {
-        quote!(#runtime::call_native_method::<#static_ty>)
+        quote!(#runtime::call_native_method::<#static_ty>(cache, value, name, args))
     } else {
-        quote!(#runtime::call_borrowed_native_method)
+        quote!(#runtime::call_borrowed_native_method(cache, value, name, args))
     };
     let wrap_fn = if !native {
         quote!(#runtime::wrap_method_receiver::<#static_ty>)
@@ -433,11 +434,14 @@ pub(crate) fn methods(
     };
     let receiver_impl = if !native {
         quote! {
-            impl #runtime::MethodReceiver for #ty {
+            impl #impl_generics #runtime::MethodReceiver for #ty #where_clause {
                 const METHODS: &'static [&'static str] = &[#(#names),*];
 
-                fn invoke<'a>(&self, name: &str, args: &[#engine::value::Value<'a>])
-                    -> #engine::error::Result<#engine::value::Value<'a>> {
+                fn invoke<'__oxblade_render>(
+                    &self,
+                    name: &str,
+                    args: &[#engine::value::Value<'__oxblade_render>],
+                ) -> #engine::error::Result<#engine::value::Value<'__oxblade_render>> {
                     <Self as #runtime::MethodInvoke>::invoke(self, name, args)
                 }
             }
@@ -466,12 +470,23 @@ pub(crate) fn methods(
             }
         }
         #receiver_impl
+        impl #static_ty {
+            #[doc(hidden)]
+            pub fn __oxblade_invoke<'__oxblade_render>(
+                cache: &#runtime::MethodCache<'__oxblade_render>,
+                value: &#engine::value::Value<'__oxblade_render>,
+                name: &str,
+                args: &[#engine::value::Value<'__oxblade_render>],
+            ) -> #engine::error::Result<#engine::value::Value<'__oxblade_render>> {
+                #invoke_delegate
+            }
+        }
         impl #impl_generics #ty #where_clause {
             /// Method adapter registration for this receiver type.
             pub const OXBLADE_METHODS: #runtime::MethodRegistration = #runtime::MethodRegistration {
                 type_name: ::core::any::type_name::<#static_ty>,
                 names: &[#(#names),*],
-                invoke: #invoke_fn,
+                invoke: <#static_ty>::__oxblade_invoke,
                 wrap: #wrap_fn,
             };
         }
@@ -479,7 +494,7 @@ pub(crate) fn methods(
         #engine::shape::__private::submit! {
             #engine::check::__private::MethodMetadata {
                 type_name: ::core::any::type_name::<#static_ty>,
-                invoke: #invoke_fn,
+                invoke: <#static_ty>::__oxblade_invoke,
                 signatures: |__oxblade_registry| vec![#(#sig_entries),*],
             }
         }
@@ -571,16 +586,71 @@ fn probe_type_desc(
     }}
 }
 
+fn type_has_non_static_lifetime(ty: &Type) -> bool {
+    match ty {
+        Type::Path(path) => {
+            if let Some(qself) = &path.qself
+                && type_has_non_static_lifetime(&qself.ty)
+            {
+                return true;
+            }
+            path.path.segments.iter().any(|segment| match &segment.arguments {
+                syn::PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| match arg {
+                    syn::GenericArgument::Lifetime(lt) => lt.ident != "static",
+                    syn::GenericArgument::Type(inner) => type_has_non_static_lifetime(inner),
+                    syn::GenericArgument::AssocType(assoc) => {
+                        type_has_non_static_lifetime(&assoc.ty)
+                            || assoc.generics.as_ref().is_some_and(|generics| {
+                                generics.args.iter().any(|arg| match arg {
+                                    syn::GenericArgument::Lifetime(lt) => lt.ident != "static",
+                                    syn::GenericArgument::Type(inner) => {
+                                        type_has_non_static_lifetime(inner)
+                                    }
+                                    _ => false,
+                                })
+                            })
+                    }
+                    _ => false,
+                }),
+                syn::PathArguments::Parenthesized(args) => {
+                    args.inputs.iter().any(type_has_non_static_lifetime)
+                        || matches!(&args.output, ReturnType::Type(_, out) if type_has_non_static_lifetime(out))
+                }
+                syn::PathArguments::None => false,
+            })
+        }
+        Type::Reference(reference) => {
+            reference
+                .lifetime
+                .as_ref()
+                .is_none_or(|lt| lt.ident != "static")
+                || type_has_non_static_lifetime(&reference.elem)
+        }
+        Type::Slice(slice) => type_has_non_static_lifetime(&slice.elem),
+        Type::Array(array) => type_has_non_static_lifetime(&array.elem),
+        Type::Tuple(tuple) => tuple.elems.iter().any(type_has_non_static_lifetime),
+        Type::Paren(paren) => type_has_non_static_lifetime(&paren.elem),
+        Type::Group(group) => type_has_non_static_lifetime(&group.elem),
+        Type::Ptr(ptr) => type_has_non_static_lifetime(&ptr.elem),
+        _ => false,
+    }
+}
+
 fn erase_lifetimes_to_static(ty: &Type, self_ty: Option<&Type>) -> Option<Type> {
     match ty {
         Type::Path(path) => {
             if path.qself.is_none()
                 && path.path.leading_colon.is_none()
-                && path.path.segments.len() == 1
-                && path.path.segments[0].ident == "Self"
-                && path.path.segments[0].arguments.is_empty()
+                && path
+                    .path
+                    .segments
+                    .first()
+                    .is_some_and(|seg| seg.ident == "Self")
             {
-                return self_ty.cloned();
+                if path.path.segments.len() == 1 && path.path.segments[0].arguments.is_empty() {
+                    return self_ty.cloned();
+                }
+                return None;
             }
             let mut cloned = path.clone();
             if let Some(qself) = &mut cloned.qself {
@@ -599,6 +669,9 @@ fn erase_lifetimes_to_static(ty: &Type, self_ty: Option<&Type>) -> Option<Type> 
                                     *inner = erase_lifetimes_to_static(inner, self_ty)?;
                                 }
                                 syn::GenericArgument::AssocType(assoc) => {
+                                    if assoc.generics.is_some() {
+                                        return None;
+                                    }
                                     assoc.ty = erase_lifetimes_to_static(&assoc.ty, self_ty)?;
                                 }
                                 syn::GenericArgument::Const(_) => {}
@@ -716,7 +789,16 @@ fn method_arm(
     }
     let call = call_result(method, quote!(self.#ident(#(#arguments),*)));
     Ok(quote! {
-        (#name, [#(#variables),*]) => { #(#decode)* #runtime::serialize_value(#call) }
+        (#name, [#(#variables),*]) => {
+            #(#decode)*
+            #[allow(unused_imports)]
+            use #runtime::{
+                ReturnOwnedMethods as _, ReturnOwnedReceiver as _, ReturnProbe,
+                ReturnSerializeValue as _,
+            };
+            (&&&ReturnProbe(::core::cell::Cell::new(::core::option::Option::Some(#call))))
+                .convert_method_return()
+        }
     })
 }
 

@@ -746,6 +746,30 @@ impl Run<'_, '_> {
                 self.fits_inner(&Ty::String, key, seen)
                     && fields.values().all(|ty| self.fits_inner(ty, value, seen))
             }
+            (actual, Ty::Nominal(TypeDesc::Struct(fields), Direction::Deserialize))
+                if self.members(actual).is_some() =>
+            {
+                fields.iter().all(|field| {
+                    if field.flatten {
+                        let inner = Ty::shape(field.ty.clone(), Direction::Deserialize);
+                        return self.fits_inner(actual, &inner, seen);
+                    }
+                    let expected_ty = Ty::shape(field.ty.clone(), Direction::Deserialize);
+                    std::iter::once(field.name)
+                        .chain(field.aliases.iter().copied())
+                        .find_map(|name| self.field(actual, name))
+                        .map_or_else(
+                            || {
+                                field.presence == Presence::Absent
+                                    || matches!(
+                                        self.resolve(&expected_ty),
+                                        Ty::Option(_) | Ty::Absent(_)
+                                    )
+                            },
+                            |value| self.fits_inner(&value, &expected_ty, seen),
+                        )
+                })
+            }
             (actual, expected)
                 if self.members(actual).is_some() && self.members(expected).is_some() =>
             {

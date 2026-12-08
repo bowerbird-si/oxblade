@@ -172,10 +172,13 @@ impl<L: Loader> Environment<L> {
                 let receiver = (registration.type_name)().to_owned();
                 if let Some(meta) = super::components::method_metadata(registration) {
                     for (name, signature) in (meta.signatures)(&mut types) {
-                        checker
-                            .methods
-                            .entry((receiver.clone(), name.to_owned()))
-                            .or_insert(signature);
+                        let key = (receiver.clone(), name.to_owned());
+                        if let std::collections::btree_map::Entry::Vacant(slot) =
+                            checker.methods.entry(key.clone())
+                        {
+                            slot.insert(signature);
+                            checker.exact_arity_methods.insert(key);
+                        }
                     }
                 } else {
                     for &name in registration.names {

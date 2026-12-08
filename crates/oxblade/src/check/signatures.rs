@@ -915,19 +915,108 @@ impl Run<'_, '_> {
         span: Span,
         env: &mut Environment,
     ) -> Ty {
-        let parameters: Vec<_> = signature.parameters.iter().cloned().map(Ty::from).collect();
-        let required = parameters
-            .iter()
-            .rposition(|ty| !matches!(self.resolve(ty), Ty::Option(_)))
-            .map_or(0, |i| i + 1);
+        self.check_signature_with_options(name, signature, args, span, env, false, false)
+    }
+
+    fn check_method_signature(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        args: &[Expr],
+        span: Span,
+        env: &mut Environment,
+        exact_arity: bool,
+    ) -> Ty {
+        self.check_signature_with_options(name, signature, args, span, env, true, exact_arity)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_signature_with_options(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        args: &[Expr],
+        span: Span,
+        env: &mut Environment,
+        deserialize_params: bool,
+        exact_arity: bool,
+    ) -> Ty {
+        let parameters: Vec<_> = if deserialize_params {
+            signature
+                .parameters
+                .iter()
+                .map(|param| self.parameter_ty(param))
+                .collect()
+        } else {
+            signature.parameters.iter().cloned().map(Ty::from).collect()
+        };
+        let required = if exact_arity {
+            parameters.len()
+        } else {
+            parameters
+                .iter()
+                .rposition(|ty| !matches!(self.resolve(ty), Ty::Option(_)))
+                .map_or(0, |i| i + 1)
+        };
         let sig = Builtin {
             required,
             parameters,
-            variadic: signature.variadic.clone().map(Ty::from),
+            variadic: signature.variadic.clone().map(|v| {
+                if deserialize_params {
+                    self.parameter_ty(&v)
+                } else {
+                    Ty::from(v)
+                }
+            }),
             returns: Ty::from(signature.returns.clone()),
         };
         let actual = self.arguments(args, env);
         self.apply(name, sig, args, &actual, span)
+    }
+
+    fn parameter_ty(&self, desc: &TypeDesc) -> Ty {
+        use crate::shape::Direction;
+        fn convert(types: &crate::shape::TypeRegistry, desc: &TypeDesc) -> Ty {
+            match desc {
+                TypeDesc::Ref(id) => {
+                    let direction = if types.get(id, Direction::Deserialize).is_some() {
+                        Direction::Deserialize
+                    } else {
+                        Direction::Serialize
+                    };
+                    Ty::Nominal(TypeDesc::Ref(id), direction)
+                }
+                TypeDesc::Option(inner) => Ty::Option(Box::new(convert(types, inner))),
+                TypeDesc::List { element, length } => {
+                    Ty::List(Box::new(convert(types, element)), *length)
+                }
+                TypeDesc::Tuple(elements) => Ty::Tuple(
+                    elements
+                        .iter()
+                        .map(|elt| {
+                            let ty = convert(types, &elt.ty);
+                            if elt.omittable { ty.optional() } else { ty }
+                        })
+                        .collect(),
+                ),
+                TypeDesc::Map { key, value } => Ty::Map(
+                    Box::new(convert(types, key)),
+                    Box::new(convert(types, value)),
+                ),
+                TypeDesc::Union(items) => {
+                    Ty::Union(items.iter().map(|item| convert(types, item)).collect())
+                }
+                TypeDesc::Display { name, ty } => Ty::Nominal(
+                    TypeDesc::Display {
+                        name,
+                        ty: Box::new((**ty).clone()),
+                    },
+                    Direction::Deserialize,
+                ),
+                other => Ty::shape(other.clone(), Direction::Deserialize),
+            }
+        }
+        convert(self.config.types, desc)
     }
 
     fn check_attribute_bag_method(
@@ -1287,15 +1376,23 @@ impl Run<'_, '_> {
         let values = &args.values;
         let registered = match ty {
             Ty::Nominal(TypeDesc::Ref(id), _) if *id != crate::check::ATTRIBUTE_BAG_RECEIVER => {
-                self.config.methods.get(&(id.to_string(), name.to_owned()))
+                let key = (id.to_string(), name.to_owned());
+                self.config
+                    .methods
+                    .get(&key)
+                    .map(|sig| (sig, self.config.exact_arity_methods.contains(&key)))
             }
             Ty::Service(id) if id != crate::check::ATTRIBUTE_BAG_RECEIVER => {
-                self.config.methods.get(&(id.clone(), name.to_owned()))
+                let key = (id.clone(), name.to_owned());
+                self.config
+                    .methods
+                    .get(&key)
+                    .map(|sig| (sig, self.config.exact_arity_methods.contains(&key)))
             }
             _ => None,
         };
-        if let Some(sig) = registered {
-            return self.check_signature(name, sig, values, span, env);
+        if let Some((sig, exact_arity)) = registered {
+            return self.check_method_signature(name, sig, values, span, env, exact_arity);
         }
         let resolved = self.resolve(ty);
         if resolved == Ty::Any {

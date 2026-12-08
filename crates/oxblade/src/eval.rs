@@ -753,13 +753,24 @@ impl<'a, 'h> Eval<'a, 'h> {
         args: &[Value<'a>],
     ) -> Result<Value<'a>> {
         let receiver_name = receiver.type_name();
-        if self
+        if let Some(entry) = self
             .services
             .methods
             .iter()
-            .any(|entry| (entry.type_name)() == receiver_name)
+            .find(|entry| (entry.type_name)() == receiver_name)
         {
-            return Err(fault(format!("unknown method `{name}` on {receiver_name}")));
+            if !entry.names.contains(&name) {
+                return Err(fault(format!("unknown method `{name}` on {receiver_name}")));
+            }
+            let mut value = (entry.invoke)(&self.method_cache, receiver, name, args)?;
+            let limits = crate::render::components::BagLimits::new(self);
+            if let Err(error) =
+                crate::render::components::bind_attribute_bags_checked(&mut value, &limits)
+            {
+                value.discard_deep_owned();
+                return Err(error);
+            }
+            return Ok(value);
         }
         let mut methods = self
             .services

@@ -289,6 +289,7 @@ pub struct Checker<'a> {
     pub warn_unused_fields: bool,
     /// Constants imported from application code, indexed by template path.
     pub constants: Scope,
+    pub(crate) exact_arity_methods: BTreeSet<(String, String)>,
 }
 
 impl<'a> Checker<'a> {
@@ -311,6 +312,7 @@ impl<'a> Checker<'a> {
             paginators: BTreeMap::new(),
             constants: Scope::new(),
             warn_unused_fields: true,
+            exact_arity_methods: BTreeSet::new(),
         }
     }
 

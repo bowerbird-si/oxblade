@@ -236,6 +236,8 @@ pub enum EncodeError {
     ExpansionLimit,
     /// Encoding would exceed the available evaluation work.
     WorkLimit,
+    /// A lazily projected native receiver could not be serialized to JSON.
+    Serialize,
 }
 
 impl EncodeError {
@@ -248,6 +250,7 @@ impl EncodeError {
             Self::InvalidUtf8 => Err("Malformed UTF-8 characters, possibly incorrectly encoded"),
             Self::NonFiniteFloat => Err("Inf and NaN cannot be JSON encoded"),
             Self::Recursion => Err("Recursion detected"),
+            Self::Serialize => Err("Value could not be serialized to JSON"),
         }
     }
 

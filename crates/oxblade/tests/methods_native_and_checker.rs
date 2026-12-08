@@ -373,3 +373,303 @@ fn call_native_method_downcasts_custom_object_via_as_any() {
     assert_eq!(calls.get(), 1);
     assert_eq!(NativeCounter::METHODS, &["total"]);
 }
+
+#[derive(Serialize, Deserialize, Shape)]
+struct CityFilter {
+    #[serde(alias = "cat")]
+    category: String,
+}
+
+#[derive(Serialize, Deserialize, Shape)]
+struct OtherWithSameLabel {
+    id: i64,
+}
+
+#[oxblade::methods]
+impl OtherWithSameLabel {
+    pub fn label(&self) -> String {
+        format!("other:{}", self.id)
+    }
+
+    pub fn total(&self, bonus: i64) -> i64 {
+        self.id + bonus
+    }
+}
+
+#[derive(Serialize, Deserialize, Shape)]
+struct RichCity {
+    name: String,
+}
+
+#[oxblade::methods]
+impl RichCity {
+    pub fn filter(&self, filter: CityFilter) -> String {
+        format!("{}:{}", self.name, filter.category)
+    }
+
+    pub fn opt(&self, limit: Option<i64>) -> i64 {
+        limit.unwrap_or(0)
+    }
+
+    pub fn destination(&self) -> LinkedDestination {
+        LinkedDestination {
+            slug: self.name.to_lowercase(),
+        }
+    }
+
+    pub fn native_counter(&self) -> NativeCounter {
+        NativeCounter {
+            base: 100,
+            calls: Rc::new(Cell::new(0)),
+        }
+    }
+
+    pub fn accept_dest(&self, dest: LinkedDestination) -> String {
+        dest.slug
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Shape)]
+struct RichCityPage {
+    city: RichCity,
+}
+
+#[derive(Debug)]
+struct MatchingTypeNameObject {
+    inner: NativeCounter,
+}
+
+impl Object<'static> for MatchingTypeNameObject {
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<NativeCounter>()
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        Some(&self.inner)
+    }
+}
+
+#[derive(Serialize)]
+struct EmptyStruct {}
+
+#[oxblade::methods(native)]
+impl EmptyStruct {
+    pub fn tag(&self) -> &'static str {
+        "empty"
+    }
+}
+
+#[derive(Serialize)]
+struct HtmlPost<'a> {
+    title: &'a str,
+    markup: Html,
+}
+
+#[oxblade::methods]
+impl HtmlPost<'_> {
+    pub fn len(&self) -> usize {
+        self.title.len()
+    }
+}
+
+struct FailingSerialize;
+
+impl Serialize for FailingSerialize {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        _serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("intentional projection failure"))
+    }
+}
+
+#[oxblade::methods(native)]
+impl FailingSerialize {
+    pub fn ok(&self) -> &'static str {
+        "direct-ok"
+    }
+}
+
+trait HasAssoc {
+    type Id;
+}
+
+struct AssocReceiver;
+
+impl HasAssoc for AssocReceiver {
+    type Id = i64;
+}
+
+#[oxblade::methods(native)]
+impl AssocReceiver {
+    pub fn id(&self, x: <Self as HasAssoc>::Id) -> i64 {
+        x
+    }
+
+    pub fn self_assoc_fallback(&self) -> Option<<Self as HasAssoc>::Id> {
+        Some(7)
+    }
+}
+
+impl AssocReceiver {
+    #[allow(dead_code)]
+    const _CHECK_PUBLIC_REEXPORTS: fn(&Self) -> Value<'_> = oxblade::extend::borrowed_methods;
+}
+
+#[test]
+fn review_regressions_chaining_projection_direction_arity_and_as_any() {
+    use oxblade::extend::{
+        borrowed_receiver as ext_borrowed_receiver, owned_receiver as ext_owned_receiver,
+    };
+
+    // 1. Named struct parameter uses Direction::Deserialize (including #[serde(alias)]),
+    //    and trailing Option<T> requires exact arity in blade:check.
+    let env = Environment::builder(MemoryLoader::new())
+        .methods([
+            RichCity::OXBLADE_METHODS,
+            LinkedDestination::OXBLADE_METHODS,
+            OtherWithSameLabel::OXBLADE_METHODS,
+            NativeCounter::OXBLADE_METHODS,
+        ])
+        .build();
+
+    let mut registry = TypeRegistry::default();
+    let page_shape = RichCityPage::serialize_shape(&mut registry);
+    env.register_method_types(&mut registry);
+    let mut sources = SourceMap::new();
+    let ok_view = parse_template(
+        &mut sources,
+        "ok",
+        "{{ city.filter({ category: 'food' }) }}|{{ city.filter({ cat: 'arts' }) }}|{{ city.opt(None) }}|{{ city.opt(5) }}",
+    );
+    let bad_view = parse_template(
+        &mut sources,
+        "bad",
+        "{{ city.filter({ category: 123 }) }}|{{ city.opt() }}",
+    );
+    let mut checker = Checker::new(&registry, &sources, &());
+    env.configure_checker(&mut checker);
+    let scope = checker.scope(page_shape);
+    assert_eq!(
+        error_codes(&checker.check(&ok_view, &scope)),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        error_codes(&checker.check(&bad_view, &scope)),
+        vec!["argument-type", "argument-count"]
+    );
+
+    // 2. Runtime method chaining works unambiguously even when another type defines `label`,
+    //    and works when returning a native-only receiver without Serialize.
+    let city = RichCity {
+        name: "Ghent".into(),
+    };
+    let dest = LinkedDestination {
+        slug: "bruges".into(),
+    };
+    let data = ValueMap::from([
+        ("city".into(), ext_borrowed_receiver(&city)),
+        ("dest".into(), ext_borrowed_receiver(&dest)),
+    ]);
+    assert_eq!(
+        env.render_str(
+            "{{ city.destination().label() }}|{{ city.native_counter().total(5) }}|{{ city.accept_dest(dest) }}",
+            data
+        )
+        .unwrap(),
+        "dest:ghent|105|bruges"
+    );
+
+    // 3. Empty struct encodes as `{}` (JsonKind::Object, not `[]`) and Html field keeps provenance.
+    let empty = EmptyStruct {};
+    let html_post = HtmlPost {
+        title: "hi",
+        markup: Html::new("<em>safe</em>"),
+    };
+    let proj_data = ValueMap::from([
+        ("empty".into(), ext_borrowed_receiver(&empty)),
+        ("post".into(), ext_owned_receiver(html_post)),
+    ]);
+    assert_eq!(
+        env.render_str(
+            "@json(empty)|{{ empty.tag() }}|{!! post.markup !!}|{{ post.len() }}",
+            proj_data
+        )
+        .unwrap(),
+        "{}|empty|<em>safe</em>|2"
+    );
+
+    // 4. Projection errors are NOT swallowed in field(), isset(), @json(), or @js().
+    let failing = FailingSerialize;
+    assert_eq!(
+        env.render_str(
+            "{{ f.ok() }}",
+            ValueMap::from([("f".into(), ext_borrowed_receiver(&failing))])
+        )
+        .unwrap(),
+        "direct-ok"
+    );
+    // Non-throwing @json produces PHP's empty error output rather than `"null"`.
+    assert_eq!(
+        env.render_str(
+            "@json(f)",
+            ValueMap::from([("f".into(), ext_borrowed_receiver(&failing))])
+        )
+        .unwrap(),
+        ""
+    );
+    for tpl in [
+        "{{ f.title }}",
+        "@isset(f.title)yes@endisset",
+        "@json(f, 'throw_on_error')",
+        "@js(f)",
+    ] {
+        let err = env
+            .render_str(
+                tpl,
+                ValueMap::from([("f".into(), ext_borrowed_receiver(&failing))]),
+            )
+            .unwrap_err();
+        assert!(
+            !err.to_string().contains("has no field"),
+            "template `{tpl}` swallowed projection error: {err}"
+        );
+    }
+
+    // 5. Custom Object whose type_name() matches NativeCounter dispatches unambiguously
+    //    even when OtherWithSameLabel also defines `total`.
+    let calls = Rc::new(Cell::new(0));
+    let obj_data = ValueMap::from([(
+        "obj".into(),
+        Value::object(MatchingTypeNameObject {
+            inner: NativeCounter {
+                base: 50,
+                calls: Rc::clone(&calls),
+            },
+        }),
+    )]);
+    assert_eq!(
+        env.render_str("{{ obj.total(7) }}", obj_data).unwrap(),
+        "57"
+    );
+    assert_eq!(calls.get(), 1);
+
+    // 6. finalize_method_result enforces depth/bag checks even when limits.work is None.
+    struct DeepReturn;
+    impl MethodInvoke for DeepReturn {
+        const METHODS: &'static [&'static str] = &["deep"];
+        fn invoke<'a>(&self, _name: &str, _args: &[Value<'a>]) -> Result<Value<'a>> {
+            let mut val = Value::Int(1);
+            for _ in 0..140 {
+                val = Value::List(vec![val]);
+            }
+            Ok(val)
+        }
+    }
+    let deep = oxblade::extend::owned_methods(DeepReturn);
+    let err = oxblade::library::method("deep", &deep, Vec::new())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.kind, oxblade::error::ErrorKind::Limit);
+}

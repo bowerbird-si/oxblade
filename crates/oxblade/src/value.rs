@@ -115,6 +115,12 @@ pub trait Object<'a>: Debug {
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {
         crate::encode::JsonKind::Null
     }
+
+    /// Reports a deferred serialization or limit failure when projecting this object to JSON.
+    #[doc(hidden)]
+    fn json_error(&self) -> Option<crate::error::Error> {
+        None
+    }
 }
 
 /// A value in one render. JSON inputs and strings may borrow the caller's data.
@@ -1218,6 +1224,24 @@ impl<'a> Object<'a> for StaticObject {
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {
         self.inner.json_kind()
     }
+
+    fn json_error(&self) -> Option<crate::error::Error> {
+        self.inner.json_error()
+    }
+}
+
+pub(crate) fn downcast_object<'a, T: 'static>(object: &'a (dyn Object<'_> + '_)) -> Option<&'a T> {
+    let mut any = object.as_any()?;
+    loop {
+        if let Some(found) = any.downcast_ref::<T>() {
+            return Some(found);
+        }
+        if let Some(wrapped) = any.downcast_ref::<StaticObject>() {
+            any = wrapped.inner.as_any()?;
+            continue;
+        }
+        return None;
+    }
 }
 
 impl<'v, 'a> crate::encode::OwnedJsonNode<'a> for Value<'v>
@@ -1432,6 +1456,9 @@ fn snapshot_json_value<'a>(
     max_output: usize,
 ) -> std::result::Result<crate::encode::OwnedJsonStep<'a>, crate::encode::EncodeError> {
     use crate::encode::{EncodeError, JsonKind, OwnedJsonStep};
+    if let Some(Err(error)) = value.json_owned_container(0, 0) {
+        return Err(error);
+    }
     Ok(match value.json_kind() {
         JsonKind::Null => OwnedJsonStep::Null,
         JsonKind::Bool(v) => OwnedJsonStep::Bool(v),
@@ -1542,6 +1569,21 @@ impl crate::encode::JsonValue for Value<'_> {
     ) -> Option<
         std::result::Result<crate::encode::OwnedJsonContainer<'a>, crate::encode::EncodeError>,
     > {
+        if let Self::Object(object) = self
+            && let Some(error) = object.json_error()
+        {
+            use crate::error::LimitKind;
+            let mapped = match error.limit_kind() {
+                Some(LimitKind::Depth | LimitKind::NestingDepth) => {
+                    crate::encode::EncodeError::Depth
+                }
+                Some(LimitKind::Output) => crate::encode::EncodeError::OutputLimit,
+                Some(LimitKind::Expansion) => crate::encode::EncodeError::ExpansionLimit,
+                Some(LimitKind::Work) => crate::encode::EncodeError::WorkLimit,
+                _ => crate::encode::EncodeError::Serialize,
+            };
+            return Some(Err(mapped));
+        }
         let handle = self.php_collection()?;
         Some(
             handle

@@ -108,30 +108,35 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
                         .map(|(key, value)| (key.as_str(), Input(value, remaining))),
                 ))
             }
-            Value::Object(object) => match object.json_kind() {
-                crate::encode::JsonKind::String(value) => {
-                    visitor.visit_str(std::str::from_utf8(value).map_err(InputError::custom)?)
+            Value::Object(object) => {
+                if let Some(error) = object.json_error() {
+                    return Err(InputError::custom(error));
                 }
-                crate::encode::JsonKind::Object(_) => {
-                    let remaining = self.descend()?;
-                    let entries = checked_entries(object.as_ref())?;
-                    let entries = entries
-                        .iter()
-                        .map(|(key, value)| (Input(key, remaining), Input(value, remaining)));
-                    visitor.visit_map(MapDeserializer::new(entries))
+                match object.json_kind() {
+                    crate::encode::JsonKind::String(value) => {
+                        visitor.visit_str(std::str::from_utf8(value).map_err(InputError::custom)?)
+                    }
+                    crate::encode::JsonKind::Object(_) => {
+                        let remaining = self.descend()?;
+                        let entries = checked_entries(object.as_ref())?;
+                        let entries = entries
+                            .iter()
+                            .map(|(key, value)| (Input(key, remaining), Input(value, remaining)));
+                        visitor.visit_map(MapDeserializer::new(entries))
+                    }
+                    crate::encode::JsonKind::Array(_) => {
+                        let remaining = self.descend()?;
+                        let entries = checked_entries(object.as_ref())?;
+                        visitor.visit_seq(SeqDeserializer::new(
+                            entries.iter().map(|(_, value)| Input(value, remaining)),
+                        ))
+                    }
+                    _ => Err(InputError::custom(format!(
+                        "cannot deserialize {}",
+                        object.type_name()
+                    ))),
                 }
-                crate::encode::JsonKind::Array(_) => {
-                    let remaining = self.descend()?;
-                    let entries = checked_entries(object.as_ref())?;
-                    visitor.visit_seq(SeqDeserializer::new(
-                        entries.iter().map(|(_, value)| Input(value, remaining)),
-                    ))
-                }
-                _ => Err(InputError::custom(format!(
-                    "cannot deserialize {}",
-                    object.type_name()
-                ))),
-            },
+            }
         }
     }
 
@@ -264,14 +269,31 @@ pub(super) fn serialize_value<'a, T: Serialize>(value: T) -> Result<Value<'a>> {
     {
         return Ok(Value::html(text));
     }
-    from_json(json)
+    from_json(&json)
 }
 
-fn from_json<'a>(value: serde_json::Value) -> Result<Value<'a>> {
+pub(super) fn serialize_tree<'a, T: Serialize + ?Sized>(
+    value: &T,
+) -> Result<(serde_json::Value, Value<'a>)> {
+    let tree = crate::data_json::serialize_model(value, true)?;
+    let html_pointers: std::collections::HashSet<&str> = tree
+        .provenance
+        .iter()
+        .map(|(pointer, _)| pointer.as_str())
+        .collect();
+    let converted = if html_pointers.is_empty() {
+        from_json(&tree.value)?
+    } else {
+        from_json_with_html(&tree.value, "", &html_pointers)?
+    };
+    Ok((tree.value, converted))
+}
+
+fn from_json<'a>(value: &serde_json::Value) -> Result<Value<'a>> {
     use serde_json::Value as Json;
     Ok(match value {
         Json::Null => Value::Null,
-        Json::Bool(value) => Value::Bool(value),
+        Json::Bool(value) => Value::Bool(*value),
         Json::Number(value) if value.is_i64() => Value::Int(value.as_i64().unwrap_or_default()),
         Json::Number(value) if value.is_f64() => Value::Float(value.as_f64().unwrap_or_default()),
         Json::Number(_) => {
@@ -279,14 +301,60 @@ fn from_json<'a>(value: serde_json::Value) -> Result<Value<'a>> {
                 "component return value exceeds the Blade integer range",
             ));
         }
-        Json::String(text) => Value::string(text),
-        Json::Array(values) => {
-            Value::List(values.into_iter().map(from_json).collect::<Result<_>>()?)
-        }
+        Json::String(text) => Value::string(text.clone()),
+        Json::Array(values) => Value::List(values.iter().map(from_json).collect::<Result<_>>()?),
         Json::Object(values) => Value::Map(
             values
-                .into_iter()
-                .map(|(name, value)| Ok((name, from_json(value)?)))
+                .iter()
+                .map(|(name, value)| Ok((name.clone(), from_json(value)?)))
+                .collect::<Result<ValueMap<'a>>>()?,
+        ),
+    })
+}
+
+fn from_json_with_html<'a>(
+    value: &serde_json::Value,
+    pointer: &str,
+    html_pointers: &std::collections::HashSet<&str>,
+) -> Result<Value<'a>> {
+    use serde_json::Value as Json;
+    Ok(match value {
+        Json::Null => Value::Null,
+        Json::Bool(value) => Value::Bool(*value),
+        Json::Number(value) if value.is_i64() => Value::Int(value.as_i64().unwrap_or_default()),
+        Json::Number(value) if value.is_f64() => Value::Float(value.as_f64().unwrap_or_default()),
+        Json::Number(_) => {
+            return Err(fault(
+                "component return value exceeds the Blade integer range",
+            ));
+        }
+        Json::String(text) => {
+            if html_pointers.contains(pointer) {
+                Value::html(text.clone())
+            } else {
+                Value::string(text.clone())
+            }
+        }
+        Json::Array(values) => Value::List(
+            values
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    let child = format!("{pointer}/{index}");
+                    from_json_with_html(value, &child, html_pointers)
+                })
+                .collect::<Result<_>>()?,
+        ),
+        Json::Object(values) => Value::Map(
+            values
+                .iter()
+                .map(|(name, value)| {
+                    let child = format!("{pointer}/{}", crate::data_json::pointer_segment(name));
+                    Ok((
+                        name.clone(),
+                        from_json_with_html(value, &child, html_pointers)?,
+                    ))
+                })
                 .collect::<Result<ValueMap<'a>>>()?,
         ),
     })
