@@ -1058,6 +1058,75 @@ fn direct_prefix_slots_marked_forwards_markers_and_enforces_budgets() {
     let tight_work = marked_request(RenderBudget::new(Limits::default()).with_work_limit(80));
     let err = render_marked(&budget_env, "big", &tight_work, None).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Limit, "{err}");
+
+    // Isolated output-budget test: dropping the slot before write_marked proves
+    // Slots::marked itself enforces Limits::output.
+    let drop_env = Environment::builder(MemoryLoader::new().view(
+        "big",
+        "<x-ox-panel>@if(true)<b>12345678901234567890</b>@endif</x-ox-panel>",
+    ))
+    .structural_instrumentation(registration())
+    .unwrap()
+    .component_prefix("ox", |_, _, context, _| {
+        let _slot = context.slots().marked("slot")?.unwrap();
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+    let err = render_marked(&drop_env, "big", &tight_output, None).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "{err}");
+
+    // Named `<x-slot name="...">` syntax works identically to `<x-slot:...>`, and
+    // `render_section_layers` (`without_structural`) inside a marked request gets clean MarkedHtml.
+    let nested_wire: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let nested_wire_cb = Arc::clone(&nested_wire);
+    let at_slot_env = Environment::builder(
+        MemoryLoader::new()
+            .view(
+                "page",
+                r#"<x-ox-panel><x-slot name="title">@if(true)<h1>T</h1>@endif</x-slot> @if(true)<b>body</b>@endif</x-ox-panel>"#,
+            )
+            .view(
+                "sec_page",
+                r#"@section('body')<x-ox-panel><x-slot name="title">@if(true)<h1>T</h1>@endif</x-slot> @if(true)<b>body</b>@endif</x-ox-panel>@endsection"#,
+            ),
+    )
+    .structural_instrumentation(registration())
+    .unwrap()
+    .component_prefix("ox", move |_, _, context, output| {
+        let title = context.slots().marked("title")?.expect("title slot");
+        let body = context.slots().marked("slot")?.expect("default slot");
+        if let Some(budget) = context.request().budget.as_ref() {
+            let mut resp = MarkedResponse::new(budget);
+            resp.write_marked(body.forward_copy(budget)?)?;
+            *nested_wire_cb.lock().unwrap() =
+                String::from_utf8(resp.into_response().into_response_bytes()).unwrap();
+        }
+        output.write_marked(title)?;
+        output.write_marked(body)?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+    let at_slot_out = render_marked(&at_slot_env, "page", &on_req, None).unwrap();
+    assert_eq!(
+        at_slot_out,
+        format!("{OPEN}<h1>T</h1>{CLOSE}{OPEN}<b>body</b>{CLOSE}")
+    );
+    assert_eq!(
+        *nested_wire.lock().unwrap(),
+        format!("{OPEN}<b>body</b>{CLOSE}")
+    );
+
+    // Under `render_section_layers` (`without_structural`), even with `on_req`,
+    // Slots::marked strips marker sites.
+    nested_wire.lock().unwrap().clear();
+    let sections = at_slot_env
+        .render_section_layers("sec_page", [], &on_req)
+        .unwrap();
+    assert_eq!(
+        sections.get("body").map(String::as_str),
+        Some("<h1>T</h1><b>body</b>")
+    );
+    assert_eq!(*nested_wire.lock().unwrap(), "<b>body</b>");
 }
 
 #[test]

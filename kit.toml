@@ -2,8 +2,8 @@
 # `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
 
 [kit]
-version = "0.2.6"
-commit = "1f7f588764c914e6abf4422ffcd0aca848cf0b9d"
+version = "0.3.9"
+commit = "49661a9fb6e2b4bcbe31a5624e9ac24ecae08333"
 
 [package]
 name = "oxblade"
@@ -21,6 +21,27 @@ used_in_bowerbird = false       # true only when Bowerbird runs it
 [readme]
 listed = true                   # true once the package's listing on oss.bowerbird.si is approved
 scorecard_badge = false         # true once an OpenSSF Scorecard report is published
+twin = "goblade"
+
+[[readme.related]]
+package = "oxblade-icons"
+why = "Inline SVG icon components and directives for oxblade templates"
+
+[[readme.related]]
+package = "oxblade-icon-sets"
+why = "Pre-packaged SVG icon set crates for oxblade-icons"
+
+[[readme.related]]
+package = "oxblade-adminlte"
+why = "AdminLTE v4 dashboard layouts, menus and auth views on oxblade"
+
+[[readme.related]]
+package = "laravel-rust-format"
+why = "Laravel Str, Number and Carbon formatting helpers for Rust views"
+
+[[readme.related]]
+package = "laravel-rust-pdf"
+why = "Render oxblade views directly into PDF 1.7 documents"
 
 [ci]
 services = []                   # postgres, redis, mysql: started by `kit ci` in CI

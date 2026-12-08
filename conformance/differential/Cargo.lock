@@ -1792,14 +1792,15 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-format-core"
-version = "0.1.6"
+version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a1609d5c0bb6e51ae995b886abf790f5644099af908aa3f720d852a50b01c05"
+checksum = "dacc8ddc9c2d288f6ebff113732dd828c5dde9a910262d303e8ae0c5e4890d4e"
 dependencies = [
  "comrak",
  "getrandom 0.4.3",
  "jiff 1.1.0",
  "pcre2",
+ "regex",
 ]
 
 [[package]]

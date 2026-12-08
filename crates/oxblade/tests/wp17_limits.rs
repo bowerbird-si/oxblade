@@ -202,15 +202,27 @@ fn collection_methods_stop_at_the_expansion_limit() {
 fn flat_map_and_flatten_are_checked_while_they_grow() {
     let list: Vec<u32> = (0..100_000).collect();
     let data = json!({ "list": list });
+    let values: ValueMap<'_> = data
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::Json(value)))
+        .collect();
     for template in [
         "{{ list.flat_map(|i| list).len() }}",
         "{{ list.map(|i| list).flatten().len() }}",
     ] {
-        let (result, elapsed) = run(&[("main", template)], Options::default(), &data);
-        assert_eq!(result.unwrap_err().kind, ErrorKind::Limit, "{template}");
+        // Without incremental expansion checks, 100k x 100k = 10B items would burn
+        // well past 5M work units before stopping. With incremental checks, the
+        // expansion limit trips well inside the 5M work ceiling regardless of CPU load.
+        let engine = Environment::builder(Views::new(&[("main", template)]))
+            .work_limit(5_000_000)
+            .build();
+        let error = engine.render("main", values.clone()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit, "{template}: {error}");
         assert!(
-            elapsed < Duration::from_secs(2),
-            "{template} took {elapsed:?}"
+            error.message.contains("expansion"),
+            "{template} hit unexpected limit: {error}"
         );
     }
 }

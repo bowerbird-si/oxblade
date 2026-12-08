@@ -1862,6 +1862,19 @@ fn script_attribute(name: &str) -> bool {
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
+fn next_non_comment_char(mut rest: &str, no_blade_comment_closer: &mut bool) -> Option<char> {
+    loop {
+        if !*no_blade_comment_closer && let Some(after_open) = rest.strip_prefix("{{--") {
+            if let Some(end) = after_open.find("--}}") {
+                rest = &after_open[end + 4..];
+                continue;
+            }
+            *no_blade_comment_closer = true;
+        }
+        return rest.chars().next();
+    }
+}
+
 fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
     enum Value {
         Pending,
@@ -1871,6 +1884,8 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
 
     let mut ranges = Vec::new();
     let mut tag = false;
+    let mut attr_name = String::new();
+    let mut attr_name_closed = false;
     let mut attribute: Option<(usize, bool, Value)> = None;
     let mut chars = source.char_indices().peekable();
     let mut no_closer = [false; 4];
@@ -1895,6 +1910,12 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
                     && let Some((_, _, value @ Value::Pending)) = attribute.as_mut()
                 {
                     *value = Value::Unquoted;
+                } else if marker != 0 && tag && attribute.is_none() {
+                    // Blade comments (`marker == 0`) are stripped before HTML
+                    // reaches the browser and must not split attribute names;
+                    // dynamic echoes or HTML comments reset the static name.
+                    attr_name.clear();
+                    attr_name_closed = false;
                 }
                 let end = index + open.len() + length + close.len();
                 while chars.peek().is_some_and(|(next, _)| *next < end) {
@@ -1932,20 +1953,32 @@ fn script_attribute_ranges(source: &str) -> Vec<(usize, usize)> {
         }
 
         if c == '<'
-            && chars
-                .peek()
-                .is_some_and(|(_, next)| next.is_ascii_alphabetic())
+            && next_non_comment_char(&source[index + 1..], &mut no_closer[0])
+                .is_some_and(|next| next.is_ascii_alphabetic())
         {
             tag = true;
+            attr_name.clear();
+            attr_name_closed = false;
         } else if c == '>' {
             tag = false;
+            attr_name.clear();
+            attr_name_closed = false;
         } else if tag && c == '=' {
-            let name = source[..index]
-                .trim_end()
-                .rsplit(|c: char| c.is_whitespace() || c == '<')
-                .next()
-                .unwrap_or_default();
-            attribute = Some((index + 1, script_attribute(name), Value::Pending));
+            attribute = Some((index + 1, script_attribute(&attr_name), Value::Pending));
+            attr_name.clear();
+            attr_name_closed = false;
+        } else if tag {
+            if c.is_whitespace() {
+                if !attr_name.is_empty() {
+                    attr_name_closed = true;
+                }
+            } else {
+                if attr_name_closed {
+                    attr_name.clear();
+                    attr_name_closed = false;
+                }
+                attr_name.push(c);
+            }
         }
     }
     if let Some((start, true, _)) = attribute {
@@ -2101,6 +2134,30 @@ mod attribute_tests {
         assert!(script_attribute_ranges(source).iter().any(|&(start, end)| {
             (start..=end).contains(&source.find("{{ v }}").unwrap_or(source.len()))
         }));
+    }
+
+    #[test]
+    fn blade_comments_cannot_split_script_attribute_names_or_tag_openers() {
+        for source in [
+            r#"<a on{{-- c --}}click="{{ v }}">go</a>"#,
+            r#"<a onclick{{-- c --}}="{{ v }}">go</a>"#,
+            r#"<a onclick {{-- c --}} ="{{ v }}">go</a>"#,
+            r#"<div x-{{-- c --}}data="{{ v }}"></div>"#,
+            r#"<button @{{-- c --}}click="{{ v }}">go</button>"#,
+            r#"<{{-- c --}}a onclick="{{ v }}">go</a>"#,
+            r#"<a {{-- > --}} onclick="{{ v }}">go</a>"#,
+        ] {
+            let offset = source.find("{{ v }}").unwrap_or(source.len());
+            assert!(
+                script_attribute_ranges(source)
+                    .iter()
+                    .any(|&(start, end)| (start..=end).contains(&offset)),
+                "expected script attribute detection in `{source}`"
+            );
+        }
+        // A regular non-script attribute with a comment stays non-script.
+        let safe = r#"<a ti{{-- c --}}tle="{{ v }}">go</a>"#;
+        assert!(script_attribute_ranges(safe).is_empty());
     }
 
     #[test]

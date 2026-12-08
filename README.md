@@ -119,7 +119,7 @@ template and shared input data. CI checks both renders against their expected ou
 engines deliberately differ, the case note explains why.
 
 <!-- kit:counts -->
-1,104 tests · 6 fuzz targets (counted by `kit readme`)
+1,105 tests · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Installation and configuration
@@ -129,17 +129,28 @@ See the [guide](docs/index.md).
 ## Compatibility
 
 <!-- kit:compatibility -->
-| Crate | Framework | MSRV |
-| --- | --- | --- |
-| `oxblade` | none | 1.99 |
-| `oxblade-macros` | none | 1.99 |
-| `oxblade-laravel` | `laravel-rust` 0.2 | 1.99 |
-| `oxblade-cli` | none | 1.99 |
-| `oxblade-mail` | none | 1.99 |
+| Crate | Framework | Lowest supported | Latest tested | MSRV |
+| --- | --- | --- | --- | --- |
+| `oxblade` | none | — | — | 1.99 |
+| `oxblade-macros` | none | — | — | 1.99 |
+| `oxblade-laravel` | `laravel-rust` 0.2 | 0.2.0 | 0.2.0 | 1.99 |
+| `oxblade-cli` | none | — | — | 1.99 |
+| `oxblade-mail` | none | — | — | 1.99 |
 <!-- /kit:compatibility -->
 
 The adapter requires `laravel-rust` 0.2.0 or later within the 0.2 series. The lockfile and CI tests
 use 0.2.0.
+
+<!-- kit:related -->
+## Related packages
+
+- [`goblade`](https://github.com/bowerbird-si/goblade) ([docs](https://oss.bowerbird.si/goblade/)): the Go version of this package.
+- [`oxblade-icons`](https://github.com/bowerbird-si/oxblade-icons) ([docs](https://oss.bowerbird.si/oxblade-icons/)): inline SVG icon components and directives for oxblade templates.
+- [`oxblade-icon-sets`](https://github.com/bowerbird-si/oxblade-icon-sets) ([docs](https://oss.bowerbird.si/oxblade-icon-sets/)): pre-packaged SVG icon set crates for oxblade-icons.
+- [`oxblade-adminlte`](https://github.com/bowerbird-si/oxblade-adminlte) ([docs](https://oss.bowerbird.si/oxblade-adminlte/)): adminLTE v4 dashboard layouts, menus and auth views on oxblade.
+- [`laravel-rust-format`](https://github.com/bowerbird-si/laravel-rust-format) ([docs](https://oss.bowerbird.si/format/)): laravel Str, Number and Carbon formatting helpers for Rust views.
+- [`laravel-rust-pdf`](https://github.com/bowerbird-si/laravel-rust-pdf): render oxblade views directly into PDF 1.7 documents.
+<!-- /kit:related -->
 
 ## Contributing
 

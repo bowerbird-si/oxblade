@@ -246,9 +246,9 @@ pub struct Slots<'cx, 'a> {
     marked: bool,
 }
 
-impl Slots<'_, '_> {
+impl<'cx, 'a> Slots<'cx, 'a> {
     /// Iterates over the normalized names of all captured slots (`"slot"` and named slots).
-    pub fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = &'cx str> + use<'cx, 'a> {
         self.slots.keys().map(String::as_str)
     }
 
@@ -273,8 +273,9 @@ impl Slots<'_, '_> {
     ///
     /// # Errors
     ///
-    /// Returns a render error when called in a plain-text render, or a limit error when
-    /// copying the slot exceeds the active render's work or output budget.
+    /// Returns a render error when called in a plain-text render or if the slot holds a
+    /// non-HTML value, or a limit error when copying the slot exceeds the active render's
+    /// work or output budget.
     pub fn marked(&self, name: &str) -> Result<Option<crate::MarkedHtml>> {
         let Some(value) = self.slots.get(snake_case(name).as_ref()) else {
             return Ok(None);

@@ -1568,7 +1568,13 @@ mod bytes_tests {
             ),
             (
                 "unknown edit tag",
-                make(0, b"hi", &[], &[vec![9, 0, 0, 0, 0, 0, 0, 0, 0]], &[]),
+                make(
+                    0,
+                    b"hi",
+                    &[],
+                    &[vec![9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
+                    &[],
+                ),
             ),
             (
                 "trailing bytes",
