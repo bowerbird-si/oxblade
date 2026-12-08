@@ -178,6 +178,9 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
                         && (php_migration::contains_decoded_object(
                             args.value(0)?,
                             args.limits.data_depth() + 1,
+                        ) || php_migration::contains_native_container(
+                            args.value(0)?,
+                            args.limits.data_depth() + 1,
                         ) || php_migration::contains_php_collection(
                             args.value(0)?,
                             args.limits.data_depth() + 1,
@@ -274,10 +277,15 @@ fn loose_eq(left: &PhpView<'_>, right: &PhpView<'_>, limits: CallLimits<'_>) -> 
 // conversion of its nested values. Slot objects are true even when empty.
 pub(super) fn php_truth(value: &Value<'_>) -> bool {
     match value {
-        Value::Object(object) => object
-            .as_any()
-            .and_then(|any| any.downcast_ref::<crate::render::marked::MarkedHtmlObject>())
-            .is_none_or(|marked| php::boolval(marked.clean_str())),
+        Value::Object(object) => {
+            if let Some(len) = object.native_seq_len().or_else(|| object.native_map_len()) {
+                return len != 0;
+            }
+            object
+                .as_any()
+                .and_then(|any| any.downcast_ref::<crate::render::marked::MarkedHtmlObject>())
+                .is_none_or(|marked| php::boolval(marked.clean_str()))
+        }
         Value::List(items) => !items.is_empty(),
         Value::Map(items) => !items.is_empty(),
         Value::Json(Json::Array(items)) => !items.is_empty(),
@@ -423,6 +431,21 @@ fn offset<'a>(
         }
         if let Some(value) = object.method_with_limits("offset_get", argument(), limits) {
             return mode.result(Some(&value?), limits);
+        }
+        if let Some(len) = object.native_seq_len() {
+            let key = offset_array_key(index, limits)?;
+            let value = match PhpKeyRef::from_string(&key) {
+                PhpKeyRef::Int(idx) => usize::try_from(idx)
+                    .ok()
+                    .filter(|&i| i < len)
+                    .and_then(|i| object.native_seq_get(i)),
+                PhpKeyRef::String(_) => None,
+            };
+            return mode.result(value.as_ref(), limits);
+        }
+        if object.native_map_len().is_some() {
+            let value = object.field(&offset_array_key(index, limits)?);
+            return mode.result(value.as_ref(), limits);
         }
         if mode == Offset::Destructure {
             return Err(render_error(
@@ -660,6 +683,10 @@ fn php_data_get<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
     } else if matches!(
         path,
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
+    ) || matches!(
+        path,
+        Value::Object(object)
+            if object.native_seq_len().is_some() || object.native_map_len().is_some()
     ) {
         if let Some(work) = limits.work {
             path.charge_entries_work(work)?;
@@ -785,6 +812,11 @@ fn array_keys<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         Value::Map(items) => items.len(),
         Value::Json(Json::Array(items)) => items.len(),
         Value::Json(Json::Object(items)) => items.len(),
+        Value::Object(object)
+            if let Some(len) = object.native_seq_len().or_else(|| object.native_map_len()) =>
+        {
+            len
+        }
         _ => return Err(args.invalid(0, "an array")),
     };
     let mut limits = args.limits;
@@ -798,6 +830,20 @@ fn array_keys<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
             .keys()
             .map(|key| normalize_key(Value::string(key.as_str())))
             .collect(),
+        Value::Object(object) if object.native_map_len().is_some() => {
+            if let Some(names) = object.native_field_names() {
+                names
+                    .into_iter()
+                    .map(|key| normalize_key(Value::string(key.into_owned())))
+                    .collect()
+            } else {
+                object
+                    .entries(args.limits.expansion)?
+                    .into_iter()
+                    .map(|(key, _)| normalize_key(key))
+                    .collect()
+            }
+        }
         _ => (0..len).map(|key| Value::Int(key as i64)).collect(),
     };
     Ok(Value::List(keys))
@@ -808,6 +854,10 @@ fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>
     if !matches!(
         value,
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
+    ) && !matches!(
+        value,
+        Value::Object(object)
+            if object.native_seq_len().is_some() || object.native_map_len().is_some()
     ) {
         return Err(args.invalid(0, "an array"));
     }

@@ -5,6 +5,7 @@ use quote::{ToTokens, quote, quote_spanned};
 use serde_derive_internals::{
     Ctxt, Derive,
     ast::{Container, Data, Field, Style},
+    attr::TagType,
 };
 use syn::{
     DeriveInput, Generics, Ident, Member, TypePath, parse_quote_spanned,
@@ -30,6 +31,18 @@ pub(crate) fn expand(input: DeriveInput, engine: &TokenStream) -> syn::Result<To
         return Err(syn::Error::new(
             input.ident.span(),
             "TemplateData does not support #[serde(remote)]",
+        ));
+    }
+    if container.attrs.type_into().is_some() {
+        return Err(syn::Error::new(
+            input.ident.span(),
+            "TemplateData does not support #[serde(into)]; use render_json instead",
+        ));
+    }
+    if !matches!(container.attrs.tag(), TagType::External) {
+        return Err(syn::Error::new(
+            input.ident.span(),
+            "TemplateData does not support #[serde(tag)], #[serde(content)], or #[serde(untagged)] on structs; use render_json instead",
         ));
     }
 
@@ -59,21 +72,12 @@ fn expand_transparent(
     fields: &[Field<'_>],
     engine: &TokenStream,
 ) -> syn::Result<TokenStream> {
-    let mut visible = fields
-        .iter()
-        .filter(|field| !field.attrs.skip_serializing());
-    let Some(field) = visible.next() else {
+    let Some(field) = fields.iter().find(|field| field.attrs.transparent()) else {
         return Err(syn::Error::new(
             input.ident.span(),
-            "transparent TemplateData struct requires one non-skipped field",
+            "transparent TemplateData struct requires one non-zero-sized field",
         ));
     };
-    if visible.next().is_some() {
-        return Err(syn::Error::new(
-            input.ident.span(),
-            "transparent TemplateData struct may only have one non-skipped field",
-        ));
-    }
     if field.attrs.serialize_with().is_some() {
         return Err(syn::Error::new_spanned(
             field.original,
@@ -103,6 +107,23 @@ fn expand_transparent(
             }
 
             #[inline]
+            fn write_root_fields_bounded<'__oxblade_a>(
+                &'__oxblade_a self,
+                out: &mut #engine::value::ValueMap<'__oxblade_a>,
+                limit: usize,
+            ) -> #engine::error::Result<bool> {
+                #engine::TemplateData::write_root_fields_bounded(&self.#member, out, limit)
+            }
+
+            #[inline]
+            fn write_root_keys<'__oxblade_a>(
+                &'__oxblade_a self,
+                out: &mut #engine::native::__private::IndexSet<::std::borrow::Cow<'__oxblade_a, str>>,
+            ) -> bool {
+                #engine::TemplateData::write_root_keys(&self.#member, out)
+            }
+
+            #[inline]
             fn template_field(&self, name: &str) -> ::core::option::Option<#engine::value::Value<'_>> {
                 #engine::TemplateData::template_field(&self.#member, name)
             }
@@ -121,6 +142,10 @@ fn expand_named_struct(
     engine: &TokenStream,
 ) -> syn::Result<TokenStream> {
     let mut visible = Vec::new();
+    let mut seen_direct_names = BTreeSet::new();
+    let mut has_flatten = false;
+    let mut has_skip_if = false;
+
     for field in fields {
         if field.attrs.skip_serializing() {
             continue;
@@ -131,6 +156,20 @@ fn expand_named_struct(
                 "TemplateData does not support #[serde(serialize_with)] or #[serde(with)]",
             ));
         }
+        if field.attrs.flatten() {
+            has_flatten = true;
+        } else {
+            let wire_name = field.attrs.name().serialize_name();
+            if !seen_direct_names.insert(wire_name) {
+                return Err(syn::Error::new_spanned(
+                    field.original,
+                    format!("duplicate serialized field name `{wire_name}`"),
+                ));
+            }
+        }
+        if field.attrs.skip_serializing_if().is_some() {
+            has_skip_if = true;
+        }
         visible.push(field);
     }
 
@@ -139,87 +178,163 @@ fn expand_named_struct(
     add_bounds(&mut generics, &visible, engine);
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
-    let mut has_dynamic_count = false;
-    let mut direct_match_arms = Vec::new();
-    let mut flattened_field_checks = Vec::new();
     let mut root_writes = Vec::new();
-    let mut entry_pushes = Vec::new();
-    let mut name_pushes = Vec::new();
-    let mut len_exprs = Vec::new();
+    let mut bounded_root_writes = Vec::new();
+    let mut key_writes = Vec::new();
 
     for field in &visible {
         let member: &Member = &field.member;
         let skip_if = field.attrs.skip_serializing_if();
-        let is_flattened = field.attrs.flatten();
-        if skip_if.is_some() || is_flattened {
-            has_dynamic_count = true;
-        }
-
-        if is_flattened {
+        if field.attrs.flatten() {
             if let Some(pred) = skip_if {
-                flattened_field_checks.push(quote_spanned! {field.original.span()=>
-                    if !#pred(&self.#member) {
-                        if let ::core::option::Option::Some(value) = #engine::TemplateData::template_field(&self.#member, name) {
-                            return ::core::option::Option::Some(value);
-                        }
-                    }
-                });
                 root_writes.push(quote_spanned! {field.original.span()=>
                     if !#pred(&self.#member) {
                         let _ = #engine::TemplateData::write_root_fields(&self.#member, out);
                     }
                 });
-                entry_pushes.push(quote_spanned! {field.original.span()=>
+                bounded_root_writes.push(quote_spanned! {field.original.span()=>
                     if !#pred(&self.#member) {
-                        #engine::native::__private::push_flattened_entries(&self.#member, &mut out, limit)?;
+                        #engine::native::__private::push_flattened_bounded(&self.#member, out, limit)?;
                     }
                 });
-                name_pushes.push(quote_spanned! {field.original.span()=>
+                key_writes.push(quote_spanned! {field.original.span()=>
                     if !#pred(&self.#member) {
-                        #engine::native::__private::push_flattened_field_names(&self.#member, &mut names);
-                    }
-                });
-                len_exprs.push(quote_spanned! {field.original.span()=>
-                    if #pred(&self.#member) {
-                        0usize
-                    } else {
-                        #engine::native::__private::flattened_len(&self.#member)
+                        let _ = #engine::TemplateData::write_root_keys(&self.#member, out);
                     }
                 });
             } else {
-                flattened_field_checks.push(quote_spanned! {field.original.span()=>
-                    if let ::core::option::Option::Some(value) = #engine::TemplateData::template_field(&self.#member, name) {
-                        return ::core::option::Option::Some(value);
-                    }
-                });
                 root_writes.push(quote_spanned! {field.original.span()=>
                     let _ = #engine::TemplateData::write_root_fields(&self.#member, out);
                 });
-                entry_pushes.push(quote_spanned! {field.original.span()=>
-                    #engine::native::__private::push_flattened_entries(&self.#member, &mut out, limit)?;
+                bounded_root_writes.push(quote_spanned! {field.original.span()=>
+                    #engine::native::__private::push_flattened_bounded(&self.#member, out, limit)?;
                 });
-                name_pushes.push(quote_spanned! {field.original.span()=>
-                    #engine::native::__private::push_flattened_field_names(&self.#member, &mut names);
-                });
-                len_exprs.push(quote_spanned! {field.original.span()=>
-                    #engine::native::__private::flattened_len(&self.#member)
+                key_writes.push(quote_spanned! {field.original.span()=>
+                    let _ = #engine::TemplateData::write_root_keys(&self.#member, out);
                 });
             }
         } else {
             let wire_name = field.attrs.name().serialize_name();
             if let Some(pred) = skip_if {
-                direct_match_arms.push(quote_spanned! {field.original.span()=>
-                    #wire_name if !#pred(&self.#member) => {
-                        return ::core::option::Option::Some(
-                            #engine::TemplateData::to_template_value(&self.#member)
-                        );
-                    }
-                });
                 root_writes.push(quote_spanned! {field.original.span()=>
                     if !#pred(&self.#member) {
                         out.insert(
                             ::std::string::String::from(#wire_name),
                             #engine::TemplateData::to_template_value(&self.#member),
+                        );
+                    }
+                });
+                bounded_root_writes.push(quote_spanned! {field.original.span()=>
+                    if !#pred(&self.#member) {
+                        #engine::native::__private::insert_direct_bounded(
+                            out,
+                            #wire_name,
+                            #engine::TemplateData::to_template_value(&self.#member),
+                            limit,
+                        )?;
+                    }
+                });
+                key_writes.push(quote_spanned! {field.original.span()=>
+                    if !#pred(&self.#member) {
+                        out.insert(::std::borrow::Cow::Borrowed(#wire_name));
+                    }
+                });
+            } else {
+                root_writes.push(quote_spanned! {field.original.span()=>
+                    out.insert(
+                        ::std::string::String::from(#wire_name),
+                        #engine::TemplateData::to_template_value(&self.#member),
+                    );
+                });
+                bounded_root_writes.push(quote_spanned! {field.original.span()=>
+                    #engine::native::__private::insert_direct_bounded(
+                        out,
+                        #wire_name,
+                        #engine::TemplateData::to_template_value(&self.#member),
+                        limit,
+                    )?;
+                });
+                key_writes.push(quote_spanned! {field.original.span()=>
+                    out.insert(::std::borrow::Cow::Borrowed(#wire_name));
+                });
+            }
+        }
+    }
+
+    let static_count = visible.len();
+    let reserve_root = if !has_flatten && !has_skip_if && static_count > 0 {
+        quote!(out.reserve(#static_count);)
+    } else {
+        quote!()
+    };
+
+    let (field_lookup_body, count_expr, field_names_body, entries_body) = if has_flatten {
+        // Check fields in reverse declaration order so duplicate keys match `write_root_fields`
+        // and `serde_json::to_value` (last-wins).
+        let mut reverse_checks = Vec::new();
+        for field in visible.iter().rev() {
+            let member = &field.member;
+            let skip_if = field.attrs.skip_serializing_if();
+            if field.attrs.flatten() {
+                if let Some(pred) = skip_if {
+                    reverse_checks.push(quote_spanned! {field.original.span()=>
+                        if !#pred(&self.#member) {
+                            if let ::core::option::Option::Some(value) = #engine::TemplateData::template_field(&self.#member, name) {
+                                return ::core::option::Option::Some(value);
+                            }
+                        }
+                    });
+                } else {
+                    reverse_checks.push(quote_spanned! {field.original.span()=>
+                        if let ::core::option::Option::Some(value) = #engine::TemplateData::template_field(&self.#member, name) {
+                            return ::core::option::Option::Some(value);
+                        }
+                    });
+                }
+            } else {
+                let wire_name = field.attrs.name().serialize_name();
+                if let Some(pred) = skip_if {
+                    reverse_checks.push(quote_spanned! {field.original.span()=>
+                        if name == #wire_name && !#pred(&self.#member) {
+                            return ::core::option::Option::Some(
+                                #engine::TemplateData::to_template_value(&self.#member)
+                            );
+                        }
+                    });
+                } else {
+                    reverse_checks.push(quote_spanned! {field.original.span()=>
+                        if name == #wire_name {
+                            return ::core::option::Option::Some(
+                                #engine::TemplateData::to_template_value(&self.#member)
+                            );
+                        }
+                    });
+                }
+            }
+        }
+        (
+            quote! {
+                #(#reverse_checks)*
+                ::core::option::Option::None
+            },
+            quote!(#engine::native::__private::flattened_struct_len(self)),
+            quote!(#engine::native::__private::flattened_struct_names(self)),
+            quote!(#engine::native::__private::flattened_struct_entries(self, limit)),
+        )
+    } else {
+        let mut direct_match_arms = Vec::new();
+        let mut entry_pushes = Vec::new();
+        let mut name_pushes = Vec::new();
+        let mut len_exprs = Vec::new();
+
+        for field in &visible {
+            let member = &field.member;
+            let wire_name = field.attrs.name().serialize_name();
+            if let Some(pred) = field.attrs.skip_serializing_if() {
+                direct_match_arms.push(quote_spanned! {field.original.span()=>
+                    #wire_name if !#pred(&self.#member) => {
+                        return ::core::option::Option::Some(
+                            #engine::TemplateData::to_template_value(&self.#member)
                         );
                     }
                 });
@@ -240,7 +355,7 @@ fn expand_named_struct(
                     }
                 });
                 len_exprs.push(quote_spanned! {field.original.span()=>
-                    usize::from(!#pred(&self.#member))
+                    ::core::primitive::usize::from(!#pred(&self.#member))
                 });
             } else {
                 direct_match_arms.push(quote_spanned! {field.original.span()=>
@@ -249,12 +364,6 @@ fn expand_named_struct(
                             #engine::TemplateData::to_template_value(&self.#member)
                         );
                     }
-                });
-                root_writes.push(quote_spanned! {field.original.span()=>
-                    out.insert(
-                        ::std::string::String::from(#wire_name),
-                        #engine::TemplateData::to_template_value(&self.#member),
-                    );
                 });
                 entry_pushes.push(quote_spanned! {field.original.span()=>
                     if out.len() >= limit {
@@ -271,74 +380,73 @@ fn expand_named_struct(
                 len_exprs.push(quote!(1usize));
             }
         }
-    }
 
-    let static_count = visible.len();
-    let count_expr = if !has_dynamic_count {
-        quote!(#static_count)
-    } else if len_exprs.is_empty() {
-        quote!(0usize)
-    } else {
-        quote!(0usize #(+ #len_exprs)*)
-    };
-
-    let reserve_root = if !has_dynamic_count && static_count > 0 {
-        quote!(out.reserve(#static_count);)
-    } else {
-        quote!()
-    };
-
-    let entries_body = if !has_dynamic_count {
-        let mut pairs = Vec::with_capacity(visible.len());
-        for field in &visible {
-            let member = &field.member;
-            let wire_name = field.attrs.name().serialize_name();
-            pairs.push(quote_spanned! {field.original.span()=>
-                (
-                    #engine::value::Value::Str(::std::borrow::Cow::Borrowed(#wire_name)),
-                    #engine::TemplateData::to_template_value(&self.#member),
-                )
-            });
-        }
-        quote! {
-            if #static_count > limit {
-                return ::core::result::Result::Err(#engine::native::__private::expansion_error());
+        let field_lookup = if direct_match_arms.is_empty() {
+            quote! {
+                let _ = name;
+                ::core::option::Option::None
             }
-            ::core::result::Result::Ok(vec![#(#pairs),*])
-        }
-    } else {
-        quote! {
-            let mut out = ::std::vec::Vec::new();
-            #(#entry_pushes)*
-            ::core::result::Result::Ok(out)
-        }
-    };
-
-    let field_lookup_body = if direct_match_arms.is_empty() {
-        quote! {
-            let _ = name;
-            #(#flattened_field_checks)*
-            ::core::option::Option::None
-        }
-    } else {
-        quote! {
-            match name {
-                #(#direct_match_arms)*
-                _ => {}
+        } else {
+            quote! {
+                match name {
+                    #(#direct_match_arms)*
+                    _ => ::core::option::Option::None,
+                }
             }
-            #(#flattened_field_checks)*
-            ::core::option::Option::None
-        }
-    };
+        };
 
-    let field_names_body = if name_pushes.is_empty() {
-        quote!(::std::vec::Vec::new())
-    } else {
-        quote! {
-            let mut names = ::std::vec::Vec::with_capacity(#static_count);
-            #(#name_pushes)*
-            names
-        }
+        let count_expr = if !has_skip_if {
+            quote!(#static_count)
+        } else if len_exprs.is_empty() {
+            quote!(0usize)
+        } else {
+            quote!(0usize #(+ #len_exprs)*)
+        };
+
+        let field_names = if name_pushes.is_empty() {
+            quote!(::std::vec::Vec::new())
+        } else {
+            quote! {
+                let mut names = ::std::vec::Vec::with_capacity(#static_count);
+                #(#name_pushes)*
+                names
+            }
+        };
+
+        let entries = if !has_skip_if {
+            if visible.is_empty() {
+                quote! {
+                    let _ = limit;
+                    ::core::result::Result::Ok(::std::vec::Vec::new())
+                }
+            } else {
+                let mut pairs = Vec::with_capacity(visible.len());
+                for field in &visible {
+                    let member = &field.member;
+                    let wire_name = field.attrs.name().serialize_name();
+                    pairs.push(quote_spanned! {field.original.span()=>
+                        (
+                            #engine::value::Value::Str(::std::borrow::Cow::Borrowed(#wire_name)),
+                            #engine::TemplateData::to_template_value(&self.#member),
+                        )
+                    });
+                }
+                quote! {
+                    if #static_count > limit {
+                        return ::core::result::Result::Err(#engine::native::__private::expansion_error());
+                    }
+                    ::core::result::Result::Ok(::std::vec![#(#pairs),*])
+                }
+            }
+        } else {
+            quote! {
+                let mut out = ::std::vec::Vec::new();
+                #(#entry_pushes)*
+                ::core::result::Result::Ok(out)
+            }
+        };
+
+        (field_lookup, count_expr, field_names, entries)
     };
 
     Ok(quote_spanned! {name.span()=>
@@ -352,9 +460,28 @@ fn expand_named_struct(
                 &'__oxblade_a self,
                 out: &mut #engine::value::ValueMap<'__oxblade_a>,
             ) -> bool {
-                let _ = out;
+                let _ = &*out;
                 #reserve_root
                 #(#root_writes)*
+                true
+            }
+
+            fn write_root_fields_bounded<'__oxblade_a>(
+                &'__oxblade_a self,
+                out: &mut #engine::value::ValueMap<'__oxblade_a>,
+                limit: usize,
+            ) -> #engine::error::Result<bool> {
+                let _ = (&*out, limit);
+                #(#bounded_root_writes)*
+                ::core::result::Result::Ok(true)
+            }
+
+            fn write_root_keys<'__oxblade_a>(
+                &'__oxblade_a self,
+                out: &mut #engine::native::__private::IndexSet<::std::borrow::Cow<'__oxblade_a, str>>,
+            ) -> bool {
+                let _ = &*out;
+                #(#key_writes)*
                 true
             }
 

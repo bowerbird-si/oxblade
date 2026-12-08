@@ -182,6 +182,19 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
                 ))
                 .deserialize_enum(name, variants, visitor)
             }
+            Value::Object(object) if object.native_map_len().is_some() => {
+                if let Some(error) = object.json_error() {
+                    return Err(InputError(error));
+                }
+                let remaining = self.descend()?;
+                let entries = checked_entries(object.as_ref())?;
+                MapAccessDeserializer::new(MapDeserializer::new(
+                    entries
+                        .iter()
+                        .map(|(key, value)| (Input(key, remaining), Input(value, remaining))),
+                ))
+                .deserialize_enum(name, variants, visitor)
+            }
             _ => Err(InputError::custom(
                 "expected an enum name or externally tagged map",
             )),

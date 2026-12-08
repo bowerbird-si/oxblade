@@ -157,6 +157,12 @@ pub trait Object<'a>: Debug {
         None
     }
 
+    /// Borrows the first or last value of a native map in O(1) when supported.
+    #[doc(hidden)]
+    fn native_map_endpoint(&self, _last: bool) -> Option<Value<'a>> {
+        None
+    }
+
     /// Available field names for missing-field diagnostics on native structs and maps.
     #[doc(hidden)]
     fn native_field_names(&self) -> Option<Vec<Cow<'_, str>>> {
@@ -1099,6 +1105,41 @@ impl<'l> StaticDetacher<'l> {
                         return Err(rejected.0.clone());
                     }
                 }
+                if let Some(len) = object.native_seq_len() {
+                    let next = remaining
+                        .checked_sub(1)
+                        .ok_or_else(owned_data_depth_error)?;
+                    self.charge_entries(len)?;
+                    let mut list = Vec::with_capacity(len);
+                    for index in 0..len {
+                        let Some(item) = object.native_seq_get(index) else {
+                            break;
+                        };
+                        list.push(self.detach(&item, next)?);
+                    }
+                    return Ok(Value::List(list));
+                }
+                if object.native_map_len().is_some() {
+                    let next = remaining
+                        .checked_sub(1)
+                        .ok_or_else(owned_data_depth_error)?;
+                    let entries = object.entries(self.remaining_expansion)?;
+                    self.charge_entries(entries.len())?;
+                    let mut map = ValueMap::with_capacity(entries.len());
+                    for (key, value) in entries {
+                        let key = key.as_str().map(str::to_owned).ok_or_else(|| {
+                            crate::error::Error::new(
+                                crate::error::ErrorKind::Render,
+                                "a map key must be a string",
+                                None,
+                            )
+                        })?;
+                        self.charge_bytes(key.len())?;
+                        self.limits.charge_work(key.len())?;
+                        map.insert(key, self.detach(&value, next)?);
+                    }
+                    return Ok(Value::Map(map));
+                }
                 return Err(crate::error::Error::new(
                     crate::error::ErrorKind::Render,
                     format!(
@@ -1341,6 +1382,14 @@ impl<'a> Object<'a> for StaticObject {
         self.inner.native_map_len()
     }
 
+    fn native_map_endpoint(&self, last: bool) -> Option<Value<'a>> {
+        let value = self.inner.native_map_endpoint(last)?;
+        match rebind_static_with_limits(value, self.limits.as_ref()) {
+            Ok(value) => Some(value),
+            Err(error) => Some(Value::rejected_value(error)),
+        }
+    }
+
     fn native_field_names(&self) -> Option<Vec<Cow<'_, str>>> {
         self.inner.native_field_names()
     }
@@ -1354,6 +1403,15 @@ impl<'a> Object<'a> for StaticObject {
             Ok(entries) => entries,
             Err(error) => return Some(Err(error)),
         };
+        if !raw
+            .iter()
+            .all(|(_, value)| value.owned_depth_within(MAX_OWNED_DATA_DEPTH))
+        {
+            for (_, value) in raw {
+                value.discard_deep_owned();
+            }
+            return Some(Err(crate::encode::EncodeError::Depth));
+        }
         let mut out = Vec::with_capacity(raw.len());
         for (key, value) in raw {
             match rebind_static_depth(value, MAX_OWNED_DATA_DEPTH, self.limits.as_ref()) {
@@ -1518,19 +1576,21 @@ where
                         entries,
                     });
                 }
-                if let Some(native) = object.native_json_entries(max_entries, max_output) {
+                if object.native_seq_len().is_some() || object.native_map_len().is_some() {
                     if at_max_depth {
                         return Err(EncodeError::Depth);
                     }
-                    let (force_object, items) = native?;
-                    let entries = items
-                        .into_iter()
-                        .map(|(k, v)| (k, Box::new(v) as Box<dyn OwnedJsonNode<'a> + 'a>))
-                        .collect();
-                    return Ok(OwnedJsonStep::Container {
-                        force_object,
-                        entries,
-                    });
+                    if let Some(native) = object.native_json_entries(max_entries, max_output) {
+                        let (force_object, items) = native?;
+                        let entries = items
+                            .into_iter()
+                            .map(|(k, v)| (k, Box::new(v) as Box<dyn OwnedJsonNode<'a> + 'a>))
+                            .collect();
+                        return Ok(OwnedJsonStep::Container {
+                            force_object,
+                            entries,
+                        });
+                    }
                 }
                 match object.json_kind() {
                     JsonKind::Null => OwnedJsonStep::Null,
@@ -1601,7 +1661,7 @@ fn snapshot_json_entries<'a>(
     snapshot_json_entries_bounded(entries, MAX_OWNED_DATA_DEPTH, max_entries, max_output)
 }
 
-fn map_json_error(error: &crate::error::Error) -> crate::encode::EncodeError {
+pub(crate) fn map_json_error(error: &crate::error::Error) -> crate::encode::EncodeError {
     use crate::error::LimitKind;
     match error.limit_kind() {
         Some(LimitKind::Depth | LimitKind::NestingDepth) => crate::encode::EncodeError::Depth,
@@ -1612,15 +1672,102 @@ fn map_json_error(error: &crate::error::Error) -> crate::encode::EncodeError {
     }
 }
 
+fn snapshot_owned_node<'a>(
+    node: Box<dyn crate::encode::OwnedJsonNode<'_> + '_>,
+    remaining_depth: usize,
+    max_entries: usize,
+    max_output: usize,
+) -> std::result::Result<crate::encode::OwnedJsonStep<'a>, crate::encode::EncodeError> {
+    use crate::encode::{EncodeError, OwnedArrayKey, OwnedJsonNode, OwnedJsonStep};
+    let at_max_depth = remaining_depth == 0;
+    match node.into_step(max_entries, max_output, at_max_depth)? {
+        OwnedJsonStep::Null => Ok(OwnedJsonStep::Null),
+        OwnedJsonStep::Bool(v) => Ok(OwnedJsonStep::Bool(v)),
+        OwnedJsonStep::Integer(v) => Ok(OwnedJsonStep::Integer(v)),
+        OwnedJsonStep::Unsigned(v) => Ok(OwnedJsonStep::Unsigned(v)),
+        OwnedJsonStep::Float(v) => Ok(OwnedJsonStep::Float(v)),
+        OwnedJsonStep::String(bytes) => {
+            if bytes.len() > max_output {
+                return Err(EncodeError::OutputLimit);
+            }
+            Ok(OwnedJsonStep::String(Cow::Owned(bytes.into_owned())))
+        }
+        OwnedJsonStep::Container {
+            force_object,
+            entries,
+        } => {
+            let next_depth = remaining_depth.checked_sub(1).ok_or(EncodeError::Depth)?;
+            if entries.len() > max_entries {
+                return Err(EncodeError::ExpansionLimit);
+            }
+            if entries.len() > max_output {
+                return Err(EncodeError::OutputLimit);
+            }
+            let mut total_key_bytes = 0usize;
+            let mut out = Vec::with_capacity(entries.len());
+            for (key, child) in entries {
+                if let OwnedArrayKey::String(bytes) = &key {
+                    total_key_bytes = total_key_bytes.saturating_add(bytes.len());
+                    if total_key_bytes > max_output {
+                        return Err(EncodeError::OutputLimit);
+                    }
+                }
+                let step = snapshot_owned_node(child, next_depth, max_entries, max_output)?;
+                out.push((
+                    key,
+                    Box::new(OwnedJsonSnapshot(step)) as Box<dyn OwnedJsonNode<'a> + 'a>,
+                ));
+            }
+            Ok(OwnedJsonStep::Container {
+                force_object,
+                entries: out,
+            })
+        }
+    }
+}
+
 fn snapshot_json_value<'a>(
     value: &dyn crate::encode::JsonValue,
     remaining_depth: usize,
     max_entries: usize,
     max_output: usize,
 ) -> std::result::Result<crate::encode::OwnedJsonStep<'a>, crate::encode::EncodeError> {
-    use crate::encode::{EncodeError, JsonKind, OwnedJsonStep};
+    use crate::encode::{EncodeError, JsonKind, OwnedArrayKey, OwnedJsonNode, OwnedJsonStep};
     if let Some(error) = value.json_error() {
         return Err(error);
+    }
+    if remaining_depth == 0 {
+        if value.json_owned_container(0, 0).is_some() {
+            return Err(EncodeError::Depth);
+        }
+    } else if let Some(owned) = value.json_owned_container(max_entries, max_output) {
+        let next_depth = remaining_depth - 1;
+        let (force_object, entries) = owned?;
+        if entries.len() > max_entries {
+            return Err(EncodeError::ExpansionLimit);
+        }
+        if entries.len() > max_output {
+            return Err(EncodeError::OutputLimit);
+        }
+        let mut total_key_bytes = 0usize;
+        let mut out = Vec::with_capacity(entries.len());
+        for (key, child) in entries {
+            if let OwnedArrayKey::String(bytes) = &key {
+                total_key_bytes = total_key_bytes.saturating_add(bytes.len());
+                if total_key_bytes > max_output {
+                    return Err(EncodeError::OutputLimit);
+                }
+            }
+            let step = snapshot_owned_node(child, next_depth, max_entries, max_output)?;
+            out.push((
+                key,
+                Box::new(OwnedJsonSnapshot(step)) as Box<dyn OwnedJsonNode<'a> + 'a>,
+            ));
+        }
+        return Ok(OwnedJsonStep::Container {
+            force_object,
+            entries: out,
+        });
     }
     Ok(match value.json_kind() {
         JsonKind::Null => OwnedJsonStep::Null,

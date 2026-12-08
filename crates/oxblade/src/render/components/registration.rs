@@ -1386,6 +1386,65 @@ impl<'a, T: MethodReceiver> Object<'a> for Typed<'a, T> {
     fn json_kind(&self) -> crate::encode::JsonKind<'_> {
         crate::encode::JsonValue::json_kind(&self.value)
     }
+    fn json_error(&self) -> Option<crate::error::Error> {
+        if let Value::Object(object) = &self.value {
+            return object.json_error();
+        }
+        None
+    }
+    fn native_seq_len(&self) -> Option<usize> {
+        if let Value::Object(object) = &self.value {
+            return object.native_seq_len();
+        }
+        None
+    }
+    fn native_seq_get(&self, index: usize) -> Option<Value<'a>> {
+        if let Value::Object(object) = &self.value {
+            return object.native_seq_get(index);
+        }
+        None
+    }
+    fn native_seq_field(&self, index: usize, field: &str) -> Option<Value<'a>> {
+        if let Value::Object(object) = &self.value {
+            return object.native_seq_field(index, field);
+        }
+        None
+    }
+    fn native_seq_item_len(&self, index: usize) -> Option<usize> {
+        if let Value::Object(object) = &self.value {
+            return object.native_seq_item_len(index);
+        }
+        None
+    }
+    fn native_map_len(&self) -> Option<usize> {
+        if let Value::Object(object) = &self.value {
+            return object.native_map_len();
+        }
+        None
+    }
+    fn native_map_endpoint(&self, last: bool) -> Option<Value<'a>> {
+        if let Value::Object(object) = &self.value {
+            return object.native_map_endpoint(last);
+        }
+        None
+    }
+    fn native_field_names(&self) -> Option<Vec<std::borrow::Cow<'_, str>>> {
+        if let Value::Object(object) = &self.value {
+            return object.native_field_names();
+        }
+        None
+    }
+    fn native_json_entries(
+        &self,
+        max_entries: usize,
+        max_output: usize,
+    ) -> Option<std::result::Result<crate::value::NativeJsonEntries<'a>, crate::encode::EncodeError>>
+    {
+        if let Value::Object(object) = &self.value {
+            return object.native_json_entries(max_entries, max_output);
+        }
+        None
+    }
 }
 
 impl<'a> super::Markup<'a> {

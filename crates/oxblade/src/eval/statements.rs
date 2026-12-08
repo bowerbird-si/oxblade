@@ -143,7 +143,13 @@ impl<'a, 'h> Eval<'a, 'h> {
                 }
             }
             old.charge_entries_work(&budget)?;
-            match (old.type_name(), method, args.as_slice()) {
+            let kind = if matches!(old, Value::Object(object) if object.native_map_len().is_some())
+            {
+                "map"
+            } else {
+                old.type_name()
+            };
+            match (kind, method, args.as_slice()) {
                 ("list", "push" | "prepend", [item]) => {
                     let mut list = old
                         .entries(limit)?

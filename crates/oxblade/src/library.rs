@@ -604,6 +604,9 @@ fn container_method<'a>(
         Value::Map(values) => values.len(),
         Value::Json(serde_json::Value::Array(values)) => values.len(),
         Value::Json(serde_json::Value::Object(values)) => values.len(),
+        Value::Object(object) => object
+            .native_seq_len()
+            .or_else(|| object.native_map_len())?,
         _ => return None,
     };
     Some(match (name, args) {

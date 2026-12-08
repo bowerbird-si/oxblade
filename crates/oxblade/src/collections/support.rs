@@ -77,7 +77,14 @@ pub(super) fn endpoint<'a>(
             return Ok(Some(item.into_scalar()));
         }
         Value::Object(object) if object.native_map_len().is_some() => {
-            let entries = object.entries(usize::MAX)?;
+            if let Some(item) = object.native_map_endpoint(last) {
+                limits.charge_copy(&item)?;
+                return Ok(Some(item.into_scalar()));
+            }
+            if let Some(budget) = limits.work {
+                value.charge_entries_work(budget)?;
+            }
+            let entries = object.entries(limits.expansion)?;
             let Some((_, item)) = (if last {
                 entries.into_iter().next_back()
             } else {
@@ -571,7 +578,10 @@ pub(crate) fn equal_collection<'a, 'b>(
             }
         }
         Value::Object(object) if object.native_map_len().is_some() && is_map(b) => {
-            for (key, value) in object.entries(usize::MAX)? {
+            if let Some(budget) = limits.work {
+                a.charge_entries_work(budget)?;
+            }
+            for (key, value) in object.entries(limits.expansion)? {
                 let Some(key) = key.as_str() else {
                     return Ok(false);
                 };
@@ -859,10 +869,42 @@ pub(super) fn json(value: &Value<'_>, depth: usize, limits: CallLimits<'_>) -> R
                     .collect::<Result<_>>()?,
             ))
         }
-        Value::Object(_) => value
-            .html_str()
-            .map(|text| Json::String(text.to_owned()))
-            .ok_or_else(|| error("cannot serialize a render object as collection data")),
+        Value::Object(object) => {
+            if let Some(text) = value.html_str() {
+                return Ok(Json::String(text.to_owned()));
+            }
+            if object.native_seq_len().is_some() {
+                let depth = child_depth()?;
+                if let Some(budget) = limits.work {
+                    value.charge_entries_work(budget)?;
+                }
+                let entries = object.entries(limits.expansion)?;
+                return Ok(Json::Array(
+                    entries
+                        .iter()
+                        .map(|(_, item)| json(item, depth, limits))
+                        .collect::<Result<_>>()?,
+                ));
+            }
+            if object.native_map_len().is_some() {
+                let depth = child_depth()?;
+                if let Some(budget) = limits.work {
+                    value.charge_entries_work(budget)?;
+                }
+                let entries = object.entries(limits.expansion)?;
+                return Ok(Json::Object(
+                    entries
+                        .iter()
+                        .map(|(k, v)| {
+                            let k = key(k)?;
+                            limits.charge_work(k.len())?;
+                            Ok((k, json(v, depth, limits)?))
+                        })
+                        .collect::<Result<_>>()?,
+                ));
+            }
+            Err(error("cannot serialize a render object as collection data"))
+        }
     }
 }
 

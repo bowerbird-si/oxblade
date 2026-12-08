@@ -18,7 +18,7 @@ pub(super) mod numeric;
 #[doc(hidden)]
 pub use collection::PhpCollection;
 pub(crate) use collection::{HandleArena, contains_php_collection, loose_eq_with_collections};
-pub(super) use decode::{contains_decoded_object, encode_decoded};
+pub(super) use decode::{contains_decoded_object, contains_native_container, encode_decoded};
 
 pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<Value<'a>>> {
     dispatch!(name, args, {
@@ -192,6 +192,10 @@ fn is_array(value: &Value<'_>) -> bool {
     matches!(
         value,
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
+    ) || matches!(
+        value,
+        Value::Object(object)
+            if object.native_seq_len().is_some() || object.native_map_len().is_some()
     )
 }
 
@@ -276,6 +280,10 @@ fn array_key_exists<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         Value::Json(Json::Array(values)) => numeric_key.is_some_and(|key| key < values.len()),
         Value::Map(values) => values.contains_key(&key),
         Value::Json(Json::Object(values)) => values.contains_key(&key),
+        Value::Object(object) if let Some(len) = object.native_seq_len() => {
+            numeric_key.is_some_and(|key| key < len)
+        }
+        Value::Object(object) if object.native_map_len().is_some() => object.field(&key).is_some(),
         _ => return Err(args.invalid(1, "an array")),
     }))
 }
@@ -604,6 +612,9 @@ fn column_value<'a>(row: &Value<'a>, field: &str) -> Option<Value<'a>> {
         match row {
             Value::List(values) => return values.get(index).cloned(),
             Value::Json(Json::Array(values)) => return values.get(index).map(Value::Json),
+            Value::Object(object) if object.native_seq_len().is_some() => {
+                return object.native_seq_get(index);
+            }
             _ => {}
         }
     }

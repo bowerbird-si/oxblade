@@ -81,7 +81,10 @@ pub(super) fn run<'a>(
     args: &mut Args<'a, '_, '_>,
 ) -> Result<Value<'a>> {
     if !args.1.has_work_limit()
-        && is_list(receiver)
+        && matches!(
+            receiver,
+            Value::List(_) | Value::Json(serde_json::Value::Array(_))
+        )
         && matches!(name, "sort" | "sort_desc" | "sort_by" | "sort_by_desc")
         && !(name == "sort" && args.has_closure(0))
     {

@@ -35,6 +35,24 @@ pub(in crate::formatting) fn contains_decoded_object(value: &Value<'_>, depth: u
     }
 }
 
+pub(in crate::formatting) fn contains_native_container(value: &Value<'_>, depth: usize) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    match value {
+        Value::Map(fields) => fields
+            .values()
+            .any(|value| contains_native_container(value, depth - 1)),
+        Value::List(items) => items
+            .iter()
+            .any(|value| contains_native_container(value, depth - 1)),
+        Value::Object(object) => {
+            object.native_seq_len().is_some() || object.native_map_len().is_some()
+        }
+        _ => false,
+    }
+}
+
 impl<'a> Object<'a> for DecodedObject<'a> {
     fn type_name(&self) -> &'static str {
         "stdClass"

@@ -15,7 +15,13 @@ pub(super) fn run<'a>(
         _ => {}
     }
     let limits = args.1;
-    if !limits.has_work_limit() && name == "group_by" && is_list(receiver) {
+    if !limits.has_work_limit()
+        && name == "group_by"
+        && matches!(
+            receiver,
+            Value::List(_) | Value::Json(serde_json::Value::Array(_))
+        )
+    {
         return group_by_list(receiver, args);
     }
     let input = rows(receiver, limits)?;

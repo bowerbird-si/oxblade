@@ -750,7 +750,7 @@ fn review_regressions_chaining_projection_direction_arity_and_as_any() {
             ValueMap::from([("w".into(), wrapper)])
         )
         .unwrap(),
-        r#"[{"items":null}]"#
+        r#"[{"items":[1,2]}]"#
     );
 
     // 8. Depth-limit projection errors preserve ErrorKind::Limit through decode::from_value.

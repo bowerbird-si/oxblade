@@ -324,7 +324,8 @@ fn dispatch_bag_method<'a>(
                     }
                 }
                 let keys = if matches!(name, "only_props" | "except_props")
-                    && names.type_name() == "map"
+                    && (names.type_name() == "map"
+                        || matches!(names, Value::Object(object) if object.native_map_len().is_some()))
                 {
                     limits
                         .entries(names)?
@@ -876,7 +877,13 @@ pub(super) struct AttributeConverter<'l> {
 
 impl AttributeConverter<'_> {
     fn map(&mut self, value: &Value<'_>, skip: Option<&str>) -> Result<Attributes> {
-        if !matches!(value.type_name(), "map" | "list") {
+        let is_attr_map = matches!(value.type_name(), "map" | "list")
+            || matches!(
+                value,
+                Value::Object(object)
+                    if object.native_map_len().is_some() || object.native_seq_len().is_some()
+            );
+        if !is_attr_map {
             return Err(fault("expected an attribute map"));
         }
         self.array(value, self.limits.depth, true, skip)

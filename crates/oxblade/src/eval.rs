@@ -872,7 +872,11 @@ impl<'a, 'h> Eval<'a, 'h> {
             }
             other => {
                 let entries = other.entries(limit)?;
-                if matches!(other, Value::Object(_)) {
+                if matches!(
+                    other,
+                    Value::Object(object)
+                        if object.native_seq_len().is_none() && object.native_map_len().is_none()
+                ) {
                     self.budget.charge_work(entries.len())?;
                 }
                 self.charge_expansion(entries.len())?;
@@ -1092,7 +1096,9 @@ impl<'a, 'h> Eval<'a, 'h> {
                     return Ok(value.clone());
                 }
             }
-            Value::Object(object) if !receiver.is_marked_html() => {
+            Value::Object(object)
+                if !receiver.is_marked_html() && object.native_seq_len().is_none() =>
+            {
                 if let Some(value) = object.field(name) {
                     return Ok(value);
                 }
@@ -1258,7 +1264,10 @@ impl<'a, 'h> Eval<'a, 'h> {
                 if value.is_null() && (*optional || missing) {
                     return Ok(Value::Null);
                 }
-                if matches!(value.type_name(), "list" | "map") && statements::is_mutator(name) {
+                if (matches!(value.type_name(), "list" | "map")
+                    || matches!(&value, Value::Object(object) if object.native_map_len().is_some()))
+                    && statements::is_mutator(name)
+                {
                     return self.mutate(receiver, name, &args.values);
                 }
                 if name == "parse" {
@@ -1763,7 +1772,11 @@ impl<'a, 'h> Eval<'a, 'h> {
                 let expected = self
                     .lookup_ref(&name)
                     .ok_or_else(|| at(fault(format!("unknown constant `{name}`")), pattern.span))?;
-                value.type_name() == expected.type_name()
+                let both_maps = (value.type_name() == "map"
+                    || matches!(value, Value::Object(object) if object.native_map_len().is_some()))
+                    && (expected.type_name() == "map"
+                        || matches!(expected.as_ref(), Value::Object(object) if object.native_map_len().is_some()));
+                (value.type_name() == expected.type_name() || both_maps)
                     && equal(value, &expected, self.call_limits())?
             }
             PatternKind::Tuple(patterns) | PatternKind::List(patterns) => {

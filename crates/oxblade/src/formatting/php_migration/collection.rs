@@ -856,6 +856,38 @@ fn value_to_items<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value
             }
             Ok(out)
         }
+        Value::Object(object) if let Some(len) = object.native_seq_len() => {
+            if len > limits.expansion {
+                return Err(expansion_error());
+            }
+            limits.charge_work(len)?;
+            let mut out = ValueMap::with_capacity(len);
+            for i in 0..len {
+                let Some(item) = object.native_seq_get(i) else {
+                    break;
+                };
+                limits.charge_copy(&item)?;
+                out.insert(i.to_string(), item.into_scalar());
+            }
+            Ok(out)
+        }
+        Value::Object(object) if object.native_map_len().is_some() => {
+            if let Some(budget) = limits.work {
+                value.charge_entries_work(budget)?;
+            }
+            let entries = object.entries(limits.expansion)?;
+            let mut out = ValueMap::with_capacity(entries.len());
+            for (k, v) in entries {
+                let k = match k {
+                    Value::Str(s) => s.into_owned(),
+                    Value::Int(n) => n.to_string(),
+                    _ => continue,
+                };
+                limits.charge_copy(&v)?;
+                out.insert(k, v.into_scalar());
+            }
+            Ok(out)
+        }
         other => {
             limits.charge_copy(other)?;
             let mut out = ValueMap::with_capacity(1);

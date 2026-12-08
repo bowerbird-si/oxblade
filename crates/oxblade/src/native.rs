@@ -12,14 +12,14 @@ use std::{
     sync::Arc,
 };
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     encode::{EncodeError, JsonKind, OwnedArrayKey},
     error::{Error, ErrorKind, Result},
     library::CallLimits,
     shape::{Html, Text},
-    value::{Arg, NativeJsonEntries, Object, Value, ValueMap, expansion_error},
+    value::{Arg, NativeJsonEntries, Object, Value, ValueMap, expansion_error, map_json_error},
 };
 
 pub use oxblade_macros::TemplateData;
@@ -41,6 +41,24 @@ pub trait TemplateData {
         false
     }
 
+    /// Bounded variant of [`Self::write_root_fields`] that enforces a maximum entry count
+    /// before inserting each new key.
+    #[doc(hidden)]
+    fn write_root_fields_bounded<'a>(
+        &'a self,
+        _out: &mut ValueMap<'a>,
+        _limit: usize,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Collects visible field names in declaration order for deduplicated flattened counts
+    /// and diagnostics without constructing field values.
+    #[doc(hidden)]
+    fn write_root_keys<'a>(&'a self, _out: &mut IndexSet<Cow<'a, str>>) -> bool {
+        false
+    }
+
     /// Reads a single named field directly without allocating an intermediate object wrapper.
     #[doc(hidden)]
     fn template_field(&self, _name: &str) -> Option<Value<'_>> {
@@ -57,6 +75,20 @@ pub trait TemplateData {
 #[inline]
 fn u64_to_value<'a>(value: u64) -> Value<'a> {
     i64::try_from(value).map_or_else(|_| Value::Float(value as f64), Value::Int)
+}
+
+#[inline]
+fn insert_bounded<'a>(
+    out: &mut ValueMap<'a>,
+    key: String,
+    value: Value<'a>,
+    limit: usize,
+) -> Result<()> {
+    if !out.contains_key(&key) && out.len() >= limit {
+        return Err(expansion_error());
+    }
+    out.insert(key, value);
+    Ok(())
 }
 
 impl TemplateData for () {
@@ -152,10 +184,39 @@ impl TemplateData for String {
     }
 }
 
-impl TemplateData for Cow<'_, str> {
+impl<T: ToOwned + TemplateData + ?Sized> TemplateData for Cow<'_, T> {
     #[inline]
     fn to_template_value(&self) -> Value<'_> {
-        Value::Str(Cow::Borrowed(self.as_ref()))
+        self.as_ref().to_template_value()
+    }
+
+    #[inline]
+    fn write_root_fields<'a>(&'a self, out: &mut ValueMap<'a>) -> bool {
+        self.as_ref().write_root_fields(out)
+    }
+
+    #[inline]
+    fn write_root_fields_bounded<'a>(
+        &'a self,
+        out: &mut ValueMap<'a>,
+        limit: usize,
+    ) -> Result<bool> {
+        self.as_ref().write_root_fields_bounded(out, limit)
+    }
+
+    #[inline]
+    fn write_root_keys<'a>(&'a self, out: &mut IndexSet<Cow<'a, str>>) -> bool {
+        self.as_ref().write_root_keys(out)
+    }
+
+    #[inline]
+    fn template_field(&self, name: &str) -> Option<Value<'_>> {
+        self.as_ref().template_field(name)
+    }
+
+    #[inline]
+    fn template_len(&self) -> Option<usize> {
+        self.as_ref().template_len()
     }
 }
 
@@ -196,6 +257,33 @@ impl TemplateData for serde_json::Value {
         true
     }
 
+    fn write_root_fields_bounded<'a>(
+        &'a self,
+        out: &mut ValueMap<'a>,
+        limit: usize,
+    ) -> Result<bool> {
+        let Some(fields) = self.as_object() else {
+            return Ok(false);
+        };
+        if fields.len() > limit {
+            return Err(expansion_error());
+        }
+        for (key, value) in fields {
+            insert_bounded(out, key.clone(), Value::Json(value), limit)?;
+        }
+        Ok(true)
+    }
+
+    fn write_root_keys<'a>(&'a self, out: &mut IndexSet<Cow<'a, str>>) -> bool {
+        let Some(fields) = self.as_object() else {
+            return false;
+        };
+        for key in fields.keys() {
+            out.insert(Cow::Borrowed(key.as_str()));
+        }
+        true
+    }
+
     #[inline]
     fn template_field(&self, name: &str) -> Option<Value<'_>> {
         self.as_object()?.get(name).map(Value::Json)
@@ -211,115 +299,49 @@ impl TemplateData for serde_json::Value {
     }
 }
 
-impl<T: TemplateData + ?Sized> TemplateData for &T {
-    #[inline]
-    fn to_template_value(&self) -> Value<'_> {
-        (**self).to_template_value()
-    }
+macro_rules! impl_deref_template_data {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl<T: TemplateData + ?Sized> TemplateData for $ty {
+                #[inline]
+                fn to_template_value(&self) -> Value<'_> {
+                    (**self).to_template_value()
+                }
 
-    #[inline]
-    fn write_root_fields<'a>(&'a self, out: &mut ValueMap<'a>) -> bool {
-        (**self).write_root_fields(out)
-    }
+                #[inline]
+                fn write_root_fields<'a>(&'a self, out: &mut ValueMap<'a>) -> bool {
+                    (**self).write_root_fields(out)
+                }
 
-    #[inline]
-    fn template_field(&self, name: &str) -> Option<Value<'_>> {
-        (**self).template_field(name)
-    }
+                #[inline]
+                fn write_root_fields_bounded<'a>(
+                    &'a self,
+                    out: &mut ValueMap<'a>,
+                    limit: usize,
+                ) -> Result<bool> {
+                    (**self).write_root_fields_bounded(out, limit)
+                }
 
-    #[inline]
-    fn template_len(&self) -> Option<usize> {
-        (**self).template_len()
-    }
+                #[inline]
+                fn write_root_keys<'a>(&'a self, out: &mut IndexSet<Cow<'a, str>>) -> bool {
+                    (**self).write_root_keys(out)
+                }
+
+                #[inline]
+                fn template_field(&self, name: &str) -> Option<Value<'_>> {
+                    (**self).template_field(name)
+                }
+
+                #[inline]
+                fn template_len(&self) -> Option<usize> {
+                    (**self).template_len()
+                }
+            }
+        )*
+    };
 }
 
-impl<T: TemplateData + ?Sized> TemplateData for &mut T {
-    #[inline]
-    fn to_template_value(&self) -> Value<'_> {
-        (**self).to_template_value()
-    }
-
-    #[inline]
-    fn write_root_fields<'a>(&'a self, out: &mut ValueMap<'a>) -> bool {
-        (**self).write_root_fields(out)
-    }
-
-    #[inline]
-    fn template_field(&self, name: &str) -> Option<Value<'_>> {
-        (**self).template_field(name)
-    }
-
-    #[inline]
-    fn template_len(&self) -> Option<usize> {
-        (**self).template_len()
-    }
-}
-
-impl<T: TemplateData + ?Sized> TemplateData for Box<T> {
-    #[inline]
-    fn to_template_value(&self) -> Value<'_> {
-        (**self).to_template_value()
-    }
-
-    #[inline]
-    fn write_root_fields<'a>(&'a self, out: &mut ValueMap<'a>) -> bool {
-        (**self).write_root_fields(out)
-    }
-
-    #[inline]
-    fn template_field(&self, name: &str) -> Option<Value<'_>> {
-        (**self).template_field(name)
-    }
-
-    #[inline]
-    fn template_len(&self) -> Option<usize> {
-        (**self).template_len()
-    }
-}
-
-impl<T: TemplateData + ?Sized> TemplateData for Rc<T> {
-    #[inline]
-    fn to_template_value(&self) -> Value<'_> {
-        (**self).to_template_value()
-    }
-
-    #[inline]
-    fn write_root_fields<'a>(&'a self, out: &mut ValueMap<'a>) -> bool {
-        (**self).write_root_fields(out)
-    }
-
-    #[inline]
-    fn template_field(&self, name: &str) -> Option<Value<'_>> {
-        (**self).template_field(name)
-    }
-
-    #[inline]
-    fn template_len(&self) -> Option<usize> {
-        (**self).template_len()
-    }
-}
-
-impl<T: TemplateData + ?Sized> TemplateData for Arc<T> {
-    #[inline]
-    fn to_template_value(&self) -> Value<'_> {
-        (**self).to_template_value()
-    }
-
-    #[inline]
-    fn write_root_fields<'a>(&'a self, out: &mut ValueMap<'a>) -> bool {
-        (**self).write_root_fields(out)
-    }
-
-    #[inline]
-    fn template_field(&self, name: &str) -> Option<Value<'_>> {
-        (**self).template_field(name)
-    }
-
-    #[inline]
-    fn template_len(&self) -> Option<usize> {
-        (**self).template_len()
-    }
-}
+impl_deref_template_data!(&T, &mut T, Box<T>, Rc<T>, Arc<T>);
 
 impl<T: TemplateData> TemplateData for Option<T> {
     #[inline]
@@ -334,6 +356,26 @@ impl<T: TemplateData> TemplateData for Option<T> {
     fn write_root_fields<'a>(&'a self, out: &mut ValueMap<'a>) -> bool {
         match self {
             Some(value) => value.write_root_fields(out),
+            None => false,
+        }
+    }
+
+    #[inline]
+    fn write_root_fields_bounded<'a>(
+        &'a self,
+        out: &mut ValueMap<'a>,
+        limit: usize,
+    ) -> Result<bool> {
+        match self {
+            Some(value) => value.write_root_fields_bounded(out, limit),
+            None => Ok(false),
+        }
+    }
+
+    #[inline]
+    fn write_root_keys<'a>(&'a self, out: &mut IndexSet<Cow<'a, str>>) -> bool {
+        match self {
+            Some(value) => value.write_root_keys(out),
             None => false,
         }
     }
@@ -457,18 +499,6 @@ impl<T: TemplateData, const N: usize> TemplateData for [T; N] {
     #[inline]
     fn template_len(&self) -> Option<usize> {
         Some(N)
-    }
-}
-
-impl<T: TemplateData + Clone> TemplateData for Cow<'_, [T]> {
-    #[inline]
-    fn to_template_value(&self) -> Value<'_> {
-        Value::object(NativeSlice(self.as_ref()))
-    }
-
-    #[inline]
-    fn template_len(&self) -> Option<usize> {
-        Some(self.len())
     }
 }
 
@@ -606,6 +636,15 @@ where
         Some(self.0.len())
     }
 
+    fn native_map_endpoint(&self, last: bool) -> Option<Value<'a>> {
+        let (_, value) = if last {
+            self.0.last_key_value()?
+        } else {
+            self.0.first_key_value()?
+        };
+        Some(value.to_template_value())
+    }
+
     fn native_field_names(&self) -> Option<Vec<Cow<'_, str>>> {
         Some(
             self.0
@@ -626,10 +665,12 @@ where
         if self.0.len() > max_output {
             return Some(Err(EncodeError::OutputLimit));
         }
+        let mut total_key_bytes = 0usize;
         let mut entries = Vec::with_capacity(self.0.len());
         for (key, value) in self.0 {
             let bytes = key.as_ref().as_bytes();
-            if bytes.len() > max_output {
+            total_key_bytes = total_key_bytes.saturating_add(bytes.len());
+            if total_key_bytes > max_output {
                 return Some(Err(EncodeError::OutputLimit));
             }
             entries.push((
@@ -655,6 +696,32 @@ where
         out.reserve(self.len());
         for (key, value) in self {
             out.insert(key.as_ref().to_owned(), value.to_template_value());
+        }
+        true
+    }
+
+    fn write_root_fields_bounded<'a>(
+        &'a self,
+        out: &mut ValueMap<'a>,
+        limit: usize,
+    ) -> Result<bool> {
+        if self.len() > limit {
+            return Err(expansion_error());
+        }
+        for (key, value) in self {
+            insert_bounded(
+                out,
+                key.as_ref().to_owned(),
+                value.to_template_value(),
+                limit,
+            )?;
+        }
+        Ok(true)
+    }
+
+    fn write_root_keys<'a>(&'a self, out: &mut IndexSet<Cow<'a, str>>) -> bool {
+        for key in self.keys() {
+            out.insert(Cow::Borrowed(key.as_ref()));
         }
         true
     }
@@ -718,6 +785,15 @@ where
         Some(self.0.len())
     }
 
+    fn native_map_endpoint(&self, last: bool) -> Option<Value<'a>> {
+        let (_, value) = if last {
+            self.0.last()?
+        } else {
+            self.0.first()?
+        };
+        Some(value.to_template_value())
+    }
+
     fn native_field_names(&self) -> Option<Vec<Cow<'_, str>>> {
         Some(
             self.0
@@ -738,10 +814,12 @@ where
         if self.0.len() > max_output {
             return Some(Err(EncodeError::OutputLimit));
         }
+        let mut total_key_bytes = 0usize;
         let mut entries = Vec::with_capacity(self.0.len());
         for (key, value) in self.0 {
             let bytes = key.as_ref().as_bytes();
-            if bytes.len() > max_output {
+            total_key_bytes = total_key_bytes.saturating_add(bytes.len());
+            if total_key_bytes > max_output {
                 return Some(Err(EncodeError::OutputLimit));
             }
             entries.push((
@@ -768,6 +846,32 @@ where
         out.reserve(self.len());
         for (key, value) in self {
             out.insert(key.as_ref().to_owned(), value.to_template_value());
+        }
+        true
+    }
+
+    fn write_root_fields_bounded<'a>(
+        &'a self,
+        out: &mut ValueMap<'a>,
+        limit: usize,
+    ) -> Result<bool> {
+        if self.len() > limit {
+            return Err(expansion_error());
+        }
+        for (key, value) in self {
+            insert_bounded(
+                out,
+                key.as_ref().to_owned(),
+                value.to_template_value(),
+                limit,
+            )?;
+        }
+        Ok(true)
+    }
+
+    fn write_root_keys<'a>(&'a self, out: &mut IndexSet<Cow<'a, str>>) -> bool {
+        for key in self.keys() {
+            out.insert(Cow::Borrowed(key.as_ref()));
         }
         true
     }
@@ -824,6 +928,8 @@ pub mod __private {
     use super::*;
     use crate::render::components::{MethodInvoke, invoke_receiver_with_limits};
 
+    pub use indexmap::IndexSet;
+
     /// Structural reflection implemented by `#[derive(TemplateData)]` on named structs.
     pub trait NativeStruct: TemplateData {
         /// Number of currently visible fields on this struct instance.
@@ -865,6 +971,10 @@ pub mod __private {
             self.0.template_field(name)
         }
 
+        fn method(&self, name: &str, args: Vec<Arg<'a, '_>>) -> Option<Result<Value<'a>>> {
+            self.method_with_limits(name, args, CallLimits::default())
+        }
+
         fn method_with_limits(
             &self,
             name: &str,
@@ -897,11 +1007,12 @@ pub mod __private {
         ) -> Option<std::result::Result<NativeJsonEntries<'a>, EncodeError>> {
             let entries = match self.0.native_entries(max_entries) {
                 Ok(entries) => entries,
-                Err(_) => return Some(Err(EncodeError::ExpansionLimit)),
+                Err(error) => return Some(Err(map_json_error(&error))),
             };
             if entries.len() > max_output {
                 return Some(Err(EncodeError::OutputLimit));
             }
+            let mut total_key_bytes = 0usize;
             let mut out = Vec::with_capacity(entries.len());
             for (key, value) in entries {
                 let bytes = match key {
@@ -909,7 +1020,8 @@ pub mod __private {
                     Value::Int(n) => n.to_string().into_bytes(),
                     _ => return Some(Err(EncodeError::Serialize)),
                 };
-                if bytes.len() > max_output {
+                total_key_bytes = total_key_bytes.saturating_add(bytes.len());
+                if total_key_bytes > max_output {
                     return Some(Err(EncodeError::OutputLimit));
                 }
                 out.push((OwnedArrayKey::String(bytes), value));
@@ -930,56 +1042,53 @@ pub mod __private {
         crate::value::expansion_error()
     }
 
-    /// Collects entries from a flattened field value (`#[serde(flatten)]`).
-    pub fn push_flattened_entries<'a, T: TemplateData + ?Sized>(
-        field: &'a T,
-        out: &mut Vec<(Value<'a>, Value<'a>)>,
+    /// Inserts a direct field into a bounded map, checking `limit` before inserting new keys.
+    #[inline]
+    pub fn insert_direct_bounded<'a>(
+        out: &mut ValueMap<'a>,
+        key: &str,
+        value: Value<'a>,
         limit: usize,
     ) -> Result<()> {
-        let mut root = ValueMap::new();
-        if field.write_root_fields(&mut root) {
-            if out.len().saturating_add(root.len()) > limit {
-                return Err(crate::value::expansion_error());
-            }
-            for (key, value) in root {
-                out.push((Value::Str(Cow::Owned(key)), value));
-            }
-            return Ok(());
-        }
-        let value = field.to_template_value();
-        if value.is_null() {
-            return Ok(());
-        }
-        let remaining = limit.saturating_sub(out.len());
-        let entries = value.entries(remaining)?;
-        if out.len().saturating_add(entries.len()) > limit {
-            return Err(crate::value::expansion_error());
-        }
-        out.extend(entries);
+        super::insert_bounded(out, key.to_owned(), value, limit)
+    }
+
+    /// Flattens a map/struct field into a bounded map with last-wins deduplication.
+    #[inline]
+    pub fn push_flattened_bounded<'a, T: TemplateData + ?Sized>(
+        field: &'a T,
+        out: &mut ValueMap<'a>,
+        limit: usize,
+    ) -> Result<()> {
+        let _ = field.write_root_fields_bounded(out, limit)?;
         Ok(())
     }
 
-    /// Collects field names from a flattened field value (`#[serde(flatten)]`).
-    pub fn push_flattened_field_names<'a, T: TemplateData + ?Sized>(
-        field: &'a T,
-        out: &mut Vec<Cow<'a, str>>,
-    ) {
-        let mut root = ValueMap::new();
-        if field.write_root_fields(&mut root) {
-            out.extend(root.into_keys().map(Cow::Owned));
-        }
+    /// Materializes bounded deduplicated entries for a struct with `#[serde(flatten)]` fields.
+    pub fn flattened_struct_entries<'a, T: TemplateData + ?Sized>(
+        value: &'a T,
+        limit: usize,
+    ) -> Result<Vec<(Value<'a>, Value<'a>)>> {
+        let mut map = ValueMap::new();
+        let _ = value.write_root_fields_bounded(&mut map, limit)?;
+        Ok(map
+            .into_iter()
+            .map(|(key, value)| (Value::Str(Cow::Owned(key)), value))
+            .collect())
     }
 
-    /// Counts visible fields on a flattened field value (`#[serde(flatten)]`).
-    pub fn flattened_len<T: TemplateData + ?Sized>(field: &T) -> usize {
-        field.template_len().unwrap_or_else(|| {
-            let mut root = ValueMap::new();
-            if field.write_root_fields(&mut root) {
-                root.len()
-            } else {
-                0
-            }
-        })
+    /// Collects deduplicated field names for a struct with `#[serde(flatten)]` fields.
+    pub fn flattened_struct_names<'a, T: TemplateData + ?Sized>(value: &'a T) -> Vec<Cow<'a, str>> {
+        let mut keys = IndexSet::new();
+        let _ = value.write_root_keys(&mut keys);
+        keys.into_iter().collect()
+    }
+
+    /// Counts deduplicated fields for a struct with `#[serde(flatten)]` fields.
+    pub fn flattened_struct_len<T: TemplateData + ?Sized>(value: &T) -> usize {
+        let mut keys = IndexSet::new();
+        let _ = value.write_root_keys(&mut keys);
+        keys.len()
     }
 
     /// Autoref probe enabling `NativeStruct` to dispatch `#[oxblade::methods]` when implemented.

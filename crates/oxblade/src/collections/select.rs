@@ -216,7 +216,12 @@ pub(super) fn run<'a>(
         }
         _ => {}
     }
-    if !limits.has_work_limit() && is_list(receiver) {
+    if !limits.has_work_limit()
+        && matches!(
+            receiver,
+            Value::List(_) | Value::Json(serde_json::Value::Array(_))
+        )
+    {
         match name {
             "filter" | "where_by" => return filter_list(receiver, args),
             "where" | "where_strict" if !args.has_closure(0) => {

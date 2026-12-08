@@ -1315,6 +1315,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     ) -> Result<Flow> {
         for index in 0..len {
             eval.charge_iteration()?;
+            let mut item_len_checked = false;
             for op in ops {
                 match op {
                     RowOp::Text(node_index) => {
@@ -1346,9 +1347,12 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                                 self.echo(out, *kind, &item)
                             }
                             Some(field) => {
-                                if let Some(item_len) = object.native_seq_item_len(index) {
-                                    eval.check_expansion(item_len)
-                                        .map_err(|error| at(error, *receiver))?;
+                                if !item_len_checked {
+                                    item_len_checked = true;
+                                    if let Some(item_len) = object.native_seq_item_len(index) {
+                                        eval.check_expansion(item_len)
+                                            .map_err(|error| at(error, *receiver))?;
+                                    }
                                 }
                                 if let Some(value) = object.native_seq_field(index, field) {
                                     self.budget
