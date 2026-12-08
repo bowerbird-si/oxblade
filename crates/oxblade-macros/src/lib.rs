@@ -1,6 +1,7 @@
 //! Derives for oxblade's template types and model registrations.
 
 mod components;
+mod derive_native;
 mod derive_shape;
 mod registration;
 
@@ -16,6 +17,15 @@ pub fn derive_shape(input: TokenStream) -> TokenStream {
     expand(
         parse_macro_input!(input as DeriveInput),
         derive_shape::expand,
+    )
+}
+
+/// Derives zero-copy native data access for rendering structs without `serde_json` materialization.
+#[proc_macro_derive(TemplateData, attributes(serde))]
+pub fn derive_template_data(input: TokenStream) -> TokenStream {
+    expand(
+        parse_macro_input!(input as DeriveInput),
+        derive_native::expand,
     )
 }
 

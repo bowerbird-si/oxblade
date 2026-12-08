@@ -889,7 +889,9 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             return Ok(ValueMap::new());
         };
         let value = eval.eval(expr)?;
-        if value.type_name() != "map" {
+        let is_map = value.type_name() == "map"
+            || matches!(&value, Value::Object(object) if object.native_map_len().is_some());
+        if !is_map {
             return Err(fault("view data must be a map"));
         }
         eval.entries(&value)?
@@ -915,6 +917,11 @@ fn blade_empty(value: &Value<'_>) -> bool {
         Value::Map(items) => items.is_empty(),
         Value::Json(serde_json::Value::Array(items)) => items.is_empty(),
         Value::Json(serde_json::Value::Object(items)) => items.is_empty(),
+        Value::Object(object)
+            if let Some(len) = object.native_seq_len().or_else(|| object.native_map_len()) =>
+        {
+            len == 0
+        }
         value => match value.scalar() {
             Value::Null | Value::Bool(false) | Value::Int(0) => true,
             Value::Float(number) => number == 0.0,
@@ -1046,6 +1053,12 @@ fn positional_css_text<'b>(
             crate::attributes::php_float(number.as_f64().unwrap_or(f64::INFINITY)),
         ),
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_)) if class => {
+            Cow::Borrowed("Array")
+        }
+        Value::Object(object)
+            if class
+                && (object.native_seq_len().is_some() || object.native_map_len().is_some()) =>
+        {
             Cow::Borrowed("Array")
         }
         Value::Object(object) if let Some(value) = object.underlying() => {

@@ -992,6 +992,7 @@ fixture covers the framework and adapter conversions.
 | `crates/oxblade/src/engine.rs __adapter_render_layers_with_top_level` | Clean value |
 | `crates/oxblade/src/engine.rs __adapter_render_marked_layers_with_top_level` | Typed view emitter |
 | `crates/oxblade/src/engine.rs render_budget` | Setup or non-template output |
+| `crates/oxblade/src/engine.rs render_data` | Clean value |
 | `crates/oxblade/src/engine.rs render_fragment_layers` | Clean value |
 | `crates/oxblade/src/engine.rs render_fragments_if` | Clean value |
 | `crates/oxblade/src/engine.rs render_fragments` | Clean value |

@@ -1117,7 +1117,7 @@ fn finalize_method_result<'a>(
     Ok(value)
 }
 
-fn invoke_receiver_with_limits<'a, T: MethodInvoke + ?Sized>(
+pub(crate) fn invoke_receiver_with_limits<'a, T: MethodInvoke + ?Sized>(
     receiver: &T,
     name: &str,
     args: Vec<Arg<'a, '_>>,

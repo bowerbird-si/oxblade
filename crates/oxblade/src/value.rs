@@ -7,6 +7,10 @@ use std::{borrow::Cow, fmt::Debug, rc::Rc};
 /// Insertion-ordered engine map with string keys.
 pub type ValueMap<'a> = IndexMap<String, Value<'a>>;
 
+/// Materialized entries for JSON encoding of borrowed native containers.
+#[doc(hidden)]
+pub type NativeJsonEntries<'a> = (bool, Vec<(crate::encode::OwnedArrayKey, Value<'a>)>);
+
 /// A per-render engine object such as a slot, closure, date or attribute bag.
 pub trait Object<'a>: Debug {
     /// Stable engine type name used in diagnostics and dispatch.
@@ -121,6 +125,54 @@ pub trait Object<'a>: Debug {
     fn json_error(&self) -> Option<crate::error::Error> {
         None
     }
+
+    /// Length of a borrowed native sequence when this object behaves like a list.
+    #[doc(hidden)]
+    fn native_seq_len(&self) -> Option<usize> {
+        None
+    }
+
+    /// Borrows element `index` of a native sequence without materializing all elements.
+    #[doc(hidden)]
+    fn native_seq_get(&self, _index: usize) -> Option<Value<'a>> {
+        None
+    }
+
+    /// Direct field read on element `index` of a native sequence of structs, avoiding
+    /// intermediate object wrappers in hot loops.
+    #[doc(hidden)]
+    fn native_seq_field(&self, _index: usize, _field: &str) -> Option<Value<'a>> {
+        None
+    }
+
+    /// Visible entry count of element `index` in a native sequence, if known in O(1).
+    #[doc(hidden)]
+    fn native_seq_item_len(&self, _index: usize) -> Option<usize> {
+        None
+    }
+
+    /// Length of a borrowed native map or struct when this object behaves like a map.
+    #[doc(hidden)]
+    fn native_map_len(&self) -> Option<usize> {
+        None
+    }
+
+    /// Available field names for missing-field diagnostics on native structs and maps.
+    #[doc(hidden)]
+    fn native_field_names(&self) -> Option<Vec<Cow<'_, str>>> {
+        None
+    }
+
+    /// Materializes entries for JSON encoding when this object represents a borrowed
+    /// native sequence, struct, or map.
+    #[doc(hidden)]
+    fn native_json_entries(
+        &self,
+        _max_entries: usize,
+        _max_output: usize,
+    ) -> Option<std::result::Result<NativeJsonEntries<'a>, crate::encode::EncodeError>> {
+        None
+    }
 }
 
 /// A value in one render. JSON inputs and strings may borrow the caller's data.
@@ -172,6 +224,21 @@ impl<'a> Value<'a> {
     /// Wraps an engine object for shared ownership during the render.
     pub fn object(object: impl Object<'a> + 'a) -> Self {
         Self::Object(Rc::new(object))
+    }
+
+    /// Borrows a [`crate::TemplateData`] Rust value directly without `serde_json` materialization.
+    #[inline]
+    pub fn borrowed<T: crate::TemplateData + ?Sized>(value: &'a T) -> Self {
+        value.to_template_value()
+    }
+
+    /// Builds a top-level [`ValueMap`] from a [`crate::TemplateData`] struct or map without
+    /// serializing nested fields.
+    #[inline]
+    pub fn borrowed_map<T: crate::TemplateData + ?Sized>(
+        value: &'a T,
+    ) -> crate::error::Result<ValueMap<'a>> {
+        crate::native::to_value_map(value)
     }
 }
 
@@ -352,6 +419,23 @@ impl Value<'_> {
             Self::Object(object) if object.php_collection().is_some() => {
                 if let Some(handle) = object.php_collection() {
                     handle.charge_entries_work(budget)?;
+                }
+                Ok(())
+            }
+            Self::Object(object) => {
+                if let Some(len) = object.native_seq_len() {
+                    return budget.charge_work(len);
+                }
+                if let Some(len) = object.native_map_len() {
+                    if !budget.has_work_limit() {
+                        return Ok(());
+                    }
+                    budget.charge_work(len)?;
+                    if let Some(names) = object.native_field_names() {
+                        for name in names {
+                            budget.charge_work(name.len())?;
+                        }
+                    }
                 }
                 Ok(())
             }
@@ -1228,6 +1312,57 @@ impl<'a> Object<'a> for StaticObject {
     fn json_error(&self) -> Option<crate::error::Error> {
         self.inner.json_error()
     }
+
+    fn native_seq_len(&self) -> Option<usize> {
+        self.inner.native_seq_len()
+    }
+
+    fn native_seq_get(&self, index: usize) -> Option<Value<'a>> {
+        let value = self.inner.native_seq_get(index)?;
+        match rebind_static_with_limits(value, self.limits.as_ref()) {
+            Ok(value) => Some(value),
+            Err(error) => Some(Value::rejected_value(error)),
+        }
+    }
+
+    fn native_seq_field(&self, index: usize, field: &str) -> Option<Value<'a>> {
+        let value = self.inner.native_seq_field(index, field)?;
+        match rebind_static_with_limits(value, self.limits.as_ref()) {
+            Ok(value) => Some(value),
+            Err(error) => Some(Value::rejected_value(error)),
+        }
+    }
+
+    fn native_seq_item_len(&self, index: usize) -> Option<usize> {
+        self.inner.native_seq_item_len(index)
+    }
+
+    fn native_map_len(&self) -> Option<usize> {
+        self.inner.native_map_len()
+    }
+
+    fn native_field_names(&self) -> Option<Vec<Cow<'_, str>>> {
+        self.inner.native_field_names()
+    }
+
+    fn native_json_entries(
+        &self,
+        max_entries: usize,
+        max_output: usize,
+    ) -> Option<std::result::Result<NativeJsonEntries<'a>, crate::encode::EncodeError>> {
+        let (force_object, raw) = match self.inner.native_json_entries(max_entries, max_output)? {
+            Ok(entries) => entries,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut out = Vec::with_capacity(raw.len());
+        for (key, value) in raw {
+            match rebind_static_depth(value, MAX_OWNED_DATA_DEPTH, self.limits.as_ref()) {
+                Ok(rebound) => out.push((key, rebound)),
+                Err(error) => return Some(Err(map_json_error(&error))),
+            }
+        }
+        Some(Ok((force_object, out)))
+    }
 }
 
 pub(crate) fn downcast_object<'a, T: 'static>(object: &'a (dyn Object<'_> + '_)) -> Option<&'a T> {
@@ -1380,6 +1515,20 @@ where
                         .collect();
                     return Ok(OwnedJsonStep::Container {
                         force_object: false,
+                        entries,
+                    });
+                }
+                if let Some(native) = object.native_json_entries(max_entries, max_output) {
+                    if at_max_depth {
+                        return Err(EncodeError::Depth);
+                    }
+                    let (force_object, items) = native?;
+                    let entries = items
+                        .into_iter()
+                        .map(|(k, v)| (k, Box::new(v) as Box<dyn OwnedJsonNode<'a> + 'a>))
+                        .collect();
+                    return Ok(OwnedJsonStep::Container {
+                        force_object,
                         entries,
                     });
                 }
@@ -1590,6 +1739,22 @@ impl crate::encode::JsonValue for Value<'_> {
     ) -> Option<
         std::result::Result<crate::encode::OwnedJsonContainer<'a>, crate::encode::EncodeError>,
     > {
+        if let Self::Object(object) = self
+            && let Some(native) = object.native_json_entries(max_entries, max_output)
+        {
+            return Some(native.map(|(force_object, items)| {
+                let boxed = items
+                    .into_iter()
+                    .map(|(k, v)| {
+                        (
+                            k,
+                            Box::new(v) as Box<dyn crate::encode::OwnedJsonNode<'a> + 'a>,
+                        )
+                    })
+                    .collect();
+                (force_object, boxed)
+            }));
+        }
         let handle = self.php_collection()?;
         Some(
             handle

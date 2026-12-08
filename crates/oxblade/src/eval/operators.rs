@@ -103,7 +103,11 @@ fn equal_at(
     if depth >= 128 {
         return Err(LimitDiagnostic::ComparisonDepth.error(None));
     }
-    if left.type_name() != right.type_name() {
+    let left_is_map = left.type_name() == "map"
+        || matches!(left, Value::Object(object) if object.native_map_len().is_some());
+    let right_is_map = right.type_name() == "map"
+        || matches!(right, Value::Object(object) if object.native_map_len().is_some());
+    if left.type_name() != right.type_name() && !(left_is_map && right_is_map) {
         return Err(incompatible(left, right));
     }
     if let (Some(a), Some(b)) = (left.php_collection(), right.php_collection()) {
@@ -114,7 +118,7 @@ fn equal_at(
         let right_len = crate::collections::size(right);
         // The old map comparison reads the right size without enumerating it.
         // Keep the legacy entry cap on the left, and on both sides for lists.
-        if left_len <= 100_000 && left.type_name() == "map" && left_len != right_len {
+        if left_len <= 100_000 && left_is_map && left_len != right_len {
             return Ok(false);
         }
         if left_len > 100_000 || right_len > 100_000 {

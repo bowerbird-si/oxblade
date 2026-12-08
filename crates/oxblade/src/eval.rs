@@ -834,7 +834,11 @@ impl<'a, 'h> Eval<'a, 'h> {
     pub(crate) fn entries<'v>(&self, value: &Value<'v>) -> Result<Vec<(Value<'v>, Value<'v>)>> {
         value.charge_entries_work(&self.budget)?;
         let entries = value.entries(self.expansion_limit())?;
-        if matches!(value, Value::Object(_)) {
+        if matches!(
+            value,
+            Value::Object(object)
+                if object.native_seq_len().is_none() && object.native_map_len().is_none()
+        ) {
             self.budget.charge_work(entries.len())?;
         }
         self.charge_expansion(entries.len())?;
@@ -1103,13 +1107,19 @@ impl<'a, 'h> Eval<'a, 'h> {
         if nullable {
             return Ok(Value::Null);
         }
-        let keys = match receiver {
-            Value::Map(fields) => fields.keys().map(String::as_str).collect::<Vec<_>>(),
-            Value::Json(serde_json::Value::Object(fields)) => {
-                fields.keys().map(String::as_str).collect()
-            }
+        let keys: Vec<std::borrow::Cow<'_, str>> = match receiver {
+            Value::Map(fields) => fields
+                .keys()
+                .map(|k| std::borrow::Cow::Borrowed(k.as_str()))
+                .collect(),
+            Value::Json(serde_json::Value::Object(fields)) => fields
+                .keys()
+                .map(|k| std::borrow::Cow::Borrowed(k.as_str()))
+                .collect(),
+            Value::Object(object) => object.native_field_names().unwrap_or_default(),
             _ => Vec::new(),
         };
+        let keys: Vec<&str> = keys.iter().map(std::borrow::Cow::as_ref).collect();
         Err(fault(format!(
             "{} has no field `{name}`; available fields: {}",
             receiver.type_name(),
@@ -1836,10 +1846,15 @@ pub(crate) fn lookup_index<'a>(
             .and_then(|index| values.get(index))
             .map(Value::Json),
         Value::Json(serde_json::Value::Object(_)) => receiver.field(&key(index)?),
-        Value::Object(_) if !receiver.is_marked_html() => {
+        Value::Object(object) if !receiver.is_marked_html() => {
             if let Some(handle) = receiver.php_collection() {
                 let k = crate::formatting::php_migration::array_key_pub(index)?;
                 handle.get_key(&k, limits)?
+            } else if let Some(len) = object.native_seq_len() {
+                usize::try_from(integer(index)?)
+                    .ok()
+                    .filter(|&i| i < len)
+                    .and_then(|i| object.native_seq_get(i))
             } else {
                 receiver.field(&key(index)?)
             }
@@ -1911,7 +1926,11 @@ pub(crate) fn check_value(value: &Value<'_>, expansion: usize, value_bytes: usiz
         Value::Map(items) => items.len(),
         Value::Json(serde_json::Value::Array(items)) => items.len(),
         Value::Json(serde_json::Value::Object(items)) => items.len(),
-        Value::Object(_) => crate::render::components::bag_entry_len(value).unwrap_or(0),
+        Value::Object(object) => object
+            .native_seq_len()
+            .or_else(|| object.native_map_len())
+            .or_else(|| crate::render::components::bag_entry_len(value))
+            .unwrap_or(0),
         _ => 0,
     };
     if size > expansion {

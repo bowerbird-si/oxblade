@@ -1059,6 +1059,21 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                                     .map_err(|error| at(error, iterable.span))?;
                                 return self.row_output(eval, out, body, &row.output, items.iter());
                             }
+                            Value::Object(object)
+                                if let Some(len) = object.native_seq_len()
+                                    && len > 0 =>
+                            {
+                                eval.check_borrowed_receiver(iterable, &borrowed)?;
+                                eval.check_expansion(len)?;
+                                return self.row_output_native_seq(
+                                    eval,
+                                    out,
+                                    body,
+                                    &row.output,
+                                    object.as_ref(),
+                                    len,
+                                );
+                            }
                             _ => {}
                         }
                     }
@@ -1083,6 +1098,20 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                             eval.check_expansion(items.len())?;
                             value.charge_copy(&self.budget)?;
                             return self.row_output(eval, out, body, &row.output, items.iter());
+                        }
+                        Value::Object(object)
+                            if let Some(len) = object.native_seq_len()
+                                && len > 0 =>
+                        {
+                            eval.check_expansion(len)?;
+                            return self.row_output_native_seq(
+                                eval,
+                                out,
+                                body,
+                                &row.output,
+                                object.as_ref(),
+                                len,
+                            );
                         }
                         _ => {}
                     }
@@ -1266,6 +1295,82 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                                     eval.check_value(&value)?;
                                     self.echo(out, *kind, &value)
                                 }),
+                        };
+                        result.map_err(|error| at(error, *expression))?;
+                    }
+                }
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
+    fn row_output_native_seq(
+        &mut self,
+        eval: &Eval<'a, '_>,
+        out: &mut Buffer,
+        body: &[Node],
+        ops: &[RowOp],
+        object: &dyn crate::value::Object<'a>,
+        len: usize,
+    ) -> Result<Flow> {
+        for index in 0..len {
+            eval.charge_iteration()?;
+            for op in ops {
+                match op {
+                    RowOp::Text(node_index) => {
+                        if let Some(Node {
+                            kind: NodeKind::Text(text),
+                            span,
+                        }) = body.get(*node_index)
+                        {
+                            self.write(out, text).map_err(|error| at(error, *span))?;
+                        }
+                    }
+                    RowOp::Slot {
+                        kind,
+                        field,
+                        receiver,
+                        expression,
+                    } => {
+                        self.budget
+                            .charge_work(1 + usize::from(field.is_some()))
+                            .map_err(|error| at(error, *expression))?;
+                        let result = match field {
+                            None => {
+                                let item = object
+                                    .native_seq_get(index)
+                                    .ok_or_else(|| fault("native sequence index out of bounds"))
+                                    .map_err(|error| at(error, *receiver))?;
+                                eval.check_value(&item)
+                                    .map_err(|error| at(error, *receiver))?;
+                                self.echo(out, *kind, &item)
+                            }
+                            Some(field) => {
+                                if let Some(item_len) = object.native_seq_item_len(index) {
+                                    eval.check_expansion(item_len)
+                                        .map_err(|error| at(error, *receiver))?;
+                                }
+                                if let Some(value) = object.native_seq_field(index, field) {
+                                    self.budget
+                                        .charge_work(field.len())
+                                        .map_err(|error| at(error, *expression))?;
+                                    eval.check_value(&value)?;
+                                    self.echo(out, *kind, &value)
+                                } else {
+                                    let item = object
+                                        .native_seq_get(index)
+                                        .ok_or_else(|| fault("native sequence index out of bounds"))
+                                        .map_err(|error| at(error, *receiver))?;
+                                    eval.check_value(&item)
+                                        .map_err(|error| at(error, *receiver))?;
+                                    Eval::read_field(&item, field, false, &self.budget).and_then(
+                                        |value| {
+                                            eval.check_value(&value)?;
+                                            self.echo(out, *kind, &value)
+                                        },
+                                    )
+                                }
+                            }
                         };
                         result.map_err(|error| at(error, *expression))?;
                     }

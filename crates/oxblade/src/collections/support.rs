@@ -22,10 +22,12 @@ pub(super) fn is_null(value: &Value<'_>) -> bool {
 
 pub(super) fn is_map(value: &Value<'_>) -> bool {
     matches!(value, Value::Map(_) | Value::Json(Json::Object(_)))
+        || matches!(value, Value::Object(object) if object.native_map_len().is_some())
 }
 
 pub(super) fn is_list(value: &Value<'_>) -> bool {
     matches!(value, Value::List(_) | Value::Json(Json::Array(_)))
+        || matches!(value, Value::Object(object) if object.native_seq_len().is_some())
 }
 
 pub(crate) fn is_collection(value: &Value<'_>) -> bool {
@@ -38,6 +40,10 @@ pub(crate) fn size(value: &Value<'_>) -> usize {
         Value::Map(items) => items.len(),
         Value::Json(Json::Array(items)) => items.len(),
         Value::Json(Json::Object(items)) => items.len(),
+        Value::Object(object) => object
+            .native_seq_len()
+            .or_else(|| object.native_map_len())
+            .unwrap_or(0),
         _ => 0,
     }
 }
@@ -58,6 +64,29 @@ pub(super) fn endpoint<'a>(
         }
         Value::Json(Json::Object(items)) => {
             return Ok(end(items.values(), last).map(|value| Value::Json(value).scalar()));
+        }
+        Value::Object(object) if let Some(len) = object.native_seq_len() => {
+            if len == 0 {
+                return Ok(None);
+            }
+            let index = if last { len - 1 } else { 0 };
+            let Some(item) = object.native_seq_get(index) else {
+                return Ok(None);
+            };
+            limits.charge_copy(&item)?;
+            return Ok(Some(item.into_scalar()));
+        }
+        Value::Object(object) if object.native_map_len().is_some() => {
+            let entries = object.entries(usize::MAX)?;
+            let Some((_, item)) = (if last {
+                entries.into_iter().next_back()
+            } else {
+                entries.into_iter().next()
+            }) else {
+                return Ok(None);
+            };
+            limits.charge_copy(&item)?;
+            return Ok(Some(item.into_scalar()));
         }
         _ => None,
     };
@@ -323,6 +352,16 @@ pub(super) fn get_simple_field<'a>(
             limits.charge_copy(unwrapped(found))?;
             Ok(Some(found.scalar()))
         }
+        Value::Object(object) if object.native_map_len().is_some() => {
+            if tracked {
+                limits.charge_work(1 + field.len().saturating_mul(2))?;
+            }
+            let Some(found) = object.field(field) else {
+                return Ok(None);
+            };
+            limits.charge_copy(&found)?;
+            Ok(Some(found.into_scalar()))
+        }
         _ => {
             if tracked {
                 limits.charge_work(field.len())?;
@@ -472,6 +511,7 @@ fn list_item<'v, 'a>(value: &'v Value<'a>, index: usize) -> Option<Cow<'v, Value
         Value::Json(Json::Array(items)) => {
             items.get(index).map(|item| Cow::Owned(Value::Json(item)))
         }
+        Value::Object(object) => object.native_seq_get(index).map(Cow::Owned),
         _ => None,
     }
 }
@@ -481,6 +521,9 @@ fn map_item<'v, 'a>(value: &'v Value<'a>, key: &str) -> Option<Cow<'v, Value<'a>
         Value::Map(fields) => fields.get(key).map(Cow::Borrowed),
         Value::Json(Json::Object(fields)) => {
             fields.get(key).map(|item| Cow::Owned(Value::Json(item)))
+        }
+        Value::Object(object) if object.native_map_len().is_some() => {
+            object.field(key).map(Cow::Owned)
         }
         _ => None,
     }
@@ -523,6 +566,16 @@ pub(crate) fn equal_collection<'a, 'b>(
         Value::Json(Json::Object(fields)) if is_map(b) => {
             for (key, value) in fields {
                 if !field(key, &Value::Json(value))? {
+                    return Ok(false);
+                }
+            }
+        }
+        Value::Object(object) if object.native_map_len().is_some() && is_map(b) => {
+            for (key, value) in object.entries(usize::MAX)? {
+                let Some(key) = key.as_str() else {
+                    return Ok(false);
+                };
+                if !field(key, &value)? {
                     return Ok(false);
                 }
             }

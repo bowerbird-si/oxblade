@@ -1209,6 +1209,10 @@ fn core_value_render_inventory_is_marker_free() -> Result<()> {
             env.render_json("page", &serde_json::json!({}))?,
         ),
         (
+            "render_data",
+            env.render_data("page", &std::collections::BTreeMap::<&str, &str>::new())?,
+        ),
+        (
             "render_layers",
             env.render_layers("page", [ValueMap::new()], &request, None)?,
         ),

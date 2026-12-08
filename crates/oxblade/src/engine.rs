@@ -1328,6 +1328,34 @@ impl<L: Loader> Environment<L> {
         self.render(name, data)
     }
 
+    /// Renders a view by reading fields directly from a [`crate::TemplateData`]
+    /// struct or map without serializing through `serde_json::Value`.
+    ///
+    /// Nested slices, strings, numbers, `Option`s, and `#[derive(TemplateData)]`
+    /// structs are borrowed directly during rendering. Anything other than a struct
+    /// or map at the root is an error, since a view's data is a set of named values.
+    ///
+    /// ```
+    /// use oxblade::{TemplateData, engine::Environment, loader::MemoryLoader};
+    ///
+    /// #[derive(TemplateData)]
+    /// struct Greeting<'a> {
+    ///     name: &'a str,
+    /// }
+    ///
+    /// let env = Environment::builder(MemoryLoader::new().view("hello", "Hello, {{ name }}!")).build();
+    /// let html = env.render_data("hello", &Greeting { name: "<Ada>" }).unwrap();
+    /// assert_eq!(html, "Hello, &lt;Ada&gt;!");
+    /// ```
+    pub fn render_data<T: crate::TemplateData + ?Sized>(
+        &self,
+        name: &str,
+        data: &T,
+    ) -> Result<String> {
+        let data = Value::borrowed_map(data)?;
+        self.render(name, data)
+    }
+
     /// Renders a view with layers in ascending priority and an optional fragment.
     ///
     /// An absent fragment returns the complete rendered view.

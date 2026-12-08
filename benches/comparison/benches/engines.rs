@@ -8,6 +8,7 @@ use minijinja::{
     AutoEscape, Environment as JinjaEnv, Value as JinjaValue, value::Serde as JinjaSerde,
 };
 use oxblade::{
+    TemplateData,
     engine::Environment as BladeEnv,
     error::Result as BladeResult,
     loader::{Loader as BladeLoader, Source as BladeSource, missing_view},
@@ -24,12 +25,12 @@ const ROWS: usize = 1_000;
 const TITLE: &str = "Cities & regions";
 const SUBTITLE: &str = "Browse <all> cities";
 
-#[derive(Serialize)]
+#[derive(Serialize, TemplateData)]
 struct Page {
     rows: Vec<Row>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TemplateData)]
 struct Row {
     name: String,
     rank: usize,
@@ -924,6 +925,7 @@ fn bench_struct_to_html_1000(c: &mut Criterion) {
         let json = serde_json::to_value(&page).unwrap();
         blade.render("main", blade_data(&json)).unwrap()
     };
+    assert_eq!(blade.render_data("main", &page).unwrap(), expected);
     assert_eq!(
         jinja
             .get_template("main")
@@ -949,6 +951,9 @@ fn bench_struct_to_html_1000(c: &mut Criterion) {
             let json = serde_json::to_value(black_box(&page)).unwrap();
             black_box(blade.render("main", blade_data(&json)).unwrap())
         })
+    });
+    group.bench_function("oxblade_native", |b| {
+        b.iter(|| black_box(blade.render_data("main", black_box(&page)).unwrap()))
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {

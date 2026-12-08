@@ -154,6 +154,11 @@ pub(crate) fn blank(value: &Value<'_>, limits: CallLimits<'_>) -> Result<bool> {
         Value::Map(items) => items.is_empty(),
         Value::Json(serde_json::Value::Array(items)) => items.is_empty(),
         Value::Json(serde_json::Value::Object(items)) => items.is_empty(),
+        Value::Object(object)
+            if let Some(len) = object.native_seq_len().or_else(|| object.native_map_len()) =>
+        {
+            len == 0
+        }
         _ => false,
     })
 }
