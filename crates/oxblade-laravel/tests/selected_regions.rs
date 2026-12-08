@@ -426,11 +426,8 @@ async fn forwards_the_implicit_local_budget_and_applies_both_ceilings() {
             let _ = mount(&view("page", ()));
             let selection = saved.lock().unwrap().clone().unwrap();
             for budget in [None, Some(RenderBudget::new(Limits::default()))] {
-                let request = {
-                    let mut __v = RequestContext::default();
-                    __v.budget = budget;
-                    __v
-                };
+                let mut request = RequestContext::default();
+                request.budget = budget;
                 let error =
                     render_region_with_request(&selection, &RegionState::default(), &request)
                         .unwrap_err();
@@ -758,14 +755,11 @@ async fn selected_region_uses_laravel_guards_and_subject_specific_abilities_and_
             assert_eq!(mounted, html(expected));
             let selection = saved.lock().unwrap().clone().unwrap();
             let profile = json!({"city": "Ghent"});
-            let request = {
-                let mut __v = RequestContext::default();
-                __v.user = (!guards.is_null()).then_some(Value::Json(&guards));
-                __v.abilities = [("edit".into(), true)].into_iter().collect();
-                __v.old_input = ValueMap::from([("profile".into(), Value::Json(&profile))]);
-                __v
-            }
-            .with_context_attachment(abilities);
+            let mut request = RequestContext::default()
+                .with_abilities([("edit".into(), true)].into_iter().collect())
+                .with_old_input(ValueMap::from([("profile".into(), Value::Json(&profile))]))
+                .with_context_attachment(abilities);
+            request.user = (!guards.is_null()).then_some(Value::Json(&guards));
             assert_eq!(
                 render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
                 html(&expected.replace("|none", "|Ghent")),

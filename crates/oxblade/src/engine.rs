@@ -681,9 +681,9 @@ impl RenderBudget {
 
     /// Returns a handle that shares these counters and extensions with tighter limits.
     ///
-    /// An output, iteration or expansion ceiling starts at the current local remaining
-    /// allowance. With a shared allowance this is not a reservation. Other render chains
-    /// may spend from the shared pool without changing this chain's ceiling.
+    /// An output, iteration, expansion or evaluation work ceiling starts at the current
+    /// local remaining allowance. With a shared allowance this is not a reservation. Other
+    /// render chains may spend from the shared pool without changing this chain's ceiling.
     /// The depth ceiling applies to the shared active view depth. Siblings using the original
     /// handle can still spend any allowance this handle cannot use.
     pub fn with_ceiling(&self, limits: Limits) -> Self {
@@ -1273,7 +1273,7 @@ impl<L: Loader> Environment<L> {
         };
         budget
             .inherit_work(inherited.is_some())
-            .with_work_limit(self.options.limits.work)
+            .with_work_limit(defaults.work.min(self.options.limits.work))
     }
 
     pub(crate) fn prepare_budget(
@@ -1289,7 +1289,7 @@ impl<L: Loader> Environment<L> {
         let budget = narrowed
             .unwrap_or(base)
             .inherit_work(inherited.is_some())
-            .with_work_limit(self.options.limits.work);
+            .with_work_limit(defaults.work.min(self.options.limits.work));
         (budget, constrained)
     }
 
@@ -2107,5 +2107,36 @@ mod work_meter_tests {
         assert_eq!(second.0.work.load(Relaxed), second_atomic);
         assert_eq!(combined.local_remaining_values(), locals);
         assert_eq!(first_root.remaining_work(), 8);
+    }
+
+    #[test]
+    fn render_and_prepare_budget_retain_tight_defaults_under_wider_ambient_scope() {
+        let tight_defaults = Limits::default().with_work(50);
+        for (ambient_work, env_work) in [
+            (1_000, 1_000),
+            (UNLIMITED_WORK_LIMIT, 1_000),
+            (UNLIMITED_WORK_LIMIT, UNLIMITED_WORK_LIMIT),
+            (20, 1_000),
+        ] {
+            let expected = ambient_work.min(tight_defaults.work).min(env_work);
+            let outer = RenderBudget::new(Limits::default().with_work(ambient_work));
+            let _scope = outer.enter_work_scope();
+            let env = Environment::builder(crate::loader::MemoryLoader::new())
+                .work_limit(env_work)
+                .build();
+
+            let rendered = env.render_budget(None, tight_defaults);
+            assert_eq!(
+                rendered.remaining_work(),
+                expected,
+                "render_budget ambient={ambient_work} env={env_work}"
+            );
+            let (prepared, _) = env.prepare_budget(None, tight_defaults);
+            assert_eq!(
+                prepared.remaining_work(),
+                expected,
+                "prepare_budget ambient={ambient_work} env={env_work}"
+            );
+        }
     }
 }

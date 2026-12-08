@@ -2637,25 +2637,14 @@ fn precharged_entry_inherits_state_extensions_and_both_ceilings() {
     let charged = budget.with_ceiling(Limits::default().with_output(4));
     let entry = RegionEntry::charge(charged).unwrap();
     budget.charge_output(1).unwrap();
-    let request = {
-        let mut __v = RequestContext::default();
-        __v.budget = Some(
+    let request = RequestContext::default()
+        .with_budget(
             budget
                 .with_render_state(RenderState::new())
                 .with_extension(42_u32)
                 .with_ceiling(Limits::default().with_expansion(1)),
-        );
-        __v.environment = "production".into();
-        __v.locale = None;
-        __v.session = ValueMap::new();
-        __v.old_input = ValueMap::new();
-        __v.context = ValueMap::new();
-        __v.errors = ValueMap::new();
-        __v.user = None;
-        __v.abilities = Default::default();
-        __v
-    }
-    .with_context_attachment("context attachment");
+        )
+        .with_context_attachment("context attachment");
     let bound = entry.bind_request(&request).unwrap();
     assert!(bound.render_state().is_some());
     assert_eq!(bound.extension::<u32>(), Some(&42));

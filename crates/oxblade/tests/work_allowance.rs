@@ -175,15 +175,12 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
 }
 
 fn nested(request: &RequestContext<'_>) -> oxblade::error::Result<()> {
-    let request = {
-        let mut __v = request.clone();
-        __v.budget = request.budget.as_ref().map(|budget| {
-            budget
-                .with_work_limit(budget.remaining_work())
-                .with_work_limit(usize::MAX)
-        });
-        __v
-    };
+    let mut request = request.clone();
+    request.budget = request.budget.as_ref().map(|budget| {
+        budget
+            .with_work_limit(budget.remaining_work())
+            .with_work_limit(usize::MAX)
+    });
     let env = Environment::builder(MemoryLoader::new().view("child", "{{ 1 }}{{ 2 }}")).build();
     env.render_layers("child", [ValueMap::new()], &request, None)?;
     Ok(())
@@ -356,7 +353,9 @@ fn metered_regex_preserves_byte_oriented_static_sequences() {
 
 #[test]
 fn ambient_work_cannot_be_bypassed_by_installing_an_explicit_budget() {
-    let child = Environment::builder(MemoryLoader::new().view("child", "{{ 1 }}{{ 2 }}")).build();
+    let child = Environment::builder(MemoryLoader::new().view("child", "{{ 1 }}{{ 2 }}"))
+        .work_limit(UNLIMITED_WORK_LIMIT)
+        .build();
     let env = Environment::builder(MemoryLoader::new().view("parent", "@child()"))
         .work_limit(3)
         .directive_fn("child", move |_, _, cx| {
@@ -364,7 +363,7 @@ fn ambient_work_cannot_be_bypassed_by_installing_an_explicit_budget() {
             let request = cx
                 .request()
                 .clone()
-                .with_budget(RenderBudget::new(Limits::default()).with_work_limit(usize::MAX));
+                .with_budget(RenderBudget::new(Limits::default().unlimited_work()));
             child
                 .render_layers("child", [ValueMap::new()], &request, None)
                 .map(|_| ())
@@ -1421,6 +1420,7 @@ fn keyed_tuple_loop_binding_and_borrowed_row_output_enforce_owned_depth_when_unl
                 "@foreach(item in user){{ item }}@endforeach",
             ),
     )
+    .work_limit(UNLIMITED_WORK_LIMIT)
     .build();
 
     // Unlimited budget: keyed tuple loop_binding must still reject owned values deeper than 128.
@@ -1655,7 +1655,9 @@ fn optimized_collection_and_loop_paths_enforce_finite_work_limits() {
         let limited = Environment::builder(loader())
             .work_limit(small_limit)
             .build();
-        let unlimited = Environment::builder(loader()).build();
+        let unlimited = Environment::builder(loader())
+            .work_limit(UNLIMITED_WORK_LIMIT)
+            .build();
 
         // JSON array receiver.
         let json_err = limited.render_json("page", &json_source).unwrap_err();

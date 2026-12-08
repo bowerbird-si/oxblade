@@ -2196,10 +2196,8 @@ fn slots_default_and_named_names_separate_authored_slot_named_slot_from_implicit
         },
     )
     .build();
-    let tight_work = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_work_limit(512)),
-        ..RequestContext::default()
-    };
+    let tight_work = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_work_limit(512));
     let err = budget_env
         .render_layers("page", [], &tight_work, None)
         .unwrap_err();

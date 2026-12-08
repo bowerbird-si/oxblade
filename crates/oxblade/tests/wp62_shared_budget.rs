@@ -124,6 +124,7 @@ fn synchronous_renders_across_awaits_and_threads_exhaust_each_meter() {
             "@for(i in items)@endfor",
             "",
         ),
+        (Limits::default().with_work(128), "{{ 1 }}", "1"),
     ] {
         let shared = SharedBudget::new(limits);
         let first = shared.clone();
