@@ -432,6 +432,70 @@ impl AttributeBag {
         Ok(Self::new(result))
     }
 
+    pub(crate) fn forward_recording(
+        &self,
+        parent: &Self,
+        budget: &crate::engine::RenderBudget,
+    ) -> crate::error::Result<(Self, std::collections::BTreeSet<String>)> {
+        parent.merge_recording(&self.attributes, false, budget)
+    }
+
+    fn merge_recording(
+        &self,
+        defaults: &Attributes,
+        escape: bool,
+        budget: &crate::engine::RenderBudget,
+    ) -> crate::error::Result<(Self, std::collections::BTreeSet<String>)> {
+        let fault_attr = |error: AttributeError| crate::library::fault(error.to_string());
+        let defaults: Attributes = defaults
+            .iter()
+            .map(|(key, value)| {
+                validate_name(key).map_err(fault_attr)?;
+                let value = match value {
+                    AttributeValue::Prepended(value) => AttributeValue::Prepended(Box::new(
+                        value.escape_default(escape).map_err(fault_attr)?,
+                    )),
+                    value => value.escape_default(escape).map_err(fault_attr)?,
+                };
+                Ok((key.clone(), value))
+            })
+            .collect::<crate::error::Result<_>>()?;
+        let (appendable, ordinary): (Vec<_>, Vec<_>) =
+            self.attributes.iter().partition(|(key, _)| {
+                matches!(key.as_str(), "class" | "style")
+                    || matches!(defaults.get(*key), Some(AttributeValue::Prepended(_)))
+            });
+        let mut result = Attributes::with_capacity(defaults.len() + self.attributes.len());
+        let mut next_index = 0;
+        for (key, value) in &defaults {
+            insert_merged(&mut result, key, value.clone(), &mut next_index);
+        }
+        let mut recorded = std::collections::BTreeSet::new();
+        let log_factor =
+            (usize::BITS - self.attributes.len().max(1).leading_zeros()).max(1) as usize;
+        let mut record_key = |key: &str| -> crate::error::Result<()> {
+            let cost = log_factor.saturating_mul(1usize.saturating_add(key.len()));
+            budget.charge_work(cost)?;
+            recorded.insert(key.to_owned());
+            Ok(())
+        };
+        for (key, value) in appendable {
+            let default = match defaults.get(key) {
+                Some(AttributeValue::Prepended(value)) => value.as_ref().clone(),
+                Some(value) => value.clone(),
+                None => AttributeValue::Null,
+            };
+            let merged = append_attribute(key, &default, value).map_err(fault_attr)?;
+            let inserted = insert_merged(&mut result, key, merged.into(), &mut next_index);
+            record_key(inserted)?;
+        }
+        for (key, value) in ordinary {
+            let inserted = insert_merged(&mut result, key, value.clone(), &mut next_index);
+            record_key(inserted)?;
+        }
+        Ok((Self::new(result), recorded))
+    }
+
     /// Insert a compiler literal. An interpolated literal must already contain escaped echoes.
     /// The literal fragments and the rendered echoes retain their exact bytes here.
     pub fn insert_literal(&mut self, name: impl Into<String>, value: impl Into<String>) {
@@ -964,12 +1028,12 @@ fn remove_path(attributes: &mut Attributes, key: &str) {
     }
 }
 
-fn insert_merged(
-    attributes: &mut Attributes,
+fn insert_merged<'a>(
+    attributes: &'a mut Attributes,
     key: &str,
     value: AttributeValue,
     next_index: &mut usize,
-) {
+) -> &'a str {
     let key = if integer_key(key).is_some() {
         let key = next_index.to_string();
         *next_index += 1;
@@ -977,7 +1041,10 @@ fn insert_merged(
     } else {
         key.to_owned()
     };
-    attributes.insert(key, value);
+    let (index, _) = attributes.insert_full(key, value);
+    attributes
+        .get_index(index)
+        .map_or("", |(inserted, _)| inserted.as_str())
 }
 
 /// Whether Laravel treats this string key as positional in a CSS class or style list.

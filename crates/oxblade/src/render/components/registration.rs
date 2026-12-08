@@ -270,19 +270,23 @@ impl<'a> ComponentOpener<'a> {
     }
 }
 
-/// Provenance of attribute keys forwarded from spread (`{{ $attributes }}`) or `:attributes`
-/// [`AttributeBag`] values onto a component's opening tag before merging with local tag attributes.
+/// Provenance of attribute keys contributed by spread (`{{ $attributes }}`) or `:attributes`
+/// [`AttributeBag`] values on a component's opening tag.
 ///
 /// Explicitly distinguishes a tag invocation where provenance was captured (even if no keys were
 /// forwarded) from an invocation where provenance could not be captured (such as a direct Rust
 /// invocation without a template tag, or a legacy `@component` block).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Recorded keys match the exact post-merge keys present in [`ComponentContext::attributes`] —
+/// including integer-named attributes re-indexed alongside local attributes during forwarding,
+/// and excluding the routing `"component"` attribute stripped by `<x-dynamic-component>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ForwardedKeys<'a> {
     /// Forwarded-key provenance could not be captured for this invocation.
     Unavailable,
-    /// Raw attribute keys contributed by spread or `:attributes` bags on the opening tag before
-    /// merging with local attributes (may be empty).
+    /// Exact attribute keys contributed by spread or `:attributes` bags on the opening tag
+    /// (may be empty).
     Recorded(&'a BTreeSet<String>),
 }
 
@@ -413,13 +417,16 @@ impl<'cx, 'a> ComponentContext<'cx, 'a> {
         self.opener_tag
     }
 
-    /// Returns the provenance of attribute keys forwarded onto this opening tag from spread
-    /// (`{{ $attributes }}`) or `:attributes` bags before merging with local tag attributes.
+    /// Returns the provenance of attribute keys contributed to this opening tag by spread
+    /// (`{{ $attributes }}`) or `:attributes` bags.
     ///
-    /// Returns [`ForwardedKeys::Recorded`] (which may be empty) for every template-tag opener,
-    /// including aliases, `<x-dynamic-component>`, and tags emitted by template directives.
-    /// Returns [`ForwardedKeys::Unavailable`] when the component was invoked directly from Rust
-    /// without a template tag or via a legacy `@component` block.
+    /// Recorded keys match the exact keys produced in [`Self::attributes`] from forwarded bags
+    /// (accounting for integer-key re-indexing during forwarding, and excluding the routing
+    /// `"component"` key stripped by `<x-dynamic-component>`). Returns [`ForwardedKeys::Recorded`]
+    /// (which may be empty) for every template-tag opener, including aliases,
+    /// `<x-dynamic-component>`, and tags emitted by template directives. Returns
+    /// [`ForwardedKeys::Unavailable`] when the component was invoked directly from Rust without
+    /// a template tag or via a legacy `@component` block.
     pub fn forwarded_keys(&self) -> ForwardedKeys<'cx> {
         match self.forwarded_keys {
             Some(keys) => ForwardedKeys::Recorded(keys),

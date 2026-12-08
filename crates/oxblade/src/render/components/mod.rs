@@ -947,19 +947,17 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
             })();
             result.map_err(|error| crate::eval::at(error, attribute.span))?;
         }
-        let bag = if forwarded.all().is_empty() {
-            bag
+        let (bag, forwarded_keys) = if forwarded.all().is_empty() {
+            (bag, record_forwarded.then(BTreeSet::new))
+        } else if record_forwarded {
+            let (merged, keys) = bag.forward_recording(&forwarded, &self.budget)?;
+            (merged, Some(keys))
         } else {
-            bag.forward(&forwarded)
-                .map_err(|error| fault(error.to_string()))?
+            let merged = bag
+                .forward(&forwarded)
+                .map_err(|error| fault(error.to_string()))?;
+            (merged, None)
         };
-        let forwarded_keys = record_forwarded.then(|| {
-            if forwarded.all().is_empty() {
-                BTreeSet::new()
-            } else {
-                forwarded.all().keys().cloned().collect()
-            }
-        });
         Ok(Markup {
             bag,
             supplied,

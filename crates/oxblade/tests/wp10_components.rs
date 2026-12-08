@@ -1046,6 +1046,12 @@ fn component_context_forwarded_keys_captures_spreads_and_distinguishes_unavailab
     let direct_html = env.render_component("oxwire-direct", direct_props).unwrap();
     assert_eq!(direct_html, "&lt;direct&gt;");
 
+    // Direct Rust invocation of a class component also reports Unavailable.
+    let mut class_props = ValueMap::new();
+    class_props.insert("title".into(), Value::string("direct"));
+    let class_direct = env.render_component("tracked-card", class_props).unwrap();
+    assert_eq!(class_direct, "[class:direct:UNAVAILABLE|UNAVAILABLE]");
+
     let recorded = seen.lock().unwrap();
     let expected: Vec<(String, Option<BTreeSet<String>>)> = vec![
         ("no-spread".into(), Some(set(&[]))),
@@ -1085,4 +1091,107 @@ fn component_context_forwarded_keys_captures_spreads_and_distinguishes_unavailab
         ("direct".into(), None),
     ];
     assert_eq!(*recorded, expected);
+}
+
+#[test]
+fn forwarded_keys_tracks_reindexed_integer_keys_aliases_and_work_limits() {
+    use oxblade::{
+        extend::{ForwardedKeys, PrefixComponentRender},
+        loader::MemoryLoader,
+    };
+    use std::{collections::BTreeSet, sync::Mutex};
+
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ForwardedKeys<'static>>();
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    type Snapshot = (String, Vec<(String, String)>, Option<BTreeSet<String>>);
+    let seen: Arc<Mutex<Vec<Snapshot>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_cb = Arc::clone(&seen);
+
+    let loader = MemoryLoader::new()
+        .view(
+            "components.int-wrap",
+            concat!(
+                "<widgets:int-single 0=\"local\" {{ attributes }} />",
+                "<widgets:int-two 0=\"a\" 1=\"b\" {{ attributes }} />",
+                "<x-card-alias title=\"aliased\" {{ attributes }} />",
+            ),
+        )
+        .view(
+            "page",
+            "<x-int-wrap 0=\"from-spread\" 42=\"also-spread\" />",
+        );
+
+    let env = Environment::builder(loader)
+        .tag_namespace("widgets", "oxwire")
+        .unwrap()
+        .component(TrackedCard::OXBLADE_COMPONENT)
+        .alias_component("tracked-card", "card-alias")
+        .component_prefix("oxwire", move |_name, suffix, cx, out| {
+            let attrs = cx
+                .attributes()
+                .all()
+                .iter()
+                .map(|(k, v)| (k.clone(), format!("{v:?}")))
+                .collect();
+            seen_cb.lock().unwrap().push((
+                suffix.to_owned(),
+                attrs,
+                cx.forwarded_keys().as_recorded().cloned(),
+            ));
+            out.escaped(suffix)?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+
+    let html = env.render("page", ValueMap::new()).unwrap();
+    assert!(
+        html.contains("[class:aliased:0,1|0,1]"),
+        "expected alias class component to receive forwarded keys: {html}"
+    );
+
+    let recorded = seen.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    // 0="local" stays at "0" (local, NOT forwarded); spread keys shift to "1" and "2" (forwarded).
+    assert_eq!(recorded[0].0, "int-single");
+    assert_eq!(recorded[0].2, Some(set(&["1", "2"])));
+    assert_eq!(recorded[0].1.len(), 3);
+    assert_eq!(recorded[0].1[0].0, "0");
+    assert!(recorded[0].1[0].1.contains("local"));
+    assert_eq!(recorded[0].1[1].0, "1");
+    assert!(recorded[0].1[1].1.contains("from-spread"));
+    assert_eq!(recorded[0].1[2].0, "2");
+    assert!(recorded[0].1[2].1.contains("also-spread"));
+
+    // 0="a" 1="b" stay local at "0","1"; spread keys shift to "2","3".
+    assert_eq!(recorded[1].0, "int-two");
+    assert_eq!(recorded[1].2, Some(set(&["2", "3"])));
+
+    // Tight Limits::work fails with ErrorKind::Limit when recording forwarded keys on a large spread.
+    let mut spread_attrs = String::new();
+    for i in 0..80 {
+        use std::fmt::Write as _;
+        let _ = write!(spread_attrs, " data-k{i:03}=\"v\"");
+    }
+    let big_page = format!("<x-big-wrap{spread_attrs} />");
+    let tight_loader = MemoryLoader::new()
+        .view("components.big-wrap", "<widgets:big {{ attributes }} />")
+        .view("page", big_page);
+    let mut limits = Limits::default();
+    limits.work = 250;
+    let tight_env = Environment::builder(tight_loader)
+        .options(Options::default().with_limits(limits))
+        .tag_namespace("widgets", "oxwire")
+        .unwrap()
+        .component_prefix("oxwire", |_name, suffix, _cx, out| {
+            out.escaped(suffix)?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+    let err = tight_env.render("page", ValueMap::new()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "expected work limit: {err}");
 }
