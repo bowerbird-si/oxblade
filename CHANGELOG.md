@@ -6,33 +6,63 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-08
+
 ### Added
 
-- Add `Slots::marked` and `Slots::names` so direct class and prefix component callbacks can enumerate and forward captured default and named slots as budgeted `MarkedHtml` carriers (preserving WP66 structural markers in marked renders while keeping `Slots::text` and clean renders marker-free).
-- Add template closures (`oxblade::closures::{ClosureStyle, ClosureParameter, ClosureHeader, ClosureHeaderError, ClosureParser}` and `EnvironmentBuilder::closure_directive`) so packages can register block directives whose body compiles as a callable value returning trusted HTML, sharing the active render's budget, stacks, `@once` keys, and WP66 structural markers, with static checker support (`Resolver::closure_parser`, `Environment::closure_parser`, and `blade:check`) and `[extensions] closures` support in `oxblade migrate`.
+- Add `PrefixComponentOptions` (`preserve_slots`, `preserve_closing_newline`) and
+  `component_prefix_with_options` on `EnvironmentBuilder` and `BladeEngine` so custom tag prefixes
+  can keep authored slot names, untrimmed slot bytes, marker boundaries after `</x-slot>`, and line
+  endings after paired closing tags while preserving stock Blade defaults.
+- Add `Body::render_marked` on `oxblade::extend::Body` so lazy block directives can capture
+  forwardable `MarkedHtml` carriers for detached effects or `DirectiveOutput::write_marked`.
+- Preserve deferred `@parent` section-inheritance positions across `Region::render_body_marked`,
+  `Body::render_marked`, `MarkedHtml::with_html_inserted`, `MarkedHtml::forward_copy`, and
+  `DirectiveOutput::write_marked` (while non-section sinks strip them).
+- Add `MarkedHtml::to_bytes` and `MarkedHtml::from_trusted_bytes` (stable version-1 binary format
+  with deduplicated HTML-comment marker table, 32-byte BLAKE3 checksum, 16 MiB cap, and
+  `RenderBudget` metering) for persisting lazy marked carriers across requests.
+- Add `Slots::marked` and `Slots::names` so direct class and prefix component callbacks can
+  enumerate and forward captured default and named slots as budgeted `MarkedHtml` carriers while
+  keeping `Slots::text` and clean renders marker-free.
+- Add template closures (`oxblade::closures::{ClosureStyle, ClosureParameter, ClosureHeader, ClosureHeaderError, ClosureParser}`
+  and `EnvironmentBuilder::closure_directive`) so packages can register block directives whose body
+  compiles as a callable value returning trusted HTML, sharing the active render's budget, stacks,
+  `@once` keys, and structural markers, with static checker support (`Resolver::closure_parser`,
+  `Environment::closure_parser`, and `blade:check`) and `[extensions] closures` in `oxblade migrate` (#56).
 - Add `oxblade_laravel::render_view_marked_with_request_and_values`,
   `render_region_with_request_and_values`, `render_region_marked_with_request_and_values`, and
-  `render_region_response_with_request_and_values` so marked view mounts and selected region/island
+  `render_region_response_with_request_and_values` so marked view mounts and selected region
   re-renders can pass top-level native values (such as `AttributeBag`) without leaking into nested
   views, components, or inline regions.
-- Add `Value::marked_html` and `PaginationRuntime::render_links_value` so views
-  rendered by template methods (including Laravel pagination `links()`) replay
-  deferred WP66 structural markers when echoed inside a marked response while
-  staying marker-free in value renders, string operations, and smart-key frames.
-- Replay deferred WP66 structural markers across captured HTML buffers — `@section`/`@yield`/`@show`/`@parent`/`@append`/`@overwrite` (including `RenderState::with_shared_sections`), `@push`/`@prepend`/`@pushOnce`/`@prependOnce`/`@pushIf`/`@stack`/`StackContext`, `@fragment`, component default and named slots, and eager/lazy custom block directives — while keeping clean value renders, predicates, and smart-key frame state isolated.
-- Register custom methods on the engine's native `AttributeBag` with
+- Add `Value::marked_html` and `PaginationRuntime::render_links_value` so views rendered by
+  template methods (including Laravel pagination `links()`) replay deferred structural markers when
+  echoed inside a marked response while staying marker-free in value renders, string operations,
+  and smart-key frames.
+- Replay deferred structural markers across captured HTML buffers — `@section`/`@yield`/`@show`/
+  `@parent`/`@append`/`@overwrite` (including `RenderState::with_shared_sections`), `@push`/
+  `@prepend`/`@pushOnce`/`@prependOnce`/`@pushIf`/`@stack`/`StackContext`, `@fragment`, component
+  default and named slots, and eager/lazy custom block directives — while keeping clean value
+  renders, predicates, and smart-key frame state isolated.
+- Register custom methods on `oxblade::attributes::AttributeBag` with
   `EnvironmentBuilder::attribute_bag_method`, `AttributeBagMethod`, and
-  `AttributeBagMethodContext::render_entry`. Registered methods are forwarded
-  across `with_registrations_from` / `BladeExtensions`, metered under the active
-  WP63 render budget, and validated statically via `Environment::configure_checker`
-  and `blade:check`.
+  `AttributeBagMethodContext::render_entry`, forwarded across `BladeExtensions`, metered under the
+  active render budget, and validated statically via `Environment::configure_checker` and
+  `blade:check`.
+- Add standalone multi-engine comparison benchmarks (`benches/comparison/`) comparing render speed,
+  clean build time, template-edit rebuild time, and stripped binary size against MiniJinja,
+  RustBlade, Askama, and Sailfish, and expand the user guide and test-backed cookbook for all
+  `0.3.6` and `0.3.7` APIs.
 
 ### Fixed
 
-- Match Laravel's `ComponentAttributeBag` for variadic `has`, `has_any`, and
-  `missing` key arguments, mixed numeric/keyed maps in `only_props` and
-  `except_props`, and `None` prefixes on `where_starts_with`,
-  `where_doesnt_start_with`, and `that_start_with`.
+- Harden the template safety checker's `script_attribute_ranges` scan against Blade comments
+  splitting tag openers or event-handler attribute names (such as `<a on{{-- c --}}click=...>`)
+  with earliest-unclosed-offset tracking.
+- Match Laravel's `ComponentAttributeBag` for variadic `has`, `has_any`, and `missing` key
+  arguments, mixed numeric/keyed maps in `only_props` and `except_props`, and `None` prefixes on
+  `where_starts_with`, `where_doesnt_start_with`, and `that_start_with`.
+- Update `laravel-rust-format-core` to `0.1.7` and refresh package kit to `v0.3.9`.
 
 ## [0.3.6] - 2026-12-07
 
