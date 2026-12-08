@@ -1,0 +1,12 @@
+@switch(role)
+    @case('owner')
+        <span>owner-</span>
+    @case('admin')
+        <span>privileged</span>
+        @break
+    @case('guest')
+        <span>guest</span>
+        @break
+    @default
+        <span>other</span>
+@endswitch

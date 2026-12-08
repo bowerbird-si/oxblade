@@ -28,6 +28,9 @@ measure_engine() {
     local engine="$1"
     local kind="$2"
     local tpl_rel="$3"
+    if [[ -n "${ONLY:-}" && ",$ONLY," != *",$engine,"* ]]; then
+        return 0
+    fi
     local dir="$WORK/$engine"
     local target="$WORK/target-$engine"
     local pkg="bench-${engine//_/-}"
@@ -194,6 +197,46 @@ fn main() {
 }
 EOF
 
+# 1d. oxblade_compiled (AOT build.rs with default-features = false)
+mkdir -p "$WORK/oxblade_compiled/src" "$WORK/oxblade_compiled/views"
+cat > "$WORK/oxblade_compiled/Cargo.toml" <<EOF
+[package]
+name = "bench-oxblade-compiled"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+oxblade = { path = "$OXBLADE_CRATE", default-features = false }
+
+[build-dependencies]
+oxblade = { path = "$OXBLADE_CRATE", default-features = false }
+EOF
+cat > "$WORK/oxblade_compiled/build.rs" <<'EOF'
+fn main() {
+    oxblade::aot::Builder::new("views")
+        .compile()
+        .expect("compile Blade templates");
+}
+EOF
+printf '%s' '@foreach(row in rows)<li>{{ row.name }}:{{ row.rank }}</li>@endforeach' \
+    > "$WORK/oxblade_compiled/views/loop.blade.html"
+cat > "$WORK/oxblade_compiled/src/main.rs" <<'EOF'
+use oxblade::aot::CompiledTemplate;
+
+oxblade::include_compiled_templates!();
+
+struct Row { name: String, rank: usize }
+
+struct LoopView<'a> { rows: &'a [Row] }
+bind_template!(impl<'a> LoopView<'a> => "loop");
+
+fn main() {
+    let rows: Vec<Row> = (0..1000).rev().map(|rank| Row { name: format!("City <{rank}> & region"), rank }).collect();
+    let out = LoopView { rows: &rows }.render().unwrap();
+    println!("{}", &out[out.len().saturating_sub(64)..]);
+}
+EOF
+
 # 2. minijinja
 mkdir -p "$WORK/minijinja/src"
 cat > "$WORK/minijinja/Cargo.toml" <<'EOF'
@@ -345,6 +388,7 @@ echo "| ---                    |        ---: |          ---: |          ---: |  
 measure_engine oxblade                runtime  ""
 measure_engine oxblade_minimal        runtime  ""
 measure_engine oxblade_minimal_derive runtime  ""
+measure_engine oxblade_compiled       compiled "views/loop.blade.html"
 measure_engine minijinja              runtime  ""
 measure_engine rustblade_runtime      runtime  ""
 measure_engine rustblade_compiled     compiled "resources/views/loop.blade.rs"

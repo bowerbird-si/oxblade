@@ -88,36 +88,39 @@ When one HTTP response performs multiple synchronous renders (for example, disco
 
 ## Engine comparison benchmarks
 
-The standalone harness in `benches/comparison/` compares `oxblade` against two other runtime template interpreters (`minijinja` 3.1.0, `rustblade` 0.5.0 runtime) and three compile-to-Rust template engines (`rustblade` 0.5.0 `view!`, `askama` 0.16.1, `sailfish` 0.11.9) across eight scenarios. Every scenario asserts equivalent HTML output across all engines before timing (Askama's default HTML escaper emits numeric entities such as `&#38;` rather than `&amp;`; those are normalized only in the pre-benchmark check).
+The standalone harness in `benches/comparison/` compares `oxblade` (runtime JSON, runtime zero-copy `TemplateData`, and ahead-of-time `oxblade::aot`) against two other runtime template interpreters (`minijinja` 3.1.0, `rustblade` 0.5.0 runtime) and three other compile-to-Rust template engines (`rustblade` 0.5.0 `view!`, `askama` 0.16.1, `sailfish` 0.11.9) across eight scenarios. Every scenario asserts equivalent HTML output across all engines before timing (Askama's default HTML escaper emits numeric entities such as `&#38;` rather than `&amp;`; those are normalized only in the pre-benchmark check).
 
 Measured on 2026-12-08 on an AMD Ryzen 5 3600 (6 cores / 12 logical CPUs, Linux x86_64) with `rustc 1.100.0`. Warm render times are Criterion medians in microseconds (`new/estimates.json`).
 
-| Scenario | oxblade (µs) | MiniJinja 3.1 (µs) | RustBlade runtime (µs) | RustBlade compiled (µs) | Askama 0.16 (µs) | Sailfish 0.11 (µs) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Plain text | 0.365 | 0.222 | 0.381 | 0.038 | 0.019 | 0.021 |
-| Interpolation | 1.021 | 0.549 | 0.771 | 0.194 | 0.188 | 0.051 |
-| Conditionals | 1.289 | 0.549 | 1.003 | 0.289 | 0.187 | 0.057 |
-| 1,000-row loop | 290.574 | 318.390 | 293.573 | 78.553 | 69.545 | 24.070 |
-| 1,000 includes | 819.629 | 473.180 | 627.248 | 84.001 | 62.427 | 23.719 |
-| Layout | 2.154 | 1.213 | 2.120 | 0.367 | 0.119 | — |
-| 1,000 components / macros | 923.080 | 898.462 | 1,501.923 | 126.978 | 66.811 | — |
-| Rust struct to HTML, 1,000 rows | 520.789 | 419.924 | 608.867 | 84.979 | 70.788 | 24.161 |
+| Scenario | oxblade runtime (µs) | oxblade compiled (µs) | MiniJinja 3.1 (µs) | RustBlade runtime (µs) | RustBlade compiled (µs) | Askama 0.16 (µs) | Sailfish 0.11 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain text | 0.365 | 0.015 | 0.222 | 0.381 | 0.038 | 0.019 | 0.021 |
+| Interpolation | 1.021 | 0.132 | 0.549 | 0.771 | 0.194 | 0.188 | 0.051 |
+| Conditionals | 1.289 | 0.197 | 0.549 | 1.003 | 0.289 | 0.187 | 0.057 |
+| 1,000-row loop | 290.574 | 89.955 | 318.390 | 293.573 | 78.553 | 69.545 | 24.070 |
+| 1,000 includes | 819.629 | 94.010 | 473.180 | 627.248 | 84.001 | 62.427 | 23.719 |
+| Layout | 2.154 | 0.188 | 1.213 | 2.120 | 0.367 | 0.119 | — |
+| 1,000 components / macros | 923.080 | 93.195 | 898.462 | 1,501.923 | 126.978 | 66.811 | — |
+| Rust struct to HTML, 1,000 rows | 520.789 (227.785 native) | 88.635 | 419.924 | 608.867 | 84.979 | 70.788 | 24.161 |
 
 Compile time and release binary size for a minimal single-engine binary rendering the 1,000-row loop (`cargo build --release -j 2 --offline`, `CARGO_INCREMENTAL=0`, `PCRE2_SYS_STATIC=1`):
 
 | Engine | Clean build (`-j 2`) | 1-line template edit | Unstripped binary | Stripped binary |
 | --- | ---: | ---: | ---: | ---: |
-| `oxblade` (0.3.x default) | 92.51 s | 0.00 s | 16,284.1 KiB | 12,629.1 KiB |
-| `minijinja` 3.1 | 16.14 s | 0.00 s | 2,347.8 KiB | 1,705.3 KiB |
-| `rustblade_runtime` 0.5 | 9.57 s | 0.00 s | 1,381.3 KiB | 1,076.2 KiB |
-| `rustblade_compiled` 0.5 | 10.50 s | 0.21 s | 515.3 KiB | 378.9 KiB |
-| `askama` 0.16 | 6.93 s | 0.19 s | 443.6 KiB | 335.8 KiB |
-| `sailfish` 0.11 | 5.93 s | 0.17 s | 450.1 KiB | 342.4 KiB |
+| `oxblade` (default features) | 86.76 s | 0.00 s | 16,651.3 KiB | 12,899.6 KiB |
+| `oxblade_minimal` (`default-features = false`) | 32.13 s | 0.00 s | 4,627.9 KiB | 3,630.8 KiB |
+| `oxblade_minimal_derive` (`default-features = false, features = ["derive"]`) | 35.54 s | 0.00 s | 4,642.7 KiB | 3,630.7 KiB |
+| `oxblade_compiled` (`oxblade::aot`, `default-features = false`) | 38.00 s | 0.28 s | 448.8 KiB | 339.6 KiB |
+| `minijinja` 3.1 | 14.49 s | 0.00 s | 2,347.8 KiB | 1,705.3 KiB |
+| `rustblade_runtime` 0.5 | 9.86 s | 0.00 s | 1,381.3 KiB | 1,076.2 KiB |
+| `rustblade_compiled` 0.5 | 10.39 s | 0.19 s | 515.3 KiB | 378.9 KiB |
+| `askama` 0.16 | 7.64 s | 0.20 s | 443.6 KiB | 335.8 KiB |
+| `sailfish` 0.11 | 5.95 s | 0.18 s | 450.1 KiB | 342.4 KiB |
 
 **Reading the trade-offs:**
 
-- **Runtime speed:** among the runtime interpreters, `oxblade` leads on the 1,000-row loop, matches MiniJinja within 1.03× on 1,000 components/macros (and runs 1.63× faster than RustBlade runtime), and includes per-render output/iteration/expansion budgets and Laravel Blade semantics on every render. Compile-to-Rust engines bypass dynamic maps and budgets to render 3.7×–12× faster on large loops, at the cost of recompiling Rust on template edits.
-- **Compile time and binary size:** in 0.3.x, `oxblade` ships Markdown (`comrak`), static PCRE2 (`pcre2-sys`) and `regex`, timezone (`jiff`) and CLDR locale tables (`laravel-rust-format-core`), and the static checker (`oxblade::check`) in one default crate, resulting in a 12.3 MiB stripped binary and 92.5 s clean build at `-j 2`. Feature gating and crate splitting are planned for 0.4.x, and compile-to-Rust mode for 0.5.0.
+- **Runtime speed:** among the runtime interpreters, `oxblade` leads on the 1,000-row loop, matches MiniJinja within 1.03× on 1,000 components/macros, and runs 1.84× faster than MiniJinja on struct-to-HTML when using `#[derive(TemplateData)]` + `Environment::render_data` (227.8 µs vs 419.9 µs). Ahead-of-time `oxblade::aot` compiles static templates to direct Rust code with active `AotBudget` limits and compile-time `AotRaw` trust enforcement, running 3.2×–24× faster than runtime `oxblade` (15 ns plain text, 132 ns interpolation, 188 ns layout, 90 µs 1,000-row loop, 93 µs 1,000 components).
+- **Compile time and binary size:** disabling the five default opt-out features (`markdown`, `format`, `check`, `derive`, `structural`) cuts the runtime binary by 72% (12.6 MiB → 3.55 MiB) and clean build time by 63% (86.8 s → 32.1 s). Using `oxblade::aot` with `default-features = false` lets the linker dead-strip the runtime interpreter altogether, yielding a **339.6 KiB** stripped binary with **0.28 s** incremental template-edit rebuilds. See [Compile-to-Rust mode](compile-to-rust.md).
 
 See `design/PERFORMANCE.md` for full methodology, historical WP17a/WP20/WP20b profiles, and reproduction commands.
 

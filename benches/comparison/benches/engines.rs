@@ -9,11 +9,14 @@ use minijinja::{
 };
 use oxblade::{
     TemplateData,
+    aot::CompiledTemplate as OxbladeCompiledTemplate,
     engine::Environment as BladeEnv,
     error::Result as BladeResult,
     loader::{Loader as BladeLoader, Source as BladeSource, missing_view},
     value::{Value as BladeValue, ValueMap as BladeMap},
 };
+
+oxblade::include_compiled_templates!();
 use rustblade::{
     Map as RbMap, MemoryLoader as RbLoader, RenderRequest as RbRequest, RustBlade,
     Value as RbValue, to_value as rb_to_value,
@@ -109,6 +112,46 @@ fn normalize_askama_entities(html: &str) -> String {
         .replace("&#60;", "&lt;")
         .replace("&#62;", "&gt;")
 }
+
+// --- oxblade compiled (AOT) templates ---
+
+struct OxbladePlain;
+bind_template!(OxbladePlain => "plain");
+
+struct OxbladeInterpolation<'a> {
+    title: &'a str,
+    subtitle: &'a str,
+}
+bind_template!(impl<'a> OxbladeInterpolation<'a> => "interpolation");
+
+struct OxbladeConditionals<'a> {
+    active: bool,
+    archived: bool,
+    title: &'a str,
+    subtitle: &'a str,
+}
+bind_template!(impl<'a> OxbladeConditionals<'a> => "conditionals");
+
+struct OxbladeLoop<'a> {
+    rows: &'a [Row],
+}
+bind_template!(impl<'a> OxbladeLoop<'a> => "loop");
+
+struct OxbladeIncludes<'a> {
+    rows: &'a [Row],
+}
+bind_template!(impl<'a> OxbladeIncludes<'a> => "includes");
+
+struct OxbladeLayout<'a> {
+    title: &'a str,
+    subtitle: &'a str,
+}
+bind_template!(impl<'a> OxbladeLayout<'a> => "layout");
+
+struct OxbladeComponents<'a> {
+    rows: &'a [Row],
+}
+bind_template!(impl<'a> OxbladeComponents<'a> => "components");
 
 // --- Askama templates ---
 
@@ -217,6 +260,7 @@ fn bench_plain(c: &mut Criterion) {
         expected
     );
     assert_eq!(rustblade::view!("plain"), expected);
+    assert_eq!(OxbladePlain.render().unwrap(), expected);
     assert_eq!(AskamaPlain.render().unwrap(), expected);
     assert_eq!(SailfishPlain.render_once().unwrap(), expected);
 
@@ -229,6 +273,9 @@ fn bench_plain(c: &mut Criterion) {
                     .unwrap(),
             )
         })
+    });
+    group.bench_function("oxblade_compiled", |b| {
+        b.iter(|| black_box(OxbladePlain.render().unwrap()))
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {
@@ -302,6 +349,15 @@ fn bench_interpolation(c: &mut Criterion) {
         expected
     );
     assert_eq!(
+        OxbladeInterpolation {
+            title: TITLE,
+            subtitle: SUBTITLE
+        }
+        .render()
+        .unwrap(),
+        expected
+    );
+    assert_eq!(
         SailfishInterpolation {
             title: TITLE,
             subtitle: SUBTITLE
@@ -314,6 +370,18 @@ fn bench_interpolation(c: &mut Criterion) {
     let mut group = c.benchmark_group("interpolation");
     group.bench_function("oxblade", |b| {
         b.iter(|| black_box(blade.render("main", black_box(&bdata).clone()).unwrap()))
+    });
+    group.bench_function("oxblade_compiled", |b| {
+        b.iter(|| {
+            black_box(
+                OxbladeInterpolation {
+                    title: black_box(TITLE),
+                    subtitle: black_box(SUBTITLE),
+                }
+                .render()
+                .unwrap(),
+            )
+        })
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {
@@ -425,6 +493,17 @@ fn bench_conditionals(c: &mut Criterion) {
         expected
     );
     assert_eq!(
+        OxbladeConditionals {
+            active: true,
+            archived: false,
+            title: TITLE,
+            subtitle: SUBTITLE,
+        }
+        .render()
+        .unwrap(),
+        expected
+    );
+    assert_eq!(
         SailfishConditionals {
             active: true,
             archived: false,
@@ -439,6 +518,20 @@ fn bench_conditionals(c: &mut Criterion) {
     let mut group = c.benchmark_group("conditionals");
     group.bench_function("oxblade", |b| {
         b.iter(|| black_box(blade.render("main", black_box(&bdata).clone()).unwrap()))
+    });
+    group.bench_function("oxblade_compiled", |b| {
+        b.iter(|| {
+            black_box(
+                OxbladeConditionals {
+                    active: black_box(true),
+                    archived: black_box(false),
+                    title: black_box(TITLE),
+                    subtitle: black_box(SUBTITLE),
+                }
+                .render()
+                .unwrap(),
+            )
+        })
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {
@@ -540,6 +633,7 @@ fn bench_loop_1000(c: &mut Criterion) {
         normalize_askama_entities(&AskamaLoop { rows: &page.rows }.render().unwrap()),
         expected
     );
+    assert_eq!(OxbladeLoop { rows: &page.rows }.render().unwrap(), expected);
     assert_eq!(
         SailfishLoop { rows: &page.rows }.render_once().unwrap(),
         expected
@@ -548,6 +642,17 @@ fn bench_loop_1000(c: &mut Criterion) {
     let mut group = c.benchmark_group("loop_1000");
     group.bench_function("oxblade", |b| {
         b.iter(|| black_box(blade.render("main", black_box(&bdata).clone()).unwrap()))
+    });
+    group.bench_function("oxblade_compiled", |b| {
+        b.iter(|| {
+            black_box(
+                OxbladeLoop {
+                    rows: black_box(&page.rows),
+                }
+                .render()
+                .unwrap(),
+            )
+        })
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {
@@ -639,6 +744,10 @@ fn bench_includes_1000(c: &mut Criterion) {
         expected
     );
     assert_eq!(
+        OxbladeIncludes { rows: &page.rows }.render().unwrap(),
+        expected
+    );
+    assert_eq!(
         SailfishIncludes { rows: &page.rows }.render_once().unwrap(),
         expected
     );
@@ -646,6 +755,17 @@ fn bench_includes_1000(c: &mut Criterion) {
     let mut group = c.benchmark_group("includes_1000");
     group.bench_function("oxblade", |b| {
         b.iter(|| black_box(blade.render("main", black_box(&bdata).clone()).unwrap()))
+    });
+    group.bench_function("oxblade_compiled", |b| {
+        b.iter(|| {
+            black_box(
+                OxbladeIncludes {
+                    rows: black_box(&page.rows),
+                }
+                .render()
+                .unwrap(),
+            )
+        })
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {
@@ -750,6 +870,15 @@ fn bench_layout(c: &mut Criterion) {
         expected
     );
     assert_eq!(
+        OxbladeLayout {
+            title: TITLE,
+            subtitle: SUBTITLE
+        }
+        .render()
+        .unwrap(),
+        expected
+    );
+    assert_eq!(
         normalize_askama_entities(
             &AskamaLayout {
                 title: TITLE,
@@ -764,6 +893,18 @@ fn bench_layout(c: &mut Criterion) {
     let mut group = c.benchmark_group("layout");
     group.bench_function("oxblade", |b| {
         b.iter(|| black_box(blade.render("main", black_box(&bdata).clone()).unwrap()))
+    });
+    group.bench_function("oxblade_compiled", |b| {
+        b.iter(|| {
+            black_box(
+                OxbladeLayout {
+                    title: black_box(TITLE),
+                    subtitle: black_box(SUBTITLE),
+                }
+                .render()
+                .unwrap(),
+            )
+        })
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {
@@ -862,6 +1003,10 @@ fn bench_components_1000(c: &mut Criterion) {
     );
     assert_eq!(rustblade::view!("components", rows = &page.rows), expected);
     assert_eq!(
+        OxbladeComponents { rows: &page.rows }.render().unwrap(),
+        expected
+    );
+    assert_eq!(
         normalize_askama_entities(&AskamaComponents { rows: &page.rows }.render().unwrap()),
         expected
     );
@@ -869,6 +1014,17 @@ fn bench_components_1000(c: &mut Criterion) {
     let mut group = c.benchmark_group("components_1000");
     group.bench_function("oxblade", |b| {
         b.iter(|| black_box(blade.render("main", black_box(&bdata).clone()).unwrap()))
+    });
+    group.bench_function("oxblade_compiled", |b| {
+        b.iter(|| {
+            black_box(
+                OxbladeComponents {
+                    rows: black_box(&page.rows),
+                }
+                .render()
+                .unwrap(),
+            )
+        })
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {
@@ -940,6 +1096,7 @@ fn bench_struct_to_html_1000(c: &mut Criterion) {
         normalize_askama_entities(&AskamaLoop { rows: &page.rows }.render().unwrap()),
         expected
     );
+    assert_eq!(OxbladeLoop { rows: &page.rows }.render().unwrap(), expected);
     assert_eq!(
         SailfishLoop { rows: &page.rows }.render_once().unwrap(),
         expected
@@ -954,6 +1111,17 @@ fn bench_struct_to_html_1000(c: &mut Criterion) {
     });
     group.bench_function("oxblade_native", |b| {
         b.iter(|| black_box(blade.render_data("main", black_box(&page)).unwrap()))
+    });
+    group.bench_function("oxblade_compiled", |b| {
+        b.iter(|| {
+            black_box(
+                OxbladeLoop {
+                    rows: black_box(&page.rows),
+                }
+                .render()
+                .unwrap(),
+            )
+        })
     });
     group.bench_function("minijinja", |b| {
         b.iter(|| {

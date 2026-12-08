@@ -330,6 +330,7 @@ Measured on 2026-12-08 on the same host (`JOBS=2 benches/comparison/measure_buil
 | `oxblade` (default features) | 86.76 s | 0.00 s | 16,651.3 KiB | 12,899.6 KiB |
 | `oxblade_minimal` (`default-features = false`) | 32.13 s | 0.00 s | 4,627.9 KiB | 3,630.8 KiB |
 | `oxblade_minimal_derive` (`default-features = false, features = ["derive"]`) | 35.54 s | 0.00 s | 4,642.7 KiB | 3,630.7 KiB |
+| `oxblade_compiled` (`oxblade::aot`, `default-features = false`) | 38.00 s | 0.28 s | 448.8 KiB | 339.6 KiB |
 | `minijinja` 3.1 | 14.49 s | 0.00 s | 2,347.8 KiB | 1,705.3 KiB |
 | `rustblade_runtime` 0.5 | 9.86 s | 0.00 s | 1,381.3 KiB | 1,076.2 KiB |
 | `rustblade_compiled` 0.5 | 10.39 s | 0.19 s | 515.3 KiB | 378.9 KiB |
@@ -341,7 +342,29 @@ cuts the standalone clean release build by 63% (86.76 s → 32.13 s) and the str
 by 72% (12.6 MiB → 3.55 MiB) while keeping full runtime template rendering, layouts,
 components, slots, collections, translations, and zero-copy `TemplateData` support. Adding
 only `features = ["derive"]` enables `#[derive(TemplateData)]` and `Environment::render_data`
-with no stripped binary-size overhead (3,630.7 KiB).
+with no stripped binary-size overhead (3,630.7 KiB). Compiling static templates ahead of time
+with `oxblade::aot::Builder` (`default-features = false`) lets the linker dead-strip the
+runtime interpreter, bringing the stripped binary down to **339.6 KiB** (-97.4% vs default
+`oxblade`, smaller than Sailfish and RustBlade compiled, and within 3.8 KiB of Askama) with
+a **0.28 s** incremental rebuild on template edits.
+
+### Compile-to-Rust mode (`oxblade::aot`) render medians
+
+Measured on 2026-12-08 on the same AMD Ryzen 5 3600 host (`rustc 1.100.0`) with
+`benches/comparison` (`engines`, `--warm-up-time 0.5 --measurement-time 1.0 --sample-size 20 --nresamples 10000 --noplot`, Criterion medians from `new/estimates.json` in microseconds).
+Every scenario asserts byte-for-byte HTML equality with runtime `oxblade` before timing, and
+runs with active `AotBudget` output and iteration limits:
+
+| Scenario | `oxblade` runtime (µs) | `oxblade_compiled` (µs) | Speedup vs runtime | `rustblade_compiled` (µs) | Askama 0.16 (µs) | Sailfish 0.11 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain text | 0.365 | 0.015 | 24.3× | 0.038 | 0.019 | 0.021 |
+| Interpolation | 1.021 | 0.132 | 7.7× | 0.194 | 0.188 | 0.051 |
+| Conditionals | 1.289 | 0.197 | 6.5× | 0.289 | 0.187 | 0.057 |
+| 1,000-row loop | 290.574 | 89.955 | 3.2× | 78.553 | 69.545 | 24.070 |
+| 1,000 includes | 819.629 | 94.010 | 8.7× | 84.001 | 62.427 | 23.719 |
+| Layout | 2.154 | 0.188 | 11.5× | 0.367 | 0.119 | — |
+| 1,000 components / macros | 923.080 | 93.195 | 9.9× | 126.978 | 66.811 | — |
+| Rust struct to HTML, 1,000 rows | 520.789 | 88.635 | 5.9× | 84.979 | 70.788 | 24.161 |
 
 ### Reproduce multi-engine comparison
 

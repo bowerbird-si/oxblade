@@ -1,0 +1,14 @@
+<ul>
+@include('partials.row', { 'label': 'one' })
+@includeIf('partials.does_not_exist')
+@includeIf('partials.row', { 'label': 'two' })
+@includeWhen(show_extra, 'partials.row', { 'label': 'when' })
+@includeUnless(show_extra, 'partials.row', { 'label': 'unless' })
+@includeFirst(['partials.missing', 'partials.row'], { 'label': 'first' })
+</ul>
+<ol class="each-full">@each('partials.each_item', items, 'item', 'partials.empty_row')</ol>
+<ol class="each-empty">@each('partials.each_item', empty_items, 'item', 'partials.empty_row')</ol>
+<div class="once">
+@include('partials.once_tag', { 'tag': 'a' })
+@include('partials.once_tag', { 'tag': 'b' })
+</div>

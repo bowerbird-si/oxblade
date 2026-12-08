@@ -1,0 +1,28 @@
+@extends('layouts.app')
+
+@section('title', page_title)
+
+@section('banner')
+    <strong>Welcome {{ user_name }}</strong>
+@endsection
+
+@section('nav')
+    @parent
+    <a href="/docs">Docs</a>
+@endsection
+
+@section('content')
+    <p>Part 1</p>
+@endsection
+
+@section('content')
+    <p>Part 2</p>
+@append
+
+@section('footer')
+    Old footer
+@endsection
+
+@section('footer')
+    Custom footer for {{ user_name }}
+@overwrite

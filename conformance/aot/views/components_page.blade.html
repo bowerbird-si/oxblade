@@ -1,0 +1,5 @@
+<x-card card-title="Hello {{ name }}" :highlighted="is_hi" class="extra" id="c1" :disabled="false" :data-id="id">
+    <x-slot:header class="hdr">Top</x-slot>
+    <p>Body for {{ name }} with <x-badge tone="warn" data-k="v">Alert</x-badge></p>
+    <x-slot name="footer" class="foot">Bottom</x-slot>
+</x-card>

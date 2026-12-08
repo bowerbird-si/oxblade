@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><title>@yield('title', 'Default Title')</title></head>
+<body>
+@hasSection('banner')
+    <div class="banner">@yield('banner')</div>
+@endif
+@sectionMissing('sidebar')
+    <aside>no-sidebar</aside>
+@endif
+<nav>
+@section('nav')
+    <a href="/">Home</a>
+@show
+</nav>
+<main>@yield('content')</main>
+<footer>@yield('footer', 'Default Footer')</footer>
+</body>
+</html>

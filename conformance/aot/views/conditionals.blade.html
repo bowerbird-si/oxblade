@@ -1,0 +1,25 @@
+@if(active && count > 0)
+    <span>active:{{ count }}</span>
+@elseif(role == 'admin')
+    <span>admin</span>
+@else
+    <span>inactive</span>
+@endif
+@unless(!active || count < 0)
+    <em>ok</em>
+@endunless
+@isset(present)
+    <b>present</b>
+@endisset
+@isset(missing)
+    <b>should-not-show</b>
+@endisset
+@empty(zero_str) zstr @endempty
+@empty(empty_str) estr @endempty
+@empty(zero_num) znum @endempty
+@empty(false_flag) fflag @endempty
+@empty(empty_list) elist @endempty
+@empty(non_empty) nope @else has-items @endempty
+@if(non_empty.len() > 0 && non_empty.is_not_empty())
+    <i>len={{ non_empty.len() }}</i>
+@endif

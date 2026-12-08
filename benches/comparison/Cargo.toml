@@ -15,6 +15,9 @@ sailfish = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
+[build-dependencies]
+oxblade = { path = "../../crates/oxblade", default-features = false }
+
 [dev-dependencies]
 criterion = "0.8"
 

@@ -1,0 +1,18 @@
+@push('scripts')
+<script src="/a.js"></script>
+@endpush
+@prepend('scripts')
+<script src="/first.js"></script>
+@endprepend
+@pushOnce('scripts')
+<script src="/once.js"></script>
+@endPushOnce
+@pushIf(extra_script, 'scripts')
+<script src="/extra.js"></script>
+@elsePush('scripts')
+<script src="/fallback.js"></script>
+@endPushIf
+@hasStack('scripts')
+<div class="scripts">@stack('scripts')</div>
+@endif
+<div class="missing">@stack('nope', 'no-stack')</div>

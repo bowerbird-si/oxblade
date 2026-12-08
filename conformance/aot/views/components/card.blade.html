@@ -1,0 +1,8 @@
+@props(cardTitle = 'Untitled', highlighted = false)
+<article {{ attributes.merge({ 'class': 'card' }).class(['is-highlighted' => highlighted]) }}>
+    <header {{ header.attributes.merge({ 'class': 'card-head' }) }}>{{ cardTitle }}: {{ header }}</header>
+    <div class="card-body">{{ slot }}</div>
+    @isset(footer)
+        <footer {{ footer.attributes }}>{{ footer }}</footer>
+    @endisset
+</article>

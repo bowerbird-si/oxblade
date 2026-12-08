@@ -51,8 +51,9 @@ jobs:
         run: cargo test --locked -p oxblade --no-default-features --features check,format --test wp44_checker markdown_signatures_match_the_render_feature
       - name: Check minimal engine without default features
         run: |
-          cargo test --locked -p oxblade --no-default-features --lib --test minimal_features --test wp13_translate
+          cargo test --locked -p oxblade --no-default-features --lib --test minimal_features --test wp13_translate --test aot
           cargo test --locked -p oxblade --no-default-features --doc
+          cargo test --locked -p oxblade-aot-conformance
       - name: Check derive macros without check/format/structural
         run: cargo test --locked -p oxblade --no-default-features --features derive --test minimal_features
       - name: Check static checker parity without format

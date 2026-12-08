@@ -1,0 +1,1 @@
+<li>{{ row.name }}:{{ row.rank }}</li>

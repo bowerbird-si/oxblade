@@ -1,0 +1,20 @@
+[package]
+name = "oxblade-aot-conformance"
+description = "Dual-mode AOT vs runtime Blade conformance and security tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+oxblade = { path = "../../crates/oxblade", default-features = false }
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+oxblade = { path = "../../crates/oxblade", default-features = false }
+
+[lints]
+workspace = true

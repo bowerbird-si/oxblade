@@ -3106,6 +3106,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxblade-aot-conformance"
+version = "0.4.3"
+dependencies = [
+ "indexmap",
+ "oxblade",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxblade-benches"
 version = "0.4.3"
 dependencies = [

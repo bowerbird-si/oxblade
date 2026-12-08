@@ -22,6 +22,7 @@ for documented differences such as component-prop escaping. Templates use Rust-s
 | Wire routes, CSRF, method spoofing, validation errors, `old()`, auth, policies and translations | [Forms, auth and Laravel](forms-and-laravel.md) |
 | Render Laravel pagination views and HTML/plain-text Markdown emails | [Pagination and Markdown mail](pagination-and-mail.md) |
 | Derive `View` and `Shape` and check templates in CI with `blade:check` | [Typed views and checking](typed-views.md) |
+| Compile static `.blade.html` views to Rust at build time with `oxblade::aot` | [Compile-to-Rust mode](compile-to-rust.md) |
 | Write custom directives, helpers, component prefixes, replay recipes, budgets and regions | [Extending oxblade](extending.md) |
 
 ## Cookbook

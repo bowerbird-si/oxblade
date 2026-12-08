@@ -1,0 +1,11 @@
+<div @class(['box', 'is-active' => active, 'is-hidden' => !active]) @style(['color: red' => active, 'display: none' => !active])>
+    <input type="checkbox" @checked(active) @disabled(!active) @readonly(active) @required(active)>
+    <option @selected(active)>Opt</option>
+    <span data-flag="@bool(active)"></span>
+    <script>const d = @json(payload); const j = @js(payload);</script>
+    @let(total = a + b)
+    @code
+        let doubled = total * 2;
+    @endcode
+    <em>{{ total }}/{{ doubled }}</em>
+</div>
