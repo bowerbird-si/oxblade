@@ -88,13 +88,7 @@ fn class_components_and_function_directives_can_prepend_and_share_once_keys() {
 fn rust_stack_output_is_charged_at_capture_and_each_yield() {
     let render = |output, template| {
         Environment::builder(MemoryLoader::new())
-            .options(Options {
-                limits: Limits {
-                    output,
-                    ..Limits::default()
-                },
-                ..Options::default()
-            })
+            .options(Options::default().with_limits(Limits::default().with_output(output)))
             .directive_fn("capture", |_, _, cx| {
                 cx.stacks().push("items", |capture| capture.escaped("<"))
             })

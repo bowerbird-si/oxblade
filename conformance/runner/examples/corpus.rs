@@ -68,12 +68,11 @@ fn run() -> Result<(), Box<dyn Error>> {
             if mode == "markers" {
                 const OPEN: &str = "<!--wp66-corpus-open-->";
                 const CLOSE: &str = "<!--wp66-corpus-close-->";
-                let limits = Limits {
-                    output: usize::MAX,
-                    expansion: usize::MAX,
-                    iterations: usize::MAX,
-                    ..Limits::default()
-                };
+                let limits = Limits::default()
+                    .with_output(usize::MAX)
+                    .with_expansion(usize::MAX)
+                    .with_iterations(usize::MAX)
+                    .unlimited_work();
                 let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let trace = Arc::clone(&calls);
                 let builder = if fixed_entropy {
@@ -88,26 +87,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                     builder
                 };
                 let env = builder
-                    .options(Options {
-                        limits,
-                        ..Options::default()
-                    })
+                    .options(Options::default().with_limits(limits))
                     .structural_instrumentation(
                         StructuralInstrumentation::new(Registration::new("corpus.markers", "1"))
                             .markers(OPEN, CLOSE),
                     )?
                     .build();
                 let run = |enabled| {
-                    let request = RequestContext {
-                        budget: Some(
-                            RenderBudget::new(limits).with_extension(
-                                StructuralRender::new()
-                                    .markers(enabled)
-                                    .strip_for_conformance(),
-                            ),
+                    let request = RequestContext::default().with_budget(
+                        RenderBudget::new(limits).with_extension(
+                            StructuralRender::new()
+                                .markers(enabled)
+                                .strip_for_conformance(),
                         ),
-                        ..Default::default()
-                    };
+                    );
                     env.__adapter_prepare_response(ENTRY, [Default::default()], &request, None)
                         .map(oxblade::engine::__adapter_finalize_response)
                         .map(oxblade::engine::FinalizedResponse::into_response_bytes)

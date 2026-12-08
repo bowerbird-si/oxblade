@@ -132,14 +132,7 @@ fn namespace_registration_is_opt_in_and_reserves_blade_spellings() {
 #[test]
 fn component_namespace_obeys_render_limits() {
     let env = Environment::builder(MemoryLoader::new().view("page", "<oxwire:recur />"))
-        .options(Options {
-            limits: Limits {
-                depth: 3,
-                output: 16,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_depth(3).with_output(16)))
         .tag_namespace("oxwire", "wire")
         .unwrap()
         .component_prefix("wire", |_, suffix, _, out| {
@@ -226,10 +219,7 @@ fn extensions_read_supplied_request_facts_and_defaults() {
         env.render_component("probe", Default::default()).unwrap(),
         "production"
     );
-    let request = RequestContext {
-        environment: "testing".into(),
-        ..RequestContext::default()
-    };
+    let request = RequestContext::default().with_environment("testing");
     assert_eq!(
         env.render_layers("page", [], &request, None).unwrap(),
         "testing|testing|testing"

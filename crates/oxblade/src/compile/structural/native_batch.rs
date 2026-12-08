@@ -49,12 +49,10 @@ struct Comparison {
 fn compare(source: &str) -> crate::error::Result<Comparison> {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&calls);
-    let limits = Limits {
-        output: usize::MAX,
-        iterations: usize::MAX,
-        expansion: usize::MAX,
-        ..Limits::default()
-    };
+    let limits = Limits::default()
+        .with_output(usize::MAX)
+        .with_iterations(usize::MAX)
+        .with_expansion(usize::MAX);
     let mut loader = ComponentFixtures::new();
     for (name, text) in [
         ("page", source),
@@ -77,10 +75,7 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
             crate::render::components::components()
                 .filter(|component| component.name == "wp66-class"),
         )
-        .options(Options {
-            limits,
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(limits))
         .helper(
             "probe",
             Arc::new(move |_| {
@@ -114,11 +109,9 @@ fn compare(source: &str) -> crate::error::Result<Comparison> {
         if strip_for_conformance {
             flags = flags.strip_for_conformance();
         }
-        let request = RequestContext {
-            budget: Some(RenderBudget::new(limits).with_extension(flags)),
-            environment: "production".into(),
-            ..RequestContext::default()
-        };
+        let request = RequestContext::default()
+            .with_budget(RenderBudget::new(limits).with_extension(flags))
+            .with_environment("production");
         let output = env
             .__adapter_prepare_response("page", [data], &request, None)
             .map(|response| {
@@ -341,13 +334,9 @@ fn component_alias_uses_the_class_registry_before_aliases() -> crate::error::Res
             StructuralInstrumentation::new(Registration::new("probe", "1")).markers(OPEN, CLOSE),
         )?
         .build();
-    let request = RequestContext {
-        budget: Some(
-            RenderBudget::new(Limits::default())
-                .with_extension(StructuralRender::new().markers(true)),
-        ),
-        ..RequestContext::default()
-    };
+    let request = RequestContext::default().with_budget(
+        RenderBudget::new(Limits::default()).with_extension(StructuralRender::new().markers(true)),
+    );
     let prepared = env.__adapter_prepare_response("page", [ValueMap::new()], &request, None)?;
     assert_eq!(
         crate::engine::__adapter_finalize_response(prepared).into_response_bytes(),

@@ -313,15 +313,14 @@ fn with_configured_fixture<'case, T>(
         None
     };
     let clock = frozen_clock()?;
+    let mut options = Options::default();
+    options.double_encode = setup
+        .get("double_encode")
+        .and_then(Json::as_bool)
+        .unwrap_or(true);
     let builder = Environment::builder(CaseLoader(case))
         .component(Alert::OXBLADE_COMPONENT)
-        .options(Options {
-            double_encode: setup
-                .get("double_encode")
-                .and_then(Json::as_bool)
-                .unwrap_or(true),
-            ..Options::default()
-        })
+        .options(options)
         .clock(Arc::new(move || clock.clone()));
     let builder = match case.id.as_str() {
         "components/class-direct-with-service" => builder
@@ -383,32 +382,30 @@ fn with_configured_fixture<'case, T>(
         .unwrap_or_default();
     let fixture = fixture_paginators(&Json::Object(case.data.clone()), request_path)?;
     let runtime = FixturePagination(&environment);
-    let mut settings = RequestContext {
-        locale: locale.map(str::to_owned),
-        environment: setup
-            .get("environment")
-            .and_then(Json::as_str)
-            .unwrap_or("production")
-            .to_owned(),
-        session: values::fields(setup.get("session").and_then(Json::as_object))?,
-        old_input: values::fields(setup.get("old_input").and_then(Json::as_object))?,
-        context: values::fields(setup.get("context").and_then(Json::as_object))?,
-        errors: values::fields(
-            case.data
-                .get("errors")
-                .and_then(|errors| errors.get("$errors"))
-                .and_then(Json::as_object),
-        )?,
-        user: setup.get("user").map(values::convert).transpose()?,
-        abilities: setup
-            .get("abilities")
-            .and_then(Json::as_object)
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, value)| Some((name.clone(), value.as_bool()?)))
-            .collect(),
-        ..Default::default()
-    };
+    let mut settings = RequestContext::default();
+    settings.locale = locale.map(str::to_owned);
+    settings.environment = setup
+        .get("environment")
+        .and_then(Json::as_str)
+        .unwrap_or("production")
+        .to_owned();
+    settings.session = values::fields(setup.get("session").and_then(Json::as_object))?;
+    settings.old_input = values::fields(setup.get("old_input").and_then(Json::as_object))?;
+    settings.context = values::fields(setup.get("context").and_then(Json::as_object))?;
+    settings.errors = values::fields(
+        case.data
+            .get("errors")
+            .and_then(|errors| errors.get("$errors"))
+            .and_then(Json::as_object),
+    )?;
+    settings.user = setup.get("user").map(values::convert).transpose()?;
+    settings.abilities = setup
+        .get("abilities")
+        .and_then(Json::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| Some((name.clone(), value.as_bool()?)))
+        .collect();
     request(&mut settings);
     let mut data = values::fields_with(fixture.as_object(), Some(&runtime))?;
     for key in case.data.keys() {
@@ -568,16 +565,14 @@ fn render_case_view<'a>(
                 None,
             )
         })?;
-        let request = RequestContext {
-            budget: Some(
-                request
-                    .budget
-                    .clone()
-                    .unwrap_or_else(|| RenderBudget::new(Limits::default()))
-                    .with_render_state(crate::shared_section_state()),
-            ),
-            ..request.clone()
-        };
+        let mut request = request.clone();
+        request.budget = Some(
+            request
+                .budget
+                .clone()
+                .unwrap_or_else(|| RenderBudget::new(Limits::default()))
+                .with_render_state(crate::shared_section_state()),
+        );
         let mut output = String::new();
         for name in names {
             let name = name.as_str().ok_or_else(|| {

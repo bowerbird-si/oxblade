@@ -99,10 +99,8 @@ fn directives_encode_plain_fallbacks_and_fields() {
         "@stack('missing', data)|@method(data)|@csrf|{{ csrf_field() }}",
     )]))
     .build();
-    let request = RequestContext {
-        session: ValueMap::from([("_token".into(), Value::string("<&\""))]),
-        ..RequestContext::default()
-    };
+    let request = RequestContext::default()
+        .with_session(ValueMap::from([("_token".into(), Value::string("<&\""))]));
     let token =
         "<input type=\"hidden\" name=\"_token\" value=\"&lt;&amp;&quot;\" autocomplete=\"off\">";
     assert_eq!(
@@ -122,14 +120,7 @@ fn directives_encode_plain_fallbacks_and_fields() {
 #[test]
 fn attribute_conversion_is_bounded_by_depth_and_total_entries() {
     let env = Environment::builder(Views(&[("panel", "ok")]))
-        .options(Options {
-            limits: Limits {
-                depth: 4,
-                expansion: 4,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_depth(4).with_expansion(4)))
         .build();
     for data in [
         json!({"value": [[[[[0]]]]]}),
@@ -148,13 +139,7 @@ fn attribute_conversion_is_bounded_by_depth_and_total_entries() {
 #[test]
 fn encoding_and_css_observe_the_configured_expansion_budget() {
     let env = Environment::builder(Views(&[]))
-        .options(Options {
-            limits: Limits {
-                expansion: 2,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_expansion(2)))
         .build();
     let data = json!(["one", "two", "three"]);
     for source in [
@@ -236,10 +221,7 @@ fn blade_empty_uses_php_empty_semantics() {
 #[test]
 fn legacy_echo_double_encodes_independently_of_regular_echo() {
     let env = Environment::builder(Views(&[]))
-        .options(Options {
-            double_encode: false,
-            ..Options::default()
-        })
+        .options(Options::default().with_double_encode(false))
         .build();
     let data = ValueMap::from([("text".into(), Value::string("&copy; &#42; &#xa0;"))]);
     assert_eq!(
@@ -296,14 +278,8 @@ fn float_arithmetic_overflow_is_a_render_error() {
 fn response_budget_shares_output_between_environments() {
     use oxblade::engine::RenderBudget;
 
-    let budget = RenderBudget::new(Limits {
-        output: 5,
-        ..Limits::default()
-    });
-    let request = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget = RenderBudget::new(Limits::default().with_output(5));
+    let request = RequestContext::default().with_budget(budget.clone());
     let first = Environment::builder(Views(&[("page", "abcd")])).build();
     let second = Environment::builder(Views(&[("page", "ef")])).build();
     assert_eq!(
@@ -340,16 +316,13 @@ fn response_budget_shares_iterations_expansion_and_active_view_depth() {
     .build();
     let input = json!([1, 2]);
     let data = || ValueMap::from([("values".into(), Value::Json(&input))]);
-    let budget = RenderBudget::new(Limits {
-        iterations: 3,
-        expansion: 4,
-        depth: 1,
-        ..Limits::default()
-    });
-    let request = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget = RenderBudget::new(
+        Limits::default()
+            .with_iterations(3)
+            .with_expansion(4)
+            .with_depth(1),
+    );
+    let request = RequestContext::default().with_budget(budget.clone());
     assert_eq!(
         env.render_layers("loop", [data()], &request, None).unwrap(),
         "12"
@@ -381,13 +354,7 @@ fn json_and_js_check_remaining_output_and_allow_exact_fit() {
         let data = || ValueMap::from([("data".into(), Value::string("<"))]);
         let render = |output| {
             let env = Environment::builder(Views(&[]))
-                .options(Options {
-                    limits: Limits {
-                        output,
-                        ..Limits::default()
-                    },
-                    ..Options::default()
-                })
+                .options(Options::default().with_limits(Limits::default().with_output(output)))
                 .build();
             env.render_str(&source, data())
         };

@@ -18,10 +18,7 @@ use oxblade::{
 
 fn render(template: &str, limits: Limits, data: ValueMap<'_>) -> Error {
     Environment::builder(MemoryLoader::new())
-        .options(Options {
-            limits,
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(limits))
         .build()
         .render_str(template, data)
         .unwrap_err()
@@ -36,10 +33,7 @@ fn assert_limit(error: Error, kind: LimitKind, message: &str, span: Option<Span>
 
 #[test]
 fn output_limit_kind() {
-    let budget = RenderBudget::new(Limits {
-        output: 1,
-        ..Limits::default()
-    });
+    let budget = RenderBudget::new(Limits::default().with_output(1));
     assert_limit(
         budget.charge_output(2).unwrap_err(),
         LimitKind::Output,
@@ -52,10 +46,7 @@ fn output_limit_kind() {
 fn iterations_limit_kind() {
     let error = render(
         "@foreach(n in [1]){{ n }}@endforeach",
-        Limits {
-            iterations: 0,
-            ..Limits::default()
-        },
+        Limits::default().with_iterations(0),
         ValueMap::new(),
     );
     assert_eq!(error.kind, ErrorKind::Limit);
@@ -68,10 +59,7 @@ fn iterations_limit_kind() {
 
 #[test]
 fn expansion_limit_kind() {
-    let budget = RenderBudget::new(Limits {
-        expansion: 1,
-        ..Limits::default()
-    });
+    let budget = RenderBudget::new(Limits::default().with_expansion(1));
     assert_limit(
         budget.charge_expansion(2).unwrap_err(),
         LimitKind::Expansion,
@@ -94,13 +82,7 @@ fn work_limit_kind() {
 #[test]
 fn depth_limit_kind() {
     let env = Environment::builder(MemoryLoader::new().view("page", "@include('page')"))
-        .options(Options {
-            limits: Limits {
-                depth: 1,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_depth(1)))
         .build();
     assert_limit(
         env.render("page", ValueMap::new()).unwrap_err(),
@@ -250,10 +232,7 @@ fn nesting_depth_limit_kind() {
 fn dump_error(limits: Limits) -> Error {
     Environment::builder(MemoryLoader::new())
         .debug_directives(true)
-        .options(Options {
-            limits,
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(limits))
         .build()
         .render_str("@dump(123)", ValueMap::new())
         .unwrap_err()
@@ -262,10 +241,7 @@ fn dump_error(limits: Limits) -> Error {
 #[test]
 fn dump_value_allowance_limit_kind() {
     assert_limit(
-        dump_error(Limits {
-            expansion: 0,
-            ..Limits::default()
-        }),
+        dump_error(Limits::default().with_expansion(0)),
         LimitKind::Dump,
         "debug dump limit exceeded at <inline>:1:1",
         Some(Span::new(FileId(0), 0, 10)),
@@ -275,10 +251,7 @@ fn dump_value_allowance_limit_kind() {
 #[test]
 fn dump_byte_allowance_limit_kind() {
     assert_limit(
-        dump_error(Limits {
-            output: 2,
-            ..Limits::default()
-        }),
+        dump_error(Limits::default().with_output(2)),
         LimitKind::Dump,
         "debug dump limit exceeded at <inline>:1:1",
         Some(Span::new(FileId(0), 0, 10)),
@@ -299,14 +272,7 @@ fn pcre_limits_keep_their_forwarded_diagnostics() {
         )
     };
     let subject = "a".repeat(32);
-    let error = pcre_error(
-        "/a/",
-        &subject,
-        Limits {
-            output: 16,
-            ..Limits::default()
-        },
-    );
+    let error = pcre_error("/a/", &subject, Limits::default().with_output(16));
     assert_eq!(error.limit_kind(), Some(LimitKind::Work), "{error:?}");
     assert!(
         error

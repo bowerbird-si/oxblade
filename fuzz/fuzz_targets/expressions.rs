@@ -63,17 +63,13 @@ fuzz_target!(|data: &[u8]| {
                 values.insert(key.clone(), Value::Json(value));
             }
         }
-        let limits = Limits {
-            depth: 8,
-            output: 64 * 1024,
-            iterations: 2_000,
-            expansion: 2_000,
-        };
+        let limits = Limits::new()
+            .with_depth(8)
+            .with_output(64 * 1024)
+            .with_iterations(2_000)
+            .with_expansion(2_000);
         let engine = Environment::builder(One(format!("{{{{ {source} }}}}")))
-            .options(Options {
-                limits,
-                ..Options::default()
-            })
+            .options(Options::new().with_limits(limits))
             .build();
         if let Ok(output) = engine.render("main", values) {
             assert!(output.len() <= limits.output);

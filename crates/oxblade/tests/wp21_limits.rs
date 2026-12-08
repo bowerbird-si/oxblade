@@ -17,10 +17,7 @@ impl Loader for Template<'_> {
 
 fn render(template: &str, limits: Limits, values: ValueMap<'_>) -> Result<String> {
     Environment::builder(Template(template))
-        .options(Options {
-            limits,
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(limits))
         .build()
         .render("main", values)
 }
@@ -34,29 +31,20 @@ fn formatting_checks_the_byte_limit_at_the_call() {
         ("number_format(1234.5, 2, '·', ' ')", "1 234·50"),
     ] {
         let template = format!("{{{{ {call} }}}}");
-        let limits = Limits {
-            output: expected.len(),
-            ..Limits::default()
-        };
+        let limits = Limits::default().with_output(expected.len());
         assert_eq!(
             render(&template, limits, ValueMap::new()).unwrap(),
             expected
         );
 
-        let limits = Limits {
-            output: expected.len() - 1,
-            ..Limits::default()
-        };
+        let limits = Limits::default().with_output(expected.len() - 1);
         let error = render(&template, limits, ValueMap::new()).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Limit, "{call}: {error}");
         assert_eq!(error.span.unwrap().slice(&template), Some(call));
     }
 
     let template = "{{ php::sprintf('%.*f', 1000, 1.5) }}";
-    let limits = Limits {
-        output: 100,
-        ..Limits::default()
-    };
+    let limits = Limits::default().with_output(100);
     let error = render(template, limits, ValueMap::new()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
     assert_eq!(
@@ -71,15 +59,9 @@ fn flat_map_and_flatten_respect_the_configured_expansion() {
     for expression in ["data.flat_map(|_| data)", "data.map(|_| data).flatten()"] {
         let template = format!("{{{{ {expression}.len() }}}}");
         let values = || ValueMap::from([("data".into(), Value::Json(&data))]);
-        let limits = Limits {
-            expansion: 4,
-            ..Limits::default()
-        };
+        let limits = Limits::default().with_expansion(4);
         assert_eq!(render(&template, limits, values()).unwrap(), "4");
-        let limits = Limits {
-            expansion: 3,
-            ..Limits::default()
-        };
+        let limits = Limits::default().with_expansion(3);
         let error = render(&template, limits, values()).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Limit);
         assert_eq!(error.span.unwrap().slice(&template), Some(expression));
@@ -96,16 +78,10 @@ fn collection_and_php_traversals_use_configured_depth() {
         "php::json_encode(data)",
     ] {
         let template = format!("{{{{ {call} }}}}");
-        let limits = Limits {
-            depth: 1,
-            ..Limits::default()
-        };
+        let limits = Limits::default().with_depth(1);
         let error = render(&template, limits, values()).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Limit, "{call}: {error}");
-        let limits = Limits {
-            depth: 4,
-            ..Limits::default()
-        };
+        let limits = Limits::default().with_depth(4);
         assert!(render(&template, limits, values()).is_ok(), "{call}");
     }
 }

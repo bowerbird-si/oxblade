@@ -100,10 +100,7 @@ fn function_directives_receive_typed_values_request_and_output_budget() {
             })
             .unwrap()
     };
-    let request = RequestContext {
-        environment: "<dev>".into(),
-        ..RequestContext::default()
-    };
+    let request = RequestContext::default().with_environment("<dev>");
     let data = ValueMap::from([("title".into(), Value::string("&"))]);
     assert_eq!(
         builder()
@@ -114,13 +111,7 @@ fn function_directives_receive_typed_values_request_and_output_budget() {
     );
     assert_eq!(
         builder()
-            .options(Options {
-                limits: Limits {
-                    output: 5,
-                    ..Limits::default()
-                },
-                ..Options::default()
-            })
+            .options(Options::default().with_limits(Limits::default().with_output(5)))
             .build()
             .render_layers("test", [data], &request, None)
             .unwrap_err()

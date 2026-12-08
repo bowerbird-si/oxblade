@@ -96,10 +96,8 @@ impl RenderProduct {
 /// # #[allow(dead_code)]
 /// fn render_page() -> laravel::Result<RenderedView> {
 ///     // Run inside the Laravel application with Blade registered.
-///     let request = RequestContext {
-///         budget: Some(RenderBudget::new(Limits::default()).with_render_state(RenderState::new())),
-///         ..Default::default()
-///     };
+///     let request = RequestContext::default()
+///         .with_budget(RenderBudget::new(Limits::default()).with_render_state(RenderState::new()));
 ///     render_view_with_request(&view("dashboard", ()), &request)
 /// }
 /// ```

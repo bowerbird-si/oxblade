@@ -15,13 +15,10 @@ fn implicit_callback_can_install_legacy_child_limits() {
     let env = Environment::builder(MemoryLoader::new().view("parent", "@child()"))
         .directive_fn("child", move |_, _, cx| {
             assert!(cx.request().budget.is_none());
-            let request = RequestContext {
-                budget: Some(RenderBudget::new(Limits {
-                    output: 3,
-                    ..Limits::default()
-                })),
-                ..cx.request().clone()
-            };
+            let request = cx
+                .request()
+                .clone()
+                .with_budget(RenderBudget::new(Limits::default().with_output(3)));
             child
                 .render_layers("child", [ValueMap::new()], &request, None)
                 .map(|_| ())
@@ -97,13 +94,7 @@ fn string_precision_retains_legacy_output_ceiling() {
     let env = Environment::builder(
         MemoryLoader::new().view("page", "{{ php::sprintf('%.100s','Tea') }}"),
     )
-    .options(Options {
-        limits: Limits {
-            output: 32,
-            ..Limits::default()
-        },
-        ..Options::default()
-    })
+    .options(Options::default().with_limits(Limits::default().with_output(32)))
     .build();
     let error = env.render("page", ValueMap::new()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
@@ -133,13 +124,8 @@ fn string_precision_is_not_output_and_allocations_are_not_writes() {
         "Tea".repeat(1024)
     );
 
-    let request = RequestContext {
-        budget: Some(RenderBudget::new(Limits {
-            output: 32,
-            ..Limits::default()
-        })),
-        ..RequestContext::default()
-    };
+    let request =
+        RequestContext::default().with_budget(RenderBudget::new(Limits::default().with_output(32)));
     assert_eq!(
         env.render_layers("repeat", [ValueMap::new()], &request, None)
             .unwrap(),
@@ -203,13 +189,7 @@ fn differential_helper_table() {
     }
 
     fn bounded(output: usize) -> Options {
-        Options {
-            limits: Limits {
-                output,
-                ..Limits::default()
-            },
-            ..Options::default()
-        }
+        Options::default().with_limits(Limits::default().with_output(output))
     }
 
     let text = json!({
@@ -224,13 +204,7 @@ fn differential_helper_table() {
         .map(|index| (format!("key{index}"), json!(index)))
         .collect::<serde_json::Map<_, _>>();
     let map_data = json!({"small": {"one": 1}, "large": long_map});
-    let map_options = Options {
-        limits: Limits {
-            expansion: 210_000,
-            ..Limits::default()
-        },
-        ..Options::default()
-    };
+    let map_options = Options::default().with_limits(Limits::default().with_expansion(210_000));
     let env = Environment::builder(
         MemoryLoader::new()
             .view("map-size", "{{ small == large }}")
@@ -499,13 +473,10 @@ fn differential_helper_table() {
         "last": ["last"],
     });
     let malformed = json!({"ok": ["exists"], "wrong": 42});
-    let request = RequestContext {
-        errors: ValueMap::from([
-            ("default".into(), Value::Json(&bags)),
-            ("bad".into(), Value::Json(&malformed)),
-        ]),
-        ..RequestContext::default()
-    };
+    let request = RequestContext::default().with_errors(ValueMap::from([
+        ("default".into(), Value::Json(&bags)),
+        ("bad".into(), Value::Json(&malformed)),
+    ]));
     let env = Environment::builder(
         MemoryLoader::new()
             .view(

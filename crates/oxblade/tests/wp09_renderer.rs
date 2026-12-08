@@ -116,15 +116,15 @@ fn render_limits_apply_to_depth_output_iterations_and_expansion() {
             "@foreach(i in 0..1000000000){{ i }}@endforeach",
         ),
     ]))
-    .options(Options {
-        limits: Limits {
-            depth: 2,
-            iterations: 3,
-            output: 8,
-            expansion: 4,
-        },
-        ..Options::default()
-    })
+    .options(
+        Options::default().with_limits(
+            Limits::default()
+                .with_depth(2)
+                .with_iterations(3)
+                .with_output(8)
+                .with_expansion(4),
+        ),
+    )
     .build();
     for (name, reason) in [
         ("depth", "view render depth"),

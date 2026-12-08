@@ -103,10 +103,8 @@ fn switch_prefix_rejects_bare_unicode_space_but_accepts_it_in_a_comment() {
 fn form_directives_and_csrf_field_encode_attribute_values() {
     let views = [("view", "@csrf|{{ csrf_field() }}|@method('P<&\"')")];
     let engine = Environment::builder(Views(&views)).build();
-    let request = RequestContext {
-        session: ValueMap::from([("_token".into(), Value::string("t<&\""))]),
-        ..RequestContext::default()
-    };
+    let request = RequestContext::default()
+        .with_session(ValueMap::from([("_token".into(), Value::string("t<&\""))]));
     let field =
         r#"<input type="hidden" name="_token" value="t&lt;&amp;&quot;" autocomplete="off">"#;
     let method = r#"<input type="hidden" name="_method" value="P&lt;&amp;&quot;">"#;

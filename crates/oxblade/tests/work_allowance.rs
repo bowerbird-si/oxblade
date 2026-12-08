@@ -2,7 +2,8 @@
 
 use oxblade::{
     engine::{
-        Environment, Limits, RECOMMENDED_WORK_LIMIT, RenderBudget, RequestContext, SharedBudget,
+        DEFAULT_WORK_LIMIT, Environment, Limits, RECOMMENDED_WORK_LIMIT, RenderBudget,
+        RequestContext, SharedBudget, UNLIMITED_WORK_LIMIT,
     },
     error::{Error, ErrorKind, LimitKind},
     extend::PrefixComponentRender,
@@ -174,13 +175,14 @@ fn evaluation_cannot_hide_work_from_the_allowance() {
 }
 
 fn nested(request: &RequestContext<'_>) -> oxblade::error::Result<()> {
-    let request = RequestContext {
-        budget: request.budget.as_ref().map(|budget| {
+    let request = {
+        let mut __v = request.clone();
+        __v.budget = request.budget.as_ref().map(|budget| {
             budget
                 .with_work_limit(budget.remaining_work())
                 .with_work_limit(usize::MAX)
-        }),
-        ..request.clone()
+        });
+        __v
     };
     let env = Environment::builder(MemoryLoader::new().view("child", "{{ 1 }}{{ 2 }}")).build();
     env.render_layers("child", [ValueMap::new()], &request, None)?;
@@ -216,10 +218,7 @@ fn callbacks_inherit_implicit_and_explicit_work_ceilings() {
             work_error(name, env.render("page", ValueMap::new()).unwrap_err());
 
             let root = RenderBudget::new(Limits::default()).with_work_limit(limit + 10);
-            let request = RequestContext {
-                budget: Some(root.clone()),
-                ..Default::default()
-            };
+            let request = RequestContext::default().with_budget(root.clone());
             work_error(
                 name,
                 env.render_layers("page", [ValueMap::new()], &request, None)
@@ -240,10 +239,7 @@ fn sequential_roots_share_work_and_failed_debits_do_not_refund() {
     .build();
     let shared = SharedBudget::new(Limits::default()).with_work_limit(4);
     let render = |name, shared: &SharedBudget| {
-        let request = RequestContext {
-            budget: Some(RenderBudget::from_shared(shared)),
-            ..Default::default()
-        };
+        let request = RequestContext::default().with_budget(RenderBudget::from_shared(shared));
         env.render_layers(name, [ValueMap::new()], &request, None)
     };
     assert_eq!(render("one", &shared).unwrap(), "1");
@@ -271,10 +267,8 @@ fn borrowed_collection_metadata_is_constant_work() {
     assert_eq!(output.len(), 81_920);
     assert_eq!(output, "16384".repeat(16_384));
 
-    let request = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_work_limit(30)),
-        ..Default::default()
-    };
+    let request = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_work_limit(30));
     let data = ValueMap::from_iter([("rows".into(), Value::Json(&source["rows"]))]);
     assert_eq!(
         env.render_layers("metadata", [data], &request, None)
@@ -289,13 +283,10 @@ fn readonly_user_is_borrowed() {
     let env = Environment::builder(MemoryLoader::new().view("name", "{{ user.name }}".repeat(10)))
         .work_limit(250)
         .build();
-    let request = RequestContext {
-        user: Some(Value::Map(ValueMap::from_iter([
-            ("name".into(), Value::string("Tea")),
-            ("details".into(), owned),
-        ]))),
-        ..Default::default()
-    };
+    let request = RequestContext::default().with_user(Value::Map(ValueMap::from_iter([
+        ("name".into(), Value::string("Tea")),
+        ("details".into(), owned),
+    ])));
     assert_eq!(
         env.render_layers("name", [ValueMap::new()], &request, None)
             .unwrap(),
@@ -338,10 +329,8 @@ fn standalone_and_inline_regions_charge_one_dispatch() {
         )
         .unwrap()
         .build();
-    let request = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_work_limit(1)),
-        ..Default::default()
-    };
+    let request = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_work_limit(1));
     assert_eq!(
         env.render_layers("page", [ValueMap::new()], &request, None)
             .unwrap(),
@@ -372,10 +361,10 @@ fn ambient_work_cannot_be_bypassed_by_installing_an_explicit_budget() {
         .work_limit(3)
         .directive_fn("child", move |_, _, cx| {
             assert!(cx.request().budget.is_none());
-            let request = RequestContext {
-                budget: Some(RenderBudget::new(Limits::default()).with_work_limit(usize::MAX)),
-                ..cx.request().clone()
-            };
+            let request = cx
+                .request()
+                .clone()
+                .with_budget(RenderBudget::new(Limits::default()).with_work_limit(usize::MAX));
             child
                 .render_layers("child", [ValueMap::new()], &request, None)
                 .map(|_| ())
@@ -420,10 +409,8 @@ fn delegating_values_keep_work_limits() {
 #[test]
 fn error_bag_checks_do_not_collect_messages() {
     let source = json!({"email": vec!["invalid"; 50_000], "empty": []});
-    let request = RequestContext {
-        errors: ValueMap::from([("default".into(), Value::Json(&source))]),
-        ..Default::default()
-    };
+    let request = RequestContext::default()
+        .with_errors(ValueMap::from([("default".into(), Value::Json(&source))]));
     let env = Environment::builder(MemoryLoader::new()
         .view("check", "{{ errors.any() }}:{{ errors.has('email') }}:{{ errors.has('empty') }}:{{ errors.first('email') }}")
         .view("all", "{{ errors.all().len() }}"))
@@ -998,10 +985,7 @@ fn realistic_render_cost_is_within_recommended_margin() {
     let mut largest = 0;
     for (name, template, data, expected_bytes) in cases {
         let budget = RenderBudget::new(Limits::default()).with_work_limit(RECOMMENDED_WORK_LIMIT);
-        let request = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let request = RequestContext::default().with_budget(budget.clone());
         let fields = data
             .as_object()
             .unwrap()
@@ -1080,10 +1064,7 @@ fn words_report_fits_the_recommended_allowance() {
         .work_limit(RECOMMENDED_WORK_LIMIT)
         .build();
     let budget = RenderBudget::new(Limits::default()).with_work_limit(RECOMMENDED_WORK_LIMIT);
-    let request = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let request = RequestContext::default().with_budget(budget.clone());
     let fields = data
         .as_object()
         .unwrap()
@@ -1235,10 +1216,7 @@ fn wrap_work_tracks_inserted_separator_bytes_not_unused_separator_length() {
             let input = json!("|".repeat(size));
             let fields = ValueMap::from([("separator".into(), Value::Json(&input))]);
             let budget = RenderBudget::new(Limits::default()).with_work_limit(CAP);
-            let request = RequestContext {
-                budget: Some(budget.clone()),
-                ..Default::default()
-            };
+            let request = RequestContext::default().with_budget(budget.clone());
             env.render_layers("page", [fields], &request, None).unwrap();
             CAP - budget.remaining_work()
         };
@@ -1262,10 +1240,45 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
         "early_diff": format!("{}b{}", "a".repeat(5_000), "a".repeat(mib - 5_001)),
     });
 
-    // (a) Default unlimited work limit: pointer-eq makes 100,000 comparisons of a 1 MiB string
-    // finish promptly instead of spending ~380 seconds scanning 100 GiB byte-by-byte.
+    // (a) Default Limits (finite DEFAULT_WORK_LIMIT): issue #113's 100,000-iteration loop
+    // comparing a 1 MiB string stops well under a second with LimitKind::Work.
     let template = "@for(i in 0..100000)@if(s == s)@endif\n@endfor";
-    let unlimited = Environment::builder(MemoryLoader::new().view("page", template)).build();
+    let default_env = Environment::builder(MemoryLoader::new().view("page", template)).build();
+    let started = Instant::now();
+    let default_err = default_env.render_json("page", &source).unwrap_err();
+    let default_elapsed = started.elapsed();
+    work_error("default work limit (#113)", default_err.clone());
+    assert_eq!(default_err.limit_kind(), Some(LimitKind::Work));
+    assert!(
+        default_elapsed < Duration::from_millis(500),
+        "default work limit (#113) took {default_elapsed:?}"
+    );
+
+    // Distinct-allocation 1 MiB string comparison loop also stops well under a second
+    // under default Limits.
+    let distinct_loop = "@for(i in 0..100000)@if(s == t)@endif\n@endfor";
+    let default_distinct_env =
+        Environment::builder(MemoryLoader::new().view("page", distinct_loop)).build();
+    let started = Instant::now();
+    let distinct_default_err = default_distinct_env
+        .render_json("page", &source)
+        .unwrap_err();
+    let distinct_default_elapsed = started.elapsed();
+    work_error(
+        "default work limit distinct (#113)",
+        distinct_default_err.clone(),
+    );
+    assert_eq!(distinct_default_err.limit_kind(), Some(LimitKind::Work));
+    assert!(
+        distinct_default_elapsed < Duration::from_millis(500),
+        "default work limit distinct (#113) took {distinct_default_elapsed:?}"
+    );
+
+    // Explicit UNLIMITED_WORK_LIMIT: pointer-eq still makes 100,000 self-comparisons of a 1 MiB
+    // string finish promptly instead of scanning 100 GiB byte-by-byte.
+    let unlimited = Environment::builder(MemoryLoader::new().view("page", template))
+        .work_limit(UNLIMITED_WORK_LIMIT)
+        .build();
     let started = Instant::now();
     assert_eq!(unlimited.render_json("page", &source).unwrap(), "");
     let self_eq_elapsed = started.elapsed();
@@ -1274,8 +1287,9 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
         "100k self-comparisons of a 1 MiB string took {self_eq_elapsed:?}"
     );
 
-    // (b) Finite work limits (both 1 MiB and RECOMMENDED_WORK_LIMIT): pointer-eq still charges
-    // exact byte-weighted work and fails promptly with LimitKind::Work.
+    // (b) Explicit finite work limits (1 MiB, DEFAULT_WORK_LIMIT / RECOMMENDED_WORK_LIMIT):
+    // pointer-eq still charges exact byte-weighted work and fails promptly with LimitKind::Work.
+    assert_eq!(DEFAULT_WORK_LIMIT, RECOMMENDED_WORK_LIMIT);
     for (label, limit) in [
         ("1 MiB work limit", mib),
         ("recommended work limit", RECOMMENDED_WORK_LIMIT),
@@ -1298,7 +1312,9 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
     // promptly under a small or 1 MiB work limit, while preserving exact mismatch work accounting.
     let distinct_template = "@for(i in 0..200)@if(s == t)@endif\n@endfor";
     let unlimited_distinct =
-        Environment::builder(MemoryLoader::new().view("page", distinct_template)).build();
+        Environment::builder(MemoryLoader::new().view("page", distinct_template))
+            .work_limit(UNLIMITED_WORK_LIMIT)
+            .build();
     let started = Instant::now();
     assert_eq!(unlimited_distinct.render_json("page", &source).unwrap(), "");
     let distinct_elapsed = started.elapsed();
@@ -1347,10 +1363,7 @@ fn large_string_comparisons_use_pointer_eq_and_memcmp_with_exact_work_metering()
             Environment::builder(MemoryLoader::new().view("page", format!("{{{{ {expr} }}}}")))
                 .build();
         let budget = RenderBudget::new(Limits::default()).with_work_limit(2 * mib);
-        let request = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let request = RequestContext::default().with_budget(budget.clone());
         let fields = source
             .as_object()
             .unwrap()
@@ -1434,10 +1447,7 @@ fn keyed_tuple_loop_binding_and_borrowed_row_output_enforce_owned_depth_when_unl
     }
 
     // Unlimited budget: borrowed row_output on injected Value::List must still reject depth > 128.
-    let request = RequestContext {
-        user: Some(DeepEntries::nested_list(130)),
-        ..Default::default()
-    };
+    let request = RequestContext::default().with_user(DeepEntries::nested_list(130));
     let err = env
         .render_layers("borrowed_rows", [ValueMap::new()], &request, None)
         .unwrap_err();
@@ -1470,10 +1480,7 @@ fn text_work_compare_small_remaining_budget_on_1mib_strings() {
         // Measure overhead of evaluating `a` and `b` before string comparison by using a short mismatch.
         let short_source = json!({ "a": "x", "b": "y" });
         let probe = RenderBudget::new(Limits::default()).with_work_limit(1000);
-        let probe_req = RequestContext {
-            budget: Some(probe.clone()),
-            ..Default::default()
-        };
+        let probe_req = RequestContext::default().with_budget(probe.clone());
         let short_fields = short_source
             .as_object()
             .unwrap()
@@ -1489,10 +1496,7 @@ fn text_work_compare_small_remaining_budget_on_1mib_strings() {
         for extra in [0usize, 10] {
             let cap = setup_work.saturating_sub(5) + extra;
             let budget = RenderBudget::new(Limits::default()).with_work_limit(cap);
-            let request = RequestContext {
-                budget: Some(budget.clone()),
-                ..Default::default()
-            };
+            let request = RequestContext::default().with_budget(budget.clone());
             let fields = source
                 .as_object()
                 .unwrap()

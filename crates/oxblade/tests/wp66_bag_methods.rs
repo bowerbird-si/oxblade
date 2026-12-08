@@ -322,13 +322,8 @@ fn non_bags_cross_env_isolation_and_direct_object_method_never_leak_extensions()
             forwarded.insert("bag".into(), args[0].clone());
             let from_b = env_b_for_helper.render("tag", forwarded.clone())?;
             // Env B enforces B's active budget (not env_a's wide BagLimits on the live Bag).
-            let tight_b = RequestContext {
-                budget: Some(RenderBudget::new(Limits {
-                    output: 2,
-                    ..Limits::default()
-                })),
-                ..RequestContext::default()
-            };
+            let tight_b = RequestContext::default()
+                .with_budget(RenderBudget::new(Limits::default().with_output(2)));
             let limit_err = env_b_for_helper
                 .render_layers("render_it", [forwarded.clone()], &tight_b, None)
                 .unwrap_err();
@@ -431,20 +426,14 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
         &env,
         "has_k",
         data.clone(),
-        &RequestContext {
-            budget: Some(budget_ext.clone()),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(budget_ext.clone()),
     )
     .unwrap();
     render_req(
         &empty_env,
         "has_k",
         data.clone(),
-        &RequestContext {
-            budget: Some(budget_empty.clone()),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(budget_empty.clone()),
     )
     .unwrap();
     assert_eq!(
@@ -461,19 +450,13 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
         &empty_env,
         "missing_ext",
         data.clone(),
-        &RequestContext {
-            budget: Some(b_empty_miss.clone()),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(b_empty_miss.clone()),
     );
     let _ = render_req(
         &env,
         "missing_ext",
         data.clone(),
-        &RequestContext {
-            budget: Some(b_ext_miss.clone()),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(b_ext_miss.clone()),
     );
     assert_eq!(
         b_empty_miss.remaining_work() - b_ext_miss.remaining_work(),
@@ -487,10 +470,7 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
         &empty_env,
         "custom",
         data.clone(),
-        &RequestContext {
-            budget: Some(b_base.clone()),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(b_base.clone()),
     );
     let pre_probe_work = 10_000 - b_base.remaining_work();
 
@@ -501,10 +481,7 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
         &env,
         "custom",
         data.clone(),
-        &RequestContext {
-            budget: Some(b_starve_probe),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(b_starve_probe),
     )
     .unwrap_err();
     assert_eq!(
@@ -521,10 +498,7 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
         &env,
         "absent_same_len",
         data.clone(),
-        &RequestContext {
-            budget: Some(b_starve_miss),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(b_starve_miss),
     )
     .unwrap_err();
     assert_eq!(
@@ -540,10 +514,7 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
         &env,
         "custom",
         data.clone(),
-        &RequestContext {
-            budget: Some(b_starve_dispatch),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(b_starve_dispatch),
     )
     .unwrap_err();
     assert_eq!(
@@ -554,18 +525,12 @@ fn work_accounting_probe_dispatch_and_render_entry_bounds() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     // Output limit enforced in render_entry.
-    let tight_output = RenderBudget::new(Limits {
-        output: 4,
-        ..Limits::default()
-    });
+    let tight_output = RenderBudget::new(Limits::default().with_output(4));
     let err = render_req(
         &env,
         "custom",
         data,
-        &RequestContext {
-            budget: Some(tight_output),
-            ..RequestContext::default()
-        },
+        &RequestContext::default().with_budget(tight_output),
     )
     .unwrap_err();
     assert_eq!(
@@ -834,13 +799,8 @@ fn runtime_validates_args_trust_semantics_and_render_entry_edge_cases() {
         .render_layers(
             "p",
             [data.clone()],
-            &RequestContext {
-                budget: Some(RenderBudget::new(Limits {
-                    output: 12,
-                    ..Limits::default()
-                })),
-                ..RequestContext::default()
-            },
+            &RequestContext::default()
+                .with_budget(RenderBudget::new(Limits::default().with_output(12))),
             None,
         )
         .unwrap_err();
@@ -867,10 +827,7 @@ fn runtime_validates_args_trust_semantics_and_render_entry_edge_cases() {
             .render_layers(
                 "d",
                 [data.clone()],
-                &RequestContext {
-                    budget: Some(deep_budget.clone()),
-                    ..RequestContext::default()
-                },
+                &RequestContext::default().with_budget(deep_budget.clone()),
                 None,
             )
             .is_err()

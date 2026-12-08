@@ -69,7 +69,8 @@ const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
     (
         ENGINE,
         "request_context",
-        "caaa17dd8155b06605030d28d5c7ddf469faa47e431074ddb552d7a99b79bfc3",
+        // Audited: unchanged request-context field population after making RequestContext #[non_exhaustive].
+        "e977870f2ba03cbcf8eba94ad8e1aed0515463dd106a57dda0af10a4bfd48df3",
     ),
     (
         ENGINE,

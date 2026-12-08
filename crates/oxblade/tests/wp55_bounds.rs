@@ -27,13 +27,7 @@ fn numeric_string_ranges_still_respect_render_limits() {
     let mut views = MemoryLoader::new();
     views.insert("test", "@for(i in 0..rows){{ i }}@endfor");
     let env = Environment::builder(views)
-        .options(Options {
-            limits: Limits {
-                iterations: 3,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_iterations(3)))
         .build();
     let error = env
         .render_json("test", &serde_json::json!({"rows": "3.1"}))
@@ -74,13 +68,7 @@ fn php_array_search_bounds_nested_and_combined_entries() {
         let mut views = MemoryLoader::new();
         views.insert("test", "{{ php::array_search(needle, haystack) }}");
         let env = Environment::builder(views)
-            .options(Options {
-                limits: Limits {
-                    expansion: 4,
-                    ..Limits::default()
-                },
-                ..Options::default()
-            })
+            .options(Options::default().with_limits(Limits::default().with_expansion(4)))
             .build();
         let err = env.render_json("test", &data).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Limit, "{err}");

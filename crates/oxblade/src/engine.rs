@@ -36,7 +36,8 @@ use crate::render::components::{
 pub use crate::render::stacks::RenderState;
 
 /// Per-render resource limits.
-#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Maximum nested view renders, including the entry view, and depth cap for built-in traversal.
     pub depth: usize,
@@ -46,24 +47,78 @@ pub struct Limits {
     pub iterations: usize,
     /// Maximum items in an expanded collection.
     pub expansion: usize,
+    /// Maximum evaluation work units across the render.
+    ///
+    /// Defaults to [`DEFAULT_WORK_LIMIT`]. Set to [`UNLIMITED_WORK_LIMIT`] (`usize::MAX`)
+    /// to disable the evaluation work ceiling.
+    pub work: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Limits {
+    /// Returns the default per-render resource limits.
+    pub const fn new() -> Self {
         Self {
             depth: 64,
             output: 8 * 1024 * 1024,
             iterations: 100_000,
             expansion: 100_000,
+            work: DEFAULT_WORK_LIMIT,
         }
+    }
+
+    /// Sets [`Limits::depth`].
+    pub const fn with_depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Sets [`Limits::output`].
+    pub const fn with_output(mut self, output: usize) -> Self {
+        self.output = output;
+        self
+    }
+
+    /// Sets [`Limits::iterations`].
+    pub const fn with_iterations(mut self, iterations: usize) -> Self {
+        self.iterations = iterations;
+        self
+    }
+
+    /// Sets [`Limits::expansion`].
+    pub const fn with_expansion(mut self, expansion: usize) -> Self {
+        self.expansion = expansion;
+        self
+    }
+
+    /// Sets [`Limits::work`].
+    pub const fn with_work(mut self, work: usize) -> Self {
+        self.work = work;
+        self
+    }
+
+    /// Disables the evaluation work limit by setting [`Limits::work`] to [`UNLIMITED_WORK_LIMIT`].
+    pub const fn unlimited_work(mut self) -> Self {
+        self.work = UNLIMITED_WORK_LIMIT;
+        self
     }
 }
 
-/// An unlimited evaluation allowance, the default in 0.3.x.
-pub const DEFAULT_WORK_LIMIT: usize = usize::MAX;
+/// Unlimited evaluation work allowance (`usize::MAX`).
+pub const UNLIMITED_WORK_LIMIT: usize = usize::MAX;
 
-/// Recommended opt-in evaluation allowance for untrusted or semi-trusted data.
-pub const RECOMMENDED_WORK_LIMIT: usize = 1 << 30;
+/// Default corpus-calibrated evaluation work allowance (1,073,741,824 units).
+pub const DEFAULT_WORK_LIMIT: usize = 1 << 30;
+
+/// Recommended evaluation allowance for untrusted or semi-trusted data.
+///
+/// Since 0.4.0, this equals [`DEFAULT_WORK_LIMIT`].
+pub const RECOMMENDED_WORK_LIMIT: usize = DEFAULT_WORK_LIMIT;
 
 // Derive shared floors from a committed balance, not a tentative deduction
 // that a multi-pool charge might roll back. Ordinary single-pool debits are
@@ -100,16 +155,17 @@ struct SharedCounters {
 impl SharedBudget {
     /// Starts a new shared allowance with the supplied limits.
     pub fn new(limits: Limits) -> Self {
+        let finite = limits.work < UNLIMITED_WORK_LIMIT;
         Self(
             Arc::new(SharedCounters {
                 limits,
                 output: AtomicUsize::new(limits.output),
                 iterations: AtomicUsize::new(limits.iterations),
                 expansion: AtomicUsize::new(limits.expansion),
-                work: AtomicUsize::new(DEFAULT_WORK_LIMIT),
-                has_work_limit: AtomicBool::new(false),
+                work: AtomicUsize::new(limits.work),
+                has_work_limit: AtomicBool::new(finite),
             }),
-            None,
+            finite.then_some(0),
         )
     }
 
@@ -118,7 +174,7 @@ impl SharedBudget {
     /// The absolute ceiling is inherited by clones and local roots. It does not reserve
     /// work or increase the allowance, even if the pool is already exhausted.
     pub fn with_work_limit(&self, work: usize) -> Self {
-        if work == DEFAULT_WORK_LIMIT {
+        if work == UNLIMITED_WORK_LIMIT {
             return self.clone();
         }
         let _transaction = shared_work_transaction();
@@ -221,6 +277,7 @@ impl WorkMeter {
         match self {
             Self::Single(counter) => {
                 !counter.work_tracked.get()
+                    && counter.limits.work == UNLIMITED_WORK_LIMIT
                     && counter.shared.as_ref().is_none_or(|shared| {
                         shared.1.is_none() && !shared.0.has_work_limit.load(Acquire)
                     })
@@ -228,6 +285,7 @@ impl WorkMeter {
             Self::Custom(counters) => counters.iter().all(|counter| {
                 counter.floor.is_none()
                     && !counter.local.work_tracked.get()
+                    && counter.local.limits.work == UNLIMITED_WORK_LIMIT
                     && counter.shared.as_ref().is_none_or(|shared| {
                         shared.1.is_none() && !shared.0.has_work_limit.load(Acquire)
                     })
@@ -239,7 +297,7 @@ impl WorkMeter {
         match self {
             Self::Single(counter) => vec![WorkCounter {
                 local: Rc::clone(counter),
-                floor: None,
+                floor: (counter.limits.work < UNLIMITED_WORK_LIMIT).then_some(0),
                 shared: counter.shared.clone(),
             }],
             Self::Custom(counters) => counters.to_vec(),
@@ -249,12 +307,17 @@ impl WorkMeter {
     fn narrow(&self, allowance: usize) -> Self {
         // A shared balance can recover after a rejected charge. Only a
         // permanent local bound can make this narrowing unnecessary.
-        if allowance == DEFAULT_WORK_LIMIT {
+        if allowance == UNLIMITED_WORK_LIMIT {
             return self.clone();
         }
         match self {
             Self::Single(counter) => {
                 counter.work_tracked.set(true);
+                if counter.limits.work < UNLIMITED_WORK_LIMIT
+                    && allowance >= counter.work_remaining.get()
+                {
+                    return self.clone();
+                }
                 let floor = counter.work_remaining.get().saturating_sub(allowance);
                 Self::Custom(Rc::from([WorkCounter {
                     local: Rc::clone(counter),
@@ -286,18 +349,22 @@ impl WorkMeter {
 
     fn remaining(&self) -> usize {
         match self {
-            Self::Single(counter) => counter
-                .shared
-                .as_ref()
-                .map_or(DEFAULT_WORK_LIMIT, |shared| {
-                    shared.1.map_or(DEFAULT_WORK_LIMIT, |floor| {
-                        shared.0.work.load(Relaxed).saturating_sub(floor)
+            Self::Single(counter) => {
+                let local = if counter.limits.work < UNLIMITED_WORK_LIMIT {
+                    counter.work_remaining.get()
+                } else {
+                    UNLIMITED_WORK_LIMIT
+                };
+                counter.shared.as_ref().map_or(local, |shared| {
+                    shared.1.map_or(local, |floor| {
+                        local.min(shared.0.work.load(Relaxed).saturating_sub(floor))
                     })
-                }),
+                })
+            }
             Self::Custom(counters) => counters
                 .iter()
                 .map(|counter| {
-                    let local = counter.floor.map_or(DEFAULT_WORK_LIMIT, |floor| {
+                    let local = counter.floor.map_or(UNLIMITED_WORK_LIMIT, |floor| {
                         counter.local.work_remaining.get().saturating_sub(floor)
                     });
                     counter.shared.as_ref().map_or(local, |shared| {
@@ -358,6 +425,14 @@ impl WorkMeter {
         }
         match self {
             Self::Single(counter) if counter.shared.is_none() => {
+                if counter.limits.work < UNLIMITED_WORK_LIMIT {
+                    let left = counter.work_remaining.get();
+                    let Some(next) = left.checked_sub(amount) else {
+                        return Err(LimitDiagnostic::Work.error(None));
+                    };
+                    counter.work_remaining.set(next);
+                    return Ok(());
+                }
                 if !counter.work_tracked.get() {
                     return Ok(());
                 }
@@ -400,6 +475,11 @@ impl WorkMeter {
         let error = || LimitDiagnostic::Work.error(None);
         match self {
             Self::Single(counter) => {
+                if counter.limits.work < UNLIMITED_WORK_LIMIT
+                    && amount > counter.work_remaining.get()
+                {
+                    return Err(error());
+                }
                 if let Some(shared) = &counter.shared {
                     if let Some(floor) = shared.1 {
                         if shared
@@ -522,8 +602,8 @@ impl RenderBudget {
             expansion: Cell::new(limits.expansion),
             depth: Cell::new(0),
             shared,
-            work_remaining: Cell::new(DEFAULT_WORK_LIMIT),
-            work_tracked: Cell::new(false),
+            work_remaining: Cell::new(limits.work),
+            work_tracked: Cell::new(limits.work < UNLIMITED_WORK_LIMIT),
         });
         Self {
             work: WorkMeter::Single(Rc::clone(&counters)),
@@ -612,11 +692,12 @@ impl RenderBudget {
 
     pub(crate) fn constrained(&self, limits: Limits) -> Option<Self> {
         let inherited = self.limits();
-        if limits.depth >= inherited.depth
-            && limits.output >= inherited.output
-            && limits.iterations >= inherited.iterations
-            && limits.expansion >= inherited.expansion
-        {
+        let structural_narrowed = limits.depth < inherited.depth
+            || limits.output < inherited.output
+            || limits.iterations < inherited.iterations
+            || limits.expansion < inherited.expansion;
+        let work_narrowed = limits.work < inherited.work;
+        if !structural_narrowed && !work_narrowed {
             return None;
         }
         let ceiling = BudgetCeiling {
@@ -625,6 +706,7 @@ impl RenderBudget {
                 output: inherited.output.min(limits.output),
                 iterations: inherited.iterations.min(limits.iterations),
                 expansion: inherited.expansion.min(limits.expansion),
+                work: inherited.work.min(limits.work),
             },
             output_floor: self
                 .output_floor()
@@ -642,10 +724,16 @@ impl RenderBudget {
                     .saturating_sub(limits.expansion),
             ),
         };
+        let work = if work_narrowed {
+            self.work.narrow(limits.work)
+        } else {
+            self.work.clone()
+        };
         Some(Self {
             counters: Rc::clone(&self.counters),
             extensions: Rc::clone(&self.extensions),
             ceiling: Some(Rc::new(ceiling)),
+            work,
             ..self.clone()
         })
     }
@@ -662,7 +750,7 @@ impl RenderBudget {
     }
 
     /// Returns work still available to this handle, as a snapshot rather than a reservation.
-    /// An unrestricted handle reports [DEFAULT_WORK_LIMIT].
+    /// An unrestricted handle reports [UNLIMITED_WORK_LIMIT].
     pub fn remaining_work(&self) -> usize {
         self.work.remaining()
     }
@@ -696,6 +784,7 @@ impl RenderBudget {
                     output: current.limits.output.min(charged.limits.output),
                     iterations: current.limits.iterations.min(charged.limits.iterations),
                     expansion: current.limits.expansion.min(charged.limits.expansion),
+                    work: current.limits.work.min(charged.limits.work),
                 },
                 output_floor: current.output_floor.max(charged.output_floor),
                 iteration_floor: current.iteration_floor.max(charged.iteration_floor),
@@ -858,7 +947,8 @@ impl Drop for ViewDepth {
 }
 
 /// Options shared by renders from one environment.
-#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// Whether escaped echoes encode existing HTML entities again.
     pub double_encode: bool,
@@ -868,14 +958,34 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Options {
+    /// Returns the default rendering options.
+    pub const fn new() -> Self {
         Self {
             double_encode: true,
-            limits: Limits::default(),
+            limits: Limits::new(),
         }
+    }
+
+    /// Sets [`Options::double_encode`].
+    pub const fn with_double_encode(mut self, double_encode: bool) -> Self {
+        self.double_encode = double_encode;
+        self
+    }
+
+    /// Sets [`Options::limits`].
+    pub const fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
     }
 }
 
 /// Request state supplied explicitly by the caller.
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct RequestContext<'a> {
     /// An optional response budget shared by render calls and their finalizers.
@@ -898,62 +1008,82 @@ pub struct RequestContext<'a> {
     pub user: Option<Value<'a>>,
     /// Explicit results of application ability checks.
     pub abilities: indexmap::IndexMap<String, bool>,
-}
-
-// Keep the exhaustive RequestContext literal API for 0.3.x. Only callers
-// preparing or running a selected Laravel render use this carrier.
-const CONTEXT_ATTACHMENTS: &str = "\0oxblade:context-attachments";
-
-#[derive(Clone, Debug, Default)]
-struct ContextAttachments(RequestExtensions);
-
-impl crate::value::Object<'_> for ContextAttachments {
-    fn type_name(&self) -> &'static str {
-        "host context attachments"
-    }
-
-    fn as_any(&self) -> Option<&dyn Any> {
-        Some(self)
-    }
+    context_attachments: Option<Rc<RequestExtensions>>,
 }
 
 impl<'a> RequestContext<'a> {
-    fn context_attachments(&self) -> Result<Option<&ContextAttachments>> {
-        match self.context.get(CONTEXT_ATTACHMENTS) {
-            None => Ok(None),
-            Some(Value::Object(object)) => object
-                .as_any()
-                .and_then(|object| object.downcast_ref())
-                .map(Some)
-                .ok_or_else(context_attachment_collision),
-            Some(_) => Err(context_attachment_collision()),
-        }
+    /// Returns the default request context (`"production"` environment, empty maps).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets [`RequestContext::budget`].
+    pub fn with_budget(mut self, budget: RenderBudget) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    /// Sets [`RequestContext::environment`].
+    pub fn with_environment(mut self, environment: impl Into<String>) -> Self {
+        self.environment = environment.into();
+        self
+    }
+
+    /// Sets [`RequestContext::locale`].
+    pub fn with_locale(mut self, locale: impl Into<String>) -> Self {
+        self.locale = Some(locale.into());
+        self
+    }
+
+    /// Sets [`RequestContext::session`].
+    pub fn with_session(mut self, session: ValueMap<'a>) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// Sets [`RequestContext::old_input`].
+    pub fn with_old_input(mut self, old_input: ValueMap<'a>) -> Self {
+        self.old_input = old_input;
+        self
+    }
+
+    /// Sets [`RequestContext::context`].
+    pub fn with_context(mut self, context: ValueMap<'a>) -> Self {
+        self.context = context;
+        self
+    }
+
+    /// Sets [`RequestContext::errors`].
+    pub fn with_errors(mut self, errors: ValueMap<'a>) -> Self {
+        self.errors = errors;
+        self
+    }
+
+    /// Sets [`RequestContext::user`].
+    pub fn with_user(mut self, user: Value<'a>) -> Self {
+        self.user = Some(user);
+        self
+    }
+
+    /// Sets [`RequestContext::abilities`].
+    pub fn with_abilities(mut self, abilities: indexmap::IndexMap<String, bool>) -> Self {
+        self.abilities = abilities;
+        self
     }
 
     /// Attaches host-only data for a selected render independently of its budget.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if an application value already occupies the reserved
-    /// context key `"\0oxblade:context-attachments"`.
-    pub fn with_context_attachment<T: 'static>(mut self, value: T) -> Result<Self> {
-        let mut attachments = self.context_attachments()?.cloned().unwrap_or_default();
-        attachments.0.insert(TypeId::of::<T>(), Rc::new(value));
-        self.context
-            .insert(CONTEXT_ATTACHMENTS.into(), Value::object(attachments));
-        Ok(self)
+    pub fn with_context_attachment<T: 'static>(mut self, value: T) -> Self {
+        let attachments = self.context_attachments.get_or_insert_with(Rc::default);
+        Rc::make_mut(attachments).insert(TypeId::of::<T>(), Rc::new(value));
+        self
     }
 
     /// Reads host-only data for a selected render by its type.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if an application value occupies the reserved context key.
-    pub fn context_attachment<T: 'static>(&self) -> Result<Option<&T>> {
-        Ok(self
-            .context_attachments()?
-            .and_then(|attachments| attachments.0.get(&TypeId::of::<T>()))
-            .and_then(|value| value.downcast_ref()))
+    pub fn context_attachment<T: 'static>(&self) -> Option<&T> {
+        self.context_attachments
+            .as_ref()?
+            .get(&TypeId::of::<T>())?
+            .downcast_ref()
     }
 
     /// Returns the attached render state, or `None` to keep all captures render-local.
@@ -1011,16 +1141,9 @@ impl<'a> RequestContext<'a> {
             errors: bounded(&self.errors),
             user: self.user.as_ref().map(Value::clone_with_depth_bound),
             abilities: self.abilities.clone(),
+            context_attachments: self.context_attachments.clone(),
         })
     }
-}
-
-fn context_attachment_collision() -> crate::error::Error {
-    crate::error::Error::new(
-        crate::error::ErrorKind::Render,
-        format!("application context value collides with reserved key {CONTEXT_ATTACHMENTS:?}"),
-        None,
-    )
 }
 
 impl Default for RequestContext<'_> {
@@ -1035,6 +1158,7 @@ impl Default for RequestContext<'_> {
             errors: Default::default(),
             user: None,
             abilities: Default::default(),
+            context_attachments: None,
         }
     }
 }
@@ -1045,7 +1169,6 @@ pub struct Environment<L> {
     pub(crate) loader: L,
     programs: programs::Programs,
     pub(crate) options: Options,
-    work_limit: usize,
     pub(crate) plain_text: bool,
     pub(crate) debug_directives: bool,
     shared_layers: Option<usize>,
@@ -1071,7 +1194,6 @@ impl<L: Loader> Environment<L> {
             region_identity: Default::default(),
             programs: Default::default(),
             options: Options::default(),
-            work_limit: DEFAULT_WORK_LIMIT,
             plain_text: false,
             debug_directives: false,
             shared_layers: None,
@@ -1151,7 +1273,7 @@ impl<L: Loader> Environment<L> {
         };
         budget
             .inherit_work(inherited.is_some())
-            .with_work_limit(self.work_limit)
+            .with_work_limit(self.options.limits.work)
     }
 
     pub(crate) fn prepare_budget(
@@ -1167,7 +1289,7 @@ impl<L: Loader> Environment<L> {
         let budget = narrowed
             .unwrap_or(base)
             .inherit_work(inherited.is_some())
-            .with_work_limit(self.work_limit);
+            .with_work_limit(self.options.limits.work);
         (budget, constrained)
     }
 
@@ -1447,11 +1569,11 @@ impl<L: Loader> EnvironmentBuilder<L> {
 
     /// Caps evaluation work for this environment without widening any inherited budget.
     ///
-    /// Evaluation work is unlimited by default in 0.3.x. See [RECOMMENDED_WORK_LIMIT]
-    /// for a starting point. Work counts engine operations, not wall-clock time or the
-    /// cost of application callbacks.
+    /// Evaluation work defaults to [`DEFAULT_WORK_LIMIT`]. Pass [`UNLIMITED_WORK_LIMIT`]
+    /// (`usize::MAX`) to disable the evaluation work ceiling. Work counts engine operations,
+    /// not wall-clock time or the cost of application callbacks.
     pub fn work_limit(mut self, work: usize) -> Self {
-        self.0.work_limit = work;
+        self.0.options.limits.work = work;
         self
     }
 
@@ -1490,6 +1612,7 @@ impl<L: Loader> EnvironmentBuilder<L> {
         limits.output = limits.output.min(ceiling.output);
         limits.iterations = limits.iterations.min(ceiling.iterations);
         limits.expansion = limits.expansion.min(ceiling.expansion);
+        limits.work = limits.work.min(ceiling.work);
         self
     }
 
@@ -1901,7 +2024,7 @@ mod work_meter_tests {
 
     #[test]
     fn unrestricted_work_is_recorded_but_does_not_exhaust() {
-        let limits = Limits::default();
+        let limits = Limits::default().unlimited_work();
         let shared = SharedBudget::new(limits);
         let root = RenderBudget::from_shared(&shared);
         let local = RenderBudget::new(limits);
@@ -1919,6 +2042,41 @@ mod work_meter_tests {
         }
         assert!(capped_root.charge_work(1).is_err());
         assert!(capped_local.charge_work(1).is_err());
+    }
+
+    #[test]
+    fn default_limits_have_finite_work_ceiling_without_widening() {
+        let limits = Limits::default();
+        assert_eq!(limits.work, DEFAULT_WORK_LIMIT);
+        let local = RenderBudget::new(limits);
+        assert_eq!(local.remaining_work(), DEFAULT_WORK_LIMIT);
+        assert_eq!(
+            local.with_work_limit(UNLIMITED_WORK_LIMIT).remaining_work(),
+            DEFAULT_WORK_LIMIT
+        );
+        let narrowed = local.with_work_limit(10);
+        assert_eq!(narrowed.remaining_work(), 10);
+        assert_eq!(
+            narrowed.with_ceiling(Limits::default()).remaining_work(),
+            10
+        );
+
+        let shared = SharedBudget::new(Limits::default().with_work(12));
+        let root = RenderBudget::from_shared(&shared);
+        assert_eq!(root.remaining_work(), 12);
+        root.charge_work(5).unwrap();
+        assert_eq!(root.remaining_work(), 7);
+        assert!(root.charge_work(8).is_err());
+        assert_eq!(root.remaining_work(), 7);
+        assert_eq!(
+            shared
+                .with_work_limit(UNLIMITED_WORK_LIMIT)
+                .with_work_limit(100)
+                .0
+                .work
+                .load(Relaxed),
+            7
+        );
     }
 
     #[test]

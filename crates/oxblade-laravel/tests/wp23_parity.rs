@@ -469,14 +469,10 @@ async fn repeated_collections_and_trusted_fallback_respect_engine_limits() {
         .for_testing(root.path())
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
-                BladeEngine::new().options(Options {
-                    limits: Limits {
-                        expansion: 2,
-                        output: 16,
-                        ..Limits::default()
-                    },
-                    ..Options::default()
-                })
+                BladeEngine::new().options(
+                    Options::default()
+                        .with_limits(Limits::default().with_expansion(2).with_output(16)),
+                )
             }));
         })
         .create();
@@ -529,13 +525,8 @@ async fn trusted_fallback_keeps_the_legacy_adapter_output_ceiling() {
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
                 BladeEngine::new().extend(|builder| {
-                    builder.options(Options {
-                        limits: Limits {
-                            output: 3,
-                            ..Limits::default()
-                        },
-                        ..Options::default()
-                    })
+                    builder
+                        .options(Options::default().with_limits(Limits::default().with_output(3)))
                 })
             }));
         })

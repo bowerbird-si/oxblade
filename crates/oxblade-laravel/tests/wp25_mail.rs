@@ -161,13 +161,8 @@ async fn css_inlining_spends_the_remaining_mail_render_budget() {
         .for_testing(root.path())
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
-                BladeEngine::new().options(Options {
-                    limits: Limits {
-                        output: 1_000,
-                        ..Limits::default()
-                    },
-                    ..Options::default()
-                })
+                BladeEngine::new()
+                    .options(Options::default().with_limits(Limits::default().with_output(1_000)))
             }));
         })
         .create();
@@ -224,13 +219,9 @@ async fn ordinary_mail_keeps_legacy_output_with_extension_ceiling() {
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
                 BladeEngine::new().extend(|builder| {
-                    builder.options(Options {
-                        limits: Limits {
-                            output: 1_000,
-                            ..Limits::default()
-                        },
-                        ..Options::default()
-                    })
+                    builder.options(
+                        Options::default().with_limits(Limits::default().with_output(1_000)),
+                    )
                 })
             }));
         })
@@ -286,26 +277,16 @@ async fn mail_finalization_respects_a_tighter_extension_ceiling_with_shared_budg
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
                 BladeEngine::new().extend(|builder| {
-                    builder.options(Options {
-                        limits: Limits {
-                            output: CEILING,
-                            ..Limits::default()
-                        },
-                        ..Options::default()
-                    })
+                    builder.options(
+                        Options::default().with_limits(Limits::default().with_output(CEILING)),
+                    )
                 })
             }));
         })
         .create();
     app.scope(async || {
-        let shared = SharedBudget::new(Limits {
-            output: ALLOWANCE,
-            ..Limits::default()
-        });
-        let mut request = RequestContext {
-            budget: Some(RenderBudget::from_shared(&shared)),
-            ..Default::default()
-        };
+        let shared = SharedBudget::new(Limits::default().with_output(ALLOWANCE));
+        let mut request = RequestContext::default().with_budget(RenderBudget::from_shared(&shared));
         let minimal = view("message", ()).with_html("__oxblade_mail_theme", Html::raw(""));
         assert!(render_view_with_request(&minimal, &request).is_ok());
 

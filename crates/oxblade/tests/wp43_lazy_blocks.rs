@@ -27,18 +27,12 @@ fn cache_hit_skips_all_effects_and_body_budget() {
         "@stack('unwanted')",
         "@once('key'){{ 'once' }}@endonce"
     );
-    let limits = Limits {
-        // Only the callback's output and the later @once key and output fit.
-        output: "hitkeyonce".len(),
-        expansion: 1,
-        iterations: 0,
-        ..Limits::default()
-    };
+    let limits = Limits::default()
+        .with_output("hitkeyonce".len())
+        .with_expansion(1)
+        .with_iterations(0);
     let env = Environment::builder(MemoryLoader::new().view("page", source))
-        .options(Options {
-            limits,
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(limits))
         .component_prefix("probe", move |_, _, _, _| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(PrefixComponentRender::Direct)
@@ -50,10 +44,7 @@ fn cache_hit_skips_all_effects_and_body_budget() {
         .unwrap()
         .build();
     let budget = RenderBudget::new(limits);
-    let request = RequestContext {
-        budget: Some(budget.clone()),
-        ..RequestContext::default()
-    };
+    let request = RequestContext::default().with_budget(budget.clone());
     assert_eq!(
         env.render_layers("page", [Default::default()], &request, None)
             .unwrap(),
@@ -115,14 +106,8 @@ fn caught_section_merge_errors_preserve_the_section_and_budget_charges() {
             })
             .unwrap()
             .build();
-        let budget = RenderBudget::new(Limits {
-            output: limit,
-            ..Limits::default()
-        });
-        let request = RequestContext {
-            budget: Some(budget.clone()),
-            ..RequestContext::default()
-        };
+        let budget = RenderBudget::new(Limits::default().with_output(limit));
+        let request = RequestContext::default().with_budget(budget.clone());
         assert_eq!(
             env.render_layers("page", [Default::default()], &request, None)
                 .unwrap(),
@@ -384,10 +369,8 @@ fn repeated_unchanged_forwards_preserve_and_charge_for_parent_markers() {
             .unwrap()
             .build();
         for view in ["eager", "lazy"] {
-            let request = RequestContext {
-                budget: Some(RenderBudget::new(Limits::default())),
-                ..RequestContext::default()
-            };
+            let request =
+                RequestContext::default().with_budget(RenderBudget::new(Limits::default()));
             assert_eq!(
                 env.render_layers(view, [Default::default()], &request, None)
                     .unwrap(),
@@ -501,14 +484,8 @@ fn eager_and_lazy_blocks_can_discard_or_transform_a_body_with_parent() {
 #[test]
 fn first_original_forward_reuses_capture_charge_but_other_writes_do_not() {
     let render = |limit, template| {
-        let limits = Limits {
-            output: limit,
-            ..Limits::default()
-        };
-        let request = RequestContext {
-            budget: Some(RenderBudget::new(limits)),
-            ..RequestContext::default()
-        };
+        let limits = Limits::default().with_output(limit);
+        let request = RequestContext::default().with_budget(RenderBudget::new(limits));
         let env = Environment::builder(MemoryLoader::new().view("page", template))
             .block_directive_fn_lazy("lazy", "endlazy", |args, body, out, cx| {
                 let mode = args.values().first().map(|_| args.integer(0)).transpose()?;
@@ -557,10 +534,7 @@ fn first_original_forward_reuses_capture_charge_but_other_writes_do_not() {
 #[test]
 fn rendered_body_charges_iterations_and_collection_expansion() {
     let render = |limits, open| {
-        let request = RequestContext {
-            budget: Some(RenderBudget::new(limits)),
-            ..RequestContext::default()
-        };
+        let request = RequestContext::default().with_budget(RenderBudget::new(limits));
         let view = format!("@lazy({open})@foreach(n in [1, 2]){{{{ n }}}}@endforeach\n@endlazy");
         Environment::builder(MemoryLoader::new().view("page", view))
             .block_directive_fn_lazy("lazy", "endlazy", |args, body, out, _| {
@@ -574,20 +548,8 @@ fn rendered_body_charges_iterations_and_collection_expansion() {
             .render_layers("page", [Default::default()], &request, None)
     };
     for (limits, message) in [
-        (
-            Limits {
-                iterations: 1,
-                ..Limits::default()
-            },
-            "loop iteration",
-        ),
-        (
-            Limits {
-                expansion: 1,
-                ..Limits::default()
-            },
-            "collection expansion",
-        ),
+        (Limits::default().with_iterations(1), "loop iteration"),
+        (Limits::default().with_expansion(1), "collection expansion"),
     ] {
         assert_eq!(render(limits, false).unwrap(), "");
         let error = render(limits, true).unwrap_err();

@@ -93,10 +93,8 @@ let env = Environment::builder(MemoryLoader::new()
     .view("layout", "<head>@stack('scripts')</head>"))
     .build();
 
-let request = RequestContext {
-    budget: Some(RenderBudget::new(Limits::default()).with_render_state(RenderState::new())),
-    ..Default::default()
-};
+let request = RequestContext::default()
+    .with_budget(RenderBudget::new(Limits::default()).with_render_state(RenderState::new()));
 
 env.render_layers("child", [ValueMap::new()], &request, None)?;
 let html = env.render_layers("layout", [ValueMap::new()], &request, None)?;
@@ -329,7 +327,7 @@ let app = laravel::Application::configure()
 
 Warm-up does not inherit request-shared data or the session, and is a no-op once the finder is available. If it fails or you skip it, re-minting fails closed until an ordinary Blade render gives the adapter the application’s finder. Log warm-up failures rather than failing boot if your application can continue without early re-minting. It checks the current trusted catalogue, defining source (including its resolved name and prepared revision), compile configuration and exact region. It does not evaluate expressions, run region callbacks or render the caller. If the selection is stale, remount. To share the cost of re-minting with the update or an enclosing render, pass its budget to `remint_region_selection_with_budget`. Re-minting does not reconstruct the mount's data or replace the host's authorization checks. With Laravel 0.2, compile-only validation of trusted views embedded in the binary charges their bytes immediately after one UTF-8 validation. Filesystem reads are bounded before reading. See [Preflight before running actions](cookbook.md#preflight-before-running-actions) for live selections and action ordering.
 
-For selected updates, `"\0oxblade:context-attachments"` (with a leading NUL) is a reserved `RequestContext::context` key in 0.3.x. A selected update rejects an application value at that key instead of overwriting it. Ordinary renders, recipe replay, mail, and pagination do not use the reserved key. Use `RenderRecipe::with_region_request_context` when preparing a selected update from a recipe and `RenderRecipe::with_request_context` for ordinary replay. In 0.4, once `RequestContext` is `#[non_exhaustive]`, this becomes a private typed field.
+For selected updates, `RequestContext::with_context_attachment` and `RequestContext::context_attachment` store host-only typed data in a private field on `RequestContext`, completely separate from `RequestContext::context` (so application context keys never collide). Use `RenderRecipe::with_region_request_context` when preparing a selected update from a recipe and `RenderRecipe::with_request_context` for ordinary replay.
 
 ## Template closure directives
 

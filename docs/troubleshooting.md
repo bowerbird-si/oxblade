@@ -91,8 +91,8 @@ match env.render_json("home", &json!({ "body": "<b>untrusted</b>" })) {
 
 ### `ErrorKind::Limit` during rendering
 
-- **Cause:** A template exceeded one of `Limits` (`depth`, `output`, `iterations`, `expansion`) or an opt-in `work_limit`. Common culprits are recursive `@include` / `<x-...>` tags, rendering huge tables into a single string, or repeating large `@stack` captures.
-- **Fix:** Inspect `error.limit_kind()` and `error.chain` to find the tripped limit and repeating frame. Fix unintentional recursion first; if a legitimate report exceeds 8 MiB or 100,000 loop iterations, raise the specific limit via `Options { limits: Limits { ... }, .. }` or paginate the view.
+- **Cause:** A template exceeded one of `Limits` (`depth`, `output`, `iterations`, `expansion`, `work`). Common culprits are recursive `@include` / `<x-...>` tags, rendering huge tables into a single string, repeating large `@stack` captures, or expensive loops over large strings or collections.
+- **Fix:** Inspect `error.limit_kind()` and `error.chain` to find the tripped limit and repeating frame. Fix unintentional recursion first; if a legitimate report exceeds 8 MiB, 100,000 loop iterations, or the default evaluation work limit, raise the specific limit via `Options::default().with_limits(Limits::default().with_output(...))` or paginate the view.
 
 ### `Slots::marked` returns a plain-text render error
 

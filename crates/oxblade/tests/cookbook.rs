@@ -171,15 +171,15 @@ struct Greeting {
 #[test]
 fn standalone_checker_and_options_snippets() {
     let env = Environment::builder(MemoryLoader::new())
-        .options(Options {
-            limits: Limits {
-                depth: 32,
-                output: 2 * 1024 * 1024,
-                iterations: 20_000,
-                expansion: 20_000,
-            },
-            ..Options::default()
-        })
+        .options(
+            Options::default().with_limits(
+                Limits::default()
+                    .with_depth(32)
+                    .with_output(2 * 1024 * 1024)
+                    .with_iterations(20_000)
+                    .with_expansion(20_000),
+            ),
+        )
         .work_limit(RECOMMENDED_WORK_LIMIT)
         .directive_fn_with_signature(
             "badge_label",
@@ -407,12 +407,13 @@ fn doc_template_safety_limit_kind_and_ceiling() {
     let env =
         Environment::builder(MemoryLoader::new().view("page", "{{ items.multiply(20000).len() }}"))
             .work_limit(RECOMMENDED_WORK_LIMIT)
-            .limit_ceiling(Limits {
-                depth: 32,
-                output: 2 * 1024 * 1024,
-                iterations: 50_000,
-                expansion: 50_000,
-            })
+            .limit_ceiling(
+                Limits::default()
+                    .with_depth(32)
+                    .with_output(2 * 1024 * 1024)
+                    .with_iterations(50_000)
+                    .with_expansion(50_000),
+            )
             .build();
 
     let err = env
@@ -550,10 +551,7 @@ fn recipe_marked_slots_and_lazy_slot_persistence() {
 
     let mount_budget =
         RenderBudget::new(Limits::default()).with_extension(StructuralRender::new().markers(true));
-    let mount_req = RequestContext {
-        budget: Some(mount_budget),
-        ..RequestContext::default()
-    };
+    let mount_req = RequestContext::default().with_budget(mount_budget);
     let mount_rendered = mount_env
         .render_marked_layers("parent", [], &mount_req, None)
         .unwrap();

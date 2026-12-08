@@ -592,10 +592,7 @@ let mount_env = Environment::builder(MemoryLoader::new().view(
 
 let mount_budget = RenderBudget::new(Limits::default())
     .with_extension(StructuralRender::new().markers(true));
-let mount_req = RequestContext {
-    budget: Some(mount_budget),
-    ..RequestContext::default()
-};
+let mount_req = RequestContext::default().with_budget(mount_budget);
 let mount_rendered = mount_env.render_marked_layers("parent", [], &mount_req, None)?;
 assert_eq!(mount_rendered.html().as_str(), "<div data-lazy></div>");
 

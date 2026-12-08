@@ -142,7 +142,7 @@ impl HelperFacts {
     ) -> Result<Self> {
         let request_json = |value: &Value<'_>| request_json(value, budget);
         let view = request
-            .context_attachment::<ForwardedViewFacts>()?
+            .context_attachment::<ForwardedViewFacts>()
             .or_else(|| {
                 request
                     .budget
@@ -169,7 +169,7 @@ impl HelperFacts {
         } else {
             Some(Arc::new(facts_map(&request.old_input, budget)?))
         };
-        let abilities = match request.context_attachment::<crate::Abilities>()? {
+        let abilities = match request.context_attachment::<crate::Abilities>() {
             Some(abilities) => {
                 abilities.charge_snapshot(budget)?;
                 Some(serde_json::to_value(abilities).map_err(|error| fault(error.to_string()))?)

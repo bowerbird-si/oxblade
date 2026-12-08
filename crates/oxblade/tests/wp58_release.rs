@@ -25,13 +25,7 @@ fn render(
 }
 
 fn output_limit(output: usize) -> Options {
-    Options {
-        limits: Limits {
-            output,
-            ..Limits::default()
-        },
-        ..Options::default()
-    }
+    Options::default().with_limits(Limits::default().with_output(output))
 }
 
 #[test]
@@ -132,33 +126,27 @@ fn inherited_budget_also_obeys_the_child_environment_limits() {
                 .view("depth", "@include('e')")
                 .view("e", ""),
         )
-        .options(Options {
-            limits: Limits {
-                output: 3,
-                iterations: 2,
-                expansion: 2,
-                depth: if view == "depth" {
-                    2
-                } else {
-                    Limits::default().depth
-                },
-            },
-            ..Options::default()
-        })
+        .options(
+            Options::default().with_limits(
+                Limits::default()
+                    .with_output(3)
+                    .with_iterations(2)
+                    .with_expansion(2)
+                    .with_depth(if view == "depth" {
+                        2
+                    } else {
+                        Limits::default().depth
+                    }),
+            ),
+        )
         .directive_fn("nested", move |_, _, cx| {
             render(&grandchild, "page", cx.request()).map(drop)
         })
         .unwrap()
         .build();
-        let limits = Limits {
-            output: 64,
-            ..Limits::default()
-        };
+        let limits = Limits::default().with_output(64);
         let budget = RenderBudget::new(limits);
-        let request = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let request = RequestContext::default().with_budget(budget.clone());
         // Keep shared view depth active while the child runs, and inspect its
         // error before the parent resumes on the unrestricted response handle.
         let env = Environment::builder(MemoryLoader::new().view("page", "@forward()"))
@@ -191,16 +179,9 @@ fn direct_prefix_handler_forwards_explicit_budget_and_render_state() {
     })
     .build();
 
-    let budget = RenderBudget::new(Limits {
-        output: 11,
-        expansion: 1,
-        ..Limits::default()
-    })
-    .with_render_state(RenderState::new());
-    let request = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget = RenderBudget::new(Limits::default().with_output(11).with_expansion(1))
+        .with_render_state(RenderState::new());
+    let request = RequestContext::default().with_budget(budget.clone());
     assert_eq!(render(&parent, "page", &request).unwrap(), "child");
     assert_eq!(budget.remaining_output(), 0); // name, capture and yield
     assert_eq!(budget.remaining_expansion(), 0);
@@ -270,10 +251,8 @@ fn cross_budget_body_forwarding_charges_offsets_before_touching_the_destination(
     .region_fn("part", "endpart", PART, move |region| {
         let body = region.render_body_plain(ValueMap::new())?;
         let budget = RenderBudget::new(output_limit(8).limits);
-        let request = RequestContext {
-            budget: Some(budget.clone().with_extension(RefCell::new(Some(body)))),
-            ..Default::default()
-        };
+        let request = RequestContext::default()
+            .with_budget(budget.clone().with_extension(RefCell::new(Some(body))));
         assert_eq!(render(&destination, "page", &request)?, "AB");
         assert_eq!(budget.remaining_output(), 3);
         Ok(())
@@ -310,15 +289,12 @@ fn dropping_request_drops_extensions_with_a_pending_region_body() {
         .unwrap()
         .build();
     let dropped = Rc::new(Cell::new(false));
-    let request = RequestContext {
-        budget: Some(
-            RenderBudget::new(Limits::default()).with_extension(Pending {
-                body: RefCell::new(None),
-                dropped: dropped.clone(),
-            }),
-        ),
-        ..Default::default()
-    };
+    let request = RequestContext::default().with_budget(
+        RenderBudget::new(Limits::default()).with_extension(Pending {
+            body: RefCell::new(None),
+            dropped: dropped.clone(),
+        }),
+    );
     assert_eq!(render(&env, "page", &request).unwrap(), "");
     assert!(
         request

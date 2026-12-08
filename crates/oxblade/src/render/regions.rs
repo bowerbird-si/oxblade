@@ -684,16 +684,13 @@ mod tests {
 
         env.render("page", Default::default())?;
         let selection = selected.lock().unwrap().take().unwrap();
-        let request = RequestContext {
-            budget: Some(
-                RenderBudget::new(Limits::default()).with_extension(
-                    StructuralRender::new()
-                        .frames(true)
-                        .frame_state(StructuralFrameState::new()),
-                ),
+        let request = RequestContext::default().with_budget(
+            RenderBudget::new(Limits::default()).with_extension(
+                StructuralRender::new()
+                    .frames(true)
+                    .frame_state(StructuralFrameState::new()),
             ),
-            ..RequestContext::default()
-        };
+        );
         let state = RegionState::default();
         let clean = env.render_region(&selection, &state, &request)?;
         assert!(!clean.contains("observed"));
@@ -782,15 +779,14 @@ mod tests {
         )?
         .build();
 
-        let request = || RequestContext {
-            budget: Some(
+        let request = || {
+            RequestContext::default().with_budget(
                 RenderBudget::new(Limits::default()).with_extension(
                     StructuralRender::new()
                         .frames(true)
                         .frame_state(StructuralFrameState::new()),
                 ),
-            ),
-            ..Default::default()
+            )
         };
         let inline = env
             .__adapter_prepare_response("page", [], &request(), None)?

@@ -263,6 +263,7 @@ pub struct Placeholder {
 pub type Routes = BTreeMap<String, Vec<Placeholder>>;
 
 /// Dependencies and application registrations for a checking run.
+#[non_exhaustive]
 pub struct Checker<'a> {
     /// Registered named shapes in their respective Serde directions.
     pub types: &'a TypeRegistry,

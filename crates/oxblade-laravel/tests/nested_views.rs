@@ -38,10 +38,8 @@ fn html(text: impl Into<String>) -> RenderedView {
 }
 
 fn request(limits: Limits) -> RequestContext<'static> {
-    RequestContext {
-        budget: Some(RenderBudget::new(limits).with_render_state(RenderState::new())),
-        ..Default::default()
-    }
+    RequestContext::default()
+        .with_budget(RenderBudget::new(limits).with_render_state(RenderState::new()))
 }
 
 fn blade_error(error: laravel::Error) -> Error {
@@ -123,10 +121,7 @@ async fn direct_prefix_nested_views_match_include_stack_and_once_semantics() {
         assert_eq!(nested, RenderedView::Html(expected));
 
         // A grandchild is the third active view even though Blade was entered three times.
-        let shallow = request(Limits {
-            depth: 2,
-            ..Limits::default()
-        });
+        let shallow = request(Limits::default().with_depth(2));
         let error = render_view_with_request(&view("page", ()), &shallow).unwrap_err();
         assert_eq!(blade_error(error).kind, ErrorKind::Limit);
 
@@ -217,22 +212,14 @@ async fn spends_shared_allowance_but_cannot_exceed_the_adapter_ceiling() {
         .with_views(|views, _| {
             views.engine(
                 "blade.html",
-                BladeEngine::new().options(Options {
-                    limits: Limits {
-                        output: 4,
-                        ..Limits::default()
-                    },
-                    ..Options::default()
-                }),
+                BladeEngine::new()
+                    .options(Options::default().with_limits(Limits::default().with_output(4))),
             );
         })
         .create();
 
     app.scope(async || {
-        let explicit = request(Limits {
-            output: 10,
-            ..Limits::default()
-        });
+        let explicit = request(Limits::default().with_output(10));
         let budget = explicit.budget.as_ref().unwrap();
         let short = view("short", ());
         assert_eq!(
@@ -243,10 +230,7 @@ async fn spends_shared_allowance_but_cannot_exceed_the_adapter_ceiling() {
         let error = render_view_with_request(&view("long", ()), &explicit).unwrap_err();
         assert_eq!(blade_error(error).kind, ErrorKind::Limit);
 
-        let explicit = request(Limits {
-            output: 3,
-            ..Limits::default()
-        });
+        let explicit = request(Limits::default().with_output(3));
         assert_eq!(
             render_view_with_request(&short, &explicit).unwrap(),
             html("AB")
@@ -352,10 +336,7 @@ async fn check_same_name_reentry(plain: bool, expected: RenderedView, output_len
         .create();
 
     app.scope(async || {
-        let explicit = request(Limits {
-            output: 64,
-            ..Limits::default()
-        });
+        let explicit = request(Limits::default().with_output(64));
         let outer = view(
             "child",
             json!({"plain": plain, "outer": true, "label": "<outer>"}),
@@ -439,10 +420,7 @@ async fn reentering_the_same_borrowed_view_cannot_claim_the_explicit_invocation(
         .create();
 
     app.scope(async || {
-        let explicit = request(Limits {
-            output: 64,
-            ..Limits::default()
-        });
+        let explicit = request(Limits::default().with_output(64));
         let result = render_view_with_request(&original, &explicit).unwrap();
         assert_eq!(result, html("&lt;label&gt;"));
         assert_eq!(

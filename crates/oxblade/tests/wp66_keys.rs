@@ -68,10 +68,8 @@ impl<L: Loader> ResponseRender for Environment<L> {
 }
 
 fn request(flags: StructuralRender) -> RequestContext<'static> {
-    RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_extension(flags)),
-        ..Default::default()
-    }
+    RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_extension(flags))
 }
 
 fn describe(frames: StructuralFrames<'_>) -> String {
@@ -431,14 +429,11 @@ fn nested_synchronous_render_shares_live_facts_but_not_sections_or_snapshots() -
         Ok(())
     })?
     .build();
-    let context = RequestContext {
-        budget: Some(
-            RenderBudget::new(Limits::default())
-                .with_render_state(RenderState::new())
-                .with_extension(flags()),
-        ),
-        ..Default::default()
-    };
+    let context = RequestContext::default().with_budget(
+        RenderBudget::new(Limits::default())
+            .with_render_state(RenderState::new())
+            .with_extension(flags()),
+    );
     let output = env.response_layers("page", [], &context, None)?;
     assert!(output.ends_with("parent"));
     assert!(!output.contains("child"));
@@ -453,10 +448,7 @@ fn hook_failure_stops_before_observer_and_missing_handle_is_an_error() -> Result
     let budget = RenderBudget::new(Limits::default())
         .with_work_limit(1)
         .with_extension(flags().observe(|_| panic!("an unaffordable hook executed")));
-    let context = RequestContext {
-        budget: Some(budget),
-        ..Default::default()
-    };
+    let context = RequestContext::default().with_budget(budget);
     let error = env.response_layers("page", [], &context, None).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
     let span = error.span.unwrap();
@@ -494,10 +486,7 @@ fn meter_probes_a_missing_bag_entry_at_the_same_boundary_as_a_hit() -> Result<()
         RenderBudget::from_shared(&SharedBudget::new(Limits::default()).with_work_limit(work))
             .with_extension(flag)
     };
-    let context = |budget| RequestContext {
-        budget: Some(budget),
-        ..Default::default()
-    };
+    let context = |budget| RequestContext::default().with_budget(budget);
     for name in ["miss", "hit"] {
         let baseline = budget(1000, StructuralRender::new());
         env.response_layers(name, [], &context(baseline.clone()), None)?;
@@ -855,10 +844,7 @@ fn hook_exhaustion_boundaries() -> Result<()> {
             .with_extension(flags().observe(move |_| {
                 log.fetch_add(1, Ordering::Relaxed);
             }));
-        let context = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let context = RequestContext::default().with_budget(budget.clone());
         let error = env.response_layers("page", [], &context, None).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Limit, "{site}: {error}");
         let span = error.span.unwrap();
@@ -870,10 +856,7 @@ fn hook_exhaustion_boundaries() -> Result<()> {
     let budget = RenderBudget::new(Limits::default())
         .with_work_limit(30)
         .with_extension(flags());
-    let context = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let context = RequestContext::default().with_budget(budget.clone());
     env.response_layers("page", [], &context, None)?;
     assert_eq!(budget.remaining_work(), 0);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -1113,10 +1096,7 @@ fn legacy_components_never_probe_the_caller_bag() -> Result<()> {
             }
         });
         let budget = RenderBudget::new(Limits::default()).with_extension(flags);
-        let req = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let req = RequestContext::default().with_budget(budget.clone());
         let html = env.response_layers("page", [], &req, None)?;
         assert_eq!(Some(html.as_str()), native[case]["html"].as_str());
         assert_eq!(
@@ -1257,10 +1237,7 @@ fn separate_snapshot_calls_fail_before_their_callbacks() -> Result<()> {
             let budget = RenderBudget::new(Limits::default())
                 .with_work_limit(work)
                 .with_extension(flags().frames(framed));
-            let req = RequestContext {
-                budget: Some(budget.clone()),
-                ..Default::default()
-            };
+            let req = RequestContext::default().with_budget(budget.clone());
             let rendered = env.response_layers("page", [], &req, None);
             let trace = std::mem::take(&mut *log.lock().unwrap());
             (rendered, trace, budget.remaining_work())

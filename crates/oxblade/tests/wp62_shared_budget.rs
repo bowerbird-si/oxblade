@@ -16,10 +16,7 @@ use oxblade::{
 };
 
 fn request(shared: &SharedBudget) -> RequestContext<'static> {
-    RequestContext {
-        budget: Some(RenderBudget::from_shared(shared)),
-        ..Default::default()
-    }
+    RequestContext::default().with_budget(RenderBudget::from_shared(shared))
 }
 
 fn render(
@@ -35,10 +32,7 @@ fn render(
 fn two_local_roots_race_on_exactly_one_output_allowance() {
     const ALLOWANCE: usize = 8192;
     for _ in 0..32 {
-        let shared = SharedBudget::new(Limits {
-            output: ALLOWANCE,
-            ..Limits::default()
-        });
+        let shared = SharedBudget::new(Limits::default().with_output(ALLOWANCE));
         let start = Barrier::new(2);
         let successes = thread::scope(|scope| {
             let worker = || {
@@ -119,27 +113,14 @@ async fn run_roots(shared: SharedBudget, template: &'static str, expected: &'sta
 fn synchronous_renders_across_awaits_and_threads_exhaust_each_meter() {
     assert_send_sync::<SharedBudget>();
     for (limits, template, expected) in [
+        (Limits::default().with_output(64), "x", "x"),
         (
-            Limits {
-                output: 64,
-                ..Limits::default()
-            },
-            "x",
-            "x",
-        ),
-        (
-            Limits {
-                iterations: 64,
-                ..Limits::default()
-            },
+            Limits::default().with_iterations(64),
             "@let(mut n = 0)@while(n < 1)@code(n += 1;)@endwhile",
             "",
         ),
         (
-            Limits {
-                expansion: 64,
-                ..Limits::default()
-            },
+            Limits::default().with_expansion(64),
             "@for(i in items)@endfor",
             "",
         ),
@@ -159,21 +140,12 @@ fn synchronous_renders_across_awaits_and_threads_exhaust_each_meter() {
 
 #[test]
 fn child_and_grandchild_cannot_widen_their_ceiling_or_reset_the_pool() {
-    let shared = SharedBudget::new(Limits {
-        output: 10,
-        ..Limits::default()
-    });
+    let shared = SharedBudget::new(Limits::default().with_output(10));
     let parent = RenderBudget::from_shared(&shared);
     parent.charge_output(2).unwrap();
     let grandchild = Environment::builder(MemoryLoader::new().view("page", "YY")).build();
     let child = Environment::builder(MemoryLoader::new().view("page", "{{ 'xx' }}@nested()"))
-        .options(Options {
-            limits: Limits {
-                output: 3,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_output(3)))
         .directive_fn("nested", move |_, _, cx| {
             let mut request = cx.request().clone();
             let budget = request.budget.as_ref().unwrap();
@@ -185,10 +157,7 @@ fn child_and_grandchild_cannot_widen_their_ceiling_or_reset_the_pool() {
         })
         .unwrap()
         .build();
-    let request = RequestContext {
-        budget: Some(parent.clone()),
-        ..Default::default()
-    };
+    let request = RequestContext::default().with_budget(parent.clone());
     let err = render(&child, "page", &request).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Limit);
     assert!(err.message.contains("output limit"));
@@ -204,10 +173,7 @@ fn child_and_grandchild_cannot_widen_their_ceiling_or_reset_the_pool() {
 
 #[test]
 fn active_depth_is_local_to_each_synchronous_chain() {
-    let shared = SharedBudget::new(Limits {
-        depth: 1,
-        ..Limits::default()
-    });
+    let shared = SharedBudget::new(Limits::default().with_depth(1));
     let nested = Environment::builder(MemoryLoader::new().view("page", "")).build();
     let independent = shared.clone();
     let root = Environment::builder(MemoryLoader::new().view("page", "@probe()"))

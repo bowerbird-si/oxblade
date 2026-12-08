@@ -1274,17 +1274,16 @@ pub(crate) fn request_context<'a>(
     if let Some(default) = data_field(layers, "errors") {
         errors.insert("default".into(), Value::Json(default));
     }
-    RequestContext {
-        environment: environment.to_owned(),
-        locale,
-        user: data_field(layers, auth_user)
-            .filter(|user| !user.is_null())
-            .map(Value::Json),
-        session: borrowed_map(session),
-        context: borrowed_map(context),
-        errors,
-        ..Default::default()
-    }
+    let mut request = RequestContext::default();
+    request.environment = environment.to_owned();
+    request.locale = locale;
+    request.user = data_field(layers, auth_user)
+        .filter(|user| !user.is_null())
+        .map(Value::Json);
+    request.session = borrowed_map(session);
+    request.context = borrowed_map(context);
+    request.errors = errors;
+    request
 }
 
 impl<'a> PaginationRuntime<'a> for RenderContext<'a, '_> {
@@ -1310,11 +1309,10 @@ impl<'a> PaginationRuntime<'a> for RenderContext<'a, '_> {
     }
 
     fn limits(&self) -> Limits {
-        Limits {
-            output: self.budget.remaining_output(),
-            expansion: self.budget.remaining_expansion(),
-            ..self.limits
-        }
+        self.limits
+            .with_output(self.budget.remaining_output())
+            .with_expansion(self.budget.remaining_expansion())
+            .with_work(self.budget.remaining_work())
     }
 
     fn render_links(&self, name: &str, data: ValueMap<'a>) -> oxblade::error::Result<String> {

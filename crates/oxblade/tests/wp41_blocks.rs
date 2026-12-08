@@ -72,19 +72,10 @@ fn renders_nested_blocks_with_evaluated_args_and_trusted_bodies() {
 #[test]
 fn charges_captured_bytes_once_and_charges_new_or_repeated_output() {
     let render = |limit, template| {
-        let limits = Limits {
-            output: limit,
-            ..Limits::default()
-        };
-        let request = RequestContext {
-            budget: Some(RenderBudget::new(limits)),
-            ..RequestContext::default()
-        };
+        let limits = Limits::default().with_output(limit);
+        let request = RequestContext::default().with_budget(RenderBudget::new(limits));
         let env = Environment::builder(MemoryLoader::new().view("page", template))
-            .options(Options {
-                limits,
-                ..Options::default()
-            })
+            .options(Options::default().with_limits(limits))
             .block_directive_fn("forward", "endforward", |_, body, out, _| {
                 out.raw("[")?;
                 out.raw(body.as_str())?;

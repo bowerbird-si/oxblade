@@ -1718,10 +1718,7 @@ mod bytes_tests {
         }
         let amp_record = seal(&amp_body);
         assert!(amp_record.len() < 500);
-        let tight_output = RenderBudget::new(Limits {
-            output: 1_000,
-            ..Limits::default()
-        });
+        let tight_output = RenderBudget::new(Limits::default().with_output(1_000));
         let err = MarkedHtml::from_trusted_bytes(&amp_record, &tight_output)
             .err()
             .expect("amplified output must exceed output budget");

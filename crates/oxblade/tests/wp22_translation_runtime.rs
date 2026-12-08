@@ -29,10 +29,7 @@ fn explicit_and_request_locales_take_precedence_without_mutating_the_environment
     ))
     .translator(translator)
     .build();
-    let dutch = RequestContext {
-        locale: Some("nl".into()),
-        ..Default::default()
-    };
+    let dutch = RequestContext::default().with_locale("nl");
     for _ in 0..2 {
         assert_eq!(
             env.render("test", ValueMap::new()).unwrap(),
@@ -61,13 +58,7 @@ fn translation_replacement_expansion_is_bounded_even_inside_expressions() {
     let env = Environment::builder(Template(
         "{{ __(':word:word:word', {word: '12345678'}).len() }}",
     ))
-    .options(Options {
-        limits: Limits {
-            output: 16,
-            ..Limits::default()
-        },
-        ..Options::default()
-    })
+    .options(Options::default().with_limits(Limits::default().with_output(16)))
     .build();
     let error = env.render("test", ValueMap::new()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
@@ -111,13 +102,7 @@ fn checker_accepts_float_counts_and_an_explicit_none_locale() {
 fn matcher_construction_is_bounded_even_when_most_keys_are_unused() {
     let source = "{{ __(':cat unused padding', {cat: 'x', elephant: 'y', dolphin: 'z', giraffe: 'g', flamingo: 'f'}).len() }}";
     let env = Environment::builder(Template(source))
-        .options(Options {
-            limits: Limits {
-                output: 24,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_output(24)))
         .build();
     let error = env.render("test", ValueMap::new()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);

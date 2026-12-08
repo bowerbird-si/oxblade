@@ -106,14 +106,7 @@ fn bounds_direct_output_and_recursive_views() {
         .view("output", "<x-icon-big />")
         .view("recursive", "<x-icon-recursive />");
     let env = Environment::builder(views)
-        .options(Options {
-            limits: Limits {
-                depth: 4,
-                output: 16,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_depth(4).with_output(16)))
         .component_prefix("icon", |_, suffix, _, out| {
             if suffix == "recursive" {
                 return Ok(PrefixComponentRender::View("recursive".into()));

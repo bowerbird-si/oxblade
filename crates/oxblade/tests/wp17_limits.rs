@@ -39,15 +39,13 @@ impl Loader for Views {
 }
 
 fn limited(depth: usize, output: usize, iterations: usize, expansion: usize) -> Options {
-    Options {
-        limits: Limits {
-            depth,
-            output,
-            iterations,
-            expansion,
-        },
-        ..Options::default()
-    }
+    Options::default().with_limits(
+        Limits::default()
+            .with_depth(depth)
+            .with_output(output)
+            .with_iterations(iterations)
+            .with_expansion(expansion),
+    )
 }
 
 fn run(views: &[(&str, &str)], options: Options, data: &Json) -> (Result<String>, Duration) {

@@ -62,10 +62,7 @@ fn blade_comments_are_stripped_before_tags_and_directives_in_template_mode() {
                 ),
             ),
     )
-    .options(Options {
-        limits: Limits::default(),
-        ..Options::default()
-    })
+    .options(Options::default().with_limits(Limits::default()))
     .build();
 
     let rendered = env

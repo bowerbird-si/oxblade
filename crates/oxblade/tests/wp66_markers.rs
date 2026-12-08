@@ -20,10 +20,8 @@ fn registration() -> StructuralInstrumentation {
 }
 
 fn request(budget: RenderBudget) -> RequestContext<'static> {
-    RequestContext {
-        budget: Some(budget.with_extension(StructuralRender::new().markers(true))),
-        ..RequestContext::default()
-    }
+    RequestContext::default()
+        .with_budget(budget.with_extension(StructuralRender::new().markers(true)))
 }
 
 fn response_text(response: oxblade::engine::PreparedResponse) -> String {
@@ -558,10 +556,7 @@ fn writer_and_work_failures_point_at_the_individual_hook() -> Result<()> {
         let expected = source.find(spelling).unwrap() as u32;
         let err = render(
             &env,
-            &request(RenderBudget::new(Limits {
-                output,
-                ..Limits::default()
-            })),
+            &request(RenderBudget::new(Limits::default().with_output(output))),
             ValueMap::new(),
         )
         .unwrap_err();
@@ -594,10 +589,7 @@ fn writer_and_work_failures_point_at_the_individual_hook() -> Result<()> {
         let mut baseline_minimum = None;
         for allowance in 0..256 {
             let budget = RenderBudget::new(Limits::default()).with_work_limit(allowance);
-            let settings = RequestContext {
-                budget: Some(budget),
-                ..RequestContext::default()
-            };
+            let settings = RequestContext::default().with_budget(budget);
             if render(&env, &settings, ValueMap::new()).is_ok() {
                 baseline_minimum = Some(allowance);
                 break;
@@ -676,10 +668,8 @@ fn marker_configuration_partitions_compilation_but_flags_reuse_it() -> Result<()
         render(&marked, &budget(), ValueMap::new())?,
         format!("{OPEN}X{CLOSE}")
     );
-    let disabled = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_extension(StructuralRender::new())),
-        ..RequestContext::default()
-    };
+    let disabled = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_extension(StructuralRender::new()));
     assert_eq!(render(&marked, &disabled, ValueMap::new())?, "X");
     assert_eq!(loader.0.borrow().len(), 2);
 
@@ -870,13 +860,10 @@ fn round_six_captures_suppress_nested_markers_independently_of_registration() ->
             .build();
 
             for markers in [false, true] {
-                let request = RequestContext {
-                    budget: Some(
-                        RenderBudget::new(Limits::default())
-                            .with_extension(StructuralRender::new().markers(markers)),
-                    ),
-                    ..Default::default()
-                };
+                let request = RequestContext::default().with_budget(
+                    RenderBudget::new(Limits::default())
+                        .with_extension(StructuralRender::new().markers(markers)),
+                );
                 assert_eq!(
                     outer.render_layers("length", [ValueMap::new()], &request, None)?,
                     "2"
@@ -891,14 +878,11 @@ fn round_six_captures_suppress_nested_markers_independently_of_registration() ->
                     }
                 );
                 // The independent producer and reader share only clean bytes.
-                let shared = RequestContext {
-                    budget: Some(
-                        RenderBudget::new(Limits::default())
-                            .with_render_state(RenderState::with_shared_sections())
-                            .with_extension(StructuralRender::new().markers(markers)),
-                    ),
-                    ..Default::default()
-                };
+                let shared = RequestContext::default().with_budget(
+                    RenderBudget::new(Limits::default())
+                        .with_render_state(RenderState::with_shared_sections())
+                        .with_extension(StructuralRender::new().markers(markers)),
+                );
                 assert_eq!(
                     outer.render_layers("producer", [ValueMap::new()], &shared, None)?,
                     ""
@@ -975,10 +959,8 @@ fn callback_value_renders_stay_clean_across_threads_and_async_suspension() -> Re
             .build(),
     );
     let child = |env: &Environment<MemoryLoader>, flags: StructuralRender| {
-        let request = RequestContext {
-            budget: Some(RenderBudget::new(Limits::default()).with_extension(flags)),
-            ..RequestContext::default()
-        };
+        let request = RequestContext::default()
+            .with_budget(RenderBudget::new(Limits::default()).with_extension(flags));
         env.render_layers("page", [ValueMap::new()], &request, None)
     };
     let outer = Environment::builder(MemoryLoader::new().view(
@@ -1036,10 +1018,8 @@ fn callback_value_renders_stay_clean_across_threads_and_async_suspension() -> Re
 
     for enabled in [false, true] {
         let flags = StructuralRender::new().markers(enabled);
-        let request = RequestContext {
-            budget: Some(RenderBudget::new(Limits::default()).with_extension(flags.clone())),
-            ..RequestContext::default()
-        };
+        let request = RequestContext::default()
+            .with_budget(RenderBudget::new(Limits::default()).with_extension(flags.clone()));
         assert_eq!(
             render(&outer, &request, ValueMap::new())?,
             "EMPTY | EMPTY | EMPTY "
@@ -1164,15 +1144,12 @@ fn response_capture_does_not_inherit_markers_from_a_rebuilt_region_request() -> 
         "endpart",
         Registration::new("test.rebuilt", "1"),
         move |region| {
-            let rebuilt = RequestContext {
-                budget: Some(
-                    region
-                        .budget()
-                        .clone()
-                        .with_extension(StructuralRender::new().markers(true)),
-                ),
-                ..RequestContext::default()
-            };
+            let rebuilt = RequestContext::default().with_budget(
+                region
+                    .budget()
+                    .clone()
+                    .with_extension(StructuralRender::new().markers(true)),
+            );
             let html = leaf.render_layers("page", [ValueMap::new()], &rebuilt, None)?;
             region.out().raw(&html)
         },
@@ -1367,16 +1344,13 @@ fn spliced_sites_use_child_config_and_stop_at_capture_and_value_boundaries() -> 
 
     #[cfg(feature = "conformance-markers")]
     {
-        let stripped = RequestContext {
-            budget: Some(
-                RenderBudget::new(Limits::default()).with_extension(
-                    StructuralRender::new()
-                        .markers(true)
-                        .strip_for_conformance(),
-                ),
+        let stripped = RequestContext::default().with_budget(
+            RenderBudget::new(Limits::default()).with_extension(
+                StructuralRender::new()
+                    .markers(true)
+                    .strip_for_conformance(),
             ),
-            ..RequestContext::default()
-        };
+        );
         assert_eq!(render(&env, &stripped, ValueMap::new())?, expected_clean);
         let mut response = oxblade::extend::MarkedResponse::new(stripped.budget.as_ref().unwrap());
         response.write_marked(env.render_marked_layers("page", [], &stripped, None)?)?;
@@ -1489,10 +1463,7 @@ fn inserting_between_cr_and_lf_does_not_change_capture_behavior() -> Result<()> 
             Ok(())
         })?
         .build();
-        let off = RequestContext {
-            budget: Some(RenderBudget::new(Limits::default())),
-            ..Default::default()
-        };
+        let off = RequestContext::default().with_budget(RenderBudget::new(Limits::default()));
         let on = request(RenderBudget::new(Limits::default()));
         assert_eq!(render(&env, &off, ValueMap::new())?, "|p|X \r!\nZ");
         assert_eq!(
@@ -1535,10 +1506,7 @@ fn marked_writer_edits_match_clean_properties() -> Result<()> {
 
     for seed in 1..=128 {
         let mut rng = seed;
-        let off = RequestContext {
-            budget: Some(RenderBudget::new(Limits::default())),
-            ..Default::default()
-        };
+        let off = RequestContext::default().with_budget(RenderBudget::new(Limits::default()));
         let on = request(RenderBudget::new(Limits::default()));
         let mut pair = [&off, &on].map(|req| {
             let budget = req.budget.as_ref().unwrap();

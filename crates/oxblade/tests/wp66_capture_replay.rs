@@ -25,10 +25,8 @@ fn registration() -> StructuralInstrumentation {
 }
 
 fn marked_request(budget: RenderBudget) -> RequestContext<'static> {
-    RequestContext {
-        budget: Some(budget.with_extension(StructuralRender::new().markers(true))),
-        ..RequestContext::default()
-    }
+    RequestContext::default()
+        .with_budget(budget.with_extension(StructuralRender::new().markers(true)))
 }
 
 fn render_marked(
@@ -104,10 +102,8 @@ fn sections_parent_multilevel_extends_append_overwrite_and_shared_sections() {
     let state = RenderState::with_shared_sections();
     let marked_req =
         marked_request(RenderBudget::new(Limits::default()).with_render_state(state.clone()));
-    let clean_req = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state)),
-        ..RequestContext::default()
-    };
+    let clean_req = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_render_state(state));
     render_marked(&shared_env, "producer", &marked_req, None).unwrap();
 
     let marked_out = render_marked(&shared_env, "consumer", &marked_req, None).unwrap();
@@ -162,10 +158,8 @@ fn stacks_prepend_push_once_stack_context_and_shared_state_replay_markers() {
     let state = RenderState::new();
     let marked_req =
         marked_request(RenderBudget::new(Limits::default()).with_render_state(state.clone()));
-    let clean_req = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state)),
-        ..RequestContext::default()
-    };
+    let clean_req = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_render_state(state));
 
     render_marked(&env, "producer", &marked_req, None).unwrap();
     let expected_once = format!(
@@ -415,10 +409,7 @@ fn captures_keep_smart_key_frames_isolated_and_enforce_output_limits_on_replay()
                 }
             }),
     );
-    let req = RequestContext {
-        budget: Some(budget),
-        ..RequestContext::default()
-    };
+    let req = RequestContext::default().with_budget(budget);
 
     let html = render_marked(&env, "page", &req, None).unwrap();
     // All four loops emit markers (3 from captures + 1 top-level).
@@ -441,10 +432,7 @@ fn captures_keep_smart_key_frames_isolated_and_enforce_output_limits_on_replay()
     .unwrap()
     .build();
     // Single capture fits (~60 bytes), but two replays with markers exceed 80 bytes.
-    let tight_req = marked_request(RenderBudget::new(Limits {
-        output: 80,
-        ..Limits::default()
-    }));
+    let tight_req = marked_request(RenderBudget::new(Limits::default().with_output(80)));
     let err = render_marked(&tight_env, "page", &tight_req, None).unwrap_err();
     assert_eq!(
         err.kind,
@@ -475,10 +463,8 @@ fn parent_placeholder_invariants_survive_mixed_shared_state_and_non_parent_bound
     .build();
 
     let state = RenderState::new();
-    let clean_req = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state.clone())),
-        ..RequestContext::default()
-    };
+    let clean_req = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_render_state(state.clone()));
     let marked_req = marked_request(RenderBudget::new(Limits::default()).with_render_state(state));
     render_marked(&env, "clean_push", &clean_req, None).unwrap();
     render_marked(&env, "marked_push", &marked_req, None).unwrap();
@@ -498,10 +484,8 @@ fn parent_placeholder_invariants_survive_mixed_shared_state_and_non_parent_bound
     let shared = RenderState::with_shared_sections();
     let m_req =
         marked_request(RenderBudget::new(Limits::default()).with_render_state(shared.clone()));
-    let c_req = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(shared)),
-        ..RequestContext::default()
-    };
+    let c_req = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_render_state(shared));
     render_marked(&append_env, "s1", &m_req, None).unwrap();
     render_marked(&append_env, "s2", &c_req, None).unwrap();
     let merged = render_marked(&append_env, "layout", &m_req, None).unwrap();
@@ -554,10 +538,8 @@ fn parent_placeholder_invariants_survive_mixed_shared_state_and_non_parent_bound
     .unwrap()
     .build();
     let direct_state = RenderState::new();
-    let dc_req = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(direct_state.clone())),
-        ..RequestContext::default()
-    };
+    let dc_req = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_render_state(direct_state.clone()));
     let dm_req =
         marked_request(RenderBudget::new(Limits::default()).with_render_state(direct_state));
     render_marked(&direct_env, "clean_push", &dc_req, None).unwrap();
@@ -680,10 +662,7 @@ fn failed_write_inside_custom_block_preserves_capture_credit_for_recovery() {
     .unwrap()
     .build();
 
-    let req = marked_request(RenderBudget::new(Limits {
-        output: 120,
-        ..Limits::default()
-    }));
+    let req = marked_request(RenderBudget::new(Limits::default().with_output(120)));
     let html = render_marked(&env, "page", &req, None).unwrap();
     assert_eq!(html, format!("{OPEN}OK {CLOSE}"));
 }
@@ -799,10 +778,7 @@ fn marked_html_value_replays_through_echoes_static_objects_and_captures() {
     assert_eq!(wire.replace(OPEN, "").replace(CLOSE, ""), clean_out);
 
     // Output limit enforced when echoing Value::marked_html with markers.
-    let tight_req = marked_request(RenderBudget::new(Limits {
-        output: 30,
-        ..Limits::default()
-    }));
+    let tight_req = marked_request(RenderBudget::new(Limits::default().with_output(30)));
     let piece2 = child_env
         .render_marked_layers("child", [], &on_req, None)
         .unwrap();
@@ -1048,10 +1024,7 @@ fn direct_prefix_slots_marked_forwards_markers_and_enforces_budgets() {
     })
     .build();
 
-    let tight_output = marked_request(RenderBudget::new(Limits {
-        output: 90,
-        ..Limits::default()
-    }));
+    let tight_output = marked_request(RenderBudget::new(Limits::default().with_output(90)));
     let err = render_marked(&budget_env, "big", &tight_output, None).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Limit, "{err}");
 
@@ -1075,10 +1048,7 @@ fn direct_prefix_slots_marked_forwards_markers_and_enforces_budgets() {
         Ok(PrefixComponentRender::Direct)
     })
     .build();
-    let fresh_tight_output = marked_request(RenderBudget::new(Limits {
-        output: 90,
-        ..Limits::default()
-    }));
+    let fresh_tight_output = marked_request(RenderBudget::new(Limits::default().with_output(90)));
     let err = render_marked(&drop_env, "big", &fresh_tight_output, None).unwrap_err();
     assert!(
         entered.load(std::sync::atomic::Ordering::SeqCst),
@@ -1283,10 +1253,7 @@ fn marked_html_trusted_bytes_round_trips_lazy_slot_across_requests_and_enforces_
         .expect("work limit must reject restore");
     assert_eq!(err.kind, ErrorKind::Limit, "{err}");
 
-    let tight_output = RenderBudget::new(Limits {
-        output: 20,
-        ..Limits::default()
-    });
+    let tight_output = RenderBudget::new(Limits::default().with_output(20));
     let err = MarkedHtml::from_trusted_bytes(&persisted[0].1, &tight_output)
         .err()
         .expect("output limit must reject restore");
@@ -1774,10 +1741,7 @@ fn prefix_options_partition_caches_resist_tag_contamination_and_meter_parent_rep
 
     // 16 parent positions require at least 16 * size_of::<usize>() bytes on write_marked;
     // a budget that fits the 16-byte clean string (" " * 16) but not the parent offsets must fail.
-    let tight_out = marked_request(RenderBudget::new(Limits {
-        output: 80,
-        ..Limits::default()
-    }));
+    let tight_out = marked_request(RenderBudget::new(Limits::default().with_output(80)));
     let err = render_marked(&parent_env, "p", &tight_out, None).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Limit, "{err}");
 

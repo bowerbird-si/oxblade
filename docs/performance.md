@@ -44,6 +44,7 @@ Every render runs under an `oxblade::engine::Limits` budget to bound memory and 
 | `output` | `8 MiB` (`8 * 1024 * 1024`) | Maximum HTML bytes written, including intermediate captures (sections, slots, stacks) |
 | `iterations` | `100_000` | Total loop iterations across `@for`, `@foreach`, `@forelse` and `@while` |
 | `expansion` | `100_000` | Maximum items produced by expanded collections, stack captures and explicit `@once` keys |
+| `work` | `1_073_741_824` (`DEFAULT_WORK_LIMIT`) | Maximum evaluation work units across expressions, dispatch, scans, comparisons and constructions |
 
 Override defaults through `Options`:
 
@@ -51,15 +52,13 @@ Override defaults through `Options`:
 use oxblade::engine::{Environment, Limits, Options};
 use oxblade::loader::MemoryLoader;
 
-let options = Options {
-    limits: Limits {
-        depth: 32,
-        output: 2 * 1024 * 1024,
-        iterations: 20_000,
-        expansion: 20_000,
-    },
-    ..Options::default()
-};
+let options = Options::default().with_limits(
+    Limits::default()
+        .with_depth(32)
+        .with_output(2 * 1024 * 1024)
+        .with_iterations(20_000)
+        .with_expansion(20_000),
+);
 
 let env = Environment::builder(MemoryLoader::new())
     .options(options)
@@ -68,24 +67,24 @@ let env = Environment::builder(MemoryLoader::new())
 
 In Laravel for Rust, pass the same `Options` to `BladeEngine::new().options(options)`.
 
-### Opt-in evaluation work limit
+### Evaluation work limit
 
-In the 0.3.x line, expression evaluation work is unlimited by default (`DEFAULT_WORK_LIMIT == usize::MAX`). When templates process untrusted or semi-trusted user data, opt into an evaluation ceiling with `RECOMMENDED_WORK_LIMIT` (`1 << 30`):
+Expression evaluation work is bounded by default (`Limits::work == DEFAULT_WORK_LIMIT`, `1 << 30`). Narrow or customize the ceiling with `Limits::with_work` or `EnvironmentBuilder::work_limit` (or pass `UNLIMITED_WORK_LIMIT` for trusted offline jobs):
 
 ```rust
-use oxblade::engine::{Environment, RECOMMENDED_WORK_LIMIT};
+use oxblade::engine::{Environment, DEFAULT_WORK_LIMIT};
 use oxblade::loader::MemoryLoader;
 
 let env = Environment::builder(MemoryLoader::new())
-    .work_limit(RECOMMENDED_WORK_LIMIT)
+    .work_limit(DEFAULT_WORK_LIMIT / 4)
     .build();
 ```
 
-In Laravel, call `BladeEngine::new().extend(|b| b.work_limit(RECOMMENDED_WORK_LIMIT))`.
+In Laravel, call `BladeEngine::new().extend(|b| b.work_limit(DEFAULT_WORK_LIMIT / 4))`.
 
 ### Shared allowances across multiple renders
 
-When one HTTP response performs multiple synchronous renders (for example, discovery renders plus nested callbacks or replays), create one `SharedBudget` with `engine.shared_budget()` or `SharedBudget::new(limits)` (optionally capped with `.with_work_limit(RECOMMENDED_WORK_LIMIT)`) and derive per-render handles with `RenderBudget::from_shared(&shared)`. Output, iterations, expansion and work debit atomically from the shared pool while `depth` still applies independently to each synchronous call chain. Call `budget.remaining_work()` on a `RenderBudget` to inspect the remaining evaluation work allowance (returns `usize::MAX` when no work limit is set). See [Extending oxblade](extending.md#share-the-discovery-allowance) for the full middleware pattern.
+When one HTTP response performs multiple synchronous renders (for example, discovery renders plus nested callbacks or replays), create one `SharedBudget` with `engine.shared_budget()` or `SharedBudget::new(limits)` (optionally narrowed with `.with_work_limit(units)`) and derive per-render handles with `RenderBudget::from_shared(&shared)`. Output, iterations, expansion and work debit atomically from the shared pool while `depth` still applies independently to each synchronous call chain. Call `budget.remaining_work()` on a `RenderBudget` to inspect the remaining evaluation work allowance (returns `UNLIMITED_WORK_LIMIT` when work is unrestricted). See [Extending oxblade](extending.md#share-the-discovery-allowance) for the full middleware pattern.
 
 ## Engine comparison benchmarks
 

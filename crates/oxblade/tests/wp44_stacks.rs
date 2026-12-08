@@ -8,14 +8,13 @@ use oxblade::{
 
 fn render(output: usize, expansion: usize, template: &str) -> oxblade::error::Result<String> {
     Environment::builder(MemoryLoader::new())
-        .options(Options {
-            limits: Limits {
-                output,
-                expansion,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(
+            Options::default().with_limits(
+                Limits::default()
+                    .with_output(output)
+                    .with_expansion(expansion),
+            ),
+        )
         .directive_fn("capture", |args, _, cx| {
             cx.stacks().prepend(args.string(0)?, |_| Ok(()))
         })

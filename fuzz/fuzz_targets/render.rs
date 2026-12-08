@@ -28,12 +28,11 @@ impl Loader for Views {
     }
 }
 
-const LIMITS: Limits = Limits {
-    depth: 12,
-    output: 64 * 1024,
-    iterations: 2_000,
-    expansion: 2_000,
-};
+const LIMITS: Limits = Limits::new()
+    .with_depth(12)
+    .with_output(64 * 1024)
+    .with_iterations(2_000)
+    .with_expansion(2_000);
 
 fuzz_target!(|data: &[u8]| {
     let (template, json) = match data.iter().position(|byte| *byte == 0) {
@@ -58,10 +57,11 @@ fuzz_target!(|data: &[u8]| {
     let views = template.split('\u{c}').map(str::to_owned).collect();
     for double_encode in [true, false] {
         let engine = Environment::builder(Views(Vec::clone(&views)))
-            .options(Options {
-                double_encode,
-                limits: LIMITS,
-            })
+            .options(
+                Options::new()
+                    .with_double_encode(double_encode)
+                    .with_limits(LIMITS),
+            )
             .build();
         if let Ok(output) = engine.render("main", values.clone()) {
             assert!(

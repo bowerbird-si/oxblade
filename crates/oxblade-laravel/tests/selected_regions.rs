@@ -194,18 +194,19 @@ async fn resolves_namespaced_include_without_running_either_surrounding_view() {
         // cross the Laravel handoff or read from the mount's view data.
         let user = json!({"name": "reader"});
         let note = String::from("<update>");
-        let request = RequestContext {
-            environment: "update".into(),
-            session: ValueMap::from([
+        let request = RequestContext::default()
+            .with_environment("update")
+            .with_session(ValueMap::from([
                 ("phase".into(), Value::string("later")),
                 ("_token".into(), Value::string("csrf")),
-            ]),
-            old_input: ValueMap::from([("field".into(), Value::string("typed"))]),
-            context: ValueMap::from([("note".into(), Value::string(note.as_str()))]),
-            user: Some(Value::Json(&user)),
-            abilities: [("polish".into(), true)].into_iter().collect(),
-            ..Default::default()
-        };
+            ]))
+            .with_old_input(ValueMap::from([("field".into(), Value::string("typed"))]))
+            .with_context(ValueMap::from([(
+                "note".into(),
+                Value::string(note.as_str()),
+            )]))
+            .with_user(Value::Json(&user))
+            .with_abilities([("polish".into(), true)].into_iter().collect());
         assert_eq!(
             render_region_with_request(&selection, &RegionState::new(7_i64), &request).unwrap(),
             html("package:app:Fixture:7:later:&lt;update&gt;:typed:reader:allowed:csrf"),
@@ -301,14 +302,8 @@ async fn stale_missing_and_foreign_application_selections_charge_before_rejectio
     })
     .scope(async || {
         assert_eq!(mount(&view("page", ())), html("other engine"));
-        let budget = RenderBudget::new(Limits {
-            expansion: 1,
-            ..Limits::default()
-        });
-        let request = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let budget = RenderBudget::new(Limits::default().with_expansion(1));
+        let request = RequestContext::default().with_budget(budget.clone());
         let update = || render_region_with_request(&selection, &RegionState::default(), &request);
         let error = update().unwrap_err();
         assert_eq!(blade_error(&error).kind, ErrorKind::Load);
@@ -358,14 +353,11 @@ async fn charges_shared_allowance_and_respects_attached_render_state() {
         let _ = mount(&view("page", ()));
         let selection = saved.lock().unwrap().clone().unwrap();
         let state = RegionState::default();
-        let shared = SharedBudget::new(Limits {
-            expansion: 6,
-            ..Limits::default()
-        });
+        let shared = SharedBudget::new(Limits::default().with_expansion(6));
         let store = RenderState::new();
-        let request = || RequestContext {
-            budget: Some(RenderBudget::from_shared(&shared).with_render_state(store.clone())),
-            ..Default::default()
+        let request = || {
+            RequestContext::default()
+                .with_budget(RenderBudget::from_shared(&shared).with_render_state(store.clone()))
         };
         // Both invocations charge entry and body. The first also claims the
         // once key and creates the stack. A third local root has no allowance.
@@ -381,10 +373,8 @@ async fn charges_shared_allowance_and_respects_attached_render_state() {
         // A separate budget can read the same attachments without replenishing
         // the aggregate allowance used above.
         let consume = view("consume", ());
-        let read = RequestContext {
-            budget: Some(RenderBudget::new(Limits::default()).with_render_state(store)),
-            ..Default::default()
-        };
+        let read = RequestContext::default()
+            .with_budget(RenderBudget::new(Limits::default()).with_render_state(store));
         assert_eq!(
             render_view_with_request(&consume, &read).unwrap(),
             html("x")
@@ -408,12 +398,8 @@ async fn forwards_the_implicit_local_budget_and_applies_both_ceilings() {
             .with_providers(|providers| {
                 let saved = saved.clone();
                 providers.add(BladeServiceProvider::new(move |_| {
-                    let options = |output| Options {
-                        limits: Limits {
-                            output,
-                            ..Limits::default()
-                        },
-                        ..Options::default()
+                    let options = |output| {
+                        Options::default().with_limits(Limits::default().with_output(output))
                     };
                     entry(
                         BladeEngine::new()
@@ -440,9 +426,10 @@ async fn forwards_the_implicit_local_budget_and_applies_both_ceilings() {
             let _ = mount(&view("page", ()));
             let selection = saved.lock().unwrap().clone().unwrap();
             for budget in [None, Some(RenderBudget::new(Limits::default()))] {
-                let request = RequestContext {
-                    budget,
-                    ..Default::default()
+                let request = {
+                    let mut __v = RequestContext::default();
+                    __v.budget = budget;
+                    __v
                 };
                 let error =
                     render_region_with_request(&selection, &RegionState::default(), &request)
@@ -771,16 +758,14 @@ async fn selected_region_uses_laravel_guards_and_subject_specific_abilities_and_
             assert_eq!(mounted, html(expected));
             let selection = saved.lock().unwrap().clone().unwrap();
             let profile = json!({"city": "Ghent"});
-            let request = RequestContext {
-                user: (!guards.is_null()).then_some(Value::Json(&guards)),
-                // Even an affirmative global check cannot authorize this subject.
-                abilities: [("edit".into(), true)].into_iter().collect(),
-                old_input: ValueMap::from([("profile".into(), Value::Json(&profile))]),
-
-                ..Default::default()
+            let request = {
+                let mut __v = RequestContext::default();
+                __v.user = (!guards.is_null()).then_some(Value::Json(&guards));
+                __v.abilities = [("edit".into(), true)].into_iter().collect();
+                __v.old_input = ValueMap::from([("profile".into(), Value::Json(&profile))]);
+                __v
             }
-            .with_context_attachment(abilities)
-            .unwrap();
+            .with_context_attachment(abilities);
             assert_eq!(
                 render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
                 html(&expected.replace("|none", "|Ghent")),
@@ -879,13 +864,9 @@ async fn global_allow_does_not_override_empty_subject_denial() {
     app.scope(async || {
         let _ = mount(&view("page", ()));
         let selection = saved.lock().unwrap().clone().unwrap();
-        let request = RequestContext {
-            abilities: [("edit".into(), true)].into_iter().collect(),
-
-            ..Default::default()
-        }
-        .with_context_attachment(snapshot)
-        .unwrap();
+        let request = RequestContext::default()
+            .with_abilities([("edit".into(), true)].into_iter().collect())
+            .with_context_attachment(snapshot);
         assert_eq!(
             render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
             html("global allowed|subject denied"),
@@ -1034,10 +1015,7 @@ async fn check_forwarded_update(update: ForwardedUpdate) {
                         .await?
                         .finish();
                     let budget = RenderBudget::new(Limits::default()).with_extension(inherited);
-                    let request_context = RequestContext {
-                        budget: Some(budget),
-                        ..Default::default()
-                    };
+                    let request_context = RequestContext::default().with_budget(budget);
                     let RenderedView::Html(html) = render_view_with_request(
                         &view(
                             "page",
@@ -1145,15 +1123,10 @@ async fn selected_preparation_failure_still_spends_the_entry_unit() {
     app.scope(async || {
         let _ = mount(&view("page", ()));
         let selection = saved.lock().unwrap().clone().unwrap();
-        let budget = RenderBudget::new(Limits {
-            expansion: 1,
-            ..Limits::default()
-        });
-        let request = RequestContext {
-            budget: Some(budget.clone()),
-            old_input: ValueMap::from([("bad".into(), Value::Float(f64::NAN))]),
-            ..Default::default()
-        };
+        let budget = RenderBudget::new(Limits::default().with_expansion(1));
+        let request = RequestContext::default()
+            .with_budget(budget.clone())
+            .with_old_input(ValueMap::from([("bad".into(), Value::Float(f64::NAN))]));
         assert!(render_region_with_request(&selection, &RegionState::default(), &request).is_err());
         assert_eq!(budget.remaining_expansion(), 0);
     })
@@ -1218,11 +1191,9 @@ async fn check_selected_preparation_limit(limit_environment: bool) {
             } else {
                 base.with_work_limit(2_000)
             };
-            let request = RequestContext {
-                budget: Some(budget.clone()),
-                context: ValueMap::from([(key.into(), value)]),
-                ..Default::default()
-            };
+            let request = RequestContext::default()
+                .with_budget(budget.clone())
+                .with_context(ValueMap::from([(key.into(), value)]));
             let error = render_region_with_request(&selection, &state, &request).unwrap_err();
             let error = blade_error(&error);
             assert_eq!(error.kind, ErrorKind::Limit);
@@ -1323,8 +1294,8 @@ async fn plain_mail_without_regions_preserves_the_v032_builder_override() {
 }
 
 #[tokio::test]
-async fn selected_render_rejects_reserved_context_key_collision() {
-    const RESERVED: &str = "\0oxblade:context-attachments";
+async fn selected_render_allows_former_reserved_context_key_without_collision() {
+    const FORMER_RESERVED: &str = "\0oxblade:context-attachments";
     let root = tempfile::tempdir().unwrap();
     write(
         root.path(),
@@ -1344,21 +1315,19 @@ async fn selected_render_rejects_reserved_context_key_collision() {
     app.scope(async || {
         assert_eq!(mount(&view("page", ())), html("body"));
         let selection = saved.lock().unwrap().clone().unwrap();
-        let request = RequestContext {
-            context: ValueMap::from([(RESERVED.into(), Value::string("application value"))]),
-            ..Default::default()
-        };
-        let error =
-            render_region_with_request(&selection, &RegionState::default(), &request).unwrap_err();
-        let expected = format!("collides with reserved key {RESERVED:?}");
-        assert!(error.to_string().contains(&expected), "{error}");
-        let attach_error = request
-            .clone()
-            .with_context_attachment("host data")
-            .unwrap_err();
-        assert!(attach_error.message.contains(&expected), "{attach_error}");
+        let request = RequestContext::default()
+            .with_context(ValueMap::from([(
+                FORMER_RESERVED.into(),
+                Value::string("application value"),
+            )]))
+            .with_context_attachment("host data");
         assert_eq!(
-            request.context[RESERVED].as_str(),
+            render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
+            html("body")
+        );
+        assert_eq!(request.context_attachment::<&str>(), Some(&"host data"));
+        assert_eq!(
+            request.context[FORMER_RESERVED].as_str(),
             Some("application value")
         );
     })
@@ -1570,11 +1539,7 @@ async fn legacy_empty_key_is_global_only_in_selected_updates() {
     app.scope(async || {
         let _ = mount(&view("page", ()));
         let selection = saved.lock().unwrap().clone().unwrap();
-        let request = RequestContext {
-            ..Default::default()
-        }
-        .with_context_attachment(model_only)
-        .unwrap();
+        let request = RequestContext::default().with_context_attachment(model_only);
         assert_eq!(
             render_region_with_request(&selection, &RegionState::default(), &request).unwrap(),
             html("global|denied"),
@@ -1788,9 +1753,9 @@ async fn structural_markers_only_on_explicit_response_boundary() {
     write(root.path(), "mail-probe.blade.html", "@if(true)Page @endif");
     let saved = Saved::default();
     let flags = || StructuralRender::new().markers(true);
-    let value_request = move || RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_extension(flags())),
-        ..RequestContext::default()
+    let value_request = move || {
+        RequestContext::default()
+            .with_budget(RenderBudget::new(Limits::default()).with_extension(flags()))
     };
     let app = Application::configure()
         .for_testing(root.path())

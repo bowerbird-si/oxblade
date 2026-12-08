@@ -530,13 +530,10 @@ fn adapter_projections_bound_data_before_conversion() {
                         providers.add(
                             BladeServiceProvider::new(move |services| {
                                 BladeEngine::new()
-                                    .options(Options {
-                                        limits: Limits {
-                                            depth: 128,
-                                            ..Limits::default()
-                                        },
-                                        ..Options::default()
-                                    })
+                                    .options(
+                                        Options::default()
+                                            .with_limits(Limits::default().with_depth(128)),
+                                    )
                                     .inject(services, "Projection", |depth: &usize| {
                                         Projection::new(*depth)
                                     })

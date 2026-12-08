@@ -11,10 +11,8 @@ use oxblade::{
 };
 
 fn request(state: &RenderState) -> RequestContext<'static> {
-    RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state.clone())),
-        ..Default::default()
-    }
+    RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_render_state(state.clone()))
 }
 
 fn render(
@@ -204,16 +202,8 @@ fn shared_snapshot_is_ordered_metered_and_does_not_drain_the_store() {
     );
     assert_eq!(output["x"], "first");
     assert_eq!(output["y"], "<second/>");
-    let limited = RequestContext {
-        budget: Some(
-            RenderBudget::new(Limits {
-                output: 5,
-                ..Limits::default()
-            })
-            .with_render_state(state),
-        ),
-        ..Default::default()
-    };
+    let limited = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default().with_output(5)).with_render_state(state));
     let error = env
         .render_section_layers("empty", [ValueMap::new()], &limited)
         .unwrap_err();
@@ -238,16 +228,8 @@ fn failed_capture_or_parent_merge_does_not_replace_a_completed_section() {
     let state = RenderState::with_shared_sections();
     let shared = request(&state);
     render(&env, "first", &shared).unwrap();
-    let limited = RequestContext {
-        budget: Some(
-            RenderBudget::new(Limits {
-                output: 7,
-                ..Limits::default()
-            })
-            .with_render_state(state),
-        ),
-        ..Default::default()
-    };
+    let limited = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default().with_output(7)).with_render_state(state));
     assert!(render(&env, "failed", &shared).is_err());
     let error = render(&env, "merge", &limited).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
@@ -260,10 +242,7 @@ fn failed_capture_or_parent_merge_does_not_replace_a_completed_section() {
         let budget = RenderBudget::new(Limits::default())
             .with_work_limit(256)
             .with_render_state(state);
-        let request = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let request = RequestContext::default().with_budget(budget.clone());
         assert_eq!(render(&env, "combined", &request).unwrap(), "<L><P/></L>");
         (budget.remaining_output(), budget.remaining_work())
     };
@@ -284,20 +263,13 @@ fn shared_section_names_are_charged_before_insertion() {
     .build();
     for (limits, expected, remaining, failure) in [
         (
-            Limits {
-                expansion: 0,
-                output: 32,
-                ..Limits::default()
-            },
+            Limits::default().with_expansion(0).with_output(32),
             "[absent|absent]",
             32,
             "collection expansion limit exceeded",
         ),
         (
-            Limits {
-                output: 3,
-                ..Limits::default()
-            },
+            Limits::default().with_output(3),
             "[|absent]",
             1,
             "render output limit exceeded",
@@ -305,10 +277,7 @@ fn shared_section_names_are_charged_before_insertion() {
     ] {
         let state = RenderState::with_shared_sections();
         let budget = RenderBudget::new(limits).with_render_state(state.clone());
-        let producer = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let producer = RequestContext::default().with_budget(budget.clone());
         let error = render(&env, "producer", &producer).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Limit);
         assert!(error.message.starts_with(failure), "{error}");
@@ -317,16 +286,9 @@ fn shared_section_names_are_charged_before_insertion() {
         assert_eq!(render(&env, "reader", &request(&state)).unwrap(), expected);
     }
 
-    let budget = RenderBudget::new(Limits {
-        expansion: 0,
-        output: 3,
-        ..Limits::default()
-    })
-    .with_render_state(RenderState::new());
-    let local = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget = RenderBudget::new(Limits::default().with_expansion(0).with_output(3))
+        .with_render_state(RenderState::new());
+    let local = RequestContext::default().with_budget(budget.clone());
     assert_eq!(render(&env, "producer", &local).unwrap(), "");
     assert_eq!(budget.remaining_output(), 3);
 }
@@ -348,14 +310,11 @@ fn section_conditions_meter_the_shared_reader_before_trimming() {
     env.render_layers("producer", [data], &shared, None)
         .unwrap();
     for (view, expected) in [("present", ""), ("missing", "<yes/>")] {
-        let reader = RequestContext {
-            budget: Some(
-                RenderBudget::new(Limits::default())
-                    .with_work_limit(256)
-                    .with_render_state(state.clone()),
-            ),
-            ..Default::default()
-        };
+        let reader = RequestContext::default().with_budget(
+            RenderBudget::new(Limits::default())
+                .with_work_limit(256)
+                .with_render_state(state.clone()),
+        );
         let error = render(&env, view, &reader).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Limit);
         assert!(error.message.contains("work limit"));
@@ -381,15 +340,9 @@ fn shared_parent_escapes_resolve_only_when_written_and_charge_emitted_bytes() {
         "@@@parent"
     );
     render(&env, "producer", &shared).unwrap();
-    let budget = RenderBudget::new(Limits {
-        output: "@@parent".len(),
-        ..Limits::default()
-    })
-    .with_render_state(state);
-    let reader = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget =
+        RenderBudget::new(Limits::default().with_output("@@parent".len())).with_render_state(state);
+    let reader = RequestContext::default().with_budget(budget.clone());
     assert_eq!(render(&env, "reader", &reader).unwrap(), "@@parent");
     assert_eq!(budget.remaining_output(), 0);
     assert_eq!(render(&env, "show", &shared).unwrap(), "@@parent");
@@ -429,15 +382,9 @@ fn shared_yields_find_escapes_only_within_parent_marker_boundaries() {
     let state = RenderState::with_shared_sections();
     env.render_layers("producer", [data()], &request(&state), None)
         .unwrap();
-    let budget = RenderBudget::new(Limits {
-        output: expected.len(),
-        ..Limits::default()
-    })
-    .with_render_state(state);
-    let reader = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget =
+        RenderBudget::new(Limits::default().with_output(expected.len())).with_render_state(state);
+    let reader = RequestContext::default().with_budget(budget.clone());
     assert_eq!(render(&env, "reader", &reader).unwrap(), expected);
     assert_eq!(budget.remaining_output(), 0);
     assert_eq!(
@@ -483,15 +430,10 @@ fn shared_yield_resolves_parent_escapes_after_escaping_the_fallback() {
         );
     }
 
-    let budget = RenderBudget::new(Limits {
-        output: "&lt;b&gt;@@parent&lt;/b&gt;".len(),
-        ..Limits::default()
-    })
-    .with_render_state(RenderState::with_shared_sections());
-    let reader = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget =
+        RenderBudget::new(Limits::default().with_output("&lt;b&gt;@@parent&lt;/b&gt;".len()))
+            .with_render_state(RenderState::with_shared_sections());
+    let reader = RequestContext::default().with_budget(budget.clone());
     assert_eq!(
         env.render_layers("bounded", [data()], &reader, None)
             .unwrap(),

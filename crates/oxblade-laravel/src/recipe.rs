@@ -490,14 +490,13 @@ impl RenderRecipe {
 
     /// Calls back with the original request and view facts for a selected region update.
     ///
-    /// Unlike ordinary replay, this uses the reserved context attachment key to
-    /// carry view facts independently of the budget. The callback can choose a
+    /// Unlike ordinary replay, this attaches view facts via a private typed
+    /// context attachment independent of the budget. The callback can choose a
     /// fresh or shared budget without losing the recorded facts.
     ///
     /// # Errors
     ///
-    /// Fails outside the original Laravel request or if an application value
-    /// occupies the reserved context key.
+    /// Fails outside the original Laravel request.
     pub fn with_region_request_context<T>(
         &self,
         consume: impl for<'a> FnOnce(RequestContext<'a>) -> T,
@@ -513,7 +512,7 @@ impl RenderRecipe {
             None,
         );
         let view = facts.view_facts(&request);
-        Ok(consume(request.with_context_attachment(view)?))
+        Ok(consume(request.with_context_attachment(view)))
     }
 
     /// Renders the recorded view and fragment again, with an explicit request context.
@@ -639,17 +638,12 @@ mod tests {
     }
 
     fn phase_limits(output: usize) -> Limits {
-        Limits {
-            output,
-            ..Limits::default()
-        }
+        Limits::default().with_output(output)
     }
 
     fn phase_engine(output: usize) -> BladeEngine {
-        BladeEngine::new().options(oxblade::engine::Options {
-            limits: phase_limits(output),
-            ..Default::default()
-        })
+        BladeEngine::new()
+            .options(oxblade::engine::Options::default().with_limits(phase_limits(output)))
     }
 
     #[derive(Clone, Copy)]
@@ -705,10 +699,7 @@ mod tests {
                         let env = Environment::builder(
                             oxblade::loader::MemoryLoader::new().view("parent", "@replay()"),
                         )
-                        .options(oxblade::engine::Options {
-                            limits: phase_limits(1),
-                            ..Default::default()
-                        })
+                        .options(oxblade::engine::Options::default().with_limits(phase_limits(1)))
                         .work_limit(work_limit)
                         .directive_fn("replay", move |_, out, cx| {
                             assert!(cx.request().budget.is_none());
@@ -1163,12 +1154,9 @@ mod tests {
                         (RenderState::new(), ""),
                         (RenderState::with_shared_sections(), "<aside>child</aside>"),
                     ] {
-                        let replay = RequestContext {
-                            budget: Some(
-                                RenderBudget::new(Limits::default()).with_render_state(state),
-                            ),
-                            ..request.clone()
-                        };
+                        let replay = request.clone().with_budget(
+                            RenderBudget::new(Limits::default()).with_render_state(state),
+                        );
                         assert_eq!(
                             crate::render_view_with_request(&view("stack-push", ()), &replay)
                                 .unwrap(),
@@ -1181,13 +1169,8 @@ mod tests {
                             )))
                         );
                     }
-                    let tight = RequestContext {
-                        budget: Some(RenderBudget::new(Limits {
-                            output: 1,
-                            ..Limits::default()
-                        })),
-                        ..request
-                    };
+                    let tight =
+                        request.with_budget(RenderBudget::new(Limits::default().with_output(1)));
                     let error = recipe.render(&tight).unwrap_err();
                     let diagnostic = error
                         .downcast_ref::<laravel::view::TemplateError>()

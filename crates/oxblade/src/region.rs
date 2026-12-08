@@ -1040,10 +1040,7 @@ mod tests {
         let first = RenderBudget::new(Default::default());
         let second = RenderBudget::new(Default::default());
         let entry = RegionEntry::charge(first.clone()).unwrap();
-        let request = RequestContext {
-            budget: Some(second.clone()),
-            ..Default::default()
-        };
+        let request = RequestContext::default().with_budget(second.clone());
         let error = entry
             .render(&env, &selection, &RegionState::default(), &request)
             .unwrap_err();

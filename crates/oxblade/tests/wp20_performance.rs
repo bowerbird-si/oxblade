@@ -198,10 +198,7 @@ fn read_only_views_preserve_request_facts_layers_and_error_spans() {
         .prepare_source(str::to_owned)
         .build();
     let user = serde_json::json!({"name": "& user"});
-    let request = oxblade::engine::RequestContext {
-        user: Some(Value::Json(&user)),
-        ..Default::default()
-    };
+    let request = oxblade::engine::RequestContext::default().with_user(Value::Json(&user));
     let base: ValueMap<'_> = [("title".into(), Value::string("old"))].into();
     let data = |active| {
         [
@@ -263,13 +260,8 @@ fn projected_components_preserve_props_and_cumulative_output_charges() {
     let direct = Environment::builder(views.clone()).build();
     assert_eq!(direct.render("main", data()).unwrap(), "&amp;:3;&lt;:4;");
 
-    let options = oxblade::engine::Options {
-        limits: oxblade::engine::Limits {
-            output: 26,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let options = oxblade::engine::Options::default()
+        .with_limits(oxblade::engine::Limits::default().with_output(26));
     let direct = Environment::builder(views.clone()).options(options).build();
     let generic = Environment::builder(views)
         .options(options)

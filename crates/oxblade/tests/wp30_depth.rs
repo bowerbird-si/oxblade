@@ -159,13 +159,7 @@ fn hundred_container_props_and_model_fields_render_unchanged() {
                     .view("depth", "@json(value)")
                     .view("components.depth", "@props(value)@json(value)"),
             )
-            .options(Options {
-                limits: Limits {
-                    depth: 128,
-                    ..Limits::default()
-                },
-                ..Options::default()
-            })
+            .options(Options::default().with_limits(Limits::default().with_depth(128)))
             .build();
             for maps in [false, true] {
                 let value = json_at_depth(100, maps);

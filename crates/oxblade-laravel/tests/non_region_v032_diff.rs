@@ -273,13 +273,8 @@ async fn non_region_outputs_match_the_released_adapter() {
         .for_testing(root.path())
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
-                BladeEngine::new().options(Options {
-                    limits: Limits {
-                        output: 1,
-                        ..Limits::default()
-                    },
-                    ..Options::default()
-                })
+                BladeEngine::new()
+                    .options(Options::default().with_limits(Limits::default().with_output(1)))
             }));
         })
         .with_middleware(|global, _| {
@@ -493,13 +488,8 @@ async fn trusted_fallback_keeps_the_legacy_adapter_output_ceiling() {
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
                 BladeEngine::new().extend(|builder| {
-                    builder.options(Options {
-                        limits: Limits {
-                            output: 3,
-                            ..Limits::default()
-                        },
-                        ..Options::default()
-                    })
+                    builder
+                        .options(Options::default().with_limits(Limits::default().with_output(3)))
                 })
             }));
         })
@@ -543,13 +533,9 @@ async fn ordinary_mail_keeps_legacy_output_with_extension_ceiling() {
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
                 BladeEngine::new().extend(|builder| {
-                    builder.options(Options {
-                        limits: Limits {
-                            output: 1_000,
-                            ..Limits::default()
-                        },
-                        ..Options::default()
-                    })
+                    builder.options(
+                        Options::default().with_limits(Limits::default().with_output(1_000)),
+                    )
                 })
             }));
         })

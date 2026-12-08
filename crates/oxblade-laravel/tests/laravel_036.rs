@@ -158,13 +158,9 @@ async fn companion_service_provider_boot_resolves_configured_blade_engine() {
                 providers.add(
                     BladeServiceProvider::new(|services| {
                         BladeEngine::new()
-                            .options(Options {
-                                limits: Limits {
-                                    output: 4096,
-                                    ..Limits::default()
-                                },
-                                ..Options::default()
-                            })
+                            .options(
+                                Options::default().with_limits(Limits::default().with_output(4096)),
+                            )
                             .inject::<GreetingService, _>(services, "Greeter", |service| service.0)
                             .helper(
                                 "shout",
@@ -208,10 +204,7 @@ async fn companion_service_provider_boot_resolves_configured_blade_engine() {
 #[tokio::test]
 async fn effective_locale_handles_override_default_fallback_and_nested_callbacks() {
     // Outside any framework context: override wins, otherwise "en".
-    let override_req = RequestContext {
-        locale: Some("fr".into()),
-        ..Default::default()
-    };
+    let override_req = RequestContext::default().with_locale("fr");
     assert_eq!(effective_locale(&override_req), "fr");
     assert_eq!(effective_locale(&RequestContext::default()), "en");
 
@@ -317,14 +310,8 @@ async fn effective_locale_handles_override_default_fallback_and_nested_callbacks
         .await;
 
     // Case 4: empty ("") and PHP-falsy ("0") overrides and config values fall back identically.
-    let empty_override = RequestContext {
-        locale: Some(String::new()),
-        ..Default::default()
-    };
-    let zero_override = RequestContext {
-        locale: Some("0".into()),
-        ..Default::default()
-    };
+    let empty_override = RequestContext::default().with_locale(String::new());
+    let zero_override = RequestContext::default().with_locale("0");
     assert_eq!(effective_locale(&empty_override), "en");
     assert_eq!(effective_locale(&zero_override), "en");
 
@@ -735,15 +722,9 @@ async fn render_view_with_request_and_values_preserves_budget_and_stack_sharing(
         .create();
 
     app.scope(async || {
-        let budget = RenderBudget::new(Limits {
-            output: 256,
-            ..Limits::default()
-        })
-        .with_render_state(RenderState::new());
-        let request = RequestContext {
-            budget: Some(budget.clone()),
-            ..Default::default()
-        };
+        let budget = RenderBudget::new(Limits::default().with_output(256))
+            .with_render_state(RenderState::new());
+        let request = RequestContext::default().with_budget(budget.clone());
         let rendered = render_view_with_request(&view("outer", ()), &request).unwrap();
         assert_eq!(
             rendered,
@@ -752,13 +733,8 @@ async fn render_view_with_request_and_values_preserves_budget_and_stack_sharing(
         assert!(budget.remaining_output() < 256);
 
         // Tight budget rejects oversized native-value render.
-        let tight = RequestContext {
-            budget: Some(RenderBudget::new(Limits {
-                output: 4,
-                ..Limits::default()
-            })),
-            ..Default::default()
-        };
+        let tight = RequestContext::default()
+            .with_budget(RenderBudget::new(Limits::default().with_output(4)));
         let mut attrs = Attributes::new();
         attrs.insert("id".into(), AttributeValue::Text("box".into()));
         let mut values = ValueMap::new();
@@ -1308,13 +1284,7 @@ async fn static_object_depth_rejection_and_budget_enforcement() {
 
         // 3. StaticObject::method_with_limits meters argument detaching against expansion limits,
         //    and StaticObject::field binds returned AttributeBag to the active budget.
-        let tight_expansion = RequestContext {
-            budget: Some(RenderBudget::new(Limits {
-                expansion: 3,
-                ..Limits::default()
-            })),
-            ..Default::default()
-        };
+        let tight_expansion = RequestContext::default().with_budget(RenderBudget::new(Limits::default().with_expansion(3)));
         let mut values = ValueMap::new();
         values.insert(
             "widget".into(),
@@ -1412,13 +1382,7 @@ async fn static_object_depth_rejection_and_budget_enforcement() {
             "@foreach(_ in [1, 2, 3]){{ attributes.all().len() }}@endforeach",
         );
     let env = Environment::builder(loader)
-        .options(Options {
-            limits: Limits {
-                expansion: 4,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_expansion(4)))
         .helper(
             "make_bag",
             Arc::new(|_| {
@@ -1456,13 +1420,8 @@ async fn static_object_depth_rejection_and_budget_enforcement() {
         Value::object(AttributeBag::new(small_attrs)),
     );
     assert_eq!(env.render("repeat_all", small_data.clone()).unwrap(), "333");
-    let shared_req = RequestContext {
-        budget: Some(RenderBudget::new(Limits {
-            expansion: 4,
-            ..Limits::default()
-        })),
-        ..Default::default()
-    };
+    let shared_req = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default().with_expansion(4)));
     assert!(
         env.render_layers("repeat_all", [small_data], &shared_req, None)
             .is_err()
@@ -1491,13 +1450,7 @@ fn render_read_only_binds_attribute_bags_and_static_objects_to_active_limits() {
     //    before allocating the full 4 MiB HTML string.
     let loader = MemoryLoader::new().view("bag_html", "<div {{ attributes }}></div>");
     let output_env = Environment::builder(loader)
-        .options(Options {
-            limits: Limits {
-                output: 16,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_output(16)))
         .build();
     let mut huge_value = Attributes::new();
     huge_value.insert(
@@ -1519,13 +1472,7 @@ fn render_read_only_binds_attribute_bags_and_static_objects_to_active_limits() {
     // 3. Limits { expansion: 4 } on read-only "{{ attributes.nested }}" with 1,000 nested entries.
     let loader = MemoryLoader::new().view("nested", "{{ attributes.nested }}");
     let expansion_env = Environment::builder(loader)
-        .options(Options {
-            limits: Limits {
-                expansion: 4,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_expansion(4)))
         .build();
     let mut inner = Attributes::new();
     for index in 0..1_000 {
@@ -1544,13 +1491,7 @@ fn render_read_only_binds_attribute_bags_and_static_objects_to_active_limits() {
     // 4. Read-only "{{ widget.bag }}" via StaticObject enforces expansion and output limits.
     let loader = MemoryLoader::new().view("widget_bag", "{{ widget.bag }}");
     let widget_expansion_env = Environment::builder(loader.clone())
-        .options(Options {
-            limits: Limits {
-                expansion: 4,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_expansion(4)))
         .build();
     let widget_value = oxblade::value::__rebind_static_value(Value::object(StaticWidget {
         saw_public_bag: Arc::new(AtomicBool::new(false)),
@@ -1567,13 +1508,7 @@ fn render_read_only_binds_attribute_bags_and_static_objects_to_active_limits() {
     );
 
     let widget_output_env = Environment::builder(loader)
-        .options(Options {
-            limits: Limits {
-                output: 16,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_output(16)))
         .build();
     let widget_value = oxblade::value::__rebind_static_value(Value::object(StaticWidget {
         saw_public_bag: Arc::new(AtomicBool::new(false)),
@@ -1683,13 +1618,8 @@ async fn rejected_owned_data_propagates_without_swallowing_or_null_coercion() {
         }
 
         // attributes.set_attributes(widget) with a rejected `attributes` field propagates expansion error.
-        let tight_expansion = RequestContext {
-            budget: Some(RenderBudget::new(Limits {
-                expansion: 4,
-                ..Limits::default()
-            })),
-            ..Default::default()
-        };
+        let tight_expansion = RequestContext::default()
+            .with_budget(RenderBudget::new(Limits::default().with_expansion(4)));
         let mut values = ValueMap::new();
         values.insert("attributes".into(), Value::object(AttributeBag::default()));
         values.insert(
@@ -1716,13 +1646,7 @@ async fn rejected_owned_data_propagates_without_swallowing_or_null_coercion() {
     // not coerce the rejected element to JSON null.
     let loader = MemoryLoader::new().view("json_items", "{{ json(items) }}");
     let env = Environment::builder(loader)
-        .options(Options {
-            limits: Limits {
-                expansion: 3,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_expansion(3)))
         .build();
     let mut big_attrs = Attributes::new();
     for index in 0..5 {

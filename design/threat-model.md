@@ -96,8 +96,8 @@ U+2028 and U+2029, NUL, control characters, attribute breakouts and template syn
 ### Limits
 
 Every limit failure is an `oxblade::Error` of kind `ErrorKind::Limit` with the chain of views that led to it.
-Set structural limits through `Options { limits: Limits { .. }, .. }` and evaluation work through
-`EnvironmentBuilder::work_limit` or a narrower local or shared budget handle.
+Set limits through `Options::default().with_limits(Limits::default()...)` and evaluation work through
+`Limits::with_work`, `EnvironmentBuilder::work_limit`, or a narrower local or shared budget handle.
 
 | Limit | Default | Stops |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ Set structural limits through `Options { limits: Limits { .. }, .. }` and evalua
 | `output` | 8 MiB | Bytes written, including captured slots, sections and stacks nobody prints, and strings a method would build (`repeat`, `replace`) |
 | `iterations` | 100,000 | Loop iterations across the whole render: endless `@while`, nested `@foreach`, huge ranges |
 | `expansion` | 100,000 | Items in a collection a method creates or iterates (`sliding`, `cross_join`, `multiply`, `pad`, `flat_map`) |
-| evaluation work | Unlimited in 0.3.x. Opt in with `RECOMMENDED_WORK_LIMIT` (1,073,741,824 units). 0.4 will set a finite default calibrated on the pinned real-world corpus. | Repeated engine dispatch, scans, recursive comparisons and known-size value construction |
+| `work` | `DEFAULT_WORK_LIMIT` (1,073,741,824 units; `UNLIMITED_WORK_LIMIT` disables) | Repeated engine dispatch, scans, recursive comparisons and known-size value construction |
 
 The Laravel adapter shares the render budget across pagination subviews and repeated views.
 Markdown mail post-processing charges for its final output and bounds CSS inlining work.

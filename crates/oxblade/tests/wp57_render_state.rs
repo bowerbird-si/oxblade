@@ -16,10 +16,8 @@ use oxblade::{
 };
 
 fn request(state: &RenderState) -> RequestContext<'static> {
-    RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(state.clone())),
-        ..Default::default()
-    }
+    RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_render_state(state.clone()))
 }
 
 fn render(
@@ -67,10 +65,7 @@ fn separate_child_contributes_to_layout_after_the_child_sections() {
         render(&env, "page", &RequestContext::default()).unwrap(),
         local
     );
-    let no_handle = RequestContext {
-        budget: Some(RenderBudget::new(Limits::default())),
-        ..Default::default()
-    };
+    let no_handle = RequestContext::default().with_budget(RenderBudget::new(Limits::default()));
     assert_eq!(render(&env, "page", &no_handle).unwrap(), local);
 
     let shared = request(&RenderState::new());
@@ -173,10 +168,7 @@ fn nested_direct_prefix_components_share_stacks_and_once_like_includes() {
         assert_eq!(sites[1], sites[3]);
     }
 
-    let no_handle = || RequestContext {
-        budget: Some(RenderBudget::new(Limits::default())),
-        ..Default::default()
-    };
+    let no_handle = || RequestContext::default().with_budget(RenderBudget::new(Limits::default()));
     // Includes still share one renderer. Separate component renders only share
     // the budget, so their pushes stay local and each child executes its once body.
     assert_eq!(
@@ -300,16 +292,9 @@ fn budget_charges_captures_keys_yields_and_nested_view_depth() {
             .view("consumer", "@stack('s')"),
     )
     .build();
-    let budget = RenderBudget::new(Limits {
-        output: 4,    // one each for the key, name, capture and first yield
-        expansion: 2, // the once claim and the stack capture
-        ..Limits::default()
-    })
-    .with_render_state(RenderState::new());
-    let shared = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget = RenderBudget::new(Limits::default().with_output(4).with_expansion(2))
+        .with_render_state(RenderState::new());
+    let shared = RequestContext::default().with_budget(budget.clone());
     assert_eq!(render(&env, "producer", &shared).unwrap(), "");
     assert_eq!(render(&env, "producer", &shared).unwrap(), "");
     assert_eq!(budget.remaining_expansion(), 0);
@@ -327,16 +312,9 @@ fn budget_charges_captures_keys_yields_and_nested_view_depth() {
         })
         .unwrap()
         .build();
-    let shallow = RequestContext {
-        budget: Some(
-            RenderBudget::new(Limits {
-                depth: 1,
-                ..Limits::default()
-            })
-            .with_render_state(RenderState::new()),
-        ),
-        ..Default::default()
-    };
+    let shallow = RequestContext::default().with_budget(
+        RenderBudget::new(Limits::default().with_depth(1)).with_render_state(RenderState::new()),
+    );
     assert_eq!(
         render(&outer, "page", &shallow).unwrap_err().kind,
         ErrorKind::Limit
@@ -519,15 +497,12 @@ fn plain_text_region_bodies_cannot_be_forwarded_into_a_shared_html_stack() {
                             .into_iter()
                             .collect();
                         let body = region.render_body_plain(scope)?;
-                        let forwarded = RequestContext {
-                            budget: Some(
-                                region
-                                    .budget()
-                                    .clone()
-                                    .with_extension(RefCell::new(Some(body))),
-                            ),
-                            ..region.request().clone()
-                        };
+                        let forwarded = region.request().clone().with_budget(
+                            region
+                                .budget()
+                                .clone()
+                                .with_extension(RefCell::new(Some(body))),
+                        );
                         assert_eq!(render(&child, "push", &forwarded)?, "");
                         Ok(())
                     },
@@ -572,17 +547,9 @@ fn stack_yield_charges_parent_markers_before_publishing_a_capture() {
     .build();
     let state = RenderState::new();
     let marker_bytes = 2 * size_of::<usize>();
-    let budget = RenderBudget::new(Limits {
-        // Name a, two original marker units, name b, and one byte short of
-        // copying both stored offsets. The stack contains no text.
-        output: 1 + 2 + 1 + marker_bytes - 1,
-        ..Limits::default()
-    })
-    .with_render_state(state.clone());
-    let shared = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget = RenderBudget::new(Limits::default().with_output(1 + 2 + 1 + marker_bytes - 1))
+        .with_render_state(state.clone());
+    let shared = RequestContext::default().with_budget(budget.clone());
     assert_eq!(render(&env, "producer", &shared).unwrap(), "");
     assert_eq!(
         render(&env, "copy", &shared).unwrap_err().kind,
@@ -594,15 +561,9 @@ fn stack_yield_charges_parent_markers_before_publishing_a_capture() {
         "<a>Y</a><b></b>"
     );
 
-    let exact = RenderBudget::new(Limits {
-        output: 1 + marker_bytes,
-        ..Limits::default()
-    })
-    .with_render_state(state.clone());
-    let consumer = RequestContext {
-        budget: Some(exact.clone()),
-        ..Default::default()
-    };
+    let exact = RenderBudget::new(Limits::default().with_output(1 + marker_bytes))
+        .with_render_state(state.clone());
+    let consumer = RequestContext::default().with_budget(exact.clone());
     assert_eq!(render(&env, "copy", &consumer).unwrap(), "");
     assert_eq!(exact.remaining_output(), 0);
     assert_eq!(

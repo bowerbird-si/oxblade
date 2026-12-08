@@ -276,10 +276,8 @@ let flags = StructuralRender::new()
     .frames(true)
     .frame_state(StructuralFrameState::new())
     .observe(|event| eprintln!("{event:?}"));
-let request = RequestContext {
-    budget: Some(RenderBudget::new(Limits::default()).with_extension(flags)),
-    ..Default::default()
-};
+let request = RequestContext::default()
+    .with_budget(RenderBudget::new(Limits::default()).with_extension(flags));
 let prepared = env.__adapter_prepare_response("rows", [], &request, None)?;
 let body = oxblade::engine::__adapter_finalize_response(prepared);
 let _bytes = body.into_response_bytes();

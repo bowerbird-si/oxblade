@@ -473,12 +473,13 @@ fn group_rows<'a>(
                 .push(row.clone());
             Ok(())
         };
-        if is_collection(&label) {
-            for label in &values(&label, limits)? {
+        let label = unwrapped(&label);
+        if is_collection(label) {
+            for label in &values(label, limits)? {
                 add(label)?;
             }
         } else {
-            add(&label)?;
+            add(label)?;
         }
     }
     Ok(groups)

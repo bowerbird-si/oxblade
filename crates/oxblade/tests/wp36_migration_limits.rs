@@ -19,15 +19,14 @@ fn php_helpers_respect_render_limits() {
         let mut views = MemoryLoader::new();
         views.insert("test", source);
         let env = Environment::builder(views)
-            .options(Options {
-                limits: Limits {
-                    depth: 2,
-                    output: 20,
-                    expansion: 8,
-                    ..Limits::default()
-                },
-                ..Options::default()
-            })
+            .options(
+                Options::default().with_limits(
+                    Limits::default()
+                        .with_depth(2)
+                        .with_output(20)
+                        .with_expansion(8),
+                ),
+            )
             .build();
         let error = env.render("test", Default::default()).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Limit, "{source}: {error}");
@@ -43,14 +42,9 @@ fn array_fill_charges_borrowed_json_entries_and_text() {
             "{{ php::json_encode(php::array_fill(0, count, input)) }}",
         );
     let env = Environment::builder(views)
-        .options(Options {
-            limits: Limits {
-                output: 100,
-                expansion: 8,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(
+            Options::default().with_limits(Limits::default().with_output(100).with_expansion(8)),
+        )
         .build();
     let input = serde_json::json!({"count": 2, "input": {"key": [1, 2]}});
     assert_eq!(env.render_json("fill", &input).unwrap(), "ok");
@@ -77,13 +71,7 @@ fn php_values_share_an_entry_budget_across_subtrees_and_arguments() {
         )
         .view("compare", r#"@let(result = php::loose_eq(input, input))"#);
     let env = Environment::builder(views)
-        .options(Options {
-            limits: Limits {
-                expansion: 8,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_expansion(8)))
         .build();
     for (view, input) in [
         ("encode", serde_json::json!({"input": {"key": [1, 2, 3]}})),

@@ -108,13 +108,7 @@ fn generated_component_projections_bound_typed_data_before_traversal() {
                 DepthMethod::OXBLADE_COMPONENT,
                 DepthView::OXBLADE_COMPONENT,
             ])
-            .options(Options {
-                limits: Limits {
-                    depth: 128,
-                    ..Limits::default()
-                },
-                ..Options::default()
-            })
+            .options(Options::default().with_limits(Limits::default().with_depth(128)))
             .build();
 
             let data = |depth: usize| ValueMap::from([("depth".into(), Value::Int(depth as i64))]);

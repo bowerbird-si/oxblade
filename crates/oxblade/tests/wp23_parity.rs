@@ -60,13 +60,7 @@ fn fragments_preserve_selection_order_and_use_one_render() {
 #[test]
 fn selecting_repeated_fragments_checks_the_combined_output_limit() {
     let env = Environment::builder(Views(&[("page", "@fragment('a')test @endfragment")]))
-        .options(Options {
-            limits: Limits {
-                output: 20,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_output(20)))
         .build();
     let error = env
         .render_fragments("page", ValueMap::new(), Some(&["a", "a", "a"]))
@@ -150,13 +144,7 @@ fn debug_output_is_escaped_without_using_template_html_trust_and_dd_stops_nested
 fn debug_dump_checks_resource_limits_and_fonts_use_the_registered_helper() {
     let env = Environment::builder(Views(&[]))
         .debug_directives(true)
-        .options(Options {
-            limits: Limits {
-                expansion: 1,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_expansion(1)))
         .helper(
             "fonts",
             Arc::new(|args| {

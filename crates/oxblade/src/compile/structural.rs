@@ -664,13 +664,10 @@ mod tests {
             )?
             .build();
         assert_eq!(env.render("prepared", Default::default())?, "X");
-        let request = RequestContext {
-            budget: Some(
-                RenderBudget::new(Limits::default())
-                    .with_extension(StructuralRender::new().markers(true)),
-            ),
-            ..RequestContext::default()
-        };
+        let request = RequestContext::default().with_budget(
+            RenderBudget::new(Limits::default())
+                .with_extension(StructuralRender::new().markers(true)),
+        );
         assert_eq!(
             crate::engine::__adapter_finalize_response(env.__adapter_prepare_response(
                 "prepared",

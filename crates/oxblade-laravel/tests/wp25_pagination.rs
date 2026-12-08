@@ -139,13 +139,8 @@ async fn pagination_subviews_share_the_outer_render_iteration_budget() {
         .for_testing(root.path())
         .with_providers(|providers| {
             providers.add(BladeServiceProvider::new(|_| {
-                BladeEngine::new().options(Options {
-                    limits: Limits {
-                        iterations: 3,
-                        ..Limits::default()
-                    },
-                    ..Options::default()
-                })
+                BladeEngine::new()
+                    .options(Options::default().with_limits(Limits::default().with_iterations(3)))
             }));
         })
         .create();
@@ -189,13 +184,13 @@ async fn pagination_keeps_the_environment_work_and_output_ceilings() {
             .with_providers(move |providers| {
                 providers.add(BladeServiceProvider::new(move |_| {
                     BladeEngine::new().extend(move |builder| {
-                        builder.work_limit(work).options(oxblade::engine::Options {
-                            limits: oxblade::engine::Limits {
-                                output,
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        })
+                        builder.options(
+                            oxblade::engine::Options::default().with_limits(
+                                oxblade::engine::Limits::default()
+                                    .with_output(output)
+                                    .with_work(work),
+                            ),
+                        )
                     })
                 }));
             })

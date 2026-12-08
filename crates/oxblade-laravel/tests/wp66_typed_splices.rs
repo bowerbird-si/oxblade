@@ -34,10 +34,8 @@ const CLEAN: &str =
     r#"<main>éP |<span class="nested">β </span>|<b>I </b><span class="nested">β </span></main>"#;
 
 fn marked_request() -> RequestContext<'static> {
-    RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_extension(flags())),
-        ..RequestContext::default()
-    }
+    RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default()).with_extension(flags()))
 }
 
 fn flags() -> StructuralRender {
@@ -376,16 +374,8 @@ async fn marked_view_and_region_values_preserve_markers_bag_methods_and_isolatio
                             "attributes".into(),
                             Value::object(AttributeBag::new(big_attrs)),
                         );
-                        let make_tight = || RequestContext {
-                            budget: Some(
-                                RenderBudget::new(Limits {
-                                    expansion: 4,
-                                    ..Limits::default()
-                                })
-                                .with_extension(flags()),
-                            ),
-                            ..RequestContext::default()
-                        };
+                        let make_tight = || RequestContext::default().with_budget(RenderBudget::new(Limits::default().with_expansion(4))
+                                .with_extension(flags()),);
                         for err in [
                             render_view_marked_with_request_and_values(
                                 &view("host", ()),
@@ -794,13 +784,8 @@ async fn standalone_region_top_level_survives_repeat_retry_prologue_and_extends_
                             "attributes".into(),
                             Value::object(AttributeBag::new(big_attrs)),
                         );
-                        let tight = RequestContext {
-                            budget: Some(RenderBudget::new(Limits {
-                                expansion: 4,
-                                ..Limits::default()
-                            })),
-                            ..RequestContext::default()
-                        };
+                        let tight = RequestContext::default()
+                            .with_budget(RenderBudget::new(Limits::default().with_expansion(4)));
                         let retry_err = render_region_with_request_and_values(
                             &retry_sel,
                             &RegionState::default(),
@@ -1010,10 +995,7 @@ async fn pagination_links_replay_markers_in_marked_renders_and_stay_clean_in_val
                                 }
                             }),
                     );
-                    let request = RequestContext {
-                        budget: Some(budget.clone()),
-                        ..RequestContext::default()
-                    };
+                    let request = RequestContext::default().with_budget(budget.clone());
                     let piece = render_view_marked_with_request_and_values(
                         &view("page", json!({ "p": pager() })),
                         &request,
@@ -1131,10 +1113,7 @@ async fn marked_single_fragment_views_and_prefix_options_preserve_sites() {
                 routes.get("/fragment", || async {
                     let budget =
                         RenderBudget::new(Limits::default()).with_extension(flags());
-                    let request = RequestContext {
-                        budget: Some(budget.clone()),
-                        ..RequestContext::default()
-                    };
+                    let request = RequestContext::default().with_budget(budget.clone());
                     let mut attrs = Attributes::new();
                     attrs.insert("data-panel".into(), AttributeValue::Text("1".into()));
                     let mut values = ValueMap::new();

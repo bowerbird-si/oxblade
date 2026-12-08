@@ -586,13 +586,7 @@ fn a_capture_cannot_call_itself_past_the_depth_limit() {
     );
     // Each call is one view level: the view, the body, then the include.
     let env = builder(MemoryLoader::new().view("cell", "{{ n }}"))
-        .options(Options {
-            limits: Limits {
-                depth: 2,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_depth(2)))
         .build();
     let error = env
         .render_str(
@@ -616,13 +610,7 @@ fn the_body_output_charges_once_when_rendered_and_again_when_echoed() {
                 parse_header,
             )
             .unwrap()
-            .options(Options {
-                limits: Limits {
-                    output,
-                    ..Limits::default()
-                },
-                ..Options::default()
-            })
+            .options(Options::default().with_limits(Limits::default().with_output(output)))
             .build();
         assert_eq!(
             env.render_str(template, Default::default()).is_ok(),
@@ -644,13 +632,7 @@ fn the_body_output_charges_once_when_rendered_and_again_when_echoed() {
         ),
     ] {
         let env = builder(MemoryLoader::new())
-            .options(Options {
-                limits: Limits {
-                    expansion,
-                    ..Limits::default()
-                },
-                ..Options::default()
-            })
+            .options(Options::default().with_limits(Limits::default().with_expansion(expansion)))
             .build();
         assert_eq!(
             env.render_str(template, Default::default()).is_ok(),
@@ -1166,17 +1148,14 @@ fn marked_renders_replay_markers_from_closure_bodies_and_strip_in_clean_paths() 
         "<div wire:key=\"k-1\"><b><span>a</span><span>b</span></b>|&lt;B&gt;&lt;SPAN&gt;A&lt;/SPAN&gt;&lt;/B&gt;</div>"
     );
 
-    let request = RequestContext {
-        budget: Some(
-            RenderBudget::new(Limits::default()).with_extension(
-                StructuralRender::new()
-                    .markers(true)
-                    .frames(true)
-                    .frame_state(StructuralFrameState::new()),
-            ),
+    let request = RequestContext::default().with_budget(
+        RenderBudget::new(Limits::default()).with_extension(
+            StructuralRender::new()
+                .markers(true)
+                .frames(true)
+                .frame_state(StructuralFrameState::new()),
         ),
-        ..RequestContext::default()
-    };
+    );
     let prepared = env
         .__adapter_prepare_response("page", [], &request, None)
         .unwrap();
@@ -1409,10 +1388,8 @@ fn cross_render_closure_smuggling_is_rejected_and_bounds_are_checked() {
         "@foreach(i in [1,2,3,4,5,6,7,8,9,10])@capture(f, x) ok @endcapture\n@endforeach{{ f(1) }}",
     ))
     .build();
-    let request = oxblade::engine::RequestContext {
-        budget: Some(oxblade::engine::RenderBudget::new(Limits::default()).with_work_limit(50)),
-        ..oxblade::engine::RequestContext::default()
-    };
+    let request = oxblade::engine::RequestContext::default()
+        .with_budget(oxblade::engine::RenderBudget::new(Limits::default()).with_work_limit(50));
     let error = metered
         .render_layers("metered", [], &request, None)
         .unwrap_err();
@@ -1427,10 +1404,8 @@ fn cross_render_closure_smuggling_is_rejected_and_bounds_are_checked() {
         "{bindings}@let(mut x = 0)\n@capture(f)@code x = 1; @endcode{{{{ x }}}}@endcapture\n{{{{ f() }}}}{{{{ f() }}}}\n"
     );
     let mutate_env = builder(MemoryLoader::new().view("mutate", mutate_template)).build();
-    let tight_work = oxblade::engine::RequestContext {
-        budget: Some(oxblade::engine::RenderBudget::new(Limits::default()).with_work_limit(180)),
-        ..oxblade::engine::RequestContext::default()
-    };
+    let tight_work = oxblade::engine::RequestContext::default()
+        .with_budget(oxblade::engine::RenderBudget::new(Limits::default()).with_work_limit(180));
     let error = mutate_env
         .render_layers("mutate", [], &tight_work, None)
         .unwrap_err();

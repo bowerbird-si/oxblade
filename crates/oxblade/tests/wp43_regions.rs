@@ -305,13 +305,11 @@ fn cold_entry_uses_only_the_body_scope_and_host_request() {
         .build();
         (env, selection)
     };
-    let request = RequestContext {
-        context: scope("id", "42"),
-        budget: Some(
+    let request = RequestContext::default()
+        .with_context(scope("id", "42"))
+        .with_budget(
             RenderBudget::new(Limits::default()).with_extension(PackageRequest("request")),
-        ),
-        ..Default::default()
-    };
+        );
     let (warm, selected) = build(PAGE);
     assert_eq!(
         warm.render_layers("page", [scope("arg", "outer")], &request, None)
@@ -558,13 +556,10 @@ fn captures_unwind_errors_and_charge_skips_writes_and_rewrites() {
     .region_fn("skipPart", "endSkipPart", REG, |_| Ok(()))
     .unwrap()
     .build();
-    let request = |output, depth| RequestContext {
-        budget: Some(RenderBudget::new(Limits {
-            output,
-            depth,
-            ..Limits::default()
-        })),
-        ..Default::default()
+    let request = |output, depth| {
+        RequestContext::default().with_budget(RenderBudget::new(
+            Limits::default().with_output(output).with_depth(depth),
+        ))
     };
     let budget = request(8, 3);
     assert_eq!(
@@ -836,13 +831,8 @@ fn standalone_precharges_before_open_and_finalizes_its_own_layout() {
     );
     let selection = saved.lock().unwrap().clone().unwrap();
     let before = loader.opens.get();
-    let request = RequestContext {
-        budget: Some(RenderBudget::new(Limits {
-            expansion: 0,
-            ..Limits::default()
-        })),
-        ..Default::default()
-    };
+    let request = RequestContext::default()
+        .with_budget(RenderBudget::new(Limits::default().with_expansion(0)));
     assert_eq!(
         env.render_region(&selection, &RegionState::default(), &request)
             .unwrap_err()
@@ -850,13 +840,8 @@ fn standalone_precharges_before_open_and_finalizes_its_own_layout() {
         ErrorKind::Limit
     );
     assert_eq!(loader.opens.get(), before);
-    let exactly_two = RequestContext {
-        budget: Some(RenderBudget::new(Limits {
-            depth: 2,
-            ..Limits::default()
-        })),
-        ..Default::default()
-    };
+    let exactly_two =
+        RequestContext::default().with_budget(RenderBudget::new(Limits::default().with_depth(2)));
     assert_eq!(
         env.render_region(&selection, &RegionState::default(), &exactly_two)
             .unwrap(),
@@ -1028,14 +1013,9 @@ fn empty_repeated_bodies_charge_before_running_the_prologue() {
         })
         .unwrap()
         .build();
-    let request = RequestContext {
-        budget: Some(RenderBudget::new(Limits {
-            expansion: 2,
-            output: 0,
-            ..Limits::default()
-        })),
-        ..Default::default()
-    };
+    let request = RequestContext::default().with_budget(RenderBudget::new(
+        Limits::default().with_expansion(2).with_output(0),
+    ));
     assert_eq!(
         env.render_layers("page", [], &request, None)
             .unwrap_err()
@@ -1112,13 +1092,10 @@ fn optimized_layout_counts_entry_depth_with_or_without_unused_region() {
                     .view("page", page)
                     .view("layout", "@widget()@endwidget"),
             )
-            .options(oxblade::engine::Options {
-                limits: Limits {
-                    depth,
-                    ..Limits::default()
-                },
-                ..Default::default()
-            })
+            .options(
+                oxblade::engine::Options::default()
+                    .with_limits(Limits::default().with_depth(depth)),
+            )
             // A lazy callback inherits the budget even on the optimized entry path.
             .block_directive_fn_lazy("widget", "endwidget", move |_, _, out, cx| {
                 match leaf.render_layers("leaf", [], cx.request(), None) {
@@ -1178,13 +1155,9 @@ fn default_callback_requests_share_limits_with_nested_standalone_entry() {
     let selection = saved.lock().unwrap().take().unwrap();
     let outer =
         Environment::builder(MemoryLoader::new().view("page", "@part()@check_budget()@endpart"))
-            .options(oxblade::engine::Options {
-                limits: Limits {
-                    depth: 2,
-                    ..Limits::default()
-                },
-                ..Default::default()
-            })
+            .options(
+                oxblade::engine::Options::default().with_limits(Limits::default().with_depth(2)),
+            )
             .creator(["page"], |view| {
                 assert!(view.request().budget.is_some());
                 HookData {}
@@ -1269,10 +1242,7 @@ fn isolated_children_keep_request_facts_without_inheriting_package_data() {
     .unwrap()
     .build();
 
-    let request = RequestContext {
-        user: Some(Value::string("request-user")),
-        ..Default::default()
-    };
+    let request = RequestContext::default().with_user(Value::string("request-user"));
     assert_eq!(
         env.render_layers("page", [], &request, None).unwrap(),
         "package:overlay:request-user|-:-:request-user|-:-:request-user",
@@ -1332,13 +1302,7 @@ fn default_region_body_charges_loop_expansion_to_the_callback_budget() {
         "page",
         "@part()@foreach(item in items){{ item }}@endforeach\n@remaining()@endpart",
     ))
-    .options(oxblade::engine::Options {
-        limits: Limits {
-            expansion: 4,
-            ..Limits::default()
-        },
-        ..Default::default()
-    })
+    .options(oxblade::engine::Options::default().with_limits(Limits::default().with_expansion(4)))
     .directive_fn("remaining", |_, out, context| {
         let available = context
             .request()
@@ -1482,10 +1446,7 @@ fn isolated_region_checker_distinguishes_absent_request_user_from_definite_bindi
     }
 
     let types = TypeRegistry::default();
-    let request = RequestContext {
-        user: Some(Value::string("Ada")),
-        ..Default::default()
-    };
+    let request = RequestContext::default().with_user(Value::string("Ada"));
     for (body, child, package_user, expected) in [
         (
             "@includeIsolated('child')",
@@ -1570,13 +1531,7 @@ fn default_request_charges_both_region_opener_evaluation_sites() {
     let env = Environment::builder(
         MemoryLoader::new().view("page", "@part(items: [1, 2])@endpart\n@let(after = [3])"),
     )
-    .options(oxblade::engine::Options {
-        limits: Limits {
-            expansion: 5,
-            ..Limits::default()
-        },
-        ..Default::default()
-    })
+    .options(oxblade::engine::Options::default().with_limits(Limits::default().with_expansion(5)))
     .region_fn("part", "endpart", REG, |region| {
         let before = region.budget().remaining_expansion();
         let caller = region.eval_caller_args()?;
@@ -1645,13 +1600,10 @@ fn placeholder_completes_inline_and_standalone_with_labels_and_a_shared_budget()
         })
         .unwrap()
         .build();
-    let request = |output| RequestContext {
-        budget: Some(RenderBudget::new(Limits {
-            output,
-            iterations: 1,
-            ..Limits::default()
-        })),
-        ..RequestContext::default()
+    let request = |output| {
+        RequestContext::default().with_budget(RenderBudget::new(
+            Limits::default().with_output(output).with_iterations(1),
+        ))
     };
     let inline = request("  <main><before/>local1</main>".len());
     assert_eq!(
@@ -1748,14 +1700,10 @@ fn caught_capture_error_keeps_completed_effects_without_completing_the_region() 
         })
         .unwrap()
         .build();
-    let budget = RenderBudget::new(Limits {
-        output: "<prefix/>items<stack/>seen<discarded/><fallback/><region-tail/><stack/>".len(),
-        ..Limits::default()
-    });
-    let request = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget = RenderBudget::new(Limits::default().with_output(
+        "<prefix/>items<stack/>seen<discarded/><fallback/><region-tail/><stack/>".len(),
+    ));
+    let request = RequestContext::default().with_budget(budget.clone());
     assert_eq!(
         env.render_layers("page", [], &request, None).unwrap(),
         "<prefix/><fallback/><region-tail/><stack/>"
@@ -1966,9 +1914,9 @@ fn early_completion_preserves_only_completed_effects_on_the_shared_handle() {
     ))
     .build();
     let shared = RenderState::new();
-    let request = || RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(shared.clone())),
-        ..Default::default()
+    let request = || {
+        RequestContext::default()
+            .with_budget(RenderBudget::new(Limits::default()).with_render_state(shared.clone()))
     };
     assert_eq!(
         producer
@@ -2066,11 +2014,10 @@ fn rejected_completion_never_publishes_partial_pushes_sections_or_fragments() {
             })
             .unwrap()
             .build();
-        let request = || RequestContext {
-            budget: Some(
+        let request = || {
+            RequestContext::default().with_budget(
                 RenderBudget::new(Limits::default()).with_render_state(RenderState::new()),
-            ),
-            ..Default::default()
+            )
         };
         assert_eq!(
             env.render_layers("page", [], &request(), None).unwrap(),
@@ -2197,14 +2144,9 @@ fn completion_composes_with_explicit_request_inheritance_and_nest() {
 
     let prefix = "&lt;a&gt;&amp;";
     let child_bytes = "<child/>";
-    let budget = RenderBudget::new(Limits {
-        output: prefix.len() + 2 * child_bytes.len(),
-        ..Limits::default()
-    });
-    let request = RequestContext {
-        budget: Some(budget.clone()),
-        ..Default::default()
-    };
+    let budget =
+        RenderBudget::new(Limits::default().with_output(prefix.len() + 2 * child_bytes.len()));
+    let request = RequestContext::default().with_budget(budget.clone());
     assert_eq!(
         env.render_layers("page", [], &request, None).unwrap(),
         format!("{prefix}{child_bytes}")
@@ -2277,9 +2219,9 @@ fn rust_stack_writers_reject_completion_without_publishing_or_poisoning_the_cont
     .build();
 
     let shared = RenderState::new();
-    let request = || RequestContext {
-        budget: Some(RenderBudget::new(Limits::default()).with_render_state(shared.clone())),
-        ..Default::default()
+    let request = || {
+        RequestContext::default()
+            .with_budget(RenderBudget::new(Limits::default()).with_render_state(shared.clone()))
     };
     assert_eq!(
         env.render_layers("page", [], &request(), None).unwrap(),
@@ -2692,39 +2634,33 @@ fn precharged_entry_inherits_state_extensions_and_both_ceilings() {
     env.render("page", ValueMap::new()).unwrap();
 
     let budget = RenderBudget::new(Limits::default());
-    let charged = budget.with_ceiling(Limits {
-        output: 4,
-        ..Limits::default()
-    });
+    let charged = budget.with_ceiling(Limits::default().with_output(4));
     let entry = RegionEntry::charge(charged).unwrap();
     budget.charge_output(1).unwrap();
-    let request = RequestContext {
-        budget: Some(
+    let request = {
+        let mut __v = RequestContext::default();
+        __v.budget = Some(
             budget
                 .with_render_state(RenderState::new())
                 .with_extension(42_u32)
-                .with_ceiling(Limits {
-                    expansion: 1,
-                    ..Limits::default()
-                }),
-        ),
-        // An exhaustive RequestContext literal must still compile on 0.3.x.
-        environment: "production".into(),
-        locale: None,
-        session: ValueMap::new(),
-        old_input: ValueMap::new(),
-        context: ValueMap::new(),
-        errors: ValueMap::new(),
-        user: None,
-        abilities: Default::default(),
+                .with_ceiling(Limits::default().with_expansion(1)),
+        );
+        __v.environment = "production".into();
+        __v.locale = None;
+        __v.session = ValueMap::new();
+        __v.old_input = ValueMap::new();
+        __v.context = ValueMap::new();
+        __v.errors = ValueMap::new();
+        __v.user = None;
+        __v.abilities = Default::default();
+        __v
     }
-    .with_context_attachment("context attachment")
-    .unwrap();
+    .with_context_attachment("context attachment");
     let bound = entry.bind_request(&request).unwrap();
     assert!(bound.render_state().is_some());
     assert_eq!(bound.extension::<u32>(), Some(&42));
     assert_eq!(
-        bound.context_attachment::<&str>().unwrap(),
+        bound.context_attachment::<&str>(),
         Some(&"context attachment")
     );
     let bound_budget = bound.budget.as_ref().unwrap();
@@ -2748,18 +2684,17 @@ fn precharged_entry_inherits_state_extensions_and_both_ceilings() {
 fn precharged_entry_and_request_keep_the_tighter_work_ceiling_in_both_orders() {
     for (entry_limit, request_limit) in [(13, 30), (30, 13)] {
         let budget = RenderBudget::new(Limits::default());
-        let entry = RegionEntry::charge(budget.with_work_limit(entry_limit).with_ceiling(Limits {
-            output: 100,
-            ..Limits::default()
-        }))
+        let entry = RegionEntry::charge(
+            budget
+                .with_work_limit(entry_limit)
+                .with_ceiling(Limits::default().with_output(100)),
+        )
         .unwrap();
-        let request = RequestContext {
-            budget: Some(budget.with_work_limit(request_limit).with_ceiling(Limits {
-                output: 50,
-                ..Limits::default()
-            })),
-            ..Default::default()
-        };
+        let request = RequestContext::default().with_budget(
+            budget
+                .with_work_limit(request_limit)
+                .with_ceiling(Limits::default().with_output(50)),
+        );
         let bound = entry.bind_request(&request).unwrap();
         let bound = bound.budget.unwrap();
         assert_eq!(bound.remaining_output(), 50);
@@ -2775,11 +2710,9 @@ fn precharged_entry_and_request_keep_the_tighter_work_ceiling_in_both_orders() {
 fn precharged_entry_with_zero_work_does_not_regain_it_from_wider_request() {
     let budget = RenderBudget::new(Limits::default());
     let entry = RegionEntry::charge(budget.with_work_limit(0)).unwrap();
-    let request = RequestContext {
-        budget: Some(budget),
-        environment: String::new(),
-        ..Default::default()
-    };
+    let request = RequestContext::default()
+        .with_budget(budget)
+        .with_environment(String::new());
     let bound = entry.bind_request(&request).unwrap();
     let bound = bound.budget.unwrap();
     assert_eq!(bound.remaining_work(), 0);

@@ -32,10 +32,8 @@ use super::{Buffer, sections::Sections};
 ///     .view("child", r#"@push('scripts')<script src="/child.js"></script>@endpush"#)
 ///     .view("layout", "@stack('scripts')");
 /// let env = Environment::builder(loader).build();
-/// let request = RequestContext {
-///     budget: Some(RenderBudget::new(Limits::default()).with_render_state(RenderState::new())),
-///     ..Default::default()
-/// };
+/// let request = RequestContext::default()
+///     .with_budget(RenderBudget::new(Limits::default()).with_render_state(RenderState::new()));
 /// env.render_layers("child", [ValueMap::new()], &request, None)?;
 /// let html = env.render_layers("layout", [ValueMap::new()], &request, None)?;
 /// assert_eq!(html, r#"<script src="/child.js"></script>"#);

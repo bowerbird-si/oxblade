@@ -164,13 +164,7 @@ fn class_registration_and_direct_rendering_precede_anonymous_loading() {
 fn direct_render_obeys_the_output_limit_and_reports_the_call_site() {
     let env = Environment::builder(Views(&[("main", "<x-icon size=\"15\"/>")]))
         .component(Icon::OXBLADE_COMPONENT)
-        .options(Options {
-            limits: Limits {
-                output: 8,
-                ..Limits::default()
-            },
-            ..Options::default()
-        })
+        .options(Options::default().with_limits(Limits::default().with_output(8)))
         .build();
     let error = env.render("main", ValueMap::new()).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);

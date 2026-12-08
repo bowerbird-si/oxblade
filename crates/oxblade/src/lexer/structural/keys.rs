@@ -438,10 +438,8 @@ fn native_key_batch() -> Result<(), Box<dyn std::error::Error>> {
             env.__adapter_prepare_response(
                 "page",
                 [],
-                &RequestContext {
-                    budget: Some(RenderBudget::new(Limits::default()).with_extension(flags)),
-                    ..Default::default()
-                },
+                &RequestContext::default()
+                    .with_budget(RenderBudget::new(Limits::default()).with_extension(flags)),
                 None,
             )
             .map(|prepared| __adapter_finalize_response(prepared).into_response_bytes())
