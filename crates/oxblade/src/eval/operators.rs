@@ -104,9 +104,9 @@ fn equal_at(
         return Err(LimitDiagnostic::ComparisonDepth.error(None));
     }
     let left_is_map = left.type_name() == "map"
-        || matches!(left, Value::Object(object) if object.native_map_len().is_some());
+        || matches!(left, Value::Object(object) if object.is_native_map());
     let right_is_map = right.type_name() == "map"
-        || matches!(right, Value::Object(object) if object.native_map_len().is_some());
+        || matches!(right, Value::Object(object) if object.is_native_map());
     if left.type_name() != right.type_name() && !(left_is_map && right_is_map) {
         return Err(incompatible(left, right));
     }

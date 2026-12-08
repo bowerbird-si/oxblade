@@ -837,7 +837,7 @@ impl<'a, 'h> Eval<'a, 'h> {
         if matches!(
             value,
             Value::Object(object)
-                if object.native_seq_len().is_none() && object.native_map_len().is_none()
+                if object.native_seq_len().is_none() && !object.is_native_map()
         ) {
             self.budget.charge_work(entries.len())?;
         }
@@ -875,7 +875,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                 if matches!(
                     other,
                     Value::Object(object)
-                        if object.native_seq_len().is_none() && object.native_map_len().is_none()
+                        if object.native_seq_len().is_none() && !object.is_native_map()
                 ) {
                     self.budget.charge_work(entries.len())?;
                 }
@@ -1265,7 +1265,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                     return Ok(Value::Null);
                 }
                 if (matches!(value.type_name(), "list" | "map")
-                    || matches!(&value, Value::Object(object) if object.native_map_len().is_some()))
+                    || matches!(&value, Value::Object(object) if object.is_native_map()))
                     && statements::is_mutator(name)
                 {
                     return self.mutate(receiver, name, &args.values);
@@ -1773,9 +1773,9 @@ impl<'a, 'h> Eval<'a, 'h> {
                     .lookup_ref(&name)
                     .ok_or_else(|| at(fault(format!("unknown constant `{name}`")), pattern.span))?;
                 let both_maps = (value.type_name() == "map"
-                    || matches!(value, Value::Object(object) if object.native_map_len().is_some()))
+                    || matches!(value, Value::Object(object) if object.is_native_map()))
                     && (expected.type_name() == "map"
-                        || matches!(expected.as_ref(), Value::Object(object) if object.native_map_len().is_some()));
+                        || matches!(expected.as_ref(), Value::Object(object) if object.is_native_map()));
                 (value.type_name() == expected.type_name() || both_maps)
                     && equal(value, &expected, self.call_limits())?
             }

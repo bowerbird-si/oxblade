@@ -194,8 +194,7 @@ fn is_array(value: &Value<'_>) -> bool {
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
     ) || matches!(
         value,
-        Value::Object(object)
-            if object.native_seq_len().is_some() || object.native_map_len().is_some()
+        Value::Object(object) if object.native_seq_len().is_some() || object.is_native_map()
     )
 }
 
@@ -283,7 +282,7 @@ fn array_key_exists<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         Value::Object(object) if let Some(len) = object.native_seq_len() => {
             numeric_key.is_some_and(|key| key < len)
         }
-        Value::Object(object) if object.native_map_len().is_some() => object.field(&key).is_some(),
+        Value::Object(object) if object.is_native_map() => object.field(&key).is_some(),
         _ => return Err(args.invalid(1, "an array")),
     }))
 }

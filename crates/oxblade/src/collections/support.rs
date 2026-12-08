@@ -22,7 +22,7 @@ pub(super) fn is_null(value: &Value<'_>) -> bool {
 
 pub(super) fn is_map(value: &Value<'_>) -> bool {
     matches!(value, Value::Map(_) | Value::Json(Json::Object(_)))
-        || matches!(value, Value::Object(object) if object.native_map_len().is_some())
+        || matches!(value, Value::Object(object) if object.is_native_map())
 }
 
 pub(super) fn is_list(value: &Value<'_>) -> bool {
@@ -76,7 +76,7 @@ pub(super) fn endpoint<'a>(
             limits.charge_copy(&item)?;
             return Ok(Some(item.into_scalar()));
         }
-        Value::Object(object) if object.native_map_len().is_some() => {
+        Value::Object(object) if object.is_native_map() => {
             if let Some(item) = object.native_map_endpoint(last) {
                 limits.charge_copy(&item)?;
                 return Ok(Some(item.into_scalar()));
@@ -359,7 +359,7 @@ pub(super) fn get_simple_field<'a>(
             limits.charge_copy(unwrapped(found))?;
             Ok(Some(found.scalar()))
         }
-        Value::Object(object) if object.native_map_len().is_some() => {
+        Value::Object(object) if object.is_native_map() => {
             if tracked {
                 limits.charge_work(1 + field.len().saturating_mul(2))?;
             }
@@ -529,9 +529,7 @@ fn map_item<'v, 'a>(value: &'v Value<'a>, key: &str) -> Option<Cow<'v, Value<'a>
         Value::Json(Json::Object(fields)) => {
             fields.get(key).map(|item| Cow::Owned(Value::Json(item)))
         }
-        Value::Object(object) if object.native_map_len().is_some() => {
-            object.field(key).map(Cow::Owned)
-        }
+        Value::Object(object) if object.is_native_map() => object.field(key).map(Cow::Owned),
         _ => None,
     }
 }
@@ -577,7 +575,7 @@ pub(crate) fn equal_collection<'a, 'b>(
                 }
             }
         }
-        Value::Object(object) if object.native_map_len().is_some() && is_map(b) => {
+        Value::Object(object) if object.is_native_map() && is_map(b) => {
             if let Some(budget) = limits.work {
                 a.charge_entries_work(budget)?;
             }
@@ -886,7 +884,7 @@ pub(super) fn json(value: &Value<'_>, depth: usize, limits: CallLimits<'_>) -> R
                         .collect::<Result<_>>()?,
                 ));
             }
-            if object.native_map_len().is_some() {
+            if object.is_native_map() {
                 let depth = child_depth()?;
                 if let Some(budget) = limits.work {
                     value.charge_entries_work(budget)?;

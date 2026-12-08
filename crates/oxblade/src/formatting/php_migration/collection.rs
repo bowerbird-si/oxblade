@@ -871,7 +871,7 @@ fn value_to_items<'a>(value: &Value<'a>, limits: CallLimits<'_>) -> Result<Value
             }
             Ok(out)
         }
-        Value::Object(object) if object.native_map_len().is_some() => {
+        Value::Object(object) if object.is_native_map() => {
             if let Some(budget) = limits.work {
                 value.charge_entries_work(budget)?;
             }

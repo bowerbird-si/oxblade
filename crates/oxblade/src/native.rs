@@ -632,6 +632,10 @@ where
         JsonKind::Object(Box::new(std::iter::empty()))
     }
 
+    fn is_native_map(&self) -> bool {
+        true
+    }
+
     fn native_map_len(&self) -> Option<usize> {
         Some(self.0.len())
     }
@@ -779,6 +783,10 @@ where
 
     fn json_kind(&self) -> JsonKind<'_> {
         JsonKind::Object(Box::new(std::iter::empty()))
+    }
+
+    fn is_native_map(&self) -> bool {
+        true
     }
 
     fn native_map_len(&self) -> Option<usize> {
@@ -990,6 +998,10 @@ pub mod __private {
 
         fn json_kind(&self) -> JsonKind<'_> {
             JsonKind::Object(Box::new(std::iter::empty()))
+        }
+
+        fn is_native_map(&self) -> bool {
+            true
         }
 
         fn native_map_len(&self) -> Option<usize> {

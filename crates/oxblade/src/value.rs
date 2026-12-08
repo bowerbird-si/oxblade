@@ -151,6 +151,12 @@ pub trait Object<'a>: Debug {
         None
     }
 
+    /// Returns whether this object behaves as a borrowed native map or struct in O(1).
+    #[doc(hidden)]
+    fn is_native_map(&self) -> bool {
+        false
+    }
+
     /// Length of a borrowed native map or struct when this object behaves like a map.
     #[doc(hidden)]
     fn native_map_len(&self) -> Option<usize> {
@@ -1119,7 +1125,7 @@ impl<'l> StaticDetacher<'l> {
                     }
                     return Ok(Value::List(list));
                 }
-                if object.native_map_len().is_some() {
+                if object.is_native_map() {
                     let next = remaining
                         .checked_sub(1)
                         .ok_or_else(owned_data_depth_error)?;
@@ -1378,6 +1384,10 @@ impl<'a> Object<'a> for StaticObject {
         self.inner.native_seq_item_len(index)
     }
 
+    fn is_native_map(&self) -> bool {
+        self.inner.is_native_map()
+    }
+
     fn native_map_len(&self) -> Option<usize> {
         self.inner.native_map_len()
     }
@@ -1576,7 +1586,7 @@ where
                         entries,
                     });
                 }
-                if object.native_seq_len().is_some() || object.native_map_len().is_some() {
+                if object.native_seq_len().is_some() || object.is_native_map() {
                     if at_max_depth {
                         return Err(EncodeError::Depth);
                     }
@@ -1653,12 +1663,44 @@ type OwnedJsonEntries<'a> = Vec<(
     Box<dyn crate::encode::OwnedJsonNode<'a> + 'a>,
 )>;
 
+struct SnapshotBudget {
+    entries: usize,
+    output: usize,
+    ancestors: std::collections::HashSet<usize>,
+}
+
+impl SnapshotBudget {
+    fn charge_entry(&mut self) -> std::result::Result<(), crate::encode::EncodeError> {
+        self.entries = self
+            .entries
+            .checked_sub(1)
+            .ok_or(crate::encode::EncodeError::ExpansionLimit)?;
+        Ok(())
+    }
+
+    fn charge_output(
+        &mut self,
+        bytes: usize,
+    ) -> std::result::Result<(), crate::encode::EncodeError> {
+        self.output = self
+            .output
+            .checked_sub(bytes)
+            .ok_or(crate::encode::EncodeError::OutputLimit)?;
+        Ok(())
+    }
+}
+
 fn snapshot_json_entries<'a>(
     entries: crate::encode::Entries<'_>,
     max_entries: usize,
     max_output: usize,
 ) -> std::result::Result<OwnedJsonEntries<'a>, crate::encode::EncodeError> {
-    snapshot_json_entries_bounded(entries, MAX_OWNED_DATA_DEPTH, max_entries, max_output)
+    let mut budget = SnapshotBudget {
+        entries: max_entries,
+        output: max_output,
+        ancestors: std::collections::HashSet::new(),
+    };
+    snapshot_json_entries_bounded(entries, MAX_OWNED_DATA_DEPTH, &mut budget)
 }
 
 pub(crate) fn map_json_error(error: &crate::error::Error) -> crate::encode::EncodeError {
@@ -1672,24 +1714,52 @@ pub(crate) fn map_json_error(error: &crate::error::Error) -> crate::encode::Enco
     }
 }
 
+fn snapshot_owned_entries<'a>(
+    entries: Vec<(
+        crate::encode::OwnedArrayKey,
+        Box<dyn crate::encode::OwnedJsonNode<'_> + '_>,
+    )>,
+    next_depth: usize,
+    budget: &mut SnapshotBudget,
+) -> std::result::Result<OwnedJsonEntries<'a>, crate::encode::EncodeError> {
+    use crate::encode::{OwnedArrayKey, OwnedJsonNode};
+    let mut out = Vec::with_capacity(entries.len().min(budget.entries));
+    for (key, child) in entries {
+        budget.charge_entry()?;
+        budget.charge_output(1)?;
+        if let OwnedArrayKey::String(bytes) = &key {
+            budget.charge_output(bytes.len())?;
+        }
+        let step = snapshot_owned_node(child, next_depth, budget)?;
+        out.push((
+            key,
+            Box::new(OwnedJsonSnapshot(step)) as Box<dyn OwnedJsonNode<'a> + 'a>,
+        ));
+    }
+    Ok(out)
+}
+
 fn snapshot_owned_node<'a>(
     node: Box<dyn crate::encode::OwnedJsonNode<'_> + '_>,
     remaining_depth: usize,
-    max_entries: usize,
-    max_output: usize,
+    budget: &mut SnapshotBudget,
 ) -> std::result::Result<crate::encode::OwnedJsonStep<'a>, crate::encode::EncodeError> {
-    use crate::encode::{EncodeError, OwnedArrayKey, OwnedJsonNode, OwnedJsonStep};
+    use crate::encode::{EncodeError, OwnedJsonStep};
+    let origin = node.identity();
+    if let Some(id) = origin
+        && !budget.ancestors.insert(id)
+    {
+        return Err(EncodeError::Recursion);
+    }
     let at_max_depth = remaining_depth == 0;
-    match node.into_step(max_entries, max_output, at_max_depth)? {
+    let result = (|| match node.into_step(budget.entries, budget.output, at_max_depth)? {
         OwnedJsonStep::Null => Ok(OwnedJsonStep::Null),
         OwnedJsonStep::Bool(v) => Ok(OwnedJsonStep::Bool(v)),
         OwnedJsonStep::Integer(v) => Ok(OwnedJsonStep::Integer(v)),
         OwnedJsonStep::Unsigned(v) => Ok(OwnedJsonStep::Unsigned(v)),
         OwnedJsonStep::Float(v) => Ok(OwnedJsonStep::Float(v)),
         OwnedJsonStep::String(bytes) => {
-            if bytes.len() > max_output {
-                return Err(EncodeError::OutputLimit);
-            }
+            budget.charge_output(bytes.len())?;
             Ok(OwnedJsonStep::String(Cow::Owned(bytes.into_owned())))
         }
         OwnedJsonStep::Container {
@@ -1697,42 +1767,25 @@ fn snapshot_owned_node<'a>(
             entries,
         } => {
             let next_depth = remaining_depth.checked_sub(1).ok_or(EncodeError::Depth)?;
-            if entries.len() > max_entries {
-                return Err(EncodeError::ExpansionLimit);
-            }
-            if entries.len() > max_output {
-                return Err(EncodeError::OutputLimit);
-            }
-            let mut total_key_bytes = 0usize;
-            let mut out = Vec::with_capacity(entries.len());
-            for (key, child) in entries {
-                if let OwnedArrayKey::String(bytes) = &key {
-                    total_key_bytes = total_key_bytes.saturating_add(bytes.len());
-                    if total_key_bytes > max_output {
-                        return Err(EncodeError::OutputLimit);
-                    }
-                }
-                let step = snapshot_owned_node(child, next_depth, max_entries, max_output)?;
-                out.push((
-                    key,
-                    Box::new(OwnedJsonSnapshot(step)) as Box<dyn OwnedJsonNode<'a> + 'a>,
-                ));
-            }
+            let out = snapshot_owned_entries(entries, next_depth, budget)?;
             Ok(OwnedJsonStep::Container {
                 force_object,
                 entries: out,
             })
         }
+    })();
+    if let Some(id) = origin {
+        budget.ancestors.remove(&id);
     }
+    result
 }
 
 fn snapshot_json_value<'a>(
     value: &dyn crate::encode::JsonValue,
     remaining_depth: usize,
-    max_entries: usize,
-    max_output: usize,
+    budget: &mut SnapshotBudget,
 ) -> std::result::Result<crate::encode::OwnedJsonStep<'a>, crate::encode::EncodeError> {
-    use crate::encode::{EncodeError, JsonKind, OwnedArrayKey, OwnedJsonNode, OwnedJsonStep};
+    use crate::encode::{EncodeError, JsonKind, OwnedJsonStep};
     if let Some(error) = value.json_error() {
         return Err(error);
     }
@@ -1740,34 +1793,22 @@ fn snapshot_json_value<'a>(
         if value.json_owned_container(0, 0).is_some() {
             return Err(EncodeError::Depth);
         }
-    } else if let Some(owned) = value.json_owned_container(max_entries, max_output) {
+    } else if let Some(owned) = value.json_owned_container(budget.entries, budget.output) {
+        let origin = value.json_identity();
+        if !budget.ancestors.insert(origin) {
+            return Err(EncodeError::Recursion);
+        }
         let next_depth = remaining_depth - 1;
-        let (force_object, entries) = owned?;
-        if entries.len() > max_entries {
-            return Err(EncodeError::ExpansionLimit);
-        }
-        if entries.len() > max_output {
-            return Err(EncodeError::OutputLimit);
-        }
-        let mut total_key_bytes = 0usize;
-        let mut out = Vec::with_capacity(entries.len());
-        for (key, child) in entries {
-            if let OwnedArrayKey::String(bytes) = &key {
-                total_key_bytes = total_key_bytes.saturating_add(bytes.len());
-                if total_key_bytes > max_output {
-                    return Err(EncodeError::OutputLimit);
-                }
-            }
-            let step = snapshot_owned_node(child, next_depth, max_entries, max_output)?;
-            out.push((
-                key,
-                Box::new(OwnedJsonSnapshot(step)) as Box<dyn OwnedJsonNode<'a> + 'a>,
-            ));
-        }
-        return Ok(OwnedJsonStep::Container {
-            force_object,
-            entries: out,
-        });
+        let result = (|| {
+            let (force_object, entries) = owned?;
+            let out = snapshot_owned_entries(entries, next_depth, budget)?;
+            Ok(OwnedJsonStep::Container {
+                force_object,
+                entries: out,
+            })
+        })();
+        budget.ancestors.remove(&origin);
+        return result;
     }
     Ok(match value.json_kind() {
         JsonKind::Null => OwnedJsonStep::Null,
@@ -1776,33 +1817,33 @@ fn snapshot_json_value<'a>(
         JsonKind::Unsigned(v) => OwnedJsonStep::Unsigned(v),
         JsonKind::Float(v) => OwnedJsonStep::Float(v),
         JsonKind::String(bytes) => {
-            if bytes.len() > max_output {
-                return Err(EncodeError::OutputLimit);
-            }
+            budget.charge_output(bytes.len())?;
             OwnedJsonStep::String(Cow::Owned(bytes.to_vec()))
         }
         JsonKind::Array(entries) => {
             let next_depth = remaining_depth.checked_sub(1).ok_or(EncodeError::Depth)?;
+            let origin = value.json_identity();
+            if !budget.ancestors.insert(origin) {
+                return Err(EncodeError::Recursion);
+            }
+            let result = snapshot_json_entries_bounded(entries, next_depth, budget);
+            budget.ancestors.remove(&origin);
             OwnedJsonStep::Container {
                 force_object: false,
-                entries: snapshot_json_entries_bounded(
-                    entries,
-                    next_depth,
-                    max_entries,
-                    max_output,
-                )?,
+                entries: result?,
             }
         }
         JsonKind::Object(entries) => {
             let next_depth = remaining_depth.checked_sub(1).ok_or(EncodeError::Depth)?;
+            let origin = value.json_identity();
+            if !budget.ancestors.insert(origin) {
+                return Err(EncodeError::Recursion);
+            }
+            let result = snapshot_json_entries_bounded(entries, next_depth, budget);
+            budget.ancestors.remove(&origin);
             OwnedJsonStep::Container {
                 force_object: true,
-                entries: snapshot_json_entries_bounded(
-                    entries,
-                    next_depth,
-                    max_entries,
-                    max_output,
-                )?,
+                entries: result?,
             }
         }
     })
@@ -1811,28 +1852,21 @@ fn snapshot_json_value<'a>(
 fn snapshot_json_entries_bounded<'a>(
     entries: crate::encode::Entries<'_>,
     remaining_depth: usize,
-    max_entries: usize,
-    max_output: usize,
+    budget: &mut SnapshotBudget,
 ) -> std::result::Result<OwnedJsonEntries<'a>, crate::encode::EncodeError> {
-    use crate::encode::{ArrayKey, EncodeError, OwnedArrayKey, OwnedJsonNode};
+    use crate::encode::{ArrayKey, OwnedArrayKey, OwnedJsonNode};
     let mut out = Vec::new();
     for (key, value) in entries {
-        if out.len() >= max_entries {
-            return Err(EncodeError::ExpansionLimit);
-        }
-        if out.len() >= max_output {
-            return Err(EncodeError::OutputLimit);
-        }
+        budget.charge_entry()?;
+        budget.charge_output(1)?;
         let owned_key = match key {
             ArrayKey::Integer(n) => OwnedArrayKey::Integer(n),
             ArrayKey::String(bytes) => {
-                if bytes.len() > max_output {
-                    return Err(EncodeError::OutputLimit);
-                }
+                budget.charge_output(bytes.len())?;
                 OwnedArrayKey::String(bytes.to_vec())
             }
         };
-        let step = snapshot_json_value(value, remaining_depth, max_entries, max_output)?;
+        let step = snapshot_json_value(value, remaining_depth, budget)?;
         out.push((
             owned_key,
             Box::new(OwnedJsonSnapshot(step)) as Box<dyn OwnedJsonNode<'a> + 'a>,

@@ -1416,6 +1416,9 @@ impl<'a, T: MethodReceiver> Object<'a> for Typed<'a, T> {
         }
         None
     }
+    fn is_native_map(&self) -> bool {
+        matches!(&self.value, Value::Object(object) if object.is_native_map())
+    }
     fn native_map_len(&self) -> Option<usize> {
         if let Value::Object(object) = &self.value {
             return object.native_map_len();

@@ -325,7 +325,7 @@ fn dispatch_bag_method<'a>(
                 }
                 let keys = if matches!(name, "only_props" | "except_props")
                     && (names.type_name() == "map"
-                        || matches!(names, Value::Object(object) if object.native_map_len().is_some()))
+                        || matches!(names, Value::Object(object) if object.is_native_map()))
                 {
                     limits
                         .entries(names)?
@@ -881,7 +881,7 @@ impl AttributeConverter<'_> {
             || matches!(
                 value,
                 Value::Object(object)
-                    if object.native_map_len().is_some() || object.native_seq_len().is_some()
+                    if object.is_native_map() || object.native_seq_len().is_some()
             );
         if !is_attr_map {
             return Err(fault("expected an attribute map"));

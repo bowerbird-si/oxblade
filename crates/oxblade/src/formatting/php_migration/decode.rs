@@ -46,9 +46,7 @@ pub(in crate::formatting) fn contains_native_container(value: &Value<'_>, depth:
         Value::List(items) => items
             .iter()
             .any(|value| contains_native_container(value, depth - 1)),
-        Value::Object(object) => {
-            object.native_seq_len().is_some() || object.native_map_len().is_some()
-        }
+        Value::Object(object) => object.native_seq_len().is_some() || object.is_native_map(),
         _ => false,
     }
 }

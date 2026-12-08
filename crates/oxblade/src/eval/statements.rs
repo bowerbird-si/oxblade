@@ -143,8 +143,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                 }
             }
             old.charge_entries_work(&budget)?;
-            let kind = if matches!(old, Value::Object(object) if object.native_map_len().is_some())
-            {
+            let kind = if matches!(old, Value::Object(object) if object.is_native_map()) {
                 "map"
             } else {
                 old.type_name()
@@ -444,7 +443,12 @@ fn replace<'a>(
     let old = lookup_index(value, index, limits)?;
     let next = replace(old.as_ref(), rest, limit, budget, change)?;
     value.charge_entries_work(budget)?;
-    match value.type_name() {
+    let kind = if matches!(value, Value::Object(object) if object.is_native_map()) {
+        "map"
+    } else {
+        value.type_name()
+    };
+    match kind {
         "list" => {
             let mut list = value
                 .entries(limit)?

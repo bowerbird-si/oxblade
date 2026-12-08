@@ -182,7 +182,7 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
                 ))
                 .deserialize_enum(name, variants, visitor)
             }
-            Value::Object(object) if object.native_map_len().is_some() => {
+            Value::Object(object) if object.is_native_map() => {
                 if let Some(error) = object.json_error() {
                     return Err(InputError(error));
                 }

@@ -443,7 +443,7 @@ fn offset<'a>(
             };
             return mode.result(value.as_ref(), limits);
         }
-        if object.native_map_len().is_some() {
+        if object.is_native_map() {
             let value = object.field(&offset_array_key(index, limits)?);
             return mode.result(value.as_ref(), limits);
         }
@@ -685,8 +685,7 @@ fn php_data_get<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
     ) || matches!(
         path,
-        Value::Object(object)
-            if object.native_seq_len().is_some() || object.native_map_len().is_some()
+        Value::Object(object) if object.native_seq_len().is_some() || object.is_native_map()
     ) {
         if let Some(work) = limits.work {
             path.charge_entries_work(work)?;
@@ -830,7 +829,7 @@ fn array_keys<'a>(args: Args<'_, 'a, '_>) -> Result<Value<'a>> {
             .keys()
             .map(|key| normalize_key(Value::string(key.as_str())))
             .collect(),
-        Value::Object(object) if object.native_map_len().is_some() => {
+        Value::Object(object) if object.is_native_map() => {
             if let Some(names) = object.native_field_names() {
                 names
                     .into_iter()
@@ -856,8 +855,7 @@ fn array_entries<'a>(args: Args<'_, 'a, '_>) -> Result<Vec<(Value<'a>, Value<'a>
         Value::List(_) | Value::Map(_) | Value::Json(Json::Array(_) | Json::Object(_))
     ) && !matches!(
         value,
-        Value::Object(object)
-            if object.native_seq_len().is_some() || object.native_map_len().is_some()
+        Value::Object(object) if object.native_seq_len().is_some() || object.is_native_map()
     ) {
         return Err(args.invalid(0, "an array"));
     }

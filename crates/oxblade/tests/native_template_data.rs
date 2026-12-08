@@ -633,4 +633,76 @@ fn review_regressions_unlimited_work_flatten_json_php_and_macro_edge_cases() {
         bad_list_get.to_string().contains("integer"),
         "unexpected error for rows.get('bad'): {bad_list_get}"
     );
+
+    // 6. Field/index assignment on a mutable local holding a native struct works.
+    let assign_env = Environment::builder(MemoryLoader::new().view(
+        "a",
+        "@code let mut m = row0; m['name'] = 'Updated'; @endcode{{ m.name }}",
+    ))
+    .build();
+    assert_eq!(
+        assign_env
+            .render(
+                "a",
+                ValueMap::from([("row0".into(), Value::borrowed(row0))])
+            )
+            .unwrap(),
+        "Updated"
+    );
+
+    // 7. snapshot_json_value / snapshot_owned_node enforce cycle detection (even on
+    //    two-branch self-cycles) and shared entry budgets (even on exponential binary DAGs).
+    let dag_env = Environment::builder(
+        MemoryLoader::new().view("dag", "@json(php::collect([wrapped]), ['throw_on_error'])"),
+    )
+    .options(Options::default().with_limits(Limits::default().with_expansion(64)))
+    .build();
+    #[derive(TemplateData)]
+    struct DagNode {
+        a: Option<Rc<DagNode>>,
+        b: Option<Rc<DagNode>>,
+    }
+    let mut dag = Rc::new(DagNode { a: None, b: None });
+    for _ in 0..30 {
+        dag = Rc::new(DagNode {
+            a: Some(Rc::clone(&dag)),
+            b: Some(Rc::clone(&dag)),
+        });
+    }
+    let dag_wrapped = Value::object(CustomObjectHoldingNative {
+        rows: Value::borrowed(&dag),
+    });
+    let dag_err = dag_env
+        .render("dag", ValueMap::from([("wrapped".into(), dag_wrapped)]))
+        .unwrap_err();
+    assert_eq!(
+        dag_err.kind,
+        ErrorKind::Limit,
+        "expected expansion limit on exponential binary DAG, got: {dag_err}"
+    );
+
+    // Two-branch self-cyclic PhpCollection inside a custom Object reports Recursion immediately.
+    let cyc_col = oxblade::library::function(
+        "php::collect",
+        vec![oxblade::library::Arg::Value(Value::Map(ValueMap::new()))],
+    )
+    .unwrap()
+    .unwrap();
+    let cyc_wrapped = Value::object(CustomObjectHoldingNative {
+        rows: cyc_col.clone(),
+    });
+    let cyc_err = Environment::builder(MemoryLoader::new().view(
+        "cyc",
+        "@code let mut c = c; c['a'] = c; c['b'] = c; @endcode@json(php::collect([wrapped]), ['throw_on_error'])",
+    ))
+    .build()
+    .render(
+        "cyc",
+        ValueMap::from([("c".into(), cyc_col), ("wrapped".into(), cyc_wrapped)]),
+    )
+    .unwrap_err();
+    assert!(
+        cyc_err.to_string().to_lowercase().contains("recursion"),
+        "expected recursion error on two-branch cyclic PhpCollection, got: {cyc_err}"
+    );
 }

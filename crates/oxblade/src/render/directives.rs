@@ -890,7 +890,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         };
         let value = eval.eval(expr)?;
         let is_map = value.type_name() == "map"
-            || matches!(&value, Value::Object(object) if object.native_map_len().is_some());
+            || matches!(&value, Value::Object(object) if object.is_native_map());
         if !is_map {
             return Err(fault("view data must be a map"));
         }
@@ -1056,8 +1056,7 @@ fn positional_css_text<'b>(
             Cow::Borrowed("Array")
         }
         Value::Object(object)
-            if class
-                && (object.native_seq_len().is_some() || object.native_map_len().is_some()) =>
+            if class && (object.native_seq_len().is_some() || object.is_native_map()) =>
         {
             Cow::Borrowed("Array")
         }
