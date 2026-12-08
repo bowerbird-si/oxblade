@@ -36,4 +36,5 @@ packages update their own row in their pull request.
 | WP66 | Structural marker instrumentation, capture replay, attribute bag methods, `Value::marked_html`, `Slots::marked`, `MarkedHtml::to_bytes` | | WP09, WP10 | done (0.3.6–0.3.7) |
 | WP87 | Template closure directives (`EnvironmentBuilder::closure_directive`, `#56`) | | WP14, WP12 | done (0.3.7) |
 | WP93 | Multi-engine comparison benchmarks (`oxblade`, `minijinja`, `rustblade`, `askama`, `sailfish`) | | WP20 | done (0.3.7 baseline in PERFORMANCE.md) |
+| WP99 | Restricted Policy v1 for untrusted templates (`RestrictedPolicy::v1`, `RestrictedEnvironment`, `blade:check --restricted`, `#78`) | | WP21 | done (0.4.0) |
 | WPfmt2 | Formatting bridge to laravel-rust-format | GIN-4536 | WP07 | done (955 of 955 conformance cases; lockfiles updated to 0.1.7) |

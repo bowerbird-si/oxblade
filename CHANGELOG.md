@@ -6,14 +6,116 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
-## [0.3.8] - 2026-12-08
+## [0.4.0] - 2026-12-08
+
+### Migration from 0.3
+
+1. **`#[non_exhaustive]` on `Limits`, `Options`, `RequestContext`, and `Checker`:** replace struct
+   literals with `Default::default()` (or `Limits::new()`, `Options::new()`, `RequestContext::new()`,
+   `Checker::new(...)`) and mutate fields or use the fluent builders (`Limits::with_*`,
+   `Options::with_*`, `RequestContext::with_*`):
+
+   Before:
+
+   ```rust
+   let limits = Limits {
+       depth: 64,
+       output: 4 * 1024 * 1024,
+       iterations: 100_000,
+       expansion: 100_000,
+   };
+   let options = Options {
+       limits,
+       ..Options::default()
+   };
+   let request = RequestContext {
+       locale: Some("en".into()),
+       ..RequestContext::default()
+   };
+   ```
+
+   After:
+
+   ```rust
+   let limits = Limits::default().with_output(4 * 1024 * 1024);
+   let options = Options::default().with_limits(limits);
+   let request = RequestContext::default().with_locale("en");
+   ```
+
+2. **Finite default work limit (`DEFAULT_WORK_LIMIT`):** `Limits::default().work` and
+   `EnvironmentBuilder` now default to `DEFAULT_WORK_LIMIT` (`1 << 30`, ~1.07 billion work units)
+   instead of `UNLIMITED_WORK_LIMIT` (`usize::MAX`). Templates that legitimately exceed the default
+   budget can opt back into a higher ceiling or unlimited work:
+
+   Before:
+
+   ```rust
+   let env = Environment::builder(loader).build(); // unlimited work in 0.3
+   ```
+
+   After:
+
+   ```rust
+   let env = Environment::builder(loader)
+       .work_limit(UNLIMITED_WORK_LIMIT)
+       .build();
+   // Or via Options / RenderBudget:
+   let options = Options::default().with_limits(Limits::default().unlimited_work());
+   ```
+
+3. **Infallible `RequestContext` typed attachments:** `RequestContext::with_context_attachment` and
+   `RequestContext::context_attachment` moved out of the context map into a private typed field and
+   no longer return `Result`:
+
+   Before:
+
+   ```rust
+   let request = RequestContext::default().with_context_attachment(state)?;
+   let state = request.context_attachment::<MyState>()?;
+   ```
+
+   After:
+
+   ```rust
+   let request = RequestContext::default().with_context_attachment(state);
+   let state = request.context_attachment::<MyState>();
+   ```
+
+### Changed
+
+- **Breaking:** mark `oxblade::engine::Limits`, `oxblade::engine::Options`,
+  `oxblade::engine::RequestContext`, and `oxblade::check::Checker` as `#[non_exhaustive]`.
+- **Breaking:** add `Limits::work` and enable a finite default per-render work limit
+  (`DEFAULT_WORK_LIMIT`, `1 << 30`) on `Limits::default()` and `EnvironmentBuilder` (`#113`), with
+  `Limits::unlimited_work()` and `UNLIMITED_WORK_LIMIT` for explicit opt-out.
+- **Breaking:** store `RequestContext` typed attachments in a private field instead of the reserved
+  context map key; `RequestContext::with_context_attachment` now returns `Self` and
+  `RequestContext::context_attachment` returns `Option<&T>` instead of `Result`.
 
 ### Added
 
+- Add `RestrictedPolicy::v1`, `EnvironmentBuilder::restricted`, `RestrictedEnvironment::check_str`,
+  and `RestrictedEnvironment::render_str` for rendering untrusted Blade templates against JSON
+  objects under a sealed, fail-closed policy with budgeted lexing, parsing, admission, evaluation,
+  diagnostics, and a single-slot admitted program cache, plus `blade:check --restricted <file>...`
+  in `oxblade-laravel` (`#78`).
 - Add `Slots::default_marked`, `Slots::default_text`, and `Slots::named_names` so direct component
   callbacks (including `PrefixComponentOptions::preserve_slots(true)`) can read the implicit
   default component body separately from an explicitly authored slot named `"slot"` while keeping
   `Slots::names`, `Slots::marked`, and `Slots::text` backwards-compatible.
+- Add `PartialEq`/`Eq` on `Limits` and `Options`, `Limits::{new, with_depth, with_output,
+  with_iterations, with_expansion, with_work, unlimited_work}`, `Options::{new, with_double_encode,
+  with_limits}`, `RequestContext::{new, with_budget, with_environment, with_locale, with_session,
+  with_old_input, with_context, with_errors, with_user, with_abilities}`, and `Limits::work`
+  integration in `SharedBudget::new`, `RenderBudget::{new, with_ceiling}`, and
+  `EnvironmentBuilder::limit_ceiling`.
+
+### Fixed
+
+- Preserve tighter default per-render work limits when a nested render without an explicit request
+  budget runs inside a wider or unlimited ambient work scope.
+- Unwrap object-wrapped group labels before inspecting collection and group keys in the metered
+  `group_by` collection path.
 
 ## [0.3.7] - 2026-12-08
 
