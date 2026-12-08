@@ -1,9 +1,8 @@
 use std::{fmt, sync::Arc};
 
-#[cfg(feature = "check")]
-use crate::check::Signature;
 use crate::{
     attributes::{AttributeBag, AttributeValue, render_single_entry},
+    check::Signature,
     engine::{EnvironmentBuilder, RenderBudget},
     error::{Error, ErrorKind, Result},
     loader::Loader,
@@ -22,24 +21,22 @@ type BagMethodCallback = Arc<
 #[derive(Clone)]
 pub struct AttributeBagMethod {
     pub(crate) name: String,
-    #[cfg(feature = "check")]
     pub(crate) signature: Signature,
     pub(crate) invoke: BagMethodCallback,
 }
 
 impl fmt::Debug for AttributeBagMethod {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut s = formatter.debug_struct("AttributeBagMethod");
-        s.field("name", &self.name);
-        #[cfg(feature = "check")]
-        s.field("signature", &self.signature);
-        s.finish_non_exhaustive()
+        formatter
+            .debug_struct("AttributeBagMethod")
+            .field("name", &self.name)
+            .field("signature", &self.signature)
+            .finish_non_exhaustive()
     }
 }
 
 impl AttributeBagMethod {
     /// Creates a custom method registration for native attribute bags.
-    #[cfg(feature = "check")]
     pub fn new<F>(name: impl Into<String>, signature: Signature, invoke: F) -> Self
     where
         F: for<'a> Fn(
@@ -64,7 +61,6 @@ impl AttributeBagMethod {
     }
 
     /// Returns the static signature registered for this method.
-    #[cfg(feature = "check")]
     pub fn signature(&self) -> &Signature {
         &self.signature
     }

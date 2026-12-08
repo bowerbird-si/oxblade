@@ -403,7 +403,7 @@ fn collect_php_keys(
     for key in keys {
         limits.charge_text(key)?;
         limits.charge_copy(key)?;
-        out.push(crate::php_compat::array_key(key)?);
+        out.push(crate::formatting::php_migration::array_key_pub(key)?);
     }
     Ok(out)
 }

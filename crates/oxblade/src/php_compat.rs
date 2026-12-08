@@ -1,111 +1,12 @@
 //! Pure-Rust PHP/Laravel compatibility primitives shared by core engine paths.
 //!
 //! When the `format` feature is enabled, these re-export the upstream implementations from
-//! `laravel-rust-format-core`. When `format` is disabled, lightweight pure-Rust equivalents keep
-//! translations, numeric ranges, attribute checks, array keys, and JSON/echo normalization working
-//! without pulling in `laravel-rust-format-core`, `jiff`, or `comrak`.
-
-#[cfg(feature = "format")]
-use crate::{
-    error::{Error, ErrorKind, Result},
-    value::Value,
-};
+//! `laravel-rust-format-core`. When `format` is disabled, dependency-free pure-Rust equivalents
+//! keep translations, numeric ranges, attribute checks, `nl2br`, and JSON/echo normalization
+//! working without pulling in `laravel-rust-format-core`, `jiff`, or `comrak`.
 
 #[cfg(feature = "format")]
 pub(crate) use laravel_rust_format_core::{PhpNumber, php, str};
-
-/// Converts a Blade value to a PHP array key string.
-#[cfg(feature = "format")]
-pub(crate) fn array_key(value: &Value<'_>) -> Result<String> {
-    Ok(match value.scalar() {
-        Value::Null => String::new(),
-        Value::Bool(value) => i64::from(value).to_string(),
-        Value::Int(value) => value.to_string(),
-        Value::Float(value) => float_key(value).to_string(),
-        Value::Str(value) => value.into_owned(),
-        _ => {
-            return Err(Error::new(
-                ErrorKind::Render,
-                "PHP array keys must be scalar or null",
-                None,
-            ));
-        }
-    })
-}
-
-#[cfg(feature = "format")]
-fn float_key(value: f64) -> i64 {
-    if !value.is_finite() {
-        return 0;
-    }
-    let value = value.trunc();
-    if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value) {
-        return value as i64;
-    }
-    let modulus = -(i64::MIN as f64) * 2.0;
-    ((value % modulus) as i128) as i64
-}
-
-/// Pure-Rust unit method signature descriptor shared by `check` and `formatting`.
-#[cfg(feature = "check")]
-pub(crate) fn date_unit_signature(name: &str) -> Option<(&str, bool, bool)> {
-    let (operation, suffix) = [
-        "add_",
-        "sub_",
-        "start_of_",
-        "end_of_",
-        "diff_in_",
-        "is_same_",
-        "is_current_",
-        "is_next_",
-        "is_last_",
-    ]
-    .into_iter()
-    .find_map(|prefix| name.strip_prefix(prefix).map(|suffix| (prefix, suffix)))?;
-    let (suffix, overflow) = suffix
-        .strip_suffix("_no_overflow")
-        .map(|unit| (unit, Some(false)))
-        .or_else(|| {
-            suffix
-                .strip_suffix("_with_overflow")
-                .map(|unit| (unit, Some(true)))
-        })
-        .unwrap_or((suffix, None));
-    let suffix = suffix.strip_suffix("_with").unwrap_or(suffix);
-    let explicit = if suffix == "unit" {
-        true
-    } else if is_calendar_unit(suffix) {
-        false
-    } else {
-        return None;
-    };
-    Some((operation, explicit, overflow.is_some()))
-}
-
-#[cfg(feature = "check")]
-fn is_calendar_unit(name: &str) -> bool {
-    matches!(
-        name.trim_end_matches('s'),
-        "microsecond"
-            | "millisecond"
-            | "second"
-            | "minute"
-            | "hour"
-            | "day"
-            | "weekday"
-            | "weekend_day"
-            | "weekendDay"
-            | "week"
-            | "month"
-            | "quarter"
-            | "year"
-            | "decade"
-            | "century"
-            | "centurie"
-            | "millennium"
-            | "millennia"
-    )
-}
 
 #[cfg(not(feature = "format"))]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -396,6 +297,7 @@ pub(crate) mod str {
         value.to_uppercase()
     }
 
+    /// Titlecases the first Unicode scalar, matching PHP 8.4 / Unicode 16 `Str::ucfirst`.
     pub(crate) fn ucfirst(value: &str) -> String {
         let mut chars = value.chars();
         let Some(first) = chars.next() else {
@@ -403,19 +305,45 @@ pub(crate) mod str {
         };
         let mut out = String::with_capacity(value.len());
         match first {
-            'ǆ' | 'Ǆ' => out.push('ǅ'),
-            'ǉ' | 'Ǉ' => out.push('ǈ'),
-            'ǌ' | 'Ǌ' => out.push('ǋ'),
-            'ǳ' | 'Ǳ' => out.push('ǲ'),
-            _ => {
-                let mut upper = first.to_uppercase();
-                if let Some(head) = upper.next() {
-                    out.push(head);
-                    for rest in upper {
-                        out.extend(rest.to_lowercase());
-                    }
+            '\u{df}' => out.push_str("Ss"),
+            '\u{1c4}' | '\u{1c5}' | '\u{1c6}' => out.push('\u{1c5}'),
+            '\u{1c7}' | '\u{1c8}' | '\u{1c9}' => out.push('\u{1c8}'),
+            '\u{1ca}' | '\u{1cb}' | '\u{1cc}' => out.push('\u{1cb}'),
+            '\u{1f1}' | '\u{1f2}' | '\u{1f3}' => out.push('\u{1f2}'),
+            '\u{587}' => out.push_str("\u{535}\u{582}"),
+            '\u{10d0}'..='\u{10fa}' | '\u{10fd}'..='\u{10ff}' => out.push(first),
+            '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => {
+                if let Some(title) = char::from_u32(u32::from(first) + 8) {
+                    out.push(title);
                 }
             }
+            '\u{1f88}'..='\u{1f8f}' | '\u{1f98}'..='\u{1f9f}' | '\u{1fa8}'..='\u{1faf}' => {
+                out.push(first);
+            }
+            '\u{1fb2}' => out.push_str("\u{1fba}\u{345}"),
+            '\u{1fb3}' | '\u{1fbc}' => out.push('\u{1fbc}'),
+            '\u{1fb4}' => out.push_str("\u{386}\u{345}"),
+            '\u{1fb7}' => out.push_str("\u{391}\u{342}\u{345}"),
+            '\u{1fc2}' => out.push_str("\u{1fca}\u{345}"),
+            '\u{1fc3}' | '\u{1fcc}' => out.push('\u{1fcc}'),
+            '\u{1fc4}' => out.push_str("\u{389}\u{345}"),
+            '\u{1fc7}' => out.push_str("\u{397}\u{342}\u{345}"),
+            '\u{1ff2}' => out.push_str("\u{1ffa}\u{345}"),
+            '\u{1ff3}' | '\u{1ffc}' => out.push('\u{1ffc}'),
+            '\u{1ff4}' => out.push_str("\u{38f}\u{345}"),
+            '\u{1ff7}' => out.push_str("\u{3a9}\u{342}\u{345}"),
+            '\u{fb00}' => out.push_str("Ff"),
+            '\u{fb01}' => out.push_str("Fi"),
+            '\u{fb02}' => out.push_str("Fl"),
+            '\u{fb03}' => out.push_str("Ffi"),
+            '\u{fb04}' => out.push_str("Ffl"),
+            '\u{fb05}' | '\u{fb06}' => out.push_str("St"),
+            '\u{fb13}' => out.push_str("\u{544}\u{576}"),
+            '\u{fb14}' => out.push_str("\u{544}\u{565}"),
+            '\u{fb15}' => out.push_str("\u{544}\u{56b}"),
+            '\u{fb16}' => out.push_str("\u{54e}\u{576}"),
+            '\u{fb17}' => out.push_str("\u{544}\u{56d}"),
+            _ => out.extend(first.to_uppercase()),
         }
         out.push_str(chars.as_str());
         out

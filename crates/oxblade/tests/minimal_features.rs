@@ -91,3 +91,64 @@ fn minimal_core_translations_nl2br_json_and_ranges() -> Result<()> {
     let _ = Number::Int(0);
     Ok(())
 }
+
+#[cfg(feature = "derive")]
+mod derive_without_check {
+    use oxblade::{
+        Shape, Shared, TemplateData, View, engine::Environment, error::Result,
+        extend::borrowed_receiver, loader::MemoryLoader, value::ValueMap,
+    };
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize, Shape, View, Shared, TemplateData)]
+    #[view("v")]
+    struct Item {
+        label: String,
+    }
+
+    #[oxblade::methods]
+    impl Item {
+        pub fn shout(&self) -> String {
+            self.label.to_uppercase()
+        }
+    }
+
+    #[derive(Deserialize, Serialize, Shape)]
+    struct Badge {
+        text: String,
+    }
+
+    #[oxblade::component("mini-badge")]
+    impl Badge {
+        #[oxblade::expose]
+        pub fn upper(&self) -> String {
+            self.text.to_uppercase()
+        }
+    }
+
+    #[test]
+    fn derive_macros_compile_and_run_without_check_or_format() -> Result<()> {
+        let loader = MemoryLoader::new()
+            .view("components.mini-badge", "<span>{{ upper() }}</span>")
+            .view("v", "{{ label }}")
+            .view("page", "{{ item.shout() }}|<x-mini-badge text=\"ok\" />");
+        let env = Environment::builder(loader)
+            .components(oxblade::render::components::components())
+            .methods(oxblade::render::components::methods())
+            .build();
+        let item = Item {
+            label: "hello".into(),
+        };
+        let mut data = ValueMap::new();
+        data.insert("item".into(), borrowed_receiver(&item));
+        assert_eq!(env.render("page", data)?, "HELLO|<span>OK</span>");
+        assert_eq!(env.render_data(Item::NAME, &item)?, "hello");
+        fn assert_shared<T: Shared>() {}
+        assert_shared::<Item>();
+        assert!(matches!(
+            <Item as Shape>::serialize_shape(&mut Default::default()),
+            oxblade::shape::TypeDesc::Ref(_)
+        ));
+        Ok(())
+    }
+}

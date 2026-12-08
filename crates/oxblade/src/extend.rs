@@ -1,9 +1,11 @@
 //! Application-defined directives, conditions, source transforms, and view data hooks.
 
+#[cfg(feature = "check")]
 mod bag_methods;
 mod data;
 mod source;
 pub(crate) mod structural;
+#[cfg(feature = "check")]
 pub use bag_methods::{AttributeBagMethod, AttributeBagMethodContext};
 #[cfg(feature = "structural")]
 pub use structural::StructuralInstrumentation;
@@ -17,9 +19,10 @@ mod views;
 
 pub(crate) use source::{compile, compile_program};
 
+#[cfg(feature = "check")]
+use std::collections::HashMap;
 use std::{
     cell::{Cell, OnceCell},
-    collections::HashMap,
     sync::Arc,
 };
 
@@ -103,6 +106,7 @@ pub(crate) struct Extensions {
     pub(crate) composers: Vec<ViewEvent>,
     pub(crate) display: IndexMap<String, DisplayHandler>,
     pub(crate) component_prefixes: IndexMap<String, RegisteredPrefixComponent>,
+    #[cfg(feature = "check")]
     pub(crate) attribute_bag_methods: Arc<HashMap<String, AttributeBagMethod>>,
 }
 
@@ -688,23 +692,16 @@ impl<'r, 'a> DirectiveContext<'r, 'a> {
     }
 
     /// Formats a date with the engine's PHP-compatible date formatting helper.
+    #[cfg(feature = "format")]
     pub fn format_date(&self, date: &Value<'a>, format: &str) -> Result<String> {
-        #[cfg(feature = "format")]
-        {
-            let date = self.call("date", vec![date.clone()])?;
-            crate::formatting::method(
-                "format",
-                &date,
-                vec![crate::value::Arg::Value(Value::string(format.to_owned()))],
-            )
-            .ok_or_else(|| fault("date formatting is unavailable"))??
-            .display()
-        }
-        #[cfg(not(feature = "format"))]
-        {
-            let _ = (date, format);
-            Err(fault("date formatting is unavailable"))
-        }
+        let date = self.call("date", vec![date.clone()])?;
+        crate::formatting::method(
+            "format",
+            &date,
+            vec![crate::value::Arg::Value(Value::string(format.to_owned()))],
+        )
+        .ok_or_else(|| fault("date formatting is unavailable"))??
+        .display()
     }
 }
 

@@ -31,6 +31,22 @@ pub mod value;
 extern crate self as oxblade;
 pub use extend::MarkedHtml;
 pub use native::TemplateData;
+#[cfg(feature = "check")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __oxblade_submit_check_metadata {
+    ($($item:tt)*) => {
+        $($item)*
+    };
+}
+
+#[cfg(not(feature = "check"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __oxblade_submit_check_metadata {
+    ($($item:tt)*) => {};
+}
+
 #[cfg(feature = "derive")]
 pub use oxblade_macros::{component, expose, methods};
 pub use shape::{Html, Shape, Shared, Text, View, view};

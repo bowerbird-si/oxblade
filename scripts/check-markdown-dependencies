@@ -3,11 +3,19 @@
 set -eu
 
 minimal=$(cargo tree --locked -p oxblade --no-default-features -e normal --prefix none)
+no_markdown=$(cargo tree --locked -p oxblade --no-default-features --features format,check,derive,structural -e normal --prefix none)
 default=$(cargo tree --locked -p oxblade -e normal --prefix none)
 
-for crate in comrak finl_unicode; do
+for crate in comrak finl_unicode oxblade-macros laravel-rust-format-core jiff regex pcre2; do
     if printf '%s\n' "$minimal" | grep -q "^$crate "; then
         printf '%s\n' "oxblade without default features unexpectedly pulls in $crate" >&2
+        exit 1
+    fi
+done
+
+for crate in comrak finl_unicode; do
+    if printf '%s\n' "$no_markdown" | grep -q "^$crate "; then
+        printf '%s\n' "oxblade without markdown feature unexpectedly pulls in $crate" >&2
         exit 1
     fi
 done

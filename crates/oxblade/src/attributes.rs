@@ -627,6 +627,7 @@ impl AttributeBag {
     }
 }
 
+#[cfg(feature = "check")]
 pub(crate) fn render_single_entry(
     key: &str,
     value: &AttributeValue,

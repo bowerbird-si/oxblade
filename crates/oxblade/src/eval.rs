@@ -68,6 +68,7 @@ pub type Clock = Arc<dyn Fn() -> jiff::ZonedDateTime + Send + Sync>;
 pub(crate) struct Services<'a> {
     pub(crate) helpers: Arc<indexmap::IndexMap<String, Helper>>,
     pub(crate) methods: Arc<Vec<crate::render::components::MethodRegistration>>,
+    #[cfg(feature = "check")]
     pub(crate) attribute_bag_methods:
         Arc<std::collections::HashMap<String, crate::extend::AttributeBagMethod>>,
     pub(crate) errors: Option<Rc<ValueMap<'a>>>,
@@ -681,6 +682,7 @@ impl<'a, 'h> Eval<'a, 'h> {
         (method.wrap)(value)
     }
 
+    #[cfg(feature = "check")]
     fn attribute_bag_extension_method(
         &self,
         bag: &crate::attributes::AttributeBag,
@@ -712,36 +714,33 @@ impl<'a, 'h> Eval<'a, 'h> {
         {
             return Err(fault(format!("`{name}` does not accept closure arguments")));
         }
-        #[cfg(feature = "check")]
-        {
-            let signature = &method.signature;
-            let min = signature
-                .parameters
-                .iter()
-                .rposition(|ty| !matches!(ty, crate::shape::TypeDesc::Option(_)))
-                .map_or(0, |index| index + 1);
-            let max = signature
-                .variadic
-                .is_none()
-                .then_some(signature.parameters.len());
-            if operands.len() < min || max.is_some_and(|max| operands.len() > max) {
-                return Err(fault(match max {
-                    Some(max) if min == max => format!(
-                        "`{name}` expects {min} argument{}, got {}",
-                        if min == 1 { "" } else { "s" },
-                        operands.len()
-                    ),
-                    Some(max) => format!(
-                        "`{name}` expects {min} to {max} arguments, got {}",
-                        operands.len()
-                    ),
-                    None => format!(
-                        "`{name}` expects at least {min} argument{}, got {}",
-                        if min == 1 { "" } else { "s" },
-                        operands.len()
-                    ),
-                }));
-            }
+        let signature = &method.signature;
+        let min = signature
+            .parameters
+            .iter()
+            .rposition(|ty| !matches!(ty, crate::shape::TypeDesc::Option(_)))
+            .map_or(0, |index| index + 1);
+        let max = signature
+            .variadic
+            .is_none()
+            .then_some(signature.parameters.len());
+        if operands.len() < min || max.is_some_and(|max| operands.len() > max) {
+            return Err(fault(match max {
+                Some(max) if min == max => format!(
+                    "`{name}` expects {min} argument{}, got {}",
+                    if min == 1 { "" } else { "s" },
+                    operands.len()
+                ),
+                Some(max) => format!(
+                    "`{name}` expects {min} to {max} arguments, got {}",
+                    operands.len()
+                ),
+                None => format!(
+                    "`{name}` expects at least {min} argument{}, got {}",
+                    if min == 1 { "" } else { "s" },
+                    operands.len()
+                ),
+            }));
         }
         let ctx = crate::extend::AttributeBagMethodContext::new(&self.budget);
         let mut value = (method.invoke)(bag, operands, &ctx)?;
@@ -1284,6 +1283,7 @@ impl<'a, 'h> Eval<'a, 'h> {
                     return parse_number(&value, args);
                 }
                 let operands = self.arguments(&args.values)?;
+                #[cfg(feature = "check")]
                 if !self.services.attribute_bag_methods.is_empty()
                     && let Some(bag) = crate::render::components::Bag::extract(&value)
                     && !crate::render::components::is_native_attribute_bag_method(name)
@@ -1879,7 +1879,7 @@ pub(crate) fn lookup_index<'a>(
         Value::Object(object) if !receiver.is_marked_html() => {
             #[cfg(feature = "format")]
             if let Some(handle) = receiver.php_collection() {
-                let k = crate::php_compat::array_key(index)?;
+                let k = crate::formatting::php_migration::array_key_pub(index)?;
                 return handle.get_key(&k, limits);
             }
             if let Some(len) = object.native_seq_len() {

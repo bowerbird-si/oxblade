@@ -649,6 +649,7 @@ impl Run<'_, '_> {
                 "parent" => Some(Ty::Null),
                 _ => None,
             },
+            #[cfg(feature = "format")]
             Ty::Date => match name {
                 "year"
                 | "month"

@@ -153,28 +153,33 @@ fn method_differences(names: &BTreeSet<&str>, receiver: &Value<'_>, ty: &Ty) -> 
 #[test]
 fn method_dispatch_and_checker_agree() {
     let names = names();
-    let derived_dates = names
-        .iter()
-        .filter(|name| name.ends_with('_'))
-        .flat_map(|prefix| {
-            names.iter().flat_map(move |unit| {
-                ["", "s", "_with", "_no_overflow", "_with_overflow"]
-                    .map(|suffix| format!("{prefix}{unit}{suffix}"))
+    #[cfg(feature = "format")]
+    let mut differences = {
+        let derived_dates = names
+            .iter()
+            .filter(|name| name.ends_with('_'))
+            .flat_map(|prefix| {
+                names.iter().flat_map(move |unit| {
+                    ["", "s", "_with", "_no_overflow", "_with_overflow"]
+                        .map(|suffix| format!("{prefix}{unit}{suffix}"))
+                })
             })
-        })
-        .collect::<BTreeSet<_>>();
-    let date_names = names
-        .iter()
-        .copied()
-        .chain(derived_dates.iter().map(String::as_str))
-        .collect();
-    let date = library::function(
-        "date",
-        vec![Arg::Value(Value::string("2026-01-03T00:00:00Z"))],
-    )
-    .unwrap()
-    .unwrap();
-    let mut differences = method_differences(&date_names, &date, &Ty::Date);
+            .collect::<BTreeSet<_>>();
+        let date_names = names
+            .iter()
+            .copied()
+            .chain(derived_dates.iter().map(String::as_str))
+            .collect();
+        let date = library::function(
+            "date",
+            vec![Arg::Value(Value::string("2026-01-03T00:00:00Z"))],
+        )
+        .unwrap()
+        .unwrap();
+        method_differences(&date_names, &date, &Ty::Date)
+    };
+    #[cfg(not(feature = "format"))]
+    let mut differences = Vec::new();
     let receivers = [
         (Value::string("sample"), Ty::String),
         (Value::html("sample"), Ty::Html),

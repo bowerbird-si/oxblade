@@ -365,15 +365,17 @@ fn implementation(
         }
 
         #engine::shape::__private::submit! { <#ty>::OXBLADE_COMPONENT }
-        #engine::shape::__private::submit! {
-            #engine::check::__private::ComponentMetadata {
-                registration: <#ty>::OXBLADE_COMPONENT,
-                default_view: #checked_view,
-                describe: <#ty as #engine::Shape>::serialize_shape,
-                fields: #projection!(projected),
-                except: &[#(#except),*],
-                methods: &[#(#checked_methods),*],
-                extra_view_data: #extra_view_data,
+        #engine::__oxblade_submit_check_metadata! {
+            #engine::shape::__private::submit! {
+                #engine::check::__private::ComponentMetadata {
+                    registration: <#ty>::OXBLADE_COMPONENT,
+                    default_view: #checked_view,
+                    describe: <#ty as #engine::Shape>::serialize_shape,
+                    fields: #projection!(projected),
+                    except: &[#(#except),*],
+                    methods: &[#(#checked_methods),*],
+                    extra_view_data: #extra_view_data,
+                }
             }
         }
     })
@@ -491,11 +493,13 @@ pub(crate) fn methods(
             };
         }
         #engine::shape::__private::submit! { <#static_ty>::OXBLADE_METHODS }
-        #engine::shape::__private::submit! {
-            #engine::check::__private::MethodMetadata {
-                type_name: ::core::any::type_name::<#static_ty>,
-                invoke: <#static_ty>::__oxblade_invoke,
-                signatures: |__oxblade_registry| vec![#(#sig_entries),*],
+        #engine::__oxblade_submit_check_metadata! {
+            #engine::shape::__private::submit! {
+                #engine::check::__private::MethodMetadata {
+                    type_name: ::core::any::type_name::<#static_ty>,
+                    invoke: <#static_ty>::__oxblade_invoke,
+                    signatures: |__oxblade_registry| vec![#(#sig_entries),*],
+                }
             }
         }
     })

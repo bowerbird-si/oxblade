@@ -61,6 +61,7 @@ fn scalar_or_array(item: Ty) -> Ty {
     ])
 }
 
+#[cfg(feature = "format")]
 fn nullable_scalar_or_array(item: Ty) -> Ty {
     Ty::Union(vec![
         item.clone(),
@@ -73,6 +74,7 @@ fn nullable_scalar_or_array(item: Ty) -> Ty {
 fn helper(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
+    #[cfg(feature = "format")]
     if let Some(method) = name.strip_prefix("str::") {
         let text_or_list = || Union(vec![String, Ty::list(String)]);
         return Some(match method {
@@ -121,6 +123,7 @@ fn helper(name: &str) -> Option<Builtin> {
             }
         });
     }
+    #[cfg(feature = "format")]
     if let Some(method) = name.strip_prefix("number::") {
         return Some(match method {
             "parse" | "parse_with" => a(1, vec![String, Int, Int], Union(vec![Int, Float, Bool])),
@@ -163,16 +166,20 @@ fn helper(name: &str) -> Option<Builtin> {
         "collection::range" => a(2, vec![Int, Int, Int], Ty::list(Int)),
         "collection::times" => a(1, vec![Int, Any], Ty::list(Any)),
         "collection::from_json" => a(1, vec![String], list_or_map()),
+        #[cfg(feature = "format")]
         "date" => a(1, vec![Union(vec![String, Date])], Date),
+        #[cfg(feature = "format")]
         "now" => a(0, vec![], Date),
         "json" | "js" => a(1, vec![Any, Any, Int], Html),
         "e" => a(1, vec![Any], Html),
         "nl2br" => a(1, vec![String], Html),
+        #[cfg(feature = "format")]
         "number_format" | "php::number_format" | "php::number_format_with" => a(
             1,
             vec![number(), Int, String.optional(), String.optional()],
             String,
         ),
+        #[cfg(feature = "format")]
         "round" | "php::round" => a(1, vec![number(), Int], Float),
         "__" | "trans" => a(
             1,
@@ -184,73 +191,125 @@ fn helper(name: &str) -> Option<Builtin> {
             vec![String, number(), Ty::map(String, Any), String.optional()],
             String,
         ),
+        #[cfg(feature = "format")]
         "php::echo" | "php::strval" => a(1, vec![Any], String),
+        #[cfg(feature = "format")]
         "php::boolval" => a(1, vec![Any], Bool),
+        #[cfg(feature = "format")]
         "php::numeric_bound" => a(1, vec![Any], Union(vec![Int, String])),
+        #[cfg(feature = "format")]
         "php::numeric_cmp" | "php::spaceship" => a(2, vec![Any, Any], Int),
+        #[cfg(feature = "format")]
         "php::pos" | "php::neg" | "php::abs" => a(1, vec![Any], number()),
+        #[cfg(feature = "format")]
         "php::add" | "php::sub" | "php::mul" | "php::div" => a(2, vec![Any, Any], number()),
+        #[cfg(feature = "format")]
         "php::rem" => a(2, vec![Any, Any], Int),
+        #[cfg(feature = "format")]
         "php::rel" => a(3, vec![String, Any, Any], Bool),
+        #[cfg(feature = "format")]
         "php::descending_range" => a(2, vec![Int, Union(vec![Int, String])], Range),
+        #[cfg(feature = "format")]
         "php::array_search" => a(2, vec![Any, Any, Any], Union(vec![Int, String, Bool])),
+        #[cfg(feature = "format")]
         "php::intval" => a(1, vec![Any], Int),
+        #[cfg(feature = "format")]
         "php::floatval" => a(1, vec![Any], Float),
+        #[cfg(feature = "format")]
         "php::loose_eq" => a(2, vec![Any, Any], Bool),
+        #[cfg(feature = "format")]
         "php::sprintf" | "sprintf" => a(1, vec![String], String).with_rest(Any),
+        #[cfg(feature = "format")]
         "php::sprintf_bytes" => a(1, vec![String], Ty::list(Int)).with_rest(Any),
+        #[cfg(feature = "format")]
         "php::json_encode" => a(1, vec![Any, Any], String),
+        #[cfg(feature = "format")]
         "php::ucfirst" | "php::lcfirst" | "php::strtolower" | "php::strtoupper" => {
             a(1, vec![String], String)
         }
+        #[cfg(feature = "format")]
         "php::ucwords" | "php::ucwords_with" => a(1, vec![String, String], String),
+        #[cfg(feature = "format")]
         "php::is_array" | "php::is_string" | "php::is_null" | "php::is_numeric" => {
             a(1, vec![Any], Bool)
         }
+        #[cfg(feature = "format")]
         "php::data_get" => a(2, vec![Any, Any, Any.optional()], Any),
+        #[cfg(feature = "format")]
         "php::offset_get" | "php::offset_coalesce" | "php::destructure_get" => {
             a(2, vec![Any, Any], Any)
         }
+        #[cfg(feature = "format")]
         "php::array_set" | "php::array_append" => a(3, vec![Any, Any, Any], Any),
+        #[cfg(feature = "format")]
         "php::collect" | "php::collection_wrap" => a(0, vec![Any], Any),
+        #[cfg(feature = "format")]
         "php::collection_empty" => a(0, vec![], Any),
+        #[cfg(feature = "format")]
         "php::inc" | "php::dec" => a(1, vec![Any], Any),
+        #[cfg(feature = "format")]
         "php::offset_isset" | "php::offset_empty" => a(2, vec![Any, Any], Bool),
+        #[cfg(feature = "format")]
         "php::array_key_exists" => a(2, vec![Any, Any], Bool),
+        #[cfg(feature = "format")]
         "php::array_slice" => a(2, vec![Any, Any, Any, Any], Any),
+        #[cfg(feature = "format")]
         "php::array_key" => a(1, vec![Any], Any),
+        #[cfg(feature = "format")]
         "php::collection_join" | "php::collection_implode" | "php::collection_pluck" => {
             a(2, vec![Any, Any, Any], Any)
         }
+        #[cfg(feature = "format")]
         "php::array_keys" => a(1, vec![Any], Ty::list(Any)),
+        #[cfg(feature = "format")]
         "php::array_reverse" => a(1, vec![Any], Any),
+        #[cfg(feature = "format")]
         "php::collection_chunk" => a(2, vec![Any, Any, Any], Ty::list(Any)),
+        #[cfg(feature = "format")]
         "php::collection_entries" => a(1, vec![Any], Ty::list(Tuple(vec![Any, Any]))),
+        #[cfg(feature = "format")]
         "php::array_fill" => a(3, vec![Any, Any, Any], Any),
+        #[cfg(feature = "format")]
         "php::array_column" => a(2, vec![Any, Any, Any], Any),
+        #[cfg(feature = "format")]
         "php::json_decode" => a(1, vec![Any, Any, Any, Any], Any),
+        #[cfg(feature = "format")]
         "php::preg_match" => a(2, vec![Any, Any], Union(vec![Int, Bool])),
+        #[cfg(feature = "format")]
         "php::array_filter" => a(1, vec![Any, Any], Any),
+        #[cfg(feature = "format")]
         "php::array_values" => a(1, vec![Any], Ty::list(Any)),
+        #[cfg(feature = "format")]
         "php::addslashes" | "php::stripslashes" | "php::quotemeta" | "php::strrev"
         | "php::bin2hex" | "php::urlencode" | "php::urldecode" | "php::rawurlencode"
         | "php::rawurldecode" | "php::base64_encode" | "php::mb_strtoupper"
         | "php::mb_strtolower" => a(1, vec![String], String),
+        #[cfg(feature = "format")]
         "php::base64_decode" | "php::base64_decode_with" => {
             a(1, vec![String, Bool], Union(vec![String, Bool]))
         }
+        #[cfg(feature = "format")]
         "php::nl2br" | "php::nl2br_with" => a(1, vec![String, Bool], String),
+        #[cfg(feature = "format")]
         "php::e" | "php::e_with" => a(1, vec![Any, Bool], String),
+        #[cfg(feature = "format")]
         "php::str_pad" | "php::str_pad_with" | "php::mb_str_pad" | "php::mb_str_pad_with" => {
             a(2, vec![String, Int, String, Int], String)
         }
+        #[cfg(feature = "format")]
         "php::wordwrap" | "php::wordwrap_with" => a(1, vec![String, Int, String, Bool], String),
+        #[cfg(feature = "format")]
         "php::str_repeat" => a(2, vec![String, Int], String),
+        #[cfg(feature = "format")]
         "php::trim" | "php::trim_with" | "php::ltrim" | "php::ltrim_with" | "php::rtrim"
         | "php::rtrim_with" => a(1, vec![String, String.optional()], String),
+        #[cfg(feature = "format")]
         "php::strlen" => a(1, vec![Any], Int),
+        #[cfg(feature = "format")]
         "php::mb_strlen" => a(1, vec![String, String.optional()], Int),
+        #[cfg(feature = "format")]
         "php::mb_strwidth" | "php::crc32" => a(1, vec![String], Int),
+        #[cfg(feature = "format")]
         "php::str_word_count" => a(
             1,
             vec![
@@ -260,23 +319,35 @@ fn helper(name: &str) -> Option<Builtin> {
             ],
             Int,
         ),
+        #[cfg(feature = "format")]
         "php::mb_strpos" => a(
             2,
             vec![String, String, Int, String.optional()],
             Union(vec![Int, Bool]),
         ),
+        #[cfg(feature = "format")]
         "php::substr_count" => a(2, vec![String, String, Int, Int.optional()], Int),
+        #[cfg(feature = "format")]
         "php::substr" | "php::mb_substr" => a(2, vec![String, Int, Int.optional()], String),
+        #[cfg(feature = "format")]
         "php::mb_strimwidth" => a(3, vec![String, Int, Int, String], String),
+        #[cfg(feature = "format")]
         "php::mb_str_split" => a(1, vec![String, Int], Ty::list(String)),
+        #[cfg(feature = "format")]
         "php::explode" => a(2, vec![String, String, Int], Ty::list(String)),
+        #[cfg(feature = "format")]
         "php::implode" => a(1, vec![Any, Any], String),
+        #[cfg(feature = "format")]
         "php::http_build_query" | "php::http_build_query_with" => {
             a(1, vec![Any, String, String.optional(), Int], String)
         }
+        #[cfg(feature = "format")]
         "php::strtr" => a(2, vec![String, Any], String),
+        #[cfg(feature = "format")]
         "php::str_replace" | "php::str_ireplace" => a(3, vec![Any, Any, Any], Any),
+        #[cfg(feature = "format")]
         "php::strip_tags" => a(1, vec![String, keys().optional()], String),
+        #[cfg(feature = "format")]
         "php::htmlspecialchars"
         | "php::htmlspecialchars_with"
         | "php::htmlentities"
@@ -285,9 +356,11 @@ fn helper(name: &str) -> Option<Builtin> {
             vec![String, Int, Union(vec![String, Bool]).optional(), Bool],
             String,
         ),
+        #[cfg(feature = "format")]
         "php::htmlspecialchars_decode" | "php::htmlspecialchars_decode_with" => {
             a(1, vec![String, Int], String)
         }
+        #[cfg(feature = "format")]
         "php::html_entity_decode" | "php::html_entity_decode_with" => {
             a(1, vec![String, Int, String.optional()], String)
         }
@@ -349,6 +422,7 @@ fn registered_precedes_builtin(name: &str) -> bool {
         )
 }
 
+#[cfg(feature = "format")]
 fn native_string_only(name: &str) -> bool {
     matches!(
         name,
@@ -374,6 +448,7 @@ fn string_result_without_arg(name: &str) -> bool {
     )
 }
 
+#[cfg(feature = "format")]
 fn string_method(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
@@ -467,6 +542,25 @@ fn string_method(name: &str) -> Option<Builtin> {
     })
 }
 
+#[cfg(not(feature = "format"))]
+fn string_method(name: &str) -> Option<Builtin> {
+    use Ty::*;
+    let a = Builtin::new;
+    Some(match name {
+        "len" => a(0, vec![], Int),
+        "is_empty" | "is_not_empty" => a(0, vec![], Bool),
+        "to_ascii_uppercase" | "to_ascii_lowercase" | "to_lowercase" | "to_uppercase" | "trim"
+        | "trim_start" | "trim_end" | "to_string" => a(0, vec![], String),
+        "starts_with" | "ends_with" | "contains" => a(1, vec![String], Bool),
+        "cmp" => a(1, vec![String], Int),
+        "split" => a(1, vec![String], Ty::list(String)),
+        "split_once" => a(1, vec![String], Tuple(vec![String, String]).optional()),
+        "replace" => a(2, vec![String, String], String),
+        _ => return None,
+    })
+}
+
+#[cfg(feature = "format")]
 fn number_method(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
@@ -516,6 +610,7 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
     }
     Some(match receiver {
         String | Translation => return string_method(name),
+        #[cfg(feature = "format")]
         Html if !native_string_only(name) => return string_method(name),
         Int | Float => match name {
             "abs" | "floor" | "ceil" => a(0, vec![], receiver.clone()),
@@ -532,7 +627,16 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
                 receiver.clone(),
             ),
             "cmp" => a(1, vec![receiver.clone()], Int),
-            _ => return number_method(name),
+            _ => {
+                #[cfg(feature = "format")]
+                {
+                    return number_method(name);
+                }
+                #[cfg(not(feature = "format"))]
+                {
+                    return None;
+                }
+            }
         },
         Service(id) if id == "authentication snapshot" => match name {
             "user" | "id" => a(0, vec![], Any),
@@ -544,6 +648,7 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
             "step_by" => a(1, vec![Int], Range),
             _ => return None,
         },
+        #[cfg(feature = "format")]
         Date => return date_method(name),
         Slot => match name {
             "is_empty" | "is_not_empty" => a(0, vec![], Bool),
@@ -657,6 +762,7 @@ fn fixed_method(receiver: &Ty, name: &str) -> Option<Builtin> {
     })
 }
 
+#[cfg(feature = "format")]
 fn date_method(name: &str) -> Option<Builtin> {
     use Ty::*;
     let a = Builtin::new;
@@ -715,7 +821,7 @@ fn date_method(name: &str) -> Option<Builtin> {
         "timestamp_ms" => a(0, vec![], Int),
         "timestamp_float" => a(0, vec![], Float),
         _ => {
-            let (operation, explicit, overflow) = crate::php_compat::date_unit_signature(name)?;
+            let (operation, explicit, overflow) = crate::formatting::date_unit_signature(name)?;
             let (required, mut parameters, returns) = match operation {
                 "add_" | "sub_" => {
                     let mut parameters = vec![number()];

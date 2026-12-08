@@ -56,7 +56,7 @@ Five Cargo features are enabled by default:
 - `derive` — proc-macro re-exports (`#[derive(TemplateData)]`, `#[derive(Shape)]`, `#[derive(View)]`, `#[derive(Shared)]`, `#[oxblade::component]`, `#[oxblade::expose]`, `#[oxblade::methods]`).
 - `format` — string, number, date/Carbon, and PHP migration helpers (`oxblade::formatting`, `Clock`, `EnvironmentBuilder::clock`).
 - `markdown` — Markdown rendering (`str::markdown`, `str::inline_markdown`; implies `format`).
-- `check` — static template checker (`oxblade::check`, `Environment::configure_checker`, `Environment::register_method_types`).
+- `check` — static template checker (`oxblade::check`, `Environment::configure_checker`, `Environment::register_method_types`, `AttributeBagMethod`).
 - `structural` — Livewire-style structural marker and smart-key instrumentation (`EnvironmentBuilder::structural_instrumentation`, `StructuralInstrumentation`).
 
 If a standalone app only needs the core template renderer (layouts, components, slots, loops, escaping, translations, collections, and `@json`/`@js`), disable defaults to cut clean compile time and release binary size:
@@ -66,7 +66,7 @@ If a standalone app only needs the core template renderer (layouts, components, 
 oxblade = { version = "0.5", default-features = false, features = ["derive"] }
 ```
 
-Without `markdown`, `str::markdown`, `str::inline_markdown`, and their string methods are unavailable to both the renderer and the checker. A dependency that enables oxblade's default features can still bring them in.
+Without `format` or `markdown`, formatting helpers (`str::*`, `number::*`, `date`/`now`, `php::*`, and Markdown helpers) are unavailable to both the renderer and the checker. A dependency that enables oxblade's default features can still bring them in.
 
 ## Use it in a Laravel for Rust app
 
