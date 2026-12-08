@@ -6,6 +6,27 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-08
+
+### Added
+
+- Add render-scoped PHP collection handles (`php::collect(...)`, `php::collection_wrap(...)`, and
+  `php::collection_empty()`, lowered by `oxblade-cli` from `collect()` and
+  `Collection::{make, wrap, empty}`) for migrated templates so in-place mutating collection
+  methods (`put`, `push`, `add`, `prepend`, `unshift`, `forget`, `transform`, and index
+  assignment) share state across copies, `@include`, `@aware`, and `@each` while preserving
+  pure-method semantics, `all()`/`to_array()` snapshots, `===` vs `==` parity, and active render
+  resource limits (#122).
+- Add `oxblade::extend::PrecompilerContext` (`tag_namespaces()` and `tag_namespace()`) alongside
+  `EnvironmentBuilder::precompiler_with_context` and
+  `EnvironmentBuilder::precompiler_with_context_and_registration` so precompilers can inspect the
+  environment's finalized tag-namespace map, including namespaces registered later by the
+  application.
+- Add `ComponentOpener::source_name()` and `ComponentOpener::namespace()` so component callbacks
+  can inspect the exact tag spelling and custom tag namespace written in the calling template
+  source across aliases, embedded Blade comments, template-directive openers, and
+  `<x-dynamic-component>` dispatch.
+
 ## [0.4.1] - 2026-12-08
 
 ### Added
