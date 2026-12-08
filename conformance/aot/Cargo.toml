@@ -8,13 +8,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
-oxblade = { path = "../../crates/oxblade", default-features = false }
+oxblade = { workspace = true, default-features = false }
 indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]
-oxblade = { path = "../../crates/oxblade", default-features = false }
+oxblade = { workspace = true, default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
