@@ -110,7 +110,7 @@ impl<'de> Deserializer<'de> for Input<'_, 'de> {
             }
             Value::Object(object) => {
                 if let Some(error) = object.json_error() {
-                    return Err(InputError::custom(error));
+                    return Err(InputError(error));
                 }
                 match object.json_kind() {
                     crate::encode::JsonKind::String(value) => {

@@ -622,7 +622,7 @@ fn review_regressions_chaining_projection_direction_arity_and_as_any() {
     for tpl in [
         "{{ f.title }}",
         "@isset(f.title)yes@endisset",
-        "@json(f, 'throw_on_error')",
+        "@json(f, ['throw_on_error'])",
         "@js(f)",
     ] {
         let err = env
@@ -632,8 +632,9 @@ fn review_regressions_chaining_projection_direction_arity_and_as_any() {
             )
             .unwrap_err();
         assert!(
-            !err.to_string().contains("has no field"),
-            "template `{tpl}` swallowed projection error: {err}"
+            !err.to_string().contains("has no field")
+                && !err.to_string().contains("cannot iterate"),
+            "template `{tpl}` produced unexpected error: {err}"
         );
     }
 
@@ -672,4 +673,133 @@ fn review_regressions_chaining_projection_direction_arity_and_as_any() {
         .unwrap()
         .unwrap_err();
     assert_eq!(err.kind, oxblade::error::ErrorKind::Limit);
+
+    // 7. Failing receivers inside PhpCollection handles and nested objects propagate errors
+    //    (instead of silently encoding as `[null]` or misreporting as `Depth`), while a
+    //    non-empty PhpCollection child inside a custom Object does not spuriously trip
+    //    `ExpansionLimit` during owned JSON snapshotting.
+    assert_eq!(
+        env.render_str(
+            "@json(php::collect([f]))",
+            ValueMap::from([("f".into(), ext_borrowed_receiver(&failing))])
+        )
+        .unwrap(),
+        ""
+    );
+    for tpl in [
+        "@json(php::collect([f]), ['throw_on_error'])",
+        "@js(php::collect([f]))",
+    ] {
+        let err = env
+            .render_str(
+                tpl,
+                ValueMap::from([("f".into(), ext_borrowed_receiver(&failing))]),
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("JSON"),
+            "template `{tpl}` did not surface JSON error: {err}"
+        );
+    }
+    // At max depth (1), a scalar Serialize failure on a child reports Serialize, not Depth.
+    let err = env
+        .render_str(
+            "@json([f], ['throw_on_error'], 1)",
+            ValueMap::from([("f".into(), ext_borrowed_receiver(&failing))]),
+        )
+        .unwrap_err();
+    assert_ne!(
+        err.kind,
+        oxblade::error::ErrorKind::Limit,
+        "scalar Serialize failure at max_depth was misreported as Depth: {err}"
+    );
+    assert!(
+        err.to_string().contains("JSON"),
+        "expected JSON serialize error, got: {err}"
+    );
+
+    #[derive(Debug)]
+    struct ObjectWithCollectionChild {
+        child: Value<'static>,
+    }
+    impl Object<'static> for ObjectWithCollectionChild {
+        fn type_name(&self) -> &'static str {
+            "object-with-collection-child"
+        }
+        fn json_kind(&self) -> oxblade::encode::JsonKind<'_> {
+            use oxblade::encode::{ArrayKey, JsonKind, JsonValue};
+            JsonKind::Object(Box::new(std::iter::once((
+                ArrayKey::from("items"),
+                &self.child as &dyn JsonValue,
+            ))))
+        }
+    }
+    let collection = oxblade::library::function(
+        "php::collect",
+        vec![oxblade::library::Arg::Value(Value::List(vec![
+            Value::Int(1),
+            Value::Int(2),
+        ]))],
+    )
+    .unwrap()
+    .unwrap();
+    let wrapper = Value::object(ObjectWithCollectionChild { child: collection });
+    assert_eq!(
+        env.render_str(
+            "@json(php::collect([w]), ['throw_on_error'])",
+            ValueMap::from([("w".into(), wrapper)])
+        )
+        .unwrap(),
+        r#"[{"items":null}]"#
+    );
+
+    // 8. Depth-limit projection errors preserve ErrorKind::Limit through decode::from_value.
+    struct DeepSerialize(usize);
+    impl Serialize for DeepSerialize {
+        fn serialize<S: serde::Serializer>(
+            &self,
+            serializer: S,
+        ) -> std::result::Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq as _;
+            if self.0 == 0 {
+                serializer.serialize_i64(1)
+            } else {
+                let mut seq = serializer.serialize_seq(Some(1))?;
+                seq.serialize_element(&Self(self.0 - 1))?;
+                seq.end()
+            }
+        }
+    }
+    #[oxblade::methods(native)]
+    impl DeepSerialize {
+        pub fn depth(&self) -> usize {
+            self.0
+        }
+    }
+    struct JsonConsumer;
+    #[oxblade::methods(native)]
+    impl JsonConsumer {
+        pub fn take(&self, value: serde_json::Value) -> String {
+            value.to_string()
+        }
+    }
+    let decode_env = Environment::builder(MemoryLoader::new())
+        .methods([JsonConsumer::OXBLADE_METHODS])
+        .build();
+    let deep_receiver = DeepSerialize(140);
+    let consumer = JsonConsumer;
+    let err = decode_env
+        .render_str(
+            "{{ c.take(d) }}",
+            ValueMap::from([
+                ("c".into(), oxblade::extend::borrowed_methods(&consumer)),
+                ("d".into(), ext_borrowed_receiver(&deep_receiver)),
+            ]),
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.kind,
+        oxblade::error::ErrorKind::Limit,
+        "expected ErrorKind::Limit for deep projected receiver, got: {err}"
+    );
 }

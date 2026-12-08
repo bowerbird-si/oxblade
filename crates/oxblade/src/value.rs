@@ -1366,6 +1366,9 @@ where
                 }
             }
             Self::Object(object) => {
+                if let Some(error) = object.json_error() {
+                    return Err(map_json_error(&error));
+                }
                 if let Some(handle) = object.php_collection() {
                     if at_max_depth {
                         return Err(EncodeError::Depth);
@@ -1449,6 +1452,17 @@ fn snapshot_json_entries<'a>(
     snapshot_json_entries_bounded(entries, MAX_OWNED_DATA_DEPTH, max_entries, max_output)
 }
 
+fn map_json_error(error: &crate::error::Error) -> crate::encode::EncodeError {
+    use crate::error::LimitKind;
+    match error.limit_kind() {
+        Some(LimitKind::Depth | LimitKind::NestingDepth) => crate::encode::EncodeError::Depth,
+        Some(LimitKind::Output) => crate::encode::EncodeError::OutputLimit,
+        Some(LimitKind::Expansion) => crate::encode::EncodeError::ExpansionLimit,
+        Some(LimitKind::Work) => crate::encode::EncodeError::WorkLimit,
+        _ => crate::encode::EncodeError::Serialize,
+    }
+}
+
 fn snapshot_json_value<'a>(
     value: &dyn crate::encode::JsonValue,
     remaining_depth: usize,
@@ -1456,7 +1470,7 @@ fn snapshot_json_value<'a>(
     max_output: usize,
 ) -> std::result::Result<crate::encode::OwnedJsonStep<'a>, crate::encode::EncodeError> {
     use crate::encode::{EncodeError, JsonKind, OwnedJsonStep};
-    if let Some(Err(error)) = value.json_owned_container(0, 0) {
+    if let Some(error) = value.json_error() {
         return Err(error);
     }
     Ok(match value.json_kind() {
@@ -1562,6 +1576,13 @@ impl crate::encode::JsonValue for Value<'_> {
         std::ptr::from_ref(self) as usize
     }
 
+    fn json_error(&self) -> Option<crate::encode::EncodeError> {
+        if let Self::Object(object) = self {
+            return object.json_error().as_ref().map(map_json_error);
+        }
+        None
+    }
+
     fn json_owned_container<'a>(
         &'a self,
         max_entries: usize,
@@ -1569,21 +1590,6 @@ impl crate::encode::JsonValue for Value<'_> {
     ) -> Option<
         std::result::Result<crate::encode::OwnedJsonContainer<'a>, crate::encode::EncodeError>,
     > {
-        if let Self::Object(object) = self
-            && let Some(error) = object.json_error()
-        {
-            use crate::error::LimitKind;
-            let mapped = match error.limit_kind() {
-                Some(LimitKind::Depth | LimitKind::NestingDepth) => {
-                    crate::encode::EncodeError::Depth
-                }
-                Some(LimitKind::Output) => crate::encode::EncodeError::OutputLimit,
-                Some(LimitKind::Expansion) => crate::encode::EncodeError::ExpansionLimit,
-                Some(LimitKind::Work) => crate::encode::EncodeError::WorkLimit,
-                _ => crate::encode::EncodeError::Serialize,
-            };
-            return Some(Err(mapped));
-        }
         let handle = self.php_collection()?;
         Some(
             handle

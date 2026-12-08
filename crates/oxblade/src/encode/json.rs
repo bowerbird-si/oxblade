@@ -178,6 +178,12 @@ pub trait JsonValue {
         std::ptr::from_ref(self) as *const () as usize
     }
 
+    /// Deferred serialization or limit error to surface before reading `json_kind()`.
+    #[doc(hidden)]
+    fn json_error(&self) -> Option<EncodeError> {
+        None
+    }
+
     /// Snapshots entries for interior-mutable containers (such as PHP collection handles).
     #[doc(hidden)]
     fn json_owned_container<'a>(
@@ -589,6 +595,9 @@ impl<'b> Encoder<'b> {
         value: &'a dyn JsonValue,
         kind: JsonKind<'a>,
     ) -> Result<(), EncodeError> {
+        if let Some(error) = value.json_error() {
+            return Err(error);
+        }
         let container = if let Some(owned) =
             value.json_owned_container(self.remaining_entries, self.output.remaining())
         {
@@ -672,6 +681,8 @@ impl<'b> Encoder<'b> {
                             return Err(EncodeError::Recursion);
                         }
                         self.output.push_str("null")?;
+                    } else if let Some(error) = child.json_error() {
+                        return Err(error);
                     } else if depth + 1 >= self.max_depth
                         && !self.flags.contains(JsonFlags::PARTIAL_OUTPUT_ON_ERROR)
                         && child.json_owned_container(0, 0).is_some()
