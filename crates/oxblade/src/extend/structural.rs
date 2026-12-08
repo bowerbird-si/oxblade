@@ -273,7 +273,7 @@ fn directive_selector(name: &str) -> bool {
         .map_or_else(|| word(name), |(left, right)| word(left) && word(right))
 }
 
-fn is_html_comment(text: &str) -> bool {
+pub(crate) fn is_html_comment(text: &str) -> bool {
     text.strip_prefix("<!--")
         .and_then(|text| text.strip_suffix("-->"))
         .is_some_and(|payload| {

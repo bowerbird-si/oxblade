@@ -3,7 +3,7 @@
 mod bag_methods;
 mod data;
 mod source;
-mod structural;
+pub(crate) mod structural;
 pub use bag_methods::{AttributeBagMethod, AttributeBagMethodContext};
 pub use structural::{
     AttributeQuote, LoopLeave, LoopPhase, MountSelection, MountSite, ObservedAttribute,

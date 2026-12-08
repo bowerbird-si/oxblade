@@ -5,7 +5,8 @@ use crate::{
     compile::structural::CloseTail,
     encode::JsonKind,
     engine::RenderBudget,
-    error::Result,
+    error::{LimitDiagnostic, Result},
+    extend::structural::is_html_comment,
     value::{Object, Value},
 };
 
@@ -16,7 +17,8 @@ const MAX_MARKED_RECORD_BYTES: usize = 16 * 1024 * 1024;
 const EDIT_MARKER: u8 = 1;
 const EDIT_OMIT: u8 = 2;
 const EDIT_RETAIN: u8 = 3;
-const MIN_MARKER_ENTRY_BYTES: usize = 8;
+// Each marker table entry is an 8-byte length prefix plus at least `<!---->`.
+const MIN_MARKER_ENTRY_BYTES: usize = 8 + 7;
 const MIN_EDIT_BYTES: usize = 1 + 8 + 4;
 
 /// Trusted, markers-off HTML with private structural marker sites.
@@ -96,8 +98,9 @@ impl MarkedHtml {
     ///
     /// Treat the returned bytes as trusted markup plus structural capability
     /// metadata. Keep them in server-side storage or authenticate them inside a
-    /// signed snapshot before calling [`Self::from_trusted_bytes`]. The record
-    /// ends with a 32-byte BLAKE3 checksum that detects corruption, not forgery.
+    /// signed snapshot before calling [`Self::from_trusted_bytes`] (which
+    /// enforces a 16 MiB record cap). The record ends with a 32-byte BLAKE3
+    /// checksum that detects corruption, not forgery.
     ///
     /// In order, with unsigned little-endian integers: ASCII `OXMH`, version
     /// byte `1`, trailing-boundary tag (`0..=4`), clean HTML (`u64` byte length
@@ -245,10 +248,15 @@ impl MarkedHtml {
         }
         budget.charge_work(marker_count)?;
         let mut marker_strs = Vec::with_capacity(marker_count);
+        let mut marker_table_bytes = 0usize;
         for _ in 0..marker_count {
             let Some(marker) = reader.string() else {
                 return Ok(None);
             };
+            if !is_html_comment(marker) {
+                return Ok(None);
+            }
+            marker_table_bytes = marker_table_bytes.saturating_add(marker.len());
             marker_strs.push(marker);
         }
 
@@ -273,6 +281,7 @@ impl MarkedHtml {
         let mut raw_edits = Vec::with_capacity(edit_count);
         let mut cursor = 0usize;
         let mut output_len = html.len();
+        let mut retain_bytes = 0usize;
         for _ in 0..edit_count {
             let Some([tag]) = reader.take() else {
                 return Ok(None);
@@ -293,7 +302,9 @@ impl MarkedHtml {
                         return Ok(None);
                     };
                     used_markers[idx] = true;
-                    output_len = output_len.saturating_add(marker.len());
+                    output_len = output_len
+                        .checked_add(marker.len())
+                        .ok_or_else(|| LimitDiagnostic::Output.error(None))?;
                     BorrowedEdit::Marker(idx)
                 }
                 EDIT_OMIT => {
@@ -303,7 +314,7 @@ impl MarkedHtml {
                     let Some(end) = at.checked_add(len) else {
                         return Ok(None);
                     };
-                    if len == 0 || end > html.len() || !html.is_char_boundary(end) {
+                    if !matches!(html.get(at..end), Some("\r" | "\n" | "\r\n")) {
                         return Ok(None);
                     }
                     cursor = end;
@@ -314,7 +325,13 @@ impl MarkedHtml {
                     let Some(text) = reader.string() else {
                         return Ok(None);
                     };
-                    output_len = output_len.saturating_add(text.len());
+                    if text.is_empty() || !text.chars().all(php_space) {
+                        return Ok(None);
+                    }
+                    retain_bytes = retain_bytes.saturating_add(text.len());
+                    output_len = output_len
+                        .checked_add(text.len())
+                        .ok_or_else(|| LimitDiagnostic::Output.error(None))?;
                     BorrowedEdit::Retain(text)
                 }
                 _ => return Ok(None),
@@ -326,7 +343,11 @@ impl MarkedHtml {
             return Ok(None);
         }
 
-        budget.charge_output(html.len().max(output_len))?;
+        let stored_bytes = html
+            .len()
+            .saturating_add(marker_table_bytes)
+            .saturating_add(retain_bytes);
+        budget.charge_output(output_len.max(stored_bytes))?;
 
         let ledger = if raw_edits.is_empty() {
             None
@@ -968,13 +989,28 @@ impl MarkerLedger {
             return;
         }
         let mut idx = 0;
-        for (at, _) in &mut cloned.edits {
-            while idx < stripped.len() && stripped[idx] < *at {
+        cloned.edits.retain_mut(|(at, edit)| {
+            let start = *at;
+            while idx < stripped.len() && stripped[idx] < start {
                 idx += 1;
             }
             *at -= idx;
+            if let Edit::Omit(len) = edit {
+                let end = start.saturating_add(*len);
+                let mut inside = idx;
+                while inside < stripped.len() && stripped[inside] < end {
+                    inside += 1;
+                }
+                *len -= inside - idx;
+                idx = inside;
+                *len > 0
+            } else {
+                true
+            }
+        });
+        if !cloned.is_empty() {
+            Self::append(target, cloned, offset);
         }
-        Self::append(target, cloned, offset);
     }
 
     /// Adjusts sites for stock PHP `trim()` (both leading and trailing whitespace),
@@ -1436,16 +1472,34 @@ mod bytes_tests {
         let cases: Vec<(&str, Vec<u8>)> = vec![
             (
                 "bad boundary tag",
-                make(5, b"hi", &[b"m"], &[marker_edit(0, 0)], &[]),
+                make(5, b"hi", &[b"<!--m-->"], &[marker_edit(0, 0)], &[]),
             ),
             ("boundary with 0 edits", make(1, b"hi", &[], &[], &[])),
             (
                 "unreferenced marker with 0 edits",
-                make(0, b"hi", &[b"m"], &[], &[]),
+                make(0, b"hi", &[b"<!--m-->"], &[], &[]),
             ),
             (
                 "unreferenced second marker",
-                make(0, b"hi", &[b"a", b"b"], &[marker_edit(0, 0)], &[]),
+                make(
+                    0,
+                    b"hi",
+                    &[b"<!--a-->", b"<!--b-->"],
+                    &[marker_edit(0, 0)],
+                    &[],
+                ),
+            ),
+            (
+                "empty marker string",
+                make(0, b"hi", &[b""], &[marker_edit(0, 0)], &[]),
+            ),
+            (
+                "non-comment marker string",
+                make(0, b"hi", &[b"<script>"], &[marker_edit(0, 0)], &[]),
+            ),
+            (
+                "malformed comment marker string",
+                make(0, b"hi", &[b"<!--a--b-->"], &[marker_edit(0, 0)], &[]),
             ),
             ("invalid utf8 html", make(0, &[0xff, 0xfe], &[], &[], &[])),
             (
@@ -1457,34 +1511,46 @@ mod bytes_tests {
                 make(0, b"hi", &[], &[retain_edit(0, &[0xff])], &[]),
             ),
             (
+                "empty retain",
+                make(0, b"hi", &[], &[retain_edit(0, b"")], &[]),
+            ),
+            (
+                "non-whitespace retain",
+                make(0, b"hi", &[], &[retain_edit(0, b"x")], &[]),
+            ),
+            (
                 "out of bounds marker idx",
-                make(0, b"hi", &[b"m"], &[marker_edit(0, 1)], &[]),
+                make(0, b"hi", &[b"<!--m-->"], &[marker_edit(0, 1)], &[]),
             ),
             (
                 "offset past html len",
-                make(0, b"hi", &[b"m"], &[marker_edit(3, 0)], &[]),
+                make(0, b"hi", &[b"<!--m-->"], &[marker_edit(3, 0)], &[]),
             ),
             (
                 "offset mid utf8 char",
-                make(0, "é".as_bytes(), &[b"m"], &[marker_edit(1, 0)], &[]),
+                make(0, "é".as_bytes(), &[b"<!--m-->"], &[marker_edit(1, 0)], &[]),
             ),
             (
                 "non-monotonic offset",
                 make(
                     0,
                     b"hi",
-                    &[b"m"],
+                    &[b"<!--m-->"],
                     &[marker_edit(2, 0), marker_edit(1, 0)],
                     &[],
                 ),
             ),
             (
                 "omit zero len",
-                make(0, b"hi", &[], &[omit_edit(0, 0)], &[]),
+                make(0, b"\n", &[], &[omit_edit(0, 0)], &[]),
+            ),
+            (
+                "omit non-newline text",
+                make(0, b"@@parent", &[], &[omit_edit(0, 8)], &[]),
             ),
             (
                 "omit past html len",
-                make(0, b"hi", &[], &[omit_edit(1, 2)], &[]),
+                make(0, b"\r\n", &[], &[omit_edit(1, 2)], &[]),
             ),
             (
                 "omit ends mid utf8 char",
@@ -1494,8 +1560,8 @@ mod bytes_tests {
                 "edit overlaps prior omit",
                 make(
                     0,
-                    b"abcd",
-                    &[b"m"],
+                    b"a\r\nb",
+                    &[b"<!--m-->"],
                     &[omit_edit(1, 2), marker_edit(2, 0)],
                     &[],
                 ),
@@ -1506,7 +1572,7 @@ mod bytes_tests {
             ),
             (
                 "trailing bytes",
-                make(0, b"hi", &[b"m"], &[marker_edit(0, 0)], &[0]),
+                make(0, b"hi", &[b"<!--m-->"], &[marker_edit(0, 0)], &[0]),
             ),
         ];
 
@@ -1519,12 +1585,13 @@ mod bytes_tests {
             );
         }
 
-        // Amplification attack: tiny record with 1 marker referenced many times must hit output limit.
+        // Amplification attack: tiny record with 1 comment marker referenced many times
+        // must hit output limit even without a work limit.
         let mut amp_body = MARKED_HEADER.to_vec();
         amp_body.push(0);
         push_str(&mut amp_body, "");
         amp_body.extend_from_slice(&1u64.to_le_bytes());
-        push_str(&mut amp_body, &"X".repeat(100));
+        push_str(&mut amp_body, &format!("<!--{}-->", "X".repeat(93)));
         amp_body.extend_from_slice(&20u64.to_le_bytes());
         for _ in 0..20 {
             amp_body.push(EDIT_MARKER);
@@ -1541,5 +1608,20 @@ mod bytes_tests {
             .err()
             .expect("amplified output must exceed output budget");
         assert_eq!(err.kind, ErrorKind::Limit);
+
+        // Defense-in-depth: append_with_stripped_offsets adjusts Omit spans covering stripped bytes.
+        let mut ledger = MarkerLedger::default();
+        ledger.edits.push((0, Edit::Omit(3)));
+        ledger.edits.push((3, Edit::Marker(Arc::from("<!--m-->"))));
+        let mut target = None;
+        MarkerLedger::append_with_stripped_offsets(&mut target, &ledger, &[1], 0);
+        let rebased = target.expect("target ledger created");
+        assert_eq!(rebased.edits.len(), 2);
+        assert!(matches!(rebased.edits[0], (0, Edit::Omit(2))));
+        assert!(matches!(rebased.edits[1], (2, Edit::Marker(_))));
+        assert_eq!(
+            String::from_utf8(rebased.materialize("abX".to_owned())).unwrap(),
+            "<!--m-->X"
+        );
     }
 }
