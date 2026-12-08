@@ -6,6 +6,15 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-08
+
+### Added
+
+- Add `Slots::default_marked`, `Slots::default_text`, and `Slots::named_names` so direct component
+  callbacks (including `PrefixComponentOptions::preserve_slots(true)`) can read the implicit
+  default component body separately from an explicitly authored slot named `"slot"` while keeping
+  `Slots::names`, `Slots::marked`, and `Slots::text` backwards-compatible.
+
 ## [0.3.7] - 2026-12-08
 
 ### Added
