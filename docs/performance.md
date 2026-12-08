@@ -87,6 +87,41 @@ In Laravel, call `BladeEngine::new().extend(|b| b.work_limit(RECOMMENDED_WORK_LI
 
 When one HTTP response performs multiple synchronous renders (for example, discovery renders plus nested callbacks or replays), create one `SharedBudget` with `engine.shared_budget()` or `SharedBudget::new(limits)` (optionally capped with `.with_work_limit(RECOMMENDED_WORK_LIMIT)`) and derive per-render handles with `RenderBudget::from_shared(&shared)`. Output, iterations, expansion and work debit atomically from the shared pool while `depth` still applies independently to each synchronous call chain. See [Extending oxblade](extending.md#share-the-discovery-allowance) for the full middleware pattern.
 
+## Engine comparison benchmarks
+
+The standalone harness in `benches/comparison/` compares `oxblade` against two other runtime template interpreters (`minijinja` 3.1.0, `rustblade` 0.5.0 runtime) and three compile-to-Rust template engines (`rustblade` 0.5.0 `view!`, `askama` 0.16.1, `sailfish` 0.11.9) across eight scenarios. Every scenario asserts equivalent HTML output across all engines before timing (Askama's default HTML escaper emits numeric entities such as `&#38;` rather than `&amp;`; those are normalized only in the pre-benchmark check).
+
+Measured on 2026-12-08 on an AMD Ryzen 5 3600 (6 cores / 12 logical CPUs, Linux x86_64) with `rustc 1.100.0`. Warm render times are Criterion medians in microseconds (`new/estimates.json`).
+
+| Scenario | oxblade (µs) | MiniJinja 3.1 (µs) | RustBlade runtime (µs) | RustBlade compiled (µs) | Askama 0.16 (µs) | Sailfish 0.11 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain text | 0.365 | 0.222 | 0.381 | 0.038 | 0.019 | 0.021 |
+| Interpolation | 1.021 | 0.549 | 0.771 | 0.194 | 0.188 | 0.051 |
+| Conditionals | 1.289 | 0.549 | 1.003 | 0.289 | 0.187 | 0.057 |
+| 1,000-row loop | 290.574 | 318.390 | 293.573 | 78.553 | 69.545 | 24.070 |
+| 1,000 includes | 819.629 | 473.180 | 627.248 | 84.001 | 62.427 | 23.719 |
+| Layout | 2.154 | 1.213 | 2.120 | 0.367 | 0.119 | — |
+| 1,000 components / macros | 923.080 | 898.462 | 1,501.923 | 126.978 | 66.811 | — |
+| Rust struct to HTML, 1,000 rows | 520.789 | 419.924 | 608.867 | 84.979 | 70.788 | 24.161 |
+
+Compile time and release binary size for a minimal single-engine binary rendering the 1,000-row loop (`cargo build --release -j 2 --offline`, `CARGO_INCREMENTAL=0`, `PCRE2_SYS_STATIC=1`):
+
+| Engine | Clean build (`-j 2`) | 1-line template edit | Unstripped binary | Stripped binary |
+| --- | ---: | ---: | ---: | ---: |
+| `oxblade` (0.3.x default) | 92.51 s | 0.00 s | 16,284.1 KiB | 12,629.1 KiB |
+| `minijinja` 3.1 | 16.14 s | 0.00 s | 2,347.8 KiB | 1,705.3 KiB |
+| `rustblade_runtime` 0.5 | 9.57 s | 0.00 s | 1,381.3 KiB | 1,076.2 KiB |
+| `rustblade_compiled` 0.5 | 10.50 s | 0.21 s | 515.3 KiB | 378.9 KiB |
+| `askama` 0.16 | 6.93 s | 0.19 s | 443.6 KiB | 335.8 KiB |
+| `sailfish` 0.11 | 5.93 s | 0.17 s | 450.1 KiB | 342.4 KiB |
+
+**Reading the trade-offs:**
+
+- **Runtime speed:** among the runtime interpreters, `oxblade` leads on the 1,000-row loop, matches MiniJinja within 1.03× on 1,000 components/macros (and runs 1.63× faster than RustBlade runtime), and includes per-render output/iteration/expansion budgets and Laravel Blade semantics on every render. Compile-to-Rust engines bypass dynamic maps and budgets to render 3.7×–12× faster on large loops, at the cost of recompiling Rust on template edits.
+- **Compile time and binary size:** in 0.3.x, `oxblade` ships Markdown (`comrak`), static PCRE2, timezone (`jiff`) and CLDR locale tables (`laravel-rust-format-core`), plus the static checker and formatter in one default crate, resulting in a 12.6 MiB stripped binary and 92.5 s clean build at `-j 2`. Feature gating and crate splitting are planned for 0.4.0, and compile-to-Rust mode for 0.5.0.
+
+See `design/PERFORMANCE.md` for full methodology, historical WP17a/WP20/WP20b profiles, and reproduction commands.
+
 ## Next steps
 
 - Review the threat model behind limits and allowlists in [Template safety](template-safety.md).

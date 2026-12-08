@@ -223,6 +223,97 @@ wall-clock savings directly.
   they already compile each distinct source only once per render. Avoiding
   repeated include or component dispatch needs a separate optimization.
 
+## Multi-engine comparison (0.3.7 baseline)
+
+Measured on 2026-12-08 (`2026-12-08T00:14:29Z`) on an AMD Ryzen 5 3600 (6 cores /
+12 logical CPUs, Linux x86_64; load average `2.37, 3.38, 4.30`) with
+`rustc 1.100.0 (0ef1bc386 2026-11-09)` against commit `83127f47`.
+
+### Engines and configurations
+
+| Engine | Version | Mode | Features / notes |
+| --- | --- | --- | --- |
+| `oxblade` | `0.3.6` (`83127f47`) | Runtime interpreter | Default features; in-memory loader, cached `Program`, per-render resource limits |
+| `minijinja` | `3.1.0` | Runtime interpreter | `json`, `urlencode`, `loop_controls`, `preserve_order`, `serde`; auto-escape HTML |
+| `rustblade_runtime` | `0.5.0` | Runtime interpreter | Default features; `MemoryLoader`, cached `Compiled` template, `RenderRequest::data` |
+| `rustblade_compiled` | `0.5.0` | Compile-to-Rust (`view!` proc-macro) | `features = ["derive"]`; borrows Rust slices directly |
+| `askama` | `0.16.1` | Compile-to-Rust (`#[derive(Template)]`) | Default HTML escaper (numeric entities `&#38;`, `&#60;`, `&#62;`); borrows Rust slices |
+| `sailfish` | `0.11.9` | Compile-to-Rust (`#[derive(TemplateSimple)]`) | Default HTML escaper; borrows Rust slices; no layout inheritance or macro/component syntax |
+
+### Warm render medians
+
+Each benchmark asserts equivalent HTML across all engines before timing (for
+Askama, the pre-benchmark assertion normalizes `&#38;`/`&#60;`/`&#62;` to
+`&amp;`/`&lt;`/`&gt;` outside the timed loop). Warm runs pre-compile templates
+and pre-build engine data outside the timed loop, except `struct_to_html_1000`,
+which includes converting a 1,000-row Rust `Page` struct on every iteration
+(`serde_json::to_value` for oxblade, `Value::from(Serde(&page))` for MiniJinja,
+`RustBlade::render("main", &page)` for RustBlade runtime, and direct borrowed
+fields for compiled engines).
+
+Times are Criterion median point estimates in microseconds read from
+`new/estimates.json` (`--warm-up-time 0.5 --measurement-time 1.0 --sample-size 20 --nresamples 10000 --noplot`).
+
+| Scenario | oxblade (µs) | MiniJinja 3.1 (µs) | RustBlade runtime (µs) | RustBlade compiled (µs) | Askama 0.16 (µs) | Sailfish 0.11 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain text | 0.365 | 0.222 | 0.381 | 0.038 | 0.019 | 0.021 |
+| Interpolation | 1.021 | 0.549 | 0.771 | 0.194 | 0.188 | 0.051 |
+| Conditionals | 1.289 | 0.549 | 1.003 | 0.289 | 0.187 | 0.057 |
+| 1,000-row loop | 290.574 | 318.390 | 293.573 | 78.553 | 69.545 | 24.070 |
+| 1,000 includes | 819.629 | 473.180 | 627.248 | 84.001 | 62.427 | 23.719 |
+| Layout | 2.154 | 1.213 | 2.120 | 0.367 | 0.119 | — |
+| 1,000 components / macros | 923.080 | 898.462 | 1,501.923 | 126.978 | 66.811 | — |
+| Rust struct to HTML, 1,000 rows | 520.789 | 419.924 | 608.867 | 84.979 | 70.788 | 24.161 |
+
+Key observations from the warm medians:
+
+- **Among runtime interpreters:** oxblade is the fastest of the three on the
+  1,000-row loop (290.6 µs vs 293.6 µs for RustBlade runtime and 318.4 µs for
+  MiniJinja 3.1), matches MiniJinja within 1.03× on 1,000 components/macros
+  (923.1 µs vs 898.5 µs, and 1.63× faster than RustBlade runtime at 1,501.9 µs),
+  and runs the 1,000-row struct-to-HTML path faster than RustBlade runtime
+  (520.8 µs vs 608.9 µs) while trailing MiniJinja's direct `Serde` wrapper
+  (419.9 µs) by ~101 µs because oxblade still passes through `serde_json::to_value`.
+- **Against compile-to-Rust engines:** compiled engines skip runtime data lookup,
+  dynamic scope stacks, and per-render output/iteration budgets, running the
+  1,000-row loop in 24–79 µs (3.7×–12.1× faster than oxblade's interpreter) and
+  1,000 components in 67–127 µs (7.3×–13.8× faster). This sets the baseline for
+  zero-copy native struct access (planned for 0.4.0) and compile-to-Rust mode
+  (planned for 0.5.0).
+
+### Clean compile time, template-edit rebuild, and release binary size
+
+Measured with `benches/comparison/measure_build.sh` (`cargo build --release -j 2 --offline`,
+`CARGO_INCREMENTAL=0`, `PCRE2_SYS_STATIC=1`) using a minimal single-engine binary
+rendering the 1,000-row loop template from an empty target directory. The
+template-edit column edits one literal tag (`<li>` to `<li class="r">`) in the
+template file and times the resulting incremental release build (`0.00 s` for
+runtime engines that reload templates without recompiling Rust).
+
+| Engine | Clean build (`-j 2`) | Template edit rebuild | Unstripped binary | Stripped binary |
+| --- | ---: | ---: | ---: | ---: |
+| `oxblade` (0.3.x default) | 92.51 s | 0.00 s | 16,284.1 KiB | 12,629.1 KiB |
+| `minijinja` 3.1 | 16.14 s | 0.00 s | 2,347.8 KiB | 1,705.3 KiB |
+| `rustblade_runtime` 0.5 | 9.57 s | 0.00 s | 1,381.3 KiB | 1,076.2 KiB |
+| `rustblade_compiled` 0.5 | 10.50 s | 0.21 s | 515.3 KiB | 378.9 KiB |
+| `askama` 0.16 | 6.93 s | 0.19 s | 443.6 KiB | 335.8 KiB |
+| `sailfish` 0.11 | 5.93 s | 0.17 s | 450.1 KiB | 342.4 KiB |
+
+In 0.3.x, `oxblade` compiles its full default feature set in one crate: Markdown
+rendering (`comrak`), static PCRE2 (`pcre2-sys`), timezone data (`jiff`), CLDR
+locale tables (`laravel-rust-format-core`), the static checker, HTML context
+validator, and formatter. That accounts for the 92.51 s clean build and 12.6 MiB
+stripped binary and directly motivates the crate and feature split planned for
+0.4.0.
+
+### Reproduce multi-engine comparison
+
+```sh
+cargo bench --manifest-path benches/comparison/Cargo.toml --bench engines -- \
+  --warm-up-time 0.5 --measurement-time 1.0 --sample-size 20 --nresamples 10000 --noplot
+JOBS=2 benches/comparison/measure_build.sh
+```
+
 ## Reproduce
 
 Run from the repository root on rz.

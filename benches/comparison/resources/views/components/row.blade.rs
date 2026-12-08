@@ -1,0 +1,1 @@
+@props(['name', 'rank'])<li>{{ name }}:{{ rank }}</li>

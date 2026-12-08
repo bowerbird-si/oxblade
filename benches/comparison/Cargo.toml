@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "oxblade-engine-comparison"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+oxblade = { path = "../../crates/oxblade" }
+minijinja = { version = "3.1", features = ["json", "urlencode", "loop_controls", "preserve_order", "serde"] }
+rustblade = { version = "0.5", features = ["derive"] }
+askama = "0.16"
+sailfish = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "engines"
+harness = false

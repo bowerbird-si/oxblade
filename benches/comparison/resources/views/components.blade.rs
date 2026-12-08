@@ -1,0 +1,1 @@
+@foreach(rows as row)<x-row :name="&row.name" :rank="row.rank" />@endforeach

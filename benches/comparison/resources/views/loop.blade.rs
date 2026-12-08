@@ -1,0 +1,1 @@
+@foreach(rows as row)<li>{{ row.name }}:{{ row.rank }}</li>@endforeach

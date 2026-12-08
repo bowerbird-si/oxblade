@@ -10,6 +10,11 @@ members = [
     "conformance/runner",
     "examples/laravel-app",
 ]
+exclude = [
+    "benches/comparison",
+    "conformance/differential",
+    "fuzz",
+]
 
 [workspace.package]
 version = "0.3.6"
