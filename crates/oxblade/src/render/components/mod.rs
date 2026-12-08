@@ -118,8 +118,26 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
                 .transpose()?
                 .unwrap_or(&component.name);
             let target = renderer.component_target(name)?;
-            let opener_tag = from_tag
-                .then(|| ComponentOpener::new(&component.name, component.self_closing, is_dynamic));
+            let mut default_source_name = None;
+            let opener_tag = (from_tag && matches!(target, Target::Class(..) | Target::Prefix(..)))
+                .then(|| {
+                    let source_name = if let Some(stored) = state
+                        .program
+                        .and_then(|program| program.component_source_names.get(&span))
+                    {
+                        stored.as_ref()
+                    } else {
+                        default_source_name
+                            .insert(format!("x-{}", component.name))
+                            .as_str()
+                    };
+                    ComponentOpener::new(
+                        &component.name,
+                        source_name,
+                        component.self_closing,
+                        is_dynamic,
+                    )
+                });
             renderer.invoke_component(
                 target,
                 markup,
@@ -323,7 +341,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn invoke_component<'p>(
+    fn invoke_component<'p, 'o>(
         &mut self,
         target: Target,
         mut markup: Markup<'a>,
@@ -331,7 +349,7 @@ impl<'a, L: Loader> Renderer<'_, 'a, L> {
         eval: &mut Eval<'a, '_>,
         state: &mut ViewState<'a, 'p>,
         (span, ordinal): (Span, Option<u32>),
-        opener_tag: Option<ComponentOpener<'p>>,
+        opener_tag: Option<ComponentOpener<'o>>,
     ) -> Result<(Buffer, Flow)> {
         if self.component_data.len() >= self.budget.limits().depth.min(128) {
             return Err(LimitDiagnostic::ComponentDepth.error(span));

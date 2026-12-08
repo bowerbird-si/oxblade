@@ -532,3 +532,277 @@ fn component_context_opener_reaches_class_components_and_aliases() {
         "view=none|render=none"
     );
 }
+
+#[derive(Deserialize, Shape)]
+struct AliasSourceProbe {}
+
+#[oxblade::component("alias-source-probe")]
+impl AliasSourceProbe {
+    fn render(
+        &self,
+        cx: &ComponentContext<'_, '_>,
+        out: &mut Output,
+    ) -> oxblade::error::Result<()> {
+        let opener = cx.opener().expect("opener present");
+        out.escaped(&format!(
+            "{}|{}|{}",
+            opener.name(),
+            opener.source_name(),
+            opener.namespace().unwrap_or("none")
+        ))
+    }
+}
+
+#[test]
+fn component_opener_distinguishes_source_name_and_namespace_across_aliases_comments_and_precompilers()
+ {
+    use oxblade::extend::{ComponentOpener, PrecompilerContext, PrefixComponentRender};
+    use std::sync::Mutex;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ComponentOpener<'static>>();
+    assert_send_sync::<PrecompilerContext<'static>>();
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Entry {
+        canonical: String,
+        source: String,
+        namespace: Option<String>,
+        self_closing: bool,
+        dynamic: bool,
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::<Entry>::new()));
+    let log = Arc::clone(&seen);
+
+    let env = Environment::builder(Views(&[
+        ("widgets_tag", "<widgets:foo />"),
+        ("blade_only_tag", "<blade-only:foo></blade-only:foo>"),
+        ("x_dash_tag", "<x-oxwire-foo />"),
+        ("x_colon_tag", "<x:oxwire-foo />"),
+        ("comment_in_tag", "<widgets:{{-- note --}}foo />"),
+        (
+            "dynamic_tag",
+            r#"<x-dynamic-component component="oxwire-foo" />"#,
+        ),
+        (
+            "dynamic_colon_tag",
+            r#"<x:dynamic-component component="oxwire-foo" />"#,
+        ),
+        ("wrapper", "<x-wrap><widgets:foo /></x-wrap>"),
+        ("components.wrap", "<div>{{ slot }}</div>"),
+    ]))
+    .tag_namespace("widgets", "oxwire")
+    .unwrap()
+    .tag_namespace("blade-only", "oxwire")
+    .unwrap()
+    .component_prefix("oxwire", move |_name, suffix, cx, out| {
+        let opener = cx.opener().expect("template tag should provide opener");
+        log.lock().unwrap().push(Entry {
+            canonical: opener.name().to_owned(),
+            source: opener.source_name().to_owned(),
+            namespace: opener.namespace().map(str::to_owned),
+            self_closing: opener.self_closing(),
+            dynamic: opener.is_dynamic(),
+        });
+        out.escaped(&format!("[{suffix}]"))?;
+        Ok(PrefixComponentRender::Direct)
+    })
+    .build();
+
+    for view in [
+        "widgets_tag",
+        "blade_only_tag",
+        "x_dash_tag",
+        "x_colon_tag",
+        "comment_in_tag",
+        "dynamic_tag",
+        "dynamic_colon_tag",
+        "wrapper",
+        // Second render exercises cached program path.
+        "widgets_tag",
+    ] {
+        let html = env.render(view, ValueMap::new()).unwrap();
+        assert!(html.contains("[foo]"), "{view}: {html}");
+    }
+
+    let recorded = seen.lock().unwrap();
+    assert_eq!(
+        recorded.as_slice(),
+        &[
+            Entry {
+                canonical: "oxwire-foo".into(),
+                source: "widgets:foo".into(),
+                namespace: Some("widgets".into()),
+                self_closing: true,
+                dynamic: false,
+            },
+            Entry {
+                canonical: "oxwire-foo".into(),
+                source: "blade-only:foo".into(),
+                namespace: Some("blade-only".into()),
+                self_closing: false,
+                dynamic: false,
+            },
+            Entry {
+                canonical: "oxwire-foo".into(),
+                source: "x-oxwire-foo".into(),
+                namespace: None,
+                self_closing: true,
+                dynamic: false,
+            },
+            Entry {
+                canonical: "oxwire-foo".into(),
+                source: "x:oxwire-foo".into(),
+                namespace: None,
+                self_closing: true,
+                dynamic: false,
+            },
+            Entry {
+                canonical: "oxwire-foo".into(),
+                source: "widgets:foo".into(),
+                namespace: Some("widgets".into()),
+                self_closing: true,
+                dynamic: false,
+            },
+            Entry {
+                canonical: "dynamic-component".into(),
+                source: "x-dynamic-component".into(),
+                namespace: None,
+                self_closing: true,
+                dynamic: true,
+            },
+            Entry {
+                canonical: "dynamic-component".into(),
+                source: "x:dynamic-component".into(),
+                namespace: None,
+                self_closing: true,
+                dynamic: true,
+            },
+            Entry {
+                canonical: "oxwire-foo".into(),
+                source: "widgets:foo".into(),
+                namespace: Some("widgets".into()),
+                self_closing: true,
+                dynamic: false,
+            },
+            Entry {
+                canonical: "oxwire-foo".into(),
+                source: "widgets:foo".into(),
+                namespace: Some("widgets".into()),
+                self_closing: true,
+                dynamic: false,
+            },
+        ]
+    );
+
+    // Aliased class component keeps written source_name and namespace across alias_component.
+    let alias_env = Environment::builder(Views(&[
+        ("ns_alias", "<widgets:alias />"),
+        ("x_alias", "<x-ui-alias />"),
+        ("x_colon_alias", "<x:ui-alias />"),
+    ]))
+    .component(AliasSourceProbe::OXBLADE_COMPONENT)
+    .tag_namespace("widgets", "ui")
+    .unwrap()
+    .alias_component("alias-source-probe", "ui-alias")
+    .build();
+
+    assert_eq!(
+        alias_env.render("ns_alias", ValueMap::new()).unwrap(),
+        "ui-alias|widgets:alias|widgets"
+    );
+    assert_eq!(
+        alias_env.render("x_alias", ValueMap::new()).unwrap(),
+        "ui-alias|x-ui-alias|none"
+    );
+    assert_eq!(
+        alias_env.render("x_colon_alias", ValueMap::new()).unwrap(),
+        "ui-alias|x:ui-alias|none"
+    );
+}
+
+#[test]
+fn precompiler_with_context_sees_finalized_tag_namespaces_and_caches_when_registered() {
+    use oxblade::{
+        extend::{PrecompilerContext, PrefixComponentRender},
+        loader::MemoryLoader,
+        region::Registration,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen_calls = Arc::clone(&calls);
+
+    let loader = MemoryLoader::new().view(
+        "page",
+        "<widgets:card />@verbatim<widgets:card />@endverbatim<blade-only:card />",
+    );
+    // Register precompiler BEFORE app tag_namespace registrations to verify finalized context.
+    let env = Environment::builder(loader)
+        .precompiler_with_context_and_registration(
+            Registration::new("oxwire.spread_validator", "1"),
+            move |source, ctx: PrecompilerContext<'_>| {
+                seen_calls.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(ctx.tag_namespace("widgets"), Some("oxwire"));
+                assert_eq!(ctx.tag_namespace("blade-only"), Some("oxwire"));
+                assert_eq!(ctx.tag_namespaces().len(), 2);
+                let mut out = source.to_owned();
+                for (ns, prefix) in ctx.tag_namespaces() {
+                    if prefix == "oxwire" {
+                        out = out
+                            .replace(&format!("<{ns}:card"), &format!("<{ns}:card seen=\"{ns}\""));
+                    }
+                }
+                out
+            },
+        )
+        .tag_namespace("widgets", "oxwire")
+        .unwrap()
+        .tag_namespace("blade-only", "oxwire")
+        .unwrap()
+        .component_prefix("oxwire", |_name, suffix, cx, out| {
+            let opener = cx.opener().expect("opener present");
+            let seen_attr = match cx.attributes().get("seen") {
+                Some(oxblade::attributes::AttributeValue::Text(text)) => text.as_str(),
+                _ => "",
+            };
+            out.escaped(&format!(
+                "[{suffix}:{}:{}:{seen_attr}]",
+                opener.source_name(),
+                opener.namespace().unwrap_or("none"),
+            ))?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+
+    let first = env.render("page", ValueMap::new()).unwrap();
+    let second = env.render("page", ValueMap::new()).unwrap();
+    assert_eq!(
+        first,
+        "[card:widgets:card:widgets:widgets]<widgets:card />[card:blade-only:card:blade-only:blade-only]"
+    );
+    assert_eq!(first, second);
+    // Registered precompiler caches compiled program across renders.
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    // Unkeyed precompiler_with_context runs on each render and also sees finalized namespaces.
+    let unkeyed_calls = Arc::new(AtomicUsize::new(0));
+    let unkeyed_seen = Arc::clone(&unkeyed_calls);
+    let unkeyed_env = Environment::builder(MemoryLoader::new().view("p", "<widgets:card />"))
+        .precompiler_with_context(move |source, ctx| {
+            unkeyed_seen.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(ctx.tag_namespace("widgets"), Some("oxwire"));
+            source.to_owned()
+        })
+        .tag_namespace("widgets", "oxwire")
+        .unwrap()
+        .component_prefix("oxwire", |_name, suffix, _cx, out| {
+            out.escaped(suffix)?;
+            Ok(PrefixComponentRender::Direct)
+        })
+        .build();
+    assert_eq!(unkeyed_env.render("p", ValueMap::new()).unwrap(), "card");
+    assert_eq!(unkeyed_env.render("p", ValueMap::new()).unwrap(), "card");
+    assert_eq!(unkeyed_calls.load(Ordering::Relaxed), 2);
+}

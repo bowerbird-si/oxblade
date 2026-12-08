@@ -230,3 +230,82 @@ async fn package_and_app_block_directives_follow_provider_order() {
     assert_eq!(render(&app).await, "[last<b/>]");
     assert_eq!(builds.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn package_precompiler_with_context_sees_app_tag_namespaces_and_opener_source() {
+    struct HookedPackage {
+        precompiler_runs: Arc<AtomicUsize>,
+    }
+
+    impl ServiceProvider for HookedPackage {
+        fn config(&self, config: &mut Config, _: &Env) {
+            let runs = Arc::clone(&self.precompiler_runs);
+            try_register_blade_extensions(config, move |builder: BladeExtensions, _| {
+                let runs = Arc::clone(&runs);
+                Ok(builder
+                    .tag_namespace("pkg", "hook")?
+                    .precompiler_with_context_and_registration(
+                        oxblade::region::Registration::new("test.pkg.precompiler", "1"),
+                        move |source, ctx| {
+                            runs.fetch_add(1, Ordering::SeqCst);
+                            let mut out = source.to_owned();
+                            for (ns, prefix) in ctx.tag_namespaces() {
+                                if prefix == "hook" {
+                                    out = out.replace(
+                                        &format!("<{ns}:item"),
+                                        &format!("<{ns}:item checked=\"{ns}\""),
+                                    );
+                                }
+                            }
+                            out
+                        },
+                    )
+                    .component_prefix("hook", |_, suffix, cx, out| {
+                        let opener = cx.opener().expect("template tag should provide opener");
+                        let checked = match cx.attributes().get("checked") {
+                            Some(oxblade::attributes::AttributeValue::Text(text)) => text.as_str(),
+                            _ => "unchecked",
+                        };
+                        out.escaped(&format!(
+                            "[{suffix}:{}:{}:{checked}]",
+                            opener.source_name(),
+                            opener.namespace().unwrap_or("none"),
+                        ))?;
+                        Ok(PrefixComponentRender::Direct)
+                    }))
+            });
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let views = root.path().join("resources/views");
+    fs::create_dir_all(&views).unwrap();
+    fs::write(
+        views.join("page.blade.html"),
+        "<pkg:item /><blade-only:item /><x-hook-item />",
+    )
+    .unwrap();
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .for_testing(root.path())
+        .with_providers({
+            let runs = Arc::clone(&runs);
+            move |providers| {
+                providers.add(HookedPackage {
+                    precompiler_runs: runs,
+                });
+                providers.add(BladeServiceProvider::new(|_| {
+                    BladeEngine::new()
+                        .tag_namespace("blade-only", "hook")
+                        .unwrap()
+                }));
+            }
+        })
+        .create();
+
+    let expected = "[item:pkg:item:pkg:pkg][item:blade-only:item:blade-only:blade-only][item:x-hook-item:none:unchecked]";
+    assert_eq!(render(&app).await, expected);
+    assert_eq!(render(&app).await, expected);
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}

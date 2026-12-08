@@ -208,14 +208,21 @@ pub(super) struct ComponentSlots<'cx, 'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ComponentOpener<'a> {
     name: &'a str,
+    source_name: &'a str,
     self_closing: bool,
     dynamic: bool,
 }
 
 impl<'a> ComponentOpener<'a> {
-    pub(crate) const fn new(name: &'a str, self_closing: bool, dynamic: bool) -> Self {
+    pub(crate) const fn new(
+        name: &'a str,
+        source_name: &'a str,
+        self_closing: bool,
+        dynamic: bool,
+    ) -> Self {
         Self {
             name,
+            source_name,
             self_closing,
             dynamic,
         }
@@ -227,6 +234,29 @@ impl<'a> ComponentOpener<'a> {
     /// For `<x-dynamic-component ...>`, this is `"dynamic-component"`.
     pub const fn name(self) -> &'a str {
         self.name
+    }
+
+    /// Tag name as written in the calling template source (without `<` or `>`, and
+    /// with any embedded Blade comments removed).
+    ///
+    /// For `<widgets:foo />`, this is `"widgets:foo"`; for `<x-oxwire-foo />`, this is
+    /// `"x-oxwire-foo"`; for `<x-dynamic-component ... />`, this is `"x-dynamic-component"`.
+    /// Preserved across component aliases and `<x-dynamic-component>` dispatch.
+    pub const fn source_name(self) -> &'a str {
+        self.source_name
+    }
+
+    /// Custom tag namespace written in the calling template, if any.
+    ///
+    /// Returns `Some("widgets")` for `<widgets:foo />` (registered via
+    /// [`EnvironmentBuilder::tag_namespace`](crate::engine::EnvironmentBuilder::tag_namespace)),
+    /// and `None` for standard `<x-...>` / `<x:...>` tags (including `<x-dynamic-component>`).
+    /// Preserved across component aliases.
+    pub fn namespace(self) -> Option<&'a str> {
+        if self.source_name.starts_with("x-") || self.source_name.starts_with("x:") {
+            return None;
+        }
+        self.source_name.split_once(':').map(|(ns, _)| ns)
     }
 
     /// Whether the calling tag was written in self-closing form (`<x-... />`).

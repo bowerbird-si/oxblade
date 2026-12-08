@@ -42,6 +42,7 @@ pub struct Program {
     pub(crate) projected_component: bool,
     framed: Option<Result<Arc<Program>>>,
     pub(crate) row_programs: std::collections::HashMap<crate::span::Span, RowProgram>,
+    pub(crate) component_source_names: std::collections::HashMap<crate::span::Span, Box<str>>,
 }
 
 impl Program {
@@ -75,6 +76,7 @@ impl Program {
             projected_component: false,
             framed: None,
             row_programs: std::collections::HashMap::new(),
+            component_source_names: std::collections::HashMap::new(),
         }
     }
 
@@ -86,6 +88,7 @@ impl Program {
             || self.echo_spans.is_some()
             || self.framed.is_some()
             || !self.row_programs.is_empty()
+            || !self.component_source_names.is_empty()
             || self.read_only
             || self.read_only_layout.is_some()
             || self.projected_component
@@ -197,10 +200,12 @@ impl Program {
             return Err(error);
         }
         let mut walk = Walk {
+            source,
             planner: eligibility.map(|eligibility| {
                 structural::Planner::new(tokens, sites, &directives.compile_config, eligibility)
             }),
             loops: None,
+            component_source_names: std::collections::HashMap::new(),
         };
         walk.nodes(&mut parsed.template.nodes)?;
         let mut row_programs = std::collections::HashMap::new();
@@ -237,6 +242,7 @@ impl Program {
                 .planner
                 .map_or_else(Default::default, structural::Planner::finish),
             row_programs,
+            component_source_names: walk.component_source_names,
             layout_separator: layout_separator(source, directives, tokens),
         })
     }
@@ -284,9 +290,11 @@ fn fields(fields: &[crate::ast::FieldDecl], loops: Option<usize>) -> Result<()> 
 }
 
 struct Walk<'a> {
+    source: &'a str,
     // None keeps code-transfer validation unchanged outside regions.
     loops: Option<usize>,
     planner: Option<structural::Planner<'a>>,
+    component_source_names: std::collections::HashMap<crate::span::Span, Box<str>>,
 }
 
 impl Walk<'_> {
@@ -387,6 +395,12 @@ impl Walk<'_> {
             NodeKind::Props(props) | NodeKind::Aware(props) => fields(props, loops)?,
             NodeKind::Inject(field) => fields(std::slice::from_ref(field), loops)?,
             NodeKind::Component(component) => {
+                if let Some(tag) = extract_source_tag_name(self.source, node.span.start)
+                    && tag.strip_prefix("x-") != Some(component.name.as_str())
+                {
+                    self.component_source_names
+                        .insert(node.span, tag.into_boxed_str());
+                }
                 attrs(&component.attributes, loops)?;
                 self.nodes(&mut component.body)?;
             }
@@ -557,4 +571,27 @@ fn validate_format(args: &[Expr], span: crate::span::Span) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn extract_source_tag_name(source: &str, start: u32) -> Option<String> {
+    let rest = source.get(start as usize..)?.strip_prefix('<')?;
+    let bytes = rest.as_bytes();
+    let mut at = 0;
+    let mut out = String::new();
+    while at < bytes.len() {
+        if rest[at..].starts_with("{{--")
+            && let Some(close) = rest[at + 4..].find("--}}")
+        {
+            at += 4 + close + 4;
+            continue;
+        }
+        let byte = bytes[at];
+        if byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>') {
+            break;
+        }
+        let ch = rest[at..].chars().next()?;
+        out.push(ch);
+        at += ch.len_utf8();
+    }
+    (!out.is_empty()).then_some(out)
 }

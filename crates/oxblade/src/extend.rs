@@ -45,7 +45,37 @@ pub use data::ViewData;
 pub(crate) use data::{DisplayHandler, ViewEvent, display_data, matching, normalize};
 
 type SourceHook = Arc<dyn Fn(&str) -> String + Send + Sync>;
+pub(crate) type PrecompilerHook =
+    Arc<dyn for<'a> Fn(&str, PrecompilerContext<'a>) -> String + Send + Sync>;
 pub(crate) type EchoSource = Arc<dyn Fn(&str) -> Result<Option<String>> + Send + Sync>;
+
+/// Compilation context passed to context-aware precompilers.
+///
+/// Reflects the finalized environment configuration (including custom tag namespaces registered
+/// after the precompiler itself).
+#[derive(Clone, Copy, Debug)]
+pub struct PrecompilerContext<'a> {
+    tag_namespaces: &'a std::collections::BTreeMap<String, String>,
+}
+
+impl<'a> PrecompilerContext<'a> {
+    pub(crate) const fn new(
+        tag_namespaces: &'a std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        Self { tag_namespaces }
+    }
+
+    /// Returns all registered custom tag namespaces mapped to their component prefixes
+    /// (for example, `"widgets"` -> `"oxwire"`).
+    pub const fn tag_namespaces(self) -> &'a std::collections::BTreeMap<String, String> {
+        self.tag_namespaces
+    }
+
+    /// Looks up the component prefix registered for `namespace`, if any.
+    pub fn tag_namespace(self, namespace: &str) -> Option<&'a str> {
+        self.tag_namespaces.get(namespace).map(String::as_str)
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
@@ -59,7 +89,7 @@ pub(crate) struct Extensions {
     pub(crate) conditions: IndexMap<String, (Helper, Vec<TypeDesc>)>,
     pub(crate) legacy_conditions: IndexSet<String>,
     pub(crate) prepare: Vec<SourceHook>,
-    pub(crate) precompilers: Vec<SourceHook>,
+    pub(crate) precompilers: Vec<PrecompilerHook>,
     pub(crate) echo_sources: Vec<EchoSource>,
     pub(crate) has_unkeyed_source_hook: bool,
     pub(crate) creators: Vec<ViewEvent>,
@@ -1130,7 +1160,7 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
     /// Without a stable identity, the transform runs again on each render. Use
     /// [`Self::precompiler_with_registration`] for a deterministic transform.
     pub fn precompiler(self, callback: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
-        self.source_hook(None, true, Arc::new(callback))
+        self.precompiler_hook(None, Arc::new(move |source, _| callback(source)))
     }
 
     /// Registers a precompiler whose result can be cached across renders.
@@ -1142,7 +1172,38 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         registration: crate::region::Registration,
         callback: impl Fn(&str) -> String + Send + Sync + 'static,
     ) -> Self {
-        self.source_hook(Some(registration), true, Arc::new(callback))
+        self.precompiler_hook(
+            Some(registration),
+            Arc::new(move |source, _| callback(source)),
+        )
+    }
+
+    /// Registers a context-aware precompiler that receives the finalized [`PrecompilerContext`].
+    ///
+    /// The callback sees opaque markers for protected source and can inspect the effective
+    /// [`PrecompilerContext::tag_namespaces`] registered on the environment, including namespaces
+    /// added after the precompiler itself. Without a stable identity, the transform runs again on
+    /// each render; use [`Self::precompiler_with_context_and_registration`] for a cacheable
+    /// deterministic transform.
+    pub fn precompiler_with_context(
+        self,
+        callback: impl for<'a> Fn(&str, PrecompilerContext<'a>) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.precompiler_hook(None, Arc::new(callback))
+    }
+
+    /// Registers a context-aware precompiler whose result can be cached across renders.
+    ///
+    /// The callback sees opaque markers for protected source and the finalized
+    /// [`PrecompilerContext`]. Because custom tag namespaces are already part of the compile
+    /// configuration hash, cached outputs automatically invalidate when tag namespaces change.
+    /// Give it a package-qualified ID and change the version whenever its other behavior changes.
+    pub fn precompiler_with_context_and_registration(
+        self,
+        registration: crate::region::Registration,
+        callback: impl for<'a> Fn(&str, PrecompilerContext<'a>) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.precompiler_hook(Some(registration), Arc::new(callback))
     }
 
     /// Registers a transform for the source of escaped echoes.
@@ -1203,12 +1264,25 @@ impl<L: crate::loader::Loader> crate::engine::EnvironmentBuilder<L> {
         } else {
             extensions.has_unkeyed_source_hook = true;
         }
-        let hooks = if precompiler {
-            &mut extensions.precompilers
+        extensions.prepare.push(callback);
+        self
+    }
+
+    fn precompiler_hook(
+        mut self,
+        registration: Option<crate::region::Registration>,
+        callback: PrecompilerHook,
+    ) -> Self {
+        let extensions = Arc::make_mut(&mut self.0.extensions);
+        if let Some(registration) = registration {
+            self.0
+                .directives
+                .compile_config
+                .register_source_hook(registration, true);
         } else {
-            &mut extensions.prepare
-        };
-        hooks.push(callback);
+            extensions.has_unkeyed_source_hook = true;
+        }
+        extensions.precompilers.push(callback);
         self
     }
 

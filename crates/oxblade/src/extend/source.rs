@@ -336,8 +336,9 @@ fn precompile(
     {
         return Err(error);
     }
+    let context = super::PrecompilerContext::new(table.compile_config.tag_namespaces());
     for hook in &extensions.precompilers {
-        let prepared = hook(&masked);
+        let prepared = hook(&masked, context);
         meter_prepared(budget, prepared.len())?;
         masked = prepared;
     }
