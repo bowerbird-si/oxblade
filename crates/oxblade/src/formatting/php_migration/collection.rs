@@ -471,14 +471,17 @@ impl<'a> PhpCollection<'a> {
 
     /// Dispatches collection methods on a `Value::Object(PhpCollection)` receiver.
     ///
-    /// Mutating Laravel methods (`put`, `push`, `add`, `prepend`, `unshift`, `forget`, `transform`)
-    /// mutate the handle in place and return the same handle. Pure collection-returning methods
-    /// return a fresh `PhpCollection` handle. `all()` returns a plain array preserving inner
-    /// handles; `to_array()` recursively converts nested handles to plain arrays.
+    /// Mutating Laravel methods (`put`, `push`, `add`, `prepend`, `unshift`, `forget`, `transform`,
+    /// `get_or_put`, `offset_set`, `offset_unset`) mutate the handle in place and return the same
+    /// handle. Callback-forwarding methods (`pipe`, `pipe_through`, `when`, `unless`, `when_empty`,
+    /// `when_not_empty`, `unless_empty`, `unless_not_empty`) pass the live handle rather than a
+    /// plain snapshot. Pure collection-returning methods return a fresh `PhpCollection` handle.
+    /// `all()` returns a plain array preserving inner handles; `to_array()` recursively converts
+    /// nested handles to plain arrays.
     pub(crate) fn dispatch_method(
         receiver: &Value<'a>,
         name: &str,
-        args: Vec<Arg<'a, '_>>,
+        mut args: Vec<Arg<'a, '_>>,
         limits: CallLimits<'_>,
         arena: Option<&HandleArena<'a>>,
     ) -> Option<Result<Value<'a>>> {
@@ -566,7 +569,236 @@ impl<'a> PhpCollection<'a> {
             _ => {}
         }
 
-        crate::collections::method_arity(name)?;
+        let (min_args, max_args) = crate::collections::method_arity(name)?;
+        if !(min_args..=max_args).contains(&args.len()) {
+            return Some(Err(render_error(format!(
+                "{name} expects {min_args}..={max_args} arguments, got {}",
+                args.len()
+            ))));
+        }
+
+        match name {
+            "offset_set" => {
+                let [Arg::Value(index), Arg::Value(value)] = args.as_slice() else {
+                    return Some(Err(render_error("expected a value, received a closure")));
+                };
+                if let Err(error) = limits.charge_copy(value) {
+                    return Some(Err(error));
+                }
+                if index.is_null() {
+                    let mut guard = match handle.items.try_borrow_mut() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            return Some(Err(render_error("re-entrant PHP Collection mutation")));
+                        }
+                    };
+                    if guard.len() >= limits.expansion {
+                        return Some(Err(expansion_error()));
+                    }
+                    if let Err(error) = limits.charge_work(guard.len() + 1) {
+                        return Some(Err(error));
+                    }
+                    let key = match next_append_key(&guard) {
+                        Ok(key) => key,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    guard.insert(key, value.clone());
+                } else {
+                    if let Err(error) = limits.charge_text(index) {
+                        return Some(Err(error));
+                    }
+                    if let Some(text) = index.as_str()
+                        && let Err(error) = limits.check_bytes(Some(text.len()))
+                    {
+                        return Some(Err(error));
+                    }
+                    let key = match array_key(index) {
+                        Ok(key) => key,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    if let Err(error) = limits.charge_work(1 + key.len()) {
+                        return Some(Err(error));
+                    }
+                    let mut guard = match handle.items.try_borrow_mut() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            return Some(Err(render_error("re-entrant PHP Collection mutation")));
+                        }
+                    };
+                    if !guard.contains_key(&key) && guard.len() >= limits.expansion {
+                        return Some(Err(expansion_error()));
+                    }
+                    guard.insert(key, value.clone());
+                }
+                return Some(Ok(receiver.clone()));
+            }
+            "offset_unset" => {
+                let [Arg::Value(index)] = args.as_slice() else {
+                    return Some(Err(render_error("expected a value, received a closure")));
+                };
+                if let Err(error) = limits.charge_text(index) {
+                    return Some(Err(error));
+                }
+                if let Some(text) = index.as_str()
+                    && let Err(error) = limits.check_bytes(Some(text.len()))
+                {
+                    return Some(Err(error));
+                }
+                let key = match array_key(index) {
+                    Ok(key) => key,
+                    Err(error) => return Some(Err(error)),
+                };
+                if let Err(error) = limits.charge_work(1 + key.len()) {
+                    return Some(Err(error));
+                }
+                let mut guard = match handle.items.try_borrow_mut() {
+                    Ok(guard) => guard,
+                    Err(_) => return Some(Err(render_error("re-entrant PHP Collection mutation"))),
+                };
+                guard.shift_remove(&key);
+                return Some(Ok(receiver.clone()));
+            }
+            "get_or_put" => {
+                let key_val = match &args[0] {
+                    Arg::Value(v) => v,
+                    Arg::Closure(_) => {
+                        return Some(Err(render_error("expected a value, received a closure")));
+                    }
+                };
+                if let Err(error) = limits.charge_copy(key_val) {
+                    return Some(Err(error));
+                }
+                let key = match crate::collections::collection_key(key_val) {
+                    Ok(key) => key,
+                    Err(error) => return Some(Err(error)),
+                };
+                if let Err(error) = limits.charge_work(1 + key.len()) {
+                    return Some(Err(error));
+                }
+                let present = match handle.items.try_borrow() {
+                    Ok(items) => items.contains_key(&key),
+                    Err(_) => return Some(Err(render_error("re-entrant PHP Collection access"))),
+                };
+                if !present {
+                    // Evaluate the fallback with no active RefCell borrow so re-entrant mutations
+                    // on `receiver` succeed and are preserved when inserting `key`.
+                    let val = match &mut args[1] {
+                        Arg::Closure(call) => match call.call(&[]) {
+                            Ok(val) => val,
+                            Err(error) => return Some(Err(error)),
+                        },
+                        Arg::Value(v) => {
+                            if let Err(error) = limits.charge_copy(v) {
+                                return Some(Err(error));
+                            }
+                            v.scalar()
+                        }
+                    };
+                    let mut guard = match handle.items.try_borrow_mut() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            return Some(Err(render_error("re-entrant PHP Collection mutation")));
+                        }
+                    };
+                    if !guard.contains_key(&key) && guard.len() >= limits.expansion {
+                        return Some(Err(expansion_error()));
+                    }
+                    guard.insert(key, val);
+                }
+                return Some(Ok(receiver.clone()));
+            }
+            "pipe" => {
+                return Some((|| {
+                    limits.charge_copy(receiver)?;
+                    match &mut args[0] {
+                        Arg::Closure(call) => call.call(std::slice::from_ref(receiver)),
+                        Arg::Value(_) => Err(render_error("expected a closure argument")),
+                    }
+                })());
+            }
+            "pipe_through" => {
+                return Some((|| {
+                    let list = match &args[0] {
+                        Arg::Value(v) => v,
+                        Arg::Closure(_) => {
+                            return Err(render_error("expected a value, received a closure"));
+                        }
+                    };
+                    if list.php_collection().is_none() && !crate::collections::is_collection(list) {
+                        return Err(render_error("expected a list or map"));
+                    }
+                    let callbacks = value_to_items(list, limits)?;
+                    limits.charge_copy(receiver)?;
+                    let mut value = receiver.clone();
+                    for (_, callback) in callbacks {
+                        let Value::Object(object) = callback else {
+                            return Err(render_error("pipe_through expects a list of closures"));
+                        };
+                        value = object.call(&[value]).ok_or_else(|| {
+                            render_error("pipe_through expects a list of closures")
+                        })??;
+                    }
+                    Ok(value)
+                })());
+            }
+            "when" | "unless" | "when_empty" | "when_not_empty" | "unless_empty"
+            | "unless_not_empty" => {
+                return Some((|| {
+                    let (test, invert, start) = match name {
+                        "when" | "unless" => {
+                            let cond = match &mut args[0] {
+                                Arg::Closure(call) => {
+                                    limits.charge_copy(receiver)?;
+                                    call.call(std::slice::from_ref(receiver))?
+                                }
+                                Arg::Value(v) => {
+                                    limits.charge_copy(v)?;
+                                    v.scalar()
+                                }
+                            };
+                            (
+                                crate::collections::collection_bool(&cond)?,
+                                name == "unless",
+                                1,
+                            )
+                        }
+                        _ => {
+                            let is_empty = handle
+                                .items
+                                .try_borrow()
+                                .map_err(|_| render_error("re-entrant PHP Collection access"))?
+                                .is_empty();
+                            (
+                                is_empty,
+                                matches!(name, "when_not_empty" | "unless_empty"),
+                                0,
+                            )
+                        }
+                    };
+                    let condition = test != invert;
+                    let chosen = start + usize::from(!condition);
+                    limits.charge_copy(receiver)?;
+                    match args.get_mut(chosen) {
+                        Some(Arg::Closure(call)) => {
+                            let result = call.call(&[
+                                receiver.clone(),
+                                Value::Bool(if start == 0 { condition } else { test }),
+                            ])?;
+                            if result.is_null() {
+                                limits.charge_copy(receiver)?;
+                                Ok(receiver.clone())
+                            } else {
+                                Ok(result)
+                            }
+                        }
+                        Some(Arg::Value(v)) if v.is_null() => Ok(receiver.clone()),
+                        Some(Arg::Value(_)) => Err(render_error("expected a closure argument")),
+                        None => Ok(receiver.clone()),
+                    }
+                })());
+            }
+            _ => {}
+        }
 
         // Snapshot before invoking `crate::collections` so user closures inside `map`, `filter`,
         // `transform`, etc. never observe an active `RefCell` borrow.
@@ -603,6 +835,7 @@ impl<'a> PhpCollection<'a> {
         } else {
             args
         };
+        let nested_depth = nested_collection_depth(name, &args);
         let result = crate::collections::method_with_limits(name, &snapshot, args, limits)?;
         let value = match result {
             Ok(value) => value,
@@ -616,8 +849,14 @@ impl<'a> PhpCollection<'a> {
             return Some(Ok(receiver.clone()));
         }
 
-        if returns_nested_collections(name) {
-            return Some(wrap_nested_collections(&value, limits, arena));
+        if let Some(depth) = nested_depth {
+            return Some(wrap_nested_collections(
+                &value,
+                depth,
+                limits.data_depth(),
+                limits,
+                arena,
+            ));
         }
 
         if returns_collection(name) {
@@ -1014,14 +1253,22 @@ fn to_array_value_inner<'a>(
 
 fn wrap_nested_collections<'a>(
     value: &Value<'a>,
+    depth: usize,
+    remaining_data_depth: usize,
     limits: CallLimits<'_>,
     arena: Option<&HandleArena<'a>>,
 ) -> Result<Value<'a>> {
+    if depth == 0 {
+        return PhpCollection::from_value(value, limits, arena).map(|h| Value::Object(h));
+    }
+    let remaining = remaining_data_depth
+        .checked_sub(1)
+        .ok_or_else(data_depth_error)?;
     let outer = value_to_items(value, limits)?;
     let mut wrapped = ValueMap::with_capacity(outer.len());
     for (k, v) in outer {
-        let child = PhpCollection::from_value(&v, limits, arena)?;
-        wrapped.insert(k, Value::Object(child));
+        let child = wrap_nested_collections(&v, depth - 1, remaining, limits, arena)?;
+        wrapped.insert(k, child);
     }
     Ok(Value::Object(PhpCollection::new(wrapped, arena)))
 }
@@ -1033,19 +1280,18 @@ fn is_in_place_mutator(name: &str) -> bool {
     )
 }
 
-fn returns_nested_collections(name: &str) -> bool {
-    matches!(
-        name,
-        "partition"
-            | "chunk"
-            | "chunk_by"
-            | "chunk_while"
-            | "sliding"
-            | "split"
-            | "split_in"
-            | "group_by"
-            | "map_to_groups"
-    )
+fn nested_collection_depth(name: &str, args: &[Arg<'_, '_>]) -> Option<usize> {
+    match name {
+        "group_by" => match args.first() {
+            Some(Arg::Value(v)) if crate::collections::is_list(v) => {
+                Some(crate::collections::size(v))
+            }
+            _ => Some(1),
+        },
+        "partition" | "chunk" | "chunk_by" | "chunk_while" | "sliding" | "split" | "split_in"
+        | "map_to_groups" => Some(1),
+        _ => None,
+    }
 }
 
 fn returns_collection(name: &str) -> bool {
@@ -1147,6 +1393,7 @@ fn preserves_php_keys_on_packed(name: &str) -> bool {
     matches!(
         name,
         "chunk"
+            | "group_by"
             | "sort"
             | "sort_desc"
             | "sort_by"
@@ -1204,6 +1451,7 @@ fn accepts_collection_args(name: &str) -> bool {
             | "only"
             | "except"
             | "forget"
+            | "group_by"
     )
 }
 

@@ -409,3 +409,117 @@ bag[0]['sub']['x'] += 7; \
         err.message
     );
 }
+
+#[test]
+fn nested_wrapping_bounds_depth_and_preserves_plain_array_elements() {
+    // chunk / split / partition wrap strictly depth 1 and never promote plain array elements.
+    assert_eq!(
+        render(
+            "@code \
+let rows = php::collect([[1, 2], [3, 4], [5, 6]]); \
+let chunks = rows.chunk(2); \
+let splits = rows.split(2); \
+let parts = rows.partition(|r| r[0] < 4); \
+@endcode\
+{{ php::is_array(chunks) }}|{{ php::is_array(chunks[0]) }}|{{ php::is_array(chunks[0][0]) }}|\
+{{ php::is_array(splits) }}|{{ php::is_array(splits[0]) }}|{{ php::is_array(splits[0][0]) }}|\
+{{ php::is_array(parts) }}|{{ php::is_array(parts[0]) }}|{{ php::is_array(parts[0][0]) }}"
+        )
+        .unwrap(),
+        "false|false|true|false|false|true|false|false|true"
+    );
+
+    // group_by([]) wraps depth 0 (outer handle only, plain array elements untouched);
+    // group_by(['a', 'b']) wraps depth 2 (outer + level-1 + level-2 handles, leaf elements plain).
+    assert_eq!(
+        render(
+            "@code \
+let items = php::collect([{a: 'x', b: 'p', v: 1}, {a: 'x', b: 'q', v: 2}]); \
+let g0 = items.group_by([]); \
+let g1 = items.group_by('a'); \
+let g2 = items.group_by(['a', 'b']); \
+let g2c = items.group_by(php::collect(['a', 'b'])); \
+let ge = php::collect([]).group_by(['a', 'b']); \
+@endcode\
+{{ php::is_array(g0) }}|{{ php::is_array(g0[0]) }}|\
+{{ php::is_array(g1) }}|{{ php::is_array(g1['x']) }}|{{ php::is_array(g1['x'][0]) }}|\
+{{ php::is_array(g2) }}|{{ php::is_array(g2['x']) }}|{{ php::is_array(g2['x']['p']) }}|{{ php::is_array(g2['x']['p'][0]) }}|\
+{{ php::is_array(g2c['x']['q']) }}|{{ php::is_array(g2c['x']['q'][0]) }}|\
+{{ php::is_array(ge) }}|{{ ge.len() }}"
+        )
+        .unwrap(),
+        "false|true|false|false|true|false|false|false|true|false|true|false|0"
+    );
+
+    // Element-returning methods never silently promote plain array elements to handles.
+    assert_eq!(
+        render(
+            "@code \
+let rows = php::collect({a: [1, 2], b: {k: 3}}); \
+@endcode\
+{{ php::is_array(rows.get('a')) }}|\
+{{ php::is_array(rows.first()) }}|\
+{{ php::is_array(rows.last()) }}|\
+{{ php::is_array(rows.offset_get('b')) }}"
+        )
+        .unwrap(),
+        "true|true|true|true"
+    );
+}
+
+#[test]
+fn callbacks_and_get_or_put_receive_live_handle_and_preserve_reentrant_mutations() {
+    // when / unless / when_empty / when_not_empty / unless_empty / unless_not_empty / pipe /
+    // pipe_through pass the live handle and preserve identity on no-op or None-returning branches.
+    assert_eq!(
+        render(
+            "@code \
+let c = php::collect({a: 1}); \
+let alias = c; \
+let r1 = c.when(|col| { let _ = col.put('cond', 1); col == alias }, |col, _| { let _ = col.put('body', 2); None }); \
+let r2 = c.when(false, |col, _| col.put('never', 9)); \
+let r3 = c.unless(false, |col, _| { let _ = col.put('unless_hit', 3); None }); \
+let r4 = c.when_not_empty(|col, _| { let _ = col.put('ne', 4); None }); \
+let r5 = c.unless_empty(|col, _| { let _ = col.put('ue', 5); None }); \
+let piped = c.pipe(|col| col == alias); \
+let r6 = c.pipe_through([|col| col.put('p1', 6), |col| col.put('p2', 7)]); \
+let empty_c = php::collect(); \
+let re = empty_c.when_empty(|col, _| { let _ = col.put('was_empty', true); None }); \
+@endcode\
+{{ r1 == c }}|{{ r2 == c }}|{{ r3 == c }}|{{ r4 == c }}|{{ r5 == c }}|{{ piped }}|{{ r6 == c }}|{{ re == empty_c }}|\
+{{ alias['cond'] }}|{{ alias['body'] }}|{{ alias['unless_hit'] }}|{{ alias['ne'] }}|{{ alias['ue'] }}|{{ alias['p1'] }}|{{ alias['p2'] }}|{{ empty_c['was_empty'] }}"
+        )
+        .unwrap(),
+        "true|true|true|true|true|true|true|true|1|2|3|4|5|6|7|true"
+    );
+
+    // get_or_put mutates in place, preserves re-entrant mutations made by the fallback closure,
+    // and skips the fallback when the key already exists (even if its value is None).
+    assert_eq!(
+        render(
+            "@code \
+let c = php::collect({existing: None}); \
+let alias = c; \
+let same1 = c.get_or_put('existing', || { let _ = c.put('should_not_run', 1); 99 }) == c; \
+let same2 = c.get_or_put('added', || { let _ = c.put('side', 7); 42 }) == c; \
+let same3 = c.offset_set('k', 10) == c; \
+let same4 = c.offset_set(None, 20) == c; \
+let same5 = c.offset_unset('k') == c; \
+@endcode\
+{{ same1 }}|{{ same2 }}|{{ same3 }}|{{ same4 }}|{{ same5 }}|\
+{{ php::json_encode(alias) }}"
+        )
+        .unwrap(),
+        r#"true|true|true|true|true|{&quot;existing&quot;:null,&quot;side&quot;:7,&quot;added&quot;:42,&quot;0&quot;:20}"#
+    );
+
+    // get_or_put enforces expansion limits on live handle insertion.
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@code let c = php::collect([1, 2]); let _ = c.get_or_put('extra', || 3); @endcode",
+    ))
+    .options(Options::default().with_limits(Limits::default().with_expansion(2)))
+    .build();
+    let err = env.render_json("page", &json!({})).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "{}", err.message);
+}

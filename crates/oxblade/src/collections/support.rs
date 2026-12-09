@@ -25,7 +25,7 @@ pub(super) fn is_map(value: &Value<'_>) -> bool {
         || matches!(value, Value::Object(object) if object.is_native_map())
 }
 
-pub(super) fn is_list(value: &Value<'_>) -> bool {
+pub(crate) fn is_list(value: &Value<'_>) -> bool {
     matches!(value, Value::List(_) | Value::Json(Json::Array(_)))
         || matches!(value, Value::Object(object) if object.native_seq_len().is_some())
 }
@@ -192,7 +192,7 @@ pub(super) fn key_cow<'v>(value: &'v Value<'_>) -> Result<Cow<'v, str>> {
     }
 }
 
-pub(super) fn key(value: &Value<'_>) -> Result<String> {
+pub(crate) fn key(value: &Value<'_>) -> Result<String> {
     key_cow(value).map(Cow::into_owned)
 }
 
@@ -230,7 +230,7 @@ pub(super) fn string<'a>(value: &Value<'a>) -> Result<std::borrow::Cow<'a, str>>
 }
 
 #[inline]
-pub(super) fn boolean(value: &Value<'_>) -> Result<bool> {
+pub(crate) fn boolean(value: &Value<'_>) -> Result<bool> {
     match value {
         Value::Bool(b) | Value::Json(Json::Bool(b)) => Ok(*b),
         Value::Object(_) => match normalized(value) {
