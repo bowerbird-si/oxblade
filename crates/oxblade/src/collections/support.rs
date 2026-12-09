@@ -657,7 +657,7 @@ pub(super) fn any_match<T>(
     Ok(false)
 }
 
-pub(super) fn unwrapped<'v, 'a>(mut value: &'v Value<'a>) -> &'v Value<'a> {
+pub(crate) fn unwrapped<'v, 'a>(mut value: &'v Value<'a>) -> &'v Value<'a> {
     while let Value::Object(object) = value {
         let Some(inner) = object.underlying() else {
             break;

@@ -42,6 +42,7 @@ use support::Args;
 #[cfg(feature = "format")]
 pub(crate) use support::{
     boolean as collection_bool, data_get, data_get_segments, is_list, key as collection_key,
+    unwrapped,
 };
 pub(crate) use support::{equal_collection, is_collection, size};
 

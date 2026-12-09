@@ -655,7 +655,12 @@ impl<'a> PhpCollection<'a> {
                     Ok(guard) => guard,
                     Err(_) => return Some(Err(render_error("re-entrant PHP Collection mutation"))),
                 };
-                guard.shift_remove(&key);
+                if let Some(pos) = guard.get_index_of(&key) {
+                    if let Err(error) = limits.charge_work(guard.len() - pos) {
+                        return Some(Err(error));
+                    }
+                    guard.shift_remove_index(pos);
+                }
                 return Some(Ok(receiver.clone()));
             }
             "get_or_put" => {
@@ -719,7 +724,7 @@ impl<'a> PhpCollection<'a> {
             "pipe_through" => {
                 return Some((|| {
                     let list = match &args[0] {
-                        Arg::Value(v) => v,
+                        Arg::Value(v) => crate::collections::unwrapped(v),
                         Arg::Closure(_) => {
                             return Err(render_error("expected a value, received a closure"));
                         }
@@ -1283,8 +1288,13 @@ fn is_in_place_mutator(name: &str) -> bool {
 fn nested_collection_depth(name: &str, args: &[Arg<'_, '_>]) -> Option<usize> {
     match name {
         "group_by" => match args.first() {
-            Some(Arg::Value(v)) if crate::collections::is_list(v) => {
-                Some(crate::collections::size(v))
+            Some(Arg::Value(v)) => {
+                let v = crate::collections::unwrapped(v);
+                if crate::collections::is_list(v) {
+                    Some(crate::collections::size(v))
+                } else {
+                    Some(1)
+                }
             }
             _ => Some(1),
         },

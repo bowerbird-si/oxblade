@@ -5,7 +5,7 @@ use oxblade::{
     error::{Error, ErrorKind},
     extend::{ComponentOpener, MarkedHtml},
     loader::{Loader, MemoryLoader, Source, missing_view},
-    value::ValueMap,
+    value::{Object, Value, ValueMap},
 };
 use serde_json::json;
 
@@ -522,4 +522,88 @@ let same5 = c.offset_unset('k') == c; \
     .build();
     let err = env.render_json("page", &json!({})).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Limit, "{}", err.message);
+
+    // offset_unset meters O(N) IndexMap shift work against Limits::work.
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@code let c = php::collect(collection::range(0, 199)); @endcode\
+@for(i in 0..100)@code let _ = c.offset_unset(i); @endcode@endfor",
+    ))
+    .options(Options::default().with_limits(Limits::default().with_work(2_500)))
+    .build();
+    let err = env.render_json("page", &json!({})).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit, "{}", err.message);
+
+    // group_by('a', true) preserves original keys on packed handles; pipe_through accepts a
+    // PhpCollection of closures and rejects non-closure entries.
+    assert_eq!(
+        render(
+            "@code \
+let items = php::collect([{a: 'x'}, {a: 'y'}]); \
+let preserved = items.group_by('a', true); \
+let c = php::collect({n: 1}); \
+let pipes = php::collect([|col| col.put('p', 2)]); \
+let same = c.pipe_through(pipes) == c; \
+@endcode\
+{{ php::json_encode(preserved['y']) }}|{{ same }}|{{ c['p'] }}"
+        )
+        .unwrap(),
+        r#"{&quot;1&quot;:{&quot;a&quot;:&quot;y&quot;}}|true|2"#
+    );
+    let err = render("@code let c = php::collect([1]); let _ = c.pipe_through([123]); @endcode")
+        .unwrap_err();
+    assert!(
+        err.message
+            .contains("pipe_through expects a list of closures"),
+        "{}",
+        err.message
+    );
+
+    // Transparent Object::underlying() wrappers (such as DisplayValue) unwrap consistently in
+    // nested_collection_depth (group_by) and pipe_through.
+    #[derive(Debug)]
+    struct Wrapped<'a>(Value<'a>);
+    impl<'a> Object<'a> for Wrapped<'a> {
+        fn type_name(&self) -> &'static str {
+            "Wrapped"
+        }
+
+        fn underlying(&self) -> Option<&Value<'a>> {
+            Some(&self.0)
+        }
+    }
+    let env = Environment::builder(MemoryLoader::new().view(
+        "page",
+        "@code \
+let items = php::collect([{a: 'x', b: 'p'}]); \
+let g0 = items.group_by(empty_paths); \
+let g2 = items.group_by(two_paths); \
+let c = php::collect({k: 1}); \
+let pt = c.pipe_through(empty_pipes); \
+@endcode\
+{{ php::is_array(g0) }}|{{ php::is_array(g0[0]) }}|\
+{{ php::is_array(g2['x']['p']) }}|{{ php::is_array(g2['x']['p'][0]) }}|\
+{{ pt == c }}",
+    ))
+    .build();
+    let mut data = ValueMap::new();
+    data.insert(
+        "empty_paths".into(),
+        Value::object(Wrapped(Value::List(vec![]))),
+    );
+    data.insert(
+        "two_paths".into(),
+        Value::object(Wrapped(Value::List(vec![
+            Value::string("a"),
+            Value::string("b"),
+        ]))),
+    );
+    data.insert(
+        "empty_pipes".into(),
+        Value::object(Wrapped(Value::List(vec![]))),
+    );
+    assert_eq!(
+        env.render("page", data).unwrap(),
+        "false|true|false|true|true"
+    );
 }
