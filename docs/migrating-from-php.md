@@ -1,8 +1,8 @@
 # Moving Blade views from PHP Laravel to Laravel for Rust
 
-This guide moves one page, with its layout and a component, from a PHP Laravel app to a Laravel for Rust app that
-renders with oxblade. The markup stays as it is; the PHP expressions inside it become Rust-style expressions, and the
-data the page needs moves into a typed view model.
+Move Blade layouts, components and views from PHP Laravel to Laravel for Rust with Rust-style expressions and view models.
+
+The markup stays as it is; the PHP expressions inside it become Rust-style expressions, and the data the page needs moves into a typed view model.
 
 ## What changes and what doesn't
 

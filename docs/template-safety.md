@@ -1,7 +1,6 @@
 # Template safety
 
-Keep templates and view roots under application control. Treat values from requests, users
-and external services as untrusted data.
+Keep templates and view roots under application control and treat request, user and service values as untrusted data.
 
 ## Choose the output form for the context
 

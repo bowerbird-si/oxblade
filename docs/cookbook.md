@@ -1,6 +1,6 @@
 # Cookbook
 
-Complete, tested recipes for layouts and components, CSRF forms with validation errors, pagination, Markdown email, class components, custom directives, typed views and policies.
+Tested oxblade recipes for layouts, components, CSRF forms, pagination, Markdown email, custom directives and typed views.
 
 Complete runnable versions of these recipes are compiled and verified in `crates/oxblade/tests/cookbook.rs` and `crates/oxblade-laravel/tests/cookbook.rs` (the mail recipe runs with the `mail` feature).
 

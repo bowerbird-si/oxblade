@@ -1,6 +1,6 @@
 # Compile-to-Rust mode (`oxblade::aot`)
 
-Compile static `.blade.html` templates into Rust code at build time so renders read Rust struct fields directly with no interpreter loop, no JSON conversion, and active resource limits.
+Compile static `.blade.html` templates into Rust at build time for direct struct-field access with active resource limits.
 
 ## When to use compile-to-Rust mode
 

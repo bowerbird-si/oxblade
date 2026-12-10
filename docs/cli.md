@@ -1,7 +1,6 @@
 # CLI reference
 
-The `oxblade` command converts PHP Blade views and language files, replays later view changes
-and summarizes migration reports.
+Convert PHP Blade views and language files, replay view diffs and summarize migration reports with the `oxblade` CLI.
 
 ```sh
 cargo install --locked oxblade-cli --version 0.5.2

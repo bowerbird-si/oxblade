@@ -1,6 +1,6 @@
 # Performance and caching
 
-Understand how oxblade caches compiled templates in memory, what `blade:cache` and `BladeEngine::warm` actually do, and how to configure per-render and shared limits.
+How oxblade caches compiled programs in memory, what `blade:cache` and `BladeEngine::warm` do, and how to tune limits.
 
 Oxblade parses each Blade template into a `Program` (the parsed template tree with its compile-time decisions applied) and keeps the last `Program` for each view name in memory. Understanding where each cache lives avoids surprises between debug mode, production servers and one-shot CLI runs.
 

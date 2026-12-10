@@ -1,6 +1,6 @@
 # Typed views and checking
 
-Derive `Shape` and `View` on Rust view models and run `blade:check` in CI to catch bad names, wrong argument types, missing slots and unresolved migration markers.
+Derive `Shape` and `View` on Rust view models and run `blade:check` in CI to catch template errors before deploy.
 
 Instead of passing untyped JSON maps into templates and discovering typos at render time, link a Rust struct to a Blade template with `#[derive(Serialize, oxblade::Shape, oxblade::View)]`. The static checker inspects your templates against those view models, creators, composers, shared data and registered extensions.
 

@@ -1,6 +1,6 @@
 # Extending oxblade
 
-Register custom directives, conditions, helpers, formatters, component prefixes, shared stack state, recorded replay recipes and region hooks in standalone or Laravel apps.
+Register custom directives, conditions, helpers, formatters, component prefixes and region hooks in oxblade.
 
 Both standalone `EnvironmentBuilder` and `BladeEngine` can be extended with Rust callbacks. In a Laravel for Rust app, reach core builder methods such as `directive*`, `condition`, `helper_with_signature`, `stringable`, `component` and `work_limit` through `BladeEngine::extend`, or register them from a package's service provider with `try_register_blade_extensions`.
 

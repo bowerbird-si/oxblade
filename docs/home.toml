@@ -23,7 +23,11 @@ text = "`oxblade-laravel` registers the engine and brings `route()`, `asset()`, 
 
 [[feature]]
 title = "Checked in CI"
-text = "`blade:check` validates templates against the Rust view models that render them."
+text = "`blade:check` validates templates against the Rust view models (`#[derive(Shape, View)]`) that render them."
+
+[[feature]]
+title = "Compile to Rust (`oxblade::aot`)"
+text = "Compile static `.blade.html` trees into Rust code in `build.rs` for direct struct-field access, active budgets and minimal dependencies."
 
 [[feature]]
 title = "Migrate from PHP Blade"
@@ -66,4 +70,37 @@ let views = MemoryLoader::new()
 let env = Environment::builder(views).build();
 let html = env.render_json("hello", &json!({ "name": "<Reader>" }))?;
 assert_eq!(html, "<main>Hello, &lt;Reader&gt;!</main>");
+"""
+
+[[example]]
+title = "Typed views checked in CI"
+text = "Derive `Shape` and `View` on a Rust struct so `blade:check` verifies every field reference in `books.index`."
+lang = "rust"
+code = """
+use serde::Serialize;
+
+#[derive(Serialize, oxblade::Shape, oxblade::View)]
+#[view("books.index")]
+struct BooksPage {
+    heading: String,
+    titles: Vec<String>,
+}
+"""
+
+[[example]]
+title = "Compile static templates to Rust (`oxblade::aot`)"
+text = "Compile `.blade.html` files in `build.rs` and bind Rust structs with `bind_template!` for zero-JSON rendering."
+lang = "rust"
+code = """
+use oxblade::aot::CompiledTemplate;
+
+oxblade::include_compiled_templates!();
+
+struct ListingView<'a> {
+    title: &'a str,
+}
+
+bind_template!(impl<'a> ListingView<'a> => "listings.index");
+
+let html = ListingView { title: "Catalog" }.render()?;
 """
