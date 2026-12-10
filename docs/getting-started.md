@@ -170,6 +170,11 @@ Collections in the 0.1 to 0.5 lines differ from Laravel's in these cases:
 - Literal `--parent--holder--` in a section or a `@yield` fallback stays literal, including
   when sections are shared across renders. Laravel 13.39.0 converts its internal escape
   placeholder to `@parent`.
+- A directive spelling inside a quoted `{{ … }}` echo (such as `{{ "z @endif" }}`) stays literal.
+  Laravel's statement pass scans raw template text before echoes are parsed, rewriting the
+  spelling inside the string literal into compiled PHP source (for example `<?php endif; ?>`,
+  which `{{ … }}` then HTML-escapes into the output). Oxblade parses echoes before statements and
+  has no PHP codegen representation for built-in or custom Rust directives.
 
 To report a difference, [open an issue](https://github.com/bowerbird-si/oxblade/issues) with the
 `.blade.php` file, its data and both outputs. See [Template safety](template-safety.md) for

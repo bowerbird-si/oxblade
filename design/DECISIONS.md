@@ -240,3 +240,6 @@ reason.
 - **2026-12-06, issue 55.** Let a package rewrite the source of an escaped echo before it is
   parsed, keyed by its registration in the compile configuration.
   See [Echo source transforms](decisions/issue-55-echo-source.md).
+- **2026-12-10, issue 174.** Keep directive spellings inside quoted `{{ … }}` echoes literal rather
+  than synthesizing Laravel's compiled PHP source (`<?php ... ?>`) into echoed strings; tracked as a
+  deliberate deviation in `docs/getting-started.md` and `conformance/cases/compiler/directive-in-quoted-echo`.
