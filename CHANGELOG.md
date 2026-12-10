@@ -6,6 +6,23 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-10
+
+### Fixed
+
+- Bound nested collection handle wrapping on `php::collect(...)` values strictly to each
+  operation's nesting depth (`0` for `group_by([])`, path-list length for multi-path `group_by`,
+  and `1` for `chunk`, `chunk_by`, `chunk_while`, `sliding`, `split`, `split_in`, `partition`, and
+  `map_to_groups`) so plain array elements are never silently promoted to mutable handles and
+  multi-path `group_by` wraps inner groups properly; forward the live handle rather than a plain
+  snapshot to `pipe`, `pipe_through`, `when`, `unless`, `when_empty`, `when_not_empty`,
+  `unless_empty`, and `unless_not_empty` callbacks; and mutate handles in place for `get_or_put`
+  (preserving re-entrant mutations inside fallback closures), `offset_set`, and `offset_unset`
+  (metering `O(N)` tail-shift work against `oxblade::engine::Limits::with_work`) (#172).
+- Document directive spellings inside quoted `{{ … }}` echoes staying literal as a deliberate
+  deviation from Laravel's PHP-source statement pass, paired with a Laravel-oracle-checked
+  conformance case (#174, #175).
+
 ## [0.5.1] - 2026-12-08
 
 ### Added

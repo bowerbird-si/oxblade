@@ -135,7 +135,7 @@ The `oxblade` command converts `.blade.php` views to `.blade.html`, rewriting PH
 and marking anything that needs a person with a `TODO` comment:
 
 ```sh
-cargo install --locked oxblade-cli --version 0.5.1
+cargo install --locked oxblade-cli --version 0.5.2
 oxblade migrate resources/views --out resources/views
 oxblade lang lang --out lang
 ```
