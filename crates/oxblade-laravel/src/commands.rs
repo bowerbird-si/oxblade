@@ -68,7 +68,7 @@ impl<'a> BladeCheck<'a> {
 
     /// Adds a package source directory. Application overrides have priority.
     ///
-    /// Laravel 0.2 does not expose namespace enumeration to the application or its finder.
+    /// Laravel 0.3 does not expose namespace enumeration to the application or its finder.
     pub fn namespace(mut self, name: impl Into<String>, directory: impl Into<PathBuf>) -> Self {
         self.namespaces.insert(name.into(), directory.into());
         self
@@ -876,7 +876,7 @@ impl<'a> LiveViews<'a> {
     }
 
     fn roots(&self, namespace: Option<&str>) -> impl Iterator<Item = PathBuf> {
-        // Laravel 0.2 has no location getter. A missing probe exposes the same ordered
+        // Laravel 0.3 has no location getter. A missing probe exposes the same ordered
         // directory candidates used in normal lookup. NUL prevents any disk file matching.
         const PROBE: &str = "\0oxblade-console-location.blade.html";
         let name = namespace.map_or_else(|| PROBE.to_owned(), |ns| format!("{ns}::{PROBE}"));

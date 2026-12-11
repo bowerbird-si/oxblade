@@ -651,7 +651,7 @@ impl Loader for FinderLoader<'_> {
         Ok(source)
     }
 
-    /// Bounds filesystem reads before opening source bytes. Laravel 0.2 does not
+    /// Bounds filesystem reads before opening source bytes. Laravel 0.3 does not
     /// expose the raw length of trusted binary-embedded files. For those files
     /// only, at most one linear UTF-8 validation precedes the source-byte charge.
     fn load_region_source_bounded(

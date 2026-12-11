@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-laravel-rust = { version = "0.2", default-features = false }
+laravel-rust = { version = "0.3", default-features = false }
 oxblade.workspace = true
 oxblade-laravel = { path = "../../crates/oxblade-laravel", version = "0.5.2" }
 serde.workspace = true

@@ -453,7 +453,7 @@ fn check_selection(
 /// The trusted descriptor must come from server-side mount state or from a
 /// snapshot authenticated by the host. This only reopens and compiles the
 /// defining source. It does not evaluate expressions, run the region callback,
-/// or render any view. In Laravel 0.2, call [`crate::warm`] in the booted
+/// or render any view. In Laravel 0.3, call [`crate::warm`] in the booted
 /// callback to capture the finder before the first ordinary Blade render.
 ///
 /// # Errors
@@ -572,7 +572,7 @@ impl RegisteredBlade {
 
 impl Engine for RegisteredBlade {
     fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
-        // Laravel 0.2 lends out its actual finder only during engine dispatch.
+        // Laravel 0.3 lends out its actual finder only during engine dispatch.
         let warmup = crate::warming::claim(self, template)?;
         let _ = self.finder.set(Arc::downgrade(template.finder()));
         if let Some(captured) = warmup {

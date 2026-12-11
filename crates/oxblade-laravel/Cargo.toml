@@ -21,8 +21,8 @@ route-named = []
 axum = { version = "0.8", default-features = false }
 blake3 = "1"
 http-body-util = "0.1"
-laravel-rust = { version = "0.2", default-features = false }
-laravel_core = { package = "laravel-rust-core", version = "0.2", default-features = false }
+laravel-rust = { version = "0.3", default-features = false }
+laravel_core = { package = "laravel-rust-core", version = "0.3", default-features = false }
 laravel-vite-rust = "0.1.1"
 serde.workspace = true
 oxblade.workspace = true
@@ -31,8 +31,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
-laravel_database = { package = "laravel-rust-database", version = "0.2", default-features = false }
-laravel-rust = { version = "0.2", default-features = false, features = ["minijinja"] }
+laravel_database = { package = "laravel-rust-database", version = "0.3", default-features = false }
+laravel-rust = { version = "0.3", default-features = false, features = ["minijinja"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 
 [lints]

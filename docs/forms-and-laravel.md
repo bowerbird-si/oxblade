@@ -76,7 +76,7 @@ that does not resolve adds no diagnostic of its own. Quoted names in opaque PHP
 blocks can seed discovery too, but Oxblade still rejects PHP blocks and never
 executes them.
 
-Laravel 0.2 does not expose a namespace list, so a template in an externally
+Laravel 0.3 does not expose a namespace list, so a template in an externally
 registered namespace may first be discovered through a literal. Class components
 and prefix callbacks can also compute a view name at runtime, which cannot be
 discovered statically. Use `BladeEngine::catalogue_view` to seed discovery for

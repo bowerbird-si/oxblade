@@ -58,7 +58,7 @@ fn warmup_view() -> &'static WarmupView {
 }
 
 pub(crate) fn namespace() -> &'static str {
-    // Laravel 0.2 accepts NUL in logical names but the OS rejects it in both
+    // Laravel 0.3 accepts NUL in logical names but the OS rejects it in both
     // override paths and source-directory paths, including in debug mode.
     warmup_view().namespace.as_str()
 }

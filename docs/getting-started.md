@@ -89,7 +89,7 @@ providers.add(BladeServiceProvider::new(|_| BladeEngine::new()));
 
 From there, templates can call `route()`, `url()`, `asset()`, `config()`, `__()`, `trans_choice()`,
 `@csrf`, `@method`, `@error`, `old()`, `@auth` and `@can` against the active request. `oxblade-laravel`
-supports `laravel-rust` 0.2 and is tested with 0.2.0.
+supports `laravel-rust` 0.3 and is tested with 0.3.0.
 
 `config(key)` exposes only `app.name`, `app.env`, `app.url` and `app.debug` by default. Register
 additional public keys with `BladeEngine::allow_config`; any key outside the allow-list returns a render
