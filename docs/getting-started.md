@@ -20,7 +20,7 @@ Add `oxblade` and `serde_json`:
 
 ```toml
 [dependencies]
-oxblade = "0.5"
+oxblade = "0.6"
 serde_json = "1"
 ```
 
@@ -63,7 +63,7 @@ If a standalone app only needs the core template renderer (layouts, components, 
 
 ```toml
 [dependencies]
-oxblade = { version = "0.5", default-features = false, features = ["derive"] }
+oxblade = { version = "0.6", default-features = false, features = ["derive"] }
 ```
 
 Without `format` or `markdown`, formatting helpers (`str::*`, `number::*`, `date`/`now`, `php::*`, and Markdown helpers) are unavailable to both the renderer and the checker. A dependency that enables oxblade's default features can still bring them in.
@@ -74,8 +74,8 @@ Add `oxblade-laravel` next to `oxblade`:
 
 ```toml
 [dependencies]
-oxblade = "0.5"
-oxblade-laravel = "0.5"
+oxblade = "0.6"
+oxblade-laravel = "0.6"
 ```
 
 Register `BladeServiceProvider` after the framework's default view engine so `.blade.html` views in
@@ -135,7 +135,7 @@ The `oxblade` command converts `.blade.php` views to `.blade.html`, rewriting PH
 and marking anything that needs a person with a `TODO` comment:
 
 ```sh
-cargo install --locked oxblade-cli --version 0.5.2
+cargo install --locked oxblade-cli --version 0.6.0
 oxblade migrate resources/views --out resources/views
 oxblade lang lang --out lang
 ```
@@ -153,7 +153,7 @@ component forwards the title in its attribute bag. Both engines match on that pa
 component declares the title as a prop and echoes it into the body, Laravel emits
 `Salt &amp;amp; Pepper` and oxblade emits `Salt &amp; Pepper`.
 
-Collections in the 0.1 to 0.5 lines differ from Laravel's in these cases:
+Collections in the 0.1 to 0.6 lines differ from Laravel's in these cases:
 
 - Maps store integer keys as decimal strings. This affects `group_by`, `key_by` and mixed
   arrays migrated from PHP, so `sort_keys()` puts `'10'` before `'2'`. The CSS attribute helpers

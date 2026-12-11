@@ -6,6 +6,39 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+`oxblade-laravel` requires `laravel-rust` 0.3.
+
+### Changed
+
+- **Breaking:** `oxblade-laravel` now requires `laravel-rust` 0.3 (was 0.2) (#181).
+
+### Migration from 0.5
+
+Standalone `oxblade` consumers that do not depend on `oxblade-laravel` need only update the crate
+version to `0.6`; no API changes were made.
+
+Applications using `oxblade-laravel` must upgrade `laravel-rust` to `0.3` alongside `oxblade`:
+
+Before:
+
+```toml
+[dependencies]
+laravel-rust = "0.2"
+oxblade = "0.5"
+oxblade-laravel = "0.5"
+```
+
+After:
+
+```toml
+[dependencies]
+laravel-rust = "0.3"
+oxblade = "0.6"
+oxblade-laravel = "0.6"
+```
+
 ## [0.5.2] - 2026-12-10
 
 ### Fixed

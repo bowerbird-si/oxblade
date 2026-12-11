@@ -63,8 +63,8 @@ Enable the `mail` feature on `oxblade-laravel` to render one Blade template into
 
 ```toml
 [dependencies]
-oxblade = "0.5"
-oxblade-laravel = { version = "0.5", features = ["mail"] }
+oxblade = "0.6"
+oxblade-laravel = { version = "0.6", features = ["mail"] }
 ```
 
 Write your email view in `resources/views/mail/order-shipped.blade.html` using the built-in `<x-mail::*>` components:

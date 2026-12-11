@@ -10,11 +10,12 @@ the organisation's [SECURITY.md](https://github.com/bowerbird-si/package-kit/blo
 
 | Version | Supported until |
 | --- | --- |
-| 0.5.x | Current supported line |
-| 0.4.x | Unsupported from 2026-12-08; upgrade to 0.5 |
-| 0.3.x | Unsupported from 2026-12-08; upgrade to 0.5 (0.3.0 is yanked) |
-| 0.2.x | Unsupported from 2026-12-05; upgrade to 0.5 |
-| 0.1.x | Unsupported from 2026-12-05; upgrade to 0.5 |
+| 0.6.x | Current supported line |
+| 0.5.x | Security fixes until 2027-03-11 |
+| 0.4.x | Unsupported from 2026-12-08; upgrade to 0.6 |
+| 0.3.x | Unsupported from 2026-12-08; upgrade to 0.6 (0.3.0 is yanked) |
+| 0.2.x | Unsupported from 2026-12-05; upgrade to 0.6 |
+| 0.1.x | Unsupported from 2026-12-05; upgrade to 0.6 |
 
 ## Published advisories
 

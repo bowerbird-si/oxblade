@@ -17,10 +17,10 @@ Add `oxblade` to both `[dependencies]` and `[build-dependencies]` (disabling def
 
 ```toml
 [dependencies]
-oxblade = { version = "0.5", default-features = false }
+oxblade = { version = "0.6", default-features = false }
 
 [build-dependencies]
-oxblade = { version = "0.5", default-features = false }
+oxblade = { version = "0.6", default-features = false }
 ```
 
 Create `build.rs` to compile `.blade.html` files under `resources/views`:
