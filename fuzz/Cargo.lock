@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "blake3",
  "indexmap",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "oxblade-macros"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

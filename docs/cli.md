@@ -3,7 +3,7 @@
 Convert PHP Blade views and language files, replay view diffs and summarize migration reports with the `oxblade` CLI.
 
 ```sh
-cargo install --locked oxblade-cli --version 0.6.0
+cargo install --locked oxblade-cli --version 0.6.1
 ```
 
 Run `oxblade --help` or `oxblade <command> --help` for the argument list.

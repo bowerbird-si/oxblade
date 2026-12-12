@@ -6,6 +6,19 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-12
+
+### Fixed
+
+- Enforce the active output byte limit (`oxblade::engine::Limits::with_output`, 8 MiB default)
+  before allocating in `str::to_base64`, `.to_base64()`, `php::base64_encode`, and `php::bin2hex`,
+  failing with `oxblade::error::LimitKind::Output` both during renders and in direct
+  `oxblade::formatting::function` / `oxblade::formatting::method` calls (#177, #184).
+- Format unsigned 64-bit JSON integers above `i64::MAX` (`(i64::MAX, u64::MAX]`) exactly via
+  `serde_json::Number::as_u64` instead of rounding through `f64` when echoing (`{{ n }}`,
+  `{{{ n }}}`, plain-text renders, component attribute echoes) or calling
+  `oxblade::value::Value::display` (#178, #184).
+
 ## [0.6.0] - 2026-12-11
 
 `oxblade-laravel` requires `laravel-rust` 0.3.
