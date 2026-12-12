@@ -196,7 +196,6 @@ fn echo_and_display_preserve_large_unsigned_json_integers() {
             "v",
             "{{ n }}|{{{ n }}}|<i data-id=\"{{ n }}\">{{ nested.n }}|{{ list[0] }}</i>|<x-id id=\"{{ n }}\" />",
         ),
-        ("plain", "{{ n }}"),
         ("components.id", "<b {{ attributes }}></b>"),
     ]);
     let env = Environment::builder(loader).build();
