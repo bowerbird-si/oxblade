@@ -190,6 +190,54 @@ fn json_encodes_large_unsigned_integers_exactly() {
 }
 
 #[test]
+fn echo_and_display_preserve_large_unsigned_json_integers() {
+    let loader = Views(&[
+        (
+            "v",
+            "{{ n }}|{{{ n }}}|<i data-id=\"{{ n }}\">{{ nested.n }}|{{ list[0] }}</i>|<x-id id=\"{{ n }}\" />",
+        ),
+        ("plain", "{{ n }}"),
+        ("components.id", "<b {{ attributes }}></b>"),
+    ]);
+    let env = Environment::builder(loader).build();
+    let plain_env = Environment::builder(Views(&[("plain", "{{ n }}")]))
+        .plain_text(true)
+        .build();
+
+    for (raw, expected) in [
+        ("18446744073709551615", "18446744073709551615"),
+        ("9223372036854775808", "9223372036854775808"),
+        ("9223372036854775807", "9223372036854775807"),
+        ("-9223372036854775808", "-9223372036854775808"),
+        ("0", "0"),
+        ("1.5", "1.5"),
+        ("1e20", "100000000000000000000"),
+    ] {
+        let data: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"n":{raw},"nested":{{"n":{raw}}},"list":[{raw}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            env.render_json("v", &data).unwrap(),
+            format!(
+                r#"{expected}|{expected}|<i data-id="{expected}">{expected}|{expected}</i>|<b id="{expected}"></b>"#
+            ),
+            "{raw}"
+        );
+        assert_eq!(
+            plain_env.render_json("plain", &data).unwrap(),
+            expected,
+            "{raw}"
+        );
+        assert_eq!(
+            Value::Json(&data["n"]).display().unwrap(),
+            expected,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
 fn blade_empty_uses_php_empty_semantics() {
     let env = Environment::builder(Views(&[])).build();
     for input in [

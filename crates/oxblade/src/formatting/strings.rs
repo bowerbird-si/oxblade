@@ -67,6 +67,7 @@ fn subject_first<'a>(
                 | "limit_with"
                 | "words"
                 | "words_with"
+                | "to_base64"
                 | "from_base64"
                 | "from_base64_with"
                 | "word_wrap"
@@ -158,7 +159,12 @@ fn subject_first<'a>(
                 deduplicate_with(subject, characters, args.limits)?.map_or(Value::Null, Value::string)
             })
         };
-        "to_base64" => 0..=0, formatted(laravel::to_base64(subject()?));
+        "to_base64" => 0..=0, {
+            let text = subject()?;
+            args.limits
+                .build_text(super::php_strings::base64_encoded_len(text.len()))?;
+            formatted(laravel::to_base64(text))
+        };
         "from_base64" | "from_base64_with" => 0..=1, {
             let text = subject()?;
             let strict = args.bool_or(0, false)?;

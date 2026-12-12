@@ -774,6 +774,15 @@ impl<'a> Value<'a> {
             Self::Int(value) => value.to_string(),
             Self::Float(value) => value.to_string(),
             Self::Null => String::new(),
+            Self::Json(serde_json::Value::Number(number)) => {
+                if let Some(value) = number.as_i64() {
+                    value.to_string()
+                } else if let Some(value) = number.as_u64() {
+                    value.to_string()
+                } else {
+                    number.as_f64().unwrap_or(f64::INFINITY).to_string()
+                }
+            }
             Self::Json(value) if !value.is_array() && !value.is_object() => {
                 return self.scalar().display();
             }

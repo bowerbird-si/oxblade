@@ -857,3 +857,101 @@ fn formatting_errors_include_the_call_span() {
         );
     }
 }
+
+#[test]
+fn base64_and_bin2hex_enforce_output_limit() {
+    use oxblade::engine::{Environment, Limits, Options};
+    use oxblade::error::{ErrorKind, LimitKind};
+    use oxblade::loader::MemoryLoader;
+    use oxblade::value::ValueMap;
+
+    const DEFAULT_OUTPUT: usize = 8 * 1024 * 1024;
+    let exact_base64 = "a".repeat((DEFAULT_OUTPUT / 4) * 3);
+    let over_base64 = "a".repeat((DEFAULT_OUTPUT / 4) * 3 + 1);
+
+    for name in ["str::to_base64", "php::base64_encode"] {
+        let value = function(name, vec![Arg::Value(Value::string(exact_base64.as_str()))])
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_str().map(str::len), Some(DEFAULT_OUTPUT), "{name}");
+
+        let error = function(name, vec![Arg::Value(Value::string(over_base64.as_str()))])
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit, "{name}: {error}");
+        assert_eq!(
+            error.limit_kind(),
+            Some(LimitKind::Output),
+            "{name}: {error}"
+        );
+    }
+
+    let receiver = Value::string(exact_base64.as_str());
+    let value = method("to_base64", &receiver, vec![]).unwrap().unwrap();
+    assert_eq!(value.as_str().map(str::len), Some(DEFAULT_OUTPUT));
+
+    let over_receiver = Value::string(over_base64.as_str());
+    let error = method("to_base64", &over_receiver, vec![])
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+    assert_eq!(error.limit_kind(), Some(LimitKind::Output), "{error}");
+
+    let exact_hex = "a".repeat(DEFAULT_OUTPUT / 2);
+    let over_hex = "a".repeat(DEFAULT_OUTPUT / 2 + 1);
+    let value = function(
+        "php::bin2hex",
+        vec![Arg::Value(Value::string(exact_hex.as_str()))],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(value.as_str().map(str::len), Some(DEFAULT_OUTPUT));
+
+    let error = function(
+        "php::bin2hex",
+        vec![Arg::Value(Value::string(over_hex.as_str()))],
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+    assert_eq!(error.limit_kind(), Some(LimitKind::Output), "{error}");
+
+    let render = |template: &str, text: &str, output: usize| {
+        let env = Environment::builder(MemoryLoader::new().view("v", template))
+            .options(Options::default().with_limits(Limits::default().with_output(output)))
+            .build();
+        let data = ValueMap::from([("text".into(), Value::string(text))]);
+        env.render("v", data)
+    };
+
+    for template in [
+        "{{ str::to_base64(text).len() }}",
+        "{{ text.to_base64().len() }}",
+        "{{ php::base64_encode(text).len() }}",
+    ] {
+        assert_eq!(render(template, "abcdef", 8).unwrap(), "8", "{template}");
+        let error = render(template, "abcdefg", 8).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit, "{template}: {error}");
+        assert_eq!(
+            error.limit_kind(),
+            Some(LimitKind::Output),
+            "{template}: {error}"
+        );
+    }
+
+    assert_eq!(
+        render("1234{{ str::to_base64(text).len() }}", "abc", 8).unwrap(),
+        "12344"
+    );
+    let error = render("1234{{ str::to_base64(text).len() }}", "abcd", 8).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+    assert_eq!(error.limit_kind(), Some(LimitKind::Output), "{error}");
+
+    assert_eq!(
+        render("{{ php::bin2hex(text).len() }}", "abcd", 8).unwrap(),
+        "8"
+    );
+    let error = render("{{ php::bin2hex(text).len() }}", "abcde", 8).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+    assert_eq!(error.limit_kind(), Some(LimitKind::Output), "{error}");
+}

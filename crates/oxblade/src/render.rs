@@ -69,6 +69,8 @@ fn echo_value(
         Value::Json(serde_json::Value::Number(number)) => {
             if let Some(value) = number.as_i64() {
                 emit(EchoPart::Number(format_args!("{value}")))
+            } else if let Some(value) = number.as_u64() {
+                emit(EchoPart::Number(format_args!("{value}")))
             } else {
                 let value = number.as_f64().unwrap_or(f64::INFINITY);
                 emit(EchoPart::Number(format_args!("{value}")))

@@ -105,7 +105,11 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             args.limits.charge_work(output.len())?;
             formatted(output)
         };
-        "base64_encode" => 1..=1, formatted(php::base64_encode(args.scan(0)?));
+        "base64_encode" => 1..=1, {
+            let text = args.str(0)?;
+            args.limits.build_text(base64_encoded_len(text.len()))?;
+            formatted(php::base64_encode(text))
+        };
         "base64_decode" | "base64_decode_with" => 1..=2, {
             let text = args.str(0)?;
             let strict = args.bool_or(1, false)?;
@@ -114,7 +118,11 @@ pub(super) fn function<'a>(name: &str, args: Args<'_, 'a, '_>) -> Option<Result<
             }
             php::base64_decode_with(text, strict).map_or(Ok(Value::Bool(false)), text_bytes)
         };
-        "bin2hex" => 1..=1, formatted(php::bin2hex(args.scan(0)?));
+        "bin2hex" => 1..=1, {
+            let text = args.str(0)?;
+            args.limits.build_text(text.len().checked_mul(2))?;
+            formatted(php::bin2hex(text))
+        };
         "crc32" => 1..=1, Ok(Value::Int(php::crc32(args.scan(0)?).into()));
         "strtr" => 2..=2, formatted(php_replacement::translate(args.str(0)?, &view(1)?, args.limits)?);
         "str_replace" | "str_ireplace" => 3..=3, Ok(from_php(&php_replacement::replace(
@@ -232,6 +240,10 @@ pub(super) fn bounded_pad<'a>(
     } else {
         text_bytes(upstream(php::str_pad_with(subject, length, pattern, mode))?)
     }
+}
+
+pub(super) fn base64_encoded_len(bytes: usize) -> Option<usize> {
+    bytes.div_ceil(3).checked_mul(4)
 }
 
 pub(super) fn charge_repeat(
