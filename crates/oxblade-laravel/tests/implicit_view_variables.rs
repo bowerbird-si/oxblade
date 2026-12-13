@@ -48,23 +48,75 @@ const BOUNDARIES: &[(&str, &str, usize)] = &[
 const GUARDED_FUNCTIONS: &[(&str, &str, &str)] = &[
     (
         ENGINE,
+        "prepare_framework_input",
+        // Audited: packages framework template layers and caller-supplied native_values without injecting adapter-owned keys.
+        "3e4420a7ba72820b3f2d0be58d85050cb833db69d67022830d66ccc2bbf99f71",
+    ),
+    (
+        ENGINE,
         "render_framework_template",
         // Audited: forwards caller-supplied native_values passthrough (#100) and RenderMode (#130); no adapter-owned keys.
-        "5d730988d55521e7312eeae1f328f81076281296cc9dc9150b57ab7d2b32cd87",
+        "832593178606bedb2881cb786312726945e4f379782d1b07605e5c2eda141703",
     ),
     (
         ENGINE,
         "render_selected",
         // Audited: forwards caller-supplied native_values passthrough without injecting adapter-owned keys.
-        "53d4cd3a50bfec6bbe59ad7312bcc42ba2630793751df7e776f2f3de1eff6423",
+        "a87ddd8611a84daed56ca2fb7e7918bdd7ea9d02a862735bcad1db30910ba69c",
+    ),
+    (
+        ENGINE,
+        "render_selected_region",
+        // Audited: enters RouteAliasScope and forwards caller-supplied top_level native values to region renderers without adapter-owned keys.
+        "6c663d032a852c68fa55cad5cb3d50323d6f5f08871544af1f725897a5dd158d",
+    ),
+    (
+        ENGINE,
+        "collect_view_layers",
+        // Audited: builds mail defaults via AdapterVariable::layer and forwards non-reserved caller data and markup layers unchanged.
+        "baa8d234daa61d976cba560c4e1059ce8c60407a13740d4954b6c8c97c9f1370",
+    ),
+    (
+        ENGINE,
+        "render_marked_view",
+        // Audited: forwards caller layers and optional top_level native values to marked renderers without injecting adapter-owned keys.
+        "65ce2f4df89616d0b352381ecf825145c95cbe3609f0f3cac8dc0f584411a877",
+    ),
+    (
+        ENGINE,
+        "render_operation_view",
+        // Audited: forwards caller layers to section, fragment, and each renderers without injecting adapter-owned keys.
+        "8306e1399dd6853d52cfd40d77f110eedc89cd31370ff64109f0b87fa8b03bf6",
+    ),
+    (
+        ENGINE,
+        "render_response_view",
+        // Audited: forwards caller layers to response renderer and discards deferred markers before mail finalization without adapter-owned keys.
+        "4711e3eec1a61c23595492116a56d6972768298070a5fdd0835ea0a28a8f5c12",
+    ),
+    (
+        ENGINE,
+        "render_plain_view",
+        // Audited: forwards caller layers and optional top_level native values to plain renderers without injecting adapter-owned keys.
+        "0c2b62d20bc3710a0e95a4fa007799cec5d3be97c0bd17cc1d03440e82a98aa8",
+    ),
+    (
+        ENGINE,
+        "prepare_view_render",
+        // Audited: validates caller layers and dispatches selected-region or compile-only paths without injecting adapter-owned keys.
+        "6bb3829ab7ed261fbc874581efe4f2362d904e98ceff278d1b230c8bbb09a9e8",
+    ),
+    (
+        ENGINE,
+        "dispatch_prepared_render",
+        // Audited: routes caller layers and native_values to the matching marked, operation, response, or plain renderer without adapter-owned keys.
+        "141ab863dc4a7e03f4cbf7600dc1e281afc6e062f7d05fdc54cc778c1f5c3601",
     ),
     (
         ENGINE,
         "render_template",
-        // Audited: enters RouteAliasScope (#120), handles RenderMode::Marked (#130), sets RenderContext::marked,
-        // discards deferred markers before mail finalization in RenderMode::Response, and passes caller-supplied
-        // top_level values without injecting adapter-owned keys.
-        "1e89947dd9550c12cf39c285d473841ca3208a64b03f4be349e832dca93305ad",
+        // Audited: enters RouteAliasScope (#120), sets RenderContext::marked, and coordinates prepared view rendering without injecting adapter-owned keys.
+        "1f5005c6bbc4f3599144460dd84b2cfa6d083c3c35cc22e973c6d08d9fffddac",
     ),
     (
         ENGINE,
@@ -391,11 +443,20 @@ fn guard_rejects_unregistered_view_data_anywhere_in_a_guarded_function() {
         (
             ENGINE,
             engine,
+            "let mut layers = Vec::with_capacity(5);",
+            r#"let mut layers = Vec::with_capacity(6);
+        layers.push([("unregistered".into(), Value::Null)].into_iter().collect());"#,
+            "collect_view_layers",
+        ),
+        (
+            ENGINE,
+            engine,
             "let rendered = match operation {",
             r#"let extra = [("unregistered".into(), Value::Null)].into_iter().collect();
-        let layers = layers.chain([extra]);
+        let mut layers = layers;
+        layers.push(extra);
         let rendered = match operation {"#,
-            "render_template",
+            "render_operation_view",
         ),
         (
             PAGINATION,

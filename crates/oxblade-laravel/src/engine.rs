@@ -984,11 +984,15 @@ impl BladeEngine {
     #[inline(never)]
     fn compile_only_view(
         env: &Environment<FinderLoader<'_>>,
+        facts: &Arc<OnceLock<HelperFacts>>,
         name: &str,
         plain_text: bool,
         status: &crate::finder::RenderStatus,
         path: &Path,
     ) -> laravel::Result<RenderProduct> {
+        let facts = helpers::prepared_facts(facts)?;
+        let _route_alias =
+            crate::routing::RouteAliasScope::enter(facts.route_alias().map(str::to_owned));
         if let Some(error) = env.compile_views([name]).into_iter().next() {
             return Err(status
                 .diagnosis
@@ -1411,7 +1415,7 @@ impl BladeEngine {
             .any(|(name, _)| name == COMPILE_ONLY)
         {
             return Ok(PreparedRender::Done(Self::compile_only_view(
-                &env, name, plain_text, &status, path,
+                &env, &facts, name, plain_text, &status, path,
             )?));
         }
         let operation = source_layers
