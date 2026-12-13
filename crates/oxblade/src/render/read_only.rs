@@ -11,7 +11,7 @@ use super::*;
 
 impl<'a, L: Loader> Renderer<'_, 'a, L> {
     pub(super) fn render_read_only(
-        mut self,
+        &mut self,
         source: Source,
         program: Arc<Program>,
         layers: impl IntoIterator<Item = ValueMap<'a>>,

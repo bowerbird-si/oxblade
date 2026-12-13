@@ -13,26 +13,26 @@ use super::{
 
 impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     pub(crate) fn render_source(
-        self,
-        name: &str,
-        source: Source,
-        eval: Eval<'a, 'e>,
-        fragment: Option<&str>,
-    ) -> Result<String> {
-        self.prepare_source(name, source, eval, fragment)
-            .map(PreparedResponse::into_clean_text)
-    }
-
-    pub(crate) fn prepare_source(
         mut self,
         name: &str,
         source: Source,
-        eval: Eval<'a, 'e>,
+        mut eval: Eval<'a, 'e>,
+        fragment: Option<&str>,
+    ) -> Result<String> {
+        self.install_host(&mut eval)?;
+        self.prepare_source_with_eval(name, &source, &mut eval, fragment)
+            .map(PreparedResponse::into_clean_text)
+    }
+
+    pub(crate) fn prepare_source_with_eval(
+        &mut self,
+        name: &str,
+        source: &Source,
+        eval: &mut Eval<'a, 'e>,
         fragment: Option<&str>,
     ) -> Result<PreparedResponse> {
-        let mut eval = self.hosted(eval)?;
         let result = self
-            .named_view(name, &source, &mut eval, None, None)
+            .named_view(name, source, eval, None, None)
             .map_err(|error| self.diagnostic(error))?;
         if let Some(fragment) = fragment.and_then(|name| self.fragments.shift_remove(name)) {
             Ok(fragment.prepare(self.request))
@@ -53,7 +53,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     pub(crate) fn render_fragments(
-        mut self,
+        &mut self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         fragments: Option<&[&str]>,
@@ -104,7 +104,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     pub(crate) fn render_sections(
-        mut self,
+        &mut self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
     ) -> Result<IndexMap<String, String>> {
@@ -173,7 +173,7 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     pub(crate) fn render_each(
-        mut self,
+        &mut self,
         name: &str,
         items: &Value<'a>,
         binding: &str,

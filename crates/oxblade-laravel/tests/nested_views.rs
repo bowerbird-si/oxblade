@@ -473,3 +473,57 @@ async fn a_registered_engine_can_replace_or_suppress_the_blade_return() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn recursive_directive_render_hits_depth_limit_before_stack_overflow() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "page.blade.html", "[@again]");
+
+    struct Again;
+
+    impl ServiceProvider for Again {
+        fn config(&self, config: &mut laravel::config::Config, _: &laravel::config::Env) {
+            register_blade_extensions(config, |builder, _| {
+                builder
+                    .directive_fn("again", |_args, out, cx| {
+                        let child = view("page", ());
+                        let rendered =
+                            render_view_with_request(&child, cx.request()).map_err(|error| {
+                                Error::new(ErrorKind::Render, error.to_string(), None)
+                            })?;
+                        match rendered {
+                            RenderedView::Html(html) => out.raw(html.as_str())?,
+                            RenderedView::PlainText(text) => out.escaped(&text)?,
+                        }
+                        Ok(())
+                    })
+                    .expect("directive")
+            });
+        }
+    }
+
+    for depth in [24, 32, 64] {
+        let app = Application::configure()
+            .for_testing(root.path())
+            .with_providers(move |providers| {
+                providers.add(Again);
+                providers.add(BladeServiceProvider::new(move |_| {
+                    BladeEngine::new().options(
+                        Options::default().with_limits(Limits::default().with_depth(depth)),
+                    )
+                }));
+            })
+            .create();
+
+        app.scope(async || {
+            let error = view("page", ()).render().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("view render depth limit exceeded"),
+                "depth={depth}: {error}"
+            );
+        })
+        .await;
+    }
+}

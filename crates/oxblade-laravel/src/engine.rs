@@ -407,36 +407,53 @@ impl BladeEngine {
     }
 }
 
-impl Engine for BladeEngine {
-    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
-        let mut pending = take_pending_render(template.name());
+struct FrameworkRenderState {
+    pending: Option<crate::nested::PendingRender>,
+    native_values: Option<ValueMap<'static>>,
+    attached: Option<RenderBudget>,
+    explicit_response: bool,
+    mode: RenderMode,
+}
+
+impl BladeEngine {
+    #[inline(never)]
+    fn begin_framework_render(&self, name: &str) -> Box<FrameworkRenderState> {
+        let mut pending = take_pending_render(name);
         let native_values = pending.as_mut().and_then(|pending| pending.values.take());
-        let explicit = pending.as_ref().and_then(|pending| pending.budget.as_ref());
-        let response = crate::recipe::claim_response(template.name());
+        let response = crate::recipe::claim_response(name);
         let is_recorded = response.is_some();
         let explicit_response = pending.is_some() || is_recorded;
         let attached = response.and_then(|response| {
             response.budget(|| {
-                explicit
+                pending
+                    .as_ref()
+                    .and_then(|pending| pending.budget.as_ref())
                     .cloned()
                     .unwrap_or_else(|| RenderBudget::new(self.options.limits))
             })
         });
-        let budget = attached.as_ref().or(explicit);
-        let rendered = self.render_framework_template(
-            template,
-            budget,
+        let mode = pending.as_ref().map_or(
+            if is_recorded {
+                RenderMode::Response
+            } else {
+                RenderMode::Value
+            },
+            |pending| pending.mode,
+        );
+        Box::new(FrameworkRenderState {
+            pending,
             native_values,
+            attached,
             explicit_response,
-            pending.as_ref().map_or(
-                if is_recorded {
-                    RenderMode::Response
-                } else {
-                    RenderMode::Value
-                },
-                |pending| pending.mode,
-            ),
-        )?;
+            mode,
+        })
+    }
+
+    #[inline(never)]
+    fn finish_framework_render(
+        pending: Option<crate::nested::PendingRender>,
+        rendered: RenderProduct,
+    ) -> laravel::Result<Html> {
         if let Some(pending) = pending {
             // Attest that the registered engine forwarded this invocation's Blade result.
             return Ok(pending.complete(rendered));
@@ -446,6 +463,25 @@ impl Engine for BladeEngine {
             // Laravel expects its Html carrier for every Engine render, even mail text.
             RenderedView::PlainText(text) => Html::raw(text),
         })
+    }
+}
+
+impl Engine for BladeEngine {
+    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        let mut state = self.begin_framework_render(template.name());
+        let native_values = state.native_values.take();
+        let budget = state
+            .attached
+            .as_ref()
+            .or_else(|| state.pending.as_ref().and_then(|p| p.budget.as_ref()));
+        let rendered = self.render_framework_template(
+            template,
+            budget,
+            native_values,
+            state.explicit_response,
+            state.mode,
+        )?;
+        Self::finish_framework_render(state.pending, rendered)
     }
 }
 
@@ -535,7 +571,7 @@ impl BladeEngine {
             self.search_locations(config),
         );
         let empty = Map::new();
-        self.render_template(RenderInput {
+        self.render_template(Box::new(RenderInput {
             loader,
             name: "",
             path: Path::new("<Blade region>"),
@@ -557,7 +593,7 @@ impl BladeEngine {
             selected: Some(selected),
             bind_region_selections: true,
             mode,
-        })
+        }))
     }
 
     fn environment_builder<'a>(
@@ -627,14 +663,16 @@ impl BladeEngine {
         )
     }
 
-    fn render_framework_template(
-        &self,
-        template: &Template<'_>,
-        inherited_budget: Option<&RenderBudget>,
+    #[inline(never)]
+    fn prepare_framework_input<'a>(
+        &'a self,
+        template: &'a Template<'a>,
+        read_source: &'a dyn Fn() -> laravel::Result<Cow<'static, str>>,
+        inherited_budget: Option<&'a RenderBudget>,
         native_values: Option<ValueMap<'static>>,
         explicit_response: bool,
         mode: RenderMode,
-    ) -> laravel::Result<RenderProduct> {
+    ) -> laravel::Result<Box<RenderInput<'a, 'a>>> {
         #[cfg(feature = "mail")]
         let mail = if template.is_plain_text()
             && template
@@ -650,14 +688,13 @@ impl BladeEngine {
         #[cfg(not(feature = "mail"))]
         let mail = MailFormat::Html;
         let layers: Layers<'_> = template.data_layers().into();
-        let read_source = || template.source();
         let loader = FinderLoader::root(
             RootView {
                 name: template.name(),
                 path: template.path(),
                 finder: template.finder(),
                 debug: template.debug(),
-                source: &read_source,
+                source: read_source,
             },
             &self.cache,
             mail,
@@ -680,7 +717,7 @@ impl BladeEngine {
             false
         };
         let capture = crate::recipe::claim(template.name());
-        self.render_template(RenderInput {
+        Ok(Box::new(RenderInput {
             loader,
             name: template.name(),
             path: template.path(),
@@ -693,11 +730,32 @@ impl BladeEngine {
             replay: None,
             inherited_budget,
             native_values,
-            capture: capture.as_ref().map(|capture| (capture, template.finder())),
+            capture: capture.map(|capture| (capture, template.finder())),
             selected: None,
             bind_region_selections,
             mode,
-        })
+        }))
+    }
+
+    #[inline(never)]
+    fn render_framework_template(
+        &self,
+        template: &Template<'_>,
+        inherited_budget: Option<&RenderBudget>,
+        native_values: Option<ValueMap<'static>>,
+        explicit_response: bool,
+        mode: RenderMode,
+    ) -> laravel::Result<RenderProduct> {
+        let read_source = || template.source();
+        let input = self.prepare_framework_input(
+            template,
+            &read_source,
+            inherited_budget,
+            native_values,
+            explicit_response,
+            mode,
+        )?;
+        self.render_template(input)
     }
 }
 
@@ -728,7 +786,7 @@ struct RenderInput<'a, 'facts> {
     replay: Option<&'a RecipeData>,
     inherited_budget: Option<&'a RenderBudget>,
     native_values: Option<ValueMap<'static>>,
-    capture: Option<(&'a Capture, &'a Arc<ViewFinder>)>,
+    capture: Option<(Capture, &'a Arc<ViewFinder>)>,
     selected: Option<SelectedRegion<'a, 'facts>>,
     bind_region_selections: bool,
     mode: RenderMode,
@@ -777,7 +835,7 @@ impl BladeEngine {
             &self.cache,
             self.search_locations(&data.config),
         );
-        self.render_template(RenderInput {
+        self.render_template(Box::new(RenderInput {
             loader,
             name: &data.name,
             path: &data.path,
@@ -794,80 +852,26 @@ impl BladeEngine {
             selected: None,
             bind_region_selections: data.bind_region_selections,
             mode: RenderMode::Value,
-        })?
+        }))?
         .value()
     }
 
-    fn render_template(&self, input: RenderInput<'_, '_>) -> laravel::Result<RenderProduct> {
-        let RenderInput {
-            loader,
-            name,
-            path,
-            block,
-            plain_text,
-            layers: source_layers,
-            config,
-            old_input,
-            framework,
-            replay,
-            inherited_budget,
-            native_values,
-            capture,
-            selected,
-            bind_region_selections,
-            mode,
-        } = input;
-        let mail = loader.mail;
-        let status = loader.status.clone();
-        let source = capture.and_then(|_| loader.recorded_source());
-        for fields in [
-            source_layers.shared,
-            source_layers.request,
-            source_layers.view,
-        ]
-        .into_iter()
-        .chain(old_input)
-        {
-            input::validate_map(fields)?;
-        }
-        let session_handle = framework.and_then(Template::session);
-        let token = replay.map_or_else(
-            || session_handle.map(|session| session.token()),
-            |data| data.token.clone(),
-        );
-        let saved_input = replay
-            .map_or_else(
-                || {
-                    session_handle
-                        .and_then(|session| session.get::<Map<String, Json>>("_old_input"))
-                },
-                |data| data.saved_input.clone(),
-            )
-            .map(Arc::new);
-        let capture = capture.filter(|_| {
-            mail == MailFormat::Html
-                && saved_input
-                    .as_ref()
-                    .is_none_or(|saved| input::validate_map(saved).is_ok())
-        });
-        let saved_snapshot = capture.and_then(|_| saved_input.as_deref().cloned());
-        let token_snapshot = capture.and_then(|_| token.clone());
-        // Configure the builder once, preserving application helper overrides.
-        // Selected facts are installed only after the final work ceiling is known.
-        let facts = Arc::new(if selected.is_some() {
-            OnceLock::new()
-        } else {
-            OnceLock::from(HelperFacts::from_view(
-                source_layers,
-                &self.auth_user,
-                old_input,
-                saved_input,
-                token,
-            ))
-        });
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn build_render_environment<'a>(
+        &self,
+        loader: FinderLoader<'a>,
+        config: &Config,
+        facts: &Arc<OnceLock<HelperFacts>>,
+        plain_text: bool,
+        mail: MailFormat,
+        bind_region_selections: bool,
+        preserve_plain_text: bool,
+        path: &Path,
+    ) -> laravel::Result<Box<Environment<FinderLoader<'a>>>> {
         let identity = loader.region_identity();
         let builder = self
-            .environment_builder(loader, config, &facts, plain_text, mail)
+            .environment_builder(loader, config, facts, plain_text, mail)
             .map_err(|error| TemplateError::new(message(&error), path).caused_by(error))?;
         let builder = if bind_region_selections {
             builder.region_identity(identity)
@@ -876,176 +880,131 @@ impl BladeEngine {
         };
         // A replay or a selected render preserves the recorded output mode.
         // Ordinary mail gives the application builder the final say, as in 0.3.2.
-        let env =
-            if plain_text && (replay.is_some() || selected.is_some()) && mail == MailFormat::Html {
-                builder.plain_text(true)
-            } else {
-                builder
-            }
-            .build();
-        let plain_text = env.is_plain_text();
-        #[cfg(feature = "mail")]
-        let plain_text = plain_text || mail == MailFormat::Text;
-        let output = |html: Html| {
-            RenderProduct::Value(if plain_text {
-                RenderedView::PlainText(html.into_string())
-            } else {
-                RenderedView::Html(html)
-            })
-        };
+        let env = if plain_text && preserve_plain_text && mail == MailFormat::Html {
+            builder.plain_text(true)
+        } else {
+            builder
+        }
+        .build();
+        Ok(Box::new(env))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn render_selected_region(
+        &self,
+        env: &Environment<FinderLoader<'_>>,
+        facts: &Arc<OnceLock<HelperFacts>>,
+        selected: SelectedRegion<'_, '_>,
+        native_values: Option<ValueMap<'static>>,
+        mode: RenderMode,
+        plain_text: bool,
+        status: &crate::finder::RenderStatus,
+        path: &Path,
+    ) -> laravel::Result<RenderProduct> {
         let diagnose = |error| {
             status
                 .diagnosis
                 .take()
                 .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
         };
-        if let Some(selected) = selected {
-            let request = selected
-                .entry
-                .bind_request_for_render(&env, selected.request, self.options.limits)
-                .map_err(diagnose)?;
-            let budget = request
-                .budget
-                .as_ref()
-                .ok_or_else(|| fault("missing region budget"))?;
-            let prepared = HelperFacts::from_request(&request, budget).map_err(diagnose)?;
-            let _route_alias =
-                crate::routing::RouteAliasScope::enter(prepared.route_alias().map(str::to_owned));
-            facts
-                .set(prepared)
-                .map_err(|_| fault("Blade helper facts are already prepared"))?;
-            let top_level = native_values
-                .filter(|values| !values.is_empty())
-                .map(oxblade::value::__rebind_static_layer)
-                .transpose()
-                .map_err(diagnose)?;
-            if mode == RenderMode::Marked {
-                let marked = match top_level {
-                    Some(top_level) => selected.entry.__adapter_render_marked_with_top_level(
-                        &env,
-                        selected.selection,
-                        selected.state,
-                        top_level,
-                        &request,
-                    ),
-                    None => selected.entry.render_marked(
-                        &env,
-                        selected.selection,
-                        selected.state,
-                        &request,
-                    ),
-                };
-                return marked
-                    .map(RenderProduct::Marked)
-                    .map_err(|error| diagnose(error).into());
-            }
-            let rendered = if mode == RenderMode::Response {
-                match top_level {
-                    Some(top_level) => selected.entry.__adapter_prepare_response_with_top_level(
-                        &env,
-                        selected.selection,
-                        selected.state,
-                        top_level,
-                        &request,
-                    ),
-                    None => selected.entry.__adapter_prepare_response(
-                        &env,
-                        selected.selection,
-                        selected.state,
-                        &request,
-                    ),
-                }
-                .and_then(response_body_text)
-            } else {
-                match top_level {
-                    Some(top_level) => selected.entry.__adapter_render_with_top_level(
-                        &env,
-                        selected.selection,
-                        selected.state,
-                        top_level,
-                        &request,
-                    ),
-                    None => {
-                        selected
-                            .entry
-                            .render(&env, selected.selection, selected.state, &request)
-                    }
-                }
-            }
+        let request = selected
+            .entry
+            .bind_request_for_render(env, selected.request, self.options.limits)
             .map_err(diagnose)?;
-            return Ok(output(Html::raw(rendered)));
-        }
-        let facts = helpers::prepared_facts(&facts)?;
+        let budget = request
+            .budget
+            .as_ref()
+            .ok_or_else(|| fault("missing region budget"))?;
+        let prepared = HelperFacts::from_request(&request, budget).map_err(diagnose)?;
         let _route_alias =
-            crate::routing::RouteAliasScope::enter(facts.route_alias().map(str::to_owned));
-
-        if source_layers
-            .markup
-            .iter()
-            .any(|(name, _)| name == COMPILE_ONLY)
-        {
-            if let Some(error) = env.compile_views([name]).into_iter().next() {
-                return Err(status
-                    .diagnosis
-                    .take()
-                    .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
-                    .into());
+            crate::routing::RouteAliasScope::enter(prepared.route_alias().map(str::to_owned));
+        facts
+            .set(prepared)
+            .map_err(|_| fault("Blade helper facts are already prepared"))?;
+        let top_level = native_values
+            .filter(|values| !values.is_empty())
+            .map(oxblade::value::__rebind_static_layer)
+            .transpose()
+            .map_err(diagnose)?;
+        if mode == RenderMode::Marked {
+            let marked = match top_level {
+                Some(top_level) => selected.entry.__adapter_render_marked_with_top_level(
+                    env,
+                    selected.selection,
+                    selected.state,
+                    top_level,
+                    &request,
+                ),
+                None => {
+                    selected
+                        .entry
+                        .render_marked(env, selected.selection, selected.state, &request)
+                }
+            };
+            return marked
+                .map(RenderProduct::Marked)
+                .map_err(|error| diagnose(error).into());
+        }
+        let rendered = if mode == RenderMode::Response {
+            match top_level {
+                Some(top_level) => selected.entry.__adapter_prepare_response_with_top_level(
+                    env,
+                    selected.selection,
+                    selected.state,
+                    top_level,
+                    &request,
+                ),
+                None => selected.entry.__adapter_prepare_response(
+                    env,
+                    selected.selection,
+                    selected.state,
+                    &request,
+                ),
             }
-            return Ok(output(Html::raw("")));
-        }
-        let operation = source_layers
-            .markup
-            .iter()
-            .find(|(name, _)| name == VIEW_OPERATION)
-            .map(|(_, markup)| serde_json::from_str::<Operation>(markup.as_str()))
-            .transpose()?;
-        // Keep the effective work ceiling through pagination and replay. Only shared
-        // budgets carry the extra structural ceiling outside the renderer.
-        let budget = env.render_budget(inherited_budget, self.options.limits);
-        let each = if matches!(operation, Some(Operation::Each)) {
-            Some(take_each_input().ok_or_else(|| fault("missing repeated view data"))?)
+            .and_then(response_body_text)
         } else {
-            None
-        };
-        if let Some(EachInput::Html(html)) = &each {
-            budget.charge_output(html.as_str().len())?;
-            return Ok(output(operation_response(html.as_str().to_owned())));
+            match top_level {
+                Some(top_level) => selected.entry.__adapter_render_with_top_level(
+                    env,
+                    selected.selection,
+                    selected.state,
+                    top_level,
+                    &request,
+                ),
+                None => selected
+                    .entry
+                    .render(env, selected.selection, selected.state, &request),
+            }
         }
-        let trust = TrustedNodes::resolve(source_layers);
-        let (session, context) = if let Some(data) = replay {
-            (Cow::Borrowed(&data.session), Cow::Borrowed(&data.context))
-        } else {
-            let session = session_handle
-                .map(|session| {
-                    let mut fields = session.all();
-                    fields.insert("_token".into(), Json::String(session.token()));
-                    fields
-                })
-                .unwrap_or_default();
-            let context = Context::current()
-                .map(|_| context::all())
-                .unwrap_or_default();
-            (Cow::Owned(session), Cow::Owned(context))
-        };
+        .map_err(diagnose)?;
+        Ok(render_value_product(Html::raw(rendered), plain_text))
+    }
 
-        let links = RenderContext {
-            env: &env,
-            layers: source_layers,
-            trust,
-            session: &session,
-            context: &context,
-            environment: config.app.env.as_str(),
-            auth_user: &self.auth_user,
-            facts,
-            budget: &budget,
-            limits: self.options.limits,
-            recorded_locale: replay.map(|data| data.locale.as_deref()),
-            marked: !plain_text
-                && mail == MailFormat::Html
-                && operation.is_none()
-                && (mode == RenderMode::Marked
-                    || (mode == RenderMode::Response && block.is_none())),
-        };
+    #[inline(never)]
+    fn compile_only_view(
+        env: &Environment<FinderLoader<'_>>,
+        name: &str,
+        plain_text: bool,
+        status: &crate::finder::RenderStatus,
+        path: &Path,
+    ) -> laravel::Result<RenderProduct> {
+        if let Some(error) = env.compile_views([name]).into_iter().next() {
+            return Err(status
+                .diagnosis
+                .take()
+                .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
+                .into());
+        }
+        Ok(render_value_product(Html::raw(""), plain_text))
+    }
+
+    #[inline(never)]
+    fn collect_view_layers<'a>(
+        config: &'a Config,
+        source_layers: Layers<'a>,
+        links: &'a RenderContext<'a, '_>,
+    ) -> Vec<ValueMap<'a>> {
         #[cfg(feature = "mail")]
         let mail_defaults = oxblade::implicit::AdapterVariable::layer([
             (
@@ -1068,128 +1027,232 @@ impl BladeEngine {
             ),
         ]);
         #[cfg(not(feature = "mail"))]
-        let mail_defaults = ValueMap::new();
+        let mail_defaults = {
+            let _ = config;
+            ValueMap::new()
+        };
 
-        let layers = [
+        let mut layers = Vec::with_capacity(5);
+        layers.push(mail_defaults);
+        for layer in [
             source_layers.shared,
             source_layers.request,
             source_layers.view,
-        ]
-        .into_iter()
-        .map(|layer| {
-            layer
+        ] {
+            layers.push(
+                layer
+                    .iter()
+                    .filter(|(name, _)| !reserved(name))
+                    .map(|(name, value)| (name.clone(), links.value(value)))
+                    .collect::<ValueMap<'_>>(),
+            );
+        }
+        layers.push(
+            source_layers
+                .markup
                 .iter()
                 .filter(|(name, _)| !reserved(name))
-                .map(|(name, value)| (name.clone(), links.value(value)))
-                .collect::<ValueMap<'_>>()
-        });
-        let markup = source_layers
-            .markup
-            .iter()
-            .filter(|(name, _)| !reserved(name))
-            .map(|(key, value)| (key.clone(), Value::html(value.as_str())))
-            .collect::<ValueMap<'_>>();
+                .map(|(key, value)| (key.clone(), Value::html(value.as_str())))
+                .collect::<ValueMap<'_>>(),
+        );
+        layers
+    }
 
-        let layers = std::iter::once(mail_defaults).chain(layers).chain([markup]);
-        let request = links.request();
-        if mode == RenderMode::Marked {
-            if plain_text || mail != MailFormat::Html || operation.is_some() {
-                return Err(diagnose(fault("this view cannot produce marked HTML")).into());
-            }
-            let marked = if let Some(values) = native_values.filter(|values| !values.is_empty()) {
-                let top_level = oxblade::value::__rebind_static_layer(values).map_err(diagnose)?;
-                env.__adapter_render_marked_layers_with_top_level(
-                    name, layers, top_level, &request, block,
-                )
-            } else {
-                env.render_marked_layers(name, layers, &request, block)
-            }
-            .map_err(diagnose)?;
-            #[cfg(feature = "mail")]
-            if status.used_mail_layout.get() && block.is_none() {
-                return Err(
-                    diagnose(fault("mail finalization cannot preserve marked HTML")).into(),
-                );
-            }
-            return Ok(RenderProduct::Marked(marked));
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn render_marked_view<'a>(
+        env: &Environment<FinderLoader<'_>>,
+        name: &str,
+        layers: Vec<ValueMap<'a>>,
+        native_values: Option<ValueMap<'static>>,
+        request: &RequestContext<'a>,
+        block: Option<&str>,
+        plain_text: bool,
+        mail: MailFormat,
+        has_operation: bool,
+        status: &crate::finder::RenderStatus,
+        path: &Path,
+    ) -> laravel::Result<RenderProduct> {
+        let diagnose = |error| {
+            status
+                .diagnosis
+                .take()
+                .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
+        };
+        if plain_text || mail != MailFormat::Html || has_operation {
+            return Err(diagnose(fault("this view cannot produce marked HTML")).into());
         }
+        let marked = if let Some(values) = native_values.filter(|values| !values.is_empty()) {
+            let top_level = oxblade::value::__rebind_static_layer(values).map_err(diagnose)?;
+            env.__adapter_render_marked_layers_with_top_level(
+                name, layers, top_level, request, block,
+            )
+        } else {
+            env.render_marked_layers(name, layers, request, block)
+        }
+        .map_err(diagnose)?;
+        #[cfg(feature = "mail")]
+        if status.used_mail_layout.get() && block.is_none() {
+            return Err(diagnose(fault("mail finalization cannot preserve marked HTML")).into());
+        }
+        Ok(RenderProduct::Marked(marked))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn render_operation_view<'a>(
+        env: &Environment<FinderLoader<'_>>,
+        name: &str,
+        operation: &Operation,
+        each: Option<&'a EachInput>,
+        layers: Vec<ValueMap<'a>>,
+        request: &RequestContext<'a>,
+        plain_text: bool,
+        status: &crate::finder::RenderStatus,
+        path: &Path,
+    ) -> laravel::Result<RenderProduct> {
+        let diagnose = |error| {
+            status
+                .diagnosis
+                .take()
+                .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
+        };
         let rendered = match operation {
-            Some(Operation::Sections) => {
+            Operation::Sections => {
                 let sections = env
-                    .render_section_layers(name, layers, &request)
+                    .render_section_layers(name, layers, request)
                     .map_err(diagnose)?;
                 let wire = serde_json::to_string(&sections.into_iter().collect::<Vec<_>>())?;
-                return Ok(output(operation_response(wire)));
+                return Ok(render_value_product(operation_response(wire), plain_text));
             }
-            Some(Operation::Fragments(ref names)) => {
+            Operation::Fragments(names) => {
                 let names = names
                     .as_ref()
                     .map(|names| names.iter().map(String::as_str).collect::<Vec<_>>());
-                env.render_fragment_layers(name, layers, &request, names.as_deref())
+                env.render_fragment_layers(name, layers, request, names.as_deref())
             }
-            Some(Operation::Each) => {
-                let Some(EachInput::Items { items, binding }) = &each else {
+            Operation::Each => {
+                let Some(EachInput::Items { items, binding }) = each else {
                     return Err(fault("missing repeated view collection").into());
                 };
-                env.render_each_layers(name, Value::Json(items), binding, None, layers, &request)
-            }
-            None if mode == RenderMode::Response
-                && !plain_text
-                && mail == MailFormat::Html
-                && block.is_none() =>
-            {
-                env.__adapter_prepare_response(name, layers, &request, None)
-                    .and_then(|prepared| {
-                        #[cfg(feature = "mail")]
-                        if status.used_mail_layout.get() {
-                            return Ok(prepared.__adapter_discard_markers());
-                        }
-                        response_body_text(prepared)
-                    })
-            }
-            None => {
-                if let Some(values) = native_values.filter(|values| !values.is_empty()) {
-                    let top_level =
-                        oxblade::value::__rebind_static_layer(values).map_err(diagnose)?;
-                    env.__adapter_render_layers_with_top_level(
-                        name, layers, top_level, &request, block,
-                    )
-                } else {
-                    env.render_layers(name, layers, &request, block)
-                }
+                env.render_each_layers(name, Value::Json(items), binding, None, layers, request)
             }
         }
         .map_err(diagnose)?;
+        Ok(render_value_product(
+            operation_response(rendered),
+            plain_text,
+        ))
+    }
 
-        if operation.is_some() {
-            return Ok(output(operation_response(rendered)));
-        }
-
-        #[cfg(feature = "mail")]
-        let rendered = if status.used_mail_layout.get() && block.is_none() {
-            let theme = source_layers
-                .markup
-                .iter()
-                .find(|(key, _)| key == MAIL_THEME)
-                .map(|(_, theme)| theme.as_str());
-            let format = match mail {
-                MailFormat::Html => oxblade_mail::engine::Format::Html,
-                MailFormat::Text => oxblade_mail::engine::Format::Text,
-            };
-            let finished = format
-                .finish_bounded(&rendered, theme, budget.remaining_output())
-                .map_err(|_| diagnose(LimitDiagnostic::MailFinalization.error(None)))?;
-            budget.charge_output(finished.len()).map_err(diagnose)?;
-            finished
-        } else {
-            rendered
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn render_response_view<'a>(
+        env: &Environment<FinderLoader<'_>>,
+        name: &str,
+        layers: Vec<ValueMap<'a>>,
+        request: &RequestContext<'a>,
+        status: &crate::finder::RenderStatus,
+        path: &Path,
+    ) -> laravel::Result<String> {
+        let diagnose = |error| {
+            status
+                .diagnosis
+                .take()
+                .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
         };
+        env.__adapter_prepare_response(name, layers, request, None)
+            .and_then(|prepared| {
+                #[cfg(feature = "mail")]
+                if status.used_mail_layout.get() {
+                    return Ok(prepared.__adapter_discard_markers());
+                }
+                response_body_text(prepared)
+            })
+            .map_err(|error| diagnose(error).into())
+    }
 
-        let locale = capture.and_then(|_| request.locale.clone());
-        drop(request);
-        if let (Some((capture, finder)), Some(source), Cow::Owned(session), Cow::Owned(context)) =
-            (capture, source, session, context)
-            && Context::current().is_some_and(|context| context.is_request())
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn render_plain_view<'a>(
+        env: &Environment<FinderLoader<'_>>,
+        name: &str,
+        layers: Vec<ValueMap<'a>>,
+        native_values: Option<ValueMap<'static>>,
+        request: &RequestContext<'a>,
+        block: Option<&str>,
+        status: &crate::finder::RenderStatus,
+        path: &Path,
+    ) -> laravel::Result<String> {
+        let diagnose = |error| {
+            status
+                .diagnosis
+                .take()
+                .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
+        };
+        if let Some(values) = native_values.filter(|values| !values.is_empty()) {
+            let top_level = oxblade::value::__rebind_static_layer(values).map_err(diagnose)?;
+            env.__adapter_render_layers_with_top_level(name, layers, top_level, request, block)
+        } else {
+            env.render_layers(name, layers, request, block)
+        }
+        .map_err(|error| diagnose(error).into())
+    }
+
+    #[cfg(feature = "mail")]
+    #[inline(never)]
+    fn finalize_mail_output(
+        rendered: &str,
+        source_layers: Layers<'_>,
+        mail: MailFormat,
+        budget: &RenderBudget,
+        status: &crate::finder::RenderStatus,
+        path: &Path,
+    ) -> laravel::Result<String> {
+        let diagnose = |error| {
+            status
+                .diagnosis
+                .take()
+                .unwrap_or_else(|| TemplateError::new(message(&error), path).caused_by(error))
+        };
+        let theme = source_layers
+            .markup
+            .iter()
+            .find(|(key, _)| key == MAIL_THEME)
+            .map(|(_, theme)| theme.as_str());
+        let format = match mail {
+            MailFormat::Html => oxblade_mail::engine::Format::Html,
+            MailFormat::Text => oxblade_mail::engine::Format::Text,
+        };
+        let finished = format
+            .finish_bounded(rendered, theme, budget.remaining_output())
+            .map_err(|_| diagnose(LimitDiagnostic::MailFinalization.error(None)))?;
+        budget.charge_output(finished.len()).map_err(diagnose)?;
+        Ok(finished)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn record_capture(
+        &self,
+        capture: &Capture,
+        finder: &Arc<ViewFinder>,
+        source: crate::finder::LocatedSource,
+        rendered: &str,
+        name: &str,
+        path: &Path,
+        block: Option<&str>,
+        plain_text: bool,
+        bind_region_selections: bool,
+        source_layers: Layers<'_>,
+        old_input: Option<&Map<String, Json>>,
+        saved_snapshot: Option<Map<String, Json>>,
+        token_snapshot: Option<String>,
+        session: Map<String, Json>,
+        context: Map<String, Json>,
+        locale: Option<String>,
+    ) {
+        if Context::current().is_some_and(|context| context.is_request())
             && input::validate_map(&session).is_ok()
             && input::validate_map(&context).is_ok()
         {
@@ -1218,8 +1281,394 @@ impl BladeEngine {
                 },
             });
         }
-        Ok(output(Html::raw(rendered)))
     }
+
+    #[inline(never)]
+    fn prepare_session_and_context<'a>(
+        replay: Option<&'a RecipeData>,
+        framework: Option<&Template<'_>>,
+    ) -> SessionAndContext<'a> {
+        if let Some(data) = replay {
+            (Cow::Borrowed(&data.session), Cow::Borrowed(&data.context))
+        } else {
+            let session = framework
+                .and_then(Template::session)
+                .map(|session| {
+                    let mut fields = session.all();
+                    fields.insert("_token".into(), Json::String(session.token()));
+                    fields
+                })
+                .unwrap_or_default();
+            let context = Context::current()
+                .map(|_| context::all())
+                .unwrap_or_default();
+            (Cow::Owned(session), Cow::Owned(context))
+        }
+    }
+
+    #[inline(never)]
+    fn prepare_view_render<'a>(
+        &self,
+        input: Box<RenderInput<'a, '_>>,
+    ) -> laravel::Result<PreparedRender<'a>> {
+        let RenderInput {
+            loader,
+            name,
+            path,
+            block,
+            plain_text,
+            layers: source_layers,
+            config,
+            old_input,
+            framework,
+            replay,
+            inherited_budget,
+            native_values,
+            capture,
+            selected,
+            bind_region_selections,
+            mode,
+        } = *input;
+        let mail = loader.mail;
+        let status = loader.status.clone();
+        let source = capture.as_ref().and_then(|_| loader.recorded_source());
+        for fields in [
+            source_layers.shared,
+            source_layers.request,
+            source_layers.view,
+        ]
+        .into_iter()
+        .chain(old_input)
+        {
+            input::validate_map(fields)?;
+        }
+        let session_handle = framework.and_then(Template::session);
+        let token = replay.map_or_else(
+            || session_handle.as_ref().map(|session| session.token()),
+            |data| data.token.clone(),
+        );
+        let saved_input = replay
+            .map_or_else(
+                || {
+                    session_handle
+                        .as_ref()
+                        .and_then(|session| session.get::<Map<String, Json>>("_old_input"))
+                },
+                |data| data.saved_input.clone(),
+            )
+            .map(Arc::new);
+        let capture = capture.filter(|_| {
+            mail == MailFormat::Html
+                && saved_input
+                    .as_ref()
+                    .is_none_or(|saved| input::validate_map(saved).is_ok())
+        });
+        let saved_snapshot = capture
+            .as_ref()
+            .and_then(|_| saved_input.as_deref().cloned());
+        let token_snapshot = capture.as_ref().and_then(|_| token.clone());
+        // Configure the builder once, preserving application helper overrides.
+        // Selected facts are installed only after the final work ceiling is known.
+        let facts = Arc::new(if selected.is_some() {
+            OnceLock::new()
+        } else {
+            OnceLock::from(HelperFacts::from_view(
+                source_layers,
+                &self.auth_user,
+                old_input,
+                saved_input,
+                token,
+            ))
+        });
+        let env = self.build_render_environment(
+            loader,
+            config,
+            &facts,
+            plain_text,
+            mail,
+            bind_region_selections,
+            replay.is_some() || selected.is_some(),
+            path,
+        )?;
+        let plain_text = env.is_plain_text();
+        #[cfg(feature = "mail")]
+        let plain_text = plain_text || mail == MailFormat::Text;
+        if let Some(selected) = selected {
+            return Ok(PreparedRender::Done(self.render_selected_region(
+                &env,
+                &facts,
+                selected,
+                native_values,
+                mode,
+                plain_text,
+                &status,
+                path,
+            )?));
+        }
+        if source_layers
+            .markup
+            .iter()
+            .any(|(name, _)| name == COMPILE_ONLY)
+        {
+            return Ok(PreparedRender::Done(Self::compile_only_view(
+                &env, name, plain_text, &status, path,
+            )?));
+        }
+        let operation = source_layers
+            .markup
+            .iter()
+            .find(|(name, _)| name == VIEW_OPERATION)
+            .map(|(_, markup)| serde_json::from_str::<Operation>(markup.as_str()))
+            .transpose()?;
+        // Keep the effective work ceiling through pagination and replay. Only shared
+        // budgets carry the extra structural ceiling outside the renderer.
+        let budget = env.render_budget(inherited_budget, self.options.limits);
+        let each = if matches!(operation, Some(Operation::Each)) {
+            Some(take_each_input().ok_or_else(|| fault("missing repeated view data"))?)
+        } else {
+            None
+        };
+        if let Some(EachInput::Html(html)) = &each {
+            budget.charge_output(html.as_str().len())?;
+            return Ok(PreparedRender::Done(render_value_product(
+                operation_response(html.as_str().to_owned()),
+                plain_text,
+            )));
+        }
+        let trust = TrustedNodes::resolve(source_layers);
+        let (session, context) = Self::prepare_session_and_context(replay, framework);
+        Ok(PreparedRender::Ready(Box::new(PreparedView {
+            env,
+            facts,
+            name,
+            path,
+            block,
+            plain_text,
+            mail,
+            status,
+            source,
+            source_layers,
+            config,
+            old_input,
+            replay,
+            native_values,
+            capture,
+            saved_snapshot,
+            token_snapshot,
+            bind_region_selections,
+            mode,
+            operation,
+            budget,
+            each,
+            trust,
+            session,
+            context,
+        })))
+    }
+
+    #[inline(never)]
+    fn dispatch_prepared_render<'a>(
+        prepared: &'a PreparedView<'_>,
+        layers: Vec<ValueMap<'a>>,
+        native_values: Option<ValueMap<'static>>,
+        request: &RequestContext<'a>,
+    ) -> laravel::Result<std::ops::ControlFlow<RenderProduct, String>> {
+        if prepared.mode == RenderMode::Marked {
+            return Ok(std::ops::ControlFlow::Break(Self::render_marked_view(
+                &prepared.env,
+                prepared.name,
+                layers,
+                native_values,
+                request,
+                prepared.block,
+                prepared.plain_text,
+                prepared.mail,
+                prepared.operation.is_some(),
+                &prepared.status,
+                prepared.path,
+            )?));
+        }
+        if let Some(ref operation) = prepared.operation {
+            return Ok(std::ops::ControlFlow::Break(Self::render_operation_view(
+                &prepared.env,
+                prepared.name,
+                operation,
+                prepared.each.as_ref(),
+                layers,
+                request,
+                prepared.plain_text,
+                &prepared.status,
+                prepared.path,
+            )?));
+        }
+        let rendered = if prepared.mode == RenderMode::Response
+            && !prepared.plain_text
+            && prepared.mail == MailFormat::Html
+            && prepared.block.is_none()
+        {
+            Self::render_response_view(
+                &prepared.env,
+                prepared.name,
+                layers,
+                request,
+                &prepared.status,
+                prepared.path,
+            )?
+        } else {
+            Self::render_plain_view(
+                &prepared.env,
+                prepared.name,
+                layers,
+                native_values,
+                request,
+                prepared.block,
+                &prepared.status,
+                prepared.path,
+            )?
+        };
+        Ok(std::ops::ControlFlow::Continue(rendered))
+    }
+
+    #[inline(never)]
+    fn finish_template_render(
+        &self,
+        prepared: Box<PreparedView<'_>>,
+        rendered: String,
+        locale: Option<String>,
+    ) -> laravel::Result<RenderProduct> {
+        let prepared = *prepared;
+        #[cfg(feature = "mail")]
+        let rendered = if prepared.status.used_mail_layout.get() && prepared.block.is_none() {
+            Self::finalize_mail_output(
+                &rendered,
+                prepared.source_layers,
+                prepared.mail,
+                &prepared.budget,
+                &prepared.status,
+                prepared.path,
+            )?
+        } else {
+            rendered
+        };
+        if let (Some((capture, finder)), Some(source), Cow::Owned(session), Cow::Owned(context)) = (
+            prepared.capture,
+            prepared.source,
+            prepared.session,
+            prepared.context,
+        ) {
+            self.record_capture(
+                &capture,
+                finder,
+                source,
+                &rendered,
+                prepared.name,
+                prepared.path,
+                prepared.block,
+                prepared.plain_text,
+                prepared.bind_region_selections,
+                prepared.source_layers,
+                prepared.old_input,
+                prepared.saved_snapshot,
+                prepared.token_snapshot,
+                session,
+                context,
+                locale,
+            );
+        }
+        Ok(render_value_product(
+            Html::raw(rendered),
+            prepared.plain_text,
+        ))
+    }
+
+    #[inline(never)]
+    fn render_template(&self, input: Box<RenderInput<'_, '_>>) -> laravel::Result<RenderProduct> {
+        let mut prepared = match self.prepare_view_render(input)? {
+            PreparedRender::Done(product) => return Ok(product),
+            PreparedRender::Ready(prepared) => prepared,
+        };
+        let trust = std::mem::take(&mut prepared.trust);
+        let native_values = prepared.native_values.take();
+        let (rendered, locale) = {
+            let facts = helpers::prepared_facts(&prepared.facts)?;
+            let _route_alias =
+                crate::routing::RouteAliasScope::enter(facts.route_alias().map(str::to_owned));
+            let links = Box::new(RenderContext {
+                env: &prepared.env,
+                layers: prepared.source_layers,
+                trust,
+                session: &prepared.session,
+                context: &prepared.context,
+                environment: prepared.config.app.env.as_str(),
+                auth_user: &self.auth_user,
+                facts,
+                budget: &prepared.budget,
+                limits: self.options.limits,
+                recorded_locale: prepared.replay.map(|data| data.locale.as_deref()),
+                marked: !prepared.plain_text
+                    && prepared.mail == MailFormat::Html
+                    && prepared.operation.is_none()
+                    && (prepared.mode == RenderMode::Marked
+                        || (prepared.mode == RenderMode::Response && prepared.block.is_none())),
+            });
+            let layers = Self::collect_view_layers(prepared.config, prepared.source_layers, &links);
+            let request = links.request_boxed();
+            let rendered =
+                match Self::dispatch_prepared_render(&prepared, layers, native_values, &request)? {
+                    std::ops::ControlFlow::Break(product) => return Ok(product),
+                    std::ops::ControlFlow::Continue(rendered) => rendered,
+                };
+            let locale = prepared
+                .capture
+                .as_ref()
+                .and_then(|_| request.locale.clone());
+            (rendered, locale)
+        };
+        self.finish_template_render(prepared, rendered, locale)
+    }
+}
+
+type SessionAndContext<'a> = (Cow<'a, Map<String, Json>>, Cow<'a, Map<String, Json>>);
+
+enum PreparedRender<'a> {
+    Done(RenderProduct),
+    Ready(Box<PreparedView<'a>>),
+}
+
+struct PreparedView<'a> {
+    env: Box<Environment<FinderLoader<'a>>>,
+    facts: Arc<OnceLock<HelperFacts>>,
+    name: &'a str,
+    path: &'a Path,
+    block: Option<&'a str>,
+    plain_text: bool,
+    mail: MailFormat,
+    status: std::rc::Rc<crate::finder::RenderStatus>,
+    source: Option<crate::finder::LocatedSource>,
+    source_layers: Layers<'a>,
+    config: &'a Config,
+    old_input: Option<&'a Map<String, Json>>,
+    replay: Option<&'a RecipeData>,
+    native_values: Option<ValueMap<'static>>,
+    capture: Option<(Capture, &'a Arc<ViewFinder>)>,
+    saved_snapshot: Option<Map<String, Json>>,
+    token_snapshot: Option<String>,
+    bind_region_selections: bool,
+    mode: RenderMode,
+    operation: Option<Operation>,
+    budget: RenderBudget,
+    each: Option<EachInput>,
+    trust: TrustedNodes<'a>,
+    session: Cow<'a, Map<String, Json>>,
+    context: Cow<'a, Map<String, Json>>,
+}
+
+fn render_value_product(html: Html, plain_text: bool) -> RenderProduct {
+    RenderProduct::Value(if plain_text {
+        RenderedView::PlainText(html.into_string())
+    } else {
+        RenderedView::Html(html)
+    })
 }
 
 struct RenderContext<'a, 'loader> {
@@ -1238,6 +1687,11 @@ struct RenderContext<'a, 'loader> {
 }
 
 impl<'a> RenderContext<'a, '_> {
+    #[inline(never)]
+    fn request_boxed(&self) -> Box<RequestContext<'a>> {
+        Box::new(self.request())
+    }
+
     fn request(&self) -> RequestContext<'a> {
         let mut request = request_context(
             self.layers,

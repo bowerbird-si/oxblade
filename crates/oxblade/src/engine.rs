@@ -1408,9 +1408,8 @@ impl<L: Loader> Environment<L> {
         fragment: Option<&str>,
     ) -> Result<String> {
         self.with_view_layers(name, layers, request, |renderer, layers| {
-            renderer
-                .with_top_level(Some(top_level))
-                .render(name, layers, fragment)
+            renderer.set_top_level(Some(top_level));
+            renderer.render(name, layers, fragment)
         })
     }
 
@@ -1431,9 +1430,9 @@ impl<L: Loader> Environment<L> {
             ));
         }
         self.with_view_layers(name, layers, request, |renderer, layers| {
+            renderer.enter_response_mode()?;
+            renderer.set_top_level(Some(top_level));
             renderer
-                .response_mode()?
-                .with_top_level(Some(top_level))
                 .render_prepared(name, layers, fragment)
                 .map(PreparedResponse::into_marked)
         })
@@ -1452,9 +1451,8 @@ impl<L: Loader> Environment<L> {
         fragment: Option<&str>,
     ) -> Result<PreparedResponse> {
         self.with_view_layers(name, layers, request, |renderer, layers| {
-            renderer
-                .response_mode()?
-                .render_prepared(name, layers, fragment)
+            renderer.enter_response_mode()?;
+            renderer.render_prepared(name, layers, fragment)
         })
     }
 
@@ -1466,7 +1464,7 @@ impl<L: Loader> Environment<L> {
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         request: &RequestContext<'a>,
     ) -> Result<String> {
-        self.with_view_layers(name, layers, request, |mut renderer, layers| {
+        self.with_view_layers(name, layers, request, |renderer, layers| {
             renderer.mint_bound_region_selections = false;
             renderer.render(name, layers, None)
         })
@@ -1486,10 +1484,10 @@ impl<L: Loader> Environment<L> {
                 "cannot render marked HTML in plain text",
             ));
         }
-        self.with_view_layers(name, layers, request, |mut renderer, layers| {
+        self.with_view_layers(name, layers, request, |renderer, layers| {
             renderer.mint_bound_region_selections = false;
+            renderer.enter_markers_only_mode();
             renderer
-                .markers_only_mode()
                 .render_prepared(name, layers, None)
                 .map(PreparedResponse::into_marked)
         })
@@ -1540,28 +1538,41 @@ impl<L: Loader> Environment<L> {
         })
     }
 
+    #[inline(never)]
+    fn annotate_view_layers<'a>(
+        &self,
+        view: &crate::shape::ViewRegistration,
+        layers: &mut dyn Iterator<Item = ValueMap<'a>>,
+    ) -> Result<Vec<ValueMap<'a>>> {
+        let mut types = crate::shape::TypeRegistry::default();
+        let shape = (view.describe)(&mut types);
+        let mut layers: Vec<_> = layers.collect();
+        for data in &mut layers {
+            crate::render::components::annotate_methods(data, &shape, &types, &self.methods)?;
+        }
+        Ok(layers)
+    }
+
     pub(crate) fn with_view_layers<'a, T>(
         &self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         request: &RequestContext<'a>,
-        render: impl FnOnce(Renderer<'_, 'a, L>, &mut dyn Iterator<Item = ValueMap<'a>>) -> Result<T>,
+        render: impl FnOnce(
+            &mut Renderer<'_, 'a, L>,
+            &mut dyn Iterator<Item = ValueMap<'a>>,
+        ) -> Result<T>,
     ) -> Result<T> {
         let mut layers = bounded_owned_layers(layers);
-        let request = request.bound_owned_inputs();
-        let renderer = Renderer::new(self, &request);
+        let request = Box::new(request.bound_owned_inputs());
+        let mut renderer = Renderer::new_boxed(self, &request);
         if !self.methods.is_empty()
             && let Some(view) = crate::shape::view_models().find(|view| view.name == name)
         {
-            let mut types = crate::shape::TypeRegistry::default();
-            let shape = (view.describe)(&mut types);
-            let mut layers: Vec<_> = layers.collect();
-            for data in &mut layers {
-                crate::render::components::annotate_methods(data, &shape, &types, &self.methods)?;
-            }
-            return render(renderer, &mut layers.into_iter());
+            let layers = self.annotate_view_layers(view, &mut layers)?;
+            return render(&mut renderer, &mut layers.into_iter());
         }
-        render(renderer, &mut layers)
+        render(&mut renderer, &mut layers)
     }
 
     pub(crate) fn evaluator<'a>(

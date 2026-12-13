@@ -295,6 +295,11 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
         }
     }
 
+    #[inline(never)]
+    pub(crate) fn new_boxed(env: &'e Environment<L>, request: &'e RequestContext<'a>) -> Box<Self> {
+        Box::new(Self::new(env, request))
+    }
+
     /// Creates this render's closure host once, when a closure directive is registered.
     fn ensure_closure_host(&mut self) -> Result<()> {
         if self.closure_host.is_some() || !self.env.directives.has_closures() {
@@ -315,13 +320,18 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
     }
 
     /// Gives an evaluator this render's closure host, when closure directives are registered.
-    fn hosted(&mut self, mut eval: Eval<'a, 'e>) -> Result<Eval<'a, 'e>> {
+    fn install_host(&mut self, eval: &mut Eval<'a, 'e>) -> Result<()> {
         if self.env.directives.has_closures() {
             self.ensure_closure_host()?;
             if let Some(host) = &self.closure_host {
                 eval.set_host(Some(Rc::clone(host)));
             }
         }
+        Ok(())
+    }
+
+    fn hosted(&mut self, mut eval: Eval<'a, 'e>) -> Result<Eval<'a, 'e>> {
+        self.install_host(&mut eval)?;
         Ok(eval)
     }
 
@@ -357,12 +367,16 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             .map_or(self.request, Rc::as_ref))
     }
 
-    pub(crate) fn with_top_level(mut self, values: Option<ValueMap<'a>>) -> Self {
+    pub(crate) fn set_top_level(&mut self, values: Option<ValueMap<'a>>) {
         self.top_level = values.filter(|values| !values.is_empty());
+    }
+
+    pub(crate) fn with_top_level(mut self, values: Option<ValueMap<'a>>) -> Self {
+        self.set_top_level(values);
         self
     }
 
-    pub(crate) fn response_mode(mut self) -> Result<Self> {
+    pub(crate) fn enter_response_mode(&mut self) -> Result<()> {
         self.structural_response =
             !self.env.plain_text && self.env.directives.compile_config.keys().is_some();
         self.structural_render = self
@@ -384,10 +398,15 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     .extension::<crate::extend::StructuralRender>()
                     .is_some_and(|flags| flags.writes_markers())
         });
+        Ok(())
+    }
+
+    pub(crate) fn response_mode(mut self) -> Result<Self> {
+        self.enter_response_mode()?;
         Ok(self)
     }
 
-    pub(crate) fn markers_only_mode(mut self) -> Self {
+    pub(crate) fn enter_markers_only_mode(&mut self) {
         self.marker_config = self.env.directives.compile_config.markers().filter(|_| {
             !self.env.plain_text
                 && self
@@ -395,11 +414,10 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
                     .extension::<crate::extend::StructuralRender>()
                     .is_some_and(|flags| flags.writes_markers())
         });
-        self
     }
 
     pub(crate) fn render(
-        self,
+        &mut self,
         name: &str,
         layers: impl IntoIterator<Item = ValueMap<'a>>,
         fragment: Option<&str>,
@@ -408,63 +426,88 @@ impl<'e, 'a, L: Loader> Renderer<'e, 'a, L> {
             .map(PreparedResponse::into_clean_text)
     }
 
-    pub(crate) fn render_prepared(
-        mut self,
-        name: &str,
-        layers: impl IntoIterator<Item = ValueMap<'a>>,
-        fragment: Option<&str>,
-    ) -> Result<PreparedResponse> {
-        let source = self.env.loader.load_entry(name)?;
-        if self.implicit_budget
-            && self.top_level.is_none()
-            && !self.env.has_source_transforms()
-            && self.env.extensions.creators.is_empty()
-            && self.env.extensions.composers.is_empty()
-            && self.env.options.limits.depth > 0
-        {
-            let program = match self.env.cached_program(&source, FileId(0)) {
-                Ok(program) => program,
-                Err(mut error) => {
-                    if error.chain.is_empty() {
-                        error.chain.push(Frame {
-                            name: source.name.clone(),
-                            span: None,
-                        });
-                    }
-                    self.plain_sources.push(source);
-                    return Err(self.diagnostic(error));
+    #[inline(never)]
+    fn try_render_fast_path(
+        &mut self,
+        source: &Source,
+        layers: &mut Option<impl IntoIterator<Item = ValueMap<'a>>>,
+    ) -> Option<Result<PreparedResponse>> {
+        let program = match self.env.cached_program(source, FileId(0)) {
+            Ok(program) => program,
+            Err(mut error) => {
+                if error.chain.is_empty() {
+                    error.chain.push(Frame {
+                        name: source.name.clone(),
+                        span: None,
+                    });
                 }
-            };
-            if let [
-                Node {
-                    kind: NodeKind::Text(text),
-                    ..
-                },
-            ] = program.template.nodes.as_slice()
-                && !self.structural_effects(Some(&program))
-                && text.len() <= self.budget.remaining_output()
-            {
-                return Ok(PreparedResponse::clean(
-                    text.trim_start_matches(php_space).to_owned(),
-                ));
+                self.plain_sources.push(source.clone());
+                return Some(Err(self.diagnostic(error)));
             }
-            if !self.structural_effects(Some(&program))
-                && (program.read_only || program.read_only_layout.is_some())
-            {
-                return self.render_read_only(source, program, layers);
-            }
-            self.register_stack_source(&source, program.template.span.file);
-            self.programs.insert(source.clone(), program);
-            self.plain_sources.push(source.clone());
+        };
+        if let [
+            Node {
+                kind: NodeKind::Text(text),
+                ..
+            },
+        ] = program.template.nodes.as_slice()
+            && !self.structural_effects(Some(&program))
+            && text.len() <= self.budget.remaining_output()
+        {
+            return Some(Ok(PreparedResponse::clean(
+                text.trim_start_matches(php_space).to_owned(),
+            )));
         }
+        if !self.structural_effects(Some(&program))
+            && (program.read_only || program.read_only_layout.is_some())
+            && let Some(layers) = layers.take()
+        {
+            return Some(self.render_read_only(source.clone(), program, layers));
+        }
+        self.register_stack_source(source, program.template.span.file);
+        self.programs.insert(source.clone(), program);
+        self.plain_sources.push(source.clone());
+        None
+    }
+
+    #[inline(never)]
+    fn build_evaluator(
+        &mut self,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+    ) -> Result<Box<Eval<'a, 'e>>> {
         let mut evaluator: Eval<'a, 'e> =
             self.env
                 .evaluator(layers, self.request, self.budget.clone());
         if let Some(top_level) = self.top_level.take() {
             evaluator = evaluator.with_top_level(top_level)?;
         }
-        let evaluator = self.hosted(evaluator)?;
-        self.prepare_source(name, source, evaluator, fragment)
+        self.install_host(&mut evaluator)?;
+        Ok(Box::new(evaluator))
+    }
+
+    pub(crate) fn render_prepared(
+        &mut self,
+        name: &str,
+        layers: impl IntoIterator<Item = ValueMap<'a>>,
+        fragment: Option<&str>,
+    ) -> Result<PreparedResponse> {
+        let source = self.env.loader.load_entry(name)?;
+        let mut layers = Some(layers);
+        if self.implicit_budget
+            && self.top_level.is_none()
+            && !self.env.has_source_transforms()
+            && self.env.extensions.creators.is_empty()
+            && self.env.extensions.composers.is_empty()
+            && self.env.options.limits.depth > 0
+            && let Some(result) = self.try_render_fast_path(&source, &mut layers)
+        {
+            return result;
+        }
+        let Some(layers) = layers else {
+            return Err(fault("missing view layers"));
+        };
+        let mut evaluator = self.build_evaluator(layers)?;
+        self.prepare_source_with_eval(name, &source, &mut evaluator, fragment)
     }
 
     fn view(

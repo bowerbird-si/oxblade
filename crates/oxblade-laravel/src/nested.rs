@@ -654,12 +654,19 @@ fn require_application() -> laravel::Result<()> {
     Ok(())
 }
 
-fn dispatch(
+struct PendingDispatch {
+    result: Rc<Cell<Option<RenderProduct>>>,
+    carrier: String,
+    _restore: RestorePending,
+}
+
+#[inline(never)]
+fn begin_pending_render(
     view: &View,
     budget: Option<RenderBudget>,
     mode: RenderMode,
     values: Option<ValueMap<'static>>,
-) -> laravel::Result<RenderProduct> {
+) -> laravel::Result<PendingDispatch> {
     let result = Rc::new(Cell::new(None));
     let id = NEXT_INVOCATION
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -673,8 +680,20 @@ fn dispatch(
         result: Rc::clone(&result),
         carrier: carrier.clone(),
     };
-    let _restore = RestorePending(PENDING.with(|slot| slot.replace(Some(pending))));
-    let returned = view.render()?;
+    let restore = RestorePending(PENDING.with(|slot| slot.replace(Some(pending))));
+    Ok(PendingDispatch {
+        result,
+        carrier,
+        _restore: restore,
+    })
+}
+
+#[inline(never)]
+fn finish_pending_render(
+    result: Rc<Cell<Option<RenderProduct>>>,
+    carrier: &str,
+    returned: Html,
+) -> laravel::Result<RenderProduct> {
     let rendered = result
         .take()
         .ok_or_else(|| crate::fail("the selected view was not rendered by the Blade engine"))?;
@@ -684,6 +703,18 @@ fn dispatch(
         ));
     }
     Ok(rendered)
+}
+
+#[inline(never)]
+fn dispatch(
+    view: &View,
+    budget: Option<RenderBudget>,
+    mode: RenderMode,
+    values: Option<ValueMap<'static>>,
+) -> laravel::Result<RenderProduct> {
+    let pending = begin_pending_render(view, budget, mode, values)?;
+    let returned = view.render()?;
+    finish_pending_render(pending.result, &pending.carrier, returned)
 }
 
 static NEXT_INVOCATION: AtomicU64 = AtomicU64::new(0);
